@@ -1,8 +1,8 @@
 import GrafttyCommandUI
 import SwiftUI
 
-/// The height of the tab row a detail view draws at its top. Only content that
-/// renders one reports it, so every other state leaves the default of zero.
+/// Retained for source compatibility with workspace views that still emit it;
+/// `MainWindowDetailLayout` no longer subscribes to this preference key.
 struct WorkspaceTabRowHeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
@@ -15,23 +15,34 @@ struct MainWindowDetailLayout<Header: View, Content: View>: View {
     @ViewBuilder var content: Content
     @State private var width: CGFloat = 0
     @State private var headerHeight: CGFloat = 0
-    @State private var tabRowHeight: CGFloat = 0
+    @State private var topRowTracker = WorktreeHeaderTopRowTracker()
 
     var body: some View {
         VStack(spacing: 0) {
             header
+                .environment(\.worktreeHeaderWashSliceOrigin, .zero)
                 .zIndex(1)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+                .onGeometryChange(for: CGFloat.self) {
+                    WorktreeWashGeometry.quantize($0.size.height)
+                } action: { height in
+                    headerHeight = height
+                    topRowTracker.updateHeaderHeight(height)
+                }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .onPreferenceChange(WorkspaceTabRowHeightKey.self) { tabRowHeight = $0 }
+                .environment(\.worktreeHeaderTopRowTracker, topRowTracker)
                 .contentShape(Rectangle())
                 // Keep workspace backgrounds and hit targets below the window header.
                 .clipped()
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onGeometryChange(for: CGFloat.self) {
+            WorktreeWashGeometry.quantize($0.size.width)
+        } action: { width = $0 }
         .worktreeHeaderWashBand(headerWash.map {
-            WorktreeHeaderWashBand(wash: $0, size: CGSize(width: width, height: headerHeight + tabRowHeight))
+            WorktreeHeaderWashBand(
+                wash: $0,
+                size: CGSize(width: width, height: headerHeight + topRowTracker.tabRowHeight)
+            )
         })
     }
 }

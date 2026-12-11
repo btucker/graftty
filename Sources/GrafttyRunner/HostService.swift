@@ -104,19 +104,15 @@ final class HostService {
         let ownership = SessionDisplayOwnershipStore()
         runtime.displayOwnershipStore = ownership
         let attachment = RemoteAttachmentRegistry()
-        let subscribe: PanesStateChannelHandler.Subscribe = { onChange in
-            let initial = await runtime.panesMessage()
-            await onChange(PanesStatePublication(initial))
-            let task = Task {
-                var last = initial
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(1))
-                    guard !Task.isCancelled else { return }
-                    let next = await runtime.panesMessage()
-                    if next != last { last = next; await onChange(PanesStatePublication(next)) }
-                }
-            }
-            return .init { task.cancel() }
+        let panesFeed = HeadlessPanesStateFeed(localDeviceID: id) { runtime.panesMessage() }
+        let subscribeLegacy: PanesStateChannelHandler.Subscribe = { onChange in
+            await panesFeed.subscribe(supportsResourceFrames: false, onChange)
+        }
+        let subscribeCompressed: PanesStateChannelHandler.Subscribe = { onChange in
+            await panesFeed.subscribe(supportsResourceFrames: true, onChange)
+        }
+        let subscribeV3: PanesStateChannelHandler.V3Subscribe = { hello, onChange in
+            await panesFeed.subscribeV3(hello, onChange)
         }
         ssh = DirectSSHHostServer(hostKey: try identityStore.loadOrGenerateAndPersist(), trustedPeerStore: trusted,
             streamFactory: { target, initialGrid in
@@ -134,7 +130,9 @@ final class HostService {
                 engine.attachmentRegistry = attachment
                 try await engine.start()
                 return engine
-            }, panesStateSubscribe: subscribe, panesStateV2Subscribe: subscribe,
+            }, panesStateSubscribe: subscribeLegacy, panesStateV2Subscribe: subscribeLegacy,
+            panesStateV2CompressedSubscribe: subscribeCompressed,
+            panesStateV3Subscribe: subscribeV3,
             paneControlMutator: { await runtime.control($0) }, worktreeManagementMutator: { await runtime.manage($0) },
             projectSetupMutator: { await runtime.handleProjectSetup($0, sessions: $1) },
             authenticatedPlacementMutator: { await runtime.place($0, owner: $1) },
@@ -147,7 +145,7 @@ final class HostService {
             send: { await mcpBridge.handle($0) })
         socket = SocketServer(socketPath: configuration.socketPath)
         socket.onAsyncRequest = { message in
-            if case .mcpBridge(let request) = message { return .mcpProxy(await mcpBridge.handle(request)) }
+            if case .mcpBridge = message { return .error("Use the MCP socket for this profile.") }
             return await runtime.handle(message)
         }
         socket.onMessage = { message in

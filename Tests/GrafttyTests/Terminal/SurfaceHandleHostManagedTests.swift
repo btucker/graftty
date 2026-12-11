@@ -278,7 +278,7 @@ struct SurfaceHandleHostManagedTests {
         terminalManager.setVisible(true, for: terminalID)
 
         #expect(harness.setOcclusionCalls == [false, true])
-        #expect(harness.refreshCalls == 2)
+        #expect(harness.refreshCalls == 1)
         #expect(session.resizes() == [expectedGrid])
         let snapshot = store.snapshot(
             sessionName: "graftty-test",

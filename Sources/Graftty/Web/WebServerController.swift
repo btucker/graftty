@@ -55,7 +55,7 @@ final class WebServerController: ObservableObject {
     /// `terminalManager`'s session-name function exist. Nil before
     /// injection (default-empty provider is baked into `WebServer.Config`).
     private var sessionsProvider: (@Sendable () async -> [SessionInfo])?
-    private var sessionWorktreeProvider: (@Sendable (String) async -> String?)?
+    private var registeredSessionProvider: (@Sendable (String) async -> WebServer.RegisteredSession?)?
     private var sessionSpawnProvider: (@Sendable (String) async throws -> ZmxSpawnConfiguration?)?
     private var worktreePanesProvider: (@Sendable () async -> [WorktreePanes])?
     private var relayedWorktreePanesProvider:
@@ -187,13 +187,11 @@ final class WebServerController: ObservableObject {
         rebuildIfRunning()
     }
 
-    /// Install (or replace) the provider used by `/ws?session=...` to
-    /// start web/iOS attach processes in the same worktree directory as
-    /// their native pane.
-    func setSessionWorktreeProvider(
-        _ provider: @escaping @Sendable (String) async -> String?
+    /// Look up a host pane and the current working directory for its web attach.
+    func setRegisteredSessionProvider(
+        _ provider: @escaping @Sendable (String) async -> WebServer.RegisteredSession?
     ) {
-        sessionWorktreeProvider = provider
+        registeredSessionProvider = provider
         rebuildIfRunning()
     }
 
@@ -517,7 +515,6 @@ final class WebServerController: ObservableObject {
             return whois.loginName == ownerLogin
         }
         let sessionsProvider = self.sessionsProvider ?? { [] }
-        let sessionWorktreeProvider = self.sessionWorktreeProvider ?? { _ in nil }
         let repos = reposProvider ?? { [] }
         let relayedRepos = relayedReposProvider ?? { [] }
         let creator = worktreeCreator
@@ -531,10 +528,11 @@ final class WebServerController: ObservableObject {
         let s = WebServer(
             config: .init(
                 port: port,
+                expectedHost: fqdn,
                 zmxExecutable: zmxExecutable,
                 zmxDir: zmxDir,
                 sessionsProvider: sessionsProvider,
-                sessionWorktreeProvider: sessionWorktreeProvider,
+                registeredSessionProvider: registeredSessionProvider ?? { _ in nil },
                 sessionSpawnProvider: self.sessionSpawnProvider ?? { _ in nil },
                 reposProvider: repos,
                 agentCompletionsProvider: agentCompletionsProvider ?? { _ in [] },

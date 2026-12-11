@@ -13,14 +13,22 @@ public final class TeamChannelHandler: ChannelInboundHandler, @unchecked Sendabl
     private let handler: Handler
     private let onConnect: OnConnect
     private let onDisconnect: OnDisconnect
+    private let binaryEncoding: Bool
     private var session: TeamRPCSession?
     private var registration: Task<Void, Never>?
 
-    public init(deviceID: RemoteDeviceID, handler: @escaping Handler, onConnect: @escaping OnConnect, onDisconnect: @escaping OnDisconnect) {
+    public init(
+        deviceID: RemoteDeviceID,
+        handler: @escaping Handler,
+        onConnect: @escaping OnConnect,
+        onDisconnect: @escaping OnDisconnect,
+        binaryEncoding: Bool = false
+    ) {
         self.deviceID = deviceID
         self.handler = handler
         self.onConnect = onConnect
         self.onDisconnect = onDisconnect
+        self.binaryEncoding = binaryEncoding
     }
 
     public func handlerAdded(context: ChannelHandlerContext) {
@@ -35,7 +43,7 @@ public final class TeamChannelHandler: ChannelInboundHandler, @unchecked Sendabl
         }, writer: { [weak channel] bytes in
             guard let channel, channel.isActive else { throw TeamRPCSession.SessionError.channelClosed }
             try await channel.writeAndFlush(channel.allocator.buffer(bytes: bytes)).get()
-        }, onClose: { [weak channel] in
+        }, binaryEncoding: binaryEncoding, onClose: { [weak channel] in
             channel?.close(promise: nil)
         })
         self.session = session

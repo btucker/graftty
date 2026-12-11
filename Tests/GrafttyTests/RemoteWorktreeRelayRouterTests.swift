@@ -92,6 +92,73 @@ struct RemoteWorktreeRelayRouterTests {
         #expect(before.downstreamOwnerID == owner.deviceID)
     }
 
+    @Test("@spec PERF-1.73: When RemoteWorktreeRelayRouter promotes snapshots across repeated projections or single-host updates, the application shall memoize SHA-256 relay aliases and reuse cached promoted rows for unchanged hosts, evicting a host's caches when it disconnects.")
+    func memoizesAliasesAndCachesPromotedRowsPerHost() throws {
+        let hostA = RemoteMac(
+            id: RemoteDeviceID(value: "host-a"),
+            label: "Host A",
+            fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 1, count: 32))
+        )
+        let hostB = RemoteMac(
+            id: RemoteDeviceID(value: "host-b"),
+            label: "Host B",
+            fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 2, count: 32))
+        )
+        let idA = RemoteMacIdentity(hostA)
+        let idB = RemoteMacIdentity(hostB)
+        let router = RemoteWorktreeRelayRouter()
+
+        let rowA = worktree(
+            path: "/repo-a/feature", repositoryID: "/repo-a",
+            layout: .leaf(sessionName: "pane-a", title: "Shell", attentionText: nil, isBusy: false, attentionSource: nil),
+            origin: .init(deviceID: hostA.id, deviceLabel: hostA.label, relayDepth: 0)
+        )
+        let rowB = worktree(
+            path: "/repo-b/main", repositoryID: "/repo-b",
+            layout: .leaf(sessionName: "pane-b", title: "Tests", attentionText: nil, isBusy: false, attentionSource: nil),
+            origin: .init(deviceID: hostB.id, deviceLabel: hostB.label, relayDepth: 0)
+        )
+        let snapshots: [RemoteMacIdentity: [WorktreePanes]] = [idA: [rowA], idB: [rowB]]
+
+        let first = router.promotedWorktrees(snapshots: snapshots, remoteMacs: [hostA, hostB])
+        let initialAliases = router.aliasComputeCount
+        #expect(initialAliases > 0)
+        #expect(router.promotedHostComputeCount == 2)
+
+        // Repeated projections reuse both cached promoted rows and memoized aliases.
+        for _ in 0..<3 {
+            let repeated = router.promotedWorktrees(snapshots: snapshots, remoteMacs: [hostA, hostB])
+            #expect(repeated == first)
+        }
+        #expect(router.aliasComputeCount == initialAliases)
+        #expect(router.promotedHostComputeCount == 2)
+
+        // Single-host delta updates only hostA, reuses memoized aliases, and does not touch hostB.
+        let updatedRowA = worktree(
+            path: "/repo-a/feature", repositoryID: "/repo-a",
+            layout: .leaf(sessionName: "pane-a", title: "Shell", attentionText: "Needs input", isBusy: false, attentionSource: .userNotify),
+            origin: .init(deviceID: hostA.id, deviceLabel: hostA.label, relayDepth: 0)
+        )
+        router.updateRoutes(for: hostA, snapshot: [updatedRowA])
+        #expect(router.promotedHostComputeCount == 3)
+        #expect(router.aliasComputeCount == initialAliases)
+        let promotedA = try #require(first.first(where: { $0.origin?.deviceID == hostA.id }))
+        let promotedB = try #require(first.first(where: { $0.origin?.deviceID == hostB.id }))
+        #expect(router.resolveWorktree(promotedA.path)?.identity == idA)
+        #expect(router.resolveWorktree(promotedB.path)?.identity == idB)
+
+        // Evicting hostA removes only hostA's routes and alias cache.
+        router.evictHost(idA)
+        #expect(router.resolveWorktree(promotedA.path) == nil)
+        #expect(router.resolveWorktree(promotedB.path)?.identity == idB)
+
+        // Re-promoting hostA after eviction recomputes its aliases and promoted rows.
+        router.updateRoutes(for: hostA, snapshot: [updatedRowA])
+        #expect(router.aliasComputeCount > initialAliases)
+        #expect(router.promotedHostComputeCount == 4)
+        #expect(router.resolveWorktree(promotedA.path)?.identity == idA)
+    }
+
     @Test("@spec REMOTE-13.32: When a paged relay reports checkpoint or grid dimensions, the application shall publish the size callback only after earlier output events have been consumed.", arguments: [false, true])
     func pagedSizeCallbacksFollowQueuedOutput(checkpoint: Bool) async throws {
         let client = RelayWebSocketClient()
@@ -673,6 +740,114 @@ struct RemoteWorktreeRelayRouterTests {
         await stream.close()
     }
 
+    @Test("RelayedTerminalByteStream skips redundant hello and uses supplied displayClientID when hello was bundled")
+    func relayedStreamUsesBundledDisplayClientIDAndSkipsHello() async throws {
+        let client = RelayWebSocketClient()
+        client.didBundleHello = true
+        client.supportsPagedHistory = true
+        let bundledID = DisplayClientID("bundled-relay-mac")
+        let stream = try RelayedPagedTerminalStream(
+            client: client,
+            displayClientID: bundledID,
+            initialGrid: try DisplayGrid(cols: 120, rows: 40),
+            initialVisibility: .hidden
+        )
+        defer { Task { await stream.close() } }
+
+        // Deliver ownership matching the bundled displayClientID — relay must recognize itself as owner.
+        client.deliver(.text(try ownershipFrame(owner: bundledID, cols: 120, rows: 40, epoch: 1)))
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(client.helloClientID() == nil, "Bundled hello must not send a second hello frame")
+
+        await stream.resize(cols: 132, rows: 44)
+        try await waitUntil { client.ownerResizes().count == 1 }
+        #expect(client.ownerResizes().first?.epoch == 1)
+        #expect(client.takeControls().isEmpty)
+    }
+
+    @Test("RelayedPagedEventBuffer circular buffer preserves FIFO order and output batching across wrap-around")
+    func circularRelayBufferPreservesOrderAcrossWrapAround() async {
+        let buffer = RelayedPagedEventBuffer()
+        // Exercise multiple wrap-arounds across the 256-slot limit.
+        for round in 0..<20 {
+            let base = round * 30
+            for i in 0..<30 {
+                let grid = PagedTerminalEvent.grid(cols: UInt16(80 + (base + i) % 100), rows: UInt16(24 + i % 10))
+                #expect(buffer.enqueue(grid) == .accepted)
+            }
+            for i in 0..<30 {
+                let expected = PagedTerminalEvent.grid(cols: UInt16(80 + (base + i) % 100), rows: UInt16(24 + i % 10))
+                #expect(await buffer.next() == expected)
+            }
+        }
+        // Verify tail output batching works when tail wraps around index 0.
+        for i in 0..<20 {
+            #expect(buffer.enqueue(.grid(cols: UInt16(80 + i), rows: 24)) == .accepted)
+        }
+        for i in 0..<15 {
+            #expect(await buffer.next() == .grid(cols: UInt16(80 + i), rows: 24))
+        }
+        // Fill past initial capacity boundary with output frames that coalesce at tail.
+        for _ in 0..<5 {
+            #expect(buffer.enqueue(.output(Data("x".utf8))) == .accepted)
+        }
+        for i in 15..<20 {
+            #expect(await buffer.next() == .grid(cols: UInt16(80 + i), rows: 24))
+        }
+        #expect(await buffer.next() == .output(Data("xxxxx".utf8)))
+        buffer.finish()
+        #expect(await buffer.next() == nil)
+    }
+
+    @Test("RemoteMacsModel.openRelayedPagedTerminal bundles hello, visibility, and resume through RemoteMacConnectionRegistry")
+    func openRelayedPagedTerminalBundlesAttachOptions() async throws {
+        let remote = try makeRemoteMac()
+        let identity = RemoteMacIdentity(remote)
+        let host = RecordingRelayHostLink()
+        let registry = RemoteMacConnectionRegistry(factory: { mac, id in
+            RemoteMacConnectionRegistry.Entry(
+                id: UUID(), identity: id, remoteMac: mac, createdAt: Date(),
+                connection: host, paneEnvironment: .empty
+            )
+        })
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = RemoteMacStore(storeURL: dir.appendingPathComponent("remote-macs.json"))
+        try store.add(remote)
+        let router = RemoteWorktreeRelayRouter()
+        let model = RemoteMacsModel(store: store, connectionRegistry: registry, relayRouter: router)
+        await model.loadSavedRemotes()
+        let row = worktree(
+            path: "/repo/wt",
+            repositoryID: "/repo",
+            layout: .leaf(sessionName: "downstream-pane", title: "sh", attentionText: nil, isBusy: false, attentionSource: nil),
+            origin: nil
+        )
+        let promoted = router.promotedWorktrees(snapshots: [identity: [row]], remoteMacs: [remote])
+        let alias = try #require(promoted.first?.layout?.leaves.first?.sessionName)
+
+        let grid = try DisplayGrid(cols: 120, rows: 40)
+        let resume = TerminalResumeCursor(incarnation: 5, mutationEpoch: 2, lastSeq: 300)
+        let stream = try await model.openRelayedPagedTerminal(
+            alias: alias,
+            initialGrid: grid,
+            visibility: .hidden,
+            resume: resume
+        )
+        let recorded = try #require(await host.lastOpen)
+        #expect(recorded.sessionName == "downstream-pane")
+        #expect(recorded.preferPaged == true)
+        #expect(recorded.initialGrid == grid)
+        #expect(recorded.hello?.kind == .mac)
+        #expect(recorded.hello?.visible == false)
+        #expect(recorded.hello?.cols == 120 && recorded.hello?.rows == 40)
+        #expect(recorded.visibility == .hidden)
+        #expect(recorded.resume == resume)
+        #expect(recorded.passThroughBinaryPaging == true)
+        await stream.close()
+    }
+
     private func makeRemoteMac() throws -> RemoteMac {
         RemoteMac(
             id: RemoteDeviceID(value: "studio-mac"),
@@ -744,6 +919,7 @@ private final class RelayWebSocketClient:
     @unchecked Sendable {
     let supportsWebControlTextFrames = true
     var supportsPagedHistory = false
+    var didBundleHello = false
     private let lock = NSLock()
     private var frames: [Result<WebSocketFrame, Error>] = []
     private var receiveWaiters:
@@ -881,3 +1057,54 @@ private func waitUntil(
 }
 
 private struct RelayWaitTimeout: Error {}
+
+private actor RecordingRelayHostLink: RemoteHostLinkFake {
+    struct RecordedOpen: Sendable {
+        let sessionName: String
+        let preferPaged: Bool
+        let initialGrid: DisplayGrid?
+        let hello: TerminalAttachHello?
+        let visibility: TerminalVisibility?
+        let resume: TerminalResumeCursor?
+        let passThroughBinaryPaging: Bool
+    }
+    var state: RemoteHostConnectionState { .connected }
+    func setOnStateChange(_ handler: (@Sendable (RemoteHostConnectionState) -> Void)?) {}
+    func makePanesStateDriver(originAware _: Bool) -> any PanesStateSubscriptionDriver {
+        fatalError("unused")
+    }
+    func makePaneControlDriver() async throws -> any PaneControlChannelDriver {
+        throw RemoteHostLinkChannelUnavailable()
+    }
+    private(set) var lastOpen: RecordedOpen?
+    func openTerminalClient(sessionName: String, preferPaged: Bool) -> any WebSocketClient & Sendable {
+        openTerminalClient(
+            sessionName: sessionName, preferPaged: preferPaged, initialGrid: nil,
+            hello: nil, visibility: nil, resume: nil, passThroughBinaryPaging: false
+        )
+    }
+    func openTerminalClient(
+        sessionName: String,
+        preferPaged: Bool,
+        initialGrid: DisplayGrid?,
+        hello: TerminalAttachHello?,
+        visibility: TerminalVisibility?,
+        resume: TerminalResumeCursor?,
+        passThroughBinaryPaging: Bool
+    ) -> any WebSocketClient & Sendable {
+        lastOpen = RecordedOpen(
+            sessionName: sessionName,
+            preferPaged: preferPaged,
+            initialGrid: initialGrid,
+            hello: hello,
+            visibility: visibility,
+            resume: resume,
+            passThroughBinaryPaging: passThroughBinaryPaging
+        )
+        let client = RelayWebSocketClient()
+        client.supportsPagedHistory = true
+        client.didBundleHello = (hello != nil)
+        return client
+    }
+    func close() {}
+}

@@ -33,8 +33,8 @@ public final class AgentChatService {
         worktreePath: String, agentID: String, features: AgentChatFeatures
     ) -> AgentChatConnection {
         AgentChatConnection(
-            open: { [weak self] in
-                await self?.open(worktreePath: worktreePath, agentID: agentID, features: features)
+            openResuming: { [weak self] resume in
+                await self?.open(worktreePath: worktreePath, agentID: agentID, features: features, resume: resume)
                     ?? .unavailable("Chat is unavailable on this host.")
             },
             submit: { [weak self] submission in
@@ -69,15 +69,17 @@ public final class AgentChatService {
     }
 
     public func open(
-        worktreePath: String, agentID: String, features: AgentChatFeatures = []
+        worktreePath: String,
+        agentID: String,
+        features: AgentChatFeatures = [],
+        resume: AgentChatResumeCursor? = nil
     ) async -> AgentChatFeed {
         switch await resolve(worktreePath: worktreePath, agentID: agentID) {
         case .unavailable(let reason):
             return .unavailable(reason)
         case .endpoint(let endpoint):
             do {
-                let (snapshot, updates) = try await host.open(endpoint, features: features)
-                return .attached(snapshot, updates)
+                return try await host.openFeed(endpoint, features: features, resume: resume)
             } catch {
                 return .unavailable("Chat could not connect to this agent. The terminal is still available.")
             }
@@ -175,6 +177,6 @@ public final class AgentChatService {
                 ProcessIdentityReader.startTimeMicroseconds(ofPID: record.pid) == $0
             } ?? false
         } ?? false
-        return AgentChatHost.resolveAntigravity(agent: agent, transport: record?.transport, serverIsRunning: running)
+        return AgentChatHost.resolveAntigravity(agent: agent, record: record, serverIsRunning: running)
     }
 }

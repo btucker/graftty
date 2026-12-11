@@ -36,4 +36,22 @@ struct PagedTerminalTests {
             #expect(throws: (any Error).self) { try PagedTerminalEnvelope.parse(encoded) }
         }
     }
+
+    @Test func discriminatorAndDataParsingSkipNonPagingControlFrames() throws {
+        let request = PagedTerminalEnvelope(request: .checkpoint)
+        let wireData = try request.encodedData()
+        #expect(PagedTerminalEnvelope.looksLikePagingFrame(wireData))
+        #expect(try PagedTerminalEnvelope.parse(wireData) == request)
+
+        let nonPagingFrames: [WebControlEnvelope] = [
+            .visibility(.visible),
+            .pause,
+            .streamSync(incarnation: 1, mutationEpoch: 2, seq: 3),
+            .hello(clientID: DisplayClientID("c1"), kind: .mac, role: .interactive, visible: true, cols: 80, rows: 24),
+        ]
+        for frame in nonPagingFrames {
+            let payload = Data(frame.encoded().utf8)
+            #expect(!PagedTerminalEnvelope.looksLikePagingFrame(payload))
+        }
+    }
 }

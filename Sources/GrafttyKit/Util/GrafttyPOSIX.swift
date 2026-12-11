@@ -30,14 +30,33 @@ public enum GrafttyPOSIX {
         var group: gid_t = 0
         return getpeereid(fd, &user, &group) == 0 ? user : nil
         #else
+        return linuxPeerCredentials(fd).map { uid_t($0[1]) }
+        #endif
+    }
+
+    static func peerProcessID(_ fd: Int32) -> pid_t? {
+        #if canImport(Darwin)
+        var pid: pid_t = 0
+        var size = socklen_t(MemoryLayout<pid_t>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, size == socklen_t(MemoryLayout<pid_t>.size) else {
+            return nil
+        }
+        return pid
+        #else
+        return linuxPeerCredentials(fd).map { pid_t(bitPattern: $0[0]) }
+        #endif
+    }
+
+    #if os(Linux)
+    private static func linuxPeerCredentials(_ fd: Int32) -> [UInt32]? {
         // Linux SO_PEERCRED returns pid_t, uid_t, gid_t, each 32 bits.
         var credentials = [UInt32](repeating: 0, count: 3)
         var length = socklen_t(3 * MemoryLayout<UInt32>.size)
         guard getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials, &length) == 0,
               length == 12 else { return nil }
-        return uid_t(credentials[1])
-        #endif
+        return credentials
     }
+    #endif
 
     /// Walk every component with O_NOFOLLOW, including intermediate directories.
     static func openBeneath(directoryFD: Int32, relativePath: String) -> Int32 {
@@ -46,7 +65,7 @@ public enum GrafttyPOSIX {
             errno = EINVAL
             return -1
         }
-        var directory = dup(directoryFD)
+        var directory = fcntl(directoryFD, F_DUPFD_CLOEXEC, 0)
         guard directory >= 0 else { return -1 }
         defer { close(directory) }
         for component in parts.dropLast() {

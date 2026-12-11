@@ -45,6 +45,8 @@ public actor DirectSSHHostServer {
         pagedFactory: PagedTerminalStreamFactory? = nil,
         panesStateSubscribe: @escaping PanesStateChannelHandler.Subscribe,
         panesStateV2Subscribe: PanesStateChannelHandler.Subscribe? = nil,
+        panesStateV2CompressedSubscribe: PanesStateChannelHandler.Subscribe? = nil,
+        panesStateV3Subscribe: PanesStateChannelHandler.V3Subscribe? = nil,
         paneControlMutator: @escaping PaneControlChannelHandler.Mutator,
         worktreeManagementMutator: WorktreeManagementChannelHandler.Mutator? = nil,
         projectSetupMutator: ProjectSetupMutator? = nil,
@@ -52,6 +54,7 @@ public actor DirectSSHHostServer {
         authenticatedSkillMutator: AuthenticatedSkillMutator? = nil,
         chromeTabMutator: ChromeTabChannelHandler.Mutator? = nil,
         chromeTabOnDisconnect: @escaping ChromeTabChannelHandler.OnDisconnect = { _ in },
+        chromeTabRegisterFrameSink: ChromeTabChannelHandler.RegisterFrameSink? = nil,
         agentChatOpener: AgentChatChannelHandler.Opener? = nil,
         displayOwnershipStore: SessionDisplayOwnershipStore,
         sshConnectionRegistry: SSHConnectionRegistry = SSHConnectionRegistry()
@@ -64,12 +67,15 @@ public actor DirectSSHHostServer {
             streamFactory: streamFactory, pagedFactory: pagedFactory,
             panesStateSubscribe: panesStateSubscribe,
             panesStateV2Subscribe: panesStateV2Subscribe ?? panesStateSubscribe,
+            panesStateV2CompressedSubscribe: panesStateV2CompressedSubscribe ?? panesStateV2Subscribe ?? panesStateSubscribe,
+            panesStateV3Subscribe: panesStateV3Subscribe,
             paneControlMutator: paneControlMutator,
             worktreeManagementMutator: worktreeManagementMutator ?? { _ in
                 .error(code: "unavailable", message: "worktree management is unavailable", forceAllowed: false, shortStatus: nil)
             },
             projectSetupMutator: projectSetupMutator, authenticatedPlacementMutator: authenticatedPlacementMutator, authenticatedSkillMutator: authenticatedSkillMutator,
             chromeTabMutator: chromeTabMutator, chromeTabOnDisconnect: chromeTabOnDisconnect,
+            chromeTabRegisterFrameSink: chromeTabRegisterFrameSink,
             agentChatOpener: agentChatOpener,
             ownershipStore: displayOwnershipStore,
             ownershipBroadcaster: DisplayOwnershipBroadcaster(store: displayOwnershipStore),
@@ -117,6 +123,7 @@ public actor DirectSSHHostServer {
         do {
             let channel = try await ServerBootstrap(group: group)
                 .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+                .childChannelOption(ChannelOptions.socketOption(.so_keepalive), value: 1)
                 .childChannelOption(ChannelOptions.tcpOption(.tcp_nodelay), value: 1)
                 .childChannelInitializer(connectionInitializer(connections: connections))
                 .bind(numericOrResolvedHost: host, port: port).get()
@@ -159,10 +166,15 @@ public actor DirectSSHHostServer {
         let initialized = NIOLockedValueBox(false)
         let channel: Channel
         do {
-            channel = try await NIOPipeBootstrap(group: group).channelInitializer { channel in
-                initialized.withLockedValue { $0 = true }
-                return initialize(channel)
-            }.takingOwnershipOfDescriptors(input: reader, output: writer).get()
+            channel = try await NIOPipeBootstrap(group: group)
+                .channelOption(
+                    ChannelOptions.recvAllocator,
+                    value: AdaptiveRecvByteBufferAllocator(minimum: 4096, initial: 65536, maximum: 262144)
+                )
+                .channelInitializer { channel in
+                    initialized.withLockedValue { $0 = true }
+                    return initialize(channel)
+                }.takingOwnershipOfDescriptors(input: reader, output: writer).get()
         } catch {
             // Validation failures retain caller ownership. After initialization,
             // NIO closes the duplicates even if pipeline setup fails.
@@ -178,7 +190,7 @@ public actor DirectSSHHostServer {
 
     private func prepareTransport() -> (MultiThreadedEventLoopGroup, DirectSSHConnections) {
         if let group, let connections { return (group, connections) }
-        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: max(2, min(System.coreCount, 4)))
         let connections = DirectSSHConnections()
         self.group = group
         self.connections = connections
@@ -218,6 +230,7 @@ public actor DirectSSHHostServer {
                 channel: channel, hostKey: key, trustedPeerStore: store,
                 activeRemotePeers: active, peerBox: AuthenticatedPeerBox(),
                 closeTransport: { await session.close() },
+                admitAuthenticated: { connections.authenticate(channel) },
                 onEnrollmentPending: { cancel in
                     // REMOTE-34.2: only a connection whose request waits for a person's answer,
                     // shown or queued behind another, gets the longer wait, and only once,
@@ -297,23 +310,54 @@ private actor DirectSSHSession {
     }
 }
 
-private final class DirectSSHConnections: @unchecked Sendable {
+final class DirectSSHConnections: @unchecked Sendable {
     private let lock = NSLock()
     private var accepting = true
     private var channels: [ObjectIdentifier: Channel] = [:]
+    private var pending: Set<ObjectIdentifier> = []
+    private let maximumPending: Int
+    private let maximumAuthenticated: Int
+
+    init(maximumPending: Int = 32, maximumAuthenticated: Int = 256) {
+        self.maximumPending = maximumPending
+        self.maximumAuthenticated = maximumAuthenticated
+    }
+
     func insert(_ channel: Channel) -> Bool {
         lock.withLock {
-            guard accepting, channels.count < 256 else { return false }
-            channels[ObjectIdentifier(channel)] = channel
+            let id = ObjectIdentifier(channel)
+            guard accepting, pending.count < maximumPending, channels[id] == nil else { return false }
+            pending.insert(id)
+            channels[id] = channel
             return true
         }
     }
-    func remove(_ channel: Channel) { _ = lock.withLock { channels.removeValue(forKey: ObjectIdentifier(channel)) } }
+
+    func authenticate(_ channel: Channel) -> Bool {
+        lock.withLock {
+            let id = ObjectIdentifier(channel)
+            guard accepting, channels[id] != nil else { return false }
+            guard pending.contains(id) else { return true }
+            guard channels.count - pending.count < maximumAuthenticated else { return false }
+            pending.remove(id)
+            return true
+        }
+    }
+
+    func remove(_ channel: Channel) {
+        lock.withLock {
+            let id = ObjectIdentifier(channel)
+            channels[id] = nil
+            pending.remove(id)
+        }
+    }
+
     func stop() -> [Channel] {
         lock.withLock {
             accepting = false
             let result = Array(channels.values)
             channels.removeAll()
+            pending.removeAll()
             return result
         }
     }

@@ -11,7 +11,7 @@ public struct WorktreeListContent: View {
     static let iPadRowLeadingInset: CGFloat = 10
 
     @State private var isAddSheetPresented: Bool = false
-    @State private var pendingDelete: PendingDelete?
+    @State private var pendingDelete: PendingWorktreeDelete?
     @State private var pendingRename: MobileRenameRequest?
     @State private var pendingForceDelete: PendingForceDelete?
     @State private var errorToast: String?
@@ -43,8 +43,8 @@ public struct WorktreeListContent: View {
     /// the same images; a local cache stands in when none is provided.
     @Environment(\.projectIconCache) private var sharedProjectIconCache
     @Environment(\.worktreeDrawingCache) private var sharedWorktreeDrawingCache
-    @State private var localProjectIconCache = ProjectIconCache()
-    @State private var localWorktreeDrawingCache = WorktreeDrawingCache()
+    @State private var localProjectIconCache = ProjectIconCache(diskCacheDirectory: DiskRevisionCache.defaultIconsDirectory)
+    @State private var localWorktreeDrawingCache = WorktreeDrawingCache(diskCacheDirectory: DiskRevisionCache.defaultDrawingsDirectory)
     private var projectIconCache: ProjectIconCache { sharedProjectIconCache ?? localProjectIconCache }
     private var worktreeDrawingCache: WorktreeDrawingCache { sharedWorktreeDrawingCache ?? localWorktreeDrawingCache }
     private var projectIcons: [ProjectIconCache.Key: Data] { projectIconCache.icons }
@@ -84,41 +84,18 @@ public struct WorktreeListContent: View {
         var id: String { MergedWorktreeList.identity(worktree) + "\u{0}" + item.id }
     }
 
-    private struct PendingDelete: Identifiable, Equatable {
-        let id = UUID()
-        let worktree: WorktreePanes
-        let action: WorktreePickerSwipeAction
-    }
-
-    /// Presents the delete or dismiss confirmation from the row or tile that asked,
-    /// so its popover points at that worktree on iPad and iOS 26 (IOS-13.29).
-    private struct DeleteConfirmation: ViewModifier {
-        @Binding var pending: PendingDelete?
-        let worktree: WorktreePanes
-        let perform: (PendingDelete) -> Void
-
-        func body(content: Content) -> some View {
-            content.confirmationDialog(
-                pending?.action.dialogTitle ?? "",
-                isPresented: Binding(
-                    get: { MergedWorktreeList.isSameWorktree(pending?.worktree, worktree) },
-                    set: { if !$0, MergedWorktreeList.isSameWorktree(pending?.worktree, worktree) { pending = nil } }
-                ),
-                titleVisibility: .visible,
-                presenting: pending
-            ) { request in
-                Button(request.action.buttonLabel, role: .destructive) { perform(request) }
-                Button("Cancel", role: .cancel) { }
-            } message: { request in
-                Text(request.action.dialogBody)
-            }
-        }
-    }
-
-    private func deleteConfirmation(_ wt: WorktreePanes) -> DeleteConfirmation {
-        DeleteConfirmation(pending: $pendingDelete, worktree: wt) { request in
+    private func deleteConfirmation(_ wt: WorktreePanes, anchor: PendingWorktreeDelete.Anchor) -> WorktreeDeleteConfirmation {
+        WorktreeDeleteConfirmation(pending: $pendingDelete, worktree: wt, anchor: anchor) { request in
             Task { await performDelete(worktree: request.worktree, force: false) }
         }
+    }
+
+    private func requestDelete(_ wt: WorktreePanes, action: WorktreePickerSwipeAction, hasRemoveButton: Bool) {
+        pendingDelete = PendingWorktreeDelete(
+            worktree: wt,
+            action: action,
+            anchor: PendingWorktreeDelete.anchor(for: wt, hasRemoveButton: hasRemoveButton)
+        )
     }
 
     private struct DeleteRequestContext {
@@ -345,16 +322,19 @@ public struct WorktreeListContent: View {
         }
         .onChange(of: navigation.query) { _, query in
             closeReport()
+            pendingDelete = nil
             if !query.isEmpty { expandedPinnedPile = nil }
         }
         .onChange(of: navigation.selectedProjectID) { _, _ in
             closeReport()
+            pendingDelete = nil
             expandedPinnedPile = nil
         }
         .onDisappear {
             session.supersedeOpens(keepingCreations: true)
             errorToastTask?.cancel()
             closeReport()
+            pendingDelete = nil
         }
         .environment(\.editMode, $listEditMode)
     }
@@ -501,14 +481,18 @@ public struct WorktreeListContent: View {
         Self.loadDrawings(rows.filter { feed.state.hostID(for: $0).map(feed.state.isLive) == true },
                           into: worktreeDrawingCache) { worktree, revision in
             guard let host = feed.host(for: worktree) else { return nil }
-            return await Self.fetchIcon(.worktreeIcon(worktreeID: worktree.path, revision: revision),
-                                        using: feed.provider(for: host, wake: .never))
+            return await Self.fetchWorktreeDrawing(
+                worktreeID: worktree.path,
+                revision: revision,
+                using: feed.provider(for: host, wake: .never)
+            )
         }
     }
 
     private func rowsChanged() {
         let list = feed.state.rows
         if let reportWorktreeID, !list.contains(where: { MergedWorktreeList.identity($0) == reportWorktreeID }) { closeReport() }
+        pendingDelete = PendingWorktreeDelete.reconciled(pendingDelete, in: list)
         syncNavigation()
         if let created = worktreeCreation.takeReadySelection(in: list, generation: selectionIntentGeneration) {
             rememberWorktree(created)
@@ -1184,14 +1168,14 @@ public struct WorktreeListContent: View {
                 // A tile has no swipe, so the row's swipe action lives here.
                 if let action = WorktreePickerGrouping.swipeAction(for: wt) {
                     Button(role: .destructive) {
-                        pendingDelete = PendingDelete(worktree: wt, action: action)
+                        requestDelete(wt, action: action, hasRemoveButton: false)
                     } label: {
                         Label(action.buttonLabel, systemImage: action == .dismiss ? "eye.slash" : "trash")
                     }
                 }
             }
             .modifier(reportPopover(wt, context: context))
-            .modifier(deleteConfirmation(wt))
+            .modifier(deleteConfirmation(wt, anchor: .row))
             .pinnedTileAccessibility(name: row.relativeName, host: host, state: state, isSelected: isSelected(wt), open: open)
             .accessibilityValue(opening ? "Opening" : "")
             .id(row.id)
@@ -1259,7 +1243,8 @@ public struct WorktreeListContent: View {
                     .compactMap { $0 }.joined(separator: " · ")
                 : nil,
             onReport: { showReport(wt) },
-            onRemove: { pendingDelete = PendingDelete(worktree: wt, action: .delete) },
+            onRemove: { requestDelete(wt, action: .delete, hasRemoveButton: true) },
+            removeConfirmation: deleteConfirmation(wt, anchor: .removeButton),
             onRename: row.availability == .reachable ? { rename(wt) } : nil,
             onDismissRequest: { dismissRequest(wt) },
             onSelectAgent: { logo in
@@ -1268,7 +1253,7 @@ public struct WorktreeListContent: View {
             }
         )
         .modifier(reportPopover(wt, context: context))
-        .modifier(deleteConfirmation(wt))
+        .modifier(deleteConfirmation(wt, anchor: .row))
         .id(wt.sidebar?.id ?? wt.path)
         .background(GeometryReader { geometry in
             let frame = geometry.frame(in: .named(worktreeScrollSpace))
@@ -1278,12 +1263,16 @@ public struct WorktreeListContent: View {
             ])
         })
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if let action = WorktreePickerGrouping.swipeAction(for: wt) {
-                Button(role: .destructive) {
-                    pendingDelete = PendingDelete(worktree: wt, action: action)
+            if !isOpening(wt), let action = WorktreePickerGrouping.swipeAction(for: wt) {
+                // Avoid `role: .destructive` here: UIKit treats a destructive swipe
+                // action as an immediate row deletion and dismisses the confirmation
+                // popover as the swipe closes (IOS-13.37).
+                Button {
+                    requestDelete(wt, action: action, hasRemoveButton: true)
                 } label: {
                     Label(action.buttonLabel, systemImage: action == .dismiss ? "eye.slash" : "trash")
                 }
+                .tint(.red)
             }
         }
     }
@@ -1586,6 +1575,77 @@ public struct WorktreeListContent: View {
         }
     }
 
+}
+
+struct PendingWorktreeDelete: Equatable {
+    enum Anchor: Equatable {
+        case row
+        case removeButton
+    }
+
+    let worktree: WorktreePanes
+    let action: WorktreePickerSwipeAction
+    let anchor: Anchor
+
+    static func anchor(for worktree: WorktreePanes, hasRemoveButton: Bool) -> Anchor {
+        hasRemoveButton && SidebarMergedWorktreeRemoval.isAvailable(
+            prState: worktree.prBadge?.state,
+            isMainCheckout: worktree.isMainCheckout,
+            state: worktree.state
+        ) ? .removeButton : .row
+    }
+
+    /// Clears a pending confirmation whose row vanished, changed swipe action,
+    /// or lost its trailing remove button, so `isHoldingRows` cannot stay stuck.
+    static func reconciled(_ pending: Self?, in rows: [WorktreePanes]) -> Self? {
+        guard let pending,
+              let current = rows.first(where: { MergedWorktreeList.isSameWorktree(pending.worktree, $0) }),
+              WorktreePickerGrouping.swipeAction(for: current) == pending.action else {
+            return nil
+        }
+        if pending.anchor == .removeButton {
+            let keepsRemoveButton = current.sidebar?.isPinned != true
+                && SidebarMergedWorktreeRemoval.isAvailable(
+                    prState: current.prBadge?.state,
+                    isMainCheckout: current.isMainCheckout,
+                    state: current.state
+                )
+            guard keepsRemoveButton else { return nil }
+        }
+        return pending
+    }
+}
+
+/// Presents the delete or dismiss confirmation from the row, tile, or merged
+/// trash icon that owns it, so its popover points at the right target on iPad
+/// and iOS 26 (IOS-13.29, IOS-13.36).
+struct WorktreeDeleteConfirmation: ViewModifier {
+    @Binding var pending: PendingWorktreeDelete?
+    let worktree: WorktreePanes
+    let anchor: PendingWorktreeDelete.Anchor
+    let perform: (PendingWorktreeDelete) -> Void
+
+    private var isPresented: Bool {
+        pending?.anchor == anchor && MergedWorktreeList.isSameWorktree(pending?.worktree, worktree)
+    }
+
+    func body(content: Content) -> some View {
+        let presented = isPresented ? pending : nil
+        content.confirmationDialog(
+            presented?.action.dialogTitle ?? "",
+            isPresented: Binding(
+                get: { isPresented },
+                set: { if !$0, isPresented { pending = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: presented
+        ) { request in
+            Button(request.action.buttonLabel, role: .destructive) { perform(request) }
+            Button("Cancel", role: .cancel) { }
+        } message: { request in
+            Text(request.action.dialogBody)
+        }
+    }
 }
 
 #endif

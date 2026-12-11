@@ -1,3 +1,4 @@
+import GrafttyProtocol
 import UniformTypeIdentifiers
 import WebKit
 
@@ -5,6 +6,33 @@ import WebKit
 @MainActor
 public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
     private static let documentURL = URL(string: "graftty-preview://snapshot/document")!
+    private static let markdownURL = URL(string: "graftty-preview://snapshot/markdown")!
+    private var loadedDocumentURL: URL?
+    private var installedSyntaxHighlighting = false
+
+    private static let syntaxHighlighting: WKUserScript? = {
+        guard let url = CommandUIResourceBundle.bundle?.url(forResource: "highlight.min", withExtension: "js"),
+              let library = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        let source = """
+        (() => {
+            if (location.href.split("#", 1)[0] !== "\(markdownURL.absoluteString)") return;
+            const blocks = document.querySelectorAll('pre > code[class^="language-"]');
+            if (!blocks.length) return;
+            \(library)
+            // Explicit language tags keep rendering predictable. Bound the work on large files.
+            let remaining = 512 * 1024;
+            for (const block of blocks) {
+                const language = block.className.slice("language-".length).toLowerCase();
+                if (!hljs.getLanguage(language)) continue;
+                const code = block.textContent;
+                if (code.length > 64 * 1024 || code.length > remaining) continue;
+                remaining -= code.length;
+                block.innerHTML = hljs.highlight(code, { language }).value;
+            }
+        })();
+        """
+        return WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
+    }()
 
     private static func mimeType(for url: URL) -> String? {
         guard url.isFileURL, let type = UTType(filenameExtension: url.pathExtension) else { return nil }
@@ -18,6 +46,12 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
     }
 
     public static func rendersHTML(_ url: URL) -> Bool { mimeType(for: url) == "text/html" }
+
+    public static func rendersMarkdown(_ url: URL) -> Bool {
+        url.isFileURL && ["md", "markdown", "mdown", "mkd", "mkdn"].contains(url.pathExtension.lowercased())
+    }
+
+    public static func rendersRichText(_ url: URL) -> Bool { rendersMarkdown(url) || rendersHTML(url) }
 
     private init() {
         let configuration = WKWebViewConfiguration()
@@ -42,16 +76,34 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
         #endif
     }
 
-    public static func displaying(_ url: URL, reusing existing: SelectableFilePreview? = nil) -> SelectableFilePreview? {
-        guard let mime = mimeType(for: url), let bytes = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
-        let document = documentURL
+    public static func displaying(_ url: URL, markdownTheme: GhosttyThemeColors = .fallback,
+                                  reusing existing: SelectableFilePreview? = nil) -> SelectableFilePreview? {
+        let isMarkdown = rendersMarkdown(url)
+        guard let mime = isMarkdown ? "text/html" : mimeType(for: url),
+              let bytes = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+        let contents: Data
+        let contentType: String
+        if isMarkdown {
+            guard let html = MarkdownPreview.document(from: bytes, theme: markdownTheme) else { return nil }
+            contents = html
+            contentType = "text/html; charset=utf-8"
+        } else {
+            contents = bytes
+            contentType = String(data: bytes, encoding: .utf8) == nil ? mime : mime + "; charset=utf-8"
+        }
+        let document = isMarkdown ? markdownURL : documentURL
         let response = HTTPURLResponse(url: document, statusCode: 200, httpVersion: nil, headerFields: [
-            "Content-Type": String(data: bytes, encoding: .utf8) == nil ? mime : mime + "; charset=utf-8",
+            "Content-Type": contentType,
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; base-uri 'none'; form-action 'none'",
             "X-DNS-Prefetch-Control": "off"
         ])!
         let view = existing ?? SelectableFilePreview()
-        view.loadSimulatedRequest(URLRequest(url: document), response: response, responseData: bytes)
+        if isMarkdown, !view.installedSyntaxHighlighting, let syntaxHighlighting {
+            view.configuration.userContentController.addUserScript(syntaxHighlighting)
+            view.installedSyntaxHighlighting = true
+        }
+        view.loadedDocumentURL = document
+        view.loadSimulatedRequest(URLRequest(url: document), response: response, responseData: contents)
         return view
     }
 
@@ -61,6 +113,11 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
                         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         // Allow the initial document and its fragment links. A preview is not a browser.
         let url = navigationAction.request.url?.absoluteString.components(separatedBy: "#").first
-        decisionHandler(navigationAction.targetFrame?.isMainFrame == true && url == Self.documentURL.absoluteString ? .allow : .cancel)
+        guard let loadedDocumentURL, navigationAction.targetFrame?.isMainFrame == true,
+              url == loadedDocumentURL.absoluteString else {
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
     }
 }

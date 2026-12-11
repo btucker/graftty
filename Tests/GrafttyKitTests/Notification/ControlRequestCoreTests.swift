@@ -447,4 +447,25 @@ struct ControlRequestCoreTests {
             sessionID: "c", paneSessionName: pane, stopHookActive: true, subagentsRunning: true), platform: platform)
         #expect(platform.subagentsRunning == [false, false, true])
     }
+
+    @Test("no-op PostToolUse hooks preserve persistenceRevision and skip stateDidChange")
+    func noOpPostToolUseSkipsStateDidChange() async throws {
+        let platform = try RecordingPlatform()
+        let pane = platform.paneSession
+        // First PostToolUse records initial progress timestamp and mutates state once.
+        _ = await ControlRequestCore.handleRequest(.teamHook(
+            callerWorktree: "/repo", callerAgentID: "codex-a", runtime: .codex,
+            event: .postToolUse, sessionID: "s", paneSessionName: pane
+        ), platform: platform)
+        let changesAfterFirst = platform.stateChanges
+        let revisionAfterFirst = platform.state.persistenceRevision
+
+        // Subsequent PostToolUse with no stop/attention change must be a pure no-op.
+        _ = await ControlRequestCore.handleRequest(.teamHook(
+            callerWorktree: "/repo", callerAgentID: "codex-a", runtime: .codex,
+            event: .postToolUse, sessionID: "s", paneSessionName: pane
+        ), platform: platform)
+        #expect(platform.state.persistenceRevision == revisionAfterFirst)
+        #expect(platform.stateChanges == changesAfterFirst)
+    }
 }

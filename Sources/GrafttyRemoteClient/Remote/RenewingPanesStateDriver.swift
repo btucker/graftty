@@ -5,7 +5,7 @@ import NIOConcurrencyHelpers
 /// Keeps one observable store across pane-only channel renewals. Each generation
 /// has its own store and queue. Its drain must finish before the next generation
 /// can publish, so late frames and closes cannot affect the replacement.
-final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnapshotProviding, @unchecked Sendable {
+final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnapshotProviding, PanesStateRevisionProviding, PanesStateV3SessionControlling, PanesStateResourcesConfigurable, @unchecked Sendable {
     typealias MakeFeed = @Sendable (AsyncStream<PanesStateMessage>.Continuation) async throws -> WorktreePanesStore
 
     private struct Feed: Sendable {
@@ -14,7 +14,7 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
     }
 
     private enum Outcome: Sendable { case renew, ended, cancelled }
-    private enum HealthError: Error { case renewalDue, initialSnapshotTimedOut, channelClosed }
+    private enum HealthError: Error { case renewalDue, initialSnapshotTimedOut, channelClosed, keepaliveTimedOut }
 
     private let health: PanesStateHealthPolicy
     private let makeFeed: MakeFeed
@@ -25,10 +25,14 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
     private var task: Task<Void, Never>?
     private var activeStore: WorktreePanesStore?
     private var onSnapshot: PanesStateChannelClient.OnSnapshot = { _ in }
+    private var onResources: PanesStateChannelClient.OnResources = { _ in }
     private var onClosed: PanesStateChannelClient.OnClosed = { _ in }
     private var sidebar: SidebarSnapshot?
+    private var revision: String?
+    private var latestDirectDeviceIDs: [RemoteDeviceID]?
 
     var sidebarSnapshot: SidebarSnapshot? { lock.withLock { sidebar } }
+    var currentRevision: String? { lock.withLock { revision } }
     var observedCloseReason: String? {
         lock.withLock { stopReason ?? (replacingFeed ? nil : activeStore?.observedCloseReason) }
     }
@@ -41,6 +45,18 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
     func setCallbacks(onSnapshot: @escaping PanesStateChannelClient.OnSnapshot,
                       onClosed: @escaping PanesStateChannelClient.OnClosed) {
         lock.withLock { self.onSnapshot = onSnapshot; self.onClosed = onClosed }
+    }
+
+    func setOnResources(_ onResources: @escaping PanesStateChannelClient.OnResources) {
+        lock.withLock { self.onResources = onResources }
+    }
+
+    func updateDirectDeviceIDs(_ ids: [RemoteDeviceID]) async {
+        let store = lock.withLock { () -> WorktreePanesStore? in
+            latestDirectDeviceIDs = ids
+            return activeStore
+        }
+        await store?.updateDirectDeviceIDs(ids)
     }
 
     func open() async throws {
@@ -81,13 +97,16 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
         let (frames, continuation) = AsyncStream<PanesStateMessage>.makeStream()
         do {
             let store = try await makeFeed(continuation)
-            let accepted = lock.withLock {
-                guard stopReason == nil, !Task.isCancelled else { return false }
+            let (accepted, replayDirectIDs) = lock.withLock { () -> (Bool, [RemoteDeviceID]?) in
+                guard stopReason == nil, !Task.isCancelled else { return (false, nil) }
                 activeStore = store
                 replacingFeed = false
-                return true
+                return (true, latestDirectDeviceIDs)
             }
             guard accepted else { await store.unsubscribe(); throw CancellationError() }
+            if let replayDirectIDs {
+                await store.updateDirectDeviceIDs(replayDirectIDs)
+            }
             return Feed(store: store, frames: frames)
         } catch { continuation.finish(); throw error }
     }
@@ -101,7 +120,8 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
             case .timedOut: throw HealthError.initialSnapshotTimedOut
             }
             while !Task.isCancelled {
-                let outcome = await relayUntilRenewal(feed)
+                let usesKeepalive = await feed.store.supportsKeepalive
+                let outcome = await relay(feed, usesKeepalive: usesKeepalive)
                 // The old drain has finished, including any awaited owner
                 // callback. Close its channel before installing another.
                 if case .renew = outcome {
@@ -124,32 +144,69 @@ final class RenewingPanesStateDriver: PanesStateSubscriptionDriver, SidebarSnaps
         }
     }
 
-    private func relayUntilRenewal(_ feed: Feed) async -> Outcome {
+    private func relay(_ feed: Feed, usesKeepalive: Bool) async -> Outcome {
         await withTaskGroup(of: Outcome.self) { group in
             group.addTask {
                 for await frame in feed.frames {
                     guard !Task.isCancelled else { return .cancelled }
                     switch frame {
-                    case .snapshot(let rows, let sidebar):
+                    case let .snapshot(rows, sidebar, rev):
                         let callback = self.lock.withLock { () -> PanesStateChannelClient.OnSnapshot? in
                             guard self.stopReason == nil else { return nil }
                             self.sidebar = sidebar
+                            self.revision = rev
                             return self.onSnapshot
                         }
                         guard let callback else { return .cancelled }
                         await callback(rows)
+                    case .resources(let sample):
+                        let callback = self.lock.withLock { () -> PanesStateChannelClient.OnResources? in
+                            guard self.stopReason == nil else { return nil }
+                            if var current = self.sidebar {
+                                current.hostResources = sample.isValid ? sample : nil
+                                self.sidebar = current
+                            }
+                            return self.onResources
+                        }
+                        guard let callback else { return .cancelled }
+                        await callback(sample)
+                    case .ping, .pong, .hello, .delta, .resyncRequired:
+                        break
                     }
                 }
                 return .ended
             }
-            group.addTask {
-                do {
-                    try await SSHReplyWaiter<Void>().wait(
-                        scheduleTimeout: self.health.renewal.schedule,
-                        timeoutError: HealthError.renewalDue, onAbort: {}, start: {})
-                    return .renew
-                } catch HealthError.renewalDue { return .renew }
-                catch { return .cancelled }
+            if usesKeepalive {
+                // Keep the compressed channel alive with 15-byte ping/pong probes
+                // instead of tearing down and re-downloading full snapshots every 60s.
+                group.addTask {
+                    while !Task.isCancelled {
+                        do {
+                            try await SSHReplyWaiter<Void>().wait(
+                                scheduleTimeout: self.health.keepalive.schedule,
+                                timeoutError: HealthError.renewalDue, onAbort: {}, start: {})
+                        } catch HealthError.renewalDue {
+                            do {
+                                try await feed.store.ping(deadline: self.health.keepaliveReply)
+                            } catch {
+                                return .ended
+                            }
+                        } catch {
+                            return .cancelled
+                        }
+                    }
+                    return .cancelled
+                }
+            } else {
+                group.addTask {
+                    do {
+                        try await SSHReplyWaiter<Void>().wait(
+                            scheduleTimeout: self.health.renewal.schedule,
+                            timeoutError: HealthError.renewalDue, onAbort: {}, start: {})
+                        return .renew
+                    } catch HealthError.renewalDue { return .renew }
+                    catch { return .cancelled }
+                }
             }
             let outcome = await group.next() ?? .cancelled
             group.cancelAll()

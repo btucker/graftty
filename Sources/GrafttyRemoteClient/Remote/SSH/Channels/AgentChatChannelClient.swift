@@ -12,11 +12,21 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     static let unsupported = "Chat is not available from the host that runs this agent. The terminal is still available."
     static let unreachable = "Chat could not reach the host that runs this agent. The terminal is still available."
 
+    // Snapshots and resume replies can contain hundreds of conversation rows.
+    private static let maximumResponseBytes = WireCompression.defaultMaximumOutputBytes
+    private static let maximumUpdateBytes = 8 << 20
+
     private enum ClientError: Error { case closed, rejected, timedOut }
 
-    private let channel: SubsystemChannel
+    private let parentChannel: Channel
+    private let parentHandler: NIOSSHHandler
+    private let subsystemReplyTimeout: Duration
     private let deadline: ReplyDeadline
+    private let preferV2: @Sendable () -> Bool
+    private let onV2Outcome: (@Sendable (Bool) -> Void)?
     private let lock = NIOLock()
+    private var activeChannel: SubsystemChannel?
+    private var closed = false
     private var pending: [String: SSHReplyWaiter<AgentChatServerMessage>] = [:]
     private var supportsSteering = false
     private var updates: AsyncStream<AgentChatUpdate>.Continuation?
@@ -26,11 +36,38 @@ public final class AgentChatChannelClient: @unchecked Sendable {
                   subsystemReplyTimeout: timeout, deadline: .after(timeout))
     }
 
+    init(
+        parentChannel: Channel,
+        parentHandler: NIOSSHHandler,
+        timeout: Duration = .seconds(30),
+        preferV2: @escaping @Sendable () -> Bool,
+        onV2Outcome: (@Sendable (Bool) -> Void)?
+    ) {
+        self.parentChannel = parentChannel
+        self.parentHandler = parentHandler
+        self.subsystemReplyTimeout = timeout
+        self.deadline = .after(timeout)
+        self.preferV2 = preferV2
+        self.onV2Outcome = onV2Outcome
+    }
+
     init(parentChannel: Channel, parentHandler: NIOSSHHandler, subsystemReplyTimeout: Duration, deadline: ReplyDeadline) {
-        channel = SubsystemChannel(
+        self.parentChannel = parentChannel
+        self.parentHandler = parentHandler
+        self.subsystemReplyTimeout = subsystemReplyTimeout
+        self.deadline = deadline
+        self.preferV2 = { true }
+        self.onV2Outcome = nil
+    }
+
+    private func makeChannel(subsystem: String, compressed: Bool) -> SubsystemChannel {
+        SubsystemChannel(
             parentChannel: parentChannel,
             parentHandler: parentHandler,
-            subsystem: SSHChannelTypeNames.agentChat,
+            subsystem: subsystem,
+            maximumBufferSize: Self.maximumResponseBytes + 16,
+            compressed: compressed,
+            maxDecompressedBytes: Self.maximumResponseBytes,
             // A failed open must not take the whole link down with it.
             closeParentOnOpenTimeout: false,
             reply: .acknowledged(timeout: subsystemReplyTimeout),
@@ -38,39 +75,98 @@ public final class AgentChatChannelClient: @unchecked Sendable {
                 closed: ClientError.closed, rejected: ClientError.rejected, timedOut: ClientError.timedOut
             )
         )
-        self.deadline = deadline
     }
 
-    /// Attaches to the tab's conversation. The channel closes when the
-    /// returned stream is no longer read.
-    public func open(worktreePath: String, agentID: String) async -> AgentChatFeed {
-        let (stream, continuation) = AsyncStream<AgentChatUpdate>.makeStream()
-        lock.withLock { updates = continuation }
-        do {
-            try await channel.open(
-                onFrame: { [self] bytes in receive(bytes) },
-                onError: { [weak self] _ in self?.close() },
-                onClose: { [weak self] in self?.channelClosed() }
-            )
-        } catch ClientError.rejected {
-            return .unavailable(Self.unsupported)
-        } catch {
+    /// Attaches to the tab's conversation. Negotiates `agent-chat-v2` (compressed)
+    /// and falls back transparently to `agent-chat-v1` on older hosts. When `resume`
+    /// is supplied, sends `sinceSequence` + `binding` so compatible hosts replay only
+    /// missed updates; older hosts ignore those fields and return a full snapshot.
+    public func open(
+        worktreePath: String,
+        agentID: String,
+        resume: AgentChatResumeCursor? = nil
+    ) async -> AgentChatFeed {
+        var openedV2 = false
+        if preferV2() {
+            do {
+                try await openChannel(subsystem: SSHChannelTypeNames.agentChatV2, compressed: true)
+                onV2Outcome?(true)
+                openedV2 = true
+            } catch ClientError.rejected {
+                onV2Outcome?(false)
+            } catch {
+                return .unavailable(Self.unreachable)
+            }
+        }
+        if !openedV2 {
+            do {
+                try await openChannel(subsystem: SSHChannelTypeNames.agentChat, compressed: false)
+            } catch ClientError.rejected {
+                return .unavailable(Self.unsupported)
+            } catch {
+                return .unavailable(Self.unreachable)
+            }
+        }
+        let (stream, continuation) = AsyncStream<AgentChatUpdate>.makeStream(bufferingPolicy: .bufferingOldest(8))
+        let accepted = lock.withLock { () -> Bool in
+            guard !closed, activeChannel != nil else { return false }
+            updates = continuation
+            return true
+        }
+        guard accepted else {
+            continuation.finish()
             return .unavailable(Self.unreachable)
         }
         continuation.onTermination = { [weak self] _ in self?.close() }
         let reply = try? await request("open", .open(
-            worktreePath: worktreePath, agentID: agentID, features: AgentChatFeatures([.terminalDraft, .midTurnSteering]).names
+            worktreePath: worktreePath,
+            agentID: agentID,
+            features: AgentChatFeatures([.terminalDraft, .midTurnSteering]).names,
+            sinceSequence: resume?.sinceSequence,
+            binding: resume?.binding,
+            sessionToken: resume?.sessionToken
         ))
         switch reply {
         case .snapshot(let snapshot):
             lock.withLock { supportsSteering = snapshot.queuedMessages != nil }
             return .attached(snapshot, stream)
+        case .resumed(let binding, let sequence, let missed, let token):
+            lock.withLock { supportsSteering = resume?.supportsSteering == true }
+            return .resumed(binding, sequence: sequence, missed, stream, sessionToken: token)
         case .unavailable(let reason):
             close()
             return .unavailable(reason)
         default:
             close()
             return .unavailable(Self.unreachable)
+        }
+    }
+
+    private func openChannel(subsystem: String, compressed: Bool) async throws {
+        let candidate = makeChannel(subsystem: subsystem, compressed: compressed)
+        guard lock.withLock({ guard !closed else { return false }; activeChannel = candidate; return true }) else {
+            throw ClientError.closed
+        }
+        do {
+            try await candidate.open(
+                onFrame: { [self] bytes in receive(bytes) },
+                onError: { [weak self] _ in
+                    guard let self else { return }
+                    if self.lock.withLock({ self.activeChannel === candidate }) { self.close() }
+                },
+                onClose: { [weak self] in
+                    guard let self else { return }
+                    if self.lock.withLock({ self.activeChannel === candidate }) { self.channelClosed() }
+                }
+            )
+        } catch {
+            // Clear activeChannel before closing so a rejected V2 candidate's
+            // onClose callback cannot tear down the subsequent V1 fallback.
+            lock.withLock {
+                if activeChannel === candidate { activeChannel = nil }
+            }
+            candidate.close()
+            throw error
         }
     }
 
@@ -133,7 +229,12 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     }
 
     public func close() {
-        channel.close()
+        let channel = lock.withLock { () -> SubsystemChannel? in
+            closed = true
+            defer { activeChannel = nil }
+            return activeChannel
+        }
+        channel?.close()
         channelClosed()
     }
 
@@ -142,7 +243,8 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         _ key: String, _ message: AgentChatClientMessage, onWritten: @escaping @Sendable () -> Void = {}
     ) async throws -> AgentChatServerMessage {
         let body = try JSONEncoder.shared.encode(message)
-        guard body.count <= AgentChatClientMessage.maximumEncodedBytes, let child = channel.channel else {
+        guard body.count <= AgentChatClientMessage.maximumEncodedBytes,
+              let child = lock.withLock({ activeChannel?.channel }) else {
             throw ClientError.closed
         }
         let waiter = SSHReplyWaiter<AgentChatServerMessage>()
@@ -176,9 +278,15 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         let key: String
         switch message {
         case .update(let update):
-            lock.withLock { updates }?.yield(update)
+            guard bytes.count <= Self.maximumUpdateBytes else {
+                close()
+                return
+            }
+            if case .dropped = lock.withLock({ updates })?.yield(update) {
+                close()
+            }
             return
-        case .snapshot, .unavailable: key = "open"
+        case .snapshot, .resumed, .unavailable: key = "open"
         case .submitted(let submissionID, _): key = "submit:\(submissionID)"
         case .answered(let requestID, _): key = "answer:\(requestID)"
         case .queueUpdated(let submissionID, _): key = "queue:\(submissionID)"
@@ -218,7 +326,7 @@ extension AgentChatConnection {
     ) -> AgentChatConnection {
         let current = NIOLockedValueBox<AgentChatChannelClient?>(nil)
         return AgentChatConnection(
-            open: {
+            openResuming: { resume in
                 guard let client = try? await makeClient() else {
                     return .unavailable(AgentChatChannelClient.unreachable)
                 }
@@ -226,7 +334,7 @@ extension AgentChatConnection {
                     defer { earlier = client }
                     return earlier
                 }?.close()
-                return await client.open(worktreePath: worktreePath, agentID: agentID)
+                return await client.open(worktreePath: worktreePath, agentID: agentID, resume: resume)
             },
             submit: { submission in
                 await current.withLockedValue { $0 }?.submit(submission) ?? .rejected(.unavailable)

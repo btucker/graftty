@@ -161,6 +161,34 @@ public struct WorktreeBrief: Codable, Sendable, Hashable {
         return result
     }
 
+    /// Removes host-internal deduplication and diff-baseline state before wire serialization.
+    public func strippingHostInternalState() -> WorktreeBrief {
+        var copy = self
+        copy.historyReceipts = nil
+        copy.lastCodeChurn = nil
+        copy.groupUpdatedAt = nil
+        return copy
+    }
+
+    /// Sidebar-essential hot projection for `panes-state-v3`: retains headline,
+    /// context, current status, next step, and decisions while omitting cold
+    /// checkpoint history, purpose changes, and host-internal deduplication state.
+    public func hotWireProjection() -> WorktreeBrief {
+        var copy = strippingHostInternalState()
+        copy.history = []
+        copy.purposeChanges = nil
+        return copy
+    }
+
+    /// Re-attaches cold checkpoint history and purpose changes fetched on demand.
+    /// Replaces cold fields authoritatively so re-applying a newer detail clears removed entries.
+    public func applyingColdDetail(history: [Checkpoint]?, purposeChanges: [PurposeChange]?) -> WorktreeBrief {
+        var copy = self
+        copy.history = history ?? []
+        copy.purposeChanges = purposeChanges
+        return copy
+    }
+
     private mutating func recordHistory(_ recap: AttentionRecap, at timestamp: Double,
                                         purposeChanged: Bool, boundary: Date?, receiptID: UUID? = nil,
                                         agentID: String? = nil, codeChurn: CodeChurn? = nil) {

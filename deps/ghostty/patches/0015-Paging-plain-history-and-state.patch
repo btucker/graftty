@@ -1,0 +1,283 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ben Tucker <ben@btucker.net>
+Date: Wed, 9 Dec 2026 12:01:54 -0600
+Subject: Paging: plain history and state
+
+
+diff --git a/include/ghostty.h b/include/ghostty.h
+index 67fbfd74690fa315633e2ae4cd0c6953217990ad..a9c7b6432f9504ad055793edfda8fdd87764bea2 100644
+--- a/include/ghostty.h
++++ b/include/ghostty.h
+@@ -471,6 +471,18 @@ typedef struct {
+   uintptr_t text_len;
+ } ghostty_text_s;
+ 
++typedef struct {
++  uint64_t total_rows;
++  uint64_t viewport_offset;
++  uint64_t viewport_length;
++  uint64_t history_discard_generation;
++  uint64_t history_reflow_generation;
++  uint64_t history_prepend_generation;
++  uint64_t screen_generation;
++  uint32_t columns;
++  uint32_t rows;
++} ghostty_history_state_s;
++
+ typedef enum {
+   GHOSTTY_POINT_ACTIVE,
+   GHOSTTY_POINT_VIEWPORT,
+@@ -1308,10 +1320,14 @@ GHOSTTY_API bool ghostty_surface_read_text(ghostty_surface_t,
+                                               ghostty_text_s*);
+ // Current native scrollbar, read under the renderer-state lock on the UI thread.
+ GHOSTTY_API void ghostty_surface_read_scrollbar(ghostty_surface_t, ghostty_action_scrollbar_s*);
++// O(1) history state and structural generations without touching page memory.
++GHOSTTY_API void ghostty_surface_read_history_state(ghostty_surface_t, ghostty_history_state_s*);
+ // Current native font size, including runtime zoom. Call on the UI thread.
+ GHOSTTY_API float ghostty_surface_font_size(ghostty_surface_t);
+ // Read styled history without moving the viewport. offset_len returns row count.
+ GHOSTTY_API bool ghostty_surface_read_history(ghostty_surface_t, uint64_t before_row, uint32_t rows, ghostty_text_s*);
++// Read plain-text rows without moving the viewport or restoring compressed pages in-place. offset_len returns row count.
++GHOSTTY_API bool ghostty_surface_read_history_plain(ghostty_surface_t, uint64_t before_row, uint32_t rows, ghostty_text_s*);
+ GHOSTTY_API void ghostty_surface_free_text(ghostty_surface_t, ghostty_text_s*);
+ 
+ #ifdef __APPLE__
+diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
+index 6f9a1470efbe8ce4ae27969c07b7f0d90b6c1b07..a09ffc4b55216ca4805e887fd36658d0e273fc70 100644
+--- a/src/apprt/embedded.zig
++++ b/src/apprt/embedded.zig
+@@ -454,6 +454,7 @@ pub const Surface = struct {
+     // The host serializes attachment installation, page imports, live output,
+     // and destruction. The renderer mutex protects terminal state from its threads.
+     snapshot_attachment: ?SnapshotAttachment = null,
++    history_prepend_generation: u64 = 0,
+     core_surface: CoreSurface,
+     content_scale: apprt.ContentScale,
+     size: apprt.SurfaceSize,
+@@ -2097,6 +2098,7 @@ pub const CAPI = struct {
+             .screens = screens,
+             .boundaries = boundaries,
+         };
++        surface.history_prepend_generation +%= 1;
+         io.terminal.flags.dirty.clear = true;
+         io.terminal.flags.dirty.palette = true;
+         io.mailbox.notify();
+@@ -2218,6 +2220,7 @@ pub const CAPI = struct {
+             else => return -1,
+         };
+         surface.snapshot_attachment.?.boundaries.put(key, .{ .generation = screen.pages.history_discard_generation });
++        surface.history_prepend_generation +%= 1;
+         t.flags.dirty.clear = true;
+         core.io.terminal_stream.handler.queueRender() catch {};
+         return 1;
+@@ -2334,6 +2337,18 @@ pub const CAPI = struct {
+         ptr.deinit();
+     }
+ 
++    const HistoryState = extern struct {
++        total_rows: u64,
++        viewport_offset: u64,
++        viewport_length: u64,
++        history_discard_generation: u64,
++        history_reflow_generation: u64,
++        history_prepend_generation: u64,
++        screen_generation: u64,
++        columns: u32,
++        rows: u32,
++    };
++
+     /// Read the current native viewport under the renderer-state mutex.
+     export fn ghostty_surface_read_scrollbar(surface: *Surface, result: *terminal.Scrollbar.C) void {
+         const core = &surface.core_surface;
+@@ -2342,6 +2357,29 @@ pub const CAPI = struct {
+         result.* = core.io.terminal.screens.active.pages.scrollbar().cval();
+     }
+ 
++    /// Read O(1) history state and structural generations without touching page memory.
++    export fn ghostty_surface_read_history_state(surface: *Surface, result: *HistoryState) void {
++        const core = &surface.core_surface;
++        core.renderer_state.mutex.lockUncancelable(global.io());
++        defer core.renderer_state.mutex.unlock(global.io());
++        const t = &core.io.terminal;
++        const screen = t.screens.active;
++        const bar = screen.pages.scrollbar();
++        const active_bit: u64 = @as(u64, @intFromEnum(t.screens.active_key)) << 63;
++        const screen_gen: u64 = @as(u64, @intCast(t.screens.generation(t.screens.active_key))) & 0x7fff_ffff_ffff_ffff;
++        result.* = .{
++            .total_rows = bar.total,
++            .viewport_offset = bar.offset,
++            .viewport_length = bar.len,
++            .history_discard_generation = screen.pages.history_discard_generation,
++            .history_reflow_generation = t.history_reflow_generation,
++            .history_prepend_generation = surface.history_prepend_generation,
++            .screen_generation = active_bit | screen_gen,
++            .columns = t.cols,
++            .rows = t.rows,
++        };
++    }
++
+     /// Read on the UI thread, like inherited configuration and font actions.
+     export fn ghostty_surface_font_size(surface: *Surface) f32 {
+         return surface.core_surface.font_size.points;
+@@ -2373,6 +2411,7 @@ pub const CAPI = struct {
+             .unwrap = false,
+             .trim = false,
+             .preserve_styled_blank_rows = true,
++            .preserve_page_storage = global.alloc(),
+             .foreground = t.colors.foreground.get(),
+             .background = t.colors.background.get(),
+             .palette = &t.colors.palette.current,
+@@ -2393,6 +2432,49 @@ pub const CAPI = struct {
+         return true;
+     }
+ 
++    /// Format physical rows [before_row - count, before_row) as plain text
++    /// without moving the viewport or restoring compressed pages in-place.
++    export fn ghostty_surface_read_history_plain(
++        surface: *Surface,
++        before_row: u64,
++        requested_rows: u32,
++        result: *Text,
++    ) bool {
++        const core = &surface.core_surface;
++        core.renderer_state.mutex.lockUncancelable(global.io());
++        defer core.renderer_state.mutex.unlock(global.io());
++        const t = &core.io.terminal;
++        const screen = t.screens.active;
++        const bar = screen.pages.scrollbar();
++        if (requested_rows == 0 or t.cols == 0 or before_row > bar.total) return false;
++        const count: usize = @intCast(@min(before_row, requested_rows, 262144 / @as(u32, t.cols)));
++        if (count == 0) return false;
++        const end: usize = @intCast(before_row);
++        const top = screen.pages.pin(.{ .screen = .{ .x = 0, .y = @intCast(end - count) } }) orelse return false;
++        const bottom = screen.pages.pin(.{ .screen = .{ .x = t.cols - 1, .y = @intCast(end - 1) } }) orelse return false;
++        var formatter: terminal.formatter.PageListFormatter = .init(&screen.pages, .{
++            .emit = .plain,
++            .unwrap = false,
++            .trim = false,
++            .preserve_page_storage = global.alloc(),
++        });
++        formatter.top_left = top;
++        formatter.bottom_right = bottom;
++        var buffer: std.Io.Writer.Allocating = .init(global.alloc());
++        defer buffer.deinit();
++        formatter.format(&buffer.writer) catch return false;
++        const bytes = buffer.toOwnedSliceSentinel(0) catch return false;
++        result.* = .{
++            .tl_px_x = -1,
++            .tl_px_y = -1,
++            .offset_start = 0,
++            .offset_len = @intCast(count),
++            .text = bytes.ptr,
++            .text_len = bytes.len,
++        };
++        return true;
++    }
++
+     /// Tell the surface that it needs to schedule a render
+     export fn ghostty_surface_refresh(surface: *Surface) void {
+         surface.refresh();
+diff --git a/src/terminal/formatter.zig b/src/terminal/formatter.zig
+index 4e6162296f92df80e0a31db8ac96ebee250de455..d6ff72fe389dea1af8b0d02d115f15eb3c9659fd 100644
+--- a/src/terminal/formatter.zig
++++ b/src/terminal/formatter.zig
+@@ -101,6 +101,10 @@ pub const Options = struct {
+     /// Plain text continues to omit cell styling.
+     preserve_styled_blank_rows: bool = false,
+ 
++    /// When set, format compressed pages into temporary scratch buffers via
++    /// `PageList.Node.pagePreservingState` instead of restoring them in-place.
++    preserve_page_storage: ?Allocator = null,
++
+     /// Replace matching Unicode codepoints with some other values.
+     /// This will use the last matching range found in the list.
+     codepoint_map: ?std.MultiArrayList(CodepointMap) = .{},
+@@ -956,10 +960,16 @@ pub const PageListFormatter = struct {
+ 
+         // If the end is a spacer head, move it onto the wrapped wide char,
+         // which may be on another page.
+-        if (self.opts.unwrap and !self.rectangle and
+-            br.rowAndCell().cell.wide == .spacer_head)
+-        {
+-            br = br.rightWrap(1) orelse br;
++        if (self.opts.unwrap and !self.rectangle) {
++            const is_spacer_head = if (self.opts.preserve_page_storage) |alloc| blk: {
++                var preserved = br.node.pagePreservingState(alloc) catch return error.WriteFailed;
++                defer preserved.deinit();
++                const p = preserved.page();
++                break :blk p.getCells(p.getRow(br.y))[br.x].wide == .spacer_head;
++            } else br.rowAndCell().cell.wide == .spacer_head;
++            if (is_spacer_head) {
++                br = br.rightWrap(1) orelse br;
++            }
+         }
+ 
+         var page_state: ?PageFormatter.TrailingState = null;
+@@ -968,7 +978,14 @@ pub const PageListFormatter = struct {
+             assert(chunk.start < chunk.end);
+             assert(chunk.end > 0);
+ 
+-            var formatter: PageFormatter = .init(chunk.node.page(), self.opts);
++            var preserved: ?PageList.List.Node.PreservedPage = if (self.opts.preserve_page_storage) |alloc|
++                chunk.node.pagePreservingState(alloc) catch return error.WriteFailed
++            else
++                null;
++            defer if (preserved) |*p| p.deinit();
++            const page = if (preserved) |*p| p.page() else chunk.node.page();
++
++            var formatter: PageFormatter = .init(page, self.opts);
+             formatter.start_y = chunk.start;
+             formatter.end_y = chunk.end - 1;
+             formatter.trailing_state = page_state;
+@@ -8323,3 +8340,51 @@ test "Graftty history copies dynamic default colors" {
+         output.writer.buffered(),
+     );
+ }
++
++test "Graftty plain history preserves compressed page storage" {
++    const alloc = std.testing.allocator;
++    var t = try Terminal.init(std.testing.io, alloc, .{
++        .cols = 80,
++        .rows = 24,
++        .max_scrollback_bytes = 10_000_000,
++    });
++    defer t.deinit(alloc);
++    var stream = t.vtStream();
++    defer stream.deinit();
++    for (0..2000) |i| {
++        var line_buf: [64]u8 = undefined;
++        const line = std.fmt.bufPrint(&line_buf, "\x1b[32mhist-{d:0>4}\x1b[0m\r\n", .{i}) catch unreachable;
++        stream.nextSlice(line);
++    }
++    const pages = &t.screens.active.pages;
++    if (pages.compress(.full) == .unsupported) return;
++    const first_node = pages.pages.first.?;
++    try std.testing.expectEqual(PageList.List.Node.Storage.compressed, first_node.storage());
++    const compressed_before = pages.memoryStats().compressed_pages;
++    try std.testing.expect(compressed_before > 0);
++
++    const top = pages.pin(.{ .screen = .{ .x = 0, .y = 0 } }).?;
++    const bottom = pages.pin(.{ .screen = .{ .x = t.cols - 1, .y = 2 } }).?;
++    var list_formatter: PageListFormatter = .init(pages, .{
++        .emit = .plain,
++        .unwrap = false,
++        .trim = false,
++        .preserve_page_storage = alloc,
++    });
++    list_formatter.top_left = top;
++    list_formatter.bottom_right = bottom;
++    var output: std.Io.Writer.Allocating = .init(alloc);
++    defer output.deinit();
++    try list_formatter.format(&output.writer);
++    try std.testing.expectEqualStrings("hist-0000\nhist-0001\nhist-0002", output.writer.buffered());
++    try std.testing.expectEqual(PageList.List.Node.Storage.compressed, first_node.storage());
++    try std.testing.expectEqual(compressed_before, pages.memoryStats().compressed_pages);
++
++    // Also verify VT formatting with preserve_page_storage keeps pages compressed.
++    output.clearRetainingCapacity();
++    list_formatter.opts.emit = .vt;
++    try list_formatter.format(&output.writer);
++    try std.testing.expect(std.mem.indexOf(u8, output.writer.buffered(), "hist-0000") != null);
++    try std.testing.expectEqual(PageList.List.Node.Storage.compressed, first_node.storage());
++    try std.testing.expectEqual(compressed_before, pages.memoryStats().compressed_pages);
++}

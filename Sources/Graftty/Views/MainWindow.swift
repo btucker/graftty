@@ -25,9 +25,9 @@ struct MainWindow: View {
     let remoteBranchStore: RemoteBranchStore
     let worktreeMonitor: WorktreeMonitor
     let teamEventDispatcher: TeamEventDispatcher
-    @ObservedObject private var iconStore = SidebarHostController.shared
+    private let iconStore = SidebarHostController.shared
     @ObservedObject private var previewWindows = FilePreviewWindows.shared
-    @ObservedObject var remoteMacsModel: RemoteMacsModel
+    let remoteMacsModel: RemoteMacsModel
 
     @EnvironmentObject private var updaterController: UpdaterController
     @Environment(\.agentWorkspaceRequest) private var agentWorkspaceRequest
@@ -48,7 +48,16 @@ struct MainWindow: View {
     /// can present the Add Worktree sheet pre-scoped to the current repo.
     @State private var pendingAddWorktree: AddWorktreeRequest?
     @State private var worktreeHistory = WorktreeNavigationHistory()
+    @State private var remoteHistorySignature: [RemoteHistoryEntry] = []
     @State private var localBreadcrumbs = LocalBreadcrumbCache()
+
+    private struct RemoteHistoryEntry: Equatable {
+        let target: WorktreeNavigationTarget
+        let repoName: String
+        let worktreeName: String
+        let branchName: String
+        let macLabel: String
+    }
     @State private var attentionOpenGeneration: UInt64 = 0
     @State private var retryingAgentLaunch = false
     @StateObject private var voiceDictation = VoiceDictationController()
@@ -138,6 +147,9 @@ struct MainWindow: View {
                         worktreePath: snapshot.path, agentID: agentID)
                 })
                 .id(RemoteWorktreeViewerController.WorktreeKey(identity: RemoteMacIdentity(remote), worktreePath: snapshot.path))
+                .task(id: "\(remote.id.value)\u{0}\(snapshot.path)\u{0}\(snapshot.sidebar?.detailRevision ?? "")") {
+                    await remoteMacsModel.ensureDetailLoaded(for: snapshot, identity: RemoteMacIdentity(remote))
+                }
         }
     }
 
@@ -185,6 +197,10 @@ struct MainWindow: View {
                 pendingAddWorktree: $pendingAddWorktree,
                 navigation: sidebarNavigation
             )
+            .trackSidebarWidth(to: Binding(
+                get: { appState.sidebarWidth },
+                set: { if isActiveWorkspaceWindow { appState.sidebarWidth = $0 } }
+            ), when: true)
             .navigationSplitViewColumnWidth(
                 min: minimumSidebarWidth,
                 ideal: max(minimumSidebarWidth, appState.sidebarWidth),
@@ -214,6 +230,9 @@ struct MainWindow: View {
                                 remoteViewer.selectRemoteWorktree(selectedRemoteMac, worktreePath: row.path,
                                     acknowledging: false, inspectingCreation: false)
                             } : nil)
+                            .task(id: "\(selectedRemoteMac.id.value)\u{0}\(row.path)\u{0}\(row.sidebar?.detailRevision ?? "")") {
+                                await remoteMacsModel.ensureDetailLoaded(for: row, identity: RemoteMacIdentity(selectedRemoteMac))
+                            }
                     } else if selectedRemoteWorktreePath != nil, selectedRemoteWorktreeSnapshot != nil {
                         remoteWorkspaceContent(for: selectedRemoteMac)
                     } else if remoteViewer.isOpeningSelectedWorktree {
@@ -262,6 +281,7 @@ struct MainWindow: View {
                                 // STATE-2.4: viewing a pane clears notifications;
                                 // agent requests remain until provider progress.
                                 appState.viewPaneAttention(terminalID, forWorktreePath: wtPath)
+                                ensureVisibleSurfaces(for: wtPath)
                             }
                             terminalManager.setFocus(terminalID)
                         },
@@ -340,10 +360,6 @@ struct MainWindow: View {
         .focusedSceneValue(\.addWorktreeAction, addWorktreeAction)
         .focusedSceneValue(\.addRepositoryAction, addRepository)
         .focusedSceneValue(\.worktreeNavAction, worktreeNavAction)
-        .persistSidebarWidth(to: Binding(
-            get: { appState.sidebarWidth },
-            set: { if isActiveWorkspaceWindow { appState.sidebarWidth = $0 } }
-        ), when: true)
         .onChange(of: selectedVoicePaneID) { _, _ in
             voiceDictation.cancel()
         }
@@ -391,6 +407,7 @@ struct MainWindow: View {
             guard isActiveWorkspaceWindow, path != selectedLocalWorktreePath else { return }
             if let path {
                 guard let worktree = appState.worktree(forPath: path), showLocalWorktree(worktree) else { return }
+                ensureVisibleSurfaces(for: path)
                 setWorktreeSurfacesVisible(true, worktreePath: path)
             } else {
                 showLocalWorktree(nil)
@@ -398,19 +415,26 @@ struct MainWindow: View {
         }
         .onChange(of: selectedLocalWorktreePath, initial: true) { _, newPath in
             guard let newPath else {
-                terminalManager.surfaceBudget.trim(using: appState.runningSplitTreesByPath())
+                terminalManager.surfaceBudget.scheduleDeferredTrim(using: appState.runningSplitTreesByPath())
                 return
             }
             terminalManager.surfaceBudget.noteSelected(
                 worktreePath: newPath,
-                splitTreesByPath: appState.runningSplitTreesByPath()
+                splitTreesByPath: appState.runningSplitTreesByPath(),
+                deferEviction: true
             )
         }
-        .onChange(of: remoteMacsModel.worktreePanesByRemote) { _, snapshots in
+        .onChange(of: selectedWorktree?.visiblePaneSlots) { _, _ in
+            guard let path = selectedLocalWorktreePath else { return }
+            ensureVisibleSurfaces(for: path)
+            setWorktreeSurfacesVisible(!NSApp.isHidden, worktreePath: path)
+        }
+        .onReceive(remoteMacsModel.worktreePanesDidChange) { snapshots in
             remoteViewer.reconcile(worktreePanesByRemote: snapshots)
+            refreshRemoteHistorySignatureIfNeeded()
             retryPendingRemoteNotificationActivation()
         }
-        .onChange(of: remoteMacsModel.notificationActivation) { _, _ in
+        .onReceive(remoteMacsModel.notificationActivationDidChange) { _ in
             activatePendingRemoteNotification()
         }
         .modifier(AgentNotificationActivationHandler(
@@ -600,6 +624,25 @@ struct MainWindow: View {
         }
     }
 
+    private func refreshRemoteHistorySignatureIfNeeded() {
+        var entries: [RemoteHistoryEntry] = []
+        for target in worktreeHistory.recentTargets {
+            guard case let .remote(identity, path) = target else { continue }
+            if let (mac, row) = remoteHistoryLocation(mac: identity, path: path) {
+                entries.append(RemoteHistoryEntry(
+                    target: target,
+                    repoName: row.repoDisplayName,
+                    worktreeName: row.displayName,
+                    branchName: row.displayBranch,
+                    macLabel: mac.label
+                ))
+            }
+        }
+        if remoteHistorySignature != entries {
+            remoteHistorySignature = entries
+        }
+    }
+
     private func remoteHistoryLocation(mac identity: RemoteMacIdentity, path: String) -> (RemoteMac, WorktreePanes)? {
         guard remoteMacsModel.connectionState(for: identity) == .connected,
               let mac = remoteMacsModel.savedRemoteMacs.first(where: { RemoteMacIdentity($0) == identity }),
@@ -649,7 +692,7 @@ struct MainWindow: View {
             return WorktreeHostLabel.text(isLocal: false, hostLabel: remote.label, projectIsOnSeveralHosts: true)
         }
         guard let local else { return nil }
-        let isShared = local.repo.originKey.map { iconStore.multiHostOriginKeys.contains($0) } ?? false
+        let isShared = local.repo.originKey.map { iconStore.headerState.multiHostOriginKeys.contains($0) } ?? false
         return WorktreeHostLabel.text(isLocal: true, hostLabel: "", projectIsOnSeveralHosts: isShared)
     }
 
@@ -671,6 +714,7 @@ struct MainWindow: View {
     }
 
     private var breadcrumbBar: BreadcrumbBar {
+        _ = remoteHistorySignature
         let recent = worktreeHistory.recentTargets
         let state = appState
         let rows = localBreadcrumbs.rows(in: state, selectedID: workspaceWindow.worktreeID, recent: recent,
@@ -761,7 +805,11 @@ struct MainWindow: View {
     private var selectedRemoteWorktreePath: String? { remoteViewer.selectedRemoteWorktreePath }
     private var selectedRemotePaneSessionName: String? { remoteViewer.selectedRemotePaneSessionName }
     private var selectedRemoteMac: RemoteMac? { remoteViewer.selectedRemoteMac }
-    private var selectedRemoteWorktreeSnapshot: WorktreePanes? { remoteViewer.selectedWorktreeSnapshot }
+    private var selectedRemoteWorktreeSnapshot: WorktreePanes? {
+        guard let raw = remoteViewer.selectedWorktreeSnapshot else { return nil }
+        guard let remote = remoteViewer.selectedRemoteMac else { return raw }
+        return remoteMacsModel.hydrated(raw, identity: RemoteMacIdentity(remote))
+    }
     private var focusedRemoteTerminalID: PaneSlotID? { remoteViewer.focusedTerminalID }
 
     private func openContextWorktree(_ path: String, remoteIdentity: RemoteMacIdentity?) -> Bool {
@@ -975,6 +1023,8 @@ struct MainWindow: View {
     private func selectPane(_ worktreePath: String, _ terminalID: PaneSlotID, acknowledging: Bool) -> Bool {
         guard selectWorktree(worktreePath, acknowledging: acknowledging) else { return false }
         appState.mutateWorktrees(atPath: worktreePath) { $0.focusedPaneSlotID = terminalID }
+        ensureVisibleSurfaces(for: worktreePath)
+        setWorktreeSurfacesVisible(!NSApp.isHidden, worktreePath: worktreePath)
         terminalManager.setFocus(terminalID)
         makePaneFirstResponder(
             terminalID,
@@ -1097,18 +1147,7 @@ struct MainWindow: View {
                         terminalManager: terminalManager
                     )
                 } else if appState.repos[repoIdx].worktrees[wtIdx].state == .running {
-                    let splitTree = appState.repos[repoIdx].worktrees[wtIdx].splitTree
-                    let missingSurface = splitTree.allLeaves.contains { terminalManager.handle(for: $0) == nil }
-                    if missingSurface {
-                        for leafID in splitTree.allLeaves {
-                            appState.repos[repoIdx].worktrees[wtIdx].ensurePaneSession(for: leafID)
-                        }
-                        terminalManager.createSurfaces(
-                            for: splitTree,
-                            paneSessions: appState.repos[repoIdx].worktrees[wtIdx].paneSessions,
-                            worktreePath: path
-                        )
-                    }
+                    ensureVisibleSurfaces(repoIdx: repoIdx, wtIdx: wtIdx)
                 }
             }
         }
@@ -1383,6 +1422,35 @@ struct MainWindow: View {
 
     private var selectedVoicePaneID: PaneSlotID? {
         selectedRemoteIdentity == nil ? selectedWorktree?.focusedPaneSlotID : focusedRemoteTerminalID
+    }
+
+    private func ensureVisibleSurfaces(for worktreePath: String) {
+        for repoIdx in appState.repos.indices {
+            for wtIdx in appState.repos[repoIdx].worktrees.indices {
+                guard appState.repos[repoIdx].worktrees[wtIdx].path == worktreePath,
+                      appState.repos[repoIdx].worktrees[wtIdx].state == .running else { continue }
+                ensureVisibleSurfaces(repoIdx: repoIdx, wtIdx: wtIdx)
+            }
+        }
+    }
+
+    private func ensureVisibleSurfaces(repoIdx: Int, wtIdx: Int) {
+        let wt = appState.repos[repoIdx].worktrees[wtIdx]
+        let visibleSlots = wt.visiblePaneSlots
+        let targetLeaves = wt.splitTree.allLeaves.filter { visibleSlots.contains($0) }
+        let missingSurface = targetLeaves.contains {
+            terminalManager.handle(for: $0) == nil && terminalManager.pendingSurfaceRestore(for: $0) == nil
+        }
+        guard missingSurface else { return }
+        for leafID in targetLeaves {
+            appState.repos[repoIdx].worktrees[wtIdx].ensurePaneSession(for: leafID)
+        }
+        terminalManager.createSurfaces(
+            for: wt.splitTree,
+            slots: visibleSlots,
+            paneSessions: appState.repos[repoIdx].worktrees[wtIdx].paneSessions,
+            worktreePath: wt.path
+        )
     }
 
     private func setWorktreeSurfacesVisible(_ visible: Bool, worktreePath: String) {

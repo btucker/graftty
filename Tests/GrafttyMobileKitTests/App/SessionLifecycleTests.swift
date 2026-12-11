@@ -50,7 +50,7 @@ terminal to the legacy unauthenticated `/ws` transport.
 struct SessionRehydrationTests {
 
     @Test("""
-@spec IOS-7.2: When the application foregrounds and the biometric gate is satisfied (either the ≥5 min path with re-prompt per `IOS-3.2` or the within-5-min fast path), the application shall fetch a fresh authenticated panes-state snapshot for each paired Mac whose panes were previously active and re-dial every pane whose session name is still present through its preserved `SessionClient` and mounted `TerminalView`. Per `PERSIST-4.1` the application does not persist scrollback itself; whatever the zmx daemon still has is what the user sees.
+@spec IOS-7.2: When the application foregrounds and the biometric gate is satisfied (either the ≥5 min path with re-prompt per `IOS-3.2` or the within-5-min fast path), the application shall fetch a fresh authenticated panes-state snapshot for each paired Mac whose panes were previously active and concurrently re-dial every preserved `SessionClient` and mounted `TerminalView` so foreground resume does not serialize terminal attach behind panes-state. Per `PERSIST-4.1` the application does not persist scrollback itself; whatever the zmx daemon still has is what the user sees.
 """)
     func dialsWhenSessionStillListed() {
         let worktrees = [worktree(withSessions: ["alpha", "beta"])]
@@ -62,7 +62,7 @@ struct SessionRehydrationTests {
     }
 
     @Test("""
-@spec IOS-7.3: When a previously active pane's session name is absent from the fresh authenticated panes-state snapshot (e.g., the worktree was stopped on the Mac while the iOS app was backgrounded), the application shall mark that pane as `sessionEnded` with a non-retryable banner and shall not open a terminal channel for it. The banner shall offer "Back to worktrees" as the only action.
+@spec IOS-7.3: When a previously active pane's session name is absent from the fresh authenticated panes-state snapshot (e.g., the worktree was stopped on the Mac while the iOS app was backgrounded), the application shall mark that pane as `sessionEnded` with a non-retryable banner and tear down any concurrent resume dial for it. The banner shall offer "Back to worktrees" as the only action.
 """)
     func endsWhenSessionGoneFromList() {
         let worktrees = [worktree(withSessions: ["beta"])]
@@ -71,6 +71,38 @@ struct SessionRehydrationTests {
             worktreesResult: .success(worktrees)
         )
         #expect(decision == .ended)
+    }
+
+    @MainActor
+    @Test("Concurrent foreground resume starts terminal open before worktree verification completes and tears down when ended")
+    func concurrentResumeStartsOpenBeforeVerificationCompletes() async {
+        var events: [String] = []
+        let (gateStream, gateCont) = AsyncStream<Result<[WorktreePanes], Error>>.makeStream()
+        let runTask = Task { @MainActor in
+            await SessionRehydration.verifyConcurrently(
+                sessionName: "alpha",
+                openTerminal: {
+                    events.append("openTerminal")
+                },
+                fetchWorktrees: {
+                    var iterator = gateStream.makeAsyncIterator()
+                    return try (await iterator.next() ?? .success([])).get()
+                },
+                onEnded: {
+                    events.append("ended")
+                }
+            )
+        }
+        for _ in 0..<50 {
+            if events.contains("openTerminal") { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        // Terminal resume MUST start before worktreePanes finishes!
+        #expect(events == ["openTerminal"])
+        gateCont.yield(.success([worktree(withSessions: ["beta"])]))
+        gateCont.finish()
+        await runTask.value
+        #expect(events == ["openTerminal", "ended"])
     }
 
     /// A transient panes-state transport blip on foreground shouldn't

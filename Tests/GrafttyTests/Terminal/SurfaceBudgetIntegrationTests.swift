@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import GhosttyKit
+import GrafttyProtocol
 import Testing
 @testable import Graftty
 @testable import GrafttyKit
@@ -170,5 +171,65 @@ struct SurfaceBudgetIntegrationTests {
         #expect(cached.rows == 50)
         #expect(cached.widthPx == 1728)
         #expect(cached.heightPx == 800)
+    }
+
+    @Test("Lazy surface creation allocates only visiblePaneSlots while recording pane sessions for all leaves")
+    func createSurfacesRespectsVisibleSlotsFilter() throws {
+        _ = NSApplication.shared
+        let manager = TerminalManager(socketPath: "/tmp/graftty-lazy-slots-test.sock")
+        manager.initialize()
+        let stageSlot = PaneSlotID()
+        let offStageSlot = PaneSlotID()
+        let drawerSlot = PaneSlotID()
+        let tree = SplitTree(root: .leaf(stageSlot))
+            .inserting(offStageSlot, at: stageSlot, direction: .horizontal)
+            .inserting(drawerSlot, at: offStageSlot, direction: .vertical)
+        let sessions: [PaneSlotID: PaneSessionID] = [
+            stageSlot: PaneSessionID(),
+            offStageSlot: PaneSessionID(),
+            drawerSlot: PaneSessionID(),
+        ]
+        var wt = WorktreeEntry(path: "/tmp/lazy-wt", branch: "lazy", state: .running, splitTree: tree)
+        wt.paneSessions = sessions
+        var layout = WorkspaceLayout<PaneSlotID>()
+        layout.addAgent(stageSlot)
+        layout.addAgent(offStageSlot)
+        layout.stage(stageSlot)
+        layout.addTerminal(drawerSlot)
+        _ = layout.hideDrawer()
+        wt.workspaceLayout = layout
+
+        defer {
+            for slot in tree.allLeaves { manager.evictSurface(terminalID: slot, forRetry: true) }
+        }
+
+        // Only stageSlot is visible; offStageSlot is in gallery and drawerSlot is in closed drawer.
+        #expect(wt.visiblePaneSlots == [stageSlot])
+        manager.createSurfaces(
+            for: wt.splitTree,
+            slots: wt.visiblePaneSlots,
+            paneSessions: wt.paneSessions,
+            worktreePath: wt.path
+        )
+
+        #expect(manager.handle(for: stageSlot) != nil)
+        #expect(manager.handle(for: offStageSlot) == nil)
+        #expect(manager.handle(for: drawerSlot) == nil)
+        // Session metadata is still recorded for every leaf in the split tree.
+        #expect(manager.zmxSessionName(for: offStageSlot) != nil)
+        #expect(manager.zmxSessionName(for: drawerSlot) != nil)
+
+        // Opening the drawer makes drawerSlot visible and creates its surface on demand.
+        _ = wt.workspaceLayout?.openDrawer()
+        #expect(wt.visiblePaneSlots == [stageSlot, drawerSlot])
+        manager.createSurfaces(
+            for: wt.splitTree,
+            slots: wt.visiblePaneSlots,
+            paneSessions: wt.paneSessions,
+            worktreePath: wt.path
+        )
+        #expect(manager.handle(for: stageSlot) != nil)
+        #expect(manager.handle(for: drawerSlot) != nil)
+        #expect(manager.handle(for: offStageSlot) == nil)
     }
 }

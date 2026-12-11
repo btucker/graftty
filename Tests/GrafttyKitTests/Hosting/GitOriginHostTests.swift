@@ -9,6 +9,12 @@ import Glibc
 
 @Suite("GitOriginHost.parse")
 struct GitOriginHostParseTests {
+    @Test("@spec PR-4.6: When detecting hosting from an SCP-style Git origin, the application shall accept only RFC 1123 hostname labels.",
+          arguments: ["github.-example.com", "github.example-.com", "github..example.com", "github.example_name.com", "github." + String(repeating: "a", count: 64)])
+    func rejectsInvalidSCPHostnames(host: String) {
+        #expect(GitOriginHost.parse(remoteURL: "git@\(host):team/project.git") == nil)
+    }
+
     @Test func parsesGitHubSSHURL() {
         let origin = GitOriginHost.parse(remoteURL: "git@github.com:btucker/graftty.git")
         #expect(origin == HostingOrigin(provider: .github, host: "github.com", owner: "btucker", repo: "graftty"))

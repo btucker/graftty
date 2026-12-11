@@ -1,7 +1,8 @@
+import GrafttyProtocol
+
 #if canImport(UIKit)
 import GhosttyTerminal
 import GrafttyCommandUI
-import GrafttyProtocol
 import SwiftUI
 
 /// Fullscreen terminal view for one session. Owns the authenticated terminal
@@ -201,6 +202,9 @@ struct SingleSessionView: View {
     /// Latest owner-selected size. Pinch actions already update the live
     /// Ghostty surface; this state preserves that size across configuration updates.
     @State private var preferredFontSize: Float?
+    /// Last presentation already applied to `controller` so Control Center /
+    /// foreground `.task(id: dialKey)` re-runs skip redundant Ghostty reloads.
+    @State private var appliedPresentation: RemoteHostPresentation?
     @State private var terminalBrowserRequest: TerminalBrowserRequest?
     @State private var terminalBrowserError: String?
 
@@ -307,7 +311,13 @@ struct SingleSessionView: View {
         // expands back into the keyboard safe area.
         .ignoresSafeArea(.keyboard, edges: isTerminalSheet || compactWorkspace != nil ? .bottom : [])
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topSafeAreaInset = $0 }
-        .onAppear { agentLaunchSelection.activate() }
+        .onAppear {
+            agentLaunchSelection.activate()
+            client?.setVisibility(showsChat ? .hidden : .visible)
+        }
+        .onChange(of: showsChat) { _, isChat in
+            client?.setVisibility(isChat ? .hidden : .visible)
+        }
         .onDisappear { agentLaunchSelection.invalidate() }
         .onChange(of: compactWorkspace) { _, workspace in
             if let session = agentLaunchSelection.takeReady(in: workspace) { selectWorkspaceSession(session) }
@@ -386,7 +396,10 @@ struct SingleSessionView: View {
             if let path = step.worktreePath { return row.path == path }
             return row.layout?.leaves.contains(where: { $0.sessionName == step.sessionName }) == true
         }
-        return attentionWorktrees.first(where: matches) ?? terminalSheetWorktree.flatMap { matches($0) ? $0 : nil }
+        guard let raw = attentionWorktrees.first(where: matches) ?? terminalSheetWorktree.flatMap({ matches($0) ? $0 : nil }) else {
+            return nil
+        }
+        return multiHostFeed?.hydrated(raw, on: step.host.id) ?? raw
     }
 
     private var paneWorktreeContext: SidebarWorktreeContext? {
@@ -410,7 +423,10 @@ struct SingleSessionView: View {
 
     private var compactWorkspace: WorktreePanes? {
         guard isFullScreen else { return nil }
-        return CompactTerminalPresentation.agentWorkspace(path: step.worktreePath, rows: attentionWorktrees, fallback: terminalSheetWorktree)
+        guard let raw = CompactTerminalPresentation.agentWorkspace(path: step.worktreePath, rows: attentionWorktrees, fallback: terminalSheetWorktree) else {
+            return nil
+        }
+        return multiHostFeed?.hydrated(raw, on: step.host.id) ?? raw
     }
     private var sessionAgent: AgentSessionInfo? {
         paneWorktree?.agents?.first {
@@ -579,6 +595,10 @@ struct SingleSessionView: View {
             }
             .clipped()
         }
+        .task(id: "\(step.host.id.uuidString)\u{0}\(paneWorktree?.path ?? "")\u{0}\(paneWorktree?.sidebar?.detailRevision ?? "")\u{0}\(multiHostFeed?.isLive(step.host.id) == true)") {
+            guard let row = paneWorktree, multiHostFeed?.isLive(step.host.id) == true else { return }
+            await multiHostFeed?.ensureDetailLoaded(for: row, on: step.host)
+        }
         // IOS-6.9: explicit bottom padding lifts the terminal above
         // the keyboard. SwiftUI's automatic `.keyboard` safe-area
         // avoidance is unreliable when UITerminalView is the focused
@@ -730,14 +750,15 @@ struct SingleSessionView: View {
                 ) else {
                     return
                 }
-                // Fetch Mac config, then construct the per-host
-                // TerminalController with it baked into the init source.
-                // Doing it this way (vs. TerminalController.shared +
-                // updateConfigSource) means `baseConfigTemplate` captures
-                // the Mac config, so scene-phase / trait-collection
-                // color-scheme recomputes preserve the Mac theme.
-                let presentation = await coordinator?.presentation(for: step.host)
-                let macConfig = presentation?.ghosttyConfig
+                // Apply cached host presentation synchronously when available so
+                // TerminalController and UITerminalView mount immediately across
+                // reconnects instead of waiting on a `.hostPresentation` RPC,
+                // then refresh asynchronously in the background.
+                let cached = coordinator?.cachedPresentation(for: step.host)
+                if let cached, controller == nil || appliedPresentation != cached {
+                    applyPresentation(cached)
+                }
+                let fetched = await coordinator?.refreshPresentation(for: step.host)
                 // `.task(id:)` cancellation is cooperative. A presentation
                 // lookup may still return after backgrounding or locking;
                 // never create/configure a Ghostty surface from that stale
@@ -748,27 +769,12 @@ struct SingleSessionView: View {
                           gateUnlocked: gate.isUnlocked
                       )
                 else { return }
-                historyScrollChords = presentation?.keybindings.historyChords ?? []
-                if controller == nil {
-                    let savedFontSize = step.worktreePath.flatMap {
-                        fontSizeStore.fontSize(
-                            hostID: step.host.id,
-                            worktreePath: $0
-                        )
+                if let fetched {
+                    if controller == nil || appliedPresentation != fetched {
+                        applyPresentation(fetched)
                     }
-                    let text = GhosttyConfigFetcher.terminalConfig(
-                        macConfig: macConfig,
-                        savedFontSize: savedFontSize
-                    )
-                    preferredStyle = GhosttyConfigFetcher.preferredInterfaceStyle(
-                        for: macConfig
-                    )
-                    controller = retainedPanes?.cached(retainedPaneKey)?.container?.terminalView.controller
-                        ?? MobileTerminalControllerFactory.make(configText: text)
-                    baseConfigText = text
-                    terminalTheme = GhosttyThemeColors(parsingConfigText: text)
-                    preferredFontSize = GhosttyConfigFetcher.lastFontSize(in: text)
-                        .map(Float.init)
+                } else if controller == nil {
+                    applyPresentation(nil)
                 }
             }
             // The worktree list beneath reconciles navigation with every host's rows.
@@ -850,6 +856,10 @@ struct SingleSessionView: View {
             onNewAgent: { session in close(); selectCreatedAgent(session, generation: generation) },
             onOpenTerminal: { close(); openCompactTerminal(in: workspace) },
             onClose: close)
+            .task(id: "\(step.host.id.uuidString)\u{0}\(workspace.path)\u{0}\(workspace.sidebar?.detailRevision ?? "")\u{0}\(multiHostFeed?.isLive(step.host.id) == true)") {
+                guard multiHostFeed?.isLive(step.host.id) == true else { return }
+                await multiHostFeed?.ensureDetailLoaded(for: workspace, on: step.host)
+            }
     }
 
     private func compactFloatingHeader(_ workspace: WorktreePanes) -> some View {
@@ -960,60 +970,105 @@ struct SingleSessionView: View {
         }
     }
 
-    private func verifyThenOpen() async {
-        let validatedPane = retainedPanes?.cached(retainedPaneKey)
-        let result: Result<[WorktreePanes], Error>
-        do {
-            guard let coordinator else {
-                await openTerminal()
-                return
-            }
-            result = .success(
-                try await coordinator.worktreePanes(for: step.host)
+    private func applyPresentation(_ presentation: RemoteHostPresentation?) {
+        let macConfig = presentation?.ghosttyConfig
+        appliedPresentation = presentation
+        historyScrollChords = presentation?.keybindings.historyChords ?? []
+        let savedFontSize = step.worktreePath.flatMap {
+            fontSizeStore.fontSize(
+                hostID: step.host.id,
+                worktreePath: $0
             )
-        } catch {
-            result = .failure(error)
         }
-        if Task.isCancelled { return }
-        switch SessionRehydration.decide(
-            sessionName: step.sessionName,
-            worktreesResult: result
-        ) {
-        case .ended:
-            guard retainedPanes?.cached(retainedPaneKey) === validatedPane else {
-                await openTerminal()
-                return
+        let text = GhosttyConfigFetcher.terminalConfig(
+            macConfig: macConfig,
+            savedFontSize: savedFontSize
+        )
+        let previousEffective = effectiveBaseConfigText
+        preferredStyle = GhosttyConfigFetcher.preferredInterfaceStyle(
+            for: macConfig
+        )
+        baseConfigText = text
+        terminalTheme = GhosttyThemeColors(parsingConfigText: macConfig ?? "")
+        if controller == nil {
+            controller = retainedPanes?.cached(retainedPaneKey)?.container?.terminalView.controller
+                ?? MobileTerminalControllerFactory.make(configText: text)
+            if preferredFontSize == nil {
+                preferredFontSize = savedFontSize
             }
-            retainedPanes?.remove(retainedPaneKey)
-            connection = .ended
-            detachSession()
-        case .dial:
-            await openTerminal()
+        } else {
+            let effective = Self.configByApplyingFontPreference(preferredFontSize, to: text)
+            if effective != previousEffective {
+                controller?.updateConfigSource(.generated(effective + "\nlink-previews = true\n"))
+            }
         }
     }
 
-    private func openTerminal() async {
+    private func verifyThenOpen() async {
+        guard let coordinator else {
+            await openTerminal(skipValidation: true)
+            return
+        }
+        // Start terminal resume immediately in parallel with panes-state
+        // verification so both channels share the same SSH handshake without
+        // serializing terminal attach behind panes-state (saving 3 RTTs).
+        var validatedPane: RetainedMobilePane?
+        await SessionRehydration.verifyConcurrently(
+            sessionName: step.sessionName,
+            openTerminal: {
+                openTerminalNow()
+                validatedPane = retainedPanes?.cached(retainedPaneKey)
+            },
+            fetchWorktrees: {
+                try await coordinator.worktreePanes(for: step.host)
+            },
+            onEnded: {
+                guard connection != .ended,
+                      retainedPanes?.cached(retainedPaneKey) === validatedPane else { return }
+                retainedPanes?.remove(retainedPaneKey)
+                connection = .ended
+                detachSession()
+            }
+        )
+    }
+
+    private func openTerminal(skipValidation: Bool = false) async {
         // Guard before the dial so we do not negotiate an authenticated
         // channel that we would immediately abort.
         if Task.isCancelled || connection == .ended { return }
+        var deferredValidationPane: RetainedMobilePane?
         if let cached = retainedPanes?.cached(retainedPaneKey) {
             if cached.client.connectionState == .ended {
                 connection = .ended
                 detachSession()
                 return
             }
-            if cached.requiresValidation, let coordinator {
-                // Routes popped during backgrounding no longer have a view
-                // task to verify them on foreground. Validate on reuse.
-                let rows = try? await coordinator.worktreePanes(for: step.host)
-                guard !Task.isCancelled, connection != .ended else { return }
-                if retainedPanes?.cached(retainedPaneKey) === cached, let rows,
-                   SessionRehydration.decide(sessionName: step.sessionName, worktreesResult: .success(rows)) == .ended {
-                    retainedPanes?.remove(retainedPaneKey)
-                    connection = .ended
-                    return
-                }
+            if !skipValidation, cached.requiresValidation, coordinator != nil {
+                // Routes popped during backgrounding still validate on reuse,
+                // but concurrently with resume rather than blocking attach.
+                deferredValidationPane = cached
             }
+        }
+        openTerminalNow()
+
+        if let validatedPane = deferredValidationPane, let coordinator {
+            let rows = try? await coordinator.worktreePanes(for: step.host)
+            guard !Task.isCancelled, connection != .ended else { return }
+            if retainedPanes?.cached(retainedPaneKey) === validatedPane, let rows,
+               SessionRehydration.decide(sessionName: step.sessionName, worktreesResult: .success(rows)) == .ended {
+                retainedPanes?.remove(retainedPaneKey)
+                connection = .ended
+                detachSession()
+            }
+        }
+    }
+
+    private func openTerminalNow() {
+        if Task.isCancelled || connection == .ended { return }
+        if let cached = retainedPanes?.cached(retainedPaneKey), cached.client.connectionState == .ended {
+            connection = .ended
+            detachSession()
+            return
         }
         if let client {
             guard client.connectionState != .ended else {
@@ -1021,25 +1076,34 @@ struct SingleSessionView: View {
                 detachSession()
                 return
             }
-            client.resume()
+            if let cached = retainedPanes?.cached(retainedPaneKey), cached.client === client {
+                cached.resume()
+            } else {
+                client.resume()
+            }
             connection = .live
             return
         }
         let baseProvider = remoteConnectionProvider ?? makeRemoteConnectionProvider(coordinator: coordinator,
             host: step.host, sessionName: step.sessionName)
-        let makeClient = { SessionClient.live(
-            sessionName: step.sessionName,
-            role: Self.sessionRole,
-            // REMOTE-2.1 (substance; the spec ID itself lands in W4):
-            // `makeRemoteConnectionProvider` captures the COORDINATOR +
-            // host, not a pre-resolved connection — every dial
-            // `SessionClient`'s backoff loop performs asks the
-            // coordinator fresh (and is the ONLY negotiation path;
-            // there is no separate pre-resolve here), so a
-            // degraded/evicted connection heals via a real
-            // re-negotiation instead of redialing the same dead actor forever.
-            remoteConnectionProvider: baseProvider
-        ) }
+        let makeClient = { () -> SessionClient in
+            let sessionClient = SessionClient.live(
+                sessionName: step.sessionName,
+                role: Self.sessionRole,
+                // REMOTE-2.1 (substance; the spec ID itself lands in W4):
+                // `makeRemoteConnectionProvider` captures the COORDINATOR +
+                // host, not a pre-resolved connection — every dial
+                // `SessionClient`'s backoff loop performs asks the
+                // coordinator fresh (and is the ONLY negotiation path;
+                // there is no separate pre-resolve here), so a
+                // degraded/evicted connection heals via a real
+                // re-negotiation instead of redialing the same dead actor forever.
+                remoteConnectionProvider: baseProvider
+            )
+            let initialViewport = seededInitialViewport()
+            sessionClient.seedInitialViewport(cols: initialViewport.cols, rows: initialViewport.rows)
+            return sessionClient
+        }
         let new: SessionClient
         if let retainedPanes {
             retainedPanes.attach(retainedPaneKey, owner: retainedAttachmentID)
@@ -1059,6 +1123,37 @@ struct SingleSessionView: View {
         }
         client = new
         connection = .live
+    }
+
+    private func seededInitialViewport() -> (cols: UInt16, rows: UInt16) {
+        let savedFontSize = step.worktreePath.flatMap {
+            fontSizeStore.fontSize(hostID: step.host.id, worktreePath: $0)
+        }
+        let cachedConfig = baseConfigText ?? coordinator?.cachedPresentation(for: step.host)?.ghosttyConfig
+        let resolvedFontSize = preferredFontSize
+            ?? savedFontSize
+            ?? cachedConfig.flatMap { GhosttyConfigFetcher.lastFontSize(in: $0).map(Float.init) }
+            ?? 13
+        let screenBounds = Self.activeWindowScreenBounds()
+        return TerminalViewportGeometryCache.shared.initialViewport(
+            screenSize: screenBounds.size,
+            layoutMode: viewportCacheLayoutMode,
+            fontSize: resolvedFontSize
+        )
+    }
+
+    private var viewportCacheLayoutMode: TerminalViewportGeometryCache.LayoutMode {
+        if isTerminalSheet { return .sheet }
+        if isEmbeddedPane { return .embedded }
+        return .fullscreen
+    }
+
+    private static func activeWindowScreenBounds() -> CGRect {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let active = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first {
+            return active.screen.bounds
+        }
+        return CGRect(x: 0, y: 0, width: 390, height: 844)
     }
 
     private var loadingPlaceholder: some View {
@@ -1347,6 +1442,7 @@ struct SingleSessionView: View {
                 browserConnectionReady: connection == .live,
                 isPaneFocused: isPaneFocused,
                 hasOwnershipSnapshot: client?.ownershipSnapshot != nil,
+                theme: terminalTheme,
                 showsWorktreeContext: !isEmbeddedPane,
                 showsPreviewLibrary: compactWorkspace != nil,
                 exportControls: isEmbeddedPane ? paneControlsSink.map { sink in { sink(step.sessionName, $0) } } : nil,
@@ -1456,7 +1552,23 @@ struct SingleSessionView: View {
                         await client?.historyViewportDidChange(requestHistory: requestHistory)
                     }
                 }
-                view.onPhysicalViewportReady = { [weak client = client] viewport in
+                view.onPhysicalViewportReady = { [weak client = client, weak view, layoutMode = viewportCacheLayoutMode, preferredFontSize, baseConfigText, keyboardVisible = isKeyboardVisible] viewport in
+                    let screenSize = Self.activeWindowScreenBounds().size
+                    let isNarrowEmbeddedSplit = layoutMode == .embedded
+                        && (view?.bounds.width ?? 0) > 0
+                        && (view?.bounds.width ?? 0) < screenSize.width * 0.5
+                    if !keyboardVisible && !isNarrowEmbeddedSplit {
+                        let fontSize = preferredFontSize
+                            ?? baseConfigText.flatMap { GhosttyConfigFetcher.lastFontSize(in: $0).map(Float.init) }
+                            ?? 13
+                        TerminalViewportGeometryCache.shared.record(
+                            cols: viewport.columns,
+                            rows: viewport.rows,
+                            screenSize: screenSize,
+                            layoutMode: layoutMode,
+                            fontSize: fontSize
+                        )
+                    }
                     client?.physicalViewportDidBecomeReady(viewport)
                 }
                 view.setStickyControlActivationChangeHandler { activation in
@@ -1645,4 +1757,121 @@ struct SingleSessionView: View {
     }
 }
 
+/// Persists recently observed physical terminal dimensions keyed by screen size,
+/// layout mode, and font size so cold pane opens can start `openTerminalSession`
+/// immediately with accurate geometry instead of waiting for UIKit layout.
+@MainActor
+final class TerminalViewportGeometryCache {
+    enum LayoutMode: String {
+        case fullscreen = "f"
+        case embedded = "e"
+        case sheet = "s"
+    }
+
+    static let shared = TerminalViewportGeometryCache()
+    private static let defaultsKey = "GrafttyMobile.cachedTerminalViewports.v1"
+    private static let maxEntries = 16
+
+    struct Entry: Codable, Equatable {
+        let key: String
+        let cols: UInt16
+        let rows: UInt16
+    }
+
+    private let defaults: UserDefaults
+    private var entries: [Entry]
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let data = defaults.data(forKey: Self.defaultsKey),
+           let decoded = try? JSONDecoder.shared.decode([Entry].self, from: data) {
+            self.entries = decoded
+        } else {
+            self.entries = []
+        }
+    }
+
+    func record(cols: UInt16, rows: UInt16, screenSize: CGSize, layoutMode: LayoutMode, fontSize: Float) {
+        guard cols >= 10, rows >= 5,
+              let key = Self.cacheKey(screenSize: screenSize, layoutMode: layoutMode, fontSize: fontSize) else {
+            return
+        }
+        if let existing = entries.last, existing.key == key, existing.cols == cols, existing.rows == rows {
+            return
+        }
+        entries.removeAll { $0.key == key }
+        entries.append(Entry(key: key, cols: cols, rows: rows))
+        if entries.count > Self.maxEntries {
+            entries.removeFirst(entries.count - Self.maxEntries)
+        }
+        if let encoded = try? JSONEncoder.shared.encode(entries) {
+            defaults.set(encoded, forKey: Self.defaultsKey)
+        }
+    }
+
+    func initialViewport(screenSize: CGSize, layoutMode: LayoutMode, fontSize: Float) -> (cols: UInt16, rows: UInt16) {
+        if let key = Self.cacheKey(screenSize: screenSize, layoutMode: layoutMode, fontSize: fontSize),
+           let hit = entries.last(where: { $0.key == key }) {
+            return (hit.cols, hit.rows)
+        }
+        return Self.estimateViewport(screenSize: screenSize, layoutMode: layoutMode, fontSize: fontSize)
+    }
+
+    static func estimateViewport(screenSize: CGSize, layoutMode: LayoutMode, fontSize: Float) -> (cols: UInt16, rows: UInt16) {
+        let validFont = fontSize.isFinite && fontSize > 0 ? Double(fontSize) : 13.0
+        let clampedFont = max(8.0, min(64.0, validFont))
+        let cellWidth = clampedFont * 0.62
+        let cellHeight = clampedFont * 1.28
+        let width = (screenSize.width.isFinite && screenSize.width > 0) ? Double(screenSize.width) : 390.0
+        let height = (screenSize.height.isFinite && screenSize.height > 0) ? Double(screenSize.height) : 844.0
+        let availableWidth = layoutMode == .embedded ? max(240.0, width * 0.65) : width
+        let verticalChrome: Double = switch layoutMode {
+        case .embedded: 120.0
+        case .sheet: 180.0
+        case .fullscreen: 140.0
+        }
+        let availableHeight = max(200.0, height - verticalChrome)
+        let cols = UInt16(clamping: max(20, min(300, Int(availableWidth / cellWidth))))
+        let rows = UInt16(clamping: max(10, min(150, Int(availableHeight / cellHeight))))
+        return (cols, rows)
+    }
+
+    private static func cacheKey(screenSize: CGSize, layoutMode: LayoutMode, fontSize: Float) -> String? {
+        guard screenSize.width.isFinite, screenSize.width > 0,
+              screenSize.height.isFinite, screenSize.height > 0,
+              fontSize.isFinite, fontSize > 0 else {
+            return nil
+        }
+        let w = Int(min(10_000, screenSize.width).rounded())
+        let h = Int(min(10_000, screenSize.height).rounded())
+        let f = Int(min(1000.0, Double(fontSize) * 10.0).rounded())
+        return "\(layoutMode.rawValue):\(w)x\(h)@\(f)"
+    }
+}
 #endif
+
+public extension SessionRehydration {
+    /// Synchronously launches `openTerminal` before awaiting `fetchWorktrees` so
+    /// foreground resume does not serialize terminal attach behind panes-state,
+    /// then tears down via `onEnded` if the fresh snapshot shows the pane gone.
+    @MainActor
+    static func verifyConcurrently(
+        sessionName: String,
+        openTerminal: @MainActor () -> Void,
+        fetchWorktrees: @MainActor () async throws -> [WorktreePanes],
+        onEnded: @MainActor () -> Void
+    ) async {
+        openTerminal()
+        guard !Task.isCancelled else { return }
+        let result: Result<[WorktreePanes], Error>
+        do {
+            result = .success(try await fetchWorktrees())
+        } catch {
+            result = .failure(error)
+        }
+        guard !Task.isCancelled else { return }
+        if decide(sessionName: sessionName, worktreesResult: result) == .ended {
+            onEnded()
+        }
+    }
+}

@@ -132,6 +132,39 @@ struct RemoteSkillTransferTests {
         }
     }
 
+    @Test("@spec REMOTE-36.6: When a remote skill snapshot revision is already staged for the authenticated owner and repository, RemoteSkillTransferReceiver shall immediately acknowledge it as staged on begin so the sender skips chunk uploads.")
+    func alreadyStagedRevisionSkipsChunkUpload() async throws {
+        let fixture = try SkillFixture(); defer { fixture.remove() }
+        let directory = fixture.root.appendingPathComponent("store")
+        let receiver = RemoteSkillTransferReceiver(directory: directory)
+        let owner = try identity(1)
+        let snapshot = RemoteSkillSnapshot(runtime: .codex, files: [
+            .init(scope: .user, path: ".agents/skills/demo/SKILL.md", contents: Data(repeating: 65, count: 600_000))
+        ])
+
+        actor CallCounter {
+            var count = 0
+            func increment() { count += 1 }
+        }
+        let firstCalls = CallCounter()
+        let first = try await RemoteSkillTransferSender.transfer(snapshot, repositoryID: "/repo", operationID: UUID()) { req in
+            await firstCalls.increment()
+            return try await receiver.handle(req, owner: owner, repositories: ["/repo"])
+        }
+        #expect(first.phase == .staged)
+        #expect(await firstCalls.count > 2)
+
+        // Fresh receiver instance (simulating restart or new operation UUID) skips all chunks!
+        let restarted = RemoteSkillTransferReceiver(directory: directory)
+        let secondCalls = CallCounter()
+        let second = try await RemoteSkillTransferSender.transfer(snapshot, repositoryID: "/repo", operationID: UUID()) { req in
+            await secondCalls.increment()
+            return try await restarted.handle(req, owner: owner, repositories: ["/repo"])
+        }
+        #expect(second.phase == .staged)
+        #expect(await secondCalls.count == 1) // begin only — 0 chunk uploads!
+    }
+
     private func identity(_ byte: UInt8) throws -> RemoteMacConnectionSummary.ID {
         .init(deviceID: .init(value: "parent"), fingerprint: try .init(rawBytes: Data(repeating: byte, count: 32)))
     }

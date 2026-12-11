@@ -26,10 +26,36 @@ public final class ProjectIconCache {
     private var expectedRevisions: [Key: String] = [:]
     private var resolvedRevisions: [Key: String] = [:]
     private var requests: [Key: UUID] = [:]
+    private let diskCache: DiskRevisionCache?
+    private let processIcon: @Sendable (Data, String) -> Data?
 
-    public init() {}
+    public convenience init(diskCacheDirectory: URL? = nil) {
+        self.init(diskCacheDirectory: diskCacheDirectory, processIcon: { PNGThumbnail.projectIcon($0, revision: $1) })
+    }
+
+    init(diskCacheDirectory: URL? = nil, processIcon: @escaping @Sendable (Data, String) -> Data?) {
+        self.diskCache = diskCacheDirectory.map { DiskRevisionCache(directory: $0, maxEntryBytes: 128 * 1024) }
+        self.processIcon = processIcon
+    }
 
     public func icon(for project: SidebarProject) -> Data? { icons[Key(project)] }
+
+    /// Returns the cached icon thumbnail only if it was resolved for `revision`.
+    public func cachedIcon(forKey key: Key, revision: String) -> Data? {
+        guard resolvedRevisions[key] == revision else { return nil }
+        return icons[key]
+    }
+
+    /// True when `project` has an expected revision that is neither already
+    /// resolved nor currently in flight. Callers check this before spawning
+    /// `Task` / `TaskGroup` work on every feed delta.
+    public func needsLoad(for project: SidebarProject) -> Bool {
+        let key = Key(project)
+        guard let revision = project.iconRevision else { return false }
+        return expectedRevisions[key] == revision
+            && resolvedRevisions[key] != revision
+            && requests[key] == nil
+    }
 
     public func reconcile(_ projects: [SidebarProject], retainingOnly keys: Set<Key>? = nil) {
         if let keys {
@@ -70,11 +96,28 @@ public final class ProjectIconCache {
         let token = UUID()
         requests[key] = token
         defer { if requests[key] == token { requests[key] = nil } }
+        if let diskCache {
+            let cached = await Task.detached(priority: .utility) { diskCache.read(revision: revision) }.value
+            if let cached, !Task.isCancelled, requests[key] == token, expectedRevisions[key] == revision {
+                icons[key] = cached
+                resolvedRevisions[key] = revision
+                return
+            }
+            guard !Task.isCancelled, requests[key] == token, expectedRevisions[key] == revision else { return }
+        }
         let data = await fetch()
         guard !Task.isCancelled, requests[key] == token,
-              expectedRevisions[key] == revision, let data,
-              let thumbnail = PNGThumbnail.projectIcon(data, revision: revision) else { return }
+              expectedRevisions[key] == revision, let data else { return }
+        let processIcon = self.processIcon
+        let thumbnail = await Task.detached(priority: .utility) {
+            processIcon(data, revision)
+        }.value
+        guard !Task.isCancelled, requests[key] == token,
+              expectedRevisions[key] == revision, let thumbnail else { return }
         icons[key] = thumbnail
         resolvedRevisions[key] = revision
+        if let diskCache {
+            Task.detached(priority: .utility) { diskCache.write(thumbnail, revision: revision) }
+        }
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import GhosttyKit
 import Testing
 @testable import Graftty
 @testable import GrafttyKit
@@ -214,5 +215,140 @@ struct WorktreeSurfaceBudgetTests {
             budget.noteSelected(worktreePath: path, splitTreesByPath: trees)
         }
         #expect(Set(evicted) == Set([leaf1, leaf2, leaf3]))
+    }
+
+    @Test("Hidden surfaces charge zero GPU pixel bytes and compressed scrollback cells so warm Retina panes do not false-evict")
+    func hiddenSurfaceEstimatedBytesExcludesSwapchainAndUsesCompressedCells() throws {
+        let harness = SurfaceHandleTestHarness(surface: fakeSurface())
+        // 3600x2000 Retina pane (28.8 MB swapchain) with 200 cols x 15,000 rows scrollback (24 MB uncompressed).
+        harness.sizeStub = ghostty_surface_size_s(
+            columns: 200, rows: 60, width_px: 3600, height_px: 2000,
+            cell_width_px: 18, cell_height_px: 33
+        )
+        let slotA = PaneSlotID()
+        let slotB = PaneSlotID()
+        let handleA = try #require(SurfaceHandle(
+            terminalID: slotA, app: fakeApp(), worktreePath: "/a",
+            socketPath: "/tmp/graftty-bytes-test.sock", surfaceFactory: harness.factory
+        ))
+        let handleB = try #require(SurfaceHandle(
+            terminalID: slotB, app: fakeApp(), worktreePath: "/b",
+            socketPath: "/tmp/graftty-bytes-test.sock", surfaceFactory: harness.factory
+        ))
+        let scrollbar = ghostty_action_scrollbar_s(total: 15_000, offset: 14_940, len: 60)
+        handleA.updateFollowerScrollbar(scrollbar)
+        handleB.updateFollowerScrollbar(scrollbar)
+
+        // Visible: BGRA backing buffer (3600*2000*4 = 28.8 MB) + 200*15000*8 (24 MB) = 52.8 MB.
+        handleA.setVisible(true)
+        #expect(handleA.estimatedRendererBytes == 3600 * 2000 * 4 + 200 * 15_000 * 8)
+
+        // Hidden: 0 GPU pixel bytes + compressed cells (200*15000*2 = 6 MB).
+        handleA.setVisible(false)
+        handleB.setVisible(false)
+        #expect(handleA.estimatedRendererBytes == 200 * 15_000 * 2)
+        #expect(handleB.estimatedRendererBytes == 200 * 15_000 * 2)
+
+        // Two hidden Retina panes (~12 MB total) stay far below the 96 MB warm cache budget.
+        let (trees, _) = singleLeafTrees(["/shown"])
+        var allTrees = trees
+        allTrees["/a"] = SplitTree(root: .leaf(slotA))
+        allTrees["/b"] = SplitTree(root: .leaf(slotB))
+        let handles: [PaneSlotID: SurfaceHandle] = [slotA: handleA, slotB: handleB]
+        var evicted: [PaneSlotID] = []
+        let budget = WorktreeSurfaceBudget(retainedBytes: { handles[$0]?.estimatedRendererBytes }) {
+            evicted.append($0)
+        }
+        budget.isPresented = { $0 == "/shown" }
+        budget.noteSelected(worktreePath: "/a", splitTreesByPath: allTrees)
+        budget.noteSelected(worktreePath: "/b", splitTreesByPath: allTrees)
+        budget.noteSelected(worktreePath: "/shown", splitTreesByPath: allTrees)
+        #expect(evicted.isEmpty)
+    }
+
+    @Test("Deferred selection eviction skips synchronous eviction, staggers at most one surface per turn, and cancels on reselect")
+    func deferredEvictionStaggersAndRespectsReselect() async throws {
+        let leafA1 = PaneSlotID()
+        let leafA2 = PaneSlotID()
+        let leafA3 = PaneSlotID()
+        let treeA = SplitTree(root: .split(.init(
+            direction: .horizontal, ratio: 0.5,
+            left: .leaf(leafA1),
+            right: .split(.init(direction: .vertical, ratio: 0.5, left: .leaf(leafA2), right: .leaf(leafA3)))
+        )))
+        let (otherTrees, _) = singleLeafTrees(["/b", "/c"])
+        var trees = otherTrees
+        trees["/a"] = treeA
+
+        var evicted: [PaneSlotID] = []
+        var firstEvictedContinuation: CheckedContinuation<Void, Never>?
+        var presented: Set<String> = ["/c"]
+        let budget = WorktreeSurfaceBudget(
+            capacity: 2,
+            evictionGracePeriod: .milliseconds(30),
+            evictionStaggerDelay: .milliseconds(150),
+            retainedBytes: { _ in 1024 },
+            onEvict: { leaf in
+                evicted.append(leaf)
+                if let cont = firstEvictedContinuation {
+                    firstEvictedContinuation = nil
+                    cont.resume()
+                }
+            }
+        )
+        budget.isPresented = { presented.contains($0) }
+        budget.noteSelected(worktreePath: "/a", splitTreesByPath: trees, deferEviction: true)
+        budget.noteSelected(worktreePath: "/b", splitTreesByPath: trees, deferEviction: true)
+        budget.noteSelected(worktreePath: "/c", splitTreesByPath: trees, deferEviction: true)
+
+        // Immediately after selection, LRU is updated and NO surfaces were evicted synchronously.
+        #expect(budget.lru == ["/c", "/b", "/a"])
+        #expect(evicted.isEmpty)
+
+        // Wake immediately on the first eviction and verify at most one leaf evicted on that turn.
+        await withCheckedContinuation { cont in
+            if !evicted.isEmpty { cont.resume() } else { firstEvictedContinuation = cont }
+        }
+        #expect(evicted.count == 1)
+
+        // Reselect /a mid-stagger: remaining leaves of /a must NOT be evicted
+        // (even though /b may be evicted after the grace period to satisfy capacity: 2).
+        let leavesOfA: Set<PaneSlotID> = [leafA1, leafA2, leafA3]
+        presented = ["/a"]
+        budget.noteSelected(worktreePath: "/a", splitTreesByPath: trees, deferEviction: true)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(evicted.filter { leavesOfA.contains($0) }.count == 1)
+        #expect(budget.lru.first == "/a")
+
+        // Now move /a back to background behind /b and /c and let staggered eviction finish all leaves of /a.
+        presented = ["/c"]
+        budget.noteSelected(worktreePath: "/b", splitTreesByPath: trees, deferEviction: true)
+        budget.noteSelected(worktreePath: "/c", splitTreesByPath: trees, deferEviction: true)
+        let finishDeadline = ContinuousClock.now + .seconds(3)
+        while budget.lru.contains("/a"), ContinuousClock.now < finishDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!budget.lru.contains("/a"))
+        #expect(Set([leafA1, leafA2, leafA3]).isSubset(of: Set(evicted)))
+    }
+
+    @Test("Memory pressure cancels deferred grace period and evicts synchronously")
+    func memoryPressureOverridesDeferredGracePeriod() {
+        let (trees, leaves) = singleLeafTrees(["/a", "/b", "/c"])
+        var evicted: [PaneSlotID] = []
+        let budget = WorktreeSurfaceBudget(
+            capacity: 2,
+            evictionGracePeriod: .seconds(60),
+            onEvict: { evicted.append($0) }
+        )
+        budget.isPresented = { $0 == "/c" }
+        budget.noteSelected(worktreePath: "/a", splitTreesByPath: trees, deferEviction: true)
+        budget.noteSelected(worktreePath: "/b", splitTreesByPath: trees, deferEviction: true)
+        budget.noteSelected(worktreePath: "/c", splitTreesByPath: trees, deferEviction: true)
+        #expect(evicted.isEmpty)
+
+        budget.trimForMemoryPressure(using: trees)
+        #expect(Set(evicted) == Set([leaves["/a"]!, leaves["/b"]!]))
+        #expect(budget.lru == ["/c"])
     }
 }

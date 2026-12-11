@@ -5,10 +5,10 @@ Subject: Paging: snapshot pwd
 
 
 diff --git a/src/Surface.zig b/src/Surface.zig
-index 23bd4f61ed03e7012af2bd21c2d4b487b4a92a73..22666391b3314d9c6e53993f3b30c4b33a6b5716 100644
+index 6cea7661e4353443b1fdf03131b25c9e8e0a8e48..b0291a07cfd0264912b23ea76a9ccd59d25644f5 100644
 --- a/src/Surface.zig
 +++ b/src/Surface.zig
-@@ -2209,6 +2209,10 @@ fn resolvePathForOpening(
+@@ -2211,6 +2211,10 @@ fn resolvePathForOpening(
              return null;
          };
  
@@ -44,10 +44,10 @@ index 1ae766b17c1ae6fb56d6f754b7f0540539f949e1..1655d87bc872ccbe0fde571e69b5ef26
          // renderer mutex, which that worker also acquires. No old pins survive.
          if (core.search) |*search| {
 diff --git a/src/termio/stream_handler.zig b/src/termio/stream_handler.zig
-index 6cc7010f2edd8a03e11ad417332f1282172adc0a..fcdd09b6c2584dabdd421665d022dbce0de8c844 100644
+index 6aa36c49b89007f26cb79c4a62b68f59ffc27313..82986b54141ee07b39c08c9e10749bee6e819c94 100644
 --- a/src/termio/stream_handler.zig
 +++ b/src/termio/stream_handler.zig
-@@ -1513,32 +1513,15 @@ pub const StreamHandler = struct {
+@@ -1516,32 +1516,15 @@ pub const StreamHandler = struct {
          try self.terminal.semanticPrompt(cmd);
      }
  
@@ -87,7 +87,7 @@ index 6cc7010f2edd8a03e11ad417332f1282172adc0a..fcdd09b6c2584dabdd421665d022dbce
          }
  
          // Attempt to parse this file-style URI using options appropriate
-@@ -1549,25 +1532,25 @@ pub const StreamHandler = struct {
+@@ -1552,25 +1535,25 @@ pub const StreamHandler = struct {
              .raw_path = std.mem.startsWith(u8, url, "kitty-shell-cwd://"),
          }) catch |e| {
              log.warn("invalid url in OSC 7: {}", .{e});
@@ -117,7 +117,7 @@ index 6cc7010f2edd8a03e11ad417332f1282172adc0a..fcdd09b6c2584dabdd421665d022dbce
              },
          };
  
-@@ -1579,21 +1562,46 @@ pub const StreamHandler = struct {
+@@ -1582,21 +1565,46 @@ pub const StreamHandler = struct {
              error.Unexpected,
              => {
                  log.warn("failed to get hostname for OSC 7 validation: {}", .{err});

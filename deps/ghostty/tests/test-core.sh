@@ -31,6 +31,7 @@ build_args=(
     cd "$ghostty_source"
     "$zig_bin" build test-lib-vt -Dtest-filter=PageAllocation "${build_args[@]}" --summary failures
     "$zig_bin" build test-lib-vt -Dtest-filter='incremental decode' "${build_args[@]}" --summary failures
+    "$zig_bin" build test-lib-vt -Dtest-filter='Graftty plain history' "${build_args[@]}" --summary failures
     "$zig_bin" build -Demit-lib-vt=true -Demit-exe=false \
         -Demit-macos-app=false -Demit-xcframework=false -Doptimize=ReleaseSafe \
         --prefix "$probe_build" "${build_args[@]}" --summary failures

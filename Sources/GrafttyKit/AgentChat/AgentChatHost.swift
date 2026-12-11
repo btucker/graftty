@@ -4,10 +4,10 @@ import GrafttyProtocol
 /// Where a tab's live conversation can be reached.
 public struct AgentChatEndpoint: Sendable, Equatable {
     public enum Target: Sendable, Equatable {
-        /// A Codex app-server, joined through `codex app-server proxy`.
-        case codex(socketPath: String, binaryPath: String)
+        /// A Codex app-server reached through its Unix socket.
+        case codex(socketPath: String)
         /// The loopback language server of an Antigravity CLI session.
-        case antigravity(port: Int, conversationID: String, tokenPath: String)
+        case antigravity(port: Int, conversationID: String, tokenPath: String, pid: Int32, processStart: Int64)
         /// A Claude Code terminal session, followed through its files and pane.
         case claude(ClaudeChatTarget)
     }
@@ -20,8 +20,8 @@ public struct AgentChatEndpoint: Sendable, Equatable {
         self.target = target
     }
 
-    public init(binding: AgentChatBinding, socketPath: String, binaryPath: String) {
-        self.init(binding: binding, target: .codex(socketPath: socketPath, binaryPath: binaryPath))
+    public init(binding: AgentChatBinding, socketPath: String) {
+        self.init(binding: binding, target: .codex(socketPath: socketPath))
     }
 }
 
@@ -66,18 +66,19 @@ public actor AgentChatHost {
     ) async throws -> any AgentChatBackend {
         #if os(macOS)
         switch endpoint.target {
-        case .codex(let socketPath, let binaryPath):
+        case .codex(let socketPath):
             let transport = try await offActor {
-                try CodexAppServerProxyTransport(binaryPath: binaryPath, socketPath: socketPath)
+                try CodexAppServerSocketTransport(socketPath: socketPath)
             }
             return CodexChatSession(binding: endpoint.binding, transport: transport)
-        case .antigravity(let port, let conversationID, let tokenPath):
-            guard let token = try await offActor({ AntigravityServerBinder.readToken(atPath: tokenPath) }) else {
+        case .antigravity(let port, let conversationID, let tokenPath, let pid, let processStart):
+            guard (tokenPath as NSString).lastPathComponent == "\(pid).token",
+                  let token = try await offActor({ AntigravityServerBinder.readToken(atPath: tokenPath) }) else {
                 throw AgentChatHostError.missingCredential
             }
             return AntigravityChatSession(
                 binding: endpoint.binding, conversationID: conversationID,
-                rpc: AntigravityHTTPRPC(port: port, token: token)
+                rpc: AntigravityHTTPRPC(port: port, token: token, pid: pid, processStart: processStart)
             )
         case .claude(let target):
             guard let zmx else { throw AgentChatHostError.unsupportedPlatform }
@@ -114,12 +115,13 @@ public actor AgentChatHost {
     /// `transport` comes from the agent's presence record, and
     /// `serverIsRunning` says whether that record's process is still alive.
     public static func resolveAntigravity(
-        agent: ManagedAgent, transport: TeamAgentTransport?, serverIsRunning: Bool
+        agent: ManagedAgent, record: TeamPresenceRecord?, serverIsRunning: Bool
     ) -> AgentChatResolution {
         guard offers(agent), agent.provider == .antigravity, let conversation = agent.providerSessionID else {
             return .unavailable("This agent has no running conversation.")
         }
-        guard serverIsRunning, case .antigravity(let port, let conversationID, let tokenPath) = transport else {
+        guard serverIsRunning, let record, let processStart = record.processStartTimeMicroseconds,
+              case .antigravity(let port, let conversationID, let tokenPath) = record.transport else {
             return .unavailable("This Antigravity session is not connected to Graftty, so Chat cannot attach to it.")
         }
         guard conversationID == conversation else {
@@ -127,7 +129,8 @@ public actor AgentChatHost {
         }
         return .endpoint(AgentChatEndpoint(
             binding: binding(agent, conversation),
-            target: .antigravity(port: port, conversationID: conversationID, tokenPath: tokenPath)
+            target: .antigravity(port: port, conversationID: conversationID, tokenPath: tokenPath,
+                                 pid: record.pid, processStart: processStart)
         ))
     }
 
@@ -179,8 +182,7 @@ public actor AgentChatHost {
         }
         return .endpoint(AgentChatEndpoint(
             binding: binding(agent, conversation),
-            socketPath: record.socketPath,
-            binaryPath: record.realBinaryPath
+            socketPath: record.socketPath
         ))
     }
 
@@ -189,10 +191,24 @@ public actor AgentChatHost {
     public func open(
         _ endpoint: AgentChatEndpoint, features: AgentChatFeatures = []
     ) async throws -> (AgentChatSnapshot, AsyncStream<AgentChatUpdate>) {
+        let feed = try await openFeed(endpoint, features: features, resume: nil)
+        if case .attached(let snapshot, let updates) = feed {
+            return (snapshot, updates)
+        }
+        preconditionFailure("openFeed with resume == nil always returns .attached")
+    }
+
+    /// Attaches a viewer, attempting delta resume from `resume` only when
+    /// rejoining an already-live backend session for `endpoint`.
+    public func openFeed(
+        _ endpoint: AgentChatEndpoint,
+        features: AgentChatFeatures = [],
+        resume: AgentChatResumeCursor? = nil
+    ) async throws -> AgentChatFeed {
         let agentID = endpoint.binding.agentID
         if let existing = sessions[agentID] {
             if existing.endpoint == endpoint, await existing.session.snapshot.endedReason == nil {
-                return await existing.session.subscribe(features: features)
+                return await existing.session.subscribe(features: features, resume: resume)
             }
             sessions[agentID] = nil
             // The agent is still running when only its conversation changed.
@@ -214,10 +230,10 @@ public actor AgentChatHost {
             await session.stop(reason: AgentChatBackendReason.agentExited)
             throw error
         }
-        if let raced = sessions[agentID], raced.endpoint == endpoint {
+        if let raced = sessions[agentID], raced.endpoint == endpoint, await raced.session.snapshot.endedReason == nil {
             // Another viewer attached while this one was connecting.
             await session.stop(reason: AgentChatBackendReason.agentExited)
-            return await raced.session.subscribe(features: features)
+            return await raced.session.subscribe(features: features, resume: nil)
         }
         let replaced = sessions[agentID]
         sessions[agentID] = (endpoint, session)
@@ -227,7 +243,8 @@ public actor AgentChatHost {
             await replaced.session.stop(reason: replaced.endpoint.binding == endpoint.binding
                 ? AgentChatBackendReason.agentExited : AgentChatBackendReason.conversationChanged)
         }
-        return await session.subscribe(features: features)
+        // A freshly created backend starts at sequence 0; never delta-resume against it.
+        return await session.subscribe(features: features, resume: nil)
     }
 
     /// `current` is the tab's binding as resolved now.

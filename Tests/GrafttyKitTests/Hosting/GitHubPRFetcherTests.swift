@@ -255,7 +255,7 @@ struct GitHubPRFetcherTests {
     @Test(arguments: [("ssh.github.com", "github.com"), ("github.example.com", "github.example.com")])
     func usesTheGitHubAPIHostname(remoteHost: String, apiHost: String) {
         let origin = HostingOrigin(provider: .github, host: remoteHost, owner: "owner", repo: "repo")
-        #expect(GitHubPRFetcher.listArguments(origin: origin).prefix(4) == ["api", "graphql", "--hostname", apiHost])
+        #expect(GitHubPRFetcher.listArguments(origin: origin).prefix(3) == ["api", "graphql", "--hostname=\(apiHost)"])
     }
 
     @Test func returnsEmptySnapshotWhenNoOpenOrMerged() async throws {
@@ -313,7 +313,7 @@ struct GitHubPRFetcherTests {
         )
 
         #expect(fake.invocations.count == 1, "expected exactly one `gh` subprocess for the whole repo")
-        #expect(fake.invocations.first?.args.prefix(4) == ["api", "graphql", "--hostname", "github.com"])
+        #expect(fake.invocations.first?.args.prefix(3) == ["api", "graphql", "--hostname=github.com"])
         #expect(snapshot.prsByBranch["branchA"]?.checks == .success)
         #expect(snapshot.prsByBranch["branchB"]?.checks == .pending)
         #expect(snapshot.prsByBranch["branchB"]?.mergeable == .conflicting)

@@ -100,17 +100,40 @@ struct ProjectReorderTarget: ViewModifier {
 #if os(macOS)
 import AppKit
 
-final class ProjectDragPasteboardWriter: NSObject, NSPasteboardWriting {
-    static let pasteboardType = NSPasteboard.PasteboardType(TransferableProjectMove.contentType.identifier)
-    let data: Data
+class LazyJSONPasteboardWriter: NSObject, NSPasteboardWriting {
+    let pasteboardType: NSPasteboard.PasteboardType
+    private let encodePayload: () -> Data?
+    private var cachedData: Data?
+    private var didEncode = false
 
-    init?(_ payload: TransferableProjectMove) {
-        guard let data = try? JSONEncoder().encode(payload) else { return nil }
-        self.data = data
+    init(pasteboardType: NSPasteboard.PasteboardType, encodePayload: @escaping () -> Data?) {
+        self.pasteboardType = pasteboardType
+        self.encodePayload = encodePayload
     }
-    func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] { [Self.pasteboardType] }
+
+    var hasEncodedPayload: Bool { didEncode }
+
+    func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] { [pasteboardType] }
+
     func pasteboardPropertyList(forType type: NSPasteboard.PasteboardType) -> Any? {
-        type == Self.pasteboardType ? data : nil
+        guard type == pasteboardType else { return nil }
+        if !didEncode {
+            cachedData = encodePayload()
+            didEncode = true
+        }
+        return cachedData
+    }
+}
+
+final class ProjectDragPasteboardWriter: LazyJSONPasteboardWriter {
+    static let pasteboardType = NSPasteboard.PasteboardType(TransferableProjectMove.contentType.identifier)
+    let payload: TransferableProjectMove
+
+    init(_ payload: TransferableProjectMove) {
+        self.payload = payload
+        super.init(pasteboardType: Self.pasteboardType) {
+            try? JSONEncoder().encode(payload)
+        }
     }
 }
 
@@ -124,7 +147,10 @@ private struct ProjectDragSource: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: SidebarRowDragSourceView, context: Context) {
-        view.pasteboardWriter = projectID.flatMap { ProjectDragPasteboardWriter(.init(projectID: $0)) }
+        let existingID = (view.pasteboardWriter as? ProjectDragPasteboardWriter)?.payload.projectID
+        if existingID != projectID {
+            view.pasteboardWriter = projectID.map { ProjectDragPasteboardWriter(.init(projectID: $0)) }
+        }
         view.onClick = onClick
     }
 }

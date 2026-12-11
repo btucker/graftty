@@ -30,6 +30,7 @@ public struct MultiHostFeedState: Sendable, Equatable {
         var row: WorktreePanes
         var host: UUID
         var isLive: Bool
+        var sourceIndex: Int
     }
 
     private var order: [UUID] = []
@@ -40,10 +41,33 @@ public struct MultiHostFeedState: Sendable, Equatable {
     private var hostByIdentity: [String: UUID] = [:]
     public private(set) var rows: [WorktreePanes] = []
     public private(set) var projects: [SidebarProject] = []
+    /// Diagnostic counter for tests verifying that single-host deltas avoid full rebuilds.
+    var fullRebuildCount: Int = 0
 
     public init() {}
 
+    public static func == (lhs: MultiHostFeedState, rhs: MultiHostFeedState) -> Bool {
+        lhs.order == rhs.order
+            && lhs.records == rhs.records
+            && lhs.deliveries == rhs.deliveries
+            && lhs.hostByIdentity == rhs.hostByIdentity
+            && lhs.rows == rhs.rows
+            && lhs.projects == rhs.projects
+    }
+
     public var hostIDs: [UUID] { order }
+
+    /// Host UUIDs currently reporting live snapshots.
+    public var liveHostIDs: Set<UUID> {
+        Set(records.values.compactMap { $0.isLive ? $0.info.id : nil })
+    }
+
+    /// Device IDs of hosts currently connected directly and live. Used by
+    /// `panes-state-v3` clients to advertise `directDeviceIDs` so intermediary
+    /// relays exclude duplicate relayed copies of these origins.
+    public var liveDirectDeviceIDs: Set<RemoteDeviceID> {
+        Set(records.values.compactMap { $0.isLive ? $0.info.deviceID : nil })
+    }
 
     public mutating func setHosts(_ hosts: [HostInfo]) {
         let previous = records
@@ -58,23 +82,91 @@ public struct MultiHostFeedState: Sendable, Equatable {
     }
 
     public mutating func apply(rows: [WorktreePanes], projects: [SidebarProject], from hostID: UUID) {
+        _ = applyIfChanged(rows: rows, projects: projects, from: hostID)
+    }
+
+    /// Applies rows and projects from `hostID`, returning `true` only when the
+    /// state changed. When `hostID` is already live and its row identities and
+    /// relay depths are unchanged in-order, updates deliveries and rows in-place
+    /// without re-sorting or deduplicating across all hosts.
+    @discardableResult
+    public mutating func applyIfChanged(rows: [WorktreePanes], projects: [SidebarProject], from hostID: UUID) -> Bool {
+        guard let existing = records[hostID] else { return false }
+        let rowsChanged = existing.rows != rows
+        let projectsChanged = existing.projects != projects
+        if existing.isLive, !rowsChanged, !projectsChanged {
+            return false
+        }
+        if existing.isLive {
+            if !rowsChanged {
+                records[hostID]?.projects = projects
+                rebuildProjects()
+                return true
+            }
+            if rows.count == existing.rows.count {
+                var changedPresentedByIndex: [Int: WorktreePanes] = [:]
+                var canUpdateInPlace = true
+                for idx in rows.indices where rows[idx] != existing.rows[idx] {
+                    let oldPresented = existing.info.presentedRow(existing.rows[idx])
+                    let newPresented = existing.info.presentedRow(rows[idx])
+                    if MergedWorktreeList.identity(oldPresented) != MergedWorktreeList.identity(newPresented)
+                        || (oldPresented.origin?.relayDepth ?? 0) != (newPresented.origin?.relayDepth ?? 0) {
+                        canUpdateInPlace = false
+                        break
+                    }
+                    changedPresentedByIndex[idx] = newPresented
+                }
+                if canUpdateInPlace {
+                    records[hostID]?.rows = rows
+                    for deliveryIndex in deliveries.indices where deliveries[deliveryIndex].host == hostID {
+                        if let updated = changedPresentedByIndex[deliveries[deliveryIndex].sourceIndex] {
+                            deliveries[deliveryIndex].row = updated
+                            self.rows[deliveryIndex] = updated
+                        }
+                    }
+                    if projectsChanged {
+                        records[hostID]?.projects = projects
+                        rebuildProjects()
+                    }
+                    return true
+                }
+            }
+        }
         records[hostID]?.isLive = true
         records[hostID]?.rows = rows
         records[hostID]?.projects = projects
-        rebuild()
+        rebuildDeliveries()
+        if !existing.isLive || projectsChanged {
+            rebuildProjects()
+        }
+        return true
     }
 
     public mutating func markUnavailable(_ hostID: UUID) {
+        _ = markUnavailableIfChanged(hostID)
+    }
+
+    @discardableResult
+    public mutating func markUnavailableIfChanged(_ hostID: UUID) -> Bool {
+        guard let existing = records[hostID], existing.isLive else { return false }
         records[hostID]?.isLive = false
         rebuild()
+        return true
     }
 
     /// The report saved at the last launch, until the host answers.
     public mutating func setCache(_ snapshot: HostSnapshotCache.Snapshot, for hostID: UUID) {
-        guard let record = records[hostID], !record.isLive, record.rows.isEmpty else { return }
+        _ = setCacheIfChanged(snapshot, for: hostID)
+    }
+
+    @discardableResult
+    public mutating func setCacheIfChanged(_ snapshot: HostSnapshotCache.Snapshot, for hostID: UUID) -> Bool {
+        guard let record = records[hostID], !record.isLive, record.rows.isEmpty else { return false }
+        guard record.rows != snapshot.rows || record.projects != snapshot.projects else { return false }
         records[hostID]?.rows = snapshot.rows
         records[hostID]?.projects = snapshot.projects
         rebuild()
+        return true
     }
 
     /// Gives every sleeping host with nothing to show its saved report.
@@ -89,9 +181,17 @@ public struct MultiHostFeedState: Sendable, Equatable {
     /// A host signs its wake details during a dial, so they can arrive after it
     /// was first listed.
     public mutating func setWakeable(_ isWakeable: Bool, for hostID: UUID) {
-        guard let record = records[hostID], record.info.isWakeable != isWakeable else { return }
+        _ = setWakeableIfChanged(isWakeable, for: hostID)
+    }
+
+    @discardableResult
+    public mutating func setWakeableIfChanged(_ isWakeable: Bool, for hostID: UUID) -> Bool {
+        guard let record = records[hostID], record.info.isWakeable != isWakeable else { return false }
         records[hostID]?.info.isWakeable = isWakeable
-        rebuild()
+        if !record.isLive {
+            rebuild()
+        }
+        return true
     }
 
     public func isLive(_ hostID: UUID) -> Bool { records[hostID]?.isLive == true }
@@ -137,11 +237,17 @@ public struct MultiHostFeedState: Sendable, Equatable {
     }
 
     private mutating func rebuild() {
+        rebuildDeliveries()
+        rebuildProjects()
+    }
+
+    private mutating func rebuildDeliveries() {
+        fullRebuildCount &+= 1
         var all: [Delivery] = []
         for id in order {
             guard let record = records[id] else { continue }
-            for row in visibleRows(of: record) {
-                all.append(Delivery(row: record.info.presentedRow(row), host: id, isLive: record.isLive))
+            for (rowIndex, row) in visibleRows(of: record).enumerated() {
+                all.append(Delivery(row: record.info.presentedRow(row), host: id, isLive: record.isLive, sourceIndex: rowIndex))
             }
         }
         // De-duplication keeps the first: a live route over a saved report, then
@@ -152,7 +258,9 @@ public struct MultiHostFeedState: Sendable, Equatable {
         deliveries = all.filter { seen.insert(MergedWorktreeList.identity($0.row)).inserted }
         rows = deliveries.map(\.row)
         hostByIdentity = Dictionary(deliveries.map { (MergedWorktreeList.identity($0.row), $0.host) }, uniquingKeysWith: { first, _ in first })
+    }
 
+    private mutating func rebuildProjects() {
         let liveProjects = Set(order.flatMap { id -> [String] in
             guard let record = records[id], record.isLive else { return [] }
             return record.projects.map(\.id)

@@ -20,6 +20,7 @@ public enum GitOriginHost {
             let stripped = String(trimmed.dropFirst("git@".count))
             guard let colon = stripped.firstIndex(of: ":") else { return nil }
             host = String(stripped[..<colon])
+            guard validHostname(host) else { return nil }
             path = String(stripped[stripped.index(after: colon)...])
         } else if trimmed.hasPrefix("https://") || trimmed.hasPrefix("http://") || trimmed.hasPrefix("ssh://") {
             guard let url = URL(string: trimmed), let urlHost = url.host else { return nil }
@@ -50,6 +51,13 @@ public enum GitOriginHost {
         }
 
         return HostingOrigin(provider: provider, host: host, owner: owner, repo: repo)
+    }
+
+    private static func validHostname(_ host: String) -> Bool {
+        guard host.utf8.count <= 253 else { return false }
+        return host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { label in
+            label.range(of: #"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\z"#, options: .regularExpression) != nil
+        }
     }
 }
 

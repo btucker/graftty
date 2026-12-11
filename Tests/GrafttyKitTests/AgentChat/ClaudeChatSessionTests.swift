@@ -347,7 +347,7 @@ struct ClaudeChatSessionTests {
         #expect(pane.sent.last == "\r")
     }
 
-    @Test("@spec AGENT-6.245: When a viewer sends a mid-turn steer to a busy Claude Chat tab, the application shall paste and submit only if the session is busy and the terminal input box is readable and matches the expected draft, otherwise enqueueing safely until idle when the box is unreadable or a dialog is waiting. Stop shall send Escape only while busy.")
+    @Test("@spec AGENT-6.252: When a viewer sends a mid-turn steer to a busy Claude Chat tab, the application shall paste and submit only if the session is busy and the terminal input box is readable and matches the expected draft, otherwise enqueueing safely until idle when the box is unreadable or a dialog is waiting. Stop shall send Escape only while busy.")
     func busySteerUsesTheInputBoxAndWaitingNeverTypes() async throws {
         let pane = FakePane([try screen("empty-placeholder")])
         let statuses = Replay<ClaudeSessionStatus?>([status(.busy)])

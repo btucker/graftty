@@ -28,7 +28,7 @@ struct SidebarRefreshTests {
     }
 
     @Test("@spec LAYOUT-2.147: While a project's icon bytes remain unchanged, the application shall reuse its derived sidebar color and revision across refreshes and recalculate them when the icon changes.")
-    func iconMetadataIsReusedUntilBytesChange() throws {
+    func iconMetadataIsReusedUntilBytesChange() async throws {
         var computations = 0
         let controller = SidebarHostController(resolveAccent: { data in
             computations += 1
@@ -44,8 +44,16 @@ struct SidebarRefreshTests {
             let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
             return try #require(bitmap.representation(using: .png, properties: [:]))
         }
+        func waitResolved(_ entry: RepoEntry) async throws {
+            for _ in 0..<200 {
+                if controller.hasResolvedIcon(for: entry) { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            Issue.record("Timed out waiting for icon resolution")
+        }
         repo.iconOverride = .image(try png(.red))
         controller.refreshIcons([repo])
+        try await waitResolved(repo)
         let first = controller.project(for: repo, owner: owner)
         for _ in 0..<5 { #expect(controller.project(for: repo, owner: owner) == first) }
         #expect(computations == 1)
@@ -54,10 +62,12 @@ struct SidebarRefreshTests {
         controller.refreshIcons([repo])
         repo.iconOverride = currentOverride
         controller.refreshIcons([repo])
+        try await waitResolved(repo)
         #expect(controller.project(for: repo, owner: owner) == first,
                 "Restoring the same custom icon must supersede the pending automatic discovery")
         repo.iconOverride = .image(try png(.blue))
         controller.refreshIcons([repo])
+        try await waitResolved(repo)
         let changed = controller.project(for: repo, owner: owner)
         #expect(changed.iconRevision != first.iconRevision)
         #expect(changed.accentHex != first.accentHex)
@@ -106,5 +116,106 @@ struct SidebarRefreshTests {
         defer { subscription.cancel() }
         controller.refreshIcons([repo], force: true)
         #expect(published == 0)
+    }
+
+    @Test func unchangedSnapshotPreservesPersistenceRevisionAndStillNormalizesInvalidOrder() {
+        var pinned = WorktreeEntry(path: "/repo/wt-a", branch: "a")
+        pinned.isPinned = true
+        var repo = RepoEntry(path: "/repo", displayName: "Project", worktrees: [
+            WorktreeEntry(path: "/repo", branch: "main"),
+            pinned,
+            WorktreeEntry(path: "/repo/wt-b", branch: "b"),
+        ])
+        repo.iconOverride = .initials("PR")
+        var state = AppState(repos: [repo])
+        let controller = SidebarHostController()
+        let first = controller.snapshot(state: &state, owner: owner, remote: [])
+        let seededRevision = state.persistenceRevision
+
+        let second = controller.snapshot(state: &state, owner: owner, remote: [])
+        #expect(second == first)
+        #expect(state.persistenceRevision == seededRevision)
+
+        // Out-of-order worktrees (unpinned before pinned) must still normalize.
+        state.repos[0].worktrees.swapAt(1, 2)
+        let disorderedRevision = state.persistenceRevision
+        _ = controller.snapshot(state: &state, owner: owner, remote: [])
+        #expect(state.repos[0].worktrees.map(\.path) == ["/repo", "/repo/wt-a", "/repo/wt-b"])
+        #expect(state.persistenceRevision != disorderedRevision)
+
+        // Legacy emoji without emojiSource must still migrate.
+        state.repos[0].worktrees[1].emoji = "🚀"
+        state.repos[0].worktrees[1].emojiSource = nil
+        let emojiRevision = state.persistenceRevision
+        _ = controller.snapshot(state: &state, owner: owner, remote: [])
+        #expect(state.repos[0].worktrees[1].emojiSource == .manual || state.repos[0].worktrees[1].emoji == nil)
+        #expect(state.persistenceRevision != emojiRevision)
+    }
+
+    @Test func paneTitleOnlyChangeDoesNotBumpHostDataRevision() async throws {
+        var repo = RepoEntry(path: "/repo", displayName: "Project", worktrees: [
+            WorktreeEntry(path: "/repo", branch: "main")
+        ])
+        repo.iconOverride = .initials("PR")
+        var state = AppState(repos: [repo])
+        let binding = Binding(get: { state }, set: { state = $0 })
+        let controller = SidebarHostController()
+        let storeURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sidebar-refresh-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: storeURL) }
+        let remotes = RemoteMacsModel(store: RemoteMacStore(storeURL: storeURL))
+
+        func makeRow(title: String, isBusy: Bool) -> WorktreePanes {
+            WorktreePanes(
+                path: "/repo", displayName: "main", repoDisplayName: "Project",
+                repositoryID: "/repo", displayBranch: "main", state: .running,
+                isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil,
+                layout: .leaf(sessionName: "s1", title: title, attentionText: nil, isBusy: isBusy, attentionSource: nil),
+                origin: controller.owner
+            )
+        }
+
+        await controller.refreshHostData(state: binding, remoteMacsModel: remotes) {
+            [makeRow(title: "bash", isBusy: false)]
+        }
+        let initialRevision = controller.hostDataRevision
+        #expect(initialRevision == 1)
+
+        await controller.refreshHostData(state: binding, remoteMacsModel: remotes) {
+            [makeRow(title: "claude: thinking...", isBusy: false)]
+        }
+        #expect(controller.hostDataRevision == initialRevision)
+
+        await controller.refreshHostData(state: binding, remoteMacsModel: remotes) {
+            [makeRow(title: "claude: thinking...", isBusy: true)]
+        }
+        #expect(controller.hostDataRevision == initialRevision + 1)
+    }
+
+    @Test func bindingSnapshotCachesAlternatingRemoteSetsWithoutRewriting() {
+        var repo = RepoEntry(path: "/repo", displayName: "Project", worktrees: [
+            WorktreeEntry(path: "/repo", branch: "main")
+        ])
+        repo.iconOverride = .initials("PR")
+        var state = AppState(repos: [repo])
+        var writes = 0
+        let binding = Binding(get: { state }, set: { state = $0; writes += 1 })
+        let controller = SidebarHostController()
+        let remoteID = RemoteDeviceID(value: "remote-a")
+        let remoteA = [SidebarProject(id: "remote-a:repo", repositoryID: "/r", name: "Remote A",
+                                      owner: WorktreeOrigin(deviceID: remoteID, deviceLabel: "A", relayDepth: 0))]
+
+        let snapAll = controller.snapshot(state: binding, owner: owner, remote: remoteA,
+                                          authoritativeRemoteOwners: [remoteID], savedRemoteOwners: [remoteID])
+        let snapDirect = controller.snapshot(state: binding, owner: owner, remote: remoteA,
+                                             authoritativeRemoteOwners: [], savedRemoteOwners: nil)
+        writes = 0
+        for _ in 0..<3 {
+            #expect(controller.snapshot(state: binding, owner: owner, remote: remoteA,
+                                        authoritativeRemoteOwners: [remoteID], savedRemoteOwners: [remoteID]) == snapAll)
+            #expect(controller.snapshot(state: binding, owner: owner, remote: remoteA,
+                                        authoritativeRemoteOwners: [], savedRemoteOwners: nil) == snapDirect)
+        }
+        #expect(writes == 0)
     }
 }

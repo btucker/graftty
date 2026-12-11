@@ -17,7 +17,7 @@ struct ImageCLITests {
     func sendsImageRequestWithoutTTY() async throws {
         let executable = try imageExecutable()
         let root = URL(fileURLWithPath: "/tmp/graftty-image-\(UUID().uuidString.prefix(8))")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: root) }
         let socket = root.appendingPathComponent("s").path
         let target = root.appendingPathComponent("chart with spaces.png").path

@@ -209,19 +209,16 @@ struct GrafttyApp: App {
     /// environment so `SidebarView` can render port chips on each row.
     private let portBindingsModel = PortBindingsModel()
 
-    /// Polls `lsof` against each registered pane's process subtree to
-    /// detect listening sockets. Wired into `TerminalManager` so pane
-    /// add/close flows propagate registration; tick cadence is driven
+    /// Scans each registered pane's process subtree in-process via Darwin
+    /// `libproc` to detect listening TCP sockets. Wired into `TerminalManager`
+    /// so pane add/close flows propagate registration; tick cadence is driven
     /// by `portsTicker`.
-    private let portScanner = PortScanner(
-        runner: SystemLsofRunner(),
-        walker: ProcessTreeWalker()
-    )
+    private let portScanner = PortScanner()
 
-    /// 2s cadence for `portScanner.tick()`. A user starting `npm run
-    /// dev` should see the chip appear within a couple seconds without
-    /// the chip noticeably flickering on/off across rebuilds.
-    private let portsTicker = PollingTicker(interval: .seconds(2), pauseWhenInactive: { false })
+    /// 2s cadence for `portScanner.tick()`. Pauses while the Mac app is
+    /// inactive and no paired/remote observer is attached, and resumes
+    /// immediately when the app activates or a remote observer connects.
+    private let portsTicker: PollingTicker
 
     // SwiftUI re-fires `.onAppear` on dock-reopen and File → New Window
     // because the WindowGroup content closure reruns; `startup()` is
@@ -276,6 +273,16 @@ struct GrafttyApp: App {
         _menuShortcuts = StateObject(wrappedValue: MenuShortcuts(terminalManager))
         let appServices = AppServices(socketPath: socketPath)
         services = appServices
+        let portScanObservers = appServices.portScanObservers
+        let portsTicker = PollingTicker(
+            interval: .seconds(2),
+            initialIsActive: { NSApp?.isActive ?? true },
+            pauseWhenInactive: { !portScanObservers.hasRemoteObservers }
+        )
+        portScanObservers.onChange = { [weak portsTicker] _ in
+            portsTicker?.reevaluatePauseState()
+        }
+        self.portsTicker = portsTicker
         let binding = persisted.projectedValue
         worktreeManagement = WorktreeManagement(appState: binding, terminalManager: terminalManager, services: appServices)
         localSetupChannel = {
@@ -689,6 +696,11 @@ struct GrafttyApp: App {
                 terminalManager?.remoteClientsDetached(fromSession: sessionName)
             }
         }
+        services.remoteAttachmentRegistry.onAnyAttachmentChanged = { [weak observers = services.portScanObservers, weak registry = services.remoteAttachmentRegistry] in
+            Task { @MainActor in
+                observers?.setHasRemoteAttachments(registry?.hasAnyRemoteAttachment ?? false)
+            }
+        }
 
         // Hand the scanner to TerminalManager so pane add/close flows
         // propagate registration, then wire the scanner's onChange into
@@ -700,11 +712,11 @@ struct GrafttyApp: App {
             await portScanner.setOnChange { [weak portBindingsModel] id, list in
                 portBindingsModel?.set(id, list)
             }
-            // PORTS-4.5: panes registered before zmx wrote their `pty
-            // spawned` log line need their PID resolved later.
+            // PORTS-4.5 / PORTS-1.9: batch pending pane PID lookups into one
+            // main-actor pass and one shared `zmx list` per tick.
             // `[weak]` breaks the cycle through TerminalManager.portScanner.
-            await portScanner.setPIDResolver { [weak tmRef = tmRef] id in
-                await tmRef?.lookupShellPIDForPortScan(for: id)
+            await portScanner.setBatchPIDResolver { [weak tmRef = tmRef] ids in
+                await tmRef?.lookupShellPIDsForPortScan(for: ids) ?? [:]
             }
         }
 
@@ -739,9 +751,8 @@ struct GrafttyApp: App {
             }
         }
 
-        // 2s cadence for port-binding scans. Cheap (one batched lsof
-        // across all registered shell PIDs per tick) and only meaningful
-        // while the app is up, including while a mobile client is using it.
+        // 2s cadence for port-binding scans while the Mac app is active or a
+        // remote/paired observer is attached (PORTS-1.1).
         portsTicker.start { [portScanner] in
             await portScanner.tick()
         }
@@ -900,6 +911,7 @@ struct GrafttyApp: App {
                 services: services
             )
             socketRouter.installManagedPaneClose()
+            try SocketPathResolver.prepareMacDefaultDirectory()
             try SocketServerStartup.start(
                 server: services.socketServer,
                 onMessage: { message in
@@ -925,60 +937,98 @@ struct GrafttyApp: App {
 
         let attentionHandoff = AttentionFileHandoff()
         let attentionObserver = AttentionFileHandoffObserver(handoff: attentionHandoff)
-        var contextPaths = Set<String>()
         let attentionDrain = AttentionHandoffDrain(
             handoff: attentionHandoff,
-            apply: { activity in
-                services.claudeSessionRegistry.recordFileActivity(activity, in: binding.wrappedValue)
-                switch activity {
-                case .recap(let event):
-                    let churn = services.statsStore.stats[event.worktree]?.toWire().measuredCodeChurn
-                    binding.wrappedValue.recordAgentRecap(event.recap, callerPath: event.worktree, reportedAt: event.reportedAt,
-                                                          callerAgentID: event.agentID, codeChurn: churn)
-                case .response(let event):
-                    guard let index = binding.wrappedValue.indices(forWorktreePath: event.worktree) else { return }
-                    binding.wrappedValue.repos[index.repo].worktrees[index.worktree].recordAgentResponse(event.response)
-                case .progress(let event):
-                    guard let index = binding.wrappedValue.indices(forWorktreePath: event.worktree) else { return }
-                    let userPrompted = binding.wrappedValue.repos[index.repo].worktrees[index.worktree].recordTurnProgress(
-                        input: event.userInput, agentID: event.agentID, sessionID: event.sessionID,
-                        hookEvent: event.hookEvent, paneSessionName: event.paneSessionName ?? event.inputPaneSessionName)
-                    if event.clearsAttention {
-                        Self.clearAgentAttention(
-                            callerPath: event.worktree,
-                            callerAgentID: event.agentID,
-                            runtime: event.runtime,
-                            sessionID: event.sessionID,
-                            userPrompted: userPrompted,
-                            progressedAt: event.progressedAt,
-                            appState: binding
-                        )
+            applyBatch: { events in
+                var state = binding.wrappedValue
+                let revisionBefore = state.persistenceRevision
+                var contextPaths = Set<String>()
+                var pendingNotifications: [(AgentStopNotificationContent, String)] = []
+                for activity in events {
+                    services.claudeSessionRegistry.recordFileActivity(activity, in: state)
+                    switch activity {
+                    case .recap(let event):
+                        let churn = services.statsStore.stats[event.worktree]?.toWire().measuredCodeChurn
+                        state.recordAgentRecap(event.recap, callerPath: event.worktree, reportedAt: event.reportedAt,
+                                               callerAgentID: event.agentID, codeChurn: churn)
+                    case .response(let event):
+                        guard state.indices(forWorktreePath: event.worktree) != nil else { continue }
+                        state.updateWorktree(atPath: event.worktree) { $0.recordAgentResponse(event.response) }
+                    case .progress(let event):
+                        guard state.indices(forWorktreePath: event.worktree) != nil else { continue }
+                        state.updateWorktree(atPath: event.worktree) { worktree in
+                            var worktreeMutated = false
+                            let userPrompted = worktree.recordTurnProgress(
+                                input: event.userInput, agentID: event.agentID, sessionID: event.sessionID,
+                                hookEvent: event.hookEvent,
+                                paneSessionName: event.paneSessionName ?? event.inputPaneSessionName,
+                                didMutate: &worktreeMutated
+                            )
+                            if event.clearsAttention {
+                                let key = AgentHookAttentionIdentity.key(
+                                    runtime: event.runtime, sessionID: event.sessionID, callerAgentID: event.agentID
+                                )
+                                if worktree.clearAgentStopAttention(providerSessionKey: key, progressedAt: event.progressedAt) {
+                                    worktreeMutated = true
+                                }
+                                if userPrompted, worktree.dismissNotices(promptedSessionKey: key, at: event.progressedAt) {
+                                    worktreeMutated = true
+                                }
+                            }
+                            return worktreeMutated
+                        }
+                    case .stop(let event):
+                        guard state.indices(forWorktreePath: event.worktree) != nil else { continue }
+                        state.updateWorktree(atPath: event.worktree) { $0.recordTurnStop(agentID: event.agentID) }
+                        if let notification = state.recordStoppedTurn(
+                            callerPath: event.worktree, runtime: event.runtime,
+                            callerAgentID: event.agentID, sessionID: event.sessionID,
+                            paneSessionName: event.paneSessionName, recap: event.recap,
+                            stoppedAt: event.stoppedAt, recapReportedAt: event.recapReportedAt,
+                            turnID: event.turnID,
+                            paneTitle: { slot, _ in Self.paneTitle(for: slot, terminalManager: tm) }
+                        ) {
+                            pendingNotifications.append((notification, event.worktree))
+                        }
                     }
-                case .stop(let event):
-                    guard let index = binding.wrappedValue.indices(forWorktreePath: event.worktree) else { return }
-                    binding.wrappedValue.repos[index.repo].worktrees[index.worktree].recordTurnStop(agentID: event.agentID)
-                    Self.recordStoppedTurn(
-                        callerPath: event.worktree, runtime: event.runtime,
-                        callerAgentID: event.agentID, sessionID: event.sessionID,
-                        paneSessionName: event.paneSessionName, recap: event.recap,
-                        stoppedAt: event.stoppedAt, recapReportedAt: event.recapReportedAt, turnID: event.turnID, appState: binding,
-                        terminalManager: tm
-                    )
+                    if activity.publishesContextSnapshot { contextPaths.insert(activity.worktreePath) }
                 }
-                if activity.publishesContextSnapshot { contextPaths.insert(activity.worktreePath) }
+                let didMutate = state.persistenceRevision != revisionBefore
+                if didMutate {
+                    binding.wrappedValue = state
+                }
+                for (notification, worktreePath) in pendingNotifications {
+                    Self.postAgentNotification(notification, worktreePath: worktreePath, appState: binding)
+                }
+                var enqueuedContext = false
+                for path in contextPaths where state.worktree(forPath: path) != nil {
+                    state.enqueueContextSnapshot(worktree: path, handoff: attentionHandoff)
+                    enqueuedContext = true
+                }
+                return AttentionHandoffDrain.BatchOutcome(
+                    didMutateState: didMutate,
+                    enqueuedContextWrites: enqueuedContext
+                )
             },
-            // One off-main write per batch; files are deleted only after it
-            // lands (REMOTE-23.10).
-            persist: {
-                let state = binding.wrappedValue
-                for path in contextPaths {
-                    guard let wt = state.worktree(forPath: path) else { continue }
-                    attentionHandoff.enqueueContext(wt.brief, worktree: path, emoji: wt.emoji,
-                                                    iconDescription: wt.drawing?.description)
+            // Wait for the next coalesced save on background drains rather than
+            // cancelling the debounce timer; flush promptly for explicit
+            // `drainAndWait()` callers (CONTEXT-107). Files are deleted only
+            // after the save lands on disk (REMOTE-23.10, PERSIST-2.15).
+            persist: { urgent in
+                let persister = Self.appStatePersister
+                persister.markDirty(binding.wrappedValue)
+                if urgent {
+                    try await persister.flushNow()
+                } else {
+                    try await persister.waitForNextSave()
                 }
-                contextPaths.removeAll(keepingCapacity: true)
-                try await Self.persistAppStateNow(state)
-                await attentionHandoff.finishContextWrites()
+            },
+            flushInFlightPersist: {
+                let persister = Self.appStatePersister
+                Task { @MainActor in try? await persister.flushNow() }
+            },
+            finishContextWrites: {
+                await AttentionFileHandoff.finishContextWrites()
             }
         )
         services.attentionDrain = attentionDrain
@@ -1054,20 +1104,31 @@ struct GrafttyApp: App {
         // 30-second `git fetch` cadence (DIVERGE-4.3); otherwise it rotates
         // through four running worktrees per tick (DIVERGE-4.6 / PERF-1.11).
         // Keeps polling while Graftty is backgrounded (DIVERGE-4.8) —
-        // the user's Claude / editor session is often in a different
-        // frontmost app, and that's exactly when a `git add` in an
-        // external shell or a merge on origin needs to show up in the
-        // sidebar without requiring a click back into Graftty first.
+        // backing off from 5s to 15s when the Mac is inactive and no paired
+        // device / remote viewer is actively observing, while staying at 5s
+        // whenever a paired device is viewing or the Mac is active.
+        let portScanObservers = services.portScanObservers
         let statsTicker = PollingTicker(
             interval: .seconds(5),
-            pauseWhenInactive: { false }
+            inactiveInterval: .seconds(15),
+            initialIsActive: { NSApp?.isActive ?? true },
+            pauseWhenInactive: { false },
+            keepActiveCadence: { portScanObservers.hasRemoteObservers }
         )
+        portScanObservers.addObserver { [weak statsTicker] _ in
+            statsTicker?.reevaluatePauseState()
+        }
         services.statsStore.start(
             ticker: statsTicker,
             getRepos: { binding.wrappedValue.repos },
             recordAutoTrackingAttempt: { path, target in
                 guard let indices = binding.wrappedValue.indices(forWorktreePath: path) else { return }
+                guard binding.wrappedValue.repos[indices.repo].worktrees[indices.worktree].autoTrackLastAttempt != target else { return }
                 binding.wrappedValue.repos[indices.repo].worktrees[indices.worktree].autoTrackLastAttempt = target
+                Self.persistAppState(binding.wrappedValue)
+            },
+            handOffAutoTrackingPull: { [teamEventDispatcher = services.teamEventDispatcher] handoff in
+                GitAutoTracking.deliver(handoff, via: teamEventDispatcher, in: &binding.wrappedValue.repos, at: Date())
                 Self.persistAppState(binding.wrappedValue)
             }
         )
@@ -1206,8 +1267,8 @@ struct GrafttyApp: App {
         webController.setSessionSpawnProvider { [terminalManager = tm] sessionName in
             try await terminalManager.remoteSpawnConfiguration(forSessionName: sessionName)
         }
-        webController.setSessionWorktreeProvider { sessionName in
-            await MainActor.run { worktreeManagement.worktreePath(forSessionName: sessionName) }
+        webController.setRegisteredSessionProvider { sessionName in
+            await MainActor.run { worktreeManagement.registeredWebSession(named: sessionName) }
         }
 
         // IOS-4.10: per-worktree pane trees + titles for the mobile
@@ -1263,8 +1324,20 @@ struct GrafttyApp: App {
             }
             return out
         }
-        webController.setWorktreePanesProvider {
-            await MainActor.run { buildWorktreePanesSnapshot() }
+        webController.setWorktreePanesProvider { [portScanner, observers = services.portScanObservers] in
+            let needsImmediateRefresh = await MainActor.run {
+                !(NSApp?.isActive ?? true) && !observers.hasRemoteObservers
+            }
+            if needsImmediateRefresh {
+                // Run and deliver one fresh scan before waking `portsTicker` so
+                // the first inactive web poll never races into a duplicate tick
+                // or reads stale `PortBindingsModel` state.
+                await portScanner.refreshAll()
+            }
+            return await MainActor.run {
+                observers.recordWebPanesPoll()
+                return buildWorktreePanesSnapshot()
+            }
         }
         webController.setRelayedWorktreePanesProvider {
             await services.remoteMacsModel.promotedWorktreesForRelay()

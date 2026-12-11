@@ -54,6 +54,55 @@ struct WorktreeHistoryPersistenceTests {
         #expect(try AppState.load(from: directory) == state)
     }
 
+    @Test("@spec PERSIST-2.16: While referenced worktree history revisions are unchanged since the previous successful save, the application shall skip scanning and synchronizing `worktree-history` while still performing a full orphan sweep on the first save after launch or after a save failure.")
+    func persisterSkipsHistoryDirectoryScanWhenRevisionsUnchanged() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var row = WorktreeEntry(path: "/repo/task", branch: "task")
+        row.recordUserInput(.init(text: "Initial prompt", at: .now))
+        var state = AppState(repos: [.init(path: "/repo", displayName: "Repo", worktrees: [row])])
+
+        // Plant an orphan history file before launch to verify the first save sweeps it.
+        let historyDir = directory.appendingPathComponent("worktree-history", isDirectory: true)
+        try FileManager.default.createDirectory(at: historyDir, withIntermediateDirectories: true)
+        let orphan = historyDir.appendingPathComponent("\(UUID().uuidString).json")
+        try Data("{}".utf8).write(to: orphan)
+
+        let cache = WorktreeHistorySyncCache()
+        try state.save(to: directory, historySync: cache)
+        #expect(!FileManager.default.fileExists(atPath: orphan.path), "first save must sweep pre-existing orphans")
+        #expect(cache.directoryScanCount == 1)
+        #expect(cache.directoryFsyncCount <= 1)
+
+        // Second save with unchanged history revisions skips both directory scan and history fsync.
+        state.sidebarWidth += 10
+        try state.save(to: directory, historySync: cache)
+        #expect(cache.directoryScanCount == 1, "unchanged history revisions should skip scanning worktree-history")
+        #expect(cache.directoryFsyncCount == 0, "unchanged history revisions should skip fsync on worktree-history")
+
+        // Mutating history writes the new sidecar and removes the superseded one without scanning.
+        state.repos[0].worktrees[0].recordUserInput(.init(text: "Second prompt", at: .now))
+        try state.save(to: directory, historySync: cache)
+        #expect(cache.directoryScanCount == 1, "incremental history update should not rescan worktree-history")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: historyDir.path).count == 1)
+        #expect(try AppState.load(from: directory) == state)
+
+        // After a failed save, cache invalidates and the next save performs a full orphan sweep.
+        let orphan2 = historyDir.appendingPathComponent("\(UUID().uuidString).json")
+        try Data("{}".utf8).write(to: orphan2)
+        cache.invalidate()
+        state.sidebarWidth += 5
+        try state.save(to: directory, historySync: cache)
+        #expect(!FileManager.default.fileExists(atPath: orphan2.path), "invalidated cache must trigger a full orphan sweep")
+        #expect(cache.directoryScanCount == 2)
+
+        // External deletion of worktree-history/ recovers in-place on the next save.
+        try FileManager.default.removeItem(at: historyDir)
+        state.repos[0].worktrees[0].recordUserInput(.init(text: "After dir deletion", at: .now))
+        try state.save(to: directory, historySync: cache)
+        #expect(try AppState.load(from: directory) == state)
+    }
+
     @Test func failureToStageHistoryLeavesLegacyStateIntact() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

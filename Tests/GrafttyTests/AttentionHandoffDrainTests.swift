@@ -33,7 +33,7 @@ private func makeHandoff() throws -> (AttentionFileHandoff, URL) {
 /// Bounded wait on the main actor.
 @MainActor
 private func waitUntil(_ condition: () -> Bool) async {
-    let deadline = ContinuousClock.now + .seconds(2)
+    let deadline = ContinuousClock.now + .seconds(5)
     while !condition(), ContinuousClock.now < deadline {
         try? await Task.sleep(for: .milliseconds(1))
     }
@@ -107,11 +107,22 @@ struct AttentionHandoffDrainTests {
         let (handoff, root) = try makeHandoff()
         defer { try? FileManager.default.removeItem(at: root) }
         let save = GatedSave()
+        defer { save.finishAll() }
         var applied = 0
-        let drain = AttentionHandoffDrain(handoff: handoff, apply: { _ in applied += 1 }, persist: { await save.save() })
+        var waiterRegistered = false
+        let drain = AttentionHandoffDrain(
+            handoff: handoff,
+            applyBatch: { events in
+                applied += events.count
+                return .init(didMutateState: true)
+            },
+            persist: { _ in await save.save() },
+            flushInFlightPersist: { waiterRegistered = true }
+        )
 
         let first = Task { _ = await drain.drain() }
         await waitUntil { save.started == 1 }
+        try #require(save.started == 1)
         try handoff.progress(worktree: "/repo", agentID: "codex-2", runtime: .codex, sessionID: nil)
         var waited = false
         let launch = Task {
@@ -119,10 +130,12 @@ struct AttentionHandoffDrainTests {
             waited = true
             return succeeded
         }
-        for _ in 0..<5 { await Task.yield() }
+        await waitUntil { waiterRegistered }
+        try #require(waiterRegistered)
         #expect(!waited, "the waiter returned while a pass was still saving")
         save.finishAll()
         await waitUntil { save.started == 2 }
+        try #require(save.started == 2)
         #expect(!waited, "the waiter returned before the follow-up pass saved")
         #expect(applied == 2)
         save.finishAll()
@@ -130,5 +143,104 @@ struct AttentionHandoffDrainTests {
         #expect(await launch.value)
         #expect(waited)
         #expect(try handoff.takeActivities { _ in }.isEmpty)
+    }
+
+    @Test func batchApplySkipsPersistWhenNoStateChangedAndStillRemovesFiles() async throws {
+        let (handoff, root) = try makeHandoff()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try handoff.progress(worktree: "/repo", agentID: "codex-2", runtime: .codex, sessionID: nil)
+        var batches: [[AttentionFileActivityEvent]] = []
+        var persistCalls = 0
+        var contextFlushes = 0
+        let drain = AttentionHandoffDrain(
+            handoff: handoff,
+            applyBatch: { events in
+                batches.append(events)
+                return .init(didMutateState: false, enqueuedContextWrites: true)
+            },
+            persist: { _ in persistCalls += 1 },
+            finishContextWrites: { contextFlushes += 1 }
+        )
+
+        #expect(await drain.drain() == true)
+        #expect(batches.count == 1)
+        #expect(batches[0].count == 2)
+        #expect(persistCalls == 0, "no-op batch should skip persisting state.json")
+        #expect(contextFlushes == 1, "context writes must still flush when state did not mutate")
+        #expect(try handoff.takeActivities { _ in }.isEmpty)
+    }
+
+    /// REMOTE-23.10: if pass 1 mutates state and fails to persist, pass 2's
+    /// idempotent replay (`didMutateState == false`) must still retry persist
+    /// before removing the event files.
+    @Test func retryAfterFailedPersistStillPersistsBeforeDeletingIdempotentReplay() async throws {
+        let (handoff, root) = try makeHandoff()
+        defer { try? FileManager.default.removeItem(at: root) }
+        struct DiskFull: Error {}
+        var applyCount = 0
+        var persistCount = 0
+        var shouldFail = true
+        let drain = AttentionHandoffDrain(
+            handoff: handoff,
+            applyBatch: { _ in
+                applyCount += 1
+                // Pass 1 mutates memory; pass 2 replays idempotently as a no-op.
+                return .init(didMutateState: applyCount == 1)
+            },
+            persist: { _ in
+                persistCount += 1
+                if shouldFail { throw DiskFull() }
+            }
+        )
+
+        #expect(await drain.drain() == false)
+        #expect(persistCount == 1)
+        #expect(try handoff.takeActivities { _ in }.count == 1)
+
+        shouldFail = false
+        #expect(await drain.drain() == true)
+        #expect(persistCount == 2, "retry pass must persist prior unpersisted mutations before deleting files")
+        #expect(try handoff.takeActivities { _ in }.isEmpty)
+    }
+
+    /// CONTEXT-107: drainAndWait resumes as soon as its pass finishes without
+    /// starving behind new observer drain requests arriving during that pass.
+    @Test func drainAndWaitResumesAfterItsPassWithoutStarvingBehindLaterDrains() async throws {
+        let (handoff, root) = try makeHandoff()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let save = GatedSave()
+        defer { save.finishAll() }
+        var urgentFlags: [Bool] = []
+        var waiterRegistered = false
+        let drain = AttentionHandoffDrain(
+            handoff: handoff,
+            applyBatch: { _ in .init(didMutateState: true) },
+            persist: { urgent in
+                urgentFlags.append(urgent)
+                await save.save()
+            },
+            flushInFlightPersist: { waiterRegistered = true }
+        )
+
+        let first = Task { _ = await drain.drain() }
+        await waitUntil { save.started == 1 }
+        try #require(save.started == 1)
+        try handoff.progress(worktree: "/repo", agentID: "codex-2", runtime: .codex, sessionID: nil)
+        let waiter = Task { await drain.drainAndWait() }
+        await waitUntil { waiterRegistered }
+        try #require(waiterRegistered)
+        save.finishAll()
+        await waitUntil { save.started == 2 }
+        try #require(save.started == 2)
+        // Another background event arrives while pass 2 is saving, scheduling pass 3.
+        try handoff.progress(worktree: "/repo", agentID: "codex-3", runtime: .codex, sessionID: nil)
+        _ = await drain.drain()
+        save.finishAll()
+        #expect(await waiter.value == true, "waiter should resume once pass 2 finishes, not wait for pass 3")
+        await waitUntil { save.started == 3 }
+        try #require(save.started == 3)
+        save.finishAll()
+        await first.value
+        #expect(urgentFlags == [false, true, false])
     }
 }

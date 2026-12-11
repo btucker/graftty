@@ -20,12 +20,15 @@ public final class HeadlessHostRuntime {
     var projectSetup = PairedProjectSetup.shared
     let agentSetup: HostAgentSetup
     let portScanner: PortScanner
+    let logPIDCache = ZmxPIDLookup.LogPIDCache()
+    let historySync = WorktreeHistorySyncCache()
     var portScanInFlight = false
+    var portScanWaiters: [CheckedContinuation<Void, Never>] = []
     var registeredPortSessions: [PaneSlotID: String] = [:]
     var portBindingSessions: [PaneSlotID: String] = [:]
     var portBindingsByPane: [PaneSlotID: [PortBinding]] = [:]
     var projectIconRefreshTask: Task<Void, Never>?
-    var originKeysCheckedAt: Date?
+    var originKeysCheckedAtByRepo: [String: Date] = [:]
     var projectIcons: [UUID: HostProjectIcon] = [:]
     var projectIconLoads: [UUID: HostProjectIconLoad] = [:]
     var busyPaths: Set<String> = []
@@ -48,6 +51,8 @@ public final class HeadlessHostRuntime {
     var maintenance: HostMaintenance?
     let remoteBranchStore = RemoteBranchStore()
     lazy var prStatusStore = PRStatusStore(remoteBranchStore: remoteBranchStore)
+    let commitStatsCache: GitCommitStatsCache
+    let gitExecutor: CLIExecutor?
     var operationGeneration: UInt64 = 0
     var worktreeStats: [String: WorktreeWireStats] = [:]
     public internal(set) var hostResources: HostResourceSnapshot?
@@ -58,7 +63,11 @@ public final class HeadlessHostRuntime {
 
     public init(configuration: HostConfiguration, terminals: (any HostTerminalDriver)? = nil,
                 initialState: AppState? = nil, portScanner: PortScanner? = nil,
-                agentSetup: HostAgentSetup? = nil, devContainers: DevContainerPreparer? = nil) throws {
+                agentSetup: HostAgentSetup? = nil, devContainers: DevContainerPreparer? = nil,
+                gitExecutor: CLIExecutor? = nil,
+                monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) throws {
+        self.gitExecutor = gitExecutor
+        self.commitStatsCache = GitCommitStatsCache(monotonicNow: monotonicNow)
         placements = try HostPlacementLedger(fileURL: configuration.stateDirectory.appendingPathComponent("placements.json"))
         skillTransfers = RemoteSkillTransferReceiver(directory: configuration.stateDirectory.appendingPathComponent("agent-skills"))
         self.devContainers = devContainers ?? DevContainerPreparer(profileDirectory: configuration.stateDirectory.appendingPathComponent("agent-profiles"))
@@ -75,7 +84,7 @@ public final class HeadlessHostRuntime {
         presence = TeamPresenceStorage(rootDirectory: configuration.stateDirectory.appendingPathComponent("teams"))
     }
 
-    func save() throws { try state.save(to: configuration.stateDirectory) }
+    func save() throws { try state.save(to: configuration.stateDirectory, historySync: historySync) }
 
     func indices(_ path: String) throws -> (repo: Int, worktree: Int) {
         guard let indices = state.indices(forWorktreePath: path) else { throw HostRuntimeError.notFound("worktree is not registered: \(path)") }
@@ -474,6 +483,7 @@ public final class HeadlessHostRuntime {
         if let placement { await mcpProfiles?.stop(operationID: placement.operationID) }
         for session in worktree.paneSessions.values { try? await terminals.kill(launcher.sessionName(for: session)) }
         worktreeStats[path] = nil
+        commitStatsCache.remove(at: path)
         prStatusStore.clear(worktreePath: path)
         state.removeWorktree(atPath: path)
         if let repo = state.repo(forWorktreePath: repo.path) {

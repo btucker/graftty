@@ -147,6 +147,19 @@ public enum NotificationMessage: Sendable, Equatable {
 }
 
 public extension NotificationMessage {
+    /// Only requests that can lead to a Mac host confirmation need time for human input.
+    var hostConfirmationTimeoutSeconds: Int? {
+        switch self {
+        case .mcpConnection(.start), .mcpConnection(.stop), .completeLinuxSetup, .addInvitedRunner, .addPane, .sendPane,
+             .createWorktree, .remoteWorktree(_, .create), .remoteWorktree(_, .createDefaultAgent):
+            return 75
+        case .agent(let request) where request.action == .add || request.action == .resume:
+            return 75
+        default:
+            return nil
+        }
+    }
+
     var providerSleepActivity: ProviderSleepActivity? {
         switch self {
         case .teamHook(let request): return request.providerSleepActivity

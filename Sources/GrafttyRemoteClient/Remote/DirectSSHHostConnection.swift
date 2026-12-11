@@ -37,6 +37,16 @@ public actor DirectSSHHostConnection {
     private var channel: Channel?
     private var handlerBox: DirectSSHHandlerBox?
     private var onStateChange: (@Sendable (State) -> Void)?
+    /// Cached per-connection protocol capability probes so fallback never pays extra RTTs twice.
+    private var supportsTerminalPagedV3: Bool?
+    private var supportsTerminalPagedV2: Bool?
+    private var supportsWorktreeManagementV2: Bool?
+    private let capabilityCache = ChannelCapabilityCache()
+    /// Persistent worktree-management channel reused across RPCs (avoids 3 RTTs/call).
+    private var sharedWorktreeManagementV2: WorktreeManagementV2ChannelClient?
+    private var sharedWorktreeManagementV2Opening: Task<WorktreeManagementV2ChannelClient, Error>?
+    private var sharedWorktreeManagementV1: SerialRPCClient<WorktreeManagementRequest, WorktreeManagementResponse>?
+    private var sharedWorktreeManagementV1Opening: Task<SerialRPCClient<WorktreeManagementRequest, WorktreeManagementResponse>, Error>?
 
     public static let defaultUsername = "graftty"
 
@@ -98,6 +108,7 @@ public actor DirectSSHHostConnection {
             case .tcp(let host, let port):
                 channel = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
                     .connectTimeout(.seconds(10))
+                    .channelOption(ChannelOptions.socketOption(.so_keepalive), value: 1)
                     .channelOption(ChannelOptions.tcpOption(.tcp_nodelay), value: 1)
                     .channelInitializer(initialize).connect(host: host, port: port).get()
             case .pipes(let input, let output):
@@ -107,10 +118,15 @@ public actor DirectSSHHostConnection {
                 guard writer >= 0 else { closeDescriptor(reader); throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
                 let initialized = NIOLockedValueBox(false)
                 do {
-                    channel = try await NIOPipeBootstrap(group: MultiThreadedEventLoopGroup.singleton).channelInitializer { channel in
-                        initialized.withLockedValue { $0 = true }
-                        return initialize(channel)
-                    }
+                    channel = try await NIOPipeBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                        .channelOption(
+                            ChannelOptions.recvAllocator,
+                            value: AdaptiveRecvByteBufferAllocator(minimum: 4096, initial: 65536, maximum: 262144)
+                        )
+                        .channelInitializer { channel in
+                            initialized.withLockedValue { $0 = true }
+                            return initialize(channel)
+                        }
                         .takingOwnershipOfDescriptors(input: reader, output: writer).get()
                 } catch {
                     // Descriptor validation/construction failures retain caller
@@ -144,31 +160,99 @@ public actor DirectSSHHostConnection {
     public func makePanesStateClient(
         onSnapshot: @escaping @Sendable ([WorktreePanes]) async -> Void,
         onClosed: @escaping @Sendable (String) async -> Void,
-        originAware: Bool = false, requestReply: Bool = false
+        originAware: Bool = false, compressed: Bool = false, requestReply: Bool = false
     ) throws -> PanesStateChannelClient {
         try makePanesStateClient(onSnapshot: onSnapshot, onClosed: onClosed,
-            originAware: originAware, requestReply: requestReply, onSidebarSnapshot: { _ in })
+            originAware: originAware, compressed: compressed, requestReply: requestReply, onSidebarSnapshot: { _ in })
     }
 
     func makePanesStateClient(
         onSnapshot: @escaping @Sendable ([WorktreePanes]) async -> Void,
         onClosed: @escaping @Sendable (String) async -> Void,
-        originAware: Bool = false, requestReply: Bool = false,
+        originAware: Bool = false, compressed: Bool = false, requestReply: Bool = false,
         onSidebarSnapshot: @escaping @Sendable (SidebarSnapshot?) async -> Void
     ) throws -> PanesStateChannelClient {
         let (channel, handler) = try connectedTransport()
+        let subsystem: String
+        let outcomeHandler: (@Sendable (Bool) -> Void)?
+        if originAware && compressed {
+            if requestReply, capabilityCache.supportsPanesStateV2Compressed == false {
+                throw PanesStateChannelClient.ClientError.subsystemRejected
+            }
+            subsystem = SSHChannelTypeNames.panesStateV2Compressed
+            if requestReply {
+                let cache = capabilityCache
+                outcomeHandler = { cache.setPanesStateV2Compressed($0) }
+            } else {
+                outcomeHandler = nil
+            }
+        } else if originAware {
+            if requestReply, capabilityCache.supportsPanesStateV2 == false {
+                throw PanesStateChannelClient.ClientError.subsystemRejected
+            }
+            subsystem = SSHChannelTypeNames.panesStateV2
+            if requestReply {
+                let cache = capabilityCache
+                outcomeHandler = { cache.setPanesStateV2($0) }
+            } else {
+                outcomeHandler = nil
+            }
+        } else {
+            subsystem = SSHChannelTypeNames.panesState
+            outcomeHandler = nil
+        }
         return PanesStateChannelClient(parentChannel: channel, parentHandler: handler.handler,
-            subsystemName: originAware ? SSHChannelTypeNames.panesStateV2 : SSHChannelTypeNames.panesState,
-            requestReply: requestReply, onSnapshot: onSnapshot, onClosed: onClosed, onSidebarSnapshot: onSidebarSnapshot)
+            subsystemName: subsystem, compressed: originAware && compressed,
+            requestReply: requestReply, onSubsystemOutcome: outcomeHandler,
+            onSnapshot: onSnapshot, onClosed: onClosed, onSidebarSnapshot: onSidebarSnapshot)
+    }
+
+    public func makePanesStateV3Client(
+        options: PanesStateV3Options = .init(),
+        onSnapshot: @escaping @Sendable ([WorktreePanes]) async -> Void,
+        onClosed: @escaping @Sendable (String) async -> Void,
+        onSidebarSnapshot: @escaping @Sendable (SidebarSnapshot?) async -> Void = { _ in }
+    ) throws -> PanesStateChannelClient {
+        let (channel, handler) = try connectedTransport()
+        if capabilityCache.supportsPanesStateV3 == false {
+            throw PanesStateChannelClient.ClientError.subsystemRejected
+        }
+        let cache = capabilityCache
+        return PanesStateChannelClient(
+            parentChannel: channel,
+            parentHandler: handler.handler,
+            subsystemName: SSHChannelTypeNames.panesStateV3,
+            compressed: true,
+            v3Options: options,
+            requestReply: true,
+            onSubsystemOutcome: { cache.setPanesStateV3($0) },
+            onSnapshot: onSnapshot,
+            onClosed: onClosed,
+            onSidebarSnapshot: onSidebarSnapshot
+        )
     }
     public func makeAgentChatClient() throws -> AgentChatChannelClient {
         let (channel, handler) = try connectedTransport()
-        return AgentChatChannelClient(parentChannel: channel, parentHandler: handler.handler)
+        let cache = capabilityCache
+        return AgentChatChannelClient(
+            parentChannel: channel,
+            parentHandler: handler.handler,
+            preferV2: { cache.supportsAgentChatV2 != false },
+            onV2Outcome: { cache.setAgentChatV2($0) }
+        )
     }
 
     public func makeChromeTabClient() throws -> ChromeTabChannelClient {
         let (channel, handler) = try connectedTransport()
-        return ChromeTabChannelClient(parentChannel: channel, parentHandler: handler.handler)
+        let cache = capabilityCache
+        return ChromeTabChannelClient(
+            parentChannel: channel,
+            parentHandler: handler.handler,
+            preferV3: { cache.supportsChromeTabsV3 != false },
+            preferV2: { cache.supportsChromeTabsV2 != false },
+            onV3Outcome: { cache.setChromeTabsV3($0) },
+            onV2Outcome: { cache.setChromeTabsV2($0) }
+        )
     }
 
     public func makePaneControlClient() throws -> PaneControlChannelClient {
@@ -179,33 +263,294 @@ public actor DirectSSHHostConnection {
         let (channel, handler) = try connectedTransport()
         return WorktreeManagementChannelClient(parentChannel: channel, parentHandler: handler.handler)
     }
+
+    public func makeWorktreeManagementV2Client() throws -> WorktreeManagementV2ChannelClient {
+        let (channel, handler) = try connectedTransport()
+        return WorktreeManagementV2ChannelClient(parentChannel: channel, parentHandler: handler.handler)
+    }
+
+    /// Sends a worktree-management RPC over a persistent, multiplexed compressed
+    /// `worktree-management-v2` channel (falling back to a reusable v1 channel
+    /// for older hosts) instead of opening a new SSH child channel per RPC.
+    /// Only explicitly read-only/idempotent requests retry once after an unexpected
+    /// channel close; mutating RPCs surface the close directly so they can never
+    /// execute twice.
+    public func sendWorktreeManagement(
+        _ request: WorktreeManagementRequest
+    ) async throws -> WorktreeManagementResponse {
+        let canRetryAfterClose = Self.isIdempotentRead(request)
+        if supportsWorktreeManagementV2 != false {
+            var client: WorktreeManagementV2ChannelClient?
+            do {
+                let active = try await persistentWorktreeManagementV2()
+                client = active
+                return try await active.send(request)
+            } catch let error where Self.isWorktreeManagementV2Rejection(error) {
+                supportsWorktreeManagementV2 = false
+            } catch WorktreeManagementChannelClient.ClientError.channelClosed {
+                if let failed = client, sharedWorktreeManagementV2 === failed {
+                    sharedWorktreeManagementV2 = nil
+                }
+                guard canRetryAfterClose, state == .connected else {
+                    throw WorktreeManagementChannelClient.ClientError.channelClosed
+                }
+                let replacement = try await persistentWorktreeManagementV2()
+                return try await replacement.send(request)
+            }
+        }
+        return try await sendWorktreeManagementV1Persistent(request, canRetryAfterClose: canRetryAfterClose)
+    }
+
+    private static func isIdempotentRead(_ request: WorktreeManagementRequest) -> Bool {
+        switch request {
+        case .listRepositories, .hostPresentation, .wakeOnLAN, .tailcatEndpoint,
+             .agentCompletions, .worktreeAgentCompletions, .listRemoteMacConnections,
+             .projectIcon, .worktreeIcon, .worktreeDetail, .terminalText:
+            return true
+        case .openResource(_, let resource):
+            switch resource {
+            case .list, .read: return true
+            case .port, .authenticate: return false
+            }
+        default:
+            return false
+        }
+    }
+
+    private func persistentWorktreeManagementV2() async throws -> WorktreeManagementV2ChannelClient {
+        if let existing = sharedWorktreeManagementV2, !existing.isClosed { return existing }
+        if let opening = sharedWorktreeManagementV2Opening { return try await opening.value }
+        let candidate = try makeWorktreeManagementV2Client()
+        let task = Task<WorktreeManagementV2ChannelClient, Error> {
+            try await candidate.open()
+            return candidate
+        }
+        sharedWorktreeManagementV2Opening = task
+        do {
+            let opened = try await task.value
+            sharedWorktreeManagementV2Opening = nil
+            guard state == .connected else {
+                opened.close()
+                throw ConnectionError.notConnected
+            }
+            sharedWorktreeManagementV2 = opened
+            supportsWorktreeManagementV2 = true
+            return opened
+        } catch {
+            sharedWorktreeManagementV2Opening = nil
+            candidate.close()
+            throw error
+        }
+    }
+
+    public func openProjectSetupChannel() async throws -> ProjectSetupSend {
+        if supportsWorktreeManagementV2 != false {
+            let v2 = try makeWorktreeManagementV2Client()
+            do {
+                try await withTaskCancellationHandler {
+                    try Task.checkCancellation()
+                    try await v2.open()
+                } onCancel: { v2.close() }
+                supportsWorktreeManagementV2 = true
+                return Self.makeProjectSetupSender(for: v2)
+            } catch let error where Self.isWorktreeManagementV2Rejection(error) {
+                v2.close()
+                supportsWorktreeManagementV2 = false
+            } catch {
+                v2.close()
+                throw error
+            }
+        }
+        let v1 = try makeWorktreeManagementClient()
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await v1.open()
+        } onCancel: { v1.close() }
+        return Self.makeProjectSetupSender(for: v1)
+    }
+
+    private static func makeProjectSetupSender(for channel: any WorktreeManagementChannelDriver) -> ProjectSetupSend {
+        let lifetime = DirectProjectSetupChannelLifetime(channel)
+        return { request in
+            try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                return try await lifetime.channel.send(request)
+            } onCancel: { lifetime.channel.close() }
+        }
+    }
+
+    private func sendWorktreeManagementV1Persistent(
+        _ request: WorktreeManagementRequest,
+        canRetryAfterClose: Bool
+    ) async throws -> WorktreeManagementResponse {
+        var used: SerialRPCClient<WorktreeManagementRequest, WorktreeManagementResponse>?
+        do {
+            let serial = try await persistentWorktreeManagementV1()
+            used = serial
+            return try await serial.send(request)
+        } catch WorktreeManagementChannelClient.ClientError.channelClosed {
+            if let failed = used, sharedWorktreeManagementV1 === failed {
+                sharedWorktreeManagementV1 = nil
+                await failed.close()
+            }
+            guard canRetryAfterClose, state == .connected else {
+                throw WorktreeManagementChannelClient.ClientError.channelClosed
+            }
+            let serial = try await persistentWorktreeManagementV1()
+            return try await serial.send(request)
+        }
+    }
+
+    private func persistentWorktreeManagementV1() async throws -> SerialRPCClient<WorktreeManagementRequest, WorktreeManagementResponse> {
+        if let existing = sharedWorktreeManagementV1 { return existing }
+        if let opening = sharedWorktreeManagementV1Opening { return try await opening.value }
+        let driver = try makeWorktreeManagementClient()
+        let serial = SerialRPCClient<WorktreeManagementRequest, WorktreeManagementResponse>(
+            policy: .init(
+                closedError: WorktreeManagementChannelClient.ClientError.channelClosed,
+                queueLimit: (256, WorktreeManagementChannelClient.ClientError.busy),
+                closesOnCallerCancellation: false
+            ),
+            open: { try await driver.open() },
+            send: { req in try await driver.send(req) },
+            close: { driver.close() }
+        )
+        let task = Task<SerialRPCClient<WorktreeManagementRequest, WorktreeManagementResponse>, Error> {
+            try await serial.open()
+            return serial
+        }
+        sharedWorktreeManagementV1Opening = task
+        do {
+            let opened = try await task.value
+            sharedWorktreeManagementV1Opening = nil
+            guard state == .connected else {
+                await opened.close()
+                throw ConnectionError.notConnected
+            }
+            sharedWorktreeManagementV1 = opened
+            return opened
+        } catch {
+            sharedWorktreeManagementV1Opening = nil
+            await serial.close()
+            throw error
+        }
+    }
+
+    private static func isWorktreeManagementV2Rejection(_ error: any Error) -> Bool {
+        switch error as? WorktreeManagementChannelClient.ClientError {
+        case .subsystemRejected: return true
+        case .openFailed(let underlying): return isWorktreeManagementV2Rejection(underlying)
+        default: return false
+        }
+    }
     public func makeMCPControlClient(handler: @escaping TeamRPCSession.Handler,
                                      onClose: @escaping @Sendable () async -> Void = {}) throws -> TeamChannelClient {
         let (channel, ssh) = try connectedTransport()
         return TeamChannelClient(parentChannel: channel, parentHandler: ssh.handler,
-            subsystemName: SSHChannelTypeNames.mcpControl, handler: handler, onClose: onClose)
+            subsystemName: SSHChannelTypeNames.mcpControl,
+            preferredV2Subsystem: SSHChannelTypeNames.mcpControlV2,
+            handler: handler, onClose: onClose)
     }
     public func makeGitControlClient(handler: @escaping TeamRPCSession.Handler,
                                      onClose: @escaping @Sendable () async -> Void = {}) throws -> TeamChannelClient {
         let (channel, ssh) = try connectedTransport()
         return TeamChannelClient(parentChannel: channel, parentHandler: ssh.handler,
-            subsystemName: SSHChannelTypeNames.gitControl, handler: handler, onClose: onClose)
+            subsystemName: SSHChannelTypeNames.gitControl,
+            preferredV2Subsystem: SSHChannelTypeNames.gitControlV2,
+            handler: handler, onClose: onClose)
     }
     public func makeTeamClient(handler: @escaping @Sendable (Data) async -> Data,
                                onClose: @escaping @Sendable () async -> Void) throws -> TeamChannelClient {
         let (channel, ssh) = try connectedTransport()
-        return TeamChannelClient(parentChannel: channel, parentHandler: ssh.handler, handler: handler, onClose: onClose)
+        return TeamChannelClient(parentChannel: channel, parentHandler: ssh.handler,
+            preferredV2Subsystem: SSHChannelTypeNames.teamV2,
+            handler: handler, onClose: onClose)
     }
-    public func openTerminalSession(sessionName: String, preferPaged: Bool = false, initialGrid: DisplayGrid? = nil) async throws -> TerminalSessionClient {
+    public func openTerminalSession(
+        sessionName: String,
+        preferPaged: Bool = false,
+        initialGrid: DisplayGrid? = nil,
+        hello: TerminalAttachHello? = nil,
+        visibility: TerminalVisibility? = nil,
+        resume: TerminalResumeCursor? = nil,
+        passThroughBinaryPaging: Bool = false
+    ) async throws -> TerminalSessionClient {
         let (channel, handler) = try connectedTransport()
         if preferPaged {
-            let paged = TerminalSessionClient(parentChannel: channel, parentHandler: handler.handler, sessionName: sessionName)
-            do { try await paged.connect(paged: true, initialGrid: initialGrid); return paged }
+            if supportsTerminalPagedV3 != false {
+                let pagedV3 = TerminalSessionClient(
+                    parentChannel: channel,
+                    parentHandler: handler.handler,
+                    sessionName: sessionName,
+                    passThroughBinaryPaging: passThroughBinaryPaging
+                )
+                do {
+                    try await pagedV3.connect(
+                        paged: true,
+                        compressedOutput: true,
+                        singleRTT: true,
+                        initialGrid: initialGrid,
+                        hello: hello,
+                        visibility: visibility,
+                        resume: resume
+                    )
+                    supportsTerminalPagedV3 = true
+                    supportsTerminalPagedV2 = true
+                    return pagedV3
+                } catch TerminalSessionClient.ClientError.pagingUnsupported {
+                    pagedV3.close()
+                    supportsTerminalPagedV3 = false
+                } catch {
+                    pagedV3.close()
+                    throw error
+                }
+            }
+            if supportsTerminalPagedV2 != false {
+                let pagedV2 = TerminalSessionClient(
+                    parentChannel: channel,
+                    parentHandler: handler.handler,
+                    sessionName: sessionName,
+                    passThroughBinaryPaging: passThroughBinaryPaging
+                )
+                do {
+                    try await pagedV2.connect(paged: true, compressedOutput: true, initialGrid: initialGrid)
+                    supportsTerminalPagedV2 = true
+                    if let visibility, visibility != .visible {
+                        await pagedV2.sendVisibility(visibility)
+                    }
+                    return pagedV2
+                } catch TerminalSessionClient.ClientError.pagingUnsupported {
+                    pagedV2.close()
+                    supportsTerminalPagedV2 = false
+                } catch {
+                    pagedV2.close()
+                    throw error
+                }
+            }
+            let paged = TerminalSessionClient(
+                parentChannel: channel,
+                parentHandler: handler.handler,
+                sessionName: sessionName,
+                passThroughBinaryPaging: passThroughBinaryPaging
+            )
+            do {
+                try await paged.connect(paged: true, compressedOutput: false, initialGrid: initialGrid)
+                if let visibility, visibility != .visible {
+                    await paged.sendVisibility(visibility)
+                }
+                return paged
+            }
             catch TerminalSessionClient.ClientError.pagingUnsupported { paged.close() }
             catch { paged.close(); throw error }
         }
         let client = TerminalSessionClient(parentChannel: channel, parentHandler: handler.handler, sessionName: sessionName)
-        do { try await client.connect(initialGrid: initialGrid); return client }
+        do {
+            try await client.connect(initialGrid: initialGrid)
+            if let visibility, visibility != .visible {
+                await client.sendVisibility(visibility)
+            }
+            return client
+        }
         catch { client.close(); throw error }
     }
 
@@ -244,6 +589,15 @@ public actor DirectSSHHostConnection {
         await disposeTransport()
     }
     private func disposeTransport() async {
+        sharedWorktreeManagementV2Opening?.cancel()
+        sharedWorktreeManagementV2Opening = nil
+        sharedWorktreeManagementV2?.close()
+        sharedWorktreeManagementV2 = nil
+        sharedWorktreeManagementV1Opening?.cancel()
+        sharedWorktreeManagementV1Opening = nil
+        let v1 = sharedWorktreeManagementV1
+        sharedWorktreeManagementV1 = nil
+        await v1?.close()
         let channel = channel; self.channel = nil; handlerBox = nil
         try? await channel?.close().get()
         let handlers = closeHandlers; closeHandlers = []
@@ -263,6 +617,39 @@ public actor DirectSSHHostConnection {
         state = next; onStateChange?(next)
     }
     public enum ConnectionError: Error, Equatable, Sendable { case notIdle, invalidEndpoint, notConnected, timedOut, authenticationRejected }
+}
+
+private final class DirectProjectSetupChannelLifetime: Sendable {
+    let channel: any WorktreeManagementChannelDriver
+    init(_ channel: any WorktreeManagementChannelDriver) { self.channel = channel }
+    deinit { channel.close() }
+}
+
+/// Thread-safe per-connection negotiated capability tier cache shared across
+/// `panesState`, `agentChatV2`, and `chromeTabs` child channels so renewals and
+/// repeated opens skip subsystems already rejected by this host.
+private final class ChannelCapabilityCache: @unchecked Sendable {
+    private let lock = NIOLock()
+    private var _supportsPanesStateV3: Bool?
+    private var _supportsPanesStateV2Compressed: Bool?
+    private var _supportsPanesStateV2: Bool?
+    private var _supportsAgentChatV2: Bool?
+    private var _supportsChromeTabsV3: Bool?
+    private var _supportsChromeTabsV2: Bool?
+
+    var supportsPanesStateV3: Bool? { lock.withLock { _supportsPanesStateV3 } }
+    var supportsPanesStateV2Compressed: Bool? { lock.withLock { _supportsPanesStateV2Compressed } }
+    var supportsPanesStateV2: Bool? { lock.withLock { _supportsPanesStateV2 } }
+    var supportsAgentChatV2: Bool? { lock.withLock { _supportsAgentChatV2 } }
+    var supportsChromeTabsV3: Bool? { lock.withLock { _supportsChromeTabsV3 } }
+    var supportsChromeTabsV2: Bool? { lock.withLock { _supportsChromeTabsV2 } }
+
+    func setPanesStateV3(_ value: Bool) { lock.withLock { _supportsPanesStateV3 = value } }
+    func setPanesStateV2Compressed(_ value: Bool) { lock.withLock { _supportsPanesStateV2Compressed = value } }
+    func setPanesStateV2(_ value: Bool) { lock.withLock { _supportsPanesStateV2 = value } }
+    func setAgentChatV2(_ value: Bool) { lock.withLock { _supportsAgentChatV2 = value } }
+    func setChromeTabsV3(_ value: Bool) { lock.withLock { _supportsChromeTabsV3 = value } }
+    func setChromeTabsV2(_ value: Bool) { lock.withLock { _supportsChromeTabsV2 = value } }
 }
 
 private final class DirectSSHAuthenticationHandler: ChannelInboundHandler, Sendable {

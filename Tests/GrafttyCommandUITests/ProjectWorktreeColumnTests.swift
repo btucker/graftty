@@ -41,6 +41,99 @@ struct ProjectWorktreeColumnTests {
         #expect(blank.frame.height > 100)
     }
 
+    @Test func emptySpaceBelowRowsHandlesDoubleClickAndMenuWhileRowsKeepClicks() async throws {
+        var doubleClicks = 0
+        let menu = NSMenu()
+        menu.addItem(withTitle: "New Worktree", action: nil, keyEquivalent: "")
+
+        let column = ProjectWorktreeColumn(onDoubleClickEmptySpace: { doubleClicks += 1 }) {
+            Text("Worktree 1")
+                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                .contentShape(Rectangle())
+            Text("Worktree 2")
+                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .emptySpaceMenu { menu }
+
+        let hosting = NSHostingView(rootView: column)
+        let window = UnanimatedTestWindow(
+            contentRect: NSRect(x: -10000, y: -10000, width: 240, height: 200),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = hosting
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        try await Task.sleep(for: .milliseconds(100))
+        hosting.layoutSubtreeIfNeeded()
+
+        let blank = try #require(findEmptySpace(in: hosting))
+        let root = try #require(window.contentView)
+        func hitTest(x: CGFloat, fromTop: CGFloat) -> NSView? {
+            let y = hosting.isFlipped ? fromTop : hosting.bounds.height - fromTop
+            let windowPoint = hosting.convert(NSPoint(x: x, y: y), to: nil)
+            return root.hitTest(root.superview?.convert(windowPoint, from: nil) ?? windowPoint)
+        }
+
+        // Row body, side margin, and inter-row gap (y=0..83) must NOT hit ProjectWorktreeEmptySpaceView.
+        #expect(hitTest(x: 120, fromTop: 20) !== blank, "Row click must not hit ProjectWorktreeEmptySpaceView")
+        #expect(hitTest(x: 2, fromTop: 20) !== blank, "Side margin beside a row must not hit ProjectWorktreeEmptySpaceView")
+        #expect(hitTest(x: 120, fromTop: 41.5) !== blank, "Inter-row gap must not hit ProjectWorktreeEmptySpaceView")
+
+        // Point well below the two rows (y = 150) hits ProjectWorktreeEmptySpaceView.
+        let emptyY: CGFloat = hosting.isFlipped ? 150 : hosting.bounds.height - 150
+        let emptyWindowPoint = hosting.convert(NSPoint(x: 120, y: emptyY), to: nil)
+        let hit = hitTest(x: 120, fromTop: 150)
+        #expect(hit === blank, "Expected empty space click to hit ProjectWorktreeEmptySpaceView, got \(String(describing: hit))")
+
+        let doubleClick = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: emptyWindowPoint,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 2,
+            pressure: 1
+        ))
+        hit?.mouseDown(with: doubleClick)
+        #expect(doubleClicks == 1)
+        #expect(hit?.menu(for: doubleClick)?.items.map(\.title) == ["New Worktree"])
+    }
+
+    @Test func overflowingRowsRemainScrollable() async throws {
+        let column = ProjectWorktreeColumn {
+            ForEach(0..<20, id: \.self) { index in
+                Text("Row \(index)")
+                    .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            }
+        }
+
+        let hosting = NSHostingView(rootView: column)
+        let window = UnanimatedTestWindow(
+            contentRect: NSRect(x: -10000, y: -10000, width: 240, height: 200),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = hosting
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        try await Task.sleep(for: .milliseconds(100))
+        hosting.layoutSubtreeIfNeeded()
+
+        let scrollView = try #require(findScrollView(in: hosting))
+        let docHeight = scrollView.documentView?.frame.height ?? 0
+        #expect(docHeight > 600, "Expected overflowing rows to expand scroll document beyond viewport, got \(docHeight)")
+        let blank = findEmptySpace(in: hosting)
+        #expect((blank?.frame.height ?? 0) < 1, "Expected empty space height to be 0 when rows overflow, got \(blank?.frame.height ?? -1)")
+    }
+
     @Test("@spec LAYOUT-2.115: While the sidebar displays Pinned Agents, the application shall place that section below search and above temporary worktrees, including remote projects.", arguments: [false, true])
     func pinnedRowsPrecedeTemporaryRows(collapsed: Bool) async throws {
         let projectID = UUID().uuidString
@@ -94,6 +187,11 @@ struct ProjectWorktreeColumnTests {
     private func findEmptySpace(in view: NSView) -> ProjectWorktreeEmptySpaceView? {
         if let emptySpace = view as? ProjectWorktreeEmptySpaceView { return emptySpace }
         return view.subviews.lazy.compactMap(findEmptySpace).first
+    }
+
+    private func findScrollView(in view: NSView) -> NSScrollView? {
+        if let scrollView = view as? NSScrollView { return scrollView }
+        return view.subviews.lazy.compactMap(findScrollView).first
     }
 
     private func mouseDown(clickCount: Int) throws -> NSEvent {

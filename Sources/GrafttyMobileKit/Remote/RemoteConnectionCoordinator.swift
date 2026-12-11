@@ -95,6 +95,12 @@ public final class RemoteConnectionCoordinator {
                                      canPresent: canPresent)
     }
     private let pinnedHostStore: PinnedHostStore
+    private let snapshotCache: HostSnapshotCache
+    private let presentationDiskStore: PresentationDiskStore
+    private var hostDeviceIDs: [UUID: RemoteDeviceID] = [:]
+    private var resumeSeeds: [RemoteDeviceID: PanesStateResumeSeed] = [:]
+    private var missingResumeSeedIDs: Set<RemoteDeviceID> = []
+    private var resumeSeedGenerations: [RemoteDeviceID: UInt64] = [:]
     private let connectionFactory: @Sendable (Curve25519.Signing.PrivateKey, RemoteIdentityFingerprint) -> DirectSSHHostConnection
     private let tailcatEndpoint: TailcatHostDialer.EndpointLookup
     private let dialEndpoint: @Sendable (DirectSSHHostConnection, TailcatEndpoint) async throws -> Void
@@ -132,10 +138,20 @@ public final class RemoteConnectionCoordinator {
     }
     private var panesStoreAttempts: [UUID: PanesAttempt] = [:]
     private struct CachedPresentation {
-        let connectionIdentity: ObjectIdentifier
-        let value: RemoteHostPresentation
+        var refreshedForConnection: ObjectIdentifier?
+        var value: RemoteHostPresentation
     }
     private var presentations: [UUID: CachedPresentation] = [:]
+    private var loadedPersistedPresentationIDs: Set<UUID> = []
+    private struct PresentationRefreshAttempt {
+        let connectionIdentity: ObjectIdentifier
+        let task: Task<RemoteHostPresentation?, Never>
+    }
+    private var presentationRefreshTasks: [UUID: PresentationRefreshAttempt] = [:]
+    /// Per-host waiters parked inside `worktreeUpdates`'s retry sleep, resumed
+    /// immediately when a connection registers or access re-enables.
+    private var worktreeRetryWakeWaiters: [UUID: [UUID: CheckedContinuation<Void, Never>]] = [:]
+    var worktreeUpdateRetryDelayForTesting: Duration?
 
     /// One negotiation attempt, identified independently of the `Task`
     /// itself so `invalidate(host:)` can mark exactly THIS attempt as
@@ -238,6 +254,8 @@ public final class RemoteConnectionCoordinator {
         self.identityStore = stores.identityStore
         self.deviceIDStore = stores.deviceIDStore
         self.pinnedHostStore = stores.pinnedHostStore
+        self.snapshotCache = HostSnapshotCache(directory: directory.appendingPathComponent("HostSnapshots"))
+        self.presentationDiskStore = PresentationDiskStore(directory: directory.appendingPathComponent("HostPresentations"))
         self.connectionFactory = connectionFactory ?? { clientKey, expectedHostFingerprint in
             DirectSSHHostConnection(clientKey: clientKey, expectedHostFingerprint: expectedHostFingerprint)
         }
@@ -275,8 +293,12 @@ public final class RemoteConnectionCoordinator {
                 await self.closeDetachedConnections(teardown)
                 self.finishConnectionTeardown()
             }
-        } else if connectionTeardownTask == nil {
-            connectionsAllowed = true
+        } else {
+            Task { await RemoteTailcatPeerPool.cancelScheduledEvictions() }
+            if connectionTeardownTask == nil {
+                connectionsAllowed = true
+                wakeAllWorktreeUpdates()
+            }
         }
     }
 
@@ -370,8 +392,12 @@ public final class RemoteConnectionCoordinator {
     /// and makes `negotiate(host:pinnedHost:attemptID:)` self-evict if
     /// cancellation-unaware work still reaches completion.
     public func invalidate(host: Host) async {
+        await invalidate(host: host, persistResumeSeed: true)
+    }
+
+    private func invalidate(host: Host, persistResumeSeed: Bool) async {
         failureCooldowns[host.id] = nil
-        presentations[host.id] = nil
+        clearPresentationRefreshState(for: host.id)
         panesStoreAttempts[host.id]?.task.cancel()
         panesStoreAttempts[host.id] = nil
         let panesStore = panesStores.removeValue(forKey: host.id)
@@ -381,6 +407,12 @@ public final class RemoteConnectionCoordinator {
             inFlightAttempts[host.id] = nil
         }
         let connection = liveConnections.byHost.removeValue(forKey: host.id)
+        if persistResumeSeed, let panesStore, let deviceID = host.remoteDeviceID, let seed = await panesStore.currentResumeSeed {
+            recordResumeSeed(seed, for: deviceID)
+            let cache = snapshotCache
+            Task.detached(priority: .utility) { try? cache.saveResumeState(seed, for: deviceID) }
+        }
+        notifyDirectDeviceIDsChanged()
         await panesStore?.unsubscribe()
         guard let connection else { return }
         // Detach the observer BEFORE closing: this is an intentional,
@@ -411,7 +443,7 @@ public final class RemoteConnectionCoordinator {
     }
 
     private struct DetachedConnections {
-        let stores: [WorktreePanesStore]
+        let stores: [(UUID, WorktreePanesStore)]
         let connections: [DirectSSHHostConnection]
     }
 
@@ -419,12 +451,12 @@ public final class RemoteConnectionCoordinator {
     /// this snapshot, so it cannot evict a later generation's connections.
     private func detachAllConnections() -> DetachedConnections {
         failureCooldowns.removeAll()
-        presentations.removeAll()
+        clearAllPresentationRefreshState()
         for attempt in panesStoreAttempts.values {
             attempt.task.cancel()
         }
         panesStoreAttempts.removeAll()
-        let stores = Array(panesStores.values)
+        let stores = Array(panesStores)
         panesStores.removeAll()
         for attempt in inFlightAttempts.values {
             invalidatedAttempts.insert(attempt.id)
@@ -437,7 +469,12 @@ public final class RemoteConnectionCoordinator {
     }
 
     private func closeDetachedConnections(_ teardown: DetachedConnections) async {
-        for store in teardown.stores {
+        for (hostID, store) in teardown.stores {
+            if let deviceID = hostDeviceIDs[hostID], let seed = await store.currentResumeSeed {
+                recordResumeSeed(seed, for: deviceID)
+                let cache = snapshotCache
+                Task.detached(priority: .utility) { try? cache.saveResumeState(seed, for: deviceID) }
+            }
             await store.unsubscribe()
         }
         for connection in teardown.connections {
@@ -558,11 +595,69 @@ public final class RemoteConnectionCoordinator {
                 // not whatever the registry holds after the await.
                 return try await self.subscribedPanesStore(for: host, wake: wake).frameUpdates()
             },
-            retryDelay: { try await Task.sleep(for: Self.worktreeUpdateRetryDelay) }
+            retryDelay: { [weak self] in
+                guard let self else { throw CancellationError() }
+                try await self.waitForWorktreeUpdateRetry(hostID: host.id)
+            }
         )
     }
 
     private static let worktreeUpdateRetryDelay: Duration = .seconds(1)
+
+    /// Wakes any `worktreeUpdates` retry loop currently sleeping for `hostID`
+    /// so freshly registered connections subscribe immediately instead of
+    /// waiting out `worktreeUpdateRetryDelay`.
+    public func wakeWorktreeUpdates(for hostID: UUID) {
+        guard let waiters = worktreeRetryWakeWaiters.removeValue(forKey: hostID) else { return }
+        for continuation in waiters.values {
+            continuation.resume()
+        }
+    }
+
+    private func wakeAllWorktreeUpdates() {
+        for hostID in Array(worktreeRetryWakeWaiters.keys) {
+            wakeWorktreeUpdates(for: hostID)
+        }
+    }
+
+    private func waitForWorktreeUpdateRetry(hostID: UUID) async throws {
+        let waiterID = UUID()
+        let delay = worktreeUpdateRetryDelayForTesting ?? Self.worktreeUpdateRetryDelay
+        let sleepTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            self?.resumeWorktreeRetryWaiter(hostID: hostID, waiterID: waiterID)
+        }
+        defer {
+            sleepTask.cancel()
+            resumeWorktreeRetryWaiter(hostID: hostID, waiterID: waiterID)
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume()
+                    return
+                }
+                self.worktreeRetryWakeWaiters[hostID, default: [:]][waiterID] = continuation
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.resumeWorktreeRetryWaiter(hostID: hostID, waiterID: waiterID)
+            }
+        }
+        try Task.checkCancellation()
+    }
+
+    private func resumeWorktreeRetryWaiter(hostID: UUID, waiterID: UUID) {
+        guard let continuation = worktreeRetryWakeWaiters[hostID]?.removeValue(forKey: waiterID) else { return }
+        if worktreeRetryWakeWaiters[hostID]?.isEmpty == true {
+            worktreeRetryWakeWaiters[hostID] = nil
+        }
+        continuation.resume()
+    }
 
     private nonisolated static func milliseconds(
         _ duration: Duration
@@ -595,32 +690,138 @@ public final class RemoteConnectionCoordinator {
         }
     }
 
-    public func presentation(for host: Host, wake: WakePolicy = .whileDialing) async
-        -> RemoteHostPresentation? {
-        guard isPaired(host),
-              let connection = await connection(for: host, wake: wake) else {
-            return nil
-        }
-        let connectionIdentity = ObjectIdentifier(connection)
-        if let cached = presentations[host.id],
-           cached.connectionIdentity == connectionIdentity {
+    /// Synchronously returns the cached presentation for `host` (from memory or
+    /// persistent disk storage) so terminal views can mount immediately across
+    /// reconnects without waiting on a `.hostPresentation` RPC.
+    public func cachedPresentation(for host: Host) -> RemoteHostPresentation? {
+        guard desiredConnectionsAllowed, isPaired(host) else { return nil }
+        if let cached = presentations[host.id] {
             return cached.value
         }
-        guard let response = try? await connection.sendWorktreeManagement(
-            .hostPresentation
-        ), case .hostPresentation(let presentation) = response else {
-            return nil
+        guard !loadedPersistedPresentationIDs.contains(host.id) else { return nil }
+        loadedPersistedPresentationIDs.insert(host.id)
+        guard let disk = presentationDiskStore.load(hostID: host.id) else { return nil }
+        presentations[host.id] = CachedPresentation(refreshedForConnection: nil, value: disk)
+        return disk
+    }
+
+    /// Returns the cached presentation immediately when available while kicking
+    /// off an asynchronous background refresh for the current connection. Falls
+    /// back to awaiting the RPC on a cold cache miss.
+    public func presentation(for host: Host, wake: WakePolicy = .whileDialing) async
+        -> RemoteHostPresentation? {
+        guard desiredConnectionsAllowed, isPaired(host) else { return nil }
+        if let cached = cachedPresentation(for: host) {
+            schedulePresentationRefreshIfNeeded(for: host, wake: wake)
+            return cached
         }
-        guard connectionsAllowed,
-              let current = liveConnections.byHost[host.id],
-              ObjectIdentifier(current) == connectionIdentity else {
-            return nil
+        return await refreshPresentation(for: host, wake: wake)
+    }
+
+    /// Fetches a fresh `.hostPresentation` RPC once per live connection
+    /// (deduplicating concurrent callers), updates memory + disk persistence,
+    /// and returns the latest presentation (or the retained cached copy on error).
+    public func refreshPresentation(for host: Host, wake: WakePolicy = .whileDialing) async
+        -> RemoteHostPresentation? {
+        guard desiredConnectionsAllowed, isPaired(host) else { return nil }
+        let cachedBefore = cachedPresentation(for: host)
+        guard let connection = await connection(for: host, wake: wake) else {
+            guard desiredConnectionsAllowed, isPaired(host) else { return nil }
+            return cachedBefore
         }
-        presentations[host.id] = CachedPresentation(
+        guard desiredConnectionsAllowed, isPaired(host) else { return nil }
+        let connectionIdentity = ObjectIdentifier(connection)
+        if let existing = presentations[host.id],
+           existing.refreshedForConnection == connectionIdentity {
+            return existing.value
+        }
+        if let inFlight = presentationRefreshTasks[host.id],
+           inFlight.connectionIdentity == connectionIdentity {
+            return await inFlight.task.value
+        }
+        presentationRefreshTasks[host.id]?.task.cancel()
+        let hostID = host.id
+        let task = Task<RemoteHostPresentation?, Never> { @MainActor [weak self] in
+            guard let response = try? await connection.sendWorktreeManagement(
+                .hostPresentation
+            ), case .hostPresentation(let presentation) = response else {
+                guard let self, self.desiredConnectionsAllowed, self.connectionsAllowed, self.isPaired(host) else {
+                    return nil
+                }
+                return self.presentations[hostID]?.value
+            }
+            guard let self,
+                  self.desiredConnectionsAllowed,
+                  self.connectionsAllowed,
+                  self.isPaired(host),
+                  let current = self.liveConnections.byHost[hostID],
+                  ObjectIdentifier(current) == connectionIdentity else {
+                return nil
+            }
+            let previous = self.presentations[hostID]?.value
+            self.presentations[hostID] = CachedPresentation(
+                refreshedForConnection: connectionIdentity,
+                value: presentation
+            )
+            self.loadedPersistedPresentationIDs.insert(hostID)
+            if previous != presentation {
+                self.presentationDiskStore.save(presentation, for: hostID)
+            }
+            return presentation
+        }
+        presentationRefreshTasks[hostID] = PresentationRefreshAttempt(
             connectionIdentity: connectionIdentity,
-            value: presentation
+            task: task
         )
-        return presentation
+        let result = await task.value
+        if presentationRefreshTasks[hostID]?.connectionIdentity == connectionIdentity {
+            presentationRefreshTasks[hostID] = nil
+        }
+        return result
+    }
+
+    private func schedulePresentationRefreshIfNeeded(for host: Host, wake: WakePolicy) {
+        if let current = liveConnections.byHost[host.id] {
+            let id = ObjectIdentifier(current)
+            if presentations[host.id]?.refreshedForConnection == id
+                || presentationRefreshTasks[host.id]?.connectionIdentity == id {
+                return
+            }
+        }
+        Task { @MainActor [weak self] in
+            _ = await self?.refreshPresentation(for: host, wake: wake)
+        }
+    }
+
+    private func clearPresentationRefreshState(for hostID: UUID) {
+        presentationRefreshTasks[hostID]?.task.cancel()
+        presentationRefreshTasks[hostID] = nil
+        if var cached = presentations[hostID] {
+            cached.refreshedForConnection = nil
+            presentations[hostID] = cached
+        }
+    }
+
+    private func clearAllPresentationRefreshState() {
+        for attempt in presentationRefreshTasks.values {
+            attempt.task.cancel()
+        }
+        presentationRefreshTasks.removeAll()
+        for hostID in Array(presentations.keys) {
+            presentations[hostID]?.refreshedForConnection = nil
+        }
+    }
+
+    private func removePersistedPresentation(for hostID: UUID) {
+        presentationRefreshTasks[hostID]?.task.cancel()
+        presentationRefreshTasks[hostID] = nil
+        presentations[hostID] = nil
+        loadedPersistedPresentationIDs.remove(hostID)
+        presentationDiskStore.remove(hostID: hostID)
+    }
+
+    func flushPresentationPersistenceForTesting() async {
+        await presentationDiskStore.flush()
     }
 
     /// Forgetting a host removes the local trust pin, any cached Tailcat
@@ -628,12 +829,24 @@ public final class RemoteConnectionCoordinator {
     /// continues to trust this device until the user also removes it from the
     /// host's paired-device list.
     public func forget(_ host: Host) async throws {
-        await invalidate(host: host)
+        await invalidate(host: host, persistResumeSeed: false)
+        removePersistedPresentation(for: host.id)
         previewHistory.remove(hostID: host.id)
         guard let deviceID = host.remoteDeviceID else { return }
+        resumeSeeds[deviceID] = nil
+        missingResumeSeedIDs.remove(deviceID)
+        resumeSeedGenerations[deviceID, default: 0] &+= 1
+        hostDeviceIDs[host.id] = nil
         let existingPin = try? pinnedHostStore.get(id: deviceID)
-        HostSnapshotCache().remove(hostID: deviceID)
+        let cache = snapshotCache
+        await Task.detached(priority: .utility) {
+            cache.remove(hostID: deviceID)
+            HostSnapshotCache().remove(hostID: deviceID)
+        }.value
         if let fingerprint = existingPin?.fingerprint {
+            if let endpoint = try? tailcatEndpoint(fingerprint) {
+                await RemoteTailcatPeerPool.invalidate(address: endpoint.address)
+            }
             try? clearTailcatEndpoint(fingerprint)
         }
         do {
@@ -642,6 +855,11 @@ public final class RemoteConnectionCoordinator {
             // A legacy host row may have no surviving pin. Forget is
             // idempotent from the user's point of view.
         }
+        // Re-clear after async disk removal and pin deletion so a concurrent
+        // dial during the suspension cannot resurrect a stale in-memory seed.
+        resumeSeeds[deviceID] = nil
+        missingResumeSeedIDs.remove(deviceID)
+        resumeSeedGenerations[deviceID, default: 0] &+= 1
     }
 
     private func pinnedHost(for host: Host) -> PinnedHost? {
@@ -662,6 +880,7 @@ public final class RemoteConnectionCoordinator {
             if case .closed = await existing.connectionState {
                 if panesStores[host.id] === existing {
                     panesStores[host.id] = nil
+                    notifyDirectDeviceIDsChanged()
                 }
                 await existing.unsubscribe()
             } else {
@@ -685,8 +904,23 @@ public final class RemoteConnectionCoordinator {
             return store
         }
 
-        let attempt = Task<WorktreePanesStore?, Never> {
-            await Self.makePanesStore(connection: connection, hostID: host.id)
+        if let deviceID = host.remoteDeviceID {
+            hostDeviceIDs[host.id] = deviceID
+        }
+        let hostID = host.id
+        let deviceID = host.remoteDeviceID
+        let attempt = Task<WorktreePanesStore?, Never> { [weak self] in
+            await Self.makePanesStore(
+                connection: connection,
+                hostID: hostID,
+                resumeSeed: { [weak self] in
+                    guard let deviceID else { return nil }
+                    return await self?.resumeSeed(for: deviceID)
+                },
+                directDeviceIDs: { [weak self] in
+                    await self?.currentDirectDeviceIDs(excluding: hostID) ?? []
+                }
+            )
         }
         let attemptID = UUID()
         panesStoreAttempts[host.id] = PanesAttempt(
@@ -707,15 +941,64 @@ public final class RemoteConnectionCoordinator {
             throw ConnectionError.unavailable
         }
         panesStores[host.id] = built
+        notifyDirectDeviceIDsChanged()
         return built
     }
 
+    /// Records the latest `panes-state-v3` revision state for instant reconnect resume.
+    func recordResumeSeed(_ seed: PanesStateResumeSeed, for deviceID: RemoteDeviceID) {
+        resumeSeeds[deviceID] = seed
+        missingResumeSeedIDs.remove(deviceID)
+        resumeSeedGenerations[deviceID, default: 0] &+= 1
+    }
+
+    func resumeSeed(for deviceID: RemoteDeviceID) async -> PanesStateResumeSeed? {
+        if let cached = resumeSeeds[deviceID] { return cached }
+        if missingResumeSeedIDs.contains(deviceID) { return nil }
+        let generation = resumeSeedGenerations[deviceID, default: 0]
+        let cache = snapshotCache
+        let loaded = await Task.detached(priority: .utility) {
+            cache.loadResumeState(for: deviceID)
+        }.value
+        guard resumeSeedGenerations[deviceID, default: 0] == generation else {
+            return resumeSeeds[deviceID]
+        }
+        if let loaded {
+            resumeSeeds[deviceID] = loaded
+            return loaded
+        }
+        missingResumeSeedIDs.insert(deviceID)
+        return nil
+    }
+
+    func currentDirectDeviceIDs(excluding hostID: UUID) -> [RemoteDeviceID] {
+        panesStores.keys.compactMap { id in
+            guard id != hostID else { return nil }
+            return hostDeviceIDs[id]
+        }
+    }
+
+    private func notifyDirectDeviceIDsChanged() {
+        for (hostID, store) in panesStores {
+            let directIDs = currentDirectDeviceIDs(excluding: hostID)
+            Task { await store.updateDirectDeviceIDs(directIDs) }
+        }
+    }
+
     private nonisolated static func makePanesStore(
-        connection: DirectSSHHostConnection, hostID: UUID
+        connection: DirectSSHHostConnection,
+        hostID: UUID,
+        resumeSeed: @escaping @Sendable () async -> PanesStateResumeSeed?,
+        directDeviceIDs: @escaping @Sendable () async -> [RemoteDeviceID]
     ) async -> WorktreePanesStore? {
-        try? await PanesStateSubscription.open(on: connection, onSnapshot: { snapshot in
-            await MobileAgentNotifications.shared.receive(snapshot, hostID: hostID)
-        })
+        try? await PanesStateSubscription.open(
+            on: connection,
+            resumeSeed: resumeSeed,
+            directDeviceIDs: directDeviceIDs,
+            onSnapshot: { snapshot in
+                await MobileAgentNotifications.shared.receive(snapshot, hostID: hostID)
+            }
+        )
     }
 
     private func negotiate(
@@ -778,6 +1061,9 @@ public final class RemoteConnectionCoordinator {
         }
 
         liveConnections.byHost[host.id] = connection
+        if let deviceID = host.remoteDeviceID {
+            hostDeviceIDs[host.id] = deviceID
+        }
 
         let state = await stateAfterRegistration(connection)
         if state.isTerminal {
@@ -822,6 +1108,7 @@ public final class RemoteConnectionCoordinator {
             }
         }
 
+        wakeWorktreeUpdates(for: host.id)
         return connection
     }
 
@@ -840,6 +1127,7 @@ public final class RemoteConnectionCoordinator {
         if let current = panesStores[hostID],
            ObjectIdentifier(current) == ObjectIdentifier(store) {
             panesStores[hostID] = nil
+            notifyDirectDeviceIDsChanged()
         }
         await store.unsubscribe()
     }
@@ -848,6 +1136,9 @@ public final class RemoteConnectionCoordinator {
         connectionTeardownTask = nil
         if desiredConnectionsAllowed {
             connectionsAllowed = true
+            wakeAllWorktreeUpdates()
+        } else {
+            Task { await RemoteTailcatPeerPool.scheduleBackgroundEviction() }
         }
     }
 
@@ -867,14 +1158,21 @@ public final class RemoteConnectionCoordinator {
             return
         }
         liveConnections.byHost.removeValue(forKey: hostID)
-        presentations[hostID] = nil
+        clearPresentationRefreshState(for: hostID)
         if let attempt = panesStoreAttempts[hostID], attempt.connectionIdentity == connectionIdentity {
             panesStoreAttempts[hostID] = nil
             attempt.task.cancel()
         }
         if let store = panesStores.removeValue(forKey: hostID) {
-            Task { await store.unsubscribe() }
+            let deviceID = hostDeviceIDs[hostID]
+            Task { [weak self] in
+                if let deviceID, let seed = await store.currentResumeSeed {
+                    self?.recordResumeSeed(seed, for: deviceID)
+                }
+                await store.unsubscribe()
+            }
         }
+        notifyDirectDeviceIDsChanged()
     }
 
     /// Test-only seam: seeds the registry directly, bypassing a real
@@ -884,6 +1182,7 @@ public final class RemoteConnectionCoordinator {
     /// without being part of the public API.
     func registerLiveConnectionForTesting(_ connection: DirectSSHHostConnection, hostID: UUID) {
         liveConnections.byHost[hostID] = connection
+        wakeWorktreeUpdates(for: hostID)
     }
 
     func registerPanesStoreForTesting(_ store: WorktreePanesStore, hostID: UUID) {
@@ -896,6 +1195,67 @@ public final class RemoteConnectionCoordinator {
 
     func setClearTailcatEndpointForTesting(_ handler: @escaping (RemoteIdentityFingerprint) throws -> Void) {
         clearTailcatEndpoint = handler
+    }
+}
+
+/// Serializes persistent `RemoteHostPresentation` disk writes and removals per
+/// `hostID` using generation guards so `forget(_:)` never races with an
+/// in-flight background write and older refreshes cannot overwrite newer ones.
+private final class PresentationDiskStore: @unchecked Sendable {
+    private let directory: URL
+    private let queue = DispatchQueue(label: "com.quotably.graftty.presentation-disk-store", qos: .utility)
+    private let lock = NSLock()
+    private var generations: [UUID: UInt64] = [:]
+
+    init(directory: URL) {
+        self.directory = directory
+    }
+
+    private func fileURL(for hostID: UUID) -> URL {
+        directory.appendingPathComponent("\(hostID.uuidString).json")
+    }
+
+    func load(hostID: UUID) -> RemoteHostPresentation? {
+        lock.withLock {
+            guard let data = try? Data(contentsOf: fileURL(for: hostID)) else { return nil }
+            return try? JSONDecoder.shared.decode(RemoteHostPresentation.self, from: data)
+        }
+    }
+
+    func save(_ presentation: RemoteHostPresentation, for hostID: UUID) {
+        let generation = lock.withLock { () -> UInt64 in
+            let next = (generations[hostID] ?? 0) &+ 1
+            generations[hostID] = next
+            return next
+        }
+        let dir = directory
+        let url = fileURL(for: hostID)
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.lock.withLock {
+                guard self.generations[hostID] == generation else { return }
+                do {
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    let encoded = try JSONEncoder.shared.encode(presentation)
+                    try encoded.write(to: url, options: .atomic)
+                } catch {
+                    // Best-effort cache persistence; in-memory cache stays intact.
+                }
+            }
+        }
+    }
+
+    func remove(hostID: UUID) {
+        lock.withLock {
+            generations[hostID] = (generations[hostID] ?? 0) &+ 1
+            try? FileManager.default.removeItem(at: fileURL(for: hostID))
+        }
+    }
+
+    func flush() async {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume() }
+        }
     }
 }
 #endif

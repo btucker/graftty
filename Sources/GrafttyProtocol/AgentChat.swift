@@ -156,12 +156,16 @@ public struct AgentChatSnapshot: Codable, Sendable, Equatable {
     public var terminalDraft: String?
     /// Nil when the host or viewer does not support the shared queue.
     public var queuedMessages: [AgentChatQueuedMessage]?
+    /// Ephemeral host session token distinguishing recreated backend instances
+    /// that share the same `AgentChatBinding`. Older peers omit it.
+    public var sessionToken: String?
 
     public init(
         binding: AgentChatBinding, items: [AgentChatItem] = [], turnState: AgentChatTurnState = .idle,
         requests: [AgentChatPendingRequest] = [], commands: [AgentChatCommand] = [],
         sequence: Int = 0, endedReason: String? = nil, terminalDraft: String? = nil,
-        queuedMessages: [AgentChatQueuedMessage]? = nil
+        queuedMessages: [AgentChatQueuedMessage]? = nil,
+        sessionToken: String? = nil
     ) {
         self.binding = binding
         self.items = items
@@ -172,6 +176,7 @@ public struct AgentChatSnapshot: Codable, Sendable, Equatable {
         self.endedReason = endedReason
         self.terminalDraft = terminalDraft
         self.queuedMessages = queuedMessages
+        self.sessionToken = sessionToken
     }
 }
 
@@ -242,6 +247,14 @@ public struct AgentChatTranscript: Sendable, Equatable {
         apply(update.event)
         snapshot.sequence = update.sequence
         return true
+    }
+
+    /// Advances `snapshot.sequence` after a delta resume when the host filtered
+    /// out trailing events (such as `.terminalDraft`) for this viewer.
+    public mutating func advanceSequence(to sequence: Int) {
+        if sequence > snapshot.sequence {
+            snapshot.sequence = sequence
+        }
     }
 
     public mutating func apply(_ event: AgentChatEvent) {
@@ -341,10 +354,42 @@ public struct AgentChatSubmission: Codable, Sendable, Equatable {
     }
 }
 
+/// Cursor identifying the last snapshot/update state a viewer already holds
+/// so reopening Chat after switching to Terminal can replay only missed updates.
+public struct AgentChatResumeCursor: Codable, Sendable, Equatable {
+    public let binding: AgentChatBinding
+    public let sinceSequence: Int
+    public let sessionToken: String?
+    /// Local-only capability carried across delta-resumed remote channels.
+    public let supportsSteering: Bool?
+
+    public init(
+        binding: AgentChatBinding,
+        sinceSequence: Int,
+        sessionToken: String? = nil,
+        supportsSteering: Bool? = nil
+    ) {
+        self.binding = binding
+        self.sinceSequence = sinceSequence
+        self.sessionToken = sessionToken
+        self.supportsSteering = supportsSteering
+    }
+}
+
 /// What a viewer sends on the agent chat channel.
 public enum AgentChatClientMessage: Codable, Sendable, Equatable {
     /// `features` lists `AgentChatFeatures` names. Older viewers omit it.
-    case open(worktreePath: String, agentID: String, features: [String]? = nil)
+    /// `sinceSequence` + `binding` request delta resume when the host still
+    /// holds the matching live session and update history; older hosts ignore
+    /// those fields and reply with a full `.snapshot`.
+    case open(
+        worktreePath: String,
+        agentID: String,
+        features: [String]? = nil,
+        sinceSequence: Int? = nil,
+        binding: AgentChatBinding? = nil,
+        sessionToken: String? = nil
+    )
     case submit(AgentChatSubmission)
     case answer(binding: AgentChatBinding, requestID: String, decision: AgentChatDecision)
 
@@ -360,6 +405,9 @@ public enum AgentChatClientMessage: Codable, Sendable, Equatable {
 /// What the host sends on the agent chat channel.
 public enum AgentChatServerMessage: Codable, Sendable, Equatable {
     case snapshot(AgentChatSnapshot)
+    /// Delta catch-up returned only when the viewer opened with `sinceSequence`
+    /// and `binding` matching an active host session with intact ring history.
+    case resumed(binding: AgentChatBinding, sequence: Int, updates: [AgentChatUpdate], sessionToken: String? = nil)
     case update(AgentChatUpdate)
     case submitted(submissionID: String, result: AgentChatSubmissionResult)
     case answered(requestID: String, accepted: Bool)
@@ -371,6 +419,7 @@ public enum AgentChatServerMessage: Codable, Sendable, Equatable {
 
 public enum AgentChatFeed: Sendable {
     case attached(AgentChatSnapshot, AsyncStream<AgentChatUpdate>)
+    case resumed(AgentChatBinding, sequence: Int, [AgentChatUpdate], AsyncStream<AgentChatUpdate>, sessionToken: String? = nil)
     case unavailable(String)
 }
 
@@ -378,6 +427,7 @@ public enum AgentChatFeed: Sendable {
 /// the agent, or over the paired connection from another viewer.
 public struct AgentChatConnection: Sendable {
     public var open: @Sendable () async -> AgentChatFeed
+    public var openResuming: @Sendable (AgentChatResumeCursor?) async -> AgentChatFeed
     public var submit: @Sendable (AgentChatSubmission) async -> AgentChatSubmissionResult
     public var answer: @Sendable (AgentChatBinding, String, AgentChatDecision) async -> Bool
     public var cancelQueued: @Sendable (AgentChatBinding, String) async -> Bool
@@ -395,6 +445,26 @@ public struct AgentChatConnection: Sendable {
         interrupt: @escaping @Sendable (AgentChatBinding) async -> Bool = { _ in false }
     ) {
         self.open = open
+        self.openResuming = { _ in await open() }
+        self.submit = submit
+        self.answer = answer
+        self.cancelQueued = cancelQueued
+        self.promoteQueued = promoteQueued
+        self.editQueued = editQueued
+        self.interrupt = interrupt
+    }
+
+    public init(
+        openResuming: @escaping @Sendable (AgentChatResumeCursor?) async -> AgentChatFeed,
+        submit: @escaping @Sendable (AgentChatSubmission) async -> AgentChatSubmissionResult,
+        answer: @escaping @Sendable (AgentChatBinding, String, AgentChatDecision) async -> Bool,
+        cancelQueued: @escaping @Sendable (AgentChatBinding, String) async -> Bool = { _, _ in false },
+        promoteQueued: @escaping @Sendable (AgentChatBinding, String) async -> Bool = { _, _ in false },
+        editQueued: @escaping @Sendable (AgentChatBinding, String, String) async -> Bool = { _, _, _ in false },
+        interrupt: @escaping @Sendable (AgentChatBinding) async -> Bool = { _ in false }
+    ) {
+        self.open = { await openResuming(nil) }
+        self.openResuming = openResuming
         self.submit = submit
         self.answer = answer
         self.cancelQueued = cancelQueued

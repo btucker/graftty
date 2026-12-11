@@ -449,7 +449,8 @@ final class TerminalManager: ObservableObject {
     func openURL(_ urlString: String, from sourceID: PaneSlotID?) -> Bool {
         let cwd = sourceID.flatMap { pwds[$0] }
 
-        let classified = EditorOpenRouter.classify(urlString: urlString, paneCwd: cwd)
+        let allowsLocalFiles = sourceID.map { !remoteViewerPaneSlots.contains($0) } ?? false
+        let classified = EditorOpenRouter.classify(urlString: urlString, paneCwd: cwd, allowsLocalFiles: allowsLocalFiles)
 
         let editorAction = EditorOpenRouter.resolve(
             target: classified,
@@ -459,6 +460,9 @@ final class TerminalManager: ObservableObject {
         switch editorAction {
         case .openInBrowser(let url):
             NSWorkspace.shared.open(url)
+
+        case .revealInFinder(let file):
+            NSWorkspace.shared.activateFileViewerSelecting([file])
 
         case .openWithDefaultApp(let file):
             NSWorkspace.shared.open(file)
@@ -577,17 +581,30 @@ final class TerminalManager: ObservableObject {
     /// logs can be large and can name dead shells, so never read them here.
     /// Consumers share detached work; cancelling one must not cancel the query.
     func lookupShellPIDForPortScan(for id: PaneSlotID) async -> pid_t? {
-        guard let launcher = zmxLauncher,
-              let name = zmxSessionName(for: id) else { return nil }
-        let generation = portScanPaneGenerations[id]
-        let obsoletePID = obsoleteShellPIDs[id]
+        await lookupShellPIDsForPortScan(for: [id])[id]
+    }
+
+    /// Batched variant of `lookupShellPIDForPortScan(for:)` so one scan tick
+    /// resolves all due pending panes in a single main-actor pass and one shared
+    /// `zmx list` query. Skips spawning `zmx list` when no requested pane maps
+    /// to a live zmx session name.
+    func lookupShellPIDsForPortScan(for ids: [PaneSlotID]) async -> [PaneSlotID: pid_t] {
+        guard let launcher = zmxLauncher, !ids.isEmpty else { return [:] }
+        let candidates: [(id: PaneSlotID, name: String, generation: UUID?, obsoletePID: Int32?)] = ids.compactMap { id in
+            guard let name = zmxSessionName(for: id) else { return nil }
+            return (id, name, portScanPaneGenerations[id], obsoleteShellPIDs[id])
+        }
+        guard !candidates.isEmpty else { return [:] }
         if portScanSessionQuery?.launcher !== launcher {
             let queryID = UUID()
             let task = Task.detached(priority: .utility) { try? launcher.listSessionShellPIDs() }
             portScanSessionQuery = (queryID, launcher, task)
             Task { @MainActor [weak self] in
                 _ = await task.value
-                try? await Task.sleep(for: .seconds(2))
+                // Share results across concurrent/back-to-back callers within a
+                // short window well below the 2s scan cadence so the next tick
+                // always gets a fresh listing.
+                try? await Task.sleep(for: .milliseconds(500))
                 if self?.portScanSessionQuery?.id == queryID {
                     self?.portScanSessionQuery = nil
                 }
@@ -597,21 +614,26 @@ final class TerminalManager: ObservableObject {
               let sessions = await query.task.value,
               !Task.isCancelled,
               portScanSessionQuery?.id == query.id,
-              zmxLauncher === launcher,
-              zmxSessionName(for: id) == name,
-              portScanPaneGenerations[id] == generation,
-              obsoleteShellPIDs[id] == obsoletePID else { return nil }
-        guard let pid = sessions[name] else {
-            if let previous = cachedShellPIDs[id] {
-                obsoleteShellPIDs[id] = previous
+              zmxLauncher === launcher else { return [:] }
+        var resolved: [PaneSlotID: pid_t] = [:]
+        for candidate in candidates {
+            let id = candidate.id
+            guard zmxSessionName(for: id) == candidate.name,
+                  portScanPaneGenerations[id] == candidate.generation,
+                  obsoleteShellPIDs[id] == candidate.obsoletePID else { continue }
+            guard let pid = sessions[candidate.name] else {
+                if let previous = cachedShellPIDs[id] {
+                    obsoleteShellPIDs[id] = previous
+                }
+                cachedShellPIDs[id] = nil
+                continue
             }
-            cachedShellPIDs[id] = nil
-            return nil
+            guard obsoleteShellPIDs[id] != pid else { continue }
+            obsoleteShellPIDs[id] = nil
+            cachedShellPIDs[id] = pid
+            resolved[id] = pid
         }
-        guard obsoleteShellPIDs[id] != pid else { return nil }
-        obsoleteShellPIDs[id] = nil
-        cachedShellPIDs[id] = pid
-        return pid
+        return resolved
     }
 
     private func invalidatePortScanResolution(for id: PaneSlotID) {
@@ -675,11 +697,14 @@ final class TerminalManager: ObservableObject {
         self.splitPreserveZoomOnNavigation = present
     }
 
-    /// Create surfaces for every leaf in the given split tree that does not yet
-    /// have a surface. Fresh panes and confirmed launch snapshots can be used immediately.
-    /// A rehydrated pane waits for its daemon check before any launch input is configured.
+    /// Create surfaces for leaves in the given split tree that do not yet have
+    /// a surface, optionally restricted to `slots` (while still recording pane
+    /// sessions for the full tree). Fresh panes and confirmed launch snapshots
+    /// can be used immediately. A rehydrated pane waits for its daemon check
+    /// before any launch input is configured.
     func createSurfaces(
         for splitTree: SplitTree,
+        slots: Set<PaneSlotID>? = nil,
         paneSessions: [PaneSlotID: PaneSessionID],
         worktreePath: String,
         extraInitialInput: String? = nil,
@@ -690,8 +715,10 @@ final class TerminalManager: ObservableObject {
         recordPaneSessions(for: splitTree, paneSessions: paneSessions, worktreePath: worktreePath)
         guard ghosttyApp?.app != nil else { return }
         let leaves = splitTree.allLeaves.filter {
-            surfaces[$0] == nil && surfaceRestores[$0] == nil && paneSessions[$0] != nil
+            (slots?.contains($0) ?? true)
+                && surfaces[$0] == nil && surfaceRestores[$0] == nil && paneSessions[$0] != nil
         }
+        guard !leaves.isEmpty else { return }
 
         func create(_ slots: [PaneSlotID], liveSessions: Set<String>?) {
             var input = extraInitialInput
@@ -708,6 +735,9 @@ final class TerminalManager: ObservableObject {
         guard confirmedLiveSessions == nil, let launcher = zmxLauncher,
               leaves.contains(where: rehydratedSurfaces.contains) else {
             create(leaves, liveSessions: confirmedLiveSessions)
+            if let focusedTerminalID, leaves.contains(focusedTerminalID) {
+                surfaces[focusedTerminalID]?.setFocus(true)
+            }
             return
         }
 
@@ -1127,7 +1157,10 @@ final class TerminalManager: ObservableObject {
         // Readiness proves a new shell exists, even if its PID was reused.
         if obsoleteShellPIDs.removeValue(forKey: terminalID) != nil {
             cachedShellPIDs[terminalID] = nil
-            portScanSessionQuery = nil
+        }
+        portScanSessionQuery = nil
+        if let scanner = portScanner {
+            Task { await scanner.resetPendingBackoff(for: terminalID) }
         }
         if let input = pendingShellReadyInitialInput[terminalID] {
             let accepted = surfaces[terminalID]?.writeText(
@@ -1161,27 +1194,28 @@ final class TerminalManager: ObservableObject {
         evictedGridSizes.removeValue(forKey: terminalID)
     }
 
-    /// Tell libghostty whether a surface is currently visible. On visible,
-    /// reconcile the zmx PTY to the live grid (TERM-11.13 / TERM-11.17: a
-    /// size can drift while a pane is occluded or starts in the background
-    /// with no viewport callback to forward it, leaving the session's TUI
-    /// rendering off-anchor) and force a repaint so a shown pane presents a
-    /// clean full frame.
+    /// Tell libghostty whether a surface is currently visible. When entering
+    /// the visible set, reconcile the zmx PTY to the live grid (TERM-11.13 /
+    /// TERM-11.17: a size can drift while a pane is occluded or starts in the
+    /// background with no viewport callback to forward it, leaving the
+    /// session's TUI rendering off-anchor). `ghostty_surface_set_occlusion(true)`
+    /// already schedules a clean redraw, so no redundant `handle.refresh()` is
+    /// issued on `false -> true` transitions.
     func setVisible(_ visible: Bool, for terminalID: PaneSlotID) {
         if visible && !wakePane(terminalID) { return }
         guard let handle = surfaces[terminalID] else {
             surfaceRestores[terminalID]?.visible = visible
             return
         }
+        let wasVisible = handle.isVisible
         handle.setVisible(visible)
-        if handle.isVisible == true {
+        if handle.isVisible == true, wasVisible != true {
             handle.resyncVisibleGrid()
-            handle.refresh()
         }
     }
 
     /// PERF-1.30: input reaches a pane on every key press. A pane already
-    /// marked visible only needs waking; the grid reconcile and full repaint
+    /// marked visible only needs waking; un-occluding and grid reconciliation
     /// in `setVisible` are for a pane becoming visible.
     func markVisibleForInput(_ terminalID: PaneSlotID) {
         if surfaces[terminalID]?.isVisible == true {

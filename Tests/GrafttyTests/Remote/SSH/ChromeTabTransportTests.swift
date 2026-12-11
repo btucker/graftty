@@ -70,19 +70,26 @@ struct ChromeTabTransportTests {
         box.peer = TrustedPeer(id: .init(value: "phone"), kind: .iphone,
             publicKey: try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 1, count: 32)), displayName: "Phone",
             capabilities: capabilities, pairedAt: Date(), lastSeenAt: nil)
-        for host in ["localhost", "127.0.0.1", "::1", "alias.localhost"] {
-            #expect(!box.browserTunnelAllowed(host: host, port: 32198, protectedChromePorts: registry))
+        let approvals = BrowserTunnelApprovalStore()
+        let id = try #require(box.peer?.id)
+        for port in [UInt16(32198), 32199, 32200] {
+            for host in ["localhost", "127.0.0.1", "::1", "alias.localhost"] {
+                approvals.approve(deviceID: id, host: host, port: port, until: .now.addingTimeInterval(60))
+            }
         }
-        #expect(box.browserTunnelAllowed(host: "localhost", port: 32199, protectedChromePorts: registry))
+        for host in ["localhost", "127.0.0.1", "::1", "alias.localhost"] {
+            #expect(!box.browserTunnelAllowed(host: host, port: 32198, protectedChromePorts: registry, approvals: approvals))
+        }
+        #expect(box.browserTunnelAllowed(host: "localhost", port: 32199, protectedChromePorts: registry, approvals: approvals))
         // A restarted browser replaces its old port under the same owner token.
         registry.register(port: 32200, owner: token)
-        #expect(box.browserTunnelAllowed(host: "localhost", port: 32198, protectedChromePorts: registry))
-        #expect(!box.browserTunnelAllowed(host: "localhost", port: 32200, protectedChromePorts: registry))
+        #expect(box.browserTunnelAllowed(host: "localhost", port: 32198, protectedChromePorts: registry, approvals: approvals))
+        #expect(!box.browserTunnelAllowed(host: "localhost", port: 32200, protectedChromePorts: registry, approvals: approvals))
         // A dead browser releases the old port even without a graceful disconnect.
         registry.register(port: 32200, owner: token, isAlive: { false })
-        #expect(box.browserTunnelAllowed(host: "localhost", port: 32200, protectedChromePorts: registry))
+        #expect(box.browserTunnelAllowed(host: "localhost", port: 32200, protectedChromePorts: registry, approvals: approvals))
         registry.unregister(owner: token)
-        #expect(box.browserTunnelAllowed(host: "localhost", port: 32198, protectedChromePorts: registry))
+        #expect(box.browserTunnelAllowed(host: "localhost", port: 32198, protectedChromePorts: registry, approvals: approvals))
     }
 
 }

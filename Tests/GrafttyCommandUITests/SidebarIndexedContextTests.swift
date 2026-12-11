@@ -132,6 +132,119 @@ struct SidebarIndexedContextTests {
         }
     }
 
+    @Test func metadataOnlyReconcileDoesNotRotateContextVersion() throws {
+        let suite = "sidebar-context-version-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let navigation = SidebarNavigationState(prefix: "test", defaults: defaults)
+        let project = SidebarProject(id: "p", repositoryID: "repo", name: "Project")
+        let initial = row(name: "Task", stop: stop(100))
+        navigation.reconcile(worktrees: [initial], projects: [project])
+        let versionAfterInitial = navigation.contextVersion
+
+        // Metadata-only changes (displayName / busy state) should not rotate contextVersion
+        // or notify observers of worktreeContext(_:).
+        let contextInvalidations = ChangeCount()
+        withObservationTracking {
+            _ = navigation.worktreeContext(initial)
+        } onChange: {
+            contextInvalidations.increment()
+        }
+        let renamed = row(name: "Task Renamed", stop: stop(100))
+        navigation.reconcile(worktrees: [renamed], projects: [project])
+        #expect(navigation.contextVersion == versionAfterInitial)
+        #expect(contextInvalidations.value == 0)
+
+        // Dismissing the request changes context and must rotate contextVersion and notify observers.
+        navigation.dismissRequest(in: navigation.worktreeContext(renamed))
+        #expect(navigation.contextVersion != versionAfterInitial)
+        #expect(contextInvalidations.value == 1)
+    }
+
+    @Test func reconcilePrunesStaleDismissedNoticesWithColonStableIDs() throws {
+        let project = SidebarProject(id: "p", repositoryID: "repo", name: "Project")
+        var recap1 = AttentionRecap(title: "Done", completed: "Work", next: "")
+        recap1.notice = "First notice"
+        let notice1 = SidebarAgentStop(
+            agentName: "Codex",
+            stoppedAt: Date(timeIntervalSinceReferenceDate: 100),
+            recap: recap1,
+            providerSessionKey: "agent"
+        )
+        var recap2 = AttentionRecap(title: "Done 2", completed: "Work", next: "")
+        recap2.notice = "Second notice"
+        let notice2 = SidebarAgentStop(
+            agentName: "Codex",
+            stoppedAt: Date(timeIntervalSinceReferenceDate: 200),
+            recap: recap2,
+            providerSessionKey: "agent"
+        )
+        let stableID = "host:repo:notice:wt"
+        var initialSidebar = SidebarWorktreeMetadata(id: stableID, projectID: "p")
+        initialSidebar.unreadAgentNotices = [notice1, notice2]
+        let withNotices = WorktreePanes(
+            path: "/wt", displayName: "Task", repoDisplayName: "Project", displayBranch: "task",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil,
+            sidebar: initialSidebar
+        )
+        var workspace = SidebarAttentionWorkspace()
+        workspace.reconcile(worktrees: [withNotices], availableProjectIDs: [project.id])
+        let liveItems = SidebarProjection.activity([withNotices])
+        let firstItem = try #require(liveItems.first { $0.agentStop == notice1 })
+        let secondItem = try #require(liveItems.first { $0.agentStop == notice2 })
+        workspace.dismissOccurrence(firstItem)
+        workspace.dismissOccurrence(secondItem)
+        #expect(workspace.isDismissed(firstItem))
+        #expect(workspace.isDismissed(secondItem))
+
+        // First notice cleared on host, second still unread.
+        var remainingSidebar = SidebarWorktreeMetadata(id: stableID, projectID: "p")
+        remainingSidebar.unreadAgentNotices = [notice2]
+        let remaining = WorktreePanes(
+            path: "/wt", displayName: "Task", repoDisplayName: "Project", displayBranch: "task",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil,
+            sidebar: remainingSidebar
+        )
+        workspace.reconcile(worktrees: [remaining], availableProjectIDs: [project.id])
+        #expect(!workspace.isDismissed(firstItem))
+        #expect(workspace.isDismissed(secondItem))
+    }
+
+    @Test func debouncedPersistenceDefersEncodingAndFlushesCleanly() async throws {
+        let suite = "sidebar-debounced-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let navigation = SidebarNavigationState(
+            prefix: "debounced",
+            defaults: defaults,
+            persistenceDebounce: .milliseconds(80)
+        )
+        let project = SidebarProject(id: "p", repositoryID: "repo", name: "Project")
+        let initial = row(stop: stop(100))
+        navigation.reconcile(worktrees: [initial], projects: [project])
+        // Persistence is debounced rather than encoded synchronously on the main actor.
+        #expect(defaults.data(forKey: "debounced.attentionWorkspace") == nil)
+        #expect(defaults.data(forKey: "debounced.worktreeReports") == nil)
+
+        // Explicit flush writes pending state immediately.
+        navigation.flushPersistence()
+        let flushed = SidebarNavigationState(prefix: "debounced", defaults: defaults, persistenceDebounce: .zero)
+        #expect(flushed.worktreeContext(row()).item.agentStop == stop(100))
+
+        // Subsequent update persists asynchronously after the debounce window.
+        let newer = row(stop: stop(120))
+        navigation.reconcile(worktrees: [newer], projects: [project])
+        var restoredStop: SidebarAgentStop?
+        for _ in 0..<80 {
+            try await Task.sleep(for: .milliseconds(25))
+            let restored = SidebarNavigationState(prefix: "debounced", defaults: defaults, persistenceDebounce: .zero)
+            restoredStop = restored.worktreeContext(row()).item.agentStop
+            if restoredStop == stop(120) { break }
+        }
+        #expect(navigation.worktreeContext(row()).item.agentStop == stop(120))
+        #expect(restoredStop == stop(120))
+    }
+
     private final class ChangeCount: @unchecked Sendable {
         private let lock = NSLock()
         private var count = 0

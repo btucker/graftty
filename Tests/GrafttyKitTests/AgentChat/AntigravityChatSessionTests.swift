@@ -152,7 +152,7 @@ struct AntigravityChatSessionTests {
         #expect(snapshot.items.first { $0.submissionID != nil }?.submissionID == "fixture-submission-1")
     }
 
-    @Test("@spec AGENT-6.244: When a viewer sends a mid-turn steer to an active Antigravity Chat tab, the application shall call SendUserCascadeMessage, falling back to the host queue if refused while busy, and call CancelCascadeInvocation on Stop.")
+    @Test("@spec AGENT-6.251: When a viewer sends a mid-turn steer to an active Antigravity Chat tab, the application shall call SendUserCascadeMessage, falling back to the host queue if refused while busy, and call CancelCascadeInvocation on Stop.")
     func steersWhileRunningAndQueuesAnHTTPRefusal() async throws {
         let rpc = FakeAntigravityRPC(history: try history(first: 2))
         let session = try await started(rpc)
@@ -240,5 +240,48 @@ struct AntigravityChatSessionTests {
         rpc.fail("GetCascadeTrajectorySteps", with: AntigravityAgentClientError.http(status: 404, body: "not_found"))
         let session = AntigravityChatSession(binding: binding, conversationID: binding.conversationID, rpc: rpc)
         await #expect(throws: AntigravityAgentClientError.self) { try await session.start() }
+    }
+
+    @Test("@spec AGENT-6.240: While an Antigravity response streams monotonically growing text, AntigravityChatSession shall emit incremental textDelta updates rather than resending the full accumulated item on every chunk.")
+    func streamingResponseEmitsTextDeltas() async throws {
+        let rpc = FakeAntigravityRPC(history: Data(#"{"steps":[]}"#.utf8))
+        let session = try await started(rpc)
+        let (_, updates) = await session.subscribe(features: [])
+
+        func stepJSON(_ text: String, status: String) throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "update": [
+                    "trajectoryId": binding.conversationID,
+                    "mainTrajectoryUpdate": [
+                        "stepsUpdate": [
+                            "indices": [0],
+                            "steps": [[
+                                "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+                                "status": status,
+                                "plannerResponse": ["response": text]
+                            ]]
+                        ]
+                    ]
+                ]
+            ])
+        }
+
+        rpc.push(try stepJSON("Hello", status: "CORTEX_STEP_STATUS_RUNNING"))
+        rpc.push(try stepJSON("Hello, world", status: "CORTEX_STEP_STATUS_RUNNING"))
+        rpc.push(try stepJSON("Hello, world!", status: "CORTEX_STEP_STATUS_RUNNING"))
+        rpc.push(try stepJSON("Hello, world!", status: "CORTEX_STEP_STATUS_DONE"))
+        rpc.endStream()
+
+        var events: [AgentChatEvent] = []
+        for await update in updates { events.append(update.event) }
+
+        let deltas = events.compactMap { event -> String? in
+            if case .textDelta(_, _, _, let delta) = event { return delta }
+            return nil
+        }
+        #expect(deltas == [", world", "!"])
+        let finalSnapshot = await session.snapshot
+        #expect(finalSnapshot.items.first?.text == "Hello, world!")
+        #expect(finalSnapshot.items.first?.isComplete == true)
     }
 }

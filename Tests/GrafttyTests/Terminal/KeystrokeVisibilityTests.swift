@@ -7,7 +7,7 @@ import Testing
 
 @MainActor
 struct KeystrokeVisibilityTests {
-    @Test("@spec PERF-1.30: When a key press reaches a pane that is already visible, the application shall neither resynchronize the pane's grid nor force a full repaint; it shall do both only when a key press reaches a pane not yet marked visible.")
+    @Test("@spec PERF-1.30: When a key press reaches a pane that is already visible, the application shall neither resynchronize the pane's grid nor un-occlude or repaint it; when a key press reaches a pane not yet marked visible, it shall un-occlude the surface and resynchronize the pane's grid without a redundant full repaint.")
     func inputOnVisiblePaneSkipsResyncAndRepaint() throws {
         let backend = FakeSurfaceHandleZmxBackend()
         let harness = SurfaceHandleTestHarness(surface: fakeSurface())
@@ -22,15 +22,20 @@ struct KeystrokeVisibilityTests {
         terminalManager.setVisible(true, for: terminalID)
         let resyncs = backend.resyncVisibleGridCount
         let refreshes = harness.refreshCalls
+        #expect(refreshes == 0)
+        // Repeated setVisible(true) while already visible skips resync and refresh.
+        for _ in 0..<5 { terminalManager.setVisible(true, for: terminalID) }
+        #expect(backend.resyncVisibleGridCount == resyncs)
+        #expect(harness.refreshCalls == refreshes)
         for _ in 0..<20 { terminalManager.markVisibleForInput(terminalID) }
         #expect(backend.resyncVisibleGridCount == resyncs)
         #expect(harness.refreshCalls == refreshes)
 
-        // The fallback survives: input on a pane marked hidden shows it again.
+        // The fallback survives: input on a pane marked hidden shows it again without a redundant refresh.
         terminalManager.setVisible(false, for: terminalID)
         terminalManager.markVisibleForInput(terminalID)
         #expect(backend.resyncVisibleGridCount == resyncs + 1)
-        #expect(harness.refreshCalls > refreshes)
+        #expect(harness.refreshCalls == refreshes)
         #expect(harness.setOcclusionCalls.last == true)
     }
 

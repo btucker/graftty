@@ -22,7 +22,7 @@ It does not send keystrokes or take display control. Terminal colors and cursor
 animation are not carried in the text view. Update Graftty on the host Mac as
 well as the iPhone and watch to use the terminal-reading API.
 
-Use **Refresh** to fetch current requests through the iPhone. If a Mac is
+Use **Refresh** to fetch current requests through the iPhone. Pane title changes alone are not pushed to the watch; a refresh brings current titles. If a Mac is
 unavailable, its last known requests stay visible and the watch names the
 unavailable Mac. Answers are checked against a fresh host snapshot and the
 original question. A changed or cleared question cannot receive the old reply.

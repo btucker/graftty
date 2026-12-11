@@ -24,6 +24,7 @@ public enum RepoTeardown {
             prStatusStore.clear(worktreePath: wt.path)
             statsStore.clear(worktreePath: wt.path)
         }
+        statsStore.clearRepo(repoPath: repo.path)
         remoteBranchStore?.clear(repoPath: repo.path)
     }
 }

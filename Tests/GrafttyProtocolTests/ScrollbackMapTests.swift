@@ -116,6 +116,28 @@ struct ScrollbackMapTests {
         #expect(messages.map(\.text) == ["Fix the layout.", "Checked."])
         #expect(messages.map(\.eventID) == timeline.events.filter { $0.kind == .user || $0.kind == .agentMessage }.map(\.id))
     }
+
+    @Test func splitsPlainHistoryChunksAndRestoresTrailingBlankRows() {
+        #expect(ScrollbackRows.splitPlainRows(Data("a\nb\nc".utf8), count: 3) == ["a", "b", "c"])
+        #expect(ScrollbackRows.splitPlainRows(Data("\nafter".utf8), count: 2) == ["", "after"])
+        #expect(ScrollbackRows.splitPlainRows(Data("first".utf8), count: 4) == ["first", "", "", ""])
+        #expect(ScrollbackRows.splitPlainRows(Data(), count: 3) == ["", "", ""])
+        #expect(ScrollbackRows.splitPlainRows(Data("café 👩🏽‍💻\nnext".utf8), count: 2) == ["café 👩🏽‍💻", "next"])
+        #expect(ScrollbackRows.splitPlainRows(Data("extra".utf8), count: 0) == [])
+        #expect(ScrollbackRows.clampedFirstRow(fromRow: 0, limit: 20, totalRows: 100) == 80)
+        #expect(ScrollbackRows.clampedFirstRow(fromRow: 90, limit: 20, totalRows: 100) == 90)
+        #expect(ScrollbackRows.clampedFirstRow(fromRow: 120, limit: 20, totalRows: 100) == 100)
+        let decoded = ScrollbackRows.decodePlainChunks(
+            [
+                .init(bytes: Data("r3\nr4".utf8), rows: 2),
+                .init(bytes: Data("r1\nr2".utf8), rows: 2),
+            ],
+            missing: 1,
+            firstRow: 10,
+            totalRows: 15
+        )
+        #expect(decoded == ScrollbackRows(rows: ["", "r1", "r2", "r3", "r4"], firstRow: 10, totalRows: 15))
+    }
 }
 
 @Suite("@spec CONTEXT-87: When a message's text occurs in an agent terminal's scrollback only out of chronological order, as another agent's message does when its words appear once near the top, the application shall leave that message without a row and still locate the messages recorded before it.")

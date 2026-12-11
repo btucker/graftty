@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 import NIOCore
 import NIOSSH
 
@@ -9,7 +10,8 @@ import Network
 /// more input after its current write batch completes.
 public final class SSHTCPBridge: ChannelInboundHandler, @unchecked Sendable {
     public typealias InboundIn = SSHChannelData
-    private let connection: NWConnection
+    private var connection: NWConnection
+    private var alternate: NWConnection?
     private let startsConnection: Bool
     private let capacityLease: TunnelCapacity.Lease?
     private let ready: EventLoopPromise<Void>?
@@ -32,9 +34,11 @@ public final class SSHTCPBridge: ChannelInboundHandler, @unchecked Sendable {
         self.init(connection: connection, startsConnection: startsConnection, ready: ready, capacityLease: nil)
     }
 
-    private init(connection: NWConnection, startsConnection: Bool, ready: EventLoopPromise<Void>?, capacityLease: TunnelCapacity.Lease?) {
+    private init(connection: NWConnection, alternate: NWConnection? = nil, startsConnection: Bool,
+                 ready: EventLoopPromise<Void>?, capacityLease: TunnelCapacity.Lease?) {
         self.capacityLease = capacityLease
         self.connection = connection
+        self.alternate = alternate
         self.startsConnection = startsConnection
         self.ready = ready
     }
@@ -44,8 +48,9 @@ public final class SSHTCPBridge: ChannelInboundHandler, @unchecked Sendable {
     }
 
     static func connect(host: String, port: Int, channel: Channel, capacity: TunnelCapacity) -> EventLoopFuture<Void> {
-        guard !host.isEmpty, host.utf8.count <= 253, (1...65535).contains(port),
-              let port = NWEndpoint.Port(rawValue: UInt16(port)) else {
+        guard let destination = BrowserDestination(host: host, port: port),
+              let host = destination.numericHost, !destination.isBlocked,
+              let port = NWEndpoint.Port(rawValue: destination.port) else {
             return channel.eventLoop.makeFailedFuture(ChannelError.inappropriateOperationForState)
         }
         guard let lease = capacity.acquireLease() else {
@@ -53,11 +58,14 @@ public final class SSHTCPBridge: ChannelInboundHandler, @unchecked Sendable {
         }
         let tcp = NWProtocolTCP.Options()
         tcp.connectionTimeout = 10
+        tcp.noDelay = true
         let connection = NWConnection(host: NWEndpoint.Host(host), port: port,
                                       using: NWParameters(tls: nil, tcp: tcp))
+        let alternate = destination.usesLocalhostName
+            ? NWConnection(host: "::1", port: port, using: NWParameters(tls: nil, tcp: tcp)) : nil
         let ready = channel.eventLoop.makePromise(of: Void.self)
         return channel.setOption(ChannelOptions.autoRead, value: false).flatMap {
-            channel.pipeline.addHandler(SSHTCPBridge(connection: connection, startsConnection: true, ready: ready, capacityLease: lease))
+            channel.pipeline.addHandler(SSHTCPBridge(connection: connection, alternate: alternate, startsConnection: true, ready: ready, capacityLease: lease))
         }.flatMapError { error in
             // No installed handler owns cancellation if initialization failed.
             connection.cancel()
@@ -74,31 +82,42 @@ public final class SSHTCPBridge: ChannelInboundHandler, @unchecked Sendable {
                 guard let self, !self.readyFinished else { return }
                 self.close()
             }
-            // SSH closure may leave bounded output draining. Keep its capacity
-            // lease until Network reports actual socket cancellation, including
-            // after the pipeline has released this handler.
-            connection.stateUpdateHandler = { [weak self, weak connection, capacityLease] state in
-                if case .cancelled = state {
-                    capacityLease?.release()
-                    connection?.stateUpdateHandler = nil
-                }
-                channel.eventLoop.execute {
-                    guard let self, !self.closed else { return }
-                    switch state {
-                    case .ready:
-                        self.finishReady(.success(()))
-                        if channel.isActive { self.activate() }
-                    case .failed(let error):
+            start(connection, on: channel)
+        }
+    }
+
+    private func start(_ connection: NWConnection, on channel: Channel) {
+        // Keep the capacity lease until Network confirms socket cancellation.
+        connection.stateUpdateHandler = { [weak self, weak connection, capacityLease] state in
+            if case .cancelled = state {
+                capacityLease?.release()
+                connection?.stateUpdateHandler = nil
+            }
+            guard let connection else { return }
+            channel.eventLoop.execute { [weak self] in
+                guard let self, !self.closed, self.connection === connection else { return }
+                switch state {
+                case .ready:
+                    self.alternate = nil
+                    self.finishReady(.success(()))
+                    if channel.isActive { self.activate() }
+                case .waiting, .failed:
+                    if let alternate = self.alternate {
+                        self.alternate = nil
+                        connection.stateUpdateHandler = nil
+                        connection.cancel()
+                        self.connection = alternate
+                        self.start(alternate, on: channel)
+                    } else if case .failed(let error) = state {
                         self.finishReady(.failure(error))
                         self.close()
-                    case .cancelled:
-                        self.close()
-                    default: break
                     }
+                case .cancelled: self.close()
+                default: break
                 }
             }
-            connection.start(queue: Self.queue)
         }
+        connection.start(queue: Self.queue)
     }
 
     public func channelActive(context: ChannelHandlerContext) {
@@ -204,18 +223,16 @@ import NIOPosix
 public enum SSHTCPBridge {
     private static let capacity = TunnelCapacity()
     public static func connect(host: String, port: Int, channel: Channel) -> EventLoopFuture<Void> {
-        guard !host.isEmpty, host.utf8.count <= 253, (1...65535).contains(port), capacity.acquire() else {
+        guard let destination = BrowserDestination(host: host, port: port),
+              let host = destination.numericHost, !destination.isBlocked,
+              let address = try? SocketAddress(ipAddress: host, port: port), capacity.acquire() else {
             return channel.eventLoop.makeFailedFuture(ChannelError.inappropriateOperationForState)
         }
         channel.closeFuture.whenComplete { _ in capacity.release() }
         return channel.setOption(ChannelOptions.autoRead, value: false).flatMap {
-            ClientBootstrap(group: channel.eventLoop)
-                .connectTimeout(.seconds(10))
-                .channelOption(ChannelOptions.autoRead, value: false)
-                .channelOption(ChannelOptions.recvAllocator, value: FixedSizeRecvByteBufferAllocator(capacity: 48 * 1024))
-                .channelInitializer { tcp in
-                    tcp.pipeline.addHandler(TCPToSSHRelay(ssh: channel))
-                }.connect(host: host, port: port)
+            let primary = dial(address, from: channel)
+            guard destination.usesLocalhostName, let alternate = try? SocketAddress(ipAddress: "::1", port: port) else { return primary }
+            return primary.flatMapError { _ in dial(alternate, from: channel) }
         }.flatMap { tcp in
             let relay = SSHToTCPRelay(tcp: tcp)
             channel.closeFuture.whenComplete { _ in relay.inputClosed() }
@@ -224,6 +241,17 @@ public enum SSHTCPBridge {
                 return channel.eventLoop.makeFailedFuture(error)
             }
         }
+    }
+
+    private static func dial(_ address: SocketAddress, from channel: Channel) -> EventLoopFuture<Channel> {
+        ClientBootstrap(group: channel.eventLoop)
+            .connectTimeout(.seconds(10))
+            .channelOption(ChannelOptions.tcpOption(.tcp_nodelay), value: 1)
+            .channelOption(ChannelOptions.autoRead, value: false)
+            .channelOption(ChannelOptions.recvAllocator, value: FixedSizeRecvByteBufferAllocator(capacity: 48 * 1024))
+            .channelInitializer { tcp in
+                tcp.pipeline.addHandler(TCPToSSHRelay(ssh: channel))
+            }.connect(to: address)
     }
 }
 

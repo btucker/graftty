@@ -5,22 +5,24 @@ import GrafttyProtocol
 
 @Suite("Worktree creation progress")
 struct WorktreeCreationProgressTests {
-    @Test("@spec GIT-5.25: While Git and its worktree hooks are running, the application shall publish bounded stdout and stderr before Git exits, without waiting for a CLI connection.")
-    @MainActor func hookOutputArrivesBeforeCompletion() async throws {
+    @Test("@spec GIT-5.25: While Git is creating a worktree, the application shall publish bounded stdout and stderr before Git exits, without waiting for a CLI connection.")
+    @MainActor func gitOutputArrivesBeforeCompletion() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         _ = try await GitRunner.run(args: ["init", "-b", "main"], at: root.path)
         _ = try await GitRunner.run(args: ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial"], at: root.path)
         let gate = root.appendingPathComponent("release")
-        let hook = root.appendingPathComponent(".git/hooks/post-checkout")
+        let git = root.appendingPathComponent("test-git")
         try """
         #!/bin/sh
-        echo 'hook stdout: waiting for setup lock'
-        echo 'hook stderr: still running' >&2
+        [ "$6" = core.sshCommand=ssh ] || exit 91
+        /usr/bin/git "$@" || exit $?
+        echo 'fixture stdout: waiting for setup lock'
+        echo 'fixture stderr: still running' >&2
         while [ ! -f '\(gate.path)' ]; do sleep 0.02; done
-        """.write(to: hook, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+        """.write(to: git, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: git.path)
         // A broken streaming implementation must fail rather than hang the test.
         let fallback = Task {
             try await Task.sleep(for: .seconds(10))
@@ -28,13 +30,15 @@ struct WorktreeCreationProgressTests {
         }
         defer { fallback.cancel() }
         var receivedBeforeExit = false
-        try await GitWorktreeAdd.add(repoPath: root.path, worktreePath: root.appendingPathComponent("child").path,
-            branch: .createNew(name: "feature"), startPoint: nil) { output in
-                if !receivedBeforeExit, output.text.contains("hook stdout"), output.text.contains("hook stderr") {
-                    receivedBeforeExit = !FileManager.default.fileExists(atPath: gate.path)
-                    try? Data().write(to: gate)
+        try await GitWorktreeAdd.$gitExecutable.withValue(git.path) {
+            try await GitWorktreeAdd.add(repoPath: root.path, worktreePath: root.appendingPathComponent("child").path,
+                branch: .createNew(name: "feature"), startPoint: nil) { output in
+                    if !receivedBeforeExit, output.text.contains("fixture stdout"), output.text.contains("fixture stderr") {
+                        receivedBeforeExit = !FileManager.default.fileExists(atPath: gate.path)
+                        try? Data().write(to: gate)
+                    }
                 }
-            }
+        }
         #expect(receivedBeforeExit)
     }
 
@@ -80,7 +84,7 @@ struct WorktreeCreationProgressTests {
         #expect(result.merged.first?.creationProgress == progress)
     }
 
-    @Test("@spec GIT-5.27: When creation moves from Git and hooks to pane startup and then finishes or fails, the application shall retain the bounded output with a fixed completion time and the terminal outcome.")
+    @Test("@spec GIT-5.27: When creation moves from Git to pane startup and then finishes or fails, the application shall retain the bounded output with a fixed completion time and the terminal outcome.")
     func completionAndFailureRetainOutput() {
         let start = Date(timeIntervalSince1970: 100)
         var progress = WorktreeCreationProgress(startedAt: start)
@@ -98,7 +102,7 @@ struct WorktreeCreationProgressTests {
         #expect(success.elapsed(at: start.addingTimeInterval(100)) == 20)
     }
 
-    @Test("@spec GIT-5.28: When saved creation progress was pending at host shutdown, the application shall restore it as interrupted, retain its output, and state that Git or hooks may still run without automatic pane launch.")
+    @Test("@spec GIT-5.28: When saved creation progress was pending at host shutdown, the application shall restore it as interrupted, retain its output, and state that Git may still run without automatic pane launch.")
     func restartMarksInterruptedWithoutChangingWireProgress() throws {
         var entry = WorktreeEntry(path: "/repo/feature", branch: "feature", state: .creating)
         entry.creationProgress = WorktreeCreationProgress()
@@ -106,6 +110,7 @@ struct WorktreeCreationProgressTests {
         let restored = try JSONDecoder().decode(WorktreeEntry.self, from: JSONEncoder().encode(entry))
         #expect(restored.state == .closed)
         #expect(restored.creationProgress?.phase == .interrupted)
+        #expect(restored.creationProgress?.error?.contains("Git may still be running") == true)
         #expect(restored.creationProgress?.output == "hook running")
         let wire = WorktreePanes(entry: entry, repo: RepoEntry(path: "/repo", displayName: "repo"),
             inputs: WorktreeRowInputs(origin: nil, projectID: "repo", displayName: "feature"))

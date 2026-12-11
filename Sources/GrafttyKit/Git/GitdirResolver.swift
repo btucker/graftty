@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 /// Resolves the value of a `gitdir: …` line from a linked worktree's
 /// `.git` file into an absolute path. Git ≥ 2.52 with
@@ -12,6 +17,8 @@ import Foundation
 /// `state.json` stores — same rationale as `GitRepoDetector`'s pwd
 /// normalization.
 public enum GitdirResolver {
+    private static let maxPointerFileBytes: Int64 = 4096
+
     public static func resolve(rawGitdir: String, worktreePath: String) -> String {
         let absolute: String
         if rawGitdir.hasPrefix("/") {
@@ -23,5 +30,81 @@ public enum GitdirResolver {
                 .path
         }
         return CanonicalPath.canonicalize(absolute)
+    }
+
+    /// Resolves the common `.git` directory for a repository root, bare
+    /// repository, or linked worktree without spawning `git` or triggering
+    /// iCloud dataless file materialization (`GIT-3.20`). Returns `nil` when
+    /// Git metadata is absent, broken, dataless, or `commondir` exists but
+    /// cannot be safely read.
+    static func resolveCommonGitDirectory(repoPath: String) -> String? {
+        let dotGit = repoPath + "/.git"
+        var st = stat()
+        let gitDir: String
+        if stat(dotGit, &st) == 0 {
+            if MaterializedFilesystemEntry.isDirectory(st) {
+                gitDir = CanonicalPath.canonicalize(dotGit)
+            } else if MaterializedFilesystemEntry.isRegularFile(st),
+                      Int64(st.st_size) <= maxPointerFileBytes,
+                      let contents = try? String(contentsOfFile: dotGit, encoding: .utf8),
+                      contents.hasPrefix("gitdir: ") {
+                let raw = String(contents.dropFirst("gitdir: ".count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !raw.isEmpty else { return nil }
+                let canonicalWorktree = CanonicalPath.canonicalize(repoPath)
+                let resolvedGitDir = resolve(rawGitdir: raw, worktreePath: canonicalWorktree)
+                guard isMaterializedDirectory(resolvedGitDir) else { return nil }
+                gitDir = resolvedGitDir
+            } else {
+                return nil
+            }
+        } else if errno == ENOENT, isMaterializedBareGitDirectory(repoPath) {
+            gitDir = CanonicalPath.canonicalize(repoPath)
+        } else {
+            return nil
+        }
+
+        let commonDirFile = gitDir + "/commondir"
+        var commonStat = stat()
+        if stat(commonDirFile, &commonStat) != 0 {
+            return errno == ENOENT ? gitDir : nil
+        }
+        guard MaterializedFilesystemEntry.isRegularFile(commonStat),
+              Int64(commonStat.st_size) <= maxPointerFileBytes,
+              let relative = try? String(contentsOfFile: commonDirFile, encoding: .utf8) else {
+            return nil
+        }
+        let trimmed = relative.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let resolvedCommonDir = resolve(rawGitdir: trimmed, worktreePath: gitDir)
+        guard isMaterializedDirectory(resolvedCommonDir) else { return nil }
+        return resolvedCommonDir
+    }
+
+    private static func isMaterializedDirectory(_ path: String) -> Bool {
+        var st = stat()
+        return stat(path, &st) == 0 && MaterializedFilesystemEntry.isDirectory(st)
+    }
+
+    private static func isMaterializedBareGitDirectory(_ path: String) -> Bool {
+        guard isMaterializedDirectory(path) else {
+            return false
+        }
+        var headStat = stat()
+        guard stat(path + "/HEAD", &headStat) == 0, MaterializedFilesystemEntry.isRegularFile(headStat) else {
+            return false
+        }
+        guard isMaterializedDirectory(path + "/objects") else {
+            return false
+        }
+        if isMaterializedDirectory(path + "/refs") {
+            return true
+        }
+        guard isMaterializedDirectory(path + "/reftable") else {
+            return false
+        }
+        var reftableStat = stat()
+        return stat(path + "/reftable/tables.list", &reftableStat) == 0
+            && MaterializedFilesystemEntry.isRegularFile(reftableStat)
     }
 }

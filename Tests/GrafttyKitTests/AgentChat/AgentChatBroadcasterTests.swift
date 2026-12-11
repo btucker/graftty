@@ -40,7 +40,7 @@ struct AgentChatBroadcasterTests {
         #expect(modernEvents.first == .terminalDraft("more"))
     }
 
-    @Test("@spec AGENT-6.240: When a viewer without the midTurnSteering feature attaches to Agent Chat, the application shall omit queued messages from snapshots and skip queued-message update events.")
+    @Test("@spec AGENT-6.247: When a viewer without the midTurnSteering feature attaches to Agent Chat, the application shall omit queued messages from snapshots and skip queued-message update events.")
     func queueIsOnlyVisibleToNegotiatedViewers() async {
         var feed = AgentChatBroadcaster(binding: binding)
         feed.enqueue(submissionID: "q", text: "Follow up")

@@ -503,15 +503,13 @@ final class SurfaceHandle {
         backend?.bindSourceGrid { [weak self] grid in
             guard let self else { return }
             self.lastPagedGrid = grid
-            self.followerPresentation?.followerGrid = self.presentationGrid
-            self.followerPresentation?.layout()
+            self.applyFollowerPresentation(forceLayout: false)
         }
         backend?.bindAttachmentGrid { [weak self] grid in
             guard let self else { return }
             self.attachmentGrid = grid
             self.updateDisplayControlPresentation()
-            self.followerPresentation?.followerGrid = self.presentationGrid
-            self.followerPresentation?.layout()
+            self.applyFollowerPresentation(forceLayout: grid == nil)
         }
         // Bind the surface to the view now that ghostty_surface_new succeeded.
         // The view weakly references the surface via this unmanaged handle;
@@ -777,13 +775,18 @@ final class SurfaceHandle {
         surfaceFactory.size(surface)
     }
 
-    /// A BGRA backing buffer and an approximate eight bytes per loaded terminal
-    /// cell. Used only to rank memory pressure against the warm cache budget.
+    /// Approximate resident renderer bytes used to rank memory pressure against
+    /// the warm cache budget. Hidden surfaces release their Metal swapchain and
+    /// retain compressed scrollback, so they charge zero GPU pixel bytes and a
+    /// compressed cell estimate.
     var estimatedRendererBytes: Int {
         let grid = queryGridSize()
-        let pixels = UInt64(grid.width_px) * UInt64(grid.height_px)
         let rows = min(followerScrollbar.total, UInt64(UInt32.max))
         let cells = UInt64(grid.columns) * rows
+        if isVisible == false {
+            return Int(clamping: cells * 2)
+        }
+        let pixels = UInt64(grid.width_px) * UInt64(grid.height_px)
         return Int(clamping: min(pixels, UInt64(UInt32.max)) * 4 + cells * 8)
     }
 
@@ -839,6 +842,7 @@ final class SurfaceHandle {
     func takeDisplayControl() -> Bool {
         guard wakeBeforeInteraction() else { return false }
         // Restore native Mac geometry before the backend reads its new grid.
+        followerPresentation?.showsFollowerChrome = false
         followerPresentation?.followerGrid = nil
         followerPresentation?.layout()
         let accepted = zmxBackend?.takeControl() ?? false
@@ -855,6 +859,30 @@ final class SurfaceHandle {
 
     var presentationGrid: DisplayGrid? { attachmentGrid ?? followerDisplayGrid }
 
+    /// Only remote-owned follower panes enable follower scrollers and secondary
+    /// history surfaces; transient local checkpoint attachment does not.
+    var showsFollowerChrome: Bool { followerDisplayGrid != nil }
+
+    private func applyFollowerPresentation(forceLayout: Bool) {
+        guard let presentation = followerPresentation else { return }
+        let nextGrid = presentationGrid
+        let nextChrome = showsFollowerChrome
+        let changed = presentation.followerGrid != nextGrid || presentation.showsFollowerChrome != nextChrome
+        let needsForcedLayout = forceLayout && nextGrid == nil && (
+            presentation.terminalView.followerPixelSize != nil
+                || presentation.scrollView.hasVerticalScroller
+                || presentation.scrollView.hasHorizontalScroller
+        )
+        guard changed || needsForcedLayout else { return }
+        if changed {
+            presentation.showsFollowerChrome = nextChrome
+            presentation.followerGrid = nextGrid
+        }
+        if needsForcedLayout {
+            presentation.layout()
+        }
+    }
+
     private func updateDisplayControlPresentation() {
         MainActor.assumeIsolated {
             let canTakeControl = canTakeDisplayControl()
@@ -866,8 +894,7 @@ final class SurfaceHandle {
 
     func synchronizeDisplayOwnership() {
         updateDisplayControlPresentation()
-        followerPresentation?.followerGrid = presentationGrid
-        followerPresentation?.layout()
+        applyFollowerPresentation(forceLayout: presentationGrid == nil)
         zmxBackend?.synchronizeFollowerGrid()
     }
 

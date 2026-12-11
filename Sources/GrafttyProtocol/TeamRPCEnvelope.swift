@@ -12,6 +12,46 @@ public struct TeamRPCEnvelope: Codable, Equatable, Sendable {
         self.requestID = requestID
         self.payload = payload
     }
+
+    private static let binaryMagic: [UInt8] = [0x89, 0x47, 0x54, 0x52] // "\x89GTR"
+    private static let binaryHeaderBytes = 21 // 4B magic + 1B kind + 16B UUID
+
+    /// Binary wire form: `[4B "\x89GTR"][1B kind][16B UUID][raw payload]`.
+    /// Eliminates Base64 + JSON escaping overhead on binary/JSON RPC payloads.
+    public func encodeBinary() -> Data {
+        var data = Data(capacity: Self.binaryHeaderBytes + payload.count)
+        data.append(contentsOf: Self.binaryMagic)
+        data.append(kind == .request ? 0 : 1)
+        withUnsafeBytes(of: requestID.uuid) { data.append(contentsOf: $0) }
+        data.append(payload)
+        return data
+    }
+
+    public static func decodeAuto(_ bytes: Data) throws -> TeamRPCEnvelope {
+        if bytes.starts(with: binaryMagic) {
+            guard bytes.count >= binaryHeaderBytes else {
+                throw TeamRPCSession.SessionError.malformedEnvelope
+            }
+            let kindByte = bytes[bytes.startIndex + 4]
+            let kind: Kind
+            switch kindByte {
+            case 0: kind = .request
+            case 1: kind = .response
+            default: throw TeamRPCSession.SessionError.malformedEnvelope
+            }
+            let uuidStart = bytes.startIndex + 5
+            let uuidBytes = Array(bytes[uuidStart..<(uuidStart + 16)])
+            let uuid = UUID(uuid: (
+                uuidBytes[0], uuidBytes[1], uuidBytes[2], uuidBytes[3],
+                uuidBytes[4], uuidBytes[5], uuidBytes[6], uuidBytes[7],
+                uuidBytes[8], uuidBytes[9], uuidBytes[10], uuidBytes[11],
+                uuidBytes[12], uuidBytes[13], uuidBytes[14], uuidBytes[15]
+            ))
+            let payload = Data(bytes[(uuidStart + 16)...])
+            return TeamRPCEnvelope(kind: kind, requestID: uuid, payload: payload)
+        }
+        return try JSONDecoder.shared.decode(TeamRPCEnvelope.self, from: bytes)
+    }
 }
 
 /// Correlates requests in both directions without opening a reverse connection.
@@ -26,6 +66,8 @@ public actor TeamRPCSession {
     private let handler: Handler
     private let writer: Writer
     private let responseTimeout: Duration
+    private let binaryEncoding: Bool
+    private let maximumEnvelopeLimit: Int
     private let onClose: @Sendable () async -> Void
     public static let maximumEnvelopeBytes = 4 * 1024 * 1024
     private var closed = false
@@ -43,25 +85,31 @@ public actor TeamRPCSession {
         handler: @escaping Handler,
         writer: @escaping Writer,
         responseTimeout: Duration = .seconds(3),
+        binaryEncoding: Bool = false,
+        maximumEnvelopeBytes: Int = TeamRPCSession.maximumEnvelopeBytes,
         onClose: @escaping @Sendable () async -> Void = {}
     ) {
         self.handler = handler
         self.writer = writer
         self.responseTimeout = responseTimeout
+        self.binaryEncoding = binaryEncoding
+        self.maximumEnvelopeLimit = maximumEnvelopeBytes
         self.onClose = onClose
     }
 
-    public func send(_ payload: Data) async throws -> Data {
+    public func send(_ payload: Data, timeout: Duration? = nil) async throws -> Data {
         guard !closed else { throw SessionError.channelClosed }
         try Task.checkCancellation()
         guard pending.count < Self.maximumPending else { throw SessionError.overloaded }
         let requestID = UUID()
-        let bytes = try JSONEncoder().encode(TeamRPCEnvelope(kind: .request, requestID: requestID, payload: payload))
-        guard bytes.count <= Self.maximumEnvelopeBytes else { throw SessionError.messageTooLarge }
+        let envelope = TeamRPCEnvelope(kind: .request, requestID: requestID, payload: payload)
+        let bytes = binaryEncoding ? envelope.encodeBinary() : try JSONEncoder.shared.encode(envelope)
+        guard bytes.count <= maximumEnvelopeLimit else { throw SessionError.messageTooLarge }
+        let effectiveTimeout = timeout ?? responseTimeout
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let deadline = Task {
-                    do { try await Task.sleep(for: responseTimeout) } catch { return }
+                    do { try await Task.sleep(for: effectiveTimeout) } catch { return }
                     finish(requestID, result: .failure(SessionError.timedOut))
                 }
                 let write = Task {
@@ -83,11 +131,11 @@ public actor TeamRPCSession {
 
     public func receive(_ bytes: Data) async {
         guard !closed else { return }
-        guard bytes.count <= Self.maximumEnvelopeBytes else {
+        guard bytes.count <= maximumEnvelopeLimit else {
             close(error: SessionError.messageTooLarge)
             return
         }
-        guard let envelope = try? JSONDecoder().decode(TeamRPCEnvelope.self, from: bytes) else {
+        guard let envelope = try? TeamRPCEnvelope.decodeAuto(bytes) else {
             close(error: SessionError.malformedEnvelope)
             return
         }
@@ -105,8 +153,9 @@ public actor TeamRPCSession {
                 let response = await handler(envelope.payload)
                 guard !Task.isCancelled, !closed else { return }
                 do {
-                    let bytes = try JSONEncoder().encode(TeamRPCEnvelope(kind: .response, requestID: envelope.requestID, payload: response))
-                    guard bytes.count <= Self.maximumEnvelopeBytes else { throw SessionError.messageTooLarge }
+                    let reply = TeamRPCEnvelope(kind: .response, requestID: envelope.requestID, payload: response)
+                    let bytes = binaryEncoding ? reply.encodeBinary() : try JSONEncoder.shared.encode(reply)
+                    guard bytes.count <= maximumEnvelopeLimit else { throw SessionError.messageTooLarge }
                     try await writer(bytes)
                 } catch {
                     close(error: error)

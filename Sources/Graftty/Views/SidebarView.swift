@@ -92,6 +92,7 @@ struct SidebarView: View {
     @State private var navigationError: String?
     @State private var remoteProjectOperationInProgress = false
     @State private var showsRemoteManagement = false
+    @State private var titleBarSpacerHeight: CGFloat = 40
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var owner: WorktreeOrigin { iconStore.owner }
@@ -148,6 +149,7 @@ struct SidebarView: View {
     }
 
     @State private var projectionCache = SidebarProjectionCache<ProjectionInputs, Projection>()
+    @State private var pinnedTileCache = PinnedTileShelfCache()
 
     private var projection: Projection {
         let inputs = ProjectionInputs(local: localWorktrees, projects: projects,
@@ -209,10 +211,11 @@ struct SidebarView: View {
                 $0.owner.map { remote.authoritativeOwnerIDs.contains($0.deviceID) } == true
             }.map(\.id))
         let local = iconStore.navigationLocalRows
+        // Reuse the cached merged projection before reconcile may rotate `contextVersion`.
+        let merged = projection.list.merged
         navigation.reconcile(worktrees: local + remote.worktrees, projects: projects,
             authoritativeProjectIDs: authoritativeProjects)
         // Store the merged id, so the selection outlives whichever host set it.
-        let merged = makeMerged(local: local)
         let selected = merged.selectedProjectID(for: navigation.selectedProjectID)
         let fallback = appState.repos.first(where: { repo in repo.worktrees.contains { $0.path == selectedLocalWorktreePath } })
             .map { merged.mergedID(forMember: localProjectID($0)) } ?? merged.projects.first?.id
@@ -417,10 +420,15 @@ struct SidebarView: View {
         let merged = projection.list.merged
         let selectedMergedID = merged.selectedProjectID(for: navigation.selectedProjectID)
         // Read native chrome height before expanding underneath it.
-        GeometryReader { titleBarGeometry in
+        Color.clear
+            .allowsHitTesting(false)
+            .onGeometryChange(for: CGFloat.self) {
+                max(WorktreeWashGeometry.quantize($0.safeAreaInsets.top), 40)
+            } action: { titleBarSpacerHeight = $0 }
+            .overlay(alignment: .topLeading) {
         VStack(spacing: 0) {
         Color.clear
-            .frame(height: max(titleBarGeometry.safeAreaInsets.top, 40))
+            .frame(height: titleBarSpacerHeight)
             .allowsHitTesting(false)
         searchRow
         HStack(spacing: 0) {
@@ -488,7 +496,6 @@ struct SidebarView: View {
         // Reserve the native toolbar hit region above the search field.
         // Its compact variant extends to 40 points even with a smaller inset.
         .ignoresSafeArea(.container, edges: .top)
-        .preference(key: SidebarWidthKey.self, value: titleBarGeometry.size.width)
         }
         // The app refreshes host data once per state change; this window's
         // part follows each refresh, so it sees other hosts' projects.
@@ -727,9 +734,16 @@ struct SidebarView: View {
     @ViewBuilder
     private func pinnedTiles(_ rows: [MergedWorktreeRow], project: MergedProject,
                              projection: Projection) -> some View {
-        let items = PinnedTilePile.items(from: rows, localDeviceID: owner.deviceID)
         let selectedRowID = rows.first(where: isSelectedPinnedRow)?.id
-        let labels = PinnedTilePile.singleTileLabels(for: items, selectedRowID: selectedRowID)
+        let shelf = pinnedTileCache.entry(
+            for: projection.list,
+            projectID: project.id,
+            rows: rows,
+            localDeviceID: owner.deviceID,
+            selectedRowID: selectedRowID
+        )
+        let items = shelf.items
+        let labels = shelf.labels
         let repo = localRepo(in: project)
         let grid = PinnedTileShelfContent(
             items: items,
@@ -1485,7 +1499,7 @@ struct SidebarView: View {
         }
         if worktree.state == .stale {
             menu.addItem(ClosureMenuItem(title: "Dismiss") {
-                dismissWorktree(worktree)
+                Task { await dismissWorktree(worktree) }
             })
         }
         // git refuses to remove the main checkout, so hiding the item
@@ -1551,8 +1565,8 @@ struct SidebarView: View {
         return WebURLComposer.url(session: ZmxLauncher.sessionName(for: session), host: host, port: port)
     }
 
-    private func dismissWorktree(_ worktree: WorktreeEntry) {
-        StaleWorktreeDismissal.dismiss(
+    private func dismissWorktree(_ worktree: WorktreeEntry) async {
+        await StaleWorktreeDismissal.dismiss(
             worktreeID: worktree.id,
             appState: $appState,
             destroySurfaces: {

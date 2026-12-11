@@ -44,6 +44,8 @@ struct GrafttyMobileTestHost: App {
                 TranscriptMapFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--image-controls-fixture") {
                 ImageControlsFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--worktree-delete-fixture") {
+                WorktreeDeleteFixture()
             } else {
                 BrowserControlFixture()
             }
@@ -59,7 +61,7 @@ struct GrafttyMobileTestHost: App {
         guard let index = arguments.firstIndex(of: "--agent-integration-url"),
               arguments.indices.contains(index + 1) else {
             if arguments.contains(where: ["--readability-fixture", "--ipad-workspace-fixture", "--recent-panes-fixture", "--worktree-overview-fixture", "--scrollback-fixture", "--transcript-map-fixture",
-                "--image-controls-fixture", "--browser-control-fixture", "--agent-menu-delay-fixture", "--form-trial"].contains) { return nil }
+                "--image-controls-fixture", "--worktree-delete-fixture", "--browser-control-fixture", "--agent-menu-delay-fixture", "--form-trial"].contains) { return nil }
             // A notification launches the executable through Springboard,
             // which does not retain XCUIApplication's launch arguments.
             return NotificationActivationFixture.restoredEndpoint
@@ -124,7 +126,7 @@ private struct IPadWorkspaceFixture: View {
         NavigationSplitView(columnVisibility: .constant(.all)) {
             Text("Worktrees").navigationTitle("Studio")
         } detail: {
-            IPadDetailColumn(host: host, appState: state, paneEnvironment: .empty,
+            IPadDetailColumn(host: host, appState: state, paneEnvironment: .empty, previewTheme: state.theme,
                 ghosttyCommandContext: .init(keybindingSet: .loading, perform: { _ in }, isEnabled: { _ in false }),
                 onSelectPane: { state.focusedPaneId = $0 }, onBackToWorktrees: {})
                 .overlay(alignment: .bottom) {
@@ -655,6 +657,80 @@ private struct TerminalReadabilityFixture: View {
             let text = (0..<count).map { "\(words[$0 % words.count])\(String(format: "%02d", $0 + 1)) readable row" }.joined(separator: "\r\n")
             fixture.client.session.receive(Data(("\u{1b}[3J\u{1b}[2J\u{1b}[H" + text).utf8))
         }
+    }
+}
+
+@MainActor
+private final class WorktreeDeleteFixtureModel {
+    let project = SidebarProject(id: "studio:repo", repositoryID: "/repo", name: "graftty")
+    let suite: String
+    let defaults: UserDefaults
+    let feed: MultiHostFeed
+    let navigation: SidebarNavigationState
+
+    init() {
+        let suite = "worktree-delete-fixture-\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(true, forKey: SidebarLayoutPolicy.projectRailSettingKey)
+        self.suite = suite
+        self.defaults = defaults
+        let rows: [WorktreePanes] = [
+            WorktreePanes(path: "/repo", displayName: "graftty", repoDisplayName: "graftty", repositoryID: "/repo",
+                displayBranch: "main", state: .running, isMainCheckout: true, prBadge: nil, stats: nil,
+                attentionText: nil, layout: nil, sidebar: .init(id: "studio:repo:main", projectID: project.id, isPinned: true)),
+            WorktreePanes(path: "/repo/merged-wt", displayName: "merged-wt", repoDisplayName: "graftty", repositoryID: "/repo",
+                displayBranch: "merged-wt", state: .running, isMainCheckout: false,
+                prBadge: .init(number: 42, state: .merged, checks: .success, url: URL(string: "https://example.com/pull/42")!),
+                stats: nil, attentionText: nil, layout: nil,
+                sidebar: .init(id: "studio:repo:merged", projectID: project.id, isPinned: false)),
+            WorktreePanes(path: "/repo/feature-wt", displayName: "feature-wt", repoDisplayName: "graftty", repositoryID: "/repo",
+                displayBranch: "feature-wt", state: .running, isMainCheckout: false, prBadge: nil, stats: nil,
+                attentionText: nil, layout: nil,
+                sidebar: .init(id: "studio:repo:feature", projectID: project.id, isPinned: false)),
+            WorktreePanes(path: "/repo/stale-wt", displayName: "stale-wt", repoDisplayName: "graftty", repositoryID: "/repo",
+                displayBranch: "stale-wt", state: .stale, isMainCheckout: false, prBadge: nil, stats: nil,
+                attentionText: nil, layout: nil,
+                sidebar: .init(id: "studio:repo:stale", projectID: project.id, isPinned: false)),
+        ]
+        let frames = AsyncStream<RemoteWorktreeUpdate>.makeStream()
+        frames.continuation.yield(.frame(.snapshot(rows, sidebar: SidebarSnapshot(projects: [project]))))
+        frames.continuation.finish()
+        let host = Host(label: "Studio", baseURL: URL(string: "https://fixture.invalid")!)
+        let feed = MultiHostFeed(coordinator: nil, updates: { _ in frames.stream })
+        feed.setHosts([host])
+        let nav = SidebarNavigationState(prefix: "delete-fixture", defaults: defaults, collapsed: true)
+        nav.selectedProjectID = project.id
+        self.feed = feed
+        self.navigation = nav
+    }
+
+    deinit {
+        defaults.removePersistentDomain(forName: suite)
+    }
+}
+
+@MainActor
+private struct WorktreeDeleteFixture: View {
+    @State private var model = WorktreeDeleteFixtureModel()
+
+    var body: some View {
+        Group {
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                NavigationSplitView(columnVisibility: .constant(.all)) {
+                    WorktreeListContent(feed: model.feed, isSidebar: true, onSelect: { _, _ in }, onSelectPane: { _, _, _ in },
+                        navigation: model.navigation)
+                } detail: {
+                    Text("Detail")
+                }
+            } else {
+                NavigationStack {
+                    WorktreeListContent(feed: model.feed, isSidebar: false, onSelect: { _, _ in }, onSelectPane: { _, _, _ in },
+                        navigation: model.navigation, project: model.project)
+                }
+            }
+        }
+        .defaultAppStorage(model.defaults)
+        .task { await model.feed.observe() }
     }
 }
 #endif

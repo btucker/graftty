@@ -5,28 +5,48 @@ import GrafttyProtocol
 /// Bytes are snapshotted so edits on the host cannot corrupt an in-flight preview;
 /// a followed preview takes new bytes only through an explicit revision.
 public actor RemoteOpenStore {
-    public static let shared = RemoteOpenStore(previewDirectory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("Graftty/WorktreePreviews", isDirectory: true))
+    public static let shared: RemoteOpenStore = {
+        // A deletion test running in the app must never prune the user's previews.
+        if NSClassFromString("XCTestCase") != nil { return RemoteOpenStore() }
+        return RemoteOpenStore(previewDirectory: AppState.defaultDirectory.appendingPathComponent("WorktreePreviews", isDirectory: true))
+    }()
     private struct Entry {
         let offer: RemoteOpenOffer
         let worktree: String
         let bytes: Data
         let expires: Date
         let previewRevision: UInt64?
+        var catalogDelivery = false
     }
     private var entries: [Entry] = []
+    private var pendingRemovals = Set<String>()
+    private var pendingPreviewRequests: [UUID: String] = [:]
+
+    public func beginPreviewRequest(worktree: String) -> UUID {
+        let token = UUID()
+        pendingPreviewRequests[token] = worktree
+        return token
+    }
+
+    public func endPreviewRequest(_ token: UUID) { pendingPreviewRequests.removeValue(forKey: token) }
+
     private var catalog: WorktreePreviewCatalog
     public init(previewDirectory: URL? = nil) { catalog = WorktreePreviewCatalog(directory: previewDirectory) }
 
     public func publishPreviews(_ snapshots: [FilePreviewLoader.Snapshot], worktree: String,
                                 paneSessionName: String, ownerDeviceID: RemoteDeviceID?,
-                                previewRevision: UInt64 = 0, now: Date = Date()) throws -> [RemoteOpenOffer] {
+                                previewRevision: UInt64 = 0, request: UUID? = nil, now: Date = Date()) throws -> [RemoteOpenOffer] {
+        if let request, pendingPreviewRequests.removeValue(forKey: request) != worktree { throw Failure.superseded }
+        try finishRemovalIfNeeded(worktree)
         purge(now: now)
         guard !entries.contains(where: { $0.worktree == worktree && $0.offer.paneSessionName == paneSessionName
             && ($0.previewRevision ?? 0) > previewRevision }) else { throw Failure.superseded }
         // Stored offers have no automatic recipient. Only the live, expiring
         // delivery overlay below can ask a device to open a preview.
         let published = try catalog.publish(snapshots, worktree: worktree, paneSessionName: paneSessionName, now: now)
-        entries.removeAll { $0.worktree == worktree && $0.offer.paneSessionName == paneSessionName && $0.previewRevision != nil }
+        let retained = catalog.offerIDs
+        entries.removeAll { ($0.catalogDelivery && !retained.contains($0.offer.id))
+            || ($0.worktree == worktree && $0.offer.paneSessionName == paneSessionName && $0.previewRevision != nil) }
         guard let ownerDeviceID else { return published }
         let deliveries = published.map { offer in
             RemoteOpenOffer(id: offer.id, filename: offer.filename, byteCount: offer.byteCount,
@@ -35,7 +55,7 @@ public actor RemoteOpenStore {
         }
         for offer in deliveries {
             entries.append(Entry(offer: offer, worktree: worktree, bytes: Data(),
-                expires: now.addingTimeInterval(900), previewRevision: previewRevision))
+                expires: now.addingTimeInterval(900), previewRevision: previewRevision, catalogDelivery: true))
         }
         return deliveries
     }
@@ -43,12 +63,13 @@ public actor RemoteOpenStore {
     /// Updates a stored collection whose source files changed. A pending delivery
     /// keeps its recipient and expiry, and tracks the new bytes.
     public func revisePreview(group: UUID, snapshots: [FilePreviewLoader.Snapshot], worktree: String) throws -> [RemoteOpenOffer] {
+        try finishRemovalIfNeeded(worktree)
         let revised = try catalog.revise(group: group, snapshots: snapshots, worktree: worktree)
         let offers = Dictionary(uniqueKeysWithValues: revised.map { ($0.id, $0) })
         entries = entries.map { entry in
             guard entry.worktree == worktree, let offer = offers[entry.offer.id] else { return entry }
             return Entry(offer: entry.offer.revised(byteCount: offer.byteCount, contentRevision: offer.contentRevision ?? 0),
-                         worktree: worktree, bytes: entry.bytes, expires: entry.expires, previewRevision: entry.previewRevision)
+                         worktree: worktree, bytes: entry.bytes, expires: entry.expires, previewRevision: entry.previewRevision, catalogDelivery: entry.catalogDelivery)
         }
         return revised
     }
@@ -75,18 +96,21 @@ public actor RemoteOpenStore {
         now: Date = Date()
     ) throws -> RemoteOpenOffer {
         if !file.isFileURL {
-            guard ["http", "https"].contains(file.scheme?.lowercased() ?? ""),
-                  file.host != nil, file.user == nil, file.password == nil else { throw Failure.invalidFile }
+            guard let destination = BrowserDestination(url: file), !destination.isBlocked else { throw Failure.invalidFile }
             purge(now: now)
             let expires = now.addingTimeInterval(900)
             guard let browserOwnerClientID,
-                  let deviceID = BrowserTunnelApprovalStore.deviceID(for: browserOwnerClientID),
-                  BrowserTunnelApprovalStore.shared.approve(ownerClientID: browserOwnerClientID, until: expires) else {
+                  let deviceID = BrowserTunnelApprovalStore.deviceID(for: browserOwnerClientID) else {
                 throw Failure.invalidBrowserOwner
+            }
+            if destination.isLoopback {
+                BrowserTunnelApprovalStore.shared.approve(
+                    deviceID: deviceID, host: destination.host, port: destination.port, until: expires
+                )
             }
             if entries.count >= 20 { evictOldest() }
             let offer = RemoteOpenOffer(id: UUID(), filename: file.absoluteString, byteCount: 0, url: file,
-                                        paneSessionName: paneSessionName, browserOwnerDeviceID: deviceID)
+                                        paneSessionName: paneSessionName, browserOwnerDeviceID: deviceID, createdAt: now)
             entries.append(Entry(offer: offer, worktree: worktree, bytes: Data(), expires: expires, previewRevision: nil))
             return offer
         }
@@ -155,6 +179,24 @@ public actor RemoteOpenStore {
         return offer
     }
 
+    public func removeWorktree(_ worktree: String) throws {
+        entries.removeAll { $0.worktree == worktree }
+        pendingPreviewRequests = pendingPreviewRequests.filter { $0.value != worktree }
+        pendingRemovals.insert(worktree)
+        try finishRemovalIfNeeded(worktree)
+    }
+
+    public func worktreeRemoved(_ worktree: String) {
+        do { try removeWorktree(worktree) }
+        catch { NSLog("[Graftty] Preview cleanup is pending: %@", error.localizedDescription) }
+    }
+
+    private func finishRemovalIfNeeded(_ worktree: String) throws {
+        guard pendingRemovals.contains(worktree) else { return }
+        try catalog.remove(worktree: worktree)
+        pendingRemovals.remove(worktree)
+    }
+
     public func withdraw(id: UUID, worktree: String) {
         guard let entry = entries.first(where: { $0.offer.id == id && $0.worktree == worktree }) else { return }
         if let group = entry.offer.previewGroupID {
@@ -164,17 +206,19 @@ public actor RemoteOpenStore {
 
     public func list(worktree: String, now: Date = Date()) -> [RemoteOpenOffer] {
         purge(now: now)
-        let stored = (try? catalog.list(worktree: worktree)) ?? []
-        let delivery = entries.filter { $0.worktree == worktree }.map(\.offer)
-        let overrides = Dictionary(uniqueKeysWithValues: delivery.map { ($0.id, $0) })
+        do { try finishRemovalIfNeeded(worktree) } catch { return [] }
+        let stored = (try? catalog.list(worktree: worktree, now: now)) ?? []
         let storedIDs = Set(stored.map(\.id))
+        let delivery = entries.filter { $0.worktree == worktree && (!$0.catalogDelivery || storedIDs.contains($0.offer.id)) }.map(\.offer)
+        let overrides = Dictionary(uniqueKeysWithValues: delivery.map { ($0.id, $0) })
         return delivery.filter { !storedIDs.contains($0.id) } + stored.map { overrides[$0.id] ?? $0 }
     }
 
     public func read(id: UUID, worktree: String, offset: Int, now: Date = Date()) throws -> Data {
         purge(now: now)
-        if let bytes = try catalog.read(id: id, worktree: worktree, offset: offset) { return bytes }
-        guard let entry = entries.first(where: { $0.offer.id == id && $0.worktree == worktree }) else {
+        try finishRemovalIfNeeded(worktree)
+        if let bytes = try catalog.read(id: id, worktree: worktree, offset: offset, now: now) { return bytes }
+        guard let entry = entries.first(where: { !$0.catalogDelivery && $0.offer.id == id && $0.worktree == worktree }) else {
             throw Failure.expired
         }
         guard offset >= 0, offset <= entry.bytes.count else { throw Failure.invalidOffset }
@@ -195,36 +239,89 @@ public actor RemoteOpenStore {
 /// The SSH host still applies each paired device's port-tunnel capability;
 /// this store only supplies the approval required by `askEachTime`.
 public final class BrowserTunnelApprovalStore: @unchecked Sendable {
-    public static let shared = BrowserTunnelApprovalStore()
-    private let lock = NSLock()
-    private var approvedUntil: [RemoteDeviceID: Date] = [:]
-    private struct Endpoint: Hashable {
-        let host: String
-        let port: UInt16
+    public struct PortRequestContext: Sendable {
+        public let deviceID: RemoteDeviceID
+        public let capability: PairedDeviceCapabilities.PortTunnel
+
+        public init(deviceID: RemoteDeviceID, capability: PairedDeviceCapabilities.PortTunnel) {
+            self.deviceID = deviceID
+            self.capability = capability
+        }
     }
-    private var portApprovals: [RemoteDeviceID: [Endpoint: Date]] = [:]
+
+    @TaskLocal public static var portRequest: PortRequestContext?
+
+    public static let shared = BrowserTunnelApprovalStore()
+    private struct Approval {
+        var expires = Date.distantPast
+        var confirmedUntil = Date.distantPast
+    }
+    private let lock = NSLock()
+    private var approvals: [RemoteDeviceID: [BrowserDestination: Approval]] = [:]
+    private var revisions: [RemoteDeviceID: UInt64] = [:]
+    private var subscribers: [UUID: AsyncStream<RemoteDeviceID>.Continuation] = [:]
 
     public init() {}
 
-    public func approve(deviceID: RemoteDeviceID, host: String = "localhost", port: UInt16, until expiry: Date) {
-        guard port > 0 else { return }
-        lock.lock()
-        defer { lock.unlock() }
-        let endpoint = Endpoint(host: Self.approvalHost(host), port: port)
-        portApprovals[deviceID, default: [:]][endpoint] = max(portApprovals[deviceID]?[endpoint] ?? .distantPast, expiry)
+    public func permits(_ listener: WorktreePort, request: PortRequestContext? = BrowserTunnelApprovalStore.portRequest) -> Bool {
+        guard let url = listener.url, let destination = BrowserDestination(url: url), !destination.isBlocked else { return false }
+        if listener.scope == .loopback { return destination.isLoopback }
+        guard let request else { return false }
+        if request.capability == .allowedLoopback { return destination.isLoopback }
+        return request.capability == .askEachTime && isApproved(deviceID: request.deviceID, host: destination.host,
+            port: Int(destination.port), requiresHostConfirmation: true)
     }
 
-    public func isApproved(deviceID: RemoteDeviceID, host: String, port: Int, now: Date = Date()) -> Bool {
-        if isApproved(deviceID: deviceID, now: now) { return true }
-        guard let port = UInt16(exactly: port), port > 0 else { return false }
-        lock.lock()
-        defer { lock.unlock() }
-        portApprovals[deviceID] = portApprovals[deviceID]?.filter { $0.value > now }
-        return (portApprovals[deviceID]?[Endpoint(host: Self.approvalHost(host), port: port)] ?? .distantPast) > now
+    public func revision(for deviceID: RemoteDeviceID) -> UInt64 {
+        lock.withLock { revisions[deviceID, default: 0] }
     }
 
-    private static func approvalHost(_ host: String) -> String {
-        host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    /// Non-loopback endpoints require host confirmation of the numeric address and port.
+    @discardableResult
+    public func approve(deviceID: RemoteDeviceID, host: String = "localhost", port: UInt16, until expiry: Date,
+                        requiredRevision: UInt64? = nil, hostConfirmed: Bool = false) -> Bool {
+        guard let destination = BrowserDestination(host: host, port: Int(port)),
+              destination.numericHost != nil, !destination.isBlocked,
+              destination.isLoopback || hostConfirmed else { return false }
+        return lock.withLock {
+            if let requiredRevision, requiredRevision != revisions[deviceID, default: 0] { return false }
+            var approval = approvals[deviceID]?[destination] ?? Approval()
+            approval.expires = max(approval.expires, expiry)
+            if hostConfirmed { approval.confirmedUntil = max(approval.confirmedUntil, expiry) }
+            approvals[deviceID, default: [:]][destination] = approval
+            return true
+        }
+    }
+
+    public func isApproved(deviceID: RemoteDeviceID, host: String, port: Int, now: Date = Date(),
+                           requiresHostConfirmation: Bool = false) -> Bool {
+        guard let destination = BrowserDestination(host: host, port: port) else { return false }
+        return lock.withLock {
+            let active = approvals[deviceID]?.filter { $0.value.expires > now } ?? [:]
+            approvals[deviceID] = active.isEmpty ? nil : active
+            guard let approval = active[destination] else { return false }
+            return !requiresHostConfirmation || approval.confirmedUntil > now
+        }
+    }
+
+    public func revoke(deviceID: RemoteDeviceID) {
+        let streams = lock.withLock {
+            approvals[deviceID] = nil
+            revisions[deviceID, default: 0] &+= 1
+            return Array(subscribers.values)
+        }
+        for stream in streams { stream.yield(deviceID) }
+    }
+
+    func revocations() -> AsyncStream<RemoteDeviceID> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<RemoteDeviceID>.makeStream()
+        continuation.onTermination = { [weak self] _ in
+            guard let self else { return }
+            self.lock.withLock { self.subscribers[id] = nil }
+        }
+        lock.withLock { subscribers[id] = continuation }
+        return stream
     }
 
     public static func deviceID(for ownerClientID: DisplayClientID) -> RemoteDeviceID? {
@@ -238,20 +335,4 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
         return RemoteDeviceID(value: device)
     }
 
-    public func approve(ownerClientID: DisplayClientID, until expiry: Date) -> Bool {
-        guard let deviceID = Self.deviceID(for: ownerClientID) else { return false }
-        lock.lock()
-        approvedUntil[deviceID] = max(approvedUntil[deviceID] ?? .distantPast, expiry)
-        lock.unlock()
-        return true
-    }
-
-    public func isApproved(deviceID: RemoteDeviceID, now: Date = Date()) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let expiry = approvedUntil[deviceID] else { return false }
-        if expiry > now { return true }
-        approvedUntil.removeValue(forKey: deviceID)
-        return false
-    }
 }

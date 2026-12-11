@@ -271,6 +271,37 @@ public final class TeamEventDispatcher {
         )
     }
 
+    // MARK: - Auto-track handoff (GIT-6.11)
+
+    /// Writes one `auto_track_handoff` row addressed to the main worktree,
+    /// which need not belong to a team.
+    @discardableResult
+    public func dispatchAutoTrackHandoff(
+        _ handoff: GitAutoTracking.PullHandoff,
+        repos: [RepoEntry]
+    ) throws -> TeamInboxMessage? {
+        guard let repo = repos.first(where: { $0.path == handoff.path }),
+              let main = repo.worktrees.first(where: { $0.path == repo.path }) else { return nil }
+        let event = TeamChannelEvents.autoTrackHandoff(handoff)
+        guard case let .event(type, _, _) = event else { return nil }
+        let rendered = renderBody(event: event, recipientWorktreePath: repo.path, subjectWorktreePath: repo.path, repos: repos)
+        return try inbox.appendMessage(
+            teamID: TeamLookup.id(forRepoPath: repo.path),
+            teamName: repo.displayName,
+            repoPath: repo.path,
+            from: .system(repoPath: repo.path),
+            to: TeamInboxEndpoint(
+                member: WorktreeNameSanitizer.sanitize(main.branch),
+                worktree: repo.path,
+                runtime: nil
+            ),
+            priority: .normal,
+            kind: type,
+            body: rendered.body,
+            agentPrompt: rendered.agentPrompt
+        )
+    }
+
     // MARK: - Body rendering
 
     /// Renders the user's `teamPrompt` template against the per-recipient

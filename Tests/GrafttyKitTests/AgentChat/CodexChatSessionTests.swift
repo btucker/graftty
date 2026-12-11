@@ -172,7 +172,7 @@ struct CodexChatSessionTests {
         #expect(await session.snapshot.items == viewer.snapshot.items)
     }
 
-    @Test("@spec AGENT-6.241: When a viewer submits a queued message while a turn is active, the host shall store it in the shared session queue, broadcast the updated queue to every midTurnSteering viewer, and automatically submit the head queued message once the turn returns to idle with no pending requests.")
+    @Test("@spec AGENT-6.248: When a viewer submits a queued message while a turn is active, the host shall store it in the shared session queue, broadcast the updated queue to every midTurnSteering viewer, and automatically submit the head queued message once the turn returns to idle with no pending requests.")
     func queueBroadcastsAndDrainsOnce() async throws {
         let server = FakeCodexServer()
         let session = try await started(server)
@@ -203,7 +203,7 @@ struct CodexChatSessionTests {
         }
     }
 
-    @Test("@spec AGENT-6.243: When a viewer sends a mid-turn steer to an active Codex Chat tab, the application shall send turn/steer with the active turn's expectedTurnId, retry once with turn/start if the turn completed in flight, and send turn/interrupt on Stop.")
+    @Test("@spec AGENT-6.250: When a viewer sends a mid-turn steer to an active Codex Chat tab, the application shall send turn/steer with the active turn's expectedTurnId, retry once with turn/start if the turn completed in flight, and send turn/interrupt on Stop.")
     func steerAndInterruptUseTheActiveTurnID() async throws {
         let server = FakeCodexServer(history: #"{"thread":{"id":"thread-1","turns":[{"id":"t1","status":"inProgress","items":[]}]}}"#)
         server.reply(to: "skills/list", with: #"{"data":[{"skills":[{"name":"review","description":"Review","path":"/skills/review/SKILL.md","enabled":true}]}]}"#)

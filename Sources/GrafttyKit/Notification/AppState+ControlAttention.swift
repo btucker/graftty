@@ -29,6 +29,11 @@ public extension AppState {
         try handoff.publishContext(worktree.brief, worktree: path, emoji: worktree.emoji, iconDescription: worktree.drawing?.description)
     }
 
+    func enqueueContextSnapshot(worktree path: String, handoff: AttentionFileHandoff = AttentionFileHandoff()) {
+        guard let worktree = worktree(forPath: path) else { return }
+        handoff.enqueueContext(worktree.brief, worktree: path, emoji: worktree.emoji, iconDescription: worktree.drawing?.description)
+    }
+
     /// `graftty notify`. Invalid text and untracked paths are ignored
     /// (ATTN-1.7 defense in depth). A pane session that resolves within the
     /// worktree scopes the attention to that pane (AGENT-4.1/4.2);
@@ -58,24 +63,26 @@ public extension AppState {
     }
 
     mutating func applyAutoClear(_ clear: AttentionAutoClear) {
-        guard let index = indices(forWorktreePath: clear.worktreePath) else { return }
-        if let pane = clear.pane {
-            repos[index.repo].worktrees[index.worktree].clearPaneAttentionIfTimestamp(clear.timestamp, for: pane)
-        } else {
-            repos[index.repo].worktrees[index.worktree].clearAttentionIfTimestamp(clear.timestamp)
+        updateWorktree(atPath: clear.worktreePath) { worktree in
+            if let pane = clear.pane {
+                return worktree.clearPaneAttentionIfTimestamp(clear.timestamp, for: pane)
+            }
+            return worktree.clearAttentionIfTimestamp(clear.timestamp)
         }
     }
 
     /// `graftty clear`: a resolvable pane session clears only that pane;
     /// otherwise the worktree-scoped attention clears.
     mutating func applyUserClear(path: String, paneSessionName: String?) {
-        guard let index = indices(forWorktreePath: path) else { return }
-        if let paneSessionName,
-           let slot = repos[index.repo].worktrees[index.worktree].paneSlot(forSessionName: paneSessionName) {
-            repos[index.repo].worktrees[index.worktree].paneAttention[slot] = nil
-            return
+        updateWorktree(atPath: path) { worktree in
+            if let paneSessionName,
+               let slot = worktree.paneSlot(forSessionName: paneSessionName) {
+                return worktree.paneAttention.removeValue(forKey: slot) != nil
+            }
+            guard worktree.attention != nil else { return false }
+            worktree.attention = nil
+            return true
         }
-        repos[index.repo].worktrees[index.worktree].attention = nil
     }
 
     /// Like the brief, only a recap newer than the brief may change the
@@ -249,9 +256,11 @@ public extension AppState {
         case .pane(let slot): pane = slot
         case .worktree: pane = nil
         }
-        guard repos[index.repo].worktrees[index.worktree].setAgentStopAttentionIfAbsent(attention, pane: pane) else {
+        var updated = worktree
+        guard updated.setAgentStopAttentionIfAbsent(attention, pane: pane) else {
             return nil
         }
+        repos[index.repo].worktrees[index.worktree] = updated
         return AgentStopNotification.content(
             runtime: runtime, worktreeName: worktreeName, worktreePath: callerPath,
             sessionID: sessionID ?? "\(runtime.rawValue):\(worktreeName):\(callerPath)",
@@ -265,8 +274,8 @@ public extension AppState {
                                       sessionID: String?, userPrompted: Bool = false, progressedAt: Date = Date()) {
         let key = AgentHookAttentionIdentity.key(runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID)
         clearAgentStopAttention(worktreePath: callerPath, providerSessionKey: key, progressedAt: progressedAt)
-        if userPrompted, let index = indices(forWorktreePath: callerPath) {
-            repos[index.repo].worktrees[index.worktree].dismissNotices(promptedSessionKey: key, at: progressedAt)
+        if userPrompted {
+            updateWorktree(atPath: callerPath) { $0.dismissNotices(promptedSessionKey: key, at: progressedAt) }
         }
     }
 

@@ -5,7 +5,7 @@ import Testing
 @Suite("@spec CONFIG-2.8: When provider marks are loaded in a packaged application, the application shall resolve their shipped resource bundle without accessing the build machine's bundle path, and shall fall back to a terminal icon if that bundle is missing.")
 struct CommandUIResourceBundleTests {
     @Test(arguments: ["Contents/Resources", "."])
-    func packagedProviderMarks(_ relative: String) throws {
+    func packagedCommandUIResources(_ relative: String) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let app = root.appendingPathComponent("Graftty.app")
@@ -24,6 +24,7 @@ struct CommandUIResourceBundleTests {
         for name in ["claude", "codex"] {
             #expect(resolved.url(forResource: name, withExtension: "png") != nil)
         }
+        #expect(resolved.url(forResource: "highlight.min", withExtension: "js") != nil)
     }
 
     @Test func missingPackagedBundleDoesNotCallTrappingAccessor() throws {

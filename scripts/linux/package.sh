@@ -24,9 +24,9 @@ fi
 # The runner links Tailcat's C archive (a no-op when already prepared).
 scripts/deps prepare ssh
 scripts/deps prepare tailcat
-"${build_command[@]}" build --jobs "$build_jobs" -c release --product graftty-runner
-"${build_command[@]}" build --jobs "$build_jobs" -c release --product graftty-cli
-binary_dir=$("${build_command[@]}" build --jobs "$build_jobs" -c release --show-bin-path)
+"${build_command[@]}" build --jobs "$build_jobs" -c release -Xswiftc -no-toolchain-stdlib-rpath --product graftty-runner
+"${build_command[@]}" build --jobs "$build_jobs" -c release -Xswiftc -no-toolchain-stdlib-rpath --product graftty-cli
+binary_dir=$("${build_command[@]}" build --jobs "$build_jobs" -c release -Xswiftc -no-toolchain-stdlib-rpath --show-bin-path)
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 name="graftty-linux-$version-$arch"
@@ -50,9 +50,26 @@ for command in graftty graftty-runner graftty-host; do
     install -m 755 "$repo/scripts/linux/launcher.sh" "$bundle/bin/$command"
 done
 "$repo/scripts/linux/build-zmx.sh" "$arch" "$bundle/bin/zmx"
-python3 "$repo/scripts/linux/bundle-libraries.py" "$bundle/lib" "$bundle/libexec/graftty-runner" "$bundle/libexec/graftty-cli"
+swift_lib_dir=""
+if swift_bin=$(command -v swift 2>/dev/null); then
+    candidate="$(dirname "$(dirname "$(readlink -f -- "$swift_bin")")")/lib/swift/linux"
+    if [[ -d $candidate ]]; then swift_lib_dir=$candidate; fi
+fi
+LD_LIBRARY_PATH="${swift_lib_dir:+$swift_lib_dir:}${LD_LIBRARY_PATH:-}" \
+    python3 "$repo/scripts/linux/bundle-libraries.py" "$bundle/lib" "$bundle/libexec/graftty-runner" "$bundle/libexec/graftty-cli"
 cp -a "$repo/Sources/GrafttyKit/GhosttyResources/ghostty" "$bundle/share/ghostty"
 cp -a "$repo/Sources/GrafttyKit/GhosttyResources/terminfo" "$bundle/share/terminfo"
+# Deduplicate Ghostty resources already staged in share/ and drop Mac-only web UI assets.
+kit_resources="$bundle/libexec/Graftty_GrafttyKit.resources"
+if [[ -d $kit_resources ]]; then
+    for shared in ghostty terminfo; do
+        if [[ -d $kit_resources/$shared ]]; then
+            rm -rf -- "$kit_resources/$shared"
+            ln -s "../../share/$shared" "$kit_resources/$shared"
+        fi
+    done
+    rm -rf -- "$kit_resources/Resources"
+fi
 printf '%s\n' "$version" > "$bundle/VERSION"
 cp "$repo/scripts/zmx/UPSTREAM_COMMIT" "$bundle/share/ZMX_UPSTREAM_COMMIT"
 install -m 755 "$repo/scripts/linux/install.sh" "$bundle/install.sh"

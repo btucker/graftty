@@ -34,11 +34,6 @@ struct KeyTodo {
     func key_2_2() async throws { }
 
     @Test("""
-@spec KEY-2.3: Selection clipboard requests (X11-style primary selection) shall route to the same general pasteboard, as macOS does not provide a distinct selection clipboard.
-""", .disabled("not yet implemented"))
-    func key_2_3() async throws { }
-
-    @Test("""
 @spec KEY-2.4: OSC 52 read-confirmation prompts shall be declined by default for security; terminal programs requesting OSC 52 reads shall fail silently rather than succeeding without user consent.
 """, .disabled("not yet implemented"))
     func key_2_4() async throws { }

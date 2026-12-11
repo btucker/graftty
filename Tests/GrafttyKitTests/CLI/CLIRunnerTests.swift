@@ -144,7 +144,7 @@ struct CLIRunnerTests {
         #expect(weakTermination == nil)
     }
 
-    @Test("@spec CLI-1.11: When env cannot find the requested command, the application shall report a typed command-not-found error on macOS and Linux.",
+    @Test("@spec CLI-1.11: When CLIRunner cannot find the requested command, the application shall report a typed command-not-found error on macOS and Linux.",
           arguments: ["", " with spaces", "'s café"])
     func notFoundForMissingCommand(suffix: String) async throws {
         let command = "graftty-missing-\(UUID().uuidString)" + suffix
@@ -276,5 +276,205 @@ struct CLIRunnerTests {
         #expect(lines.count == lineCount + 1)
         #expect(lines.first == "1")
         #expect(lines[lineCount - 1] == "1")
+    }
+
+    @Test("Caches resolved executable path and invalidates on ENOENT")
+    func cachesResolvedExecutablePathAndInvalidatesOnENOENT() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("cli-cache-\(UUID().uuidString)")
+        let dir1 = root.appendingPathComponent("dir1")
+        let dir2 = root.appendingPathComponent("dir2")
+        try FileManager.default.createDirectory(at: dir1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let tool1 = dir1.appendingPathComponent("mytool")
+        let tool2 = dir2.appendingPathComponent("mytool")
+        try Self.writeExecutable(at: tool1, body: "#!/bin/sh\nprintf 'from-dir1'\n")
+        try Self.writeExecutable(at: tool2, body: "#!/bin/sh\nprintf 'from-dir2'\n")
+
+        let resolver = ExecutablePathResolver(path: "\(dir1.path):\(dir2.path)")
+        let runner = CLIRunner(resolver: resolver)
+
+        let first = try await runner.run(command: "mytool", args: [], at: root.path)
+        #expect(first.stdout == "from-dir1")
+        #expect(resolver.cachedPath(for: "mytool") == tool1.path)
+
+        // Remove the cached binary; runner must invalidate cache, re-resolve to dir2, and succeed.
+        try FileManager.default.removeItem(at: tool1)
+        let second = try await runner.run(command: "mytool", args: [], at: root.path)
+        #expect(second.stdout == "from-dir2")
+        #expect(resolver.cachedPath(for: "mytool") == tool2.path)
+
+        // Remove the fallback binary too; runner must invalidate cache and throw .notFound.
+        try FileManager.default.removeItem(at: tool2)
+        await #expect(throws: CLIError.notFound(command: "mytool")) {
+            _ = try await runner.run(command: "mytool", args: [], at: root.path)
+        }
+        #expect(resolver.cachedPath(for: "mytool") == nil)
+    }
+
+    @Test("Does not negatively cache missing commands")
+    func doesNotNegativelyCacheMissingCommands() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("cli-negcache-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let resolver = ExecutablePathResolver(path: root.path)
+        let runner = CLIRunner(resolver: resolver)
+
+        await #expect(throws: CLIError.notFound(command: "late-tool")) {
+            _ = try await runner.run(command: "late-tool", args: [], at: root.path)
+        }
+
+        try Self.writeExecutable(at: root.appendingPathComponent("late-tool"), body: "#!/bin/sh\nprintf 'appeared'\n")
+        let output = try await runner.run(command: "late-tool", args: [], at: root.path)
+        #expect(output.stdout == "appeared")
+    }
+
+    @Test("Skips directories and non-executable files when resolving PATH")
+    func skipsDirectoriesAndNonExecutableFilesOnPath() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("cli-pathskip-\(UUID().uuidString)")
+        let dir1 = root.appendingPathComponent("dir1")
+        let dir2 = root.appendingPathComponent("dir2")
+        let dir3 = root.appendingPathComponent("dir3")
+        try FileManager.default.createDirectory(at: dir1.appendingPathComponent("tool"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir3, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let nonExec = dir2.appendingPathComponent("tool")
+        try Data("#!/bin/sh\nprintf 'bad'\n".utf8).write(to: nonExec)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: nonExec.path)
+
+        let good = dir3.appendingPathComponent("tool")
+        try Self.writeExecutable(at: good, body: "#!/bin/sh\nprintf 'good'\n")
+
+        let resolver = ExecutablePathResolver(path: "\(dir1.path):\(dir2.path):\(dir3.path)")
+        let runner = CLIRunner(resolver: resolver)
+
+        let output = try await runner.run(command: "tool", args: [], at: root.path)
+        #expect(output.stdout == "good")
+        #expect(resolver.cachedPath(for: "tool") == good.path)
+    }
+
+    @Test("Missing working directory throws launchFailed without evicting valid executable cache")
+    func missingWorkingDirectoryThrowsLaunchFailedWithoutEvictingCache() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("cli-badcwd-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let tool = root.appendingPathComponent("oktool")
+        try Self.writeExecutable(at: tool, body: "#!/bin/sh\nprintf 'ok'\n")
+
+        let resolver = ExecutablePathResolver(path: root.path)
+        let runner = CLIRunner(resolver: resolver)
+        _ = try await runner.run(command: "oktool", args: [], at: root.path)
+        #expect(resolver.cachedPath(for: "oktool") == tool.path)
+
+        do {
+            _ = try await runner.run(command: "oktool", args: [], at: root.appendingPathComponent("missing-dir").path)
+            Issue.record("expected launchFailed")
+        } catch CLIError.launchFailed(let command, _) {
+            #expect(command == "oktool")
+        }
+        #expect(resolver.cachedPath(for: "oktool") == tool.path)
+    }
+
+    @Test("Handles empty, missing absolute, and relative command paths")
+    func handlesEmptyAbsoluteAndRelativeCommandPaths() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("cli-paths-\(UUID().uuidString)")
+        let sub = root.appendingPathComponent("sub")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try Self.writeExecutable(at: sub.appendingPathComponent("reltool"), body: "#!/bin/sh\nprintf 'rel-ok'\n")
+
+        await #expect(throws: CLIError.notFound(command: "")) {
+            _ = try await runner.run(command: "", args: [], at: root.path)
+        }
+        let missingAbs = "/nonexistent-graftty-\(UUID().uuidString)"
+        await #expect(throws: CLIError.notFound(command: missingAbs)) {
+            _ = try await runner.run(command: missingAbs, args: [], at: root.path)
+        }
+        let relative = try await runner.run(command: "./sub/reltool", args: [], at: root.path)
+        #expect(relative.stdout == "rel-ok")
+    }
+
+    @Test("Invalidates cached executable when chmod -x causes EACCES")
+    func invalidatesCachedExecutableOnEACCES() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("cli-eacces-\(UUID().uuidString)")
+        let dir1 = root.appendingPathComponent("dir1")
+        let dir2 = root.appendingPathComponent("dir2")
+        try FileManager.default.createDirectory(at: dir1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let tool1 = dir1.appendingPathComponent("mytool")
+        let tool2 = dir2.appendingPathComponent("mytool")
+        try Self.writeExecutable(at: tool1, body: "#!/bin/sh\nprintf 'v1'\n")
+        try Self.writeExecutable(at: tool2, body: "#!/bin/sh\nprintf 'v2'\n")
+
+        let resolver = ExecutablePathResolver(path: "\(dir1.path):\(dir2.path)")
+        let runner = CLIRunner(resolver: resolver)
+        #expect(try await runner.run(command: "mytool", args: [], at: root.path).stdout == "v1")
+
+        // Remove +x from cached tool1; runner must evict and fall back to tool2.
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: tool1.path)
+        #expect(try await runner.run(command: "mytool", args: [], at: root.path).stdout == "v2")
+        #expect(resolver.cachedPath(for: "mytool") == tool2.path)
+    }
+
+    @Test("Executes shebang-less scripts via /bin/sh fallback matching execvp")
+    func executesShebanglessScriptsViaShFallback() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("cli-enoexec-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let script = root.appendingPathComponent("noshebang")
+        try Self.writeExecutable(at: script, body: "printf 'hi-%s' \"$1\"\n")
+
+        let resolver = ExecutablePathResolver(path: root.path)
+        let runner = CLIRunner(resolver: resolver)
+        let output = try await runner.run(command: "noshebang", args: ["world"], at: root.path)
+        #expect(output.stdout == "hi-world")
+    }
+
+    @Test("Resolves relative PATH entries per working directory without poisoning global cache")
+    func resolvesRelativePathEntriesPerWorkingDirectory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("cli-relpath-\(UUID().uuidString)")
+        let dirA = root.appendingPathComponent("a")
+        let dirB = root.appendingPathComponent("b")
+        try FileManager.default.createDirectory(at: dirA.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try Self.writeExecutable(at: dirA.appendingPathComponent("bin/localtool"), body: "#!/bin/sh\nprintf 'from-a'\n")
+        try Self.writeExecutable(at: dirB.appendingPathComponent("bin/localtool"), body: "#!/bin/sh\nprintf 'from-b'\n")
+
+        let resolver = ExecutablePathResolver(path: "bin:/usr/bin")
+        let runner = CLIRunner(resolver: resolver)
+        #expect(try await runner.run(command: "localtool", args: [], at: dirA.path).stdout == "from-a")
+        #expect(try await runner.run(command: "localtool", args: [], at: dirB.path).stdout == "from-b")
+        #expect(resolver.cachedPath(for: "localtool") == nil)
+    }
+
+    @Test("Preserves symlink traversal for relative commands containing parent segments")
+    func preservesSymlinkTraversalForRelativeParentCommands() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("cli-symlink-\(UUID().uuidString)")
+        let realParent = root.appendingPathComponent("real")
+        let realChild = realParent.appendingPathComponent("child")
+        let link = root.appendingPathComponent("link")
+        try FileManager.default.createDirectory(at: realChild, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: realChild)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try Self.writeExecutable(at: realParent.appendingPathComponent("sibling"), body: "#!/bin/sh\nprintf 'via-symlink'\n")
+        let output = try await runner.run(command: "../sibling", args: [], at: link.path)
+        #expect(output.stdout == "via-symlink")
+    }
+
+    private static func writeExecutable(at url: URL, body: String) throws {
+        try Data(body.utf8).write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
     }
 }

@@ -21,6 +21,7 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
     private var opened = false
     private var features: AgentChatFeatures = []
     private var inactive = false
+    private static let maximumPending = 16
     private var tasks: [UUID: Task<Void, Never>] = [:]
 
     public init(deviceID: RemoteDeviceID, opener: @escaping Opener) {
@@ -29,28 +30,47 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
     }
 
     public func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !inactive else { return }
+        guard tasks.count < Self.maximumPending else {
+            close(context)
+            return
+        }
         let bytes = Data(unwrapInboundIn(data).readableBytesView)
         guard bytes.count <= AgentChatClientMessage.maximumEncodedBytes,
               let message = try? JSONDecoder.shared.decode(AgentChatClientMessage.self, from: bytes) else {
-            context.close(promise: nil)
+            close(context)
             return
         }
         let channel = context.channel
         switch message {
-        case .open(let worktreePath, let agentID, let names):
+        case .open(let worktreePath, let agentID, let names, let sinceSequence, let binding, let sessionToken):
             // One channel serves one tab for its whole life.
-            guard !opened else { context.close(promise: nil); return }
+            guard !opened else { close(context); return }
             opened = true
             let features = AgentChatFeatures(names: names)
             self.features = features
+            let resumeCursor: AgentChatResumeCursor? = if let sinceSequence, let binding {
+                AgentChatResumeCursor(binding: binding, sinceSequence: sinceSequence, sessionToken: sessionToken)
+            } else {
+                nil
+            }
             run(on: channel) { [self, opener, deviceID] in
                 let connection = await opener(deviceID, worktreePath, agentID, features)
-                switch await connection.open() {
+                switch await connection.openResuming(resumeCursor) {
                 case .unavailable(let reason):
                     await send(.unavailable(reason: reason), on: channel)
                 case .attached(let snapshot, let updates):
                     await adopt(connection, on: channel)
                     guard await send(.snapshot(snapshot), on: channel) else { return }
+                    for await update in updates {
+                        guard !Task.isCancelled, await send(.update(update), on: channel) else { return }
+                    }
+                case .resumed(let resumedBinding, let resumedSequence, let missed, let updates, let token):
+                    await adopt(connection, on: channel)
+                    guard await send(
+                        .resumed(binding: resumedBinding, sequence: resumedSequence, updates: missed, sessionToken: token),
+                        on: channel
+                    ) else { return }
                     for await update in updates {
                         guard !Task.isCancelled, await send(.update(update), on: channel) else { return }
                     }
@@ -69,13 +89,13 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
                 await send(.answered(requestID: requestID, accepted: accepted), on: channel)
             }
         case .cancelQueued(let binding, let submissionID):
-            queueAction(submissionID, on: channel) { await $0.cancelQueued(binding, submissionID) }
+            queueAction(submissionID, on: context) { await $0.cancelQueued(binding, submissionID) }
         case .promoteQueued(let binding, let submissionID):
-            queueAction(submissionID, on: channel) { await $0.promoteQueued(binding, submissionID) }
+            queueAction(submissionID, on: context) { await $0.promoteQueued(binding, submissionID) }
         case .editQueued(let binding, let submissionID, let text):
-            queueAction(submissionID, on: channel) { await $0.editQueued(binding, submissionID, text) }
+            queueAction(submissionID, on: context) { await $0.editQueued(binding, submissionID, text) }
         case .interrupt(let binding):
-            guard features.contains(.midTurnSteering) else { context.close(promise: nil); return }
+            guard features.contains(.midTurnSteering) else { close(context); return }
             let connection = connection
             run(on: channel) { [self] in
                 let accepted = await connection?.interrupt(binding) ?? false
@@ -84,7 +104,12 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
         }
     }
 
-    public func errorCaught(context: ChannelHandlerContext, error: Error) { context.close(promise: nil) }
+    public func errorCaught(context: ChannelHandlerContext, error: Error) { close(context) }
+
+    private func close(_ context: ChannelHandlerContext) {
+        inactive = true
+        context.close(promise: nil)
+    }
 
     public func channelInactive(context: ChannelHandlerContext) {
         inactive = true
@@ -95,10 +120,11 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
     }
 
     private func queueAction(
-        _ submissionID: String, on channel: Channel,
+        _ submissionID: String, on context: ChannelHandlerContext,
         action: @escaping @Sendable (AgentChatConnection) async -> Bool
     ) {
-        guard features.contains(.midTurnSteering) else { channel.close(promise: nil); return }
+        guard features.contains(.midTurnSteering) else { close(context); return }
+        let channel = context.channel
         let connection = connection
         run(on: channel) { [self] in
             let accepted = if let connection { await action(connection) } else { false }

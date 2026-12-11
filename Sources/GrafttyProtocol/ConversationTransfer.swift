@@ -90,9 +90,9 @@ public enum ConversationTransferAction: Codable, Equatable, Sendable {
     case receiveBranch(repository: String, info: ProjectBundleInfo)
     case finishBranch(UUID)
     case destination(path: String, branch: String, commit: String)
-    case export(path: String, conversation: String, destinationID: UUID?)
-    case handoff(path: String, conversation: String, destinationID: UUID, key: RemoteIdentityPublicKey)
-    case receive(path: String, commit: String, snapshot: ConversationSnapshot)
+    case export(path: String, conversation: String, destinationID: UUID?, fromOffset: Int? = nil, prefixSHA256: String? = nil)
+    case handoff(path: String, conversation: String, destinationID: UUID, key: RemoteIdentityPublicKey, fromOffset: Int? = nil, prefixSHA256: String? = nil)
+    case receive(path: String, commit: String, snapshot: ConversationSnapshot, fromOffset: Int? = nil, prefixSHA256: String? = nil)
     case install(UUID)
     case acceptHandoff(UUID, ConversationSnapshot)
     case resume(UUID)
@@ -105,6 +105,13 @@ public enum ConversationTransferReply: Codable, Equatable, Sendable {
     case destination(UUID)
     case target(UUID, RemoteIdentityPublicKey)
     case exported(UUID, ConversationSnapshot)
+    /// Suffix-transfer variant of `.exported` returned only when the caller
+    /// supplied `fromOffset` + `prefixSHA256` and the prefix matched.
+    case exportedSuffix(UUID, ConversationSnapshot, fromOffset: Int)
+    /// Suffix-transfer variant of `.started` returned only when the caller
+    /// supplied `fromOffset` + `prefixSHA256` and the destination holds the
+    /// matching prefix replica.
+    case receivingSuffix(UUID, fromOffset: Int)
     case copied
     case resumed
     case pending(String)

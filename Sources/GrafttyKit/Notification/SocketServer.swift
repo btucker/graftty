@@ -6,6 +6,32 @@ public final class SocketServer: @unchecked Sendable {
     /// Direct in-process handlers have no socket lifetime to check.
     @TaskLocal public static var requestIsActive: @Sendable () -> Bool = { true }
 
+    public struct RequestPeer: Sendable, Equatable {
+        public let pid: Int32?
+        public let startTime: Int64?
+
+        fileprivate static func identify(_ fd: Int32) -> Self {
+            let unknown = Self(pid: nil, startTime: nil)
+            guard let pid = GrafttyPOSIX.peerProcessID(fd), pid > 1,
+                  let start = ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) else { return unknown }
+            #if os(macOS)
+            // LOCAL_PEERPID can outlive its process when a descriptor is passed
+            // on. Verify the kernel peer audit token still refers to this PID generation.
+            var token = audit_token_t()
+            var size = socklen_t(MemoryLayout.size(ofValue: token))
+            var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+            guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &size) == 0,
+                  size == MemoryLayout.size(ofValue: token),
+                  proc_pidpath_audittoken(&token, &buffer, UInt32(buffer.count)) > 0 else { return unknown }
+            #endif
+            return Self(pid: pid, startTime: start)
+        }
+    }
+    /// Present even if the kernel could not identify the socket peer. A nil
+    /// context is reserved for direct in-process invocations.
+    @TaskLocal public static var requestPeer: RequestPeer?
+    public var allowsHostConfirmation = false
+
     private let socketPath: String
     private var listenFD: Int32 = -1
     private var source: DispatchSourceRead?
@@ -126,43 +152,11 @@ public final class SocketServer: @unchecked Sendable {
             throw SocketServerError.socketPathTooLong(bytes: pathBytes, maxBytes: Self.maxPathBytes)
         }
 
-        unlink(socketPath)
-        let fd = socket(AF_UNIX, GrafttyPOSIX.streamSocket, 0)
-        guard fd >= 0 else { throw SocketServerError.socketCreationFailed }
-        var sourceOwnsFD = false
-        var boundPath = false
-        defer {
-            if !sourceOwnsFD {
-                close(fd)
-                if boundPath {
-                    unlink(socketPath)
-                }
-            }
-        }
-
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        socketPath.withCString { ptr in
-            withUnsafeMutablePointer(to: &addr.sun_path) { pathPtr in
-                pathPtr.withMemoryRebound(to: CChar.self, capacity: 104) { dest in _ = strlcpy(dest, ptr, 104) }
-            }
-        }
-
-        let bindResult = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in GrafttyPOSIX.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size)) }
-        }
-        guard bindResult == 0 else {
-            throw SocketServerError.bindFailed(errno: errno)
-        }
-        boundPath = true
-        // Listen backlog of 64 (ATTN-2.8): small enough to not over-commit
-        // kernel resources, large enough that a user running parallel
-        // `graftty notify` invocations from several shell scripts won't
-        // start hitting ECONNREFUSED under burst load. The prior backlog
-        // of 5 was the historical `listen(2)` default and had effectively
-        // no headroom.
-        guard GrafttyPOSIX.listen(fd, Self.listenBacklog) == 0 else {
-            throw SocketServerError.listenFailed(errno: errno)
+        let fd: Int32
+        do {
+            fd = try LocalIPC.makeUnixListener(path: socketPath, backlog: Self.listenBacklog, replaceNonSocket: true)
+        } catch let error as POSIXError {
+            throw SocketServerError.socketSetupFailed(errno: error.code.rawValue)
         }
 
         let src = DispatchSource.makeReadSource(
@@ -183,7 +177,6 @@ public final class SocketServer: @unchecked Sendable {
         isRunning = true
         self.source = src
         src.resume()
-        sourceOwnsFD = true
     }
 
     public func stop() {
@@ -226,6 +219,13 @@ public final class SocketServer: @unchecked Sendable {
     private func acceptConnection(listenFD: Int32) {
         let clientFD = GrafttyPOSIX.accept(listenFD, nil, nil)
         guard clientFD >= 0 else { return }
+        let flags = fcntl(clientFD, F_GETFL)
+        guard fcntl(clientFD, F_SETFD, FD_CLOEXEC) == 0,
+              GrafttyPOSIX.peerUserID(clientFD) == geteuid(),
+              flags >= 0, fcntl(clientFD, F_SETFL, flags & ~O_NONBLOCK) == 0 else {
+            close(clientFD)
+            return
+        }
 
         let configured = Self.configureAcceptedSocket(
             clientFD,
@@ -357,14 +357,16 @@ public final class SocketServer: @unchecked Sendable {
             }
             let nextIndex = index + 1
 
-            guard let requestID = registerRequest(fd: fd, lease: lease) else {
+            let confirmationTimeout = allowsHostConfirmation ? message.hostConfirmationTimeoutSeconds : nil
+            guard let (requestID, peer) = registerRequest(fd: fd, lease: lease, identifyPeer: confirmationTimeout != nil) else {
                 finishClient(fd: fd, lease: lease)
                 return
             }
             scheduleRequestTimeout(
                 fd: fd,
                 lease: lease,
-                requestID: requestID
+                requestID: requestID,
+                timeout: confirmationTimeout.map(DispatchTimeInterval.seconds) ?? onRequestTimeout
             )
             Task { @MainActor [weak self] in
                 guard self?.isConnectionActive(
@@ -372,9 +374,9 @@ public final class SocketServer: @unchecked Sendable {
                     lease: lease
                 ) == true else { return }
                 let response = await Self.$requestIsActive.withValue({ [weak self] in
-                    self?.isConnectionActive(fd: fd, lease: lease) == true
+                    self?.isRequestActive(fd: fd, lease: lease, requestID: requestID) == true
                 }) {
-                    await onAsyncRequest(message)
+                    await Self.$requestPeer.withValue(peer) { await onAsyncRequest(message) }
                 }
                 self?.clientQueue.async { [weak self] in
                     self?.completeRequest(
@@ -395,9 +397,10 @@ public final class SocketServer: @unchecked Sendable {
     private func scheduleRequestTimeout(
         fd: Int32,
         lease: ClientLease,
-        requestID: UInt64
+        requestID: UInt64,
+        timeout: DispatchTimeInterval
     ) {
-        clientQueue.asyncAfter(deadline: .now() + onRequestTimeout) { [weak self] in
+        clientQueue.asyncAfter(deadline: .now() + timeout) { [weak self] in
             guard let self,
                   self.claimRequest(
                     fd: fd,
@@ -437,7 +440,10 @@ public final class SocketServer: @unchecked Sendable {
             guard let base = buffer.baseAddress?
                 .assumingMemoryBound(to: UInt8.self) else { return false }
             do {
-                try SocketIO.writeAll(fd: fd, bytes: base, count: buffer.count)
+                try SocketIO.writeAllSocket(
+                    fd: fd, bytes: base, count: buffer.count,
+                    deadline: .now.advanced(by: .seconds(clientSendTimeoutSeconds))
+                )
                 return true
             } catch {
                 return false
@@ -548,10 +554,17 @@ public final class SocketServer: @unchecked Sendable {
         }
     }
 
+    private func isRequestActive(fd: Int32, lease: ClientLease, requestID: UInt64) -> Bool {
+        stateLock.withLock {
+            isRunning && activeRequests[fd] == ActiveRequest(lease: lease, requestID: requestID)
+        }
+    }
+
     private func registerRequest(
         fd: Int32,
-        lease: ClientLease
-    ) -> UInt64? {
+        lease: ClientLease,
+        identifyPeer: Bool
+    ) -> (UInt64, RequestPeer)? {
         stateLock.withLock {
             guard isRunning,
                   generation == lease.serverGeneration,
@@ -562,7 +575,7 @@ public final class SocketServer: @unchecked Sendable {
                 lease: lease,
                 requestID: requestID
             )
-            return requestID
+            return (requestID, identifyPeer ? RequestPeer.identify(fd) : RequestPeer(pid: nil, startTime: nil))
         }
     }
 
@@ -626,6 +639,7 @@ private struct ActiveRequest: Equatable {
 
 public enum SocketServerError: Error {
     case socketCreationFailed
+    case socketSetupFailed(errno: Int32)
     case bindFailed(errno: Int32)
     case listenFailed(errno: Int32)
     case socketPathTooLong(bytes: Int, maxBytes: Int)

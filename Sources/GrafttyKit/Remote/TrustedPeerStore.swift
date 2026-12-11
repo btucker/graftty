@@ -1,5 +1,10 @@
 import Foundation
 import GrafttyProtocol
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 // MARK: - TrustedPeerStore
 
@@ -33,10 +38,70 @@ public final class TrustedPeerStore: @unchecked Sendable {
         var peers: [TrustedPeer]
     }
 
+    private struct FileStamp: Equatable {
+        let dev: UInt64
+        let ino: UInt64
+        let size: Int64
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let ctimeSec: Int
+        let ctimeNsec: Int
+    }
+
+    private enum FileState: Equatable {
+        case missing
+        case present(FileStamp)
+    }
+
+    private struct CachedSnapshot {
+        let state: FileState
+        let byID: [RemoteDeviceID: TrustedPeer]
+        let byFingerprint: [RemoteIdentityFingerprint: TrustedPeer]
+        let sortedPeers: [TrustedPeer]
+
+        init(state: FileState, peers: [TrustedPeer]) {
+            self.state = state
+            var byID: [RemoteDeviceID: TrustedPeer] = [:]
+            var byFingerprint: [RemoteIdentityFingerprint: TrustedPeer] = [:]
+            byID.reserveCapacity(peers.count)
+            byFingerprint.reserveCapacity(peers.count)
+            for peer in peers {
+                if byID[peer.id] == nil { byID[peer.id] = peer }
+                let fp = peer.fingerprint
+                if byFingerprint[fp] == nil { byFingerprint[fp] = peer }
+            }
+            self.byID = byID
+            self.byFingerprint = byFingerprint
+            self.sortedPeers = peers.sorted { lhs, rhs in
+                switch (lhs.lastSeenAt, rhs.lastSeenAt) {
+                case (.some(let l), .some(let r)):
+                    return l > r
+                case (.some, .none):
+                    // lhs was seen; rhs was not — lhs ranks higher
+                    return true
+                case (.none, .some):
+                    return false
+                case (.none, .none):
+                    // Neither seen — fall back to pairedAt desc
+                    return lhs.pairedAt > rhs.pairedAt
+                }
+            }
+        }
+    }
+
+    /// Result of a non-blocking cache probe validated against `stat(2)`.
+    public enum CachedLookupResult: Sendable, Equatable {
+        case hit(TrustedPeer?)
+        case miss
+    }
+
     // MARK: Properties
 
     private let file: JSONFileStore<Envelope>
     private let lock = NSLock()
+    /// Lightweight lock guarding `cached` only; never held across `ExclusiveFileLock` or disk I/O.
+    private let cacheLock = NSLock()
+    private var cached: CachedSnapshot?
 
     // MARK: Init
 
@@ -87,9 +152,13 @@ public final class TrustedPeerStore: @unchecked Sendable {
         }) else {
             throw Error.duplicateFingerprint
         }
+        let previous = envelope.peers.first { $0.id == peer.id }
         envelope.peers.removeAll { $0.id == peer.id }
         envelope.peers.append(peer)
         try _save(envelope)
+        if let previous, previous.publicKey != peer.publicKey || previous.capabilities.portTunnel != peer.capabilities.portTunnel {
+            BrowserTunnelApprovalStore.shared.revoke(deviceID: peer.id)
+        }
     }
 
     /// Provider enrollment may add a new identity, but must never replace a key
@@ -124,6 +193,7 @@ public final class TrustedPeerStore: @unchecked Sendable {
         }
         envelope.peers.remove(at: idx)
         try _save(envelope)
+        BrowserTunnelApprovalStore.shared.revoke(deviceID: id)
     }
 
     /// Replaces the stored peer with the updated value. Throws `.notFound` if
@@ -137,28 +207,22 @@ public final class TrustedPeerStore: @unchecked Sendable {
         guard let idx = envelope.peers.firstIndex(where: { $0.id == peer.id }) else {
             throw Error.notFound
         }
+        let previous = envelope.peers[idx]
         envelope.peers[idx] = peer
         try _save(envelope)
+        if previous.capabilities.portTunnel != peer.capabilities.portTunnel || previous.publicKey != peer.publicKey {
+            BrowserTunnelApprovalStore.shared.revoke(deviceID: peer.id)
+        }
     }
 
     /// Returns the peer with the given ID, or `nil` if not found.
     public func get(id: RemoteDeviceID) throws -> TrustedPeer? {
-        lock.lock()
-        defer { lock.unlock() }
-        let fileLock = try ExclusiveFileLock(url: file.fileURL.appendingPathExtension("lock"))
-        defer { withExtendedLifetime(fileLock) {} }
-        let envelope = try _load()
-        return envelope.peers.first(where: { $0.id == id })
+        try _loadSnapshot().byID[id]
     }
 
     /// Returns `true` if any stored peer has the given fingerprint.
     public func contains(fingerprint: RemoteIdentityFingerprint) throws -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        let fileLock = try ExclusiveFileLock(url: file.fileURL.appendingPathExtension("lock"))
-        defer { withExtendedLifetime(fileLock) {} }
-        let envelope = try _load()
-        return envelope.peers.contains(where: { $0.fingerprint == fingerprint })
+        try _loadSnapshot().byFingerprint[fingerprint] != nil
     }
 
     /// Returns the peer whose `publicKey`'s fingerprint matches the
@@ -166,37 +230,22 @@ public final class TrustedPeerStore: @unchecked Sendable {
     /// that key. Mirrors `PinnedHostStore.get(fingerprint:)` on the
     /// client side.
     public func get(fingerprint: RemoteIdentityFingerprint) throws -> TrustedPeer? {
-        lock.lock()
-        defer { lock.unlock() }
-        let fileLock = try ExclusiveFileLock(url: file.fileURL.appendingPathExtension("lock"))
-        defer { withExtendedLifetime(fileLock) {} }
-        let envelope = try _load()
-        return envelope.peers.first(where: { $0.fingerprint == fingerprint })
+        try _loadSnapshot().byFingerprint[fingerprint]
+    }
+
+    /// Non-blocking `stat(2)`-validated cache lookup for latency-sensitive
+    /// callers (such as NIO EventLoops) so cache misses can offload `flock`,
+    /// disk I/O, and JSON decoding to a background worker.
+    public func cachedGet(fingerprint: RemoteIdentityFingerprint) -> CachedLookupResult {
+        guard let snapshot = _cachedSnapshot() else { return .miss }
+        return .hit(snapshot.byFingerprint[fingerprint])
     }
 
     /// Returns all peers, sorted by `lastSeenAt` descending (most recently
     /// seen first), with `pairedAt` descending as a tiebreak for peers that
     /// have never been seen (nil `lastSeenAt`).
     public func list() throws -> [TrustedPeer] {
-        lock.lock()
-        defer { lock.unlock() }
-        let fileLock = try ExclusiveFileLock(url: file.fileURL.appendingPathExtension("lock"))
-        defer { withExtendedLifetime(fileLock) {} }
-        let envelope = try _load()
-        return envelope.peers.sorted { lhs, rhs in
-            switch (lhs.lastSeenAt, rhs.lastSeenAt) {
-            case (.some(let l), .some(let r)):
-                return l > r
-            case (.some, .none):
-                // lhs was seen; rhs was not — lhs ranks higher
-                return true
-            case (.none, .some):
-                return false
-            case (.none, .none):
-                // Neither seen — fall back to pairedAt desc
-                return lhs.pairedAt > rhs.pairedAt
-            }
-        }
+        try _loadSnapshot().sortedPeers
     }
 
     // MARK: Default directory
@@ -207,7 +256,70 @@ public final class TrustedPeerStore: @unchecked Sendable {
             .appendingPathComponent("Remote")
     }
 
-    // MARK: Private helpers (call only while holding `lock`)
+    // MARK: Private helpers
+
+    private static func fileState(at url: URL) -> FileState? {
+        var st = stat()
+        if stat(url.path, &st) == 0 {
+            #if canImport(Darwin)
+            let mtime = st.st_mtimespec
+            let ctime = st.st_ctimespec
+            #else
+            let mtime = st.st_mtim
+            let ctime = st.st_ctim
+            #endif
+            return .present(FileStamp(
+                dev: UInt64(truncatingIfNeeded: st.st_dev),
+                ino: UInt64(st.st_ino),
+                size: Int64(st.st_size),
+                mtimeSec: mtime.tv_sec,
+                mtimeNsec: mtime.tv_nsec,
+                ctimeSec: ctime.tv_sec,
+                ctimeNsec: ctime.tv_nsec
+            ))
+        }
+        let err = errno
+        if err == ENOENT || err == ENOTDIR {
+            return .missing
+        }
+        return nil
+    }
+
+    private func _cachedSnapshot() -> CachedSnapshot? {
+        let candidate: CachedSnapshot? = cacheLock.withLock { cached }
+        guard let candidate, let current = Self.fileState(at: file.fileURL), candidate.state == current else {
+            return nil
+        }
+        return candidate
+    }
+
+    private func _loadSnapshot() throws -> CachedSnapshot {
+        if let hit = _cachedSnapshot() {
+            return hit
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        if let hit = _cachedSnapshot() {
+            return hit
+        }
+        let fileLock = try ExclusiveFileLock(url: file.fileURL.appendingPathExtension("lock"))
+        defer { withExtendedLifetime(fileLock) {} }
+        if let hit = _cachedSnapshot() {
+            return hit
+        }
+        let stateBefore = Self.fileState(at: file.fileURL)
+        let envelope = try _load()
+        let stateAfter = Self.fileState(at: file.fileURL)
+        let snapshot = CachedSnapshot(state: stateAfter ?? .missing, peers: envelope.peers)
+        cacheLock.withLock {
+            if let stateAfter, stateBefore == stateAfter {
+                cached = snapshot
+            } else {
+                cached = nil
+            }
+        }
+        return snapshot
+    }
 
     /// Missing files and foreign protocol versions yield an empty envelope.
     /// Malformed contents are first moved aside; read and backup failures
@@ -221,6 +333,16 @@ public final class TrustedPeerStore: @unchecked Sendable {
     }
 
     private func _save(_ envelope: Envelope) throws {
-        try file.save(envelope)
+        let encoded = try file.encode(envelope)
+        cacheLock.withLock { cached = nil }
+        try file.write(encoded)
+        // Decode the encoded ISO8601 payload in memory so cached Dates match disk round-trips.
+        let persisted = try file.decode(encoded)
+        let stateAfter = Self.fileState(at: file.fileURL)
+        cacheLock.withLock {
+            if let stateAfter {
+                cached = CachedSnapshot(state: stateAfter, peers: persisted.peers)
+            }
+        }
     }
 }

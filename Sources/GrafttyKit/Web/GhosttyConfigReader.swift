@@ -2,7 +2,7 @@ import Foundation
 
 /// Reads the user's on-disk Ghostty config files and concatenates them in
 /// the same priority order `GhosttyConfig.init` applies them at runtime:
-///   1. `$XDG_CONFIG_HOME/ghostty/config` (or `~/.config/ghostty/config`)
+///   1. `config` then `config.ghostty` in `$XDG_CONFIG_HOME/ghostty` (or `~/.config/ghostty`)
 ///   2. `~/Library/Application Support/com.mitchellh.ghostty/config`
 ///
 /// Later files override earlier ones in Ghostty's loader. `resolvedConfig`
@@ -102,6 +102,7 @@ public enum GhosttyConfigReader {
             .flatMap { $0.isEmpty ? nil : $0 }
             ?? "\(home)/.config"
         paths.append("\(xdgHome)/ghostty/config")
+        paths.append("\(xdgHome)/ghostty/config.ghostty")
 
         paths.append("\(home)/Library/Application Support/com.mitchellh.ghostty/config")
 

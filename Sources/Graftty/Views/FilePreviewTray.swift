@@ -3,6 +3,7 @@ import QuickLookUI
 import SwiftUI
 import GrafttyCommandUI
 import GrafttyProtocol
+import GrafttyKit
 
 struct FilePreviewTray: NSViewRepresentable {
     let preview: ImagePreviewStore.Preview
@@ -94,8 +95,8 @@ final class NativeFilePreviewTray: NSView {
         layer?.cornerRadius = isWindowed ? 0 : 10
         layer?.masksToBounds = true
         quickLook.autostarts = false
-        // Theme only our chrome. HTML and other reviewed documents follow the
-        // system appearance, even when Ghostty uses the opposite color scheme.
+        // Quick Look and standalone HTML follow the system appearance.
+        // Rendered Markdown gets the Ghostty palette in its document CSS.
         quickLook.appearance = NSApp.effectiveAppearance
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in
@@ -222,6 +223,9 @@ final class NativeFilePreviewTray: NSView {
         let selectionChanged = preview.map(replacePreview) ?? false
         if needsMenus || selectionChanged { rebuildMenus() }
         else if themeChanged { tintMenuTitles() }
+        if themeChanged && !selectionChanged && SelectableFilePreview.rendersMarkdown(previewURL) {
+            loadDocument()
+        }
     }
 
     private static func sameMenuInputs(_ lhs: FilePreviewNavigation?, _ rhs: FilePreviewNavigation?) -> Bool {
@@ -261,8 +265,18 @@ final class NativeFilePreviewTray: NSView {
     private func loadSelection() {
         previous.isEnabled = selectedIndex > 0
         next.isEnabled = selectedIndex + 1 < preview.files.count
+        loadDocument()
         let file = preview.files[selectedIndex]
-        if let view = SelectableFilePreview.displaying(file.url, reusing: textPreview) {
+        if let app = NSWorkspace.shared.urlForApplication(toOpen: file.url) {
+            let name = FileManager.default.displayName(atPath: app.path)
+            open.title = "Open in " + (name as NSString).deletingPathExtension
+        } else { open.title = "Open" }
+    }
+
+    private func loadDocument() {
+        let url = previewURL
+        if openErrorMessage == nil { errorLabel.isHidden = true }
+        if let view = SelectableFilePreview.displaying(url, markdownTheme: theme.core, reusing: textPreview) {
             if textPreview == nil {
                 textPreview = view
                 quickLook.previewItem = nil
@@ -273,13 +287,14 @@ final class NativeFilePreviewTray: NSView {
         } else {
             textPreview?.removeFromSuperview()
             textPreview = nil
-            quickLook.isHidden = false
-            quickLook.previewItem = file.url as NSURL
+            let richTextFailed = SelectableFilePreview.rendersRichText(url)
+            quickLook.isHidden = richTextFailed
+            quickLook.previewItem = richTextFailed ? nil : url as NSURL
+            if richTextFailed {
+                errorLabel.stringValue = "This document could not be previewed."
+                errorLabel.isHidden = false
+            }
         }
-        if let app = NSWorkspace.shared.urlForApplication(toOpen: file.sourceURL ?? file.url) {
-            let name = FileManager.default.displayName(atPath: app.path)
-            open.title = "Open in " + (name as NSString).deletingPathExtension
-        } else { open.title = "Open" }
     }
 
     private func rebuildMenus() {
@@ -384,7 +399,13 @@ final class NativeFilePreviewTray: NSView {
         openErrorMessage = nil
         errorLabel.isHidden = true
         defer { isOpening = false; open.isEnabled = true }
-        do { try await openFile(file.sourceURL ?? file.url) }
+        do {
+            let target = file.url
+            guard !file.executableSource, !EditorOpenRouter.requiresReveal(target, downloaded: file.sourceURL == nil) else {
+                throw FilePreviewExternalOpen.Failure.restricted
+            }
+            try await openFile(target)
+        }
         catch {
             guard !isTornDown, id == preview.id, preview.files[selectedIndex].url == file.url else { return }
             openErrorMessage = error.localizedDescription

@@ -5,8 +5,25 @@ import GrafttyTailcat
 
 extension DirectSSHHostConnection {
     /// Dials a host's Tailcat endpoint and runs the pinned SSH client over
-    /// the stream. The Tailcat peer and stream close with this connection.
-    public func connect(tailcat endpoint: TailcatEndpoint) async throws {
+    /// the stream. When `reuseWarmPeer` is true (default), dials through
+    /// `SharedTailcatPeerPool.shared` so brief foreground/background
+    /// transitions reuse the warm WireGuard/DERP `TailcatPeer` while still
+    /// closing the individual TCP stream on disconnect.
+    public func connect(tailcat endpoint: TailcatEndpoint, reuseWarmPeer: Bool = true) async throws {
+        if reuseWarmPeer {
+            let lease = try await SharedTailcatPeerPool.shared.dial(endpoint: endpoint)
+            do {
+                try await connect(input: lease.pipe.file, output: lease.pipe.file)
+                try lease.pipe.file.close()
+            } catch {
+                await lease.release()
+                throw error
+            }
+            onClose {
+                await lease.release()
+            }
+            return
+        }
         let peer = try TailcatPeer.client(address: endpoint.address)
         let pipe: TailcatPipe
         do { pipe = try await peer.dial(port: endpoint.port) } catch { await peer.close(); throw error }

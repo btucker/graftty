@@ -2,7 +2,9 @@ import ArgumentParser
 import Foundation
 import GrafttyKit
 import GrafttyProtocol
+#if os(macOS)
 import GrafttyRemoteClient
+#endif
 
 struct RemoteMCP: ParsableCommand {
     static let configuration = CommandConfiguration(commandName: "mcp", abstract: "Use granted MCP servers on the parent without copying credentials",
@@ -69,6 +71,7 @@ struct RemoteMCP: ParsableCommand {
         @Option(help: "Parent-local JSON MCP policy file") var policy: String
 
         func run() async throws {
+            #if os(macOS)
             guard let operation = UUID(uuidString: operationId) else { throw ValidationError("Invalid enrollment UUID") }
             let file = URL(fileURLWithPath: policy)
             _ = try MCPProxyPolicy.load(from: file)
@@ -89,9 +92,9 @@ struct RemoteMCP: ParsableCommand {
                 let fingerprint = RemoteIdentityFingerprint(of: try RemoteIdentityPublicKey(rawRepresentation: publicKey))
                 let peer = RemoteMacConnectionSummary.ID(deviceID: .init(value: plan.identity.deviceID), fingerprint: fingerprint)
                 let connection = DirectSSHHostConnection(clientKey: key, expectedHostFingerprint: fingerprint)
-                let broker = MCPProxyBroker(peer: peer, authorize: { scope, identity in
+                let broker = MCPProxyBroker(peer: peer, authorizeGrant: { scope, identity in
                     try registry.authorize(plan, parent: parent)
-                    return try MCPProxyPolicy.load(from: file).authorize(scope, peer: identity)
+                    return try MCPProxyPolicy.load(from: file).authorizeGrant(scope, peer: identity)
                 })
                 var proxy: DuplexSubprocess?
                 do {
@@ -121,6 +124,9 @@ struct RemoteMCP: ParsableCommand {
                 }
                 await broker.close(); await connection.close(); await proxy?.stop()
             }
+            #else
+            throw ValidationError("Run remote mcp connect on the parent Mac with Graftty running.")
+            #endif
         }
     }
 
@@ -129,7 +135,7 @@ struct RemoteMCP: ParsableCommand {
         @Option(help: "JSON array of MCPBridgeConfiguration grant addresses") var grants: String
         @Option(help: "New output directory; existing directories are rejected") var directory: String
         @Option(help: "Absolute Graftty CLI path inside the worker") var executable: String
-        @Option(help: "Absolute private worker Graftty socket path") var socket: String
+        @Option(help: "Absolute path to the dedicated MCP socket for this profile") var socket: String
         @Option(help: "Configuration directory as seen by the agent; defaults to output directory") var agentDirectory: String?
         func run() throws {
             let destination = URL(fileURLWithPath: directory).standardizedFileURL
@@ -151,7 +157,7 @@ struct RemoteMCP: ParsableCommand {
 
     struct Bridge: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Run a standard MCP stdio bridge for one granted server",
-            discussion: "Internal agent entry point. The config contains only the parent identity and grant scope, never upstream commands or credentials. Requires the worker's private Graftty socket.")
+            discussion: "Internal agent entry point. The config contains only the parent identity and grant scope, never upstream commands or credentials. Requires GRAFTTY_SOCK to point to this profile's dedicated MCP socket.")
         @Option(help: "JSON file containing MCPBridgeConfiguration") var config: String
         func run() async throws {
             let settings = try JSONDecoder().decode(MCPBridgeConfiguration.self, from: Data(contentsOf: URL(fileURLWithPath: config)))

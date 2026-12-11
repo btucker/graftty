@@ -4,6 +4,13 @@ import Testing
 @testable import GrafttyKit
 
 struct RemoteProjectEnvironmentTests {
+    @Test("@spec REMOTE-28.30: When applying Git author configuration to a remote checkout, the application shall reject author names and email addresses that begin with a hyphen.")
+    func authorRejectsLeadingDash() throws {
+        #expect(throws: RemoteSkillError.self) { try RemoteProjectEnvironment.Author(name: "-name").validate() }
+        #expect(throws: RemoteSkillError.self) { try RemoteProjectEnvironment.Author(email: "-name@example.com").validate() }
+        try RemoteProjectEnvironment.Author(name: "A-B", email: "a-b@example.com").validate()
+    }
+
     @Test("@spec REMOTE-28.27: When preparing a remote checkout from a source project, the application shall copy its configured Git author name and email into that checkout so linked worktrees inherit them.")
     @MainActor func repositoryAuthor() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

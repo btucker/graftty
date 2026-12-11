@@ -15,7 +15,7 @@ struct GitLabPRFetcherTests {
     var listAllArgs: [String] {
         [
             "api", "projects/foo%2Fbar/merge_requests?scope=all&per_page=100",
-            "--hostname", "gitlab.com",
+            "--hostname=gitlab.com",
         ]
     }
 
@@ -29,7 +29,7 @@ struct GitLabPRFetcherTests {
         return [
             "api",
             "projects/\(projectPath)/merge_requests/\(iid)",
-            "--hostname", origin.host,
+            "--hostname=\(origin.host)",
         ]
     }
 
@@ -286,7 +286,7 @@ struct GitLabPRFetcherTests {
         )
         let listArgs = [
             "api", "projects/group%2Fsubgroup%2Fproject/merge_requests?scope=all&per_page=100",
-            "--hostname", "gitlab.acme.com",
+            "--hostname=gitlab.acme.com",
         ]
         let list = """
         [
@@ -319,7 +319,7 @@ struct GitLabPRFetcherTests {
             $0.args == [
                 "api",
                 "projects/group%2Fsubgroup%2Fproject/merge_requests/44",
-                "--hostname", "gitlab.acme.com",
+                "--hostname=gitlab.acme.com",
             ]
         })
     }

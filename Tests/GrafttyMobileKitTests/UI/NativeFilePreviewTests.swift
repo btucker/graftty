@@ -1,13 +1,72 @@
 #if canImport(UIKit)
 import Foundation
+import GrafttyProtocol
 import QuickLook
 import Testing
 import UIKit
+import WebKit
 @testable import GrafttyMobileKit
 
 @MainActor
-@Suite("@spec IOS-12.7: When an offered file has a native Quick Look preview, the application shall show it with Quick Look; otherwise, it shall present the system sharing and Open In interface.")
+@Suite("@spec IOS-12.7: When displaying an offered file, the application shall use the sandboxed document viewer for HTML and Markdown, Quick Look for other supported files, and the system sharing interface for other file types.")
 struct NativeFilePreviewTests {
+    @Test(arguments: ["html", "md", "markdown"])
+    func standaloneRichTextUsesWebView(extension suffix: String) throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + suffix)
+        try Data("Preview".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let controller = NativeFilePreview.makeController(url: url, dataSource: NativeFilePreview.Coordinator(url: url))
+        #expect(controller.view is WKWebView)
+    }
+
+    @Test("@spec PREVIEW-2.15: When a mobile preview collection includes a Markdown file, the application shall render it as a selectable document using the host's Ghostty colors and font size, use the configured terminal font families for fenced code, and highlight syntax for recognized language tags.")
+    func rendersThemedMarkdown() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".markdown")
+        let markdown = """
+        # Mobile notes
+
+        **Selectable** text.
+
+        ```python
+        def hello():
+            return 42
+        ```
+        """
+        try Data(markdown.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let theme = GhosttyThemeColors(parsingConfigText: """
+            background = #fbf1c7
+            foreground = #3c3836
+            font-size = 15.5
+            font-family = Menlo
+            palette = 5=#772266
+            """)
+        #expect(MobilePreviewCollection.canPreview(url))
+        let controller = NativeFilePreview.makeController(url: url, dataSource: NativeFilePreview.Coordinator(url: url),
+                                                          collectionTheme: theme)
+        let web = try #require(controller.view as? WKWebView)
+        let deadline = ContinuousClock.now + .seconds(45)
+        let expression = """
+        [document.querySelector('h1')?.textContent,
+         getComputedStyle(document.documentElement).backgroundColor,
+         document.body && getComputedStyle(document.body).color,
+         document.querySelector('strong') && getComputedStyle(document.querySelector('strong')).webkitUserSelect,
+         getComputedStyle(document.documentElement).fontSize,
+         document.querySelector('code') && String(getComputedStyle(document.querySelector('code')).fontFamily.includes('Menlo')),
+         document.querySelector('code .hljs-keyword')?.textContent,
+         document.querySelector('code .hljs-keyword') && getComputedStyle(document.querySelector('code .hljs-keyword')).color]
+        """
+        let expected = ["Mobile notes", "rgb(251, 241, 199)", "rgb(60, 56, 54)", "text",
+                        "15.5px", "true", "def", "rgb(119, 34, 102)"]
+        var result: [String]?
+        repeat {
+            result = try await web.evaluateJavaScript(expression) as? [String]
+            if result == expected { break }
+            try await Task.sleep(for: .milliseconds(20))
+        } while ContinuousClock.now < deadline
+        #expect(result == expected)
+    }
+
     @Test("@spec PREVIEW-2.4: When a mobile preview collection uses Quick Look for every file, the application shall provide all files to one native Quick Look controller in request order with a Done action.")
     func collectionUsesNativeNavigation() throws {
         let urls = ["one.png", "two.csv", "three.pdf"].map { URL(fileURLWithPath: "/tmp/" + $0) }
@@ -56,8 +115,8 @@ struct NativeFilePreviewTests {
         source.done()
         #expect(dismissed)
     }
-    @Test(arguments: ["html", "csv", "txt"])
-    func supportedFilesUseApplesPreview(extension suffix: String) throws {
+    @Test(arguments: ["csv", "txt"])
+    func supportedPlainFilesUseQuickLook(extension suffix: String) throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + suffix)
         try Data("hello".utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }

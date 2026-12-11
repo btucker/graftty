@@ -49,11 +49,6 @@ struct DivergeTodo {
     func diverge_2_3() async throws { }
 
     @Test("""
-@spec DIVERGE-2.4: The application shall cache the resolved default branch name per repository for the duration of the session.
-""", .disabled("not yet implemented"))
-    func diverge_2_4() async throws { }
-
-    @Test("""
 @spec DIVERGE-3.0: Divergence shall be measured against the union of a worktree's upstream refs:
 """, .disabled("not yet implemented"))
     func diverge_3_0() async throws { }
@@ -77,9 +72,4 @@ struct DivergeTodo {
 @spec DIVERGE-4.1: When a repository is added to the sidebar, the application shall compute divergence counts for each of its worktrees.
 """, .disabled("not yet implemented"))
     func diverge_4_1() async throws { }
-
-    @Test("""
-@spec DIVERGE-4.8: While the Mac is inactive and memory pressure is below critical, the application shall continue polling divergence stats.
-""", .disabled("not yet implemented"))
-    func diverge_4_8() async throws { }
 }

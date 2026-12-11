@@ -108,17 +108,24 @@ extension SessionClient {
         clock: any Clock = SessionClient.productionClock(),
         backoffSchedule: [TimeInterval] = SessionClient.productionBackoffSchedule()
     ) -> SessionClient {
-        let dial: @Sendable (DisplayGrid?) async throws -> WebSocketClient = { initialGrid in
-            try await dialTransport(sessionName: sessionName, role: role,
-                remoteHost: await remoteConnectionProvider?(), initialGrid: initialGrid)
+        let dial: @Sendable (SessionClient.AttachOptions) async throws -> WebSocketClient = { options in
+            try await dialTransport(
+                sessionName: sessionName,
+                role: role,
+                remoteHost: await remoteConnectionProvider?(),
+                initialGrid: options.initialGrid,
+                hello: options.hello,
+                visibility: options.visibility,
+                resume: options.resume
+            )
         }
         return SessionClient(
             sessionName: sessionName,
-            webSocketFactory: { try await dial(nil) },
+            webSocketFactory: { try await dial(.init()) },
             clock: clock,
             backoffSchedule: backoffSchedule,
             role: role,
-            webSocketFactoryWithInitialGrid: dial
+            webSocketFactoryWithAttachOptions: dial
         )
     }
 
@@ -130,7 +137,10 @@ extension SessionClient {
         sessionName: String,
         role: Role,
         remoteHost: DirectSSHHostConnection?,
-        initialGrid: DisplayGrid? = nil
+        initialGrid: DisplayGrid? = nil,
+        hello: TerminalAttachHello? = nil,
+        visibility: TerminalVisibility? = nil,
+        resume: TerminalResumeCursor? = nil
     ) async throws -> WebSocketClient {
         guard let remoteHost else {
             throw sessionName.hasPrefix("relay-pane-")
@@ -138,8 +148,12 @@ extension SessionClient {
                 : RemoteSessionTransportError.pairedConnectionUnavailable
         }
         return try await remoteHost.openTerminalSession(
-            sessionName: sessionName, preferPaged: MobilePagedTerminalRenderer.isSupported,
-            initialGrid: initialGrid
+            sessionName: sessionName,
+            preferPaged: MobilePagedTerminalRenderer.isSupported,
+            initialGrid: initialGrid,
+            hello: hello,
+            visibility: visibility,
+            resume: resume
         )
     }
 }

@@ -1,6 +1,8 @@
+import AppKit
 import CryptoKit
 import Foundation
 import os
+import GrafttyCommandUI
 import GrafttyProtocol
 import GrafttyRemoteClient
 import Testing
@@ -437,6 +439,63 @@ struct RemoteMacsModelTests {
         #expect(!(await model.sidebarRelaySnapshot()).worktrees.isEmpty)
     }
 
+    @Test func identicalPaneSnapshotDoesNotPublishObjectWillChange() async throws {
+        let remote = try remoteMac()
+        let identity = RemoteMacIdentity(remote)
+        let recorder = RemoteMacsModelManagementRecorder(response: .repositories([]))
+        let (model, registry) = try await projectControlModel(remotes: [remote], recorder: recorder)
+        defer { model.disconnect(identity: identity) }
+        let row = WorktreePanes(
+            path: "/repo/worktree", displayName: "branch", repoDisplayName: "Project",
+            repositoryID: "/repo", displayBranch: "branch", state: .running,
+            isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil
+        )
+        registry.onPaneSnapshot(identity, [row])
+        var notifications = 0
+        var paneChanges = 0
+        let subscription = model.objectWillChange.sink { notifications += 1 }
+        let changeSubscription = model.worktreePanesDidChange.sink { _ in paneChanges += 1 }
+        defer {
+            subscription.cancel()
+            changeSubscription.cancel()
+        }
+
+        for _ in 0..<5 {
+            registry.onPaneSnapshot(identity, [row])
+        }
+        #expect(notifications == 0)
+        #expect(paneChanges == 0)
+
+        let updated = WorktreePanes(
+            path: "/repo/worktree", displayName: "branch", repoDisplayName: "Project",
+            repositoryID: "/repo", displayBranch: "branch-2", state: .running,
+            isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil
+        )
+        registry.onPaneSnapshot(identity, [updated])
+        #expect(notifications == 1)
+        #expect(paneChanges == 1)
+
+        // Recovering a failed pane feed with the same snapshot clears the failure and restores relay authority.
+        registry.onPaneFeedFailure(identity, "snapshot timed out")
+        #expect((await model.sidebarRelaySnapshot()).worktrees.isEmpty)
+        let paneChangesBeforeRecovery = paneChanges
+        registry.onPaneSnapshot(identity, [updated])
+        #expect(model.paneFeedFailure(for: identity) == nil)
+        #expect(!(await model.sidebarRelaySnapshot()).worktrees.isEmpty)
+        #expect(paneChanges == paneChangesBeforeRecovery)
+
+        // Disconnecting clears cached rows and emits once; a repeated disconnect emits nothing.
+        let paneChangesBeforeDisconnect = paneChanges
+        model.disconnect(identity: identity)
+        #expect(paneChanges == paneChangesBeforeDisconnect + 1)
+        #expect(model.worktreePanesByRemote[identity] == nil)
+
+        let notificationsBeforeRepeatDisconnect = notifications
+        model.disconnect(identity: identity)
+        #expect(paneChanges == paneChangesBeforeDisconnect + 1)
+        #expect(notifications == notificationsBeforeRepeatDisconnect)
+    }
+
     @Test("pane-only recovery restores health and relay authority, and manual disconnect cancels its retries", .timeLimit(.minutes(1)))
     func paneFeedRecoversWithoutRedialAndStopsAfterDisconnect() async throws {
         let remote = try remoteMac()
@@ -582,6 +641,61 @@ struct RemoteMacsModelTests {
         let identity = await model.notificationProjectIdentity(for: event)
         #expect(identity?.0.displayInitials == "NEW")
         #expect(identity?.1 == nil)
+        model.disconnect(identity: RemoteMacIdentity(remote))
+    }
+
+    @Test("@spec PERF-1.77: When RemoteMacsModel.notificationProjectIdentity resolves a notification whose project icon revision is already cached in ProjectIconCache, the application shall return the cached thumbnail without sending a remote icon RPC.")
+    func notificationProjectIdentityReusesCachedRemoteIconWithoutRPC() async throws {
+        let store = RemoteMacStore(storeURL: try tempStoreURL())
+        let remote = try remoteMac()
+        try store.add(remote)
+
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let ctx = try #require(CGContext(
+            data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+            space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.setFillColor(try #require(CGColor(colorSpace: space, components: [0.2, 0.5, 0.9, 1])))
+        ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        let rep = NSBitmapImageRep(cgImage: try #require(ctx.makeImage()))
+        let rawPNG = try #require(rep.representation(using: .png, properties: [:]))
+        let revision = ProjectIconDiscovery.revision(rawPNG)
+
+        let project = SidebarProject(
+            id: "project", repositoryID: "/repo", name: "Project",
+            owner: WorktreeOrigin(deviceID: remote.id, deviceLabel: remote.label, relayDepth: 0),
+            iconRevision: revision
+        )
+        let iconCache = ProjectIconCache()
+        iconCache.reconcile([project])
+        await iconCache.load(for: project) { rawPNG }
+        let expectedThumbnail = try #require(iconCache.icon(for: project))
+
+        let recorder = RemoteMacsModelManagementRecorder(response: .icon(rawPNG))
+        let driver = SidebarSnapshotSequenceDriver(next: .init(projects: [project]))
+        let paneStore = WorktreePanesStore(driver: driver)
+        let registry = RemoteMacConnectionRegistry { remoteMac, identity in
+            .init(id: UUID(), identity: identity, remoteMac: remoteMac, createdAt: Date(),
+                  connection: RemoteMacsModelRecordingConnection(managementRecorder: recorder),
+                  paneEnvironment: .init(worktreePanesStore: paneStore, paneControlClient: nil))
+        }
+        let model = RemoteMacsModel(store: store, connectionRegistry: registry)
+        await model.loadSavedRemotes()
+        _ = try await model.connect(to: remote)
+        await paneStore.applySnapshot([])
+        await paneStore.applySnapshot([])
+
+        let event = RemoteNotificationEvent(
+            id: UUID(), kind: .agentStop,
+            origin: .init(deviceID: remote.id, deviceLabel: remote.label, relayDepth: 0),
+            originFingerprint: RemoteMacIdentity(remote).fingerprint,
+            worktreeID: "/repo", paneID: nil, title: "Done", body: "Ready", timestamp: Date(),
+            identityProject: project
+        )
+        let resolved = await model.notificationProjectIdentity(for: event, iconCache: iconCache)
+        #expect(resolved?.0.id == project.id)
+        #expect(resolved?.1 == expectedThumbnail)
+        #expect(await recorder.requests().isEmpty)
         model.disconnect(identity: RemoteMacIdentity(remote))
     }
 

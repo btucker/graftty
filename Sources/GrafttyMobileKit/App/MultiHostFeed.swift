@@ -13,7 +13,11 @@ import SwiftUI
 @MainActor
 public final class MultiHostFeed {
     public private(set) var state = MultiHostFeedState()
+    /// Narrow `@Observable` set of currently live host IDs so views checking
+    /// connectivity do not subscribe to `state` and re-evaluate on every delta.
+    public private(set) var liveHostIDs: Set<UUID> = []
     public private(set) var hosts: [Host] = []
+    public let worktreeDetails = WorktreeDetailCache()
     let downstreamConnections = DownstreamHostConnections<UUID>()
     /// True once every host has either answered or failed at least once.
     public private(set) var hasSettled = false
@@ -22,6 +26,10 @@ public final class MultiHostFeed {
     private let updates: (@MainActor (Host) -> AsyncStream<RemoteWorktreeUpdate>?)?
     private let isPaired: (@MainActor (Host) -> Bool)?
     private let cache: HostSnapshotCache
+    private let onStateChange: (@MainActor (MultiHostFeed) -> Void)?
+    private let stateChangeDebounce: Duration
+    @ObservationIgnored private var stateChangeDebounceTask: Task<Void, Never>?
+    @ObservationIgnored private var loadedCacheDeviceIDs: Set<RemoteDeviceID> = []
     private var settledHosts: Set<UUID> = []
     private var savedAt: [UUID: Date] = [:]
     /// Callers currently running `observe()`. A restarted SwiftUI task can
@@ -65,25 +73,85 @@ public final class MultiHostFeed {
     public init(coordinator: RemoteConnectionCoordinator?,
                 updates: (@MainActor (Host) -> AsyncStream<RemoteWorktreeUpdate>?)? = nil,
                 isPaired: (@MainActor (Host) -> Bool)? = nil,
-                cache: HostSnapshotCache = HostSnapshotCache()) {
+                cache: HostSnapshotCache = HostSnapshotCache(),
+                onStateChange: (@MainActor (MultiHostFeed) -> Void)? = nil,
+                stateChangeDebounce: Duration = .milliseconds(250)) {
         self.isPaired = isPaired
         self.coordinator = updates == nil ? coordinator : nil
         self.updates = updates
         self.cache = cache
+        self.onStateChange = onStateChange
+        self.stateChangeDebounce = stateChangeDebounce
+    }
+
+    public func isLive(_ hostID: UUID) -> Bool {
+        liveHostIDs.contains(hostID)
     }
 
     public func setHosts(_ hosts: [Host]) {
         let paired = hosts.filter { isPaired?($0) ?? coordinator?.isPaired($0) ?? true }
         guard paired != self.hosts else { return }
+        let previousHostIDs = Set(self.hosts.map(\.id))
+        let pairedHostIDs = Set(paired.map(\.id))
+        let removedDeviceIDs = Set(self.hosts.filter { !pairedHostIDs.contains($0.id) }.compactMap(\.remoteDeviceID))
+        loadedCacheDeviceIDs.subtract(removedDeviceIDs)
         self.hosts = paired
-        state.setHosts(paired.map { host in
+        for removedID in previousHostIDs.subtracting(pairedHostIDs) {
+            worktreeDetails.removeEntries(matchingPrefix: "\(removedID.uuidString)\u{0}")
+        }
+        var next = state
+        next.setHosts(paired.map { host in
             .init(id: host.id, label: host.label, deviceID: host.remoteDeviceID,
                   isWakeable: coordinator?.hasWakeAddresses(host) ?? false, customLabel: host.customLabel)
         })
-        state.loadCaches { cache.load(hostID: $0) }
+        if next != state {
+            state = next
+            syncLiveHostIDs()
+            scheduleStateChangeNotification()
+        }
+        loadHostSnapshotCachesOffMain(for: paired)
         settledHosts.formIntersection(paired.map(\.id))
-        hasSettled = settledHosts.count == paired.count
+        let nextSettled = settledHosts.count == paired.count
+        if hasSettled != nextSettled { hasSettled = nextSettled }
         syncObservations()
+    }
+
+    private func loadHostSnapshotCachesOffMain(for hosts: [Host]) {
+        let targets: [(hostID: UUID, deviceID: RemoteDeviceID)] = hosts.compactMap { host in
+            guard let deviceID = host.remoteDeviceID,
+                  !loadedCacheDeviceIDs.contains(deviceID),
+                  state.needsReconnect(host.id),
+                  state.snapshot(of: host.id)?.rows.isEmpty == true else { return nil }
+            return (host.id, deviceID)
+        }
+        guard !targets.isEmpty else { return }
+        for target in targets { loadedCacheDeviceIDs.insert(target.deviceID) }
+        let cache = cache
+        Task { @MainActor [weak self] in
+            let loaded: [(UUID, RemoteDeviceID, HostSnapshotCache.Snapshot)] = await Task.detached(priority: .utility) {
+                targets.compactMap { target in
+                    guard let snapshot = cache.load(hostID: target.deviceID) else { return nil }
+                    return (target.hostID, target.deviceID, snapshot)
+                }
+            }.value
+            guard let self, !loaded.isEmpty else { return }
+            var next = self.state
+            var changed = false
+            for (hostID, deviceID, snapshot) in loaded {
+                guard self.hosts.contains(where: { $0.id == hostID && $0.remoteDeviceID == deviceID }) else { continue }
+                if next.setCacheIfChanged(snapshot, for: hostID) {
+                    changed = true
+                    if let seed = snapshot.resumeState {
+                        self.coordinator?.recordResumeSeed(seed, for: deviceID)
+                    }
+                }
+            }
+            if changed {
+                self.state = next
+                self.syncLiveHostIDs()
+                self.scheduleStateChangeNotification()
+            }
+        }
     }
 
     /// Runs until cancelled, with one observation per host. A change to the
@@ -130,52 +198,123 @@ public final class MultiHostFeed {
         markSettled(host.id)
         switch update {
         case .unavailable:
-            updateState { $0.markUnavailable(host.id) }
-        case let .frame(.snapshot(rows, metadata)):
+            updateStateIfChanged { $0.markUnavailableIfChanged(host.id) }
+        case let .frame(.snapshot(rows, metadata, revision)):
             apply(rows, projects: metadata?.projects ?? SidebarProjection.projects(rows), from: host.id)
-            saveSnapshot(of: host)
+            saveSnapshot(of: host, wireRows: rows, wireSidebar: metadata, revision: revision)
+        case .frame(.resources), .frame(.ping), .frame(.pong), .frame(.hello), .frame(.delta), .frame(.resyncRequired):
+            break
         }
     }
 
     /// IOS-10.10: hosts repeat frames while agents work. Writing an equal state
     /// would still redraw every view that reads it, so only a change is stored.
-    private func updateState(_ change: (inout MultiHostFeedState) -> Void) {
+    private func updateStateIfChanged(_ change: (inout MultiHostFeedState) -> Bool) {
         var next = state
-        change(&next)
-        if next != state { state = next }
+        guard change(&next) else { return }
+        state = next
+        syncLiveHostIDs()
+        scheduleStateChangeNotification()
+    }
+
+    private func syncLiveHostIDs() {
+        let nextLive = state.liveHostIDs
+        if liveHostIDs != nextLive {
+            liveHostIDs = nextLive
+        }
+    }
+
+    private func scheduleStateChangeNotification() {
+        // Coalesce bursts within a fixed window instead of cancelling on every
+        // delta so sustained multi-host traffic never starves Watch updates.
+        guard onStateChange != nil, stateChangeDebounceTask == nil else { return }
+        let delay = stateChangeDebounce
+        stateChangeDebounceTask = Task { @MainActor [weak self] in
+            if delay > .zero {
+                try? await Task.sleep(for: delay)
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.stateChangeDebounceTask = nil
+            self.onStateChange?(self)
+        }
     }
 
     private func markSettled(_ id: UUID) {
         settledHosts.insert(id)
-        hasSettled = settledHosts.count == hosts.count
+        let nextSettled = settledHosts.count == hosts.count
+        if hasSettled != nextSettled { hasSettled = nextSettled }
     }
 
-    /// Sleeping rows only need to be roughly current.
-    private func saveSnapshot(of host: Host) {
+    /// Sleeping rows only need to be roughly current; v3 resume seeds are also
+    /// persisted so cold launches and foreground resumes skip full re-downloads.
+    private func saveSnapshot(
+        of host: Host,
+        wireRows: [WorktreePanes] = [],
+        wireSidebar: SidebarSnapshot? = nil,
+        revision: String? = nil
+    ) {
+        let resumeSeed: PanesStateResumeSeed? = revision.map {
+            PanesStateResumeSeed(
+                revision: $0,
+                rows: wireRows,
+                sidebar: PanesStateV3Snapshot.strippingResources(from: wireSidebar)
+            )
+        }
+        if let resumeSeed, let device = host.remoteDeviceID {
+            coordinator?.recordResumeSeed(resumeSeed, for: device)
+        }
         guard Date().timeIntervalSince(savedAt[host.id] ?? .distantPast) > 30 else { return }
         savedAt[host.id] = Date()
         // A host signs its wake details when dialed, so check them again here.
         let isWakeable = coordinator?.hasWakeAddresses(host) ?? false
-        updateState { $0.setWakeable(isWakeable, for: host.id) }
-        guard isWakeable, let device = host.remoteDeviceID, let snapshot = state.snapshot(of: host.id) else { return }
+        updateStateIfChanged { $0.setWakeableIfChanged(isWakeable, for: host.id) }
+        guard let device = host.remoteDeviceID else { return }
         let cache = cache
-        Task.detached(priority: .utility) {
-            try? cache.save(hostID: device, projects: snapshot.projects,
-                            rows: snapshot.rows.filter { ($0.origin?.relayDepth ?? 0) == 0 })
+        if isWakeable, let snapshot = state.snapshot(of: host.id) {
+            let localRows = snapshot.rows.filter { ($0.origin?.relayDepth ?? 0) == 0 }
+            let projects = snapshot.projects
+            Task.detached(priority: .utility) {
+                try? cache.save(hostID: device, projects: projects, rows: localRows, resumeState: resumeSeed)
+            }
+        } else if let resumeSeed {
+            Task.detached(priority: .utility) {
+                try? cache.saveResumeState(resumeSeed, for: device)
+            }
         }
     }
 
     public func host(id: UUID?) -> Host? { hosts.first { $0.id == id } }
 
+    public static func detailCacheKey(hostID: UUID, worktreePath: String) -> String {
+        "\(hostID.uuidString)\u{0}\(worktreePath)"
+    }
+
+    public func hydrated(_ row: WorktreePanes, on hostID: UUID) -> WorktreePanes {
+        worktreeDetails.hydrated(row, key: Self.detailCacheKey(hostID: hostID, worktreePath: row.path))
+    }
+
+    public func ensureDetailLoaded(for row: WorktreePanes, on host: Host) async {
+        guard let coordinator else { return }
+        let key = Self.detailCacheKey(hostID: host.id, worktreePath: row.path)
+        await worktreeDetails.ensureLoaded(for: row, key: key) { worktreeID, knownRevision in
+            guard let response = try? await coordinator.sendWorktreeManagement(
+                .worktreeDetail(worktreeID: worktreeID, knownRevision: knownRevision),
+                to: host,
+                wake: .never
+            ), case .worktreeDetail(let result) = response else { return nil }
+            return result
+        }
+    }
+
     private func apply(_ rows: [WorktreePanes], projects: [SidebarProject], from hostID: UUID) {
-        updateState { $0.apply(rows: rows, projects: projects, from: hostID) }
+        updateStateIfChanged { $0.applyIfChanged(rows: rows, projects: projects, from: hostID) }
         if activationSeed?.hostID == hostID, activationSeed?.awaitsFrame == true {
             activationSeed?.awaitsFrame = false
         }
     }
 
     func selectionFrame(for hostID: UUID?) -> SelectionFrame? {
-        guard let hostID, state.isLive(hostID) else { return nil }
+        guard let hostID, isLive(hostID) else { return nil }
         let seed = activationSeed?.hostID == hostID ? activationSeed : nil
         guard seed?.awaitsFrame != true else { return nil }
         return SelectionFrame(hostID: hostID, rows: state.presentedRows(of: hostID), afterSeed: seed?.id)
@@ -236,9 +375,12 @@ public final class MultiHostFeed {
     /// An interaction needs this host. True once its live rows have arrived.
     public func wake(_ host: Host) async -> Bool {
         guard let coordinator, await coordinator.connection(for: host, wake: .now) != nil else { return false }
-        for _ in 0..<50 {
-            if state.isLive(host.id) { return true }
-            try? await Task.sleep(for: .milliseconds(200))
+        coordinator.wakeWorktreeUpdates(for: host.id)
+        if state.isLive(host.id) { return true }
+        if let rows = try? await coordinator.worktreePanes(for: host, wake: .now) {
+            let frame = await coordinator.navigationSnapshot(for: host, matching: rows) ?? .snapshot(rows)
+            guard !Task.isCancelled, let currentHost = self.host(id: host.id) else { return false }
+            receive(.frame(frame), from: currentHost)
         }
         return state.isLive(host.id)
     }

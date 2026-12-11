@@ -46,9 +46,17 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
     private var surface: ghostty_surface_t?
     private var receiveTask: Task<Void, Never>?
     private typealias Outbound = @Sendable (WebSocketClient) async -> Void
+    /// Ownership-scoped outbound queue (PTY input + ownerResize), cancelled on
+    /// ownership loss (`TERM-12.80`) as well as close.
     private var sendTask: Task<Void, Never>?
     private var sendQueue: [Outbound] = []
     private var sendGeneration: UInt64 = 0
+    /// Lifecycle-scoped control queue (hello, visibility, checkpoint recovery),
+    /// cancelled only on `close()` so ownership loss never drops visibility or
+    /// fast-resume checkpoint recovery frames.
+    private var controlTask: Task<Void, Never>?
+    private var controlQueue: [Outbound] = []
+    private var controlGeneration: UInt64 = 0
     private struct InputDepth {
         var user = 0
         var programmatic = 0
@@ -58,7 +66,14 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
     private var userdataPointer: UnsafeMutableRawPointer?
     private var currentGridSize: () -> (cols: UInt16, rows: UInt16)? = { nil }
     private var requestRefresh: () -> Void
-    private let displayClientID = DisplayClientID(UUID().uuidString)
+    private let displayClientID: DisplayClientID
+    private let initialVisibility: TerminalVisibility
+    private var desiredVisibility: TerminalVisibility
+    private var lastSentVisibility: TerminalVisibility?
+    private var streamIncarnation: UInt64 = 0
+    private var streamMutationEpoch: UInt64 = 0
+    private var streamSeq: UInt64 = 0
+    private var hasInstalledCheckpoint = false
     private var ownershipSnapshot: DisplayOwnershipSnapshot?
     private var ownershipLost: (() -> Void)?
 
@@ -76,6 +91,11 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
     }
     private var takeover = Takeover.idle
     private var takeoverTimeout: Task<Void, Never>?
+    private var lastOwnerResizeSentAt: ContinuousClock.Instant?
+    private var pendingCoalescedResize: (epoch: UInt64, cols: UInt16, rows: UInt16)?
+    private var resizeCoalesceToken: UUID?
+    private var resizeCoalesceTask: Task<Void, Never>?
+    private static let resizeCoalesceInterval: Duration = .milliseconds(75)
     private var didReportUnexpectedClose = false
     private var surfaceAccess: MacPagedSurface?
     private var attachmentGrid: DisplayGrid?
@@ -98,6 +118,8 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
 
     init(
         client: WebSocketClient,
+        displayClientID: DisplayClientID = DisplayClientID(UUID().uuidString),
+        initialVisibility: TerminalVisibility = .visible,
         writeBuffer: @escaping SurfaceWriteBuffer = { surface, data in
             RemoteTerminalSurfaceBackend.defaultWriteBuffer(surface: surface, data: data)
         },
@@ -109,6 +131,9 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
     ) {
         self.pagedRendererFactory = pagedRendererFactory
         self.client = client
+        self.displayClientID = displayClientID
+        self.initialVisibility = initialVisibility
+        self.desiredVisibility = initialVisibility
         self.writeBuffer = writeBuffer
         self.requestRefresh = requestRefresh
         self.onUnexpectedClose = onUnexpectedClose
@@ -119,16 +144,31 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
 
     convenience init(
         client: WebSocketClient,
+        displayClientID: DisplayClientID = DisplayClientID(UUID().uuidString),
+        initialVisibility: TerminalVisibility = .visible,
         writeBuffer: @escaping (Data) -> Void,
         requestRefresh: @escaping () -> Void = {},
         onUnexpectedClose: @escaping () -> Void = {}
     ) {
         self.init(
             client: client,
+            displayClientID: displayClientID,
+            initialVisibility: initialVisibility,
             writeBuffer: { _, data in writeBuffer(data) },
             requestRefresh: requestRefresh,
             onUnexpectedClose: onUnexpectedClose
         )
+    }
+
+    var currentResumeCursor: TerminalResumeCursor? {
+        lock.withLock {
+            guard streamIncarnation != 0 else { return nil }
+            return TerminalResumeCursor(
+                incarnation: streamIncarnation,
+                mutationEpoch: streamMutationEpoch,
+                lastSeq: streamSeq
+            )
+        }
     }
 
     deinit {
@@ -166,16 +206,29 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             throw Error.closed
         }
         if client.supportsWebControlTextFrames {
-            enqueueOutboundLocked { [displayClientID] client in
-                await client.sendHello(
-                    clientID: displayClientID,
-                    kind: .mac,
-                    role: .interactive,
-                    visible: true,
-                    cols: Int(grid.cols),
-                    rows: Int(grid.rows)
-                )
+            let visibility = desiredVisibility
+            if !client.didBundleHello {
+                enqueueControlLocked { [displayClientID] client in
+                    await client.sendHello(
+                        clientID: displayClientID,
+                        kind: .mac,
+                        role: .interactive,
+                        visible: visibility == .visible,
+                        cols: Int(grid.cols),
+                        rows: Int(grid.rows)
+                    )
+                }
+                if visibility != .visible || visibility != initialVisibility {
+                    enqueueControlLocked { client in
+                        await client.sendVisibility(visibility)
+                    }
+                }
+            } else if visibility != initialVisibility {
+                enqueueControlLocked { client in
+                    await client.sendVisibility(visibility)
+                }
             }
+            lastSentVisibility = visibility
         }
         receiveTask = Task { [weak self] in
             guard let self else { return }
@@ -239,24 +292,45 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
     }
 
     func close() {
+        _ = closeInternal(pauseForFastResume: false)
+    }
+
+    /// Snapshots the latest `(incarnation, mutationEpoch, seq)` stream cursor
+    /// and tears down the transport via `closeAfterPause()` so the host can
+    /// park the warm stream for fast reattachment.
+    func closeForFastResume() -> TerminalResumeCursor? {
+        closeInternal(pauseForFastResume: true)
+    }
+
+    private func closeInternal(pauseForFastResume: Bool) -> TerminalResumeCursor? {
         let task: Task<Void, Never>?
+        let cursor: TerminalResumeCursor?
         lock.lock()
         if case .closed = lifecycle {
             let access = surfaceAccess
             lock.unlock()
             access?.close()
-            return
+            return nil
         }
+        cursor = pauseForFastResume && streamIncarnation != 0
+            ? TerminalResumeCursor(
+                incarnation: streamIncarnation,
+                mutationEpoch: streamMutationEpoch,
+                lastSeq: streamSeq
+            )
+            : nil
         lifecycle = .closed
         surface = nil
         let surfaceAccess = self.surfaceAccess
         task = receiveTask
         receiveTask = nil
         cancelOutboundLocked()
+        cancelControlLocked()
         clearPendingInputLocked()
         let nativeInput = pendingNativeInput
         pendingNativeInput.removeAll()
         ownershipSnapshot = nil
+        lastSentVisibility = nil
         lock.unlock()
 
         if !nativeInput.isEmpty {
@@ -264,7 +338,12 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         }
         task?.cancel()
         surfaceAccess?.close()
-        client.close()
+        if pauseForFastResume && client.supportsWebControlTextFrames {
+            client.closeAfterPause()
+        } else {
+            client.close()
+        }
+        return cursor
     }
 
     func surfaceWasFreed() {
@@ -322,21 +401,109 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         sendTask?.cancel()
         sendTask = nil
         sendQueue.removeAll()
+        resizeCoalesceTask?.cancel()
+        resizeCoalesceTask = nil
+        resizeCoalesceToken = nil
+        pendingCoalescedResize = nil
+    }
+
+    private func enqueueControlLocked(_ operation: @escaping Outbound) {
+        guard lifecycle != .closed else { return }
+        controlQueue.append(operation)
+        guard controlTask == nil else { return }
+
+        let generation = controlGeneration
+        let client = client
+        controlTask = Task { [weak self] in
+            while let batch = self?.nextControlBatch(generation: generation) {
+                for operation in batch {
+                    guard !Task.isCancelled else { return }
+                    await operation(client)
+                }
+            }
+        }
+    }
+
+    private func nextControlBatch(generation: UInt64) -> [Outbound]? {
+        lock.withLock {
+            guard controlGeneration == generation else { return nil }
+            guard !controlQueue.isEmpty else {
+                controlTask = nil
+                return nil
+            }
+            let batch = controlQueue
+            controlQueue.removeAll(keepingCapacity: true)
+            return batch
+        }
+    }
+
+    private func cancelControlLocked() {
+        controlGeneration &+= 1
+        controlTask?.cancel()
+        controlTask = nil
+        controlQueue.removeAll()
     }
 
     private func receiveResize(cols: UInt16, rows: UInt16) {
         lock.withLock {
             guard lifecycle != .closed, !isRestoringGridLocked, !applyingOwnerPresentation else { return }
             if client.supportsWebControlTextFrames {
-                if isOwnerLocked, let snapshot = ownershipSnapshot,
-                   snapshot.grid.cols != cols || snapshot.grid.rows != rows {
-                    enqueueOwnerResizeLocked(epoch: snapshot.epoch, cols: cols, rows: rows)
+                if isOwnerLocked, let snapshot = ownershipSnapshot {
+                    if snapshot.grid.cols == cols && snapshot.grid.rows == rows {
+                        resizeCoalesceTask?.cancel()
+                        resizeCoalesceTask = nil
+                        resizeCoalesceToken = nil
+                        pendingCoalescedResize = nil
+                        return
+                    }
+                    let now = ContinuousClock.now
+                    if let last = lastOwnerResizeSentAt, now - last < Self.resizeCoalesceInterval {
+                        pendingCoalescedResize = (snapshot.epoch, cols, rows)
+                        if resizeCoalesceTask == nil {
+                            let delay = Self.resizeCoalesceInterval - (now - last)
+                            let token = UUID()
+                            resizeCoalesceToken = token
+                            resizeCoalesceTask = Task { [weak self] in
+                                do {
+                                    try await Task.sleep(for: delay)
+                                } catch {
+                                    return
+                                }
+                                self?.flushCoalescedResize(token: token)
+                            }
+                        }
+                    } else {
+                        lastOwnerResizeSentAt = now
+                        pendingCoalescedResize = nil
+                        resizeCoalesceTask?.cancel()
+                        resizeCoalesceTask = nil
+                        resizeCoalesceToken = nil
+                        enqueueOwnerResizeLocked(epoch: snapshot.epoch, cols: cols, rows: rows)
+                    }
                 }
             } else {
                 enqueueOutboundLocked { client in
                     await client.resize(cols: Int(cols), rows: Int(rows))
                 }
             }
+        }
+    }
+
+    private func flushCoalescedResize(token: UUID) {
+        lock.withLock {
+            guard resizeCoalesceToken == token else { return }
+            resizeCoalesceTask = nil
+            resizeCoalesceToken = nil
+            guard lifecycle != .closed, !isRestoringGridLocked, !applyingOwnerPresentation,
+                  isOwnerLocked, let pending = pendingCoalescedResize,
+                  let snapshot = ownershipSnapshot, snapshot.epoch == pending.epoch else {
+                pendingCoalescedResize = nil
+                return
+            }
+            pendingCoalescedResize = nil
+            guard snapshot.grid.cols != pending.cols || snapshot.grid.rows != pending.rows else { return }
+            lastOwnerResizeSentAt = .now
+            enqueueOwnerResizeLocked(epoch: pending.epoch, cols: pending.cols, rows: pending.rows)
         }
     }
 
@@ -347,12 +514,13 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
                 try Task.checkCancellation()
                 switch frame {
                 case .binary(let data) where !data.isEmpty:
+                    lock.withLock { streamSeq &+= UInt64(data.count) }
                     deliver(data, to: surface)
                 case .text(let text):
                     await handleTextFrame(text)
                 case .binary:
                     break
-                case .paged:
+                case .paged, .rawPaged:
                     throw PagedTerminalEnvelope.Error.invalid
                 }
             } catch {
@@ -362,47 +530,84 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         }
     }
 
-    @MainActor
+    /// Runs off `@MainActor` (matching `MacPagedZmxSession` / `PERF-1.33`) so
+    /// live `.binary` output writes straight to `native.writeAndWait` without
+    /// waiting for a main-actor turn; only checkpoints, grids, pages, and text
+    /// control frames hop to `@MainActor`.
     private func receivePagedLoop() async {
         guard let native = lock.withLock({ surfaceAccess }) else { return }
-        let prepare: (DisplayGrid?) -> Void = { [weak self] grid in
-            guard let self else { return }
-            self.lock.withLock {
-                self.attachmentGrid = grid
-                if grid != nil {
-                    self.awaitingInitialCheckpoint = false
+        let attachment: MacPagedAttachment = await MainActor.run {
+            let prepare: (DisplayGrid?) -> Void = { [weak self] grid in
+                guard let self else { return }
+                self.lock.withLock {
+                    self.attachmentGrid = grid
+                    if grid != nil {
+                        self.awaitingInitialCheckpoint = false
+                    }
                 }
+                self.updatePagedPresentation(synchronizeOwner: grid == nil)
             }
-            self.updatePagedPresentation(synchronizeOwner: grid == nil)
+            let renderer = self.pagedRendererFactory(native, prepare)
+            let attachment = MacPagedAttachment(
+                renderer: renderer,
+                historyLoading: .onDemand,
+                maxInFlightPages: self.client.supportsPipelinedPaging ? 2 : 1,
+                sourceGrid: { [weak self] grid in
+                    guard let self else { return }
+                    self.lock.withLock { self.lastPagedGrid = grid }
+                },
+                finishGrid: { prepare(nil) }
+            ) { [client = self.client] request in
+                try await client.send(.text(PagedTerminalEnvelope(request: request).encoded()))
+            }
+            self.pagedAttachment = attachment
+            self.publishPaging(attachment.coordinator)
+            return attachment
         }
-        let renderer = pagedRendererFactory(native, prepare)
-        let attachment = MacPagedAttachment(renderer: renderer, historyLoading: .onDemand, sourceGrid: { [weak self] grid in
-            guard let self else { return }
-            self.lock.withLock { self.lastPagedGrid = grid }
-        }, finishGrid: { prepare(nil) }) { [client] request in
-            try await client.send(.text(PagedTerminalEnvelope(request: request).encoded()))
-        }
-        pagedAttachment = attachment
-        publishPaging(attachment.coordinator)
-        defer { attachment.close(); pagedAttachment = nil; publishPaging(nil) }
         do {
             while !Task.isCancelled {
                 let frame = try await client.receive()
                 try Task.checkCancellation()
                 switch frame {
                 case .binary(let bytes):
-                    try await native.writeAndWait(bytes)
-                    await attachment.viewportDidChange(requestHistory: false)
+                    if !bytes.isEmpty {
+                        try await native.writeAndWait(bytes)
+                        lock.withLock { streamSeq &+= UInt64(bytes.count) }
+                    }
                 case .text(let text):
                     if let envelope = try? PagedTerminalEnvelope.parse(text), let event = envelope.event {
-                        try await attachment.handle(event)
-                    } else { handleTextFrame(text) }
+                        try await handlePagedEvent(event, on: attachment)
+                    } else {
+                        await handleTextFrame(text)
+                    }
                 case .paged(let event):
-                    try await attachment.handle(event)
+                    try await handlePagedEvent(event, on: attachment)
+                case .rawPaged(let raw):
+                    let event = try raw.decodeEvent()
+                    try await handlePagedEvent(event, on: attachment)
                 }
             }
         } catch {
             if !Task.isCancelled { reportUnexpectedClose() }
+        }
+        await MainActor.run {
+            attachment.close()
+            self.pagedAttachment = nil
+            self.publishPaging(nil)
+        }
+    }
+
+    private func handlePagedEvent(
+        _ event: PagedTerminalEvent,
+        on attachment: MacPagedAttachment
+    ) async throws {
+        try await attachment.handle(event)
+        if case .checkpoint(let checkpoint) = event {
+            lock.withLock {
+                streamIncarnation = checkpoint.incarnation
+                streamSeq = 0
+                hasInstalledCheckpoint = true
+            }
         }
     }
 
@@ -574,11 +779,51 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
 
     @MainActor
     private func handleTextFrame(_ text: String) {
-        guard let envelope = try? WebControlEnvelope.parse(Data(text.utf8)),
-              case .ownership(let snapshot) = envelope
-        else {
+        guard let envelope = try? WebControlEnvelope.parse(Data(text.utf8)) else {
             return
         }
+        switch envelope {
+        case .streamSync(let incarnation, let mutationEpoch, let seq):
+            lock.withLock {
+                guard lifecycle == .running else { return }
+                streamIncarnation = incarnation
+                streamMutationEpoch = mutationEpoch
+                streamSeq = seq
+            }
+            return
+        case .resumeAck(let incarnation, let mutationEpoch, let fromSeq, _):
+            let completeFastResume: Bool? = lock.withLock {
+                guard lifecycle == .running else { return nil }
+                streamIncarnation = incarnation
+                streamMutationEpoch = mutationEpoch
+                streamSeq = fromSeq
+                if hasInstalledCheckpoint || !client.supportsPagedHistory {
+                    awaitingInitialCheckpoint = false
+                    return true
+                }
+                // A newly created blank paged surface reclaimed a warm host
+                // stream; request a checkpoint so its screen populates immediately.
+                if let encoded = try? PagedTerminalEnvelope(request: .checkpoint).encoded() {
+                    enqueueControlLocked { client in
+                        try? await client.send(.text(encoded))
+                    }
+                }
+                return false
+            }
+            if completeFastResume == true {
+                pagedAttachment?.coordinator.completeFastResume()
+                updatePagedPresentation(synchronizeOwner: client.supportsPagedHistory)
+            }
+            return
+        case .ownership(let snapshot):
+            handleOwnershipSnapshot(snapshot)
+        case .hello, .takeControl, .ownerResize, .resize, .grid, .imagePaste, .visibility, .pause, .resume:
+            return
+        }
+    }
+
+    @MainActor
+    private func handleOwnershipSnapshot(_ snapshot: DisplayOwnershipSnapshot) {
 
         var nativeInput: [@MainActor (Bool) -> Void] = []
         var allowNativeInput = false
@@ -725,6 +970,19 @@ extension RemoteTerminalSurfaceBackend: SurfaceHandleZmxBackend {
 
     var followerDisplayGrid: DisplayGrid? {
         lock.withLock { isOwnerLocked ? nil : lastPagedGrid ?? ownershipSnapshot?.grid }
+    }
+
+    func setRendererVisible(_ visible: Bool) {
+        let mode: TerminalVisibility = visible ? .visible : .hidden
+        lock.withLock {
+            desiredVisibility = mode
+            guard client.supportsWebControlTextFrames, lifecycle == .running else { return }
+            guard lastSentVisibility != mode else { return }
+            lastSentVisibility = mode
+            enqueueControlLocked { client in
+                await client.sendVisibility(mode)
+            }
+        }
     }
 
     func markLayoutSettled() {

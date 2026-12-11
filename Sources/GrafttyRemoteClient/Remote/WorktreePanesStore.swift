@@ -34,9 +34,18 @@ public actor WorktreePanesStore {
     }
     public private(set) var current: [WorktreePanes] = []
     public private(set) var sidebar: SidebarSnapshot?
+    public private(set) var currentRevision: String?
     public private(set) var resourceObservation: HostResourceObservation?
     public var currentSnapshot: PanesStateMessage? {
-        hasReceivedSnapshot ? .snapshot(current, sidebar: sidebar) : nil
+        hasReceivedSnapshot ? .snapshot(current, sidebar: sidebar, revision: currentRevision) : nil
+    }
+    public var currentResumeSeed: PanesStateResumeSeed? {
+        guard hasReceivedSnapshot, let revision = currentRevision else { return nil }
+        return PanesStateResumeSeed(
+            revision: revision,
+            rows: current,
+            sidebar: PanesStateV3Snapshot.strippingResources(from: sidebar)
+        )
     }
 
     /// Rows and metadata from one actor read, excluding a closed feed's cache.
@@ -109,6 +118,39 @@ public actor WorktreePanesStore {
         await driver.shutdown()
     }
 
+    public var supportsKeepalive: Bool {
+        (driver as? PanesStateKeepaliveSupporting)?.supportsKeepalive ?? false
+    }
+
+    /// Updates directly-connected peer device IDs on a live `panes-state-v3`
+    /// subscription so intermediary hosts omit or restore relayed rows.
+    public func updateDirectDeviceIDs(_ ids: [RemoteDeviceID]) async {
+        guard case .closed = connectionState else {
+            await (driver as? PanesStateV3SessionControlling)?.updateDirectDeviceIDs(ids)
+            return
+        }
+    }
+
+    func ping(deadline: ReplyDeadline) async throws {
+        guard let keepalive = driver as? PanesStateKeepaliveSupporting else {
+            throw PanesStateChannelClient.ClientError.subsystemRejected
+        }
+        try await keepalive.ping(deadline: deadline)
+    }
+
+    /// Applies a lightweight resource-only sample without republishing `[WorktreePanes]`.
+    public func applyResources(_ sample: HostResourceSnapshot, receivedAt: Date = Date()) {
+        guard case .closed = connectionState else {
+            guard sample.isValid else { return }
+            sidebar?.hostResources = sample
+            if sample.sampledAt <= receivedAt.timeIntervalSince1970 + 5,
+               resourceObservation.map({ sample.sampledAt > $0.sample.sampledAt }) ?? true {
+                resourceObservation = HostResourceObservation(sample: sample, receivedAt: receivedAt.timeIntervalSince1970)
+            }
+            return
+        }
+    }
+
     /// Called by the channel driver's `onSnapshot` callback when a new
     /// snapshot arrives. Wired up by whoever constructs the driver +
     /// store (see Task 12 for production wiring; tests inject directly).
@@ -116,6 +158,7 @@ public actor WorktreePanesStore {
         // The channel's serial drain awaits this callback before decoding the
         // next frame, so these metadata and rows belong to the same frame.
         self.sidebar = (driver as? SidebarSnapshotProviding)?.sidebarSnapshot
+        self.currentRevision = (driver as? PanesStateRevisionProviding)?.currentRevision
         if case .closed = connectionState {
             clearResources()
         } else if let sample = sidebar?.hostResources, sample.isValid {
@@ -127,7 +170,7 @@ public actor WorktreePanesStore {
         } else { clearResources() }
         self.current = snapshot
         self.hasReceivedSnapshot = true
-        frames.publish(.snapshot(snapshot, sidebar: sidebar))
+        frames.publish(.snapshot(snapshot, sidebar: sidebar, revision: currentRevision))
     }
 
     /// Suspends until the first snapshot is applied or the channel closes,
@@ -222,3 +265,24 @@ public protocol SidebarSnapshotProviding: Sendable {
     var sidebarSnapshot: SidebarSnapshot? { get }
 }
 extension PanesStateChannelClient: SidebarSnapshotProviding {}
+
+public protocol PanesStateRevisionProviding: Sendable {
+    var currentRevision: String? { get }
+}
+extension PanesStateChannelClient: PanesStateRevisionProviding {}
+
+public protocol PanesStateV3SessionControlling: Sendable {
+    func updateDirectDeviceIDs(_ ids: [RemoteDeviceID]) async
+}
+extension PanesStateChannelClient: PanesStateV3SessionControlling {}
+
+public protocol PanesStateResourcesConfigurable: Sendable {
+    func setOnResources(_ onResources: @escaping PanesStateChannelClient.OnResources)
+}
+extension PanesStateChannelClient: PanesStateResourcesConfigurable {}
+
+protocol PanesStateKeepaliveSupporting: Sendable {
+    var supportsKeepalive: Bool { get }
+    func ping(deadline: ReplyDeadline) async throws
+}
+extension PanesStateChannelClient: PanesStateKeepaliveSupporting {}

@@ -7,6 +7,7 @@ import GrafttyProtocol
 struct WorktreePreviewMenu: View {
     let host: Host
     let worktree: String
+    let theme: GhosttyThemeColors
     var usesFloatingStyle = false
     var openLatest: (() -> Void)? = nil
     var latestFilename: String? = nil
@@ -63,7 +64,7 @@ struct WorktreePreviewMenu: View {
             refreshPresented()
         }
         .sheet(item: $presented, onDismiss: { refresh?.cancel() }) { item in
-            MobilePreviewCollection(urls: item.files, snapshot: item, dismiss: { presented = nil })
+            MobilePreviewCollection(urls: item.files, snapshot: item, theme: theme, dismiss: { presented = nil })
         }
         .onChange(of: scope) { _, _ in cancelDownload(); presented = nil }
         .onDisappear { cancelDownload() }

@@ -2266,6 +2266,31 @@ struct FirstLineClearanceRefreshTests {
         #expect(marks.map(\.row) == [0], "First physical rows: \(container.scrollbackRows(limit: 200)?.rows.prefix(6) ?? [])")
         #expect(marks.compactMap { model.entries[$0.id]?.text } == ["the rail isn't appearing in this codex session on iPhone"])
         #expect(surface.currentScrollbar?.offset == UInt64(savedRow))
+        #if GRAFTTY_PAGED_HISTORY
+        let state = try #require(container.scrollbackState())
+        #expect(state.historyDiscardGeneration != nil)
+        #expect(state.totalRows > rows)
+        let expectedFirstRow = String("› the rail isn't appearing in this codex".prefix(state.columns))
+        #expect(container.firstRowText() == expectedFirstRow)
+        let tail = try #require(container.scrollbackRows(fromRow: state.totalRows - 5, limit: 200))
+        #expect(tail.firstRow == state.totalRows - 5 && tail.rows.count == 5)
+        #expect(surface.currentScrollbar?.offset == UInt64(savedRow))
+        // Multi-chunk plain history read preserves ascending row order without moving the viewport.
+        let chunkSize = ScrollbackRows.plainRowChunkSize(columns: state.columns)
+        let extraLines = (0..<(chunkSize + 60)).map { String(format: "ios-row-%04d", $0) }
+        mounted.session.receive(Data(("\r\n" + extraLines.joined(separator: "\r\n")).utf8))
+        try await waitUntil("multi-chunk rows loaded") {
+            (container.scrollbackState()?.totalRows ?? 0) >= state.totalRows + extraLines.count
+        }
+        let multi = try #require(container.scrollbackRows(fromRow: 0, limit: ScrollbackMap.readLimit))
+        #expect(multi.rows.first == expectedFirstRow)
+        #expect(multi.rows.contains("ios-row-0000"))
+        #expect(multi.rows.contains(String(format: "ios-row-%04d", chunkSize + 59)))
+        #expect(surface.currentScrollbar?.offset == UInt64(savedRow))
+        // Unmounted / zero-grid container returns nil cleanly without recursing.
+        let unmounted = TerminalInputContainerView(frame: .zero)
+        #expect(unmounted.scrollbackRows(fromRow: 0, limit: 100) == nil)
+        #endif
     }
 
     @Test("@spec IOS-6.41: While a mobile terminal that reserves space for top chrome is in a window and has no scrollback, the application shall poll its viewport for first-line clearance at most four times per second; while it has scrollback, the application shall not poll its viewport for that check.")

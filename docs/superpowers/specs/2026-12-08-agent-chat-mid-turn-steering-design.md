@@ -91,7 +91,7 @@ Preserve full backward compatibility with older Mac hosts and Mobile clients via
   - If `submission.mode == .steer` and `turnState == .active`:
     - Call `SendUserCascadeMessage` with `["cascadeId": conversationID, "items": [["text": submission.text]], "clientMessageId": submission.submissionID]` (marking `submissionID` as steered).
     - If `AntigravityAgentClientError.http` refuses the mid-run call (server busy / conflict), fall back cleanly to enqueueing in `feed` and return `.accepted` so the user's redirect is preserved and delivered automatically as soon as the cascade settles.
-  - Legacy `submission.mode == nil`: preserve existing `AGENT-6.213` behavior (reject `.busy` when active) — update `AGENT-6.213` if needed or add new spec `AGENT-6.244` for explicit `.steer`/`.queue` modes so backward compatibility is explicit!
+  - Legacy `submission.mode == nil`: preserve existing `AGENT-6.213` behavior (reject `.busy` when active) — update `AGENT-6.213` if needed or add new spec `AGENT-6.251` for explicit `.steer`/`.queue` modes so backward compatibility is explicit!
 - `interrupt()`:
   - Require `turnState == .active` (or `.waitingOnRequest`).
   - Call `CancelCascadeInvocation` with `["cascadeId": conversationID]`; return `true` on success, `false` on error.
@@ -173,20 +173,20 @@ Update the single-source `graftty-preview` skill (`Sources/GrafttyKit/AgentPlugi
 
 Promote/write each `@spec` as a Swift Testing `@Test` (Linux-compatible in `GrafttyKitTests` / `GrafttyProtocolTests` / `GrafttyCommandUITests` — never add to `linuxPendingKitTests`!), implement, and regenerate `SPECS.md` via `scripts/generate-specs.py`:
 
-- **AGENT-6.240** When a viewer without the `midTurnSteering` feature attaches to Agent Chat, the application shall omit queued messages from snapshots and skip queued-message update events.
-- **AGENT-6.241** When a viewer submits a queued message while a turn is active, the host shall store it in the shared session queue, broadcast the updated queue to every `midTurnSteering` viewer, and automatically submit the head queued message once the turn returns to idle with no pending requests.
-- **AGENT-6.242** When a viewer cancels, edits, or promotes a queued Chat message, the host shall update the shared queue for all viewers and, on promotion, immediately submit that message as a mid-turn steer.
-- **AGENT-6.243** When a viewer sends a mid-turn steer to an active Codex Chat tab, the application shall send `turn/steer` with the active turn's `expectedTurnId`, retry once with `turn/start` if the turn completed in flight, and send `turn/interrupt` on Stop.
-- **AGENT-6.244** When a viewer sends a mid-turn steer to an active Antigravity Chat tab, the application shall call `SendUserCascadeMessage` (falling back to the host queue if refused while busy), and call `CancelCascadeInvocation` on Stop.
-- **AGENT-6.245** When a viewer sends a mid-turn steer to a busy Claude Chat tab, the application shall paste and submit only if the session is busy (never waiting on a dialog) and the terminal input box is readable and matches the expected draft, otherwise enqueueing safely until idle; Stop shall send Escape only while busy.
-- **AGENT-6.246** While a Chat turn is active, `AgentChatModel` shall keep sending enabled, clear the draft optimistically on Steer or Queue (restoring it on rejection), pull the last queued message into an empty draft on edit, and mark echoed mid-turn steers for inline display.
-- **AGENT-6.247** When Graftty prepares provider plugins, the bundled `graftty-preview` skill for both providers shall instruct agents to maintain a task-tailored, live-reloading HTML visual progress view during multi-step builds by updating the same previewed file as milestones land and showing how the architecture and plan evolved.
+- **AGENT-6.247** When a viewer without the `midTurnSteering` feature attaches to Agent Chat, the application shall omit queued messages from snapshots and skip queued-message update events.
+- **AGENT-6.248** When a viewer submits a queued message while a turn is active, the host shall store it in the shared session queue, broadcast the updated queue to every `midTurnSteering` viewer, and automatically submit the head queued message once the turn returns to idle with no pending requests.
+- **AGENT-6.249** When a viewer cancels, edits, or promotes a queued Chat message, the host shall update the shared queue for all viewers and, on promotion, immediately submit that message as a mid-turn steer.
+- **AGENT-6.250** When a viewer sends a mid-turn steer to an active Codex Chat tab, the application shall send `turn/steer` with the active turn's `expectedTurnId`, retry once with `turn/start` if the turn completed in flight, and send `turn/interrupt` on Stop.
+- **AGENT-6.251** When a viewer sends a mid-turn steer to an active Antigravity Chat tab, the application shall call `SendUserCascadeMessage` (falling back to the host queue if refused while busy), and call `CancelCascadeInvocation` on Stop.
+- **AGENT-6.252** When a viewer sends a mid-turn steer to a busy Claude Chat tab, the application shall paste and submit only if the session is busy (never waiting on a dialog) and the terminal input box is readable and matches the expected draft, otherwise enqueueing safely until idle; Stop shall send Escape only while busy.
+- **AGENT-6.253** While a Chat turn is active, `AgentChatModel` shall keep sending enabled, clear the draft optimistically on Steer or Queue (restoring it on rejection), pull the last queued message into an empty draft on edit, and mark echoed mid-turn steers for inline display.
+- **AGENT-6.254** When Graftty prepares provider plugins, the bundled `graftty-preview` skill for both providers shall instruct agents to maintain a task-tailored, live-reloading HTML visual progress view during multi-step builds by updating the same previewed file as milestones land and showing how the architecture and plan evolved.
 
 ---
 
 ## Verification Plan
 
-1. Write failing Swift Testing `@spec` tests first (RED) for `AGENT-6.240`–`AGENT-6.247` across:
+1. Write failing Swift Testing `@spec` tests first (RED) for `AGENT-6.247`–`AGENT-6.254` across:
    - `Tests/GrafttyProtocolTests/AgentChatTranscriptTests.swift`
    - `Tests/GrafttyKitTests/AgentChat/AgentChatBroadcasterTests.swift`
    - `Tests/GrafttyKitTests/AgentChat/AgentChatHostTests.swift`

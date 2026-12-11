@@ -302,7 +302,7 @@ struct AgentChatModelTests {
         #expect(model.draft.utf8.elementsEqual(edited.utf8))
     }
 
-    @Test("@spec AGENT-6.246: While a Chat turn is active, AgentChatModel shall keep sending enabled, clear the draft optimistically on Steer or Queue, restore it on rejection, pull the last queued message into an empty draft on edit, and mark echoed mid-turn steers for inline display.")
+    @Test("@spec AGENT-6.253: While a Chat turn is active, AgentChatModel shall keep sending enabled, clear the draft optimistically on Steer or Queue, restore it on rejection, pull the last queued message into an empty draft on edit, and mark echoed mid-turn steers for inline display.")
     func workingComposerClearsImmediatelyAndRestoresARejectedDraft() async {
         let queued = ["first", "last"].map {
             AgentChatQueuedMessage(submissionID: $0, text: "Queued " + $0, createdAt: Date())

@@ -53,10 +53,13 @@ final class FrameRelay: ChannelInboundHandler, @unchecked Sendable {
 }
 
 /// Installs `SSHChannelDataCodec` → length-prefixed decoder → prepender →
-/// `relay` (→ `ack`) on a freshly opened subsystem child channel.
+/// (optional `CompressedFrameCodec`) → `relay` (→ `ack`) on a freshly opened
+/// subsystem child channel.
 func installSubsystemPipeline(
     on child: Channel,
     maximumBufferSize: Int?,
+    compressed: Bool = false,
+    maxDecompressedBytes: Int = WireCompression.defaultMaximumOutputBytes,
     relay: FrameRelay,
     ack: SubsystemAckRelay?
 ) throws {
@@ -66,6 +69,9 @@ func installSubsystemPipeline(
     try pipeline.addHandler(SSHChannelDataCodec())
     try pipeline.addHandler(LengthPrefixedFraming.makeFrameDecoder(maximumBufferSize: maximumBufferSize))
     try pipeline.addHandler(LengthPrefixedFraming.makeFramePrepender())
+    if compressed {
+        try pipeline.addHandler(CompressedFrameCodec(maxDecompressedBytes: maxDecompressedBytes))
+    }
     try pipeline.addHandler(relay)
     if let ack { try pipeline.addHandler(ack) }
 }
@@ -101,6 +107,8 @@ final class SubsystemChannel: @unchecked Sendable {
     private let parentHandler: NIOSSHHandler
     private let subsystem: String
     private let maximumBufferSize: Int?
+    private let compressed: Bool
+    private let maxDecompressedBytes: Int
     private let reply: Reply
     private let childOpenTimeout: Duration
     private let closeParentOnOpenTimeout: Bool
@@ -113,6 +121,8 @@ final class SubsystemChannel: @unchecked Sendable {
         parentHandler: NIOSSHHandler,
         subsystem: String,
         maximumBufferSize: Int? = nil,
+        compressed: Bool = false,
+        maxDecompressedBytes: Int = WireCompression.defaultMaximumOutputBytes,
         childOpenTimeout: Duration = RemoteLinkDeadlines.childChannelOpen,
         closeParentOnOpenTimeout: Bool = true,
         reply: Reply,
@@ -122,6 +132,8 @@ final class SubsystemChannel: @unchecked Sendable {
         self.parentHandler = parentHandler
         self.subsystem = subsystem
         self.maximumBufferSize = maximumBufferSize
+        self.compressed = compressed
+        self.maxDecompressedBytes = maxDecompressedBytes
         self.reply = reply
         self.childOpenTimeout = childOpenTimeout
         self.closeParentOnOpenTimeout = closeParentOnOpenTimeout
@@ -169,11 +181,13 @@ final class SubsystemChannel: @unchecked Sendable {
                 parentHandler: parentHandler,
                 timeout: childOpenTimeout,
                 closeParentOnTimeout: closeParentOnOpenTimeout
-            ) { [maximumBufferSize, errors] child, _ in
+            ) { [maximumBufferSize, compressed, maxDecompressedBytes, errors] child, _ in
                 child.eventLoop.makeCompletedFuture {
                     try installSubsystemPipeline(
                         on: child,
                         maximumBufferSize: maximumBufferSize,
+                        compressed: compressed,
+                        maxDecompressedBytes: maxDecompressedBytes,
                         relay: FrameRelay(onFrame: onFrame, onError: onError),
                         ack: waiter.map {
                             SubsystemAckRelay(waiter: $0, rejected: errors.rejected, closed: errors.closed)
@@ -271,6 +285,8 @@ final class SubsystemRPCChannel<Request: Encodable & Sendable, Response: Sendabl
         parentHandler: NIOSSHHandler,
         subsystem: String,
         maximumBufferSize: Int? = nil,
+        compressed: Bool = false,
+        maxDecompressedBytes: Int = WireCompression.defaultMaximumOutputBytes,
         reply: SubsystemChannel.Reply,
         policy: Policy,
         errors: SubsystemErrors,
@@ -282,6 +298,8 @@ final class SubsystemRPCChannel<Request: Encodable & Sendable, Response: Sendabl
             parentHandler: parentHandler,
             subsystem: subsystem,
             maximumBufferSize: maximumBufferSize,
+            compressed: compressed,
+            maxDecompressedBytes: maxDecompressedBytes,
             reply: reply,
             errors: errors
         )

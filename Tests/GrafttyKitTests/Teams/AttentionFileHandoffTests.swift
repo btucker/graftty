@@ -5,6 +5,40 @@ import GrafttyProtocol
 
 @Suite("Attention file handoff")
 struct AttentionFileHandoffTests {
+    @Test("@spec AGENT-3.55: When the application reads an Attention event, report, or context snapshot, it shall accept only a bounded regular file opened beneath its private handoff directory.")
+    func rejectsLinkedAndOversizedHandoffFiles() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let files = FileManager.default
+        defer { try? files.removeItem(at: root) }
+        let handoff = AttentionFileHandoff(rootDirectory: root)
+        let recap = AttentionRecap(title: "Review", completed: "Ready", next: "Check", emoji: "🔒")
+        try handoff.publish(recap, worktree: "/repo", agentID: "agent")
+        #expect(handoff.publishedReport(worktree: "/repo", agentID: "agent")?.recap == recap)
+
+        let entries = try files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        let report = try #require(entries.first { $0.lastPathComponent.hasPrefix("report-") })
+        let original = root.appendingPathComponent("saved-report")
+        try files.moveItem(at: report, to: original)
+        try files.createSymbolicLink(at: report, withDestinationURL: original)
+        #expect(handoff.publishedReport(worktree: "/repo", agentID: "agent") == nil)
+
+        let oversized = root.appendingPathComponent("recap-oversized.json")
+        try Data(count: 131_073).write(to: oversized)
+        let unrelatedDirectory = root.appendingPathComponent("recap-directory.json")
+        try files.createDirectory(at: unrelatedDirectory, withIntermediateDirectories: false)
+        #expect(try handoff.consumeActivities { _ in } == 1)
+        #expect(!handoff.hasPendingEventFiles())
+
+        try handoff.publishContext(nil, worktree: "/repo", emoji: "🔒")
+        let context = handoff.contextURL(worktree: "/repo")
+        let savedContext = root.appendingPathComponent("saved-context")
+        try files.moveItem(at: context, to: savedContext)
+        try files.createSymbolicLink(at: context, withDestinationURL: savedContext)
+        #expect(throws: AttentionFileHandoffError.self) {
+            try handoff.context(worktree: "/repo")
+        }
+    }
+
     @Test func completionSurvivesAcknowledgingAnOlderResponse() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -346,6 +380,50 @@ struct AttentionFileHandoffTests {
         #expect(observed.wait(timeout: .now() + 5) == .success)
     }
 
+    @Test func observerDoesNotSelfTriggerOnContextPublishOrEventRemoval() async throws {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0
+            func increment() { lock.withLock { count += 1 } }
+            var value: Int { lock.withLock { count } }
+        }
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("graftty-attention-no-self-trigger-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let handoff = AttentionFileHandoff(rootDirectory: root)
+        let triggers = Counter()
+        let observer = AttentionFileHandoffObserver(handoff: handoff, debounceDelay: .milliseconds(30))
+        defer { observer.stop() }
+
+        try observer.start {
+            triggers.increment()
+        }
+        // Initial start() check runs once (or zero if no files exist); record baseline.
+        try await Task.sleep(for: .milliseconds(80))
+        let baseline = triggers.value
+
+        // Publishing context snapshots lives outside the watched event directory.
+        try handoff.publishContext(nil, worktree: "/repo/one", emoji: "🔧")
+        try handoff.publishContext(.init(recap: .init(title: "T", completed: "C", next: "N"), at: Date()),
+                                   worktree: "/repo/one", emoji: "🔧")
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(triggers.value == baseline, "publishContext should not wake the event directory watcher")
+
+        // Writing an incoming event triggers the observer once, and removing it does not self-trigger a second drain.
+        try handoff.progress(worktree: "/repo/one", agentID: "codex-1", runtime: .codex, sessionID: nil)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while triggers.value == baseline, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let afterEvent = triggers.value
+        #expect(afterEvent == baseline + 1)
+
+        let files = try handoff.takeActivities { _ in }
+        try handoff.remove(files)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(triggers.value == afterEvent, "handoff.remove should not self-trigger another callback when no events remain")
+    }
+
     @Test("Duplicate Claude Stop handlers share the current user turn receipt")
     func duplicateStopsWithoutProviderTurnID() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -408,7 +486,7 @@ struct AttentionFileHandoffTests {
         #expect(try handoff.consumeStops { _ in } == 1)
     }
 
-    @Test("@spec AGENT-3.38: When an agent reports a recap carrying a drawing of up to 16384 bytes, the application shall deliver that recap and its stopped turn through the file handoff.")
+    @Test("@spec AGENT-3.38: When an agent reports a recap carrying a valid drawing of up to 16384 bytes, the application shall deliver that recap and its stopped turn through the file handoff.")
     func largestDrawingSurvivesHandoff() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("graftty-attention-drawing-\(UUID().uuidString)")
@@ -416,8 +494,9 @@ struct AttentionFileHandoffTests {
         let handoff = AttentionFileHandoff(rootDirectory: root)
         let element = "<path d='M8 8h48' stroke='ink'/>"
         let open = "<svg viewBox='0 0 64 64'>", close = "</svg>"
-        let icon = open + String(repeating: element, count: (WorktreeDrawingSVG.maxBytes - open.utf8.count - close.utf8.count)
-            / element.utf8.count) + close
+        let padding = WorktreeDrawingSVG.maxBytes - (open + element + close).utf8.count
+        let icon = open + element + String(repeating: " ", count: padding) + close
+        #expect(icon.utf8.count == WorktreeDrawingSVG.maxBytes)
         #expect(try WorktreeDrawingSVG.validate(icon) == icon)
         var recap = AttentionRecap(title: "Parser cache", context: "Parsing dominates cold starts.",
                                    completed: "Cached parsed pages.", next: "Measure the warm path.", emoji: "🗃️")

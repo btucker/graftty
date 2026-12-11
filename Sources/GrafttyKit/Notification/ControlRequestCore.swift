@@ -30,9 +30,12 @@ public enum ControlRequestCore {
                                       sessionID: request.sessionID, activity: request.activity, runtime: request.runtime)
         case .notify(let path, let text, let clearAfter, let paneSessionName):
             let timestamp = Date()
+            let revisionBefore = platform.state.persistenceRevision
             let autoClear = platform.state.applyUserNotify(path: path, text: text, clearAfter: clearAfter,
                                                               paneSessionName: paneSessionName, now: timestamp)
-            try? platform.stateDidChange()
+            if platform.state.persistenceRevision != revisionBefore {
+                try? platform.stateDidChange()
+            }
             let pane = autoClear?.pane ?? paneSessionName.flatMap { platform.state.worktree(forPath: path)?.paneSlot(forSessionName: $0) }
             platform.postUserAttention(worktreePath: autoClear?.worktreePath ?? path, pane: pane, timestamp: timestamp)
             if let autoClear {
@@ -42,13 +45,19 @@ public enum ControlRequestCore {
                 Task { @MainActor [weak platform] in
                     try? await sleepUntil(deadline)
                     guard let platform else { return }
+                    let beforeClear = platform.state.persistenceRevision
                     platform.state.applyAutoClear(autoClear)
-                    try? platform.stateDidChange()
+                    if platform.state.persistenceRevision != beforeClear {
+                        try? platform.stateDidChange()
+                    }
                 }
             }
         case .clear(let path, let paneSessionName):
+            let revisionBefore = platform.state.persistenceRevision
             platform.state.applyUserClear(path: path, paneSessionName: paneSessionName)
-            try? platform.stateDidChange()
+            if platform.state.persistenceRevision != revisionBefore {
+                try? platform.stateDidChange()
+            }
         default:
             return false
         }
@@ -70,11 +79,15 @@ public enum ControlRequestCore {
                 return .error("invalid attention recap or unknown worktree")
             }
             let reportedAt = Date()
+            let revisionBefore = platform.state.persistenceRevision
             platform.state.recordAgentRecap(recap, callerPath: callerPath, reportedAt: reportedAt,
                                             callerAgentID: callerAgentID,
                                             codeChurn: platform.worktreeCodeChurn(for: callerPath))
-            do { try platform.stateDidChange() } catch { return .error(String(describing: error)) }
+            if platform.state.persistenceRevision != revisionBefore {
+                do { try platform.stateDidChange() } catch { return .error(String(describing: error)) }
+            }
             platform.publishContextSnapshot(worktree: callerPath)
+            await AttentionFileHandoff.finishContextWrites()
             platform.attentionRecaps.report(recap, worktree: callerPath, agentID: callerAgentID, reportedAt: reportedAt)
             return .ok
         case .teamSend(let request):
@@ -324,6 +337,7 @@ public enum ControlRequestCore {
         recordHookLiveness(callerPath: callerPath, runtime: runtime, event: event, sessionID: sessionID ?? callerAgentID,
                            paneSessionName: paneSessionName, attentionReason: attentionReason,
                            subagentsRunning: subagentsRunning, platform: platform)
+        let revisionBefore = platform.state.persistenceRevision
         let action = AgentHookAttentionTransition.action(event: event, reason: attentionReason)
         switch action {
         case .recordStoppedTurn:
@@ -352,9 +366,7 @@ public enum ControlRequestCore {
                 return .teamHookOutput("{}")
             case .record(let recap):
                 // The file handoff's stop clears the turn when it applies; this socket fallback must too (CONTEXT-106).
-                if let index = platform.state.indices(forWorktreePath: callerPath) {
-                    platform.state.repos[index.repo].worktrees[index.worktree].recordTurnStop(agentID: callerAgentID)
-                }
+                platform.state.updateWorktree(atPath: callerPath) { $0.recordTurnStop(agentID: callerAgentID) }
                 recordStoppedTurn(callerPath: callerPath, runtime: runtime, callerAgentID: callerAgentID,
                                   sessionID: sessionID, paneSessionName: paneSessionName, recap: recap,
                                   stoppedAt: Date(), recapReportedAt: reportedAt, turnID: turnID, platform: platform)
@@ -382,19 +394,27 @@ public enum ControlRequestCore {
            let ai = platform.state.repos[index.repo].worktrees[index.worktree].agents.firstIndex(where: {
                $0.paneSlotID == slot && $0.nativeAgentID == callerAgentID && callerAgentID != nil
            }) {
+            let targetWaiting: Bool?
             switch action {
-            case .record: platform.state.repos[index.repo].worktrees[index.worktree].agents[ai].observeWaiting(true)
-            case .clear: platform.state.repos[index.repo].worktrees[index.worktree].agents[ai].observeWaiting(false)
-            case .none, .recordStoppedTurn: break
+            case .record: targetWaiting = true
+            case .clear: targetWaiting = false
+            case .none, .recordStoppedTurn: targetWaiting = nil
+            }
+            if let waiting = targetWaiting {
+                var agent = platform.state.repos[index.repo].worktrees[index.worktree].agents[ai]
+                if agent.observeWaiting(waiting) {
+                    platform.state.repos[index.repo].worktrees[index.worktree].agents[ai] = agent
+                }
             }
         }
-        // A `.none` transition (PreToolUse, PermissionRequest) leaves state
-        // untouched, so the headless host skips a state write per tool call.
-        if action != AgentHookAttentionAction.none {
+        // Only persist when the hook actually mutated AppState, so no-op tool
+        // hooks neither bump persistenceRevision nor schedule a save.
+        if platform.state.persistenceRevision != revisionBefore {
             do { try platform.stateDidChange() } catch { return .error(String(describing: error)) }
         }
         if event == .sessionStart || event == .userPromptSubmit || action == .recordStoppedTurn {
             platform.publishContextSnapshot(worktree: callerPath)
+            await AttentionFileHandoff.finishContextWrites()
         }
 
         // These hooks skip inbox scans. Turn start adds current lifetime guidance

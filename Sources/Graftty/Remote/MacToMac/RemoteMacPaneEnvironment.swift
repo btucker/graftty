@@ -22,28 +22,69 @@ struct RemoteMacPaneEnvironment: Sendable {
 
     static func build(
         remoteHost: any RemoteHostLink,
+        resumeSeed: (@Sendable () async -> PanesStateResumeSeed?)? = nil,
+        directDeviceIDs: (@Sendable () async -> [RemoteDeviceID])? = nil,
         onSnapshot: @escaping @Sendable ([WorktreePanes]) async -> Void = { _ in },
         onClosed: @escaping @Sendable (String) async -> Void = { _ in }
     ) async -> RemoteMacPaneEnvironment {
-        var worktreePanesStore: WorktreePanesStore?
-        do {
-            let panesStore = try await PanesStateSubscription.open(
-                on: remoteHost,
-                onSnapshot: onSnapshot,
-                onClosed: onClosed
-            )
-            worktreePanesStore = panesStore
+        enum ChannelResult: Sendable {
+            case panes(Result<WorktreePanesStore, Error>)
+            case control(Result<PaneControlClient, Error>)
+        }
+        return await withTaskGroup(of: ChannelResult.self) { group in
+            group.addTask {
+                do {
+                    let store = try await PanesStateSubscription.open(
+                        on: remoteHost,
+                        resumeSeed: resumeSeed,
+                        directDeviceIDs: directDeviceIDs,
+                        onSnapshot: onSnapshot,
+                        onClosed: onClosed
+                    )
+                    return .panes(.success(store))
+                } catch {
+                    return .panes(.failure(error))
+                }
+            }
+            group.addTask {
+                do {
+                    let controlDriver = try await remoteHost.makePaneControlDriver()
+                    let client = PaneControlClient(driver: controlDriver)
+                    do {
+                        try await client.open()
+                        return .control(.success(client))
+                    } catch {
+                        await client.close()
+                        throw error
+                    }
+                } catch {
+                    return .control(.failure(error))
+                }
+            }
 
-            let controlDriver = try await remoteHost.makePaneControlDriver()
-            let paneControlClient = PaneControlClient(driver: controlDriver)
-            try await paneControlClient.open()
+            var worktreePanesStore: WorktreePanesStore?
+            var paneControlClient: PaneControlClient?
+            var failed = false
+            for await result in group {
+                switch result {
+                case .panes(.success(let store)):
+                    worktreePanesStore = store
+                case .control(.success(let client)):
+                    paneControlClient = client
+                case .panes(.failure), .control(.failure):
+                    failed = true
+                    group.cancelAll()
+                }
+            }
 
-            return RemoteMacPaneEnvironment(
-                worktreePanesStore: panesStore,
-                paneControlClient: paneControlClient
-            )
-        } catch {
+            if !failed, let worktreePanesStore, let paneControlClient {
+                return RemoteMacPaneEnvironment(
+                    worktreePanesStore: worktreePanesStore,
+                    paneControlClient: paneControlClient
+                )
+            }
             await worktreePanesStore?.unsubscribe()
+            await paneControlClient?.close()
             return .empty
         }
     }

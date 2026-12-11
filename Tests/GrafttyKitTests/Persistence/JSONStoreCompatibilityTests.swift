@@ -54,7 +54,7 @@ struct JSONStoreCompatibilityTests {
         return state
     }
 
-    @Test("state.json keeps the earlier writer's bytes and the earlier reader decodes it")
+    @Test("state.json writes compact JSON that the earlier reader decodes and loads legacy pretty-printed files")
     func appStateCompatibility() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -63,7 +63,8 @@ struct JSONStoreCompatibilityTests {
 
         try state.save(to: dir)
         let written = try Data(contentsOf: dir.appendingPathComponent("state.json"))
-        #expect(written == legacyBytes)
+        #expect(try Self.sameJSON(written, legacyBytes))
+        #expect(!written.contains(UInt8(ascii: "\n")))
         #expect(try JSONDecoder().decode(AppState.self, from: written) == state)
 
         try legacyBytes.write(to: dir.appendingPathComponent("state.json"))

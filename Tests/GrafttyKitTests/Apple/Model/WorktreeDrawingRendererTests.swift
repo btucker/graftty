@@ -32,6 +32,12 @@ struct WorktreeDrawingRendererTests {
         #expect(pixel(image, x: 4, y: 4)[3] == 0)
     }
 
+    @Test func validatesAtPNGEntryPoint() {
+        #expect(WorktreeDrawingRenderer.png(svg: WorktreeDrawingSVGTests.svg("<svg/>"), hue: 10) == nil)
+        #expect(WorktreeDrawingRenderer.png(svg: square, hue: 10, pixels: Int.max) == nil)
+        #expect(WorktreeDrawingRenderer.palette(hue: Double.greatestFiniteMagnitude)["ink"] == "#24242c")
+    }
+
     @Test func wideDrawingKeepsItsShape() throws {
         let wide = WorktreeDrawingSVGTests.svg("<rect x=\"8\" y=\"16\" width=\"32\" height=\"32\" fill=\"primary\"/>", viewBox: "0 0 96 64")
         let image = try pixels(#require(WorktreeDrawingRenderer.png(svg: wide, hue: 25)))

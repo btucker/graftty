@@ -31,6 +31,29 @@ final class RemoteWorktreeRelayRouter {
         let expiresAt: Date
     }
 
+    private struct AliasKey: Hashable {
+        let kind: String
+        let value: String
+    }
+
+    private struct CachedPromotedRow {
+        let original: WorktreePanes
+        let promoted: WorktreePanes
+        let depth: Int
+        let ownerID: RemoteDeviceID
+        let worktreeAlias: String
+        let worktreeTarget: RelayedWorktreeTarget
+        let paneTargets: [(alias: String, target: RelayedPaneTarget)]
+    }
+
+    private struct CachedHostPromotion {
+        let label: String
+        let sourceRows: [WorktreePanes]
+        let items: [CachedPromotedRow]
+    }
+
+    private static let maxAliasesPerIdentity = 16_384
+
     private var panesByAlias: [String: RelayedPaneTarget] = [:]
     private var worktreesByAlias: [String: RelayedWorktreeTarget] = [:]
     private var repositoriesByAlias: [String: RelayedRepositoryTarget] = [:]
@@ -40,6 +63,11 @@ final class RemoteWorktreeRelayRouter {
         [String: PendingRoute<RelayedPaneTarget>] = [:]
     private var pendingWorktreesByAlias:
         [String: PendingRoute<RelayedWorktreeTarget>] = [:]
+    private var aliasCacheByIdentity: [RemoteMacIdentity: [AliasKey: String]] = [:]
+    private var promotedCacheByIdentity: [RemoteMacIdentity: CachedHostPromotion] = [:]
+    /// Diagnostic counters for tests verifying alias memoization and promoted-row caching.
+    var aliasComputeCount: Int = 0
+    var promotedHostComputeCount: Int = 0
     private let now: @Sendable () -> Date
     private let pendingRouteLifetime: TimeInterval
 
@@ -65,117 +93,174 @@ final class RemoteWorktreeRelayRouter {
         snapshots: [RemoteMacIdentity: [WorktreePanes]],
         remoteMacs: [RemoteMac],
         includeRelayed: Bool = false,
+        excludingDeviceIDs: Set<RemoteDeviceID> = [],
+        updateRoutes: Bool = true,
         recordSource: ((WorktreePanes, WorktreePanes) -> Void)? = nil
     ) -> [WorktreePanes] {
-        pruneExpiredPendingRoutes()
-        let activeIdentities = Set(snapshots.keys)
-        pendingPanesByAlias = pendingPanesByAlias.filter {
-            activeIdentities.contains($0.value.target.identity)
+        if updateRoutes {
+            pruneExpiredPendingRoutes()
+            let activeIdentities = Set(snapshots.keys)
+            pendingPanesByAlias = pendingPanesByAlias.filter {
+                activeIdentities.contains($0.value.target.identity)
+            }
+            pendingWorktreesByAlias = pendingWorktreesByAlias.filter {
+                activeIdentities.contains($0.value.target.identity)
+            }
+            repositoriesByAlias = repositoriesByAlias.filter {
+                activeIdentities.contains($0.value.identity)
+            }
+            mountedWorktreesByAlias = mountedWorktreesByAlias.filter {
+                activeIdentities.contains($0.value.identity)
+            }
+            // Preserve alias & promoted-row caches for hosts intentionally omitted
+            // by an excludingDeviceIDs projection so peer-scoped relays do not thrash
+            // caches used by local sidebar projections.
+            var retainedCacheIdentities = activeIdentities
+            if !includeRelayed && !excludingDeviceIDs.isEmpty {
+                for mac in remoteMacs where excludingDeviceIDs.contains(mac.id) {
+                    retainedCacheIdentities.insert(RemoteMacIdentity(mac))
+                }
+            }
+            aliasCacheByIdentity = aliasCacheByIdentity.filter {
+                retainedCacheIdentities.contains($0.key)
+            }
+            promotedCacheByIdentity = promotedCacheByIdentity.filter {
+                retainedCacheIdentities.contains($0.key)
+            }
         }
-        pendingWorktreesByAlias = pendingWorktreesByAlias.filter {
-            activeIdentities.contains($0.value.target.identity)
+        var nextPanes = updateRoutes ? pendingPanesByAlias.mapValues(\.target) : [:]
+        var nextWorktrees = updateRoutes ? mountedWorktreesByAlias : [:]
+        if updateRoutes {
+            nextWorktrees.merge(
+                pendingWorktreesByAlias.mapValues(\.target),
+                uniquingKeysWith: { _, pending in pending }
+            )
+            // When excluding directly-connected peers from this projection, preserve
+            // existing alias routes for skipped identities so other viewers/local lookups
+            // stay valid while still registering fresh aliases for non-excluded peers.
+            if !includeRelayed && !excludingDeviceIDs.isEmpty {
+                let activeIdentities = Set(snapshots.keys)
+                let skippedIdentities = Set(
+                    remoteMacs
+                        .filter { excludingDeviceIDs.contains($0.id) }
+                        .map(RemoteMacIdentity.init)
+                ).intersection(activeIdentities)
+                if !skippedIdentities.isEmpty {
+                    for (alias, target) in panesByAlias where skippedIdentities.contains(target.identity) {
+                        nextPanes[alias] = target
+                    }
+                    for (alias, target) in worktreesByAlias where skippedIdentities.contains(target.identity) {
+                        nextWorktrees[alias] = target
+                    }
+                }
+            }
         }
-        repositoriesByAlias = repositoriesByAlias.filter {
-            activeIdentities.contains($0.value.identity)
-        }
-        mountedWorktreesByAlias = mountedWorktreesByAlias.filter {
-            activeIdentities.contains($0.value.identity)
-        }
-        var nextPanes = pendingPanesByAlias.mapValues(\.target)
-        var nextWorktrees = mountedWorktreesByAlias
-        nextWorktrees.merge(
-            pendingWorktreesByAlias.mapValues(\.target),
-            uniquingKeysWith: { _, pending in pending }
-        )
         var promoted: [WorktreePanes] = []
 
         for remoteMac in remoteMacs {
+            // Skip alias work for remote Macs already directly connected to the viewer.
+            if !includeRelayed, excludingDeviceIDs.contains(remoteMac.id) {
+                continue
+            }
             let identity = RemoteMacIdentity(remoteMac)
-            for original in snapshots[identity] ?? [] {
-                let worktree = Self.normalizingSidebarIdentity(original, ownerID: remoteMac.id, ownerLabel: remoteMac.label)
-                let depth = worktree.origin?.relayDepth ?? 0
-                guard depth <= 1 else { continue }
+            let sourceRows = snapshots[identity] ?? []
+            guard !sourceRows.isEmpty else {
+                if updateRoutes { promotedCacheByIdentity[identity] = nil }
+                continue
+            }
+            let items = cachedPromotedRows(for: remoteMac, rows: sourceRows)
+            for item in items {
+                if excludingDeviceIDs.contains(item.ownerID) {
+                    continue
+                }
                 // Keep local viewer aliases valid even when building an outward
                 // snapshot, which must omit these rows to avoid relay loops.
-
-                let worktreeAlias = Self.alias(
-                    kind: "worktree",
-                    identity: identity,
-                    value: worktree.path
-                )
-                nextWorktrees[worktreeAlias] = RelayedWorktreeTarget(
-                    identity: identity,
-                    path: worktree.path
-                )
-                pendingWorktreesByAlias[worktreeAlias] = nil
-
-                let layout = worktree.layout.map {
-                    promoteLayout(
-                        $0,
-                        identity: identity,
-                        worktreePath: worktree.path,
-                        nextPanes: &nextPanes
-                    )
-                }
-                guard depth == 0 || includeRelayed else { continue }
-                let repositoryAlias = Self.alias(
-                    kind: "repository",
-                    identity: identity,
-                    value: worktree.repositoryID ?? worktree.repoDisplayName
-                )
-                var sidebar = worktree.sidebar
-                sidebar?.paneIDs = worktree.sidebar?.paneIDs.map { Dictionary($0.map { (Self.paneAlias(identity: identity, worktreePath: worktree.path, sessionName: $0.key), $0.value) }, uniquingKeysWith: { first, _ in first }) }
-                let agents = worktree.agents?.map { original in
-                    var agent = original
-                    agent.sessionName = original.sessionName.map {
-                        Self.paneAlias(identity: identity, worktreePath: worktree.path, sessionName: $0)
+                if updateRoutes {
+                    nextWorktrees[item.worktreeAlias] = item.worktreeTarget
+                    pendingWorktreesByAlias[item.worktreeAlias] = nil
+                    for (paneAlias, paneTarget) in item.paneTargets {
+                        nextPanes[paneAlias] = paneTarget
+                        pendingPanesByAlias[paneAlias] = nil
                     }
-                    agent.retainedSessionName = original.retainedSessionName.map {
-                        Self.paneAlias(identity: identity, worktreePath: worktree.path, sessionName: $0)
-                    }
-                    // The relay serves terminal and saved-conversation requests,
-                    // but its live Chat opener resolves only local worktrees.
-                    agent.chatAvailable = nil
-                    return agent
                 }
-                let row = worktree.with(
-                    path: worktreeAlias,
-                    repositoryID: repositoryAlias,
-                    layout: layout,
-                    origin: WorktreeOrigin(
-                        deviceID: depth == 0 ? remoteMac.id : worktree.origin!.deviceID,
-                        deviceLabel: depth == 0 ? remoteMac.label : worktree.origin!.deviceLabel,
-                        relayDepth: depth + 1,
-                        pushDelivery: worktree.origin?.pushDelivery
-                    ),
-                    route: WorktreeRoute(
-                        repositoryID: repositoryAlias,
-                        worktreeID: worktreeAlias
-                    ),
-                    sidebar: sidebar,
-                    agents: agents
-                )
-                recordSource?(original, row)
-                promoted.append(row)
+                guard item.depth == 0 || includeRelayed else { continue }
+                recordSource?(item.original, item.promoted)
+                promoted.append(item.promoted)
             }
         }
 
-        panesByAlias = nextPanes
-        worktreesByAlias = nextWorktrees
+        if updateRoutes {
+            panesByAlias = nextPanes
+            worktreesByAlias = nextWorktrees
+        }
         return promoted
     }
 
-    func promoteProjects(_ projects: [SidebarProject], from remoteMac: RemoteMac, includeRelayed: Bool = false) -> [SidebarProject] {
+    /// Updates alias routes for a single remote host on snapshot arrival without
+    /// re-promoting or scanning any other connected host.
+    func updateRoutes(for remoteMac: RemoteMac, snapshot rows: [WorktreePanes]) {
+        pruneExpiredPendingRoutes()
+        let identity = RemoteMacIdentity(remoteMac)
+        worktreesByAlias = worktreesByAlias.filter { alias, target in
+            target.identity != identity
+                || mountedWorktreesByAlias[alias] != nil
+                || pendingWorktreesByAlias[alias] != nil
+        }
+        panesByAlias = panesByAlias.filter { alias, target in
+            target.identity != identity || pendingPanesByAlias[alias] != nil
+        }
+        guard !rows.isEmpty else {
+            promotedCacheByIdentity[identity] = nil
+            return
+        }
+        let items = cachedPromotedRows(for: remoteMac, rows: rows)
+        for item in items {
+            worktreesByAlias[item.worktreeAlias] = item.worktreeTarget
+            pendingWorktreesByAlias[item.worktreeAlias] = nil
+            for (paneAlias, paneTarget) in item.paneTargets {
+                panesByAlias[paneAlias] = paneTarget
+                pendingPanesByAlias[paneAlias] = nil
+            }
+        }
+    }
+
+    /// Evicts routes, memoized aliases, and promoted-row cache entries for one
+    /// remote host when it disconnects or its pane feed becomes unhealthy.
+    func evictHost(_ identity: RemoteMacIdentity) {
+        panesByAlias = panesByAlias.filter { $0.value.identity != identity }
+        worktreesByAlias = worktreesByAlias.filter { $0.value.identity != identity }
+        repositoriesByAlias = repositoriesByAlias.filter { $0.value.identity != identity }
+        mountedWorktreesByAlias = mountedWorktreesByAlias.filter { $0.value.identity != identity }
+        pendingPanesByAlias = pendingPanesByAlias.filter { $0.value.target.identity != identity }
+        pendingWorktreesByAlias = pendingWorktreesByAlias.filter { $0.value.target.identity != identity }
+        aliasCacheByIdentity[identity] = nil
+        promotedCacheByIdentity[identity] = nil
+    }
+
+    func promoteProjects(
+        _ projects: [SidebarProject],
+        from remoteMac: RemoteMac,
+        includeRelayed: Bool = false,
+        excludingDeviceIDs: Set<RemoteDeviceID> = [],
+        updateRoutes: Bool = true
+    ) -> [SidebarProject] {
+        if !includeRelayed, excludingDeviceIDs.contains(remoteMac.id) {
+            return []
+        }
         let identity = RemoteMacIdentity(remoteMac)
         return projects.compactMap { project in
             let depth = project.owner?.relayDepth ?? 0
             guard depth <= 1 else { return nil }
+            let ownerID = depth == 0 ? remoteMac.id : project.owner!.deviceID
+            if excludingDeviceIDs.contains(ownerID) { return nil }
             var result = project
-            let alias = Self.alias(kind: "repository", identity: identity, value: project.repositoryID)
-            repositoriesByAlias[alias] = .init(identity: identity, repositoryID: project.repositoryID,
-                downstreamOwnerID: depth == 0 ? nil : project.owner?.deviceID)
+            let alias = alias(kind: "repository", identity: identity, value: project.repositoryID)
+            if updateRoutes {
+                repositoriesByAlias[alias] = .init(identity: identity, repositoryID: project.repositoryID,
+                    downstreamOwnerID: depth == 0 ? nil : project.owner?.deviceID)
+            }
             result.repositoryID = alias
-            result.owner = WorktreeOrigin(deviceID: depth == 0 ? remoteMac.id : project.owner!.deviceID,
+            result.owner = WorktreeOrigin(deviceID: ownerID,
                 deviceLabel: depth == 0 ? remoteMac.label : project.owner!.deviceLabel, relayDepth: depth + 1)
             return depth == 0 || includeRelayed ? result : nil
         }
@@ -188,6 +273,8 @@ final class RemoteWorktreeRelayRouter {
         mountedWorktreesByAlias.removeAll()
         pendingPanesByAlias.removeAll()
         pendingWorktreesByAlias.removeAll()
+        aliasCacheByIdentity.removeAll()
+        promotedCacheByIdentity.removeAll()
     }
 
     func resolvePane(_ alias: String) -> RelayedPaneTarget? {
@@ -218,7 +305,7 @@ final class RemoteWorktreeRelayRouter {
         }
         return repositories.compactMap { repository in
             guard repository.origin?.relayDepth ?? 0 == 0 else { return nil }
-            let alias = Self.alias(
+            let alias = alias(
                 kind: "repository",
                 identity: identity,
                 value: repository.id
@@ -229,7 +316,7 @@ final class RemoteWorktreeRelayRouter {
             )
             let branches = repository.branches.map { branch in
                 let mountedAlias = branch.mountedWorktreeID.map { path in
-                    let worktreeAlias = Self.alias(
+                    let worktreeAlias = self.alias(
                         kind: "worktree",
                         identity: identity,
                         value: path
@@ -274,12 +361,12 @@ final class RemoteWorktreeRelayRouter {
         path: String,
         paneSessionName: String
     ) -> (worktreeID: String, paneID: String) {
-        let worktreeAlias = Self.alias(
+        let worktreeAlias = alias(
             kind: "worktree",
             identity: identity,
             value: path
         )
-        let paneAlias = Self.paneAlias(identity: identity, worktreePath: path, sessionName: paneSessionName)
+        let paneAlias = paneAlias(identity: identity, worktreePath: path, sessionName: paneSessionName)
         worktreesByAlias[worktreeAlias] = RelayedWorktreeTarget(
             identity: identity,
             path: path
@@ -306,7 +393,7 @@ final class RemoteWorktreeRelayRouter {
         worktreePath: String,
         sessionName: String
     ) -> String {
-        let alias = Self.paneAlias(identity: identity, worktreePath: worktreePath, sessionName: sessionName)
+        let alias = paneAlias(identity: identity, worktreePath: worktreePath, sessionName: sessionName)
         let target = RelayedPaneTarget(
             identity: identity,
             worktreePath: worktreePath,
@@ -320,11 +407,111 @@ final class RemoteWorktreeRelayRouter {
         return alias
     }
 
+    private func cachedPromotedRows(for remoteMac: RemoteMac, rows: [WorktreePanes]) -> [CachedPromotedRow] {
+        let identity = RemoteMacIdentity(remoteMac)
+        if let cached = promotedCacheByIdentity[identity],
+           cached.label == remoteMac.label,
+           Self.rowsEqual(cached.sourceRows, rows) {
+            return cached.items
+        }
+        promotedHostComputeCount &+= 1
+        var items: [CachedPromotedRow] = []
+        items.reserveCapacity(rows.count)
+        for original in rows {
+            let worktree = Self.normalizingSidebarIdentity(original, ownerID: remoteMac.id, ownerLabel: remoteMac.label)
+            let depth = worktree.origin?.relayDepth ?? 0
+            guard depth <= 1 else { continue }
+            let ownerID = depth == 0 ? remoteMac.id : worktree.origin!.deviceID
+            let worktreeAlias = alias(
+                kind: "worktree",
+                identity: identity,
+                value: worktree.path
+            )
+            let worktreeTarget = RelayedWorktreeTarget(
+                identity: identity,
+                path: worktree.path
+            )
+            var paneTargets: [(alias: String, target: RelayedPaneTarget)] = []
+            let layout = worktree.layout.map {
+                promoteLayout(
+                    $0,
+                    identity: identity,
+                    worktreePath: worktree.path,
+                    paneTargets: &paneTargets
+                )
+            }
+            let repositoryAlias = alias(
+                kind: "repository",
+                identity: identity,
+                value: worktree.repositoryID ?? worktree.repoDisplayName
+            )
+            var sidebar = worktree.sidebar
+            sidebar?.paneIDs = worktree.sidebar?.paneIDs.map {
+                Dictionary($0.map { (paneAlias(identity: identity, worktreePath: worktree.path, sessionName: $0.key), $0.value) },
+                           uniquingKeysWith: { first, _ in first })
+            }
+            let agents = worktree.agents?.map { originalAgent in
+                var agent = originalAgent
+                agent.sessionName = originalAgent.sessionName.map {
+                    paneAlias(identity: identity, worktreePath: worktree.path, sessionName: $0)
+                }
+                agent.retainedSessionName = originalAgent.retainedSessionName.map {
+                    paneAlias(identity: identity, worktreePath: worktree.path, sessionName: $0)
+                }
+                // The relay serves terminal and saved-conversation requests,
+                // but its live Chat opener resolves only local worktrees.
+                agent.chatAvailable = nil
+                return agent
+            }
+            let row = worktree.with(
+                path: worktreeAlias,
+                repositoryID: repositoryAlias,
+                layout: layout,
+                origin: WorktreeOrigin(
+                    deviceID: ownerID,
+                    deviceLabel: depth == 0 ? remoteMac.label : worktree.origin!.deviceLabel,
+                    relayDepth: depth + 1,
+                    pushDelivery: worktree.origin?.pushDelivery
+                ),
+                route: WorktreeRoute(
+                    repositoryID: repositoryAlias,
+                    worktreeID: worktreeAlias
+                ),
+                sidebar: sidebar,
+                agents: agents
+            )
+            items.append(CachedPromotedRow(
+                original: original,
+                promoted: row,
+                depth: depth,
+                ownerID: ownerID,
+                worktreeAlias: worktreeAlias,
+                worktreeTarget: worktreeTarget,
+                paneTargets: paneTargets
+            ))
+        }
+        promotedCacheByIdentity[identity] = CachedHostPromotion(
+            label: remoteMac.label,
+            sourceRows: rows,
+            items: items
+        )
+        return items
+    }
+
+    private static func rowsEqual(_ lhs: [WorktreePanes], _ rhs: [WorktreePanes]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        let sameBuffer = lhs.withUnsafeBufferPointer { l in
+            rhs.withUnsafeBufferPointer { r in l.baseAddress == r.baseAddress }
+        }
+        if sameBuffer { return true }
+        return lhs == rhs
+    }
+
     private func promoteLayout(
         _ layout: PaneLayoutNode,
         identity: RemoteMacIdentity,
         worktreePath: String,
-        nextPanes: inout [String: RelayedPaneTarget]
+        paneTargets: inout [(alias: String, target: RelayedPaneTarget)]
     ) -> PaneLayoutNode {
         switch layout {
         case let .leaf(
@@ -335,13 +522,15 @@ final class RemoteWorktreeRelayRouter {
             attentionSource,
             attentionTimestamp
         ):
-            let alias = Self.paneAlias(identity: identity, worktreePath: worktreePath, sessionName: sessionName)
-            nextPanes[alias] = RelayedPaneTarget(
-                identity: identity,
-                worktreePath: worktreePath,
-                sessionName: sessionName
-            )
-            pendingPanesByAlias[alias] = nil
+            let alias = paneAlias(identity: identity, worktreePath: worktreePath, sessionName: sessionName)
+            paneTargets.append((
+                alias: alias,
+                target: RelayedPaneTarget(
+                    identity: identity,
+                    worktreePath: worktreePath,
+                    sessionName: sessionName
+                )
+            ))
             return .leaf(
                 sessionName: alias,
                 title: title,
@@ -358,13 +547,13 @@ final class RemoteWorktreeRelayRouter {
                     left,
                     identity: identity,
                     worktreePath: worktreePath,
-                    nextPanes: &nextPanes
+                    paneTargets: &paneTargets
                 ),
                 right: promoteLayout(
                     right,
                     identity: identity,
                     worktreePath: worktreePath,
-                    nextPanes: &nextPanes
+                    paneTargets: &paneTargets
                 )
             )
         }
@@ -380,11 +569,29 @@ final class RemoteWorktreeRelayRouter {
         }
     }
 
-    private static func paneAlias(identity: RemoteMacIdentity, worktreePath: String, sessionName: String) -> String {
+    private func paneAlias(identity: RemoteMacIdentity, worktreePath: String, sessionName: String) -> String {
         alias(kind: "pane", identity: identity, value: worktreePath + "\u{0}" + sessionName)
     }
 
-    private static func alias(
+    private func alias(
+        kind: String,
+        identity: RemoteMacIdentity,
+        value: String
+    ) -> String {
+        let key = AliasKey(kind: kind, value: value)
+        if let cached = aliasCacheByIdentity[identity]?[key] {
+            return cached
+        }
+        aliasComputeCount &+= 1
+        let computed = Self.computeAlias(kind: kind, identity: identity, value: value)
+        if (aliasCacheByIdentity[identity]?.count ?? 0) >= Self.maxAliasesPerIdentity {
+            aliasCacheByIdentity[identity]?.removeAll(keepingCapacity: true)
+        }
+        aliasCacheByIdentity[identity, default: [:]][key] = computed
+        return computed
+    }
+
+    private static func computeAlias(
         kind: String,
         identity: RemoteMacIdentity,
         value: String
@@ -415,6 +622,7 @@ private extension Data {
 final class RelayedTerminalByteStream:
     GrafttyKit.TerminalByteStream,
     GrafttyKit.TerminalSizeReporting,
+    GrafttyKit.TerminalStreamControlForwarding,
     @unchecked Sendable {
     let inboundBytes: AsyncStream<Data>
     fileprivate var pagedEvents: AsyncStream<PagedTerminalEvent> {
@@ -432,6 +640,26 @@ final class RelayedTerminalByteStream:
         }, onCancel: { buffer.cancel() })
     }
 
+    fileprivate var pagedRelayItems: AsyncStream<PagedTerminalRelayItem> {
+        let buffer = pagedBuffer
+        return AsyncStream(unfolding: { [self] in
+            guard let item = await buffer.nextItem() else { return nil }
+            switch item {
+            case .event(.checkpoint(let checkpoint)):
+                reportPTYSize(cols: checkpoint.cols, rows: checkpoint.rows)
+            case .event(.grid(let cols, let rows)):
+                reportPTYSize(cols: cols, rows: rows)
+            case .rawBinary(let raw):
+                if let grid = raw.metadata.checkpointGrid {
+                    reportPTYSize(cols: grid.cols, rows: grid.rows)
+                }
+            default:
+                break
+            }
+            return item
+        }, onCancel: { buffer.cancel() })
+    }
+
     private let client: any WebSocketClient & Sendable
     private let pagedBuffer = RelayedPagedEventBuffer()
     private static let trace = Logger(subsystem: "com.quotably.graftty", category: "terminal-relay")
@@ -442,9 +670,9 @@ final class RelayedTerminalByteStream:
     private var ownershipSnapshot: DisplayOwnershipSnapshot?
     private var latestPTYSize: (cols: UInt16, rows: UInt16)?
     private var ptySizeHandler: ((_ cols: UInt16, _ rows: UInt16) -> Void)?
-    private var cols = 80
-    private var rows = 24
-    private let displayClientID = DisplayClientID(UUID().uuidString)
+    private var cols: Int
+    private var rows: Int
+    private let displayClientID: DisplayClientID
 
     var onPTYSize: ((_ cols: UInt16, _ rows: UInt16) -> Void)? {
         get { lock.withLock { ptySizeHandler } }
@@ -459,8 +687,17 @@ final class RelayedTerminalByteStream:
         }
     }
 
-    init(client: any WebSocketClient & Sendable, paged: Bool = false) {
+    init(
+        client: any WebSocketClient & Sendable,
+        paged: Bool = false,
+        displayClientID: DisplayClientID = DisplayClientID(UUID().uuidString),
+        initialGrid: DisplayGrid = .daemonFallback,
+        initialVisibility: TerminalVisibility = .visible
+    ) {
         self.client = client
+        self.displayClientID = displayClientID
+        self.cols = Int(initialGrid.cols)
+        self.rows = Int(initialGrid.rows)
         let buffer = pagedBuffer
         self.inboundBytes = AsyncStream(unfolding: {
             while let event = await buffer.next() {
@@ -470,14 +707,19 @@ final class RelayedTerminalByteStream:
         }, onCancel: { buffer.cancel() })
         self.receiveTask = Task { [weak self] in
             guard let self else { return }
-            await client.sendHello(
-                clientID: displayClientID,
-                kind: .mac,
-                role: .interactive,
-                visible: true,
-                cols: 80,
-                rows: 24
-            )
+            if !client.didBundleHello {
+                await client.sendHello(
+                    clientID: displayClientID,
+                    kind: .mac,
+                    role: .interactive,
+                    visible: initialVisibility == .visible,
+                    cols: Int(initialGrid.cols),
+                    rows: Int(initialGrid.rows)
+                )
+                if initialVisibility != .visible {
+                    await client.sendVisibility(initialVisibility)
+                }
+            }
             while !Task.isCancelled {
                 do {
                     switch try await client.receive() {
@@ -493,6 +735,8 @@ final class RelayedTerminalByteStream:
                         break
                     case .paged(let event):
                         guard paged, await self.enqueuePagedEvent(event) else { await self.close(); return }
+                    case .rawPaged(let raw):
+                        guard paged, await self.enqueueRelayItem(.rawBinary(raw)) else { await self.close(); return }
                     }
                 } catch {
                     if paged, case TerminalSessionClient.ClientError.sessionEnded(let status) = error {
@@ -571,14 +815,7 @@ final class RelayedTerminalByteStream:
     /// stops this relay's reads, which paces the upstream host. Overflow stays
     /// fatal because skipping VT bytes would corrupt the replay.
     private func enqueuePagedEvent(_ event: PagedTerminalEvent) async -> Bool {
-        await pagedBuffer.waitForCapacity()
-        switch pagedBuffer.enqueue(event) {
-        case .accepted: return true
-        case .finished: return false
-        case .overflow:
-            Self.trace.error("Relayed terminal output exceeded its bounded queue")
-            return false
-        }
+        await enqueueRelayItem(.event(event))
     }
 
     private func handleTextFrame(_ text: String) {
@@ -589,7 +826,8 @@ final class RelayedTerminalByteStream:
             handleOwnershipSnapshot(snapshot)
         case .grid(let cols, let rows):
             reportPTYSize(cols: cols, rows: rows)
-        case .resize, .hello, .takeControl, .ownerResize, .imagePaste:
+        case .resize, .hello, .takeControl, .ownerResize, .imagePaste,
+             .visibility, .pause, .resume, .streamSync, .resumeAck:
             break
         }
     }
@@ -650,6 +888,34 @@ final class RelayedTerminalByteStream:
         try await client.send(.text(try PagedTerminalEnvelope(request: request).encoded()))
     }
 
+    func forwardVisibility(_ visibility: TerminalVisibility) async {
+        guard lock.withLock({ !closed }) else { return }
+        await client.sendVisibility(visibility)
+    }
+
+    func forwardPause() async {
+        guard lock.withLock({ !closed }) else { return }
+        await client.sendPause()
+    }
+
+    func forwardResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async {
+        guard lock.withLock({ !closed }) else { return }
+        await client.sendResume(incarnation: incarnation, mutationEpoch: mutationEpoch, lastSeq: lastSeq)
+    }
+
+    private func enqueueRelayItem(_ item: PagedTerminalRelayItem) async -> Bool {
+        await pagedBuffer.waitForCapacity()
+        switch pagedBuffer.enqueueItem(item) {
+        case .accepted:
+            return true
+        case .finished:
+            return false
+        case .overflow:
+            Self.trace.error("Downstream terminal relay buffer overflowed")
+            return false
+        }
+    }
+
     private func claimControlIfNeededLocked() -> Bool {
         guard !closed, !claimedControl else { return false }
         claimedControl = true
@@ -658,24 +924,46 @@ final class RelayedTerminalByteStream:
 }
 
 /// Keeps snapshot dimensions and history framing intact across the hop.
-/// A separate wrapper lets legacy attachments retain their byte-stream contract.
-final class RelayedPagedTerminalStream: GrafttyKit.PagedTerminalStream, GrafttyKit.TerminalSizeReporting, @unchecked Sendable {
+/// Conforms to `PagedTerminalRawForwardingStream` so compressed `PagedTerminalBinary`
+/// checkpoints and pages pass through without decode/re-encode copies.
+final class RelayedPagedTerminalStream:
+    GrafttyKit.PagedTerminalRawForwardingStream,
+    GrafttyKit.TerminalSizeReporting,
+    GrafttyKit.TerminalStreamControlForwarding,
+    @unchecked Sendable {
     var events: AsyncStream<PagedTerminalEvent> { stream.pagedEvents }
+    var relayItems: AsyncStream<PagedTerminalRelayItem> { stream.pagedRelayItems }
     private let stream: RelayedTerminalByteStream
     var onPTYSize: ((UInt16, UInt16) -> Void)? {
         get { stream.onPTYSize }
         set { stream.onPTYSize = newValue }
     }
-    init(client: any WebSocketClient & Sendable) throws {
+    init(
+        client: any WebSocketClient & Sendable,
+        displayClientID: DisplayClientID = DisplayClientID(UUID().uuidString),
+        initialGrid: DisplayGrid = .daemonFallback,
+        initialVisibility: TerminalVisibility = .visible
+    ) throws {
         guard client.supportsPagedHistory else {
             client.close()
             throw PagedZmxAttachEngine.Error.unsupported
         }
-        stream = RelayedTerminalByteStream(client: client, paged: true)
+        stream = RelayedTerminalByteStream(
+            client: client,
+            paged: true,
+            displayClientID: displayClientID,
+            initialGrid: initialGrid,
+            initialVisibility: initialVisibility
+        )
     }
     func send(_ bytes: Data) async throws { try await stream.send(bytes) }
     func resize(cols: Int, rows: Int) async { await stream.resize(cols: cols, rows: rows) }
     func close() async { await stream.close() }
     func requestHistory(_ request: PagedTerminalHistoryRequest) async throws { try await stream.request(.history(request)) }
     func requestCheckpoint() async throws { try await stream.request(.checkpoint) }
+    func forwardVisibility(_ visibility: TerminalVisibility) async { await stream.forwardVisibility(visibility) }
+    func forwardPause() async { await stream.forwardPause() }
+    func forwardResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async {
+        await stream.forwardResume(incarnation: incarnation, mutationEpoch: mutationEpoch, lastSeq: lastSeq)
+    }
 }

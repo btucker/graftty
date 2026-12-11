@@ -382,6 +382,17 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     @discardableResult
     public mutating func recordTurnProgress(input: WorktreeHistory.UserInput?, agentID: String?, sessionID: String?,
                                             hookEvent: TeamHookEvent?, paneSessionName: String? = nil) -> Bool {
+        var ignored = false
+        return recordTurnProgress(
+            input: input, agentID: agentID, sessionID: sessionID,
+            hookEvent: hookEvent, paneSessionName: paneSessionName, didMutate: &ignored
+        )
+    }
+
+    @discardableResult
+    public mutating func recordTurnProgress(input: WorktreeHistory.UserInput?, agentID: String?, sessionID: String?,
+                                            hookEvent: TeamHookEvent?, paneSessionName: String? = nil,
+                                            didMutate: inout Bool) -> Bool {
         var userInputID: UUID?
         if let attributed = input?.attributed(agentID: agentID, sessionID: sessionID) {
             let boundPane = paneSessionName ?? agents.first { agent in
@@ -389,20 +400,25 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
                     && ((agentID != nil && agent.nativeAgentID == agentID)
                         || (sessionID != nil && agent.providerSessionID == sessionID))
             }?.paneSessionID.map(ZmxLauncher.sessionName(for:))
-            updateHistory { $0.record(attributed, paneSessionName: boundPane) }
+            if updateHistory({ $0.record(attributed, paneSessionName: boundPane) }) {
+                didMutate = true
+            }
             if attributed.isFromUser, history?.suppressedLaunchInput(attributed.id) != true {
                 userInputID = attributed.id
             }
         }
         if let agentID, hookEvent == .userPromptSubmit {
-            setActiveTurn(userInputID, for: agentID)
+            if setActiveTurn(userInputID, for: agentID) {
+                didMutate = true
+            }
         }
         return userInputID != nil
     }
 
-    public mutating func recordTurnStop(agentID: String?) {
-        guard let agentID else { return }
-        setActiveTurn(nil, for: agentID)
+    @discardableResult
+    public mutating func recordTurnStop(agentID: String?) -> Bool {
+        guard let agentID else { return false }
+        return setActiveTurn(nil, for: agentID)
     }
 
     /// The stored input that started the agent's current turn; nil once evicted from history.
@@ -411,10 +427,13 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         return history?.inputs.first { $0.id == id }
     }
 
-    private mutating func setActiveTurn(_ id: UUID?, for agentID: String) {
+    @discardableResult
+    private mutating func setActiveTurn(_ id: UUID?, for agentID: String) -> Bool {
+        if activeTurnInputs?[agentID] == id { return false }
         var map = activeTurnInputs ?? [:]
         map[agentID] = id
         activeTurnInputs = map.isEmpty ? nil : map
+        return true
     }
 
     /// Records what a pull request poll saw; true when the history changed (CONTEXT-91).
@@ -428,7 +447,8 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         return updateHistory { $0.observeForge(observation, at: date) }
     }
 
-    public mutating func recordAgentResponse(_ response: WorktreeHistory.AgentResponse) {
+    @discardableResult
+    public mutating func recordAgentResponse(_ response: WorktreeHistory.AgentResponse) -> Bool {
         updateHistory { $0.record(response) }
     }
 
@@ -484,8 +504,11 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     }
 
     /// Viewing a pane clears its notification while preserving agent requests.
-    public mutating func viewPaneAttention(_ pane: PaneSlotID) {
-        if paneAttention[pane]?.source != .agentStop { paneAttention[pane] = nil }
+    @discardableResult
+    public mutating func viewPaneAttention(_ pane: PaneSlotID) -> Bool {
+        guard let existing = paneAttention[pane], existing.source != .agentStop else { return false }
+        paneAttention[pane] = nil
+        return true
     }
 
     /// Explicitly acknowledges every request and notification on the worktree.
@@ -497,26 +520,39 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     }
 
     /// Explicitly acknowledges the stopped turn and the chosen pane's attention.
-    public mutating func acknowledgePaneAttention(_ pane: PaneSlotID) {
-        unseenAgentStop = nil
+    @discardableResult
+    public mutating func acknowledgePaneAttention(_ pane: PaneSlotID) -> Bool {
+        var changed = false
+        if unseenAgentStop != nil {
+            unseenAgentStop = nil
+            changed = true
+        }
+        let noticeCount = unreadAgentNotices.count
         unreadAgentNotices.removeAll { $0.paneSlotID == pane.id.uuidString }
-        paneAttention[pane] = nil
+        if unreadAgentNotices.count != noticeCount { changed = true }
+        if paneAttention.removeValue(forKey: pane) != nil { changed = true }
+        return changed
     }
 
     /// A prompt to an agent is the user's answer to what it left for review (CONTEXT-103).
-    public mutating func dismissNotices(promptedSessionKey: String?, at promptedAt: Date = Date()) {
-        guard let promptedSessionKey else { return }
+    @discardableResult
+    public mutating func dismissNotices(promptedSessionKey: String?, at promptedAt: Date = Date()) -> Bool {
+        guard let promptedSessionKey, !unreadAgentNotices.isEmpty else { return false }
+        let before = unreadAgentNotices.count
         unreadAgentNotices.removeAll { $0.providerSessionKey == promptedSessionKey && $0.stoppedAt <= promptedAt }
+        return unreadAgentNotices.count != before
     }
 
     /// @spec AGENT-3.4: When a provider reports SessionStart, UserPromptSubmit, PostToolUse, or PostToolUseFailure, the application shall clear that session's stopped-turn and explicit needs-input attention and older unowned legacy attention while preserving other identified sessions, user notifications, and command-finished markers.
     /// Finds attention by its persisted owner rather than re-resolving the
     /// provider's current pane, which may have moved since the prompt began.
+    @discardableResult
     public mutating func clearAgentStopAttention(
         providerSessionKey: String?,
         progressedAt: Date = Date()
-    ) {
-        guard let providerSessionKey else { return }
+    ) -> Bool {
+        guard let providerSessionKey else { return false }
+        var changed = false
         let timestamp = progressedAt.timeIntervalSinceReferenceDate
         let previousProgress = agentProgressTimes[providerSessionKey]
         let previousStop = lastAgentStop ?? unseenAgentStop
@@ -536,6 +572,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
                let oldest = agentProgressTimes.min(by: { $0.value < $1.value })?.key {
                 agentProgressTimes.removeValue(forKey: oldest)
             }
+            changed = true
         }
         // Older saved stops have no owner. Since there is only one stop card
         // per worktree, prefer clearing an ambiguous legacy card when any
@@ -544,6 +581,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
            stop.stoppedAt <= progressedAt,
            (stop.providerSessionKey == nil || stop.providerSessionKey == providerSessionKey) {
             unseenAgentStop = nil
+            changed = true
         }
         // Restored overlays predating session ownership use the same
         // timestamp-guarded fallback as legacy stopped-turn reports above.
@@ -551,12 +589,20 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
            (attention?.providerSessionKey == nil || attention?.providerSessionKey == providerSessionKey),
            (attention?.timestamp ?? .distantFuture) <= progressedAt {
             attention = nil
+            changed = true
         }
-        paneAttention = paneAttention.filter { _, attention in
-            attention.source != .agentStop
-                || (attention.providerSessionKey != nil && attention.providerSessionKey != providerSessionKey)
-                || attention.timestamp > progressedAt
+        if !paneAttention.isEmpty {
+            let filtered = paneAttention.filter { _, attention in
+                attention.source != .agentStop
+                    || (attention.providerSessionKey != nil && attention.providerSessionKey != providerSessionKey)
+                    || attention.timestamp > progressedAt
+            }
+            if filtered.count != paneAttention.count {
+                paneAttention = filtered
+                changed = true
+            }
         }
+        return changed
     }
 
     /// Clears the worktree-scoped attention overlay iff it still has the
@@ -564,10 +610,11 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     /// `--clear-after` notification: if the attention has been replaced
     /// by a newer `notify` in the meantime, or cleared manually, the
     /// pending timer must leave the current state alone.
-    public mutating func clearAttentionIfTimestamp(_ timestamp: Date) {
-        if attention?.timestamp == timestamp {
-            attention = nil
-        }
+    @discardableResult
+    public mutating func clearAttentionIfTimestamp(_ timestamp: Date) -> Bool {
+        guard attention?.timestamp == timestamp else { return false }
+        attention = nil
+        return true
     }
 
     /// Clears the pane-scoped attention overlay for `terminalID` iff it
@@ -575,13 +622,14 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     /// `clearAttentionIfTimestamp`, applied to shell-integration pings
     /// (`COMMAND_FINISHED` events) that target a specific pane rather
     /// than the worktree slot.
+    @discardableResult
     public mutating func clearPaneAttentionIfTimestamp(
         _ timestamp: Date,
         for terminalID: PaneSlotID
-    ) {
-        if paneAttention[terminalID]?.timestamp == timestamp {
-            paneAttention[terminalID] = nil
-        }
+    ) -> Bool {
+        guard paneAttention[terminalID]?.timestamp == timestamp else { return false }
+        paneAttention[terminalID] = nil
+        return true
     }
 
     @discardableResult

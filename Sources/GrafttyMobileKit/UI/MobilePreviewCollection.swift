@@ -1,25 +1,27 @@
 #if canImport(UIKit)
 import GrafttyCommandUI
+import GrafttyProtocol
 import QuickLook
 import SwiftUI
 
 struct MobilePreviewCollection: View {
     let urls: [URL]
     let snapshot: (any Sendable)?
+    let theme: GhosttyThemeColors
     let dismiss: () -> Void
     @State private var selection = 0
 
     static func canPreview(_ url: URL) -> Bool {
-        SelectableFilePreview.rendersHTML(url) || QLPreviewController.canPreview(url as NSURL)
+        SelectableFilePreview.rendersRichText(url) || QLPreviewController.canPreview(url as NSURL)
     }
 
     var body: some View {
-        if urls.contains(where: SelectableFilePreview.rendersHTML) {
+        if urls.contains(where: SelectableFilePreview.rendersRichText) {
             let url = urls[min(selection, urls.count - 1)]
             NavigationStack {
                 TabView(selection: $selection) {
                     ForEach(urls.indices, id: \.self) { index in
-                        NativeFilePreview(url: urls[index], selectableHTML: true)
+                        NativeFilePreview(url: urls[index], collectionTheme: theme)
                             .id(urls[index])
                             .tag(index)
                     }

@@ -5,10 +5,10 @@ Subject: Paging: renderer experiment
 
 
 diff --git a/build.zig b/build.zig
-index 055b8dd0f176fb0e015260a24321f02652612dd7..6eb3e883feb78c043ca03e44450d6db269c10abc 100644
+index 9e0559cda8a8b610d1bc78f2865fc34f560d2bbc..1fb820de8a09029ee42a45900c6c95b2ab4f5835 100644
 --- a/build.zig
 +++ b/build.zig
-@@ -256,17 +256,18 @@ pub fn build(b: *std.Build) !void {
+@@ -284,17 +284,18 @@ pub fn build(b: *std.Build) !void {
          const lib_shared = try buildpkg.GhosttyLib.initShared(b, &deps);
          const lib_static = try buildpkg.GhosttyLib.initStatic(b, &deps);
  
@@ -79,7 +79,7 @@ index 439195c75d9a6e6cf030fd859994e31359b1aa71..de987294d9cc765b2ae24262cc81f9d5
  GHOSTTY_API void ghostty_surface_draw(ghostty_surface_t);
  GHOSTTY_API void ghostty_surface_set_content_scale(ghostty_surface_t, double, double);
 diff --git a/src/Surface.zig b/src/Surface.zig
-index 7f7b1df88db83c3c3e22be74856c1f9f4049623d..f7aa2b09a63ac352471374dca154a4c637926331 100644
+index eaa9cc3a92a75437b7ad549e5e6da89b5f98d5e5..0bc8aeb25803ee245deee422979252bf4af2181d 100644
 --- a/src/Surface.zig
 +++ b/src/Surface.zig
 @@ -662,43 +662,53 @@ pub fn init(

@@ -20,9 +20,9 @@ public final class PairedProjectSetup {
     }
 
     nonisolated static func source(_ url: String) throws -> (origin: GitRepositoryOrigin, directory: String) {
-        guard !url.hasPrefix("-"), !url.contains(where: { $0.isWhitespace || $0.isNewline }),
+        guard !url.contains(where: { $0.isWhitespace || $0.isNewline }),
               !url.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              let origin = GitRepositoryOrigin.parse(url), !origin.host.hasPrefix("-"),
+              let origin = GitRepositoryOrigin.parse(url), origin.host.utf8.first != 0x2D,
               !url.contains("://") || url.hasPrefix("https://") || url.hasPrefix("ssh://") else {
             throw LinuxHostSetupError.invalidPlan("Enter an HTTPS or SSH Git origin that this host can access.")
         }

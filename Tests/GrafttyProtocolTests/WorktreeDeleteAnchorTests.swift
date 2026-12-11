@@ -9,7 +9,7 @@ struct WorktreeDeleteAnchorTests {
             sidebar: .init(id: "\(device):app:\(name)", projectID: "\(device):app"))
     }
 
-    @Test("@spec IOS-13.29: When the user deletes or dismisses a worktree from its row or tile on iPhone or iPad, the application shall anchor the confirmation to that row or tile, and to no other row, including a same-path worktree on another host.")
+    @Test("@spec IOS-13.29: When the user deletes or dismisses a worktree from its row or tile on iPhone or iPad, the application shall anchor the confirmation to that row (or its trailing trash icon when shown) or tile, and to no other row, including a same-path worktree on another host.")
     func confirmationAnchorsToTheChosenRowOnly() {
         let fix = row("fix", on: "mac"), other = row("other", on: "mac"), elsewhere = row("fix", on: "box")
         #expect(MergedWorktreeList.isSameWorktree(fix, fix))

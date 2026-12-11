@@ -71,6 +71,7 @@ struct DefaultWorktreeIdentityTests {
             != render(WorktreeIdentityView(identity: card.iconIdentity, project: after)))
         repo.iconOverride = .image(png(.red))
         store.refreshIcons([repo])
+        try await waitUntil { store.icons[repo.id.uuidString] != nil }
         #expect(store.icons[repo.id.uuidString] != nil)
         let imageProject = store.project(for: repo, owner: owner)
         #expect(imageProject.iconRevision != nil)
@@ -84,6 +85,7 @@ struct DefaultWorktreeIdentityTests {
         store.refreshIcons([repo], force: true)
         repo.iconOverride = .image(png(.blue))
         store.refreshIcons([repo], force: true)
+        try await waitUntil { store.hasResolvedIcon(for: repo) && store.icons[repo.id.uuidString] != nil }
         let selected = store.icons[repo.id.uuidString]
         try await Task.sleep(for: .milliseconds(100))
         #expect(store.icons[repo.id.uuidString] == selected)
@@ -177,17 +179,26 @@ struct DefaultWorktreeIdentityTests {
     }
 
     @Test("@spec PERF-1.63: When a repository leaves the Mac's state, the application shall drop its cached project icon, so icons do not accumulate over a long session.")
-    func removedReposDropTheirIcons() {
+    func removedReposDropTheirIcons() async throws {
         var kept = RepoEntry(path: "/kept", displayName: "kept", worktrees: [])
         var gone = RepoEntry(path: "/gone", displayName: "gone", worktrees: [])
         kept.iconOverride = .image(png(.red))
         gone.iconOverride = .image(png(.blue))
         let store = SidebarHostController()
         store.refreshIcons([kept, gone])
+        try await waitUntil { store.icons[kept.id.uuidString] != nil && store.icons[gone.id.uuidString] != nil }
         #expect(store.icons[gone.id.uuidString] != nil)
         store.refreshIcons([kept])
         #expect(store.icons[kept.id.uuidString] != nil)
         #expect(store.icons[gone.id.uuidString] == nil)
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<200 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("Timed out waiting for async icon resolution")
     }
 
     private func png(_ color: Color) -> Data {

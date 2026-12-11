@@ -84,6 +84,60 @@ struct SessionClientTests {
         #expect(await capture.grids == [try DisplayGrid(cols: 117, rows: 43)])
     }
 
+    @Test("""
+    @spec IOS-7.15: When a fullscreen mobile terminal seeds a cached or estimated initial viewport before starting, `SessionClient` shall start `openTerminalSession` immediately in parallel with view mount rather than blocking on `initialViewportWaiter`, and adopt the confirmed physical viewport once layout completes.
+    """, .timeLimit(.minutes(1)))
+    func seededInitialViewportStartsOpenImmediatelyAndAdoptsConfirmedLayout() async throws {
+        let capture = StartupGridCapture()
+        let ws = FakeWS()
+        let client = SessionClient(
+            sessionName: "cold-open",
+            webSocketFactory: { ws },
+            webSocketFactoryWithInitialGrid: { grid in
+                await capture.record(grid)
+                return ws
+            }
+        )
+        defer { client.stop() }
+        client.seedInitialViewport(cols: 90, rows: 32)
+        client.start()
+        for _ in 0..<100 {
+            if await !capture.grids.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // Dial started immediately with seeded geometry before physicalViewportDidBecomeReady fired.
+        #expect(await capture.grids == [try DisplayGrid(cols: 90, rows: 32)])
+
+        let clientID = try await waitForHelloClientID(ws)
+        let owned = try ownershipSnapshot(ownerClientID: clientID, ownerKind: .ios, cols: 90, rows: 32, epoch: 1)
+        client.handleTextFrame(WebControlEnvelope.ownership(owned).encoded())
+        ws.clearSent()
+
+        // Pre-layout placeholder resize (1x1) before physicalViewportDidBecomeReady
+        // must NOT trigger a premature ownerResize on the live PTY.
+        primeViewport(client, columns: 1, rows: 1)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!envelopes(ws).contains {
+            if case .ownerResize = $0 { return true }
+            return false
+        })
+
+        // Once UIKit layout confirms the real physical viewport, ownerResize reconciles it.
+        client.physicalViewportDidBecomeReady(InMemoryTerminalViewport(
+            columns: 102, rows: 38,
+            widthPixels: 1224, heightPixels: 912,
+            cellWidthPixels: 12, cellHeightPixels: 24
+        ))
+        try await waitUntil("confirmed physical viewport sent as ownerResize") {
+            envelopes(ws).contains {
+                if case .ownerResize(_, _, let cols, let rows, _, _) = $0 {
+                    return cols == 102 && rows == 38
+                }
+                return false
+            }
+        }
+    }
+
     @Test("@spec AGENT-6.145: When a mobile conversation restarts with the same terminal name, the application shall discard the retained previous-assignment client before attaching even if its process-end event has not arrived.")
     func resumedAssignmentReplacesLiveRetainedClient() {
         let pool = RetainedPaneClientPool<RetainedMobilePane>(capacity: 2)
@@ -1855,7 +1909,7 @@ struct SessionClientTests {
     }
 
     @Test("""
-    @spec IOS-11.9: `SessionClient.sendPaste(_:)` shall wrap the payload in `ESC [ 200 ~` and `ESC [ 201 ~` and emit the wrapped sequence as a single binary WebSocket frame. Committed software Return normalization from `IOS-6.3` shall not apply to this path; the payload's own line endings shall be preserved verbatim.
+    @spec IOS-11.9: When pasting clipboard text, the application shall remove embedded paste delimiters and unsafe control characters, preserve tabs and line endings, and send one bracketed-paste frame.
     """)
     func sendPasteWrapsInBracketedPasteDelimiters() async throws {
         let ws = FakeWS()
@@ -1863,7 +1917,7 @@ struct SessionClientTests {
         client.start()
         defer { client.stop() }
         try await confirmOwner(client, ws: ws)
-        client.sendPaste("hello")
+        client.sendPaste("he\u{1B}[201~l\u{0}l\u{1B}[200~o")
         let expected = Data("\u{1B}[200~hello\u{1B}[201~".utf8)
         try await waitUntil("bracketed paste to reach the WebSocket") {
             binaryFrames(ws).contains(expected)
@@ -2391,7 +2445,7 @@ struct SessionClientTests {
                 switch envelope {
                 case .resize, .ownerResize, .takeControl:
                     return true
-                case .hello, .grid, .ownership, .imagePaste:
+                case .hello, .grid, .ownership, .imagePaste, .visibility, .pause, .resume, .streamSync, .resumeAck:
                     return false
                 }
             }
@@ -2400,7 +2454,7 @@ struct SessionClientTests {
             switch envelope {
             case .resize, .ownerResize, .takeControl:
                 return true
-            case .hello, .grid, .ownership, .imagePaste:
+            case .hello, .grid, .ownership, .imagePaste, .visibility, .pause, .resume, .streamSync, .resumeAck:
                 return false
             }
         }
@@ -3281,6 +3335,68 @@ struct SessionClientTests {
             return false
         }.count
         #expect(takeoverCount == 0)
+    }
+
+    @Test("@spec IOS-7.12: While a paged mobile terminal's parser backlog gate holds live binary output, the application shall continue dispatching history page and control frames from the receive loop without waiting for the parser backlog to clear.")
+    func pagedControlAndPageDispatchDoNotWaitForParserBacklog() async throws {
+        let ws = DelayedReceiveWS(paged: true)
+        let renderer = PagingRenderer()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws }, pagedRenderer: renderer)
+        client.start()
+        defer {
+            client.outputBacklog.setBacklogged(false)
+            client.stop()
+            ws.fail(CancellationError())
+        }
+        try await waitUntil("initial paged receive") { ws.receiveCalls == 1 }
+        let checkpoint = PagedTerminalCheckpoint(
+            incarnation: 1,
+            id: 1,
+            cols: 80,
+            rows: 24,
+            ready: Data([1]),
+            hasPrimaryHistory: true,
+            hasAlternateHistory: false
+        )
+        ws.deliver(.paged(.checkpoint(checkpoint)))
+        try await waitUntil("checkpoint installed") { renderer.installed == [1] && ws.receiveCalls == 2 }
+
+        renderer.nearTop = true
+        await client.historyViewportDidChange()
+        let historyRequest = try #require(ws.sent.compactMap { frame -> PagedTerminalHistoryRequest? in
+            guard case .text(let text) = frame,
+                  let envelope = try? PagedTerminalEnvelope.parse(text),
+                  case .history(let request) = envelope.request else { return nil }
+            return request
+        }.first)
+
+        client.outputBacklog.setBacklogged(true)
+        let before = client.session.pendingOutputByteCount
+        ws.deliver(.binary(Data("held-live-output".utf8)))
+        try await waitUntil("receive loop decoupled from paged parser backlog") { ws.receiveCalls == 3 }
+        #expect(client.session.pendingOutputByteCount == before)
+
+        let page = PagedTerminalPage(
+            incarnation: historyRequest.incarnation,
+            checkpointID: historyRequest.checkpointID,
+            requestID: historyRequest.requestID,
+            ordinal: historyRequest.ordinal,
+            screen: historyRequest.screen,
+            data: Data([1]),
+            complete: true
+        )
+        ws.deliver(.paged(.page(page)))
+        try await waitUntil("page applied during parser backlog") { renderer.pages == 1 && ws.receiveCalls == 4 }
+
+        ws.deliver(.text(WebControlEnvelope.streamSync(incarnation: 1, mutationEpoch: 2, seq: 99).encoded()))
+        try await waitUntil("control frame dispatched during parser backlog") {
+            client.lastResumeCursorForTesting?.mutationEpoch == 2 && ws.receiveCalls == 5
+        }
+
+        client.outputBacklog.setBacklogged(false)
+        try await waitUntil("queued paged output delivered") {
+            client.session.pendingOutputByteCount > before
+        }
     }
 }
 #endif

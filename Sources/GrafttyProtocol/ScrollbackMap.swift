@@ -311,6 +311,70 @@ public struct ScrollbackRows: Sendable, Equatable {
     public init(rows: [String], firstRow: Int, totalRows: Int) {
         self.rows = rows; self.firstRow = firstRow; self.totalRows = totalRows
     }
+
+    /// A chunk of plain-text UTF-8 rows captured from a paged terminal surface.
+    public struct PlainChunk: Sendable, Equatable {
+        public let bytes: Data
+        public let rows: Int
+        public init(bytes: Data, rows: Int) {
+            self.bytes = bytes
+            self.rows = rows
+        }
+    }
+
+    /// Clamps a requested incremental start row to `[max(0, totalRows - max(0, limit)), totalRows]`.
+    public static func clampedFirstRow(fromRow: Int, limit: Int, totalRows: Int) -> Int {
+        let clampedTotal = max(0, totalRows)
+        let windowFirst = max(0, clampedTotal - max(0, limit))
+        return min(clampedTotal, max(windowFirst, fromRow))
+    }
+
+    /// Maximum physical rows to read per native lock hold (~32K cells).
+    public static func plainRowChunkSize(columns: Int) -> Int {
+        max(1, 32768 / max(1, columns))
+    }
+
+    /// Decodes newest-first plain-text chunks into an ascending `ScrollbackRows` snapshot.
+    public static func decodePlainChunks(
+        _ chunks: [PlainChunk],
+        missing: Int,
+        firstRow: Int,
+        totalRows: Int,
+        isCancelled: () -> Bool = { false }
+    ) -> ScrollbackRows? {
+        guard missing >= 0, firstRow <= totalRows else { return nil }
+        var rows = Array(repeating: "", count: missing)
+        rows.reserveCapacity(totalRows - firstRow)
+        for chunk in chunks.reversed() {
+            guard !isCancelled() else { return nil }
+            rows.append(contentsOf: splitPlainRows(chunk.bytes, count: chunk.rows))
+        }
+        return ScrollbackRows(rows: rows, firstRow: firstRow, totalRows: totalRows)
+    }
+
+    /// Splits newline-delimited plain-text UTF-8 rows, restoring any trailing
+    /// blank rows omitted at the end of a history chunk.
+    public static func splitPlainRows(_ bytes: Data, count: Int) -> [String] {
+        guard count > 0 else { return [] }
+        var rows: [String] = []
+        rows.reserveCapacity(count)
+        bytes.withUnsafeBytes { raw in
+            let buffer = raw.bindMemory(to: UInt8.self)
+            var start = 0
+            for index in buffer.indices where buffer[index] == 0x0A {
+                rows.append(String(decoding: buffer[start..<index], as: UTF8.self))
+                start = index + 1
+                if rows.count == count { return }
+            }
+            if rows.count < count {
+                rows.append(String(decoding: buffer[start..<buffer.count], as: UTF8.self))
+            }
+        }
+        if rows.count < count {
+            rows.append(contentsOf: repeatElement("", count: count - rows.count))
+        }
+        return rows
+    }
 }
 
 extension ScrollbackMap {

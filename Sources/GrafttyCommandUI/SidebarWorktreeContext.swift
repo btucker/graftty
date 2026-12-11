@@ -136,6 +136,57 @@ public struct SidebarWorktreeContext: Equatable {
         self.questionFiles = stopRequest?.agentStop?.recap?.files ?? []
     }
 
+    private init(
+        worktree: WorktreePanes,
+        item: SidebarActivityItem,
+        pending: [SidebarActivityItem],
+        question: String?,
+        questionPaneID: String?,
+        questionItem: SidebarActivityItem?,
+        questionCatchUp: String?,
+        questionOptions: [AttentionRecap.Option],
+        questionFiles: [String],
+        agentPaneID: String?,
+        isRunning: Bool,
+        hasUnseenStop: Bool,
+        brief: WorktreeBrief?
+    ) {
+        self.worktree = worktree
+        self.item = item
+        self.pending = pending
+        self.question = question
+        self.questionPaneID = questionPaneID
+        self.questionItem = questionItem
+        self.questionCatchUp = questionCatchUp
+        self.questionOptions = questionOptions
+        self.questionFiles = questionFiles
+        self.agentPaneID = agentPaneID
+        self.isRunning = isRunning
+        self.hasUnseenStop = hasUnseenStop
+        self.brief = brief
+    }
+
+    /// Returns a copy carrying a cold-detail-hydrated `WorktreePanes` row
+    /// while preserving retained reports, dismissal state, and routed pane IDs.
+    public func replacingWorktree(_ hydrated: WorktreePanes) -> SidebarWorktreeContext {
+        guard hydrated != worktree else { return self }
+        return SidebarWorktreeContext(
+            worktree: hydrated,
+            item: item,
+            pending: pending,
+            question: question,
+            questionPaneID: questionPaneID,
+            questionItem: questionItem,
+            questionCatchUp: questionCatchUp,
+            questionOptions: questionOptions,
+            questionFiles: questionFiles,
+            agentPaneID: agentPaneID,
+            isRunning: isRunning,
+            hasUnseenStop: hasUnseenStop,
+            brief: hydrated.sidebar?.brief ?? brief
+        )
+    }
+
     /// The sidebar and workspace tabs derive input state from the same live requests.
     public func needsInput(session: String) -> Bool {
         (question != nil && questionPaneID == session) || pending.contains {

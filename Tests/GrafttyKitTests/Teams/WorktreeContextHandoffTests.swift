@@ -10,7 +10,7 @@ struct WorktreeContextHandoffTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let handoff = AttentionFileHandoff(rootDirectory: root)
         try handoff.publishContext(nil, worktree: "/blocked", emoji: nil)
-        let file = try #require(FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first { $0.lastPathComponent.hasPrefix("context-") })
+        let file = handoff.contextURL(worktree: "/blocked")
         try FileManager.default.removeItem(at: file)
         try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
         let state = AppState(repos: [.init(path: "/repo", displayName: "Repo", worktrees: [.init(path: "/blocked", branch: "bad"), .init(path: "/healthy", branch: "good")])])
@@ -49,5 +49,18 @@ struct WorktreeContextHandoffTests {
             try handoff.context(worktree: "/wt", isCurrentHost: { _, _ in false })
         }
         #expect(throws: (any Error).self) { try handoff.context(worktree: "/another") }
+    }
+
+    @Test func deletedContextSnapshotIsRecreatedEvenWhenUnchanged() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let handoff = AttentionFileHandoff(rootDirectory: directory)
+        let brief = WorktreeBrief(recap: .init(title: "Fix", completed: "Started.", next: "Test."), at: Date())
+        try handoff.publishContext(brief, worktree: "/wt", emoji: "🔧")
+        try FileManager.default.removeItem(at: handoff.contextURL(worktree: "/wt"))
+        #expect(throws: (any Error).self) { try handoff.context(worktree: "/wt") }
+
+        try handoff.publishContext(brief, worktree: "/wt", emoji: "🔧")
+        #expect(try handoff.context(worktree: "/wt").brief == brief)
     }
 }
