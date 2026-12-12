@@ -83,12 +83,12 @@ public struct AgentChatView: View {
 
     @ViewBuilder private func transcript(_ snapshot: AgentChatSnapshot, _ presentation: AgentChatPresentation.Transcript) -> some View {
         if #available(macOS 15, iOS 18, *) {
-            AgentChatModernScrollView(snapshot: snapshot, presentation: presentation, markdown: model.markdown, theme: theme)
+            AgentChatModernScrollView(snapshot: snapshot, presentation: presentation, markdown: model.markdown, explanations: model.explanations, theme: theme)
                 .id(tabID)
         } else {
             ScrollView {
                 AgentChatTranscriptView(
-                    snapshot: snapshot, presentation: presentation, markdown: model.markdown,
+                    snapshot: snapshot, presentation: presentation, markdown: model.markdown, explanations: model.explanations,
                     disclosureForeground: theme.chatDisclosureForeground
                 )
             }
@@ -661,6 +661,7 @@ private struct AgentChatModernScrollView: View {
     let snapshot: AgentChatSnapshot
     let presentation: AgentChatPresentation.Transcript
     let markdown: AgentChatMarkdown.Cache
+    let explanations: FiveWhysHistory
     let theme: GhosttyThemeColors
     @State private var scrollPosition = ScrollPosition(edge: .bottom)
     @State private var isScrolledUp = false
@@ -674,7 +675,7 @@ private struct AgentChatModernScrollView: View {
     var body: some View {
         ScrollView {
             AgentChatTranscriptView(
-                snapshot: snapshot, presentation: presentation, markdown: markdown,
+                snapshot: snapshot, presentation: presentation, markdown: markdown, explanations: explanations,
                 disclosureForeground: theme.chatDisclosureForeground
             )
         }

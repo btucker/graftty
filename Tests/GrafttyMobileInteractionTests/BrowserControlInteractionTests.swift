@@ -35,6 +35,8 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         XCTAssertLessThan(panel.frame.minY - navigation.frame.maxY, 80,
             "Empty space pushes the sidebar down: purpose \(panel.frame) under navigation \(navigation.frame)")
         XCTAssertLessThan(panel.frame.maxY, alpha.frame.minY + 1, "The worktree's panel is not above the agent cards")
+        XCTAssertTrue(navigation.buttons["Worktree previews"].exists)
+        XCTAssertFalse(app.buttons["Worktree views"].exists, "A second panel menu is taking space above the terminal")
         XCTAssertTrue(navigation.buttons["workspace.sidebar.toggle"].exists, "The sidebar toggle is not in the toolbar group")
         XCTAssertFalse(navigation.buttons["New agent"].exists, "New agent still has a toolbar button beside the sidebar's tile")
         XCTAssertTrue(navigation.buttons["workspace.more"].exists, "Split actions are not in the toolbar's More menu")
@@ -63,7 +65,9 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         XCTAssertTrue(navigation.waitForExistence(timeout: 10))
         let back = navigation.buttons["worktree.history.back"]
         let forward = navigation.buttons["worktree.history.forward"]
-        let title = navigation.staticTexts["Workspace"].exists ? navigation.staticTexts["Workspace"] : navigation.buttons["Workspace"]
+        // iPadOS can append “Actions Menu” to the worktree title button.
+        let menu = navigation.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "Workspace", "Workspace, ")).firstMatch
+        let title = navigation.staticTexts["Workspace"].exists ? navigation.staticTexts["Workspace"] : menu
         XCTAssertTrue(back.waitForExistence(timeout: 5) && forward.exists && title.exists, app.debugDescription)
         XCTAssertLessThan(back.frame.midX, forward.frame.midX)
         XCTAssertLessThan(forward.frame.maxX, title.frame.minX + 1, "History buttons are not left of the name")

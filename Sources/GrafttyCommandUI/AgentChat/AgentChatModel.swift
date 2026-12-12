@@ -73,6 +73,7 @@ public final class AgentChatModel {
     private var isFollowingTerminal = false
 
     @ObservationIgnored private var presented: AgentChatPresentation.Transcript?
+    let explanations = FiveWhysHistory()
     let markdown = AgentChatMarkdown.Cache()
 
     func presentation(worktreePath: String?) -> AgentChatPresentation.Transcript? {

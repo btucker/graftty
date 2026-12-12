@@ -5,13 +5,14 @@ import FoundationModels
 #endif
 
 /// Value-only evidence. Explanation requests have no provider connection or tools.
-struct FiveWhysContext: Identifiable, Sendable {
-    let id = UUID()
+struct FiveWhysContext: Equatable, Sendable {
+    let replyID: String
     let passage: String
     let evidence: [AgentChatItem]
 
     init?(reply: AgentChatItem, passage: String?, items: [AgentChatItem]) {
         guard reply.kind != .user, reply.kind != .notice, reply.isComplete else { return nil }
+        replyID = reply.id
         self.passage = passage ?? reply.text
         let candidates: ArraySlice<AgentChatItem>
         if let turn = reply.turnID {
@@ -66,50 +67,81 @@ struct FiveWhysContext: Identifiable, Sendable {
     }
 }
 
-struct FiveWhysView: View {
-    let context: FiveWhysContext
-    @Environment(\.dismiss) private var dismiss
-    @State private var explanations: [String] = []
-    @State private var level = 0
-    @State private var querying = false
-    @State private var error: String?
+/// Keep requested answers across sheet dismissal and Terminal switches.
+@MainActor
+final class FiveWhysHistory {
+    private var recent: [Trail] = []
 
-    var body: some View {
-        VStack(alignment: .leading) {
-            HStack { Text("Five Whys").font(.title2); Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
-            TimeMachineStack(titles: ["Summary"] + explanations.indices.map { "Why \($0 + 1)" }, selection: $level) { index in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if index == 0 {
-                            Text(context.passage).font(.headline)
-                            Text("Recorded evidence").font(.subheadline.weight(.semibold))
-                            if context.evidence.isEmpty { Text("No backing evidence was retained for this turn.").foregroundStyle(.secondary) }
-                            ForEach(context.evidence) { item in
-                                Text(FiveWhysContext.excerpt(item)).font(.callout.monospaced())
-                            }
-                        } else { Text(explanations[index - 1]) }
-                    }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            if let error { Text(error).font(.callout).foregroundStyle(.secondary) }
-            if level < 5 {
-                Button(querying ? "Reading evidence…" : "Why?") {
-                    if level < explanations.count { level += 1 } else { querying = true }
-                }.disabled(querying)
-            }
+    func open(_ context: FiveWhysContext, binding: AgentChatBinding) -> Trail {
+        let trail: Trail
+        if let index = recent.firstIndex(where: { $0.binding == binding && $0.context == context }) {
+            trail = recent.remove(at: index)
+        } else {
+            trail = Trail(context: context, binding: binding)
         }
-        .padding().frame(idealWidth: 620, idealHeight: 510)
-        .task(id: querying) {
-            guard querying else { return }
-            let start = level
-            defer { querying = false }
+        recent.insert(trail, at: 0)
+        if recent.count > 12 { recent.removeLast() }
+        return trail
+    }
+
+    @MainActor @Observable
+    final class Trail: Identifiable {
+        let context: FiveWhysContext
+        let binding: AgentChatBinding
+        private(set) var answers: [String] = []
+        private(set) var querying = false
+        private(set) var error: String?
+
+        init(context: FiveWhysContext, binding: AgentChatBinding) {
+            self.context = context
+            self.binding = binding
+        }
+
+        func ask(_ generate: ([String]) async throws -> String) async {
+            guard !querying, answers.count < 5 else { return }
             error = nil
+            querying = true
+            defer { querying = false }
             do {
-                let next = try await context.explain(previous: explanations)
+                let answer = try await generate(answers)
                 try Task.checkCancellation()
-                explanations.append(next)
-                if level == start { level = explanations.count }
+                answers.append(answer)
             } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
+    }
+}
+
+struct FiveWhysView: View {
+    @Bindable var trail: FiveWhysHistory.Trail
+    let close: () -> Void
+
+    var body: some View {
+        let context = trail.context
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Why?").font(.headline)
+                Spacer()
+                Button("Done", action: close).keyboardShortcut(.cancelAction)
+            }
+            Text(context.passage).lineLimit(4).foregroundStyle(.secondary)
+            ForEach(trail.answers.indices, id: \.self) { index in
+                Text(trail.answers[index]).textSelection(.enabled)
+                    .padding(.leading, 12)
+                    .overlay(alignment: .leading) { Rectangle().fill(.secondary.opacity(0.4)).frame(width: 2) }
+            }
+            if !context.evidence.isEmpty {
+                DisclosureGroup("Evidence from this turn") {
+                    ForEach(context.evidence) { item in
+                        Text(FiveWhysContext.excerpt(item)).font(.callout.monospaced()).textSelection(.enabled)
+                    }
+                }.font(.callout)
+            }
+            if let error = trail.error { Text(error).font(.callout).foregroundStyle(.secondary) }
+            if trail.answers.count < 5 {
+                Button(trail.querying ? "Reading evidence…" : trail.answers.isEmpty ? "Why?" : "Why that?") {
+                    Task { await trail.ask { try await context.explain(previous: $0) } }
+                }.disabled(trail.querying)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }

@@ -25,7 +25,6 @@ struct RemoteOpenButton: View {
     /// Compact agent routes keep the worktree library and the latest pane
     /// preview in one control, rather than two matching document glyphs.
     var showsPreviewLibrary = false
-    var chatOwnsPreview = false
     /// IPAD-1.31: when set, the pane draws no capsule and hands its browser
     /// action to the iPad toolbar's single group instead.
     var exportControls: ((PaneResourceControls?) -> Void)? = nil
@@ -452,7 +451,7 @@ struct RemoteOpenButton: View {
         let canPresent = preview == nil && chromePresentation.canPresent && !isDownloading
             && error == nil && canPresentAuthentication()
         // A retained snapshot is for manual reopening, never a new arrival.
-        guard !chatOwnsPreview, let offer = remoteImageOffer,
+        guard let offer = remoteImageOffer,
               coordinator.reservePreviewAutoOpen(offer, isReady: imageReady, canPresent: canPresent) else { return }
         open(offer, automatically: true)
     }
@@ -538,6 +537,13 @@ struct RemoteOpenButton: View {
         if let imageRequest, !imageRequest.isCurrent(latest: imageOffer, scope: browserScope, isReady: imageReady) {
             coordinator.deferPreviewAutoOpen(offer.id)
             error = "Take control of the originating pane and tap Preview again. If the preview expired, run graftty preview again."
+            return
+        }
+        if imageRequest != nil, allOffers.contains(offer),
+           let panel = coordinator.previewHistory.panel(host: host.id, path: worktree) {
+            panel.collectionID = offer.previewGroupID ?? offer.id
+            panel.selection = .preview
+            coordinator.completePreviewAutoOpen(offer.id)
             return
         }
         if let imageRequest, let retained = retainedPreview, retained.offer == offer {

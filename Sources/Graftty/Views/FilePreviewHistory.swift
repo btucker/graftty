@@ -28,7 +28,8 @@ final class FilePreviewHistory: ObservableObject {
             var older = priorRevisions
             if contentRevision > preview.contentRevision, preview.files.contains(where: { ["html", "htm"].contains($0.url.pathExtension.lowercased()) && $0.url.isFileURL }) {
                 let html = preview.files.filter { $0.url.isFileURL && ["html", "htm"].contains($0.url.pathExtension.lowercased()) }
-                let saved = preview.revised(files: html, contentRevision: preview.contentRevision)
+                let saved = ImagePreviewStore.Preview(files: html, id: preview.id, createdAt: preview.createdAt,
+                                                      contentRevision: preview.contentRevision, capturedAt: preview.capturedAt)
                 older = Array((older + [saved]).suffix(5))
                 while older.reduce(0, { $0 + $1.files.reduce(0) { $0 + $1.byteCount } }) > FilePreviewLoader.maximumTotalBytes {
                     older.removeFirst()

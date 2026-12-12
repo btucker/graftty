@@ -1,5 +1,6 @@
 import Foundation
 import GrafttyProtocol
+import GrafttyCommandUI
 import Observation
 
 /// Downloaded snapshots outlive the host's temporary delivery offers.
@@ -14,6 +15,7 @@ final class RemotePreviewHistory {
         let offer: RemoteOpenOffer
         let scope: TerminalBrowserRequest.Scope
         let files: [URL]
+        let capturedAt = Date()
         let byteCount: Int
 
         init(offer: RemoteOpenOffer, scope: TerminalBrowserRequest.Scope, files: [URL], byteCount: Int) {
@@ -27,21 +29,34 @@ final class RemotePreviewHistory {
     }
 
     private struct Worktree: Hashable { let host: UUID; let path: String }
-    private var chatViewers: [Worktree: Set<UUID>] = [:]
+    @MainActor @Observable
+    final class Panel {
+        var selection: WorktreePanel?
+        var collectionID: UUID?
+    }
+
+    private var panels: [Worktree: [Panel]] = [:]
     private var portItems: [Worktree: [RemoteOpenOffer]] = [:]
 
-    func setChat(_ viewer: UUID, open: Bool, host: UUID, path: String) {
+    func register(_ panel: Panel, host: UUID, path: String) {
         let key = Worktree(host: host, path: path)
-        if open { chatViewers[key, default: []].insert(viewer) }
-        else {
-            chatViewers[key]?.remove(viewer)
-            if chatViewers[key]?.isEmpty == true { chatViewers[key] = nil }
-        }
+        panels[key, default: []].removeAll { $0 === panel }
+        panels[key, default: []].append(panel)
+    }
+
+    func unregister(_ panel: Panel, host: UUID, path: String) {
+        let key = Worktree(host: host, path: path)
+        panels[key]?.removeAll { $0 === panel }
+        if panels[key]?.isEmpty == true { panels[key] = nil }
+    }
+
+    func panel(host: UUID, path: String) -> Panel? {
+        panels[Worktree(host: host, path: path)]?.last
     }
 
     func ports(host: UUID, path: String) -> [RemoteOpenOffer] { portItems[Worktree(host: host, path: path)] ?? [] }
 
-    /// Returns whether an active Chat can reveal this selection.
+    /// Route port selections through the mounted worktree, independent of the focused pane.
     func selectPort(_ url: URL, host: UUID, path: String) -> Bool {
         let key = Worktree(host: host, path: path)
         var items = (portItems[key] ?? []).filter { $0.url != url }
@@ -50,7 +65,10 @@ final class RemotePreviewHistory {
         if portItems.count > 32, let oldest = portItems.min(by: {
             ($0.value.last?.createdAt ?? .distantPast) < ($1.value.last?.createdAt ?? .distantPast)
         })?.key { portItems[oldest] = nil }
-        return chatViewers[key]?.isEmpty == false
+        guard let panel = panels[key]?.last else { return false }
+        panel.collectionID = items.last?.id
+        panel.selection = .preview
+        return true
     }
 
     private var entries: [Entry] = []

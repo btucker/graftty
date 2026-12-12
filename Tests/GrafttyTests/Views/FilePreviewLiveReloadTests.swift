@@ -72,7 +72,7 @@ struct FilePreviewLiveReloadTests {
         }
     }
 
-    @Test("@spec AGENT-6.268: When live preview HTML changes, the application shall retain recent snapshots and offer a Time Machine scrubber for browsing their contents.", .timeLimit(.minutes(1)))
+    @Test("@spec AGENT-6.268: When live preview HTML changes, the application shall retain recent snapshots and offer a timeline that holds the selected version as new saves arrive.", .timeLimit(.minutes(1)))
     func retainsHTMLRevision() async throws {
         let fixture = try Fixture()
         let url = try fixture.write("first")

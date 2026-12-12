@@ -173,7 +173,7 @@ final class NativeFilePreviewTray: NSView {
         close.isHidden = isWindowed
         bottom.isHidden = isWindowed
         grip.isHidden = isWindowed
-        header.movesWindow = isWindowed
+        header.movesWindow = isWindowed && navigation?.isDocked != true
         for handle in [header, bottom, grip] {
             handle.onInteraction = { [weak self] interaction in
                 guard let self else { return }
@@ -383,7 +383,7 @@ final class NativeFilePreviewTray: NSView {
         let widestTitle = picker.itemArray.map { ($0.title as NSString).size(withAttributes: textAttributes).width }.max() ?? 0
         let chromeWidth = max(0, picker.intrinsicContentSize.width - picker.attributedTitle.size().width)
         preferredPickerWidth = ceil(widestTitle + chromeWidth)
-        showInTerminal.isHidden = !isWindowed || navigation == nil
+        showInTerminal.isHidden = !isWindowed || navigation == nil || navigation?.isDocked == true
         showInTerminal.isEnabled = navigation?.canShowInTerminal == true
         needsLayout = true
     }
@@ -478,8 +478,8 @@ final class NativeFilePreviewTray: NSView {
             button.imagePosition = iconsOnly ? .imageOnly : .imageLeading
             if !button.isHidden { place(button, width: iconsOnly ? 24 : ceil(button.intrinsicContentSize.width) + 4, y: y) }
         }
-        var left: CGFloat = isWindowed ? 80 : 8
-        let showWorktree = navigation != nil && (isWindowed || width >= 600)
+        var left: CGFloat = isWindowed && navigation?.isDocked != true ? 80 : 8
+        let showWorktree = navigation?.isDocked == false && (isWindowed || width >= 600)
         worktreePicker.isHidden = !showWorktree || (navigation?.worktreePaths.count ?? 0) < 2
         worktreeLabel.isHidden = !showWorktree || !worktreePicker.isHidden
         separatorLabel.isHidden = !showWorktree

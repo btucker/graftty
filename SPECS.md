@@ -6392,17 +6392,17 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.262** When a worktree preview includes web URLs and files, the application shall display both in one collection and route paired localhost views through the host.
 
-**AGENT-6.263** While Chat has preview content or changes, the application shall dock them at widths of at least 900 points on Mac and iPad and offer an inline switcher below that width and on iPhone.
+**AGENT-6.263** When the user opens Preview or Changes from Terminal or Chat, the application shall show one resizable worktree panel at widths of at least 900 points on Mac and iPad, a sheet on smaller panes, and a full-screen view on iPhone.
 
 **AGENT-6.264** While agents share a worktree, the application shall place agent pins on touched files and mapped components, focus their conversation independently of Preview, and name off-stage approvals above the composer.
 
 **AGENT-6.265** While Chat is narrow or on iPhone, the application shall show agent chips only when at least two worktree agents are working, asking or recently active.
 
-**AGENT-6.266** When the user selects a completed reply or passage, the application shall open its read-only Five Whys depth stack with peeking headers and a right-edge scrubber.
+**AGENT-6.266** When the user requests an explanation of a completed reply or passage, the application shall show read-only answers inline on Mac or in a sheet on mobile, with a single Why action per finished turn.
 
-**AGENT-6.267** When Five Whys opens, the application shall display retained turn evidence immediately and run deeper explanation queries in isolation from the conversation.
+**AGENT-6.267** When the user asks why, the application shall generate only the requested explanation in isolation and reuse it when the same passage and evidence reopen.
 
-**AGENT-6.268** When live preview HTML changes, the application shall retain recent snapshots and offer a Time Machine scrubber for browsing their contents.
+**AGENT-6.268** When live preview HTML changes, the application shall retain recent snapshots and offer a timeline that holds the selected version as new saves arrive.
 
 **AGENT-6.269** While Agent Chat is visible, the application shall use plain wording for mid-turn actions, status, tooltips and accessibility labels.
 
@@ -6411,6 +6411,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.271** When a viewer pastes images in the chat composer, the application shall keep them in the draft until submission, allow an image-only message, and retain the images if the host rejects the message.
 
 **AGENT-6.272** When a viewer sends pasted images, the chat host shall deliver the images on the agent's machine and reject an unsupported or invalid attachment before starting a turn.
+
+**AGENT-6.273** When a turn includes peer notes and a human request, the application shall fold the notes under their sender and show only the human request as the user’s message.
 
 ## CLI — CLI
 

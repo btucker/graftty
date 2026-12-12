@@ -95,9 +95,22 @@ struct WorktreePreviewMenu: View {
 
     private var library: some View {
         Group {
+            if let panel = coordinator?.previewHistory.panel(host: host.id, path: worktree) {
+                Button(panel.selection == .preview ? "Close Preview" : "Preview", systemImage: "sidebar.right") {
+                    panel.selection = panel.selection == .preview ? nil : .preview
+                }
+                Button("Evolution", systemImage: "clock.arrow.circlepath") { panel.selection = .evolution }
+                Button("Changes", systemImage: "plus.forwardslash.minus") { panel.selection = .changes }
+                Divider()
+            }
             if collections.isEmpty { Text("No previews in this worktree") }
             ForEach(collections) { collection in
-                Button(collection.menuTitle) { open(collection.offers) }
+                Button(collection.menuTitle) {
+                    if let panel = coordinator?.previewHistory.panel(host: host.id, path: worktree) {
+                        panel.collectionID = collection.id
+                        panel.selection = .preview
+                    } else { open(collection.offers) }
+                }
             }
         }
     }

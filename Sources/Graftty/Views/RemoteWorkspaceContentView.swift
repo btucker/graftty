@@ -65,19 +65,26 @@ struct RemoteWorkspaceContentView: View {
         workspace?.setShowsChat(chat, for: session)
         stage(session)  // LAYOUT-2.278
     }
-    private func chatContent(_ session: String) -> AnyView? {
-        guard showsChat(session), let agent = chatAgent(session) else { return nil }
-        let participants = (worktree.agents ?? []).compactMap { candidate -> ChatWorkspaceAgent? in
+    private var participants: [ChatWorkspaceAgent] {
+        return (worktree.agents ?? []).compactMap { candidate -> ChatWorkspaceAgent? in
             guard candidate.chatAvailable == true || candidate.finishedAt.map({ Date().timeIntervalSince($0) <= 900 }) == true,
                   let pane = candidate.presentationSessionName else { return nil }
             return ChatWorkspaceAgent(info: candidate, model: chatModels.model(for: pane),
                                       connection: chatConnection(candidate.id) ?? .unavailable("The host connection is unavailable."))
         }
-        return AnyView(MacAgentChatWorkspace(worktreeKey: "remote-preview:\(identity):\(worktree.path)", worktreePath: worktree.path, agents: participants,
-            initial: agent.id, theme: terminalManager.theme, focused: layout.focusedSession == session,
-            showTerminal: { id in
-                if let target = worktree.agents?.first(where: { $0.id == id })?.presentationSessionName { setView(target, chat: false) }
-            }, remoteRequest: previewRequest))
+    }
+
+    private func showAgent(_ id: String, chat: Bool) {
+        if let target = worktree.agents?.first(where: { $0.id == id })?.presentationSessionName {
+            setView(target, chat: chat)
+        }
+    }
+
+    private func chatContent(_ session: String) -> AnyView? {
+        guard showsChat(session), let agent = chatAgent(session) else { return nil }
+        return AnyView(AgentChatWorkspace(agents: participants, initial: agent.id, theme: terminalManager.theme.core,
+            isPaneFocused: layout.focusedSession == session, worktreePath: worktree.path,
+            showTerminal: { showAgent($0, chat: false) }, focus: { showAgent($0, chat: true) }))
     }
     private func select(_ session: String) {
         guard viewer.isSelected(worktreeKey) else { return }
@@ -90,10 +97,20 @@ struct RemoteWorkspaceContentView: View {
         } else if let id = slot(session) { onFocus(id) }
     }
 
+    private var chatSelection: Binding<Bool>? {
+        guard let session = layout.focusedSession, chatAgent(session) != nil else { return nil }
+        return Binding(get: { showsChat(session) }, set: { setView(session, chat: $0) })
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            stage
-                .worktreeHeaderWatermarkOverflow()
+            MacWorktreePanel(context: context, worktreeKey: "remote-preview:\(identity):\(worktree.path)",
+                worktreePath: worktree.path, agents: { participants },
+                chat: chatSelection, target: layout.focusedSession.flatMap { showsChat($0) ? chatAgent($0)?.id : nil },
+                theme: terminalManager.theme, focusAgent: { showAgent($0, chat: true) }, remoteRequest: previewRequest,
+                content: stage.worktreeHeaderWatermarkOverflow())
+                .environment(\.worktreeContextActions, contextActions)
+                .id("remote-preview:\(identity):\(worktree.path)")
             WorkspaceRightColumn(showsGallery: showsGallery) { gallery }
         }
         .onAppear {

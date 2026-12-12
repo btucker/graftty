@@ -42,10 +42,24 @@ struct MultiPaneDetailView: View {
     /// the environment (IPAD-2.10).
     @State private var keyboardFrame = KeyboardFrameObservation()
 
+    private var chatSelection: Binding<Bool>? {
+        guard let session = focusedPaneId ?? currentWorkspace.focusedSession,
+              worktree.chatAgent(session: session) != nil else { return nil }
+        return Binding(get: { showsChat(session) }, set: { setShowsChat($0, for: session) })
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            stage
-                .worktreeHeaderWatermarkOverflow()
+            MobileWorktreePanel(host: host, worktreePath: worktree.path, context: context, models: chatModels,
+                theme: theme, chat: chatSelection, target: (focusedPaneId ?? currentWorkspace.focusedSession).flatMap { showsChat($0) ? worktree.chatAgent(session: $0)?.id : nil },
+                ownedSession: focusedPaneId.flatMap { session in
+                    retainedPanes?.cached(.init(hostID: host.id, sessionName: session))?.client.isOwner == true ? session : nil
+                }, focusAgent: { id in
+                    if let session = hydratedWorktree.agents?.first(where: { $0.id == id })?.presentationSessionName {
+                        setShowsChat(true, for: session)
+                    }
+                }, content: stage.worktreeHeaderWatermarkOverflow())
+                .id(ResourceOfferPolls.key(hostID: host.id, worktree: worktree.path))
             if showsGallery && !hydratedWorktree.showsCreationProgress {
                 MobileAgentGalleryColumn(host: host, worktree: hydratedWorktree, context: context, agents: galleryAgents,
                     onStage: Set(currentWorkspace.gallerySessions.filter(currentWorkspace.isOnStage)), theme: theme,
@@ -195,7 +209,8 @@ struct MultiPaneDetailView: View {
                                 ? AnyView(inputRequestBanner) : nil,
                             showsChat: showsChat(sessionName),
                             chatModels: chatModels,
-                            onShowTerminal: { setShowsChat(false, for: $0) }
+                            onShowTerminal: { setShowsChat(false, for: $0) },
+                            onShowChat: { setShowsChat(true, for: $0) }
                         )
                         .id(sessionName)
                         }
@@ -448,6 +463,7 @@ private struct MultiPaneLeafView: View {
     var showsChat = false
     var chatModels: AgentChatModelStore<String>? = nil
     var onShowTerminal: (String) -> Void = { _ in }
+    var onShowChat: (String) -> Void = { _ in }
 
     @State private var unusedNavigationPath = NavigationPath()
 
@@ -470,6 +486,7 @@ private struct MultiPaneLeafView: View {
             embeddedPaneBanner: paneBanner,
             embeddedShowsChat: showsChat,
             onEmbeddedShowTerminal: onShowTerminal,
+            onEmbeddedShowChat: onShowChat,
             embeddedChatModels: chatModels,
             onPaneInteraction: onSelect,
             onBackToWorktrees: onBackToWorktrees,

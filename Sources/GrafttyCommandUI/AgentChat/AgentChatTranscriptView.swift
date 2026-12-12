@@ -12,29 +12,46 @@ struct AgentChatTranscriptView: View {
     let snapshot: AgentChatSnapshot
     let presentation: AgentChatPresentation.Transcript
     let markdown: AgentChatMarkdown.Cache
+    let explanations: FiveWhysHistory
     let disclosureForeground: Color
-    @State private var why: FiveWhysContext?
+    @State private var why: FiveWhysHistory.Trail?
+
+    private func explain(_ item: AgentChatItem, passage: String? = nil) {
+        guard let context = FiveWhysContext(reply: item, passage: passage, items: snapshot.items) else { return }
+        let trail = explanations.open(context, binding: snapshot.binding)
+        why = trail
+        if trail.answers.isEmpty && trail.error == nil {
+            Task { await trail.ask { try await context.explain(previous: $0) } }
+        }
+    }
 
     var body: some View {
         let rows = presentation.rows
         let currentStep = rows.last?.currentStep(in: snapshot)
-        LazyVStack(alignment: .leading, spacing: 6) {
+        LazyVStack(alignment: .leading, spacing: 10) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 if row.isActivity {
                     AgentChatActivityRow(row: row, disclosureForeground: disclosureForeground,
                                          currentStep: row.id == rows.last?.id ? currentStep : nil)
                         .equatable()
-                    if let item = row.items.last, item.isComplete,
-                       index + 1 == rows.count ? snapshot.turnState == .idle || snapshot.endedReason != nil : rows[index + 1].turn != row.turn {
-                        Button("Go deeper") { why = FiveWhysContext(reply: item, passage: nil, items: snapshot.items) }
-                            .font(.caption).buttonStyle(.borderless)
-                    }
                 } else if let item = row.items.first {
                     AgentChatMessageRow(item: item, markdown: markdown) { passage in
-                        why = FiveWhysContext(reply: item, passage: passage, items: snapshot.items)
+                        explain(item, passage: passage)
                     }
-                        .padding(.top, item.kind == .user && item.id != rows.first?.id ? 6 : 0)
+                        .padding(.top, item.kind == .user && item.id != rows.first?.id ? 16 : 0)
                 }
+                if let item = row.items.last, why?.context.replyID != item.id,
+                   AgentChatPresentation.endsTurn(rows, at: index, idle: snapshot.turnState == .idle || snapshot.endedReason != nil) {
+                    Button("Why?") { explain(item) }
+                        .font(.callout).buttonStyle(.borderless)
+                        .accessibilityIdentifier("agent.chat.why.\(item.id)")
+                }
+                #if os(macOS)
+                if let why, why.context.replyID == row.items.last?.id {
+                    FiveWhysView(trail: why) { self.why = nil }
+                        .padding(12).background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+                }
+                #endif
             }
             if snapshot.queuedMessages == nil, snapshot.turnState == .active,
                snapshot.endedReason == nil, currentStep == nil {
@@ -45,7 +62,12 @@ struct AgentChatTranscriptView: View {
                 .accessibilityElement(children: .combine)
             }
         }
-        .sheet(item: $why) { FiveWhysView(context: $0) }
+        #if os(iOS)
+        .sheet(item: $why) { trail in
+            ScrollView { FiveWhysView(trail: trail) { why = nil }.padding() }
+                .presentationDetents([.medium, .large])
+        }
+        #endif
         #if os(macOS)
         .font(.system(size: 15))
         #else
@@ -65,13 +87,22 @@ private struct AgentChatMessageRow: View {
     var body: some View {
         switch item.kind {
         case .user:
-            AgentChatUserMessage(id: item.id, text: AgentChatPresentation.userText(item.text))
+            let parts = AgentChatPresentation.promptParts(item.text)
+            ForEach(parts.indices, id: \.self) { index in
+                switch parts[index] {
+                case .user(let prompt):
+                    AgentChatUserMessage(id: item.id, text: prompt)
+                case .notes(let sender, let messages):
+                    DisclosureGroup(messages.count == 1 ? "\(sender) sent a note" : "\(sender) sent \(messages.count) notes") {
+                        ForEach(messages.indices, id: \.self) { index in
+                            Text(messages[index]).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }.font(.callout).foregroundStyle(.secondary)
+                }
+            }
         case .agent:
             if item.isComplete {
-                VStack(alignment: .leading, spacing: 6) {
-                    AgentChatMarkdownView(blocks: markdown.blocks(for: item)).environment(\.chatExplainPassage, explain)
-                    Button("Go deeper") { explain(nil) }.font(.caption).buttonStyle(.borderless)
-                }
+                AgentChatMarkdownView(blocks: markdown.blocks(for: item)).environment(\.chatExplainPassage, explain)
             } else {
                 AgentChatStreamingMarkdownView(item: item, markdown: markdown)
             }
@@ -84,8 +115,6 @@ private struct AgentChatMessageRow: View {
     }
 }
 
-/// Variant 1: unbordered recessed left-aligned prompt block that shares the
-/// transcript's single reading axis without extra chrome or eyebrows.
 struct AgentChatUserMessage: View {
     let id: String
     let text: String
@@ -126,9 +155,9 @@ struct AgentChatUserMessage: View {
             }
         }
         .lineSpacing(4)
-        .padding(.horizontal, 14).padding(.vertical, 11)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background { RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.055)).padding(.horizontal, -12) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Your message")
     }
@@ -165,7 +194,7 @@ struct AgentChatActivityRow: View, Equatable {
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-                .font(.callout).foregroundStyle(disclosureForeground)
+                .font(.subheadline).foregroundStyle(disclosureForeground)
                 .frame(minHeight: Self.disclosureMinHeight, alignment: .leading)
                 .contentShape(Rectangle())
             }
@@ -280,6 +309,13 @@ private extension EnvironmentValues {
     }
 }
 
+private extension AgentChatMarkdown.Block {
+    var plainText: String {
+        if tableRows.isEmpty { return String(text.characters) }
+        return tableRows.map { $0.map { String($0.characters) }.joined(separator: " | ") }.joined(separator: "\n")
+    }
+}
+
 struct AgentChatMarkdownView: View {
     @Environment(\.chatExplainPassage) private var explain
     let blocks: [AgentChatMarkdown.Block]
@@ -289,11 +325,11 @@ struct AgentChatMarkdownView: View {
             ForEach(blocks.indices, id: \.self) { index in
                 let passage = blocks[index]
                 if let explain {
-                    let text = passage.tableRows.isEmpty ? String(passage.text.characters)
-                        : passage.tableRows.map { $0.map { String($0.characters) }.joined(separator: " | ") }.joined(separator: "\n")
                     block(passage)
-                        .onTapGesture { explain(text) }
-                        .accessibilityAction(named: "Explain passage") { explain(text) }
+                        .contextMenu {
+                            Button("Why?", systemImage: "questionmark.bubble") { explain(passage.plainText) }
+                        }
+                        .accessibilityAction(named: "Why?") { explain(passage.plainText) }
                 } else { block(passage) }
             }
         }
@@ -304,7 +340,7 @@ struct AgentChatMarkdownView: View {
     @ViewBuilder private func block(_ block: AgentChatMarkdown.Block) -> some View {
         switch block.kind {
         case .paragraph:
-            Text(block.text).frame(maxWidth: .infinity, alignment: .leading)
+            Text(block.text).frame(maxWidth: 640, alignment: .leading)
         case .heading(let level):
             Text(block.text).font(level <= 2 ? .title3.weight(.semibold) : .headline)
                 .padding(.top, 4)
@@ -314,7 +350,7 @@ struct AgentChatMarkdownView: View {
         case .numbered(let number):
             listItem(block, marker: "\(number).")
         case .listContinuation:
-            Text(block.text).frame(maxWidth: .infinity, alignment: .leading)
+            Text(block.text).frame(maxWidth: 640, alignment: .leading)
                 .padding(.leading, CGFloat(block.depth) * 18 + 26)
         case .table:
             ScrollView(.horizontal) {
@@ -344,7 +380,7 @@ struct AgentChatMarkdownView: View {
     private func listItem(_ block: AgentChatMarkdown.Block, marker: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(marker).frame(minWidth: 18, alignment: .trailing).accessibilityHidden(block.kind == .bullet)
-            Text(block.text).frame(maxWidth: .infinity, alignment: .leading)
+            Text(block.text).frame(maxWidth: 640, alignment: .leading)
         }
         .padding(.leading, CGFloat(block.depth) * 18)
     }

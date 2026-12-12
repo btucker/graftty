@@ -23,16 +23,20 @@ final class FilePreviewWindows: ObservableObject {
     }
     private var hiddenPreviews: [HiddenPreview] = []
     @Published private(set) var revealPreview: [String: UUID] = [:]
-    @Published private(set) var chatSelections: [String: UUID] = [:]
-    private var chatSubscribers: [String: Set<UUID>] = [:]
-    func hasChat(for path: String) -> Bool { chatSubscribers[path]?.isEmpty == false }
-    func registerChat(_ id: UUID, for path: String) {
-        chatSubscribers[path, default: []].insert(id)
-        controllers[path]?.close()
+    @Published private(set) var workspaceSelections: [String: UUID] = [:]
+    @Published private var workspaceSubscribers: [String: Set<UUID>] = [:]
+    func hasWorkspace(for path: String) -> Bool { workspaceSubscribers[path]?.isEmpty == false }
+    func registerWorkspace(_ id: UUID, for path: String) {
+        workspaceSubscribers[path, default: []].insert(id)
+        if let controller = controllers[path] {
+            let entry = controller.model.entry
+            controller.close()
+            show(entry, activate: false)
+        }
     }
-    func unregisterChat(_ id: UUID, for path: String) {
-        chatSubscribers[path]?.remove(id)
-        if !hasChat(for: path) { chatSubscribers[path] = nil; chatSelections[path] = nil; revealPreview[path] = nil }
+    func unregisterWorkspace(_ id: UUID, for path: String) {
+        workspaceSubscribers[path]?.remove(id)
+        if !hasWorkspace(for: path) { workspaceSubscribers[path] = nil; workspaceSelections[path] = nil; revealPreview[path] = nil }
     }
     private var syncing: Set<UUID> = []
 
@@ -105,10 +109,10 @@ final class FilePreviewWindows: ObservableObject {
               inlinePane: PaneSlotID? = nil, resolveInlineWorktree: ((PaneSlotID) -> String?)? = nil,
               catalogRequest: ((RemoteOpenRequest) async throws -> RemoteOpenResponse)? = nil, pairedBrowser: PairedPreviewBrowser? = nil) {
         objectWillChange.send()
-        if hasChat(for: entry.worktreePath) {
+        if hasWorkspace(for: entry.worktreePath) {
             inline.dismiss(previewID: entry.id)
-            chatSelections[entry.worktreePath] = entry.id
-            if activate { revealPreview[entry.worktreePath] = UUID() }
+            workspaceSelections[entry.worktreePath] = entry.id
+            revealPreview[entry.worktreePath] = UUID()
             return
         }
         // Reopening a hidden or closed window must keep its remote backend.
@@ -307,6 +311,7 @@ private struct FilePreviewWindowContent: View {
     @ObservedObject var history: FilePreviewHistory
     @ObservedObject var windows: FilePreviewWindows
     let onClose: () -> Void
+    @State private var pinned: ImagePreviewStore.Preview?
     @State private var catalog: [WorktreePreviewCollection] = []
     private struct Download: Identifiable {
         let id = UUID()
@@ -324,8 +329,10 @@ private struct FilePreviewWindowContent: View {
     }
 
     var body: some View {
-        FilePreviewTray(preview: model.entry.preview, onDismiss: onClose,
+        MacPreviewTimeline(entry: model.entry, pinned: $pinned) { preview in
+            FilePreviewTray(preview: preview, onDismiss: onClose,
                         onInteraction: { _ in }, isWindowed: true, theme: windows.theme, navigation: navigation)
+        }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .task(id: model.entry.worktreePath) {
                 // The toolbar's preview button for this worktree shares this poll.

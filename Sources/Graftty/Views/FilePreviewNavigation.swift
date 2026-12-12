@@ -9,6 +9,7 @@ struct FilePreviewNavigation {
     var worktreePaths: [String] = []
     var entries: [FilePreviewHistory.Entry] = []
     var catalog: [WorktreePreviewCollection] = []
+    var isDocked = false
     var canShowInTerminal = false
     var onSelectEntry: (FilePreviewHistory.Entry) -> Void = { _ in }
     var onOpenCollection: (WorktreePreviewCollection) -> Void = { _ in }

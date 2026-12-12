@@ -790,12 +790,12 @@ struct MainWindow: View {
         guard let local else { return nil }
         return { entry in
             guard let url = PortChip.url(for: entry.binding) else { return }
-            if !openPortInChat(url, path: local.path) { NSWorkspace.shared.open(url) }
+            if !openPortInWorkspace(url, path: local.path) { NSWorkspace.shared.open(url) }
         }
     }
 
-    private func openPortInChat(_ url: URL, path: String, pairedBrowser: PairedPreviewBrowser? = nil) -> Bool {
-        guard FilePreviewWindows.shared.hasChat(for: path),
+    private func openPortInWorkspace(_ url: URL, path: String, pairedBrowser: PairedPreviewBrowser? = nil) -> Bool {
+        guard FilePreviewWindows.shared.hasWorkspace(for: path),
               let file = try? FilePreviewFile(.init(webURL: url), pairedBrowser: pairedBrowser) else { return false }
         let entry = FilePreviewHistory.shared.record(files: [file], pane: PaneSlotID(), worktreePath: path)
         FilePreviewWindows.shared.show(entry)
@@ -808,7 +808,7 @@ struct MainWindow: View {
             do {
                 let path = "remote-preview:\(RemoteMacIdentity(mac)):\(worktree.path)"
                 if let original = PortChip.url(for: entry.binding), let browser = remoteMacsModel.previewBrowser(on: mac, worktree: worktree),
-                   openPortInChat(original, path: path, pairedBrowser: browser) { return }
+                   openPortInWorkspace(original, path: path, pairedBrowser: browser) { return }
                 let url = try await remoteMacsModel.forwardedPortURL(on: mac, worktreePath: worktree.path,
                     sessionName: session, binding: entry.binding)
                 try Task.checkCancellation()

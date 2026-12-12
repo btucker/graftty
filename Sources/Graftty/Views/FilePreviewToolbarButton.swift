@@ -79,7 +79,7 @@ struct FilePreviewToolbarButton: View {
 
     var body: some View {
         Group {
-        if !entries.isEmpty || !catalog.isEmpty {
+        if !windows.hasWorkspace(for: worktreePath), !entries.isEmpty || !catalog.isEmpty {
             Menu {
                 ForEach(FilePreviewNavigation(worktreePath: worktreePath, entries: entries, catalog: catalog).choices) { choice in
                     Button(choice.title) {

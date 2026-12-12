@@ -12,6 +12,8 @@ struct MobilePreviewCollection: View {
     var worktree: String?
     var pins: [ChatPreviewPin] = []
     var focusAgent: ((String) -> Void)?
+    var embedded = false
+    var webView: ((URL, Int) -> AnyView)?
     let dismiss: () -> Void
     @State private var selection = 0
     @State private var fullScreen = false
@@ -32,7 +34,7 @@ struct MobilePreviewCollection: View {
 
     private func page(expanded: Bool) -> some View {
         MobilePreviewPage(urls: urls, snapshot: snapshot, theme: theme, host: host, worktree: worktree,
-                          pins: pins, focusAgent: focusAgent, dismiss: dismiss,
+                          pins: pins, focusAgent: focusAgent, embedded: embedded, webView: webView, dismiss: dismiss,
                           selection: $selection, expanded: expanded,
                           toggleSize: { fullScreen = !expanded })
     }
@@ -47,6 +49,8 @@ private struct MobilePreviewPage: View {
     let worktree: String?
     let pins: [ChatPreviewPin]
     let focusAgent: ((String) -> Void)?
+    let embedded: Bool
+    let webView: ((URL, Int) -> AnyView)?
     let dismiss: () -> Void
     @Binding var selection: Int
     let expanded: Bool
@@ -135,6 +139,8 @@ private struct MobilePreviewPage: View {
                         Group {
                             if urls[index].isFileURL {
                                 NativeFilePreview(url: urls[index], collectionTheme: theme, pins: pins, focusAgent: focusAgent)
+                            } else if let webView {
+                                webView(urls[index], index)
                             } else if let host, let coordinator, let worktree {
                                 HostBrowserView(url: urls[index], host: host, coordinator: coordinator, previewWorktree: worktree)
                             } else { Text("The paired host is unavailable.") }
@@ -145,7 +151,9 @@ private struct MobilePreviewPage: View {
                 .navigationTitle(url.isFileURL ? url.lastPathComponent : url.absoluteString)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Done", action: dismiss) }
+                    if !embedded {
+                        ToolbarItem(placement: .cancellationAction) { Button("Done", action: dismiss) }
+                    }
                     if urls.count > 1 {
                         ToolbarItem(placement: .principal) {
                             Picker("Preview file", selection: $selection) {

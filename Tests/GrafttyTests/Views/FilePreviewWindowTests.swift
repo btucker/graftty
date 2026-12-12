@@ -14,24 +14,38 @@ struct FilePreviewWindowTests {
         FilePreviewWindows(history: history, inline: inline, windowAnimationBehavior: .none)
     }
 
-    @Test func chatReceivesPublicationsUntilTheLastViewerLeaves() throws {
+    @Test("Mounting the worktree transfers the open preview into its panel")
+    func transferWindow() throws {
+        _ = NSApplication.shared
+        let history = FilePreviewHistory()
+        let windows = makeWindows(history: history, inline: ImagePreviewStore())
+        defer { windows.closeAll() }
+        let entry = history.record(files: try files("plan.html"), pane: PaneSlotID(), worktreePath: "/a")
+        windows.show(entry, activate: false)
+        windows.registerWorkspace(UUID(), for: "/a")
+        #expect(windows.window(for: "/a") == nil)
+        #expect(windows.workspaceSelections["/a"] == entry.id)
+        #expect(windows.revealPreview["/a"] != nil)
+    }
+
+    @Test func workspaceReceivesPublicationsUntilTheLastViewerLeaves() throws {
         let history = FilePreviewHistory()
         let windows = makeWindows(history: history, inline: ImagePreviewStore())
         let first = UUID(), second = UUID()
-        windows.registerChat(first, for: "/a")
-        windows.registerChat(second, for: "/a")
+        windows.registerWorkspace(first, for: "/a")
+        windows.registerWorkspace(second, for: "/a")
         let entry = history.record(files: try files("preview.txt"), pane: PaneSlotID(), worktreePath: "/a")
         windows.show(entry, activate: false)
         #expect(windows.window(for: "/a") == nil)
-        #expect(windows.chatSelections["/a"] == entry.id)
-        #expect(windows.revealPreview["/a"] == nil)
-        windows.unregisterChat(first, for: "/a")
+        #expect(windows.workspaceSelections["/a"] == entry.id)
+        #expect(windows.revealPreview["/a"] != nil)
+        windows.unregisterWorkspace(first, for: "/a")
         windows.show(entry)
         #expect(windows.revealPreview["/a"] != nil)
-        #expect(!windows.hasChat(for: "/b"))
-        windows.unregisterChat(second, for: "/a")
-        #expect(!windows.hasChat(for: "/a"))
-        #expect(windows.chatSelections["/a"] == nil)
+        #expect(!windows.hasWorkspace(for: "/b"))
+        windows.unregisterWorkspace(second, for: "/a")
+        #expect(!windows.hasWorkspace(for: "/a"))
+        #expect(windows.workspaceSelections["/a"] == nil)
     }
 
     @Test("@spec TECH-6.11: When the file preview test fixture opens a native preview window, the fixture shall disable native window animations before displaying the window.")

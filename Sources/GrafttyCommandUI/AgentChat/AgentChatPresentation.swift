@@ -219,6 +219,48 @@ enum AgentChatPresentation {
         }
     }
 
+    enum PromptPart: Equatable {
+        case user(String)
+        case notes(sender: String, messages: [String])
+    }
+
+    static func promptParts(_ text: String) -> [PromptPart] {
+        let prompt = userText(text)
+        guard prompt.contains("<graftty-peer-message") else { return [.user(prompt)] }
+        var parts: [PromptPart] = []
+        var lastAddress: String?
+        for part in WorktreePromptContent.parts(in: prompt) {
+            switch part.source {
+            case .user: parts.append(.user(part.text))
+            case .agent(let address):
+                let components = address?.split(separator: "#", maxSplits: 1) ?? []
+                let worktree = components.first?.split(separator: "/").last.map(String.init) ?? "Agent"
+                let sender = components.count == 2 ? String(components[1]) : nil
+                let name = sender.flatMap { id in
+                    id.range(of: #"^(codex|claude|antigravity)-[0-9a-f]+$"#, options: .regularExpression) == nil ? id : nil
+                } ?? worktree
+                if lastAddress == address, case .notes(_, let messages) = parts.last {
+                    parts[parts.count - 1] = .notes(sender: name, messages: messages + [part.text])
+                } else {
+                    parts.append(.notes(sender: name, messages: [part.text]))
+                }
+                lastAddress = address
+            case .generated: continue
+            }
+        }
+        return parts
+    }
+
+    static func endsTurn(_ rows: [Row], at index: Int, idle: Bool) -> Bool {
+        let row = rows[index]
+        guard let item = row.items.last, item.isComplete, row.isActivity || item.kind == .agent else { return false }
+        for next in rows.dropFirst(index + 1) {
+            if next.items.first?.kind == .notice { continue }
+            return next.turn != row.turn || next.items.first?.kind == .user && next.turn == nil
+        }
+        return idle
+    }
+
     static func userText(_ text: String) -> String {
         ManagedAgentPrompt.userText(text)
     }
