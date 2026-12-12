@@ -5,6 +5,16 @@ import GhosttyTerminal
 import GrafttyCommandUI
 import SwiftUI
 
+/// Let SwiftUI build each large part of the terminal in a separate body pass.
+/// In debug builds, composing the panel, chrome and session modifiers inline
+/// keeps their temporary values on the stack together, exceeding the iPhone's
+/// main-thread stack during navigation. Store only the builder between passes.
+private struct SessionLayer<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { content() }
+}
+
 /// Fullscreen terminal view for one session. Owns the authenticated terminal
 /// channel and `InMemoryTerminalSession`; transient `.inactive` phases preserve
 /// both, while `.background` closes transport but keeps the mounted terminal
@@ -303,18 +313,7 @@ struct SingleSessionView: View {
     }
 
     var body: some View {
-        ZStack {
-            // Terminal theme background also fills keyboard transitions.
-            // Content reserves keyboard clearance independently.
-            terminalBackground
-            if !isEmbeddedPane, !isTerminalSheet, let path = step.worktreePath {
-                MobileWorktreePanel(host: step.host, worktreePath: path, context: paneWorktreeContext,
-                    models: chatModels, theme: terminalTheme, target: showsChat ? chatAgent?.id : nil,
-                    ownedSession: client?.isOwner == true ? step.sessionName : nil,
-                    focusAgent: focusAgent, content: sessionView)
-                    .id(ResourceOfferPolls.key(hostID: step.host.id, worktree: path))
-            } else { sessionView }
-        }
+        SessionLayer { workspace }
         // IPAD-2.26: explicit padding is the only keyboard avoidance. Without
         // this, SwiftUI also avoids the keyboard and the UIKit terminal
         // expands back into the keyboard safe area.
@@ -366,6 +365,22 @@ struct SingleSessionView: View {
         )) { Button("OK") { terminalBrowserError = nil } } message: { Text(terminalBrowserError ?? "") }
         .background {
             ViewAttachmentObserver(didDetach: detachSession).frame(width: 0, height: 0)
+        }
+    }
+
+    private var workspace: some View {
+        let session = SessionLayer { sessionView }
+        return ZStack {
+            // Terminal theme background also fills keyboard transitions.
+            // Content reserves keyboard clearance independently.
+            terminalBackground
+            if !isEmbeddedPane, !isTerminalSheet, let path = step.worktreePath {
+                MobileWorktreePanel(host: step.host, worktreePath: path, context: paneWorktreeContext,
+                    models: chatModels, theme: terminalTheme, target: showsChat ? chatAgent?.id : nil,
+                    ownedSession: client?.isOwner == true ? step.sessionName : nil,
+                    focusAgent: focusAgent, content: session)
+                    .id(ResourceOfferPolls.key(hostID: step.host.id, worktree: path))
+            } else { session }
         }
     }
 
@@ -575,7 +590,7 @@ struct SingleSessionView: View {
         }
     }
 
-    private var sessionView: some View {
+    private var sessionViewport: some View {
         VStack(spacing: 0) {
             if isEmbeddedPane, embeddedPaneHeader != nil || (step.worktreePath != nil && coordinator != nil) {
                 HStack(spacing: 0) {
@@ -677,6 +692,10 @@ struct SingleSessionView: View {
         // respect the workspace's header and safe-area boundaries.
         .modifier(FullScreenChrome(enabled: isFullScreen, contained: isEmbeddedPane || isTerminalSheet))
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { containedContentBottom = $0 }
+    }
+
+    private var sessionChrome: some View {
+        SessionLayer { sessionViewport }
             .overlay(alignment: .top) {
                 if let workspace = compactWorkspace {
                     MobileTerminalHeaderWash(worktree: workspace, theme: terminalTheme)
@@ -772,6 +791,10 @@ struct SingleSessionView: View {
                         .padding(.bottom, terminalContentBottom > 0 ? max(0, containedContentBottom - terminalContentBottom) : 0)
                 }
             }
+    }
+
+    private var sessionView: some View {
+        SessionLayer { sessionChrome }
             .onPreferenceChange(WorkspaceInputRequestHeightKey.self) { inputRequestHeight = $0 }
             .animation(.easeInOut(duration: 0.25), value: keyboardBottomInset)
             .animation(.easeInOut(duration: 0.15), value: keyboardAllowed)

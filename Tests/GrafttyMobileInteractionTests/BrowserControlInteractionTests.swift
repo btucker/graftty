@@ -124,6 +124,26 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
 
 @MainActor
 final class RecentPaneInteractionTests: XCTestCase {
+    /// @spec IOS-4.79: When the user opens a worktree terminal on iPhone, the application shall render the selected session's output on the first visit and after returning to the worktree.
+    func testPhoneTerminalOpensAndReopens() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Requires compact phone navigation")
+        let app = XCUIApplication()
+        app.launchArguments = ["--recent-panes-fixture", "--agent-workspace"]
+        app.launch()
+        defer { app.terminate() }
+        for _ in 0..<2 {
+            let open = app.buttons["Open alpha"]
+            XCTAssertTrue(open.waitForExistence(timeout: 10))
+            open.tap()
+            let rendered = app.staticTexts.matching(NSPredicate(
+                format: "identifier == %@ AND label CONTAINS %@", "Recent pane rendered target", "VISIBLE_ALPHA"
+            )).firstMatch
+            XCTAssertTrue(rendered.waitForExistence(timeout: 10), "The terminal never displayed the host's output")
+            XCTAssertTrue(app.textViews.firstMatch.exists)
+            app.buttons["terminal.back"].tap()
+        }
+    }
+
     /// @spec AGENT-6.156: While an iPhone agent launch awaits the host's response, the application shall keep existing-agent selection and Terminal available in the agent dropdown and disable additional launches.
     func testAgentMenuRemainsUsableWhileLaunchIsPending() throws {
         let app = XCUIApplication()

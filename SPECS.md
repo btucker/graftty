@@ -2810,6 +2810,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.78** When fetching a remote worktree drawing with `preferSVG: true`, the application shall accept a compact SVG + hue payload, validate the SVG and its content-addressed revision, render the white-outlined PNG locally on Mac and iOS, persist colon-delimited revisions in `DiskRevisionCache`, and reject tampered or invalid SVGs so callers fall back to host-rendered PNGs.
 
+**IOS-4.79** When the user opens a worktree terminal on iPhone, the application shall render the selected session's output on the first visit and after returning to the worktree.
+
 ### IOS-5.x — Multi-pane layout
 
 **IOS-5.4** When multiple panes exist, only one pane shall be focused at a time. The keyboard accessory bar and hardware keyboard routing shall deliver input only to the focused pane.

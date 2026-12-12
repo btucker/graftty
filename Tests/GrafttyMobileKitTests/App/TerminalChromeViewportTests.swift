@@ -16,6 +16,13 @@ import UIKit
 @Suite("@spec IOS-4.8: While a mobile terminal is displayed fullscreen, the application shall extend its background to the screen edges, keep its terminal viewport below top chrome, keep floating controls within the safe area, and reserve the keyboard and its control bar when the keyboard is visible.", .serialized)
 @MainActor
 struct RenderedTerminalViewportTests {
+    @Test("The terminal root stays small enough to construct inside a phone navigation stack")
+    func terminalBodySize() {
+        // A device has about 1 MiB for the main stack. In an unoptimized build
+        // each modifier can require another temporary copy of its input value.
+        #expect(MemoryLayout<SingleSessionView.Body>.size < 16 * 1024)
+    }
+
     @Test("An embedded input request stays below the controls without resizing the mobile terminal")
     func embeddedQuestionKeepsTerminalSize() async throws {
         let client = SessionClient(sessionName: "viewport", webSocketFactory: { ViewportLegacySocket() })
