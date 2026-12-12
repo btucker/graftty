@@ -29,7 +29,7 @@ struct TeamAgentDirectoryTests {
     }
 
     @Test("""
-    @spec AGENT-6.3: While multiple top-level agents are live in one worktree, the application shall route the unsuffixed worktree address to the earliest reachable agent across runtimes, route a canonical suffixed address only to that exact agent, exclude native subagents, and reject an explicit stale or unknown address without enqueuing or falling back.
+    @spec AGENT-6.3: While multiple top-level agents are live in one worktree, the application shall route the unsuffixed worktree address to the earliest reachable agent across runtimes, route a canonical suffixed address only to that exact agent, exclude native subagents, and reject an explicit stale or unknown address without enqueuing or falling back, except where AGENT-6.319 delivers to a sole successor.
     """)
     func resolutionIsOrderedExactAndFailClosed() throws {
         let stale = presence(runtime: .codex, sessionID: "stale", registeredAt: 1)

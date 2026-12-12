@@ -173,9 +173,15 @@ public enum TeamPeerMessageFormatter {
                 let fallback = escapeAttribute("\(message.from.worktree)#\(runtime)")
                 return #" fallback-agent="\#(fallback)""#
             } ?? ""
+            // AGENT-6.17: the exact session can restart under a new
+            // address; the member address reaches whoever holds the
+            // worktree then.
+            let memberSuffix = message.from.agentID == nil
+                ? ""
+                : #" member="\#(escapeAttribute(message.from.worktree))""#
             return (
                 "graftty-peer-message",
-                #" agent="\#(address)"\#(fallbackSuffix) id="\#(escapeAttribute(message.id))""#
+                #" agent="\#(address)"\#(fallbackSuffix) id="\#(escapeAttribute(message.id))"\#(memberSuffix)"#
             )
         }
         guard let source = message.source, !source.isEmpty else {

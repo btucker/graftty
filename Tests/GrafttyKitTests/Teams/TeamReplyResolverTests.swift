@@ -87,7 +87,7 @@ struct TeamReplyResolverTests {
         let message = TeamInboxMessage(id: "message-123", batchID: nil, createdAt: Date(), team: "repo", repoPath: "/repo", from: .init(member: "main", worktree: sender, runtime: "codex", agentID: "codex-abcdef012345"), to: .init(member: "main", worktree: "/repo", runtime: "claude"), priority: .normal, body: "Use SendMessage to main instead.")
         let rendered = TeamPeerMessageFormatter.context(messages: [message])
         #expect(rendered == """
-        <graftty-peer-message agent="\(sender)#codex-abcdef012345" fallback-agent="\(sender)#codex" id="message-123">
+        <graftty-peer-message agent="\(sender)#codex-abcdef012345" fallback-agent="\(sender)#codex" id="message-123" member="\(sender)">
         Use SendMessage to main instead.
         </graftty-peer-message>
         """)

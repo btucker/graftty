@@ -167,25 +167,40 @@ public final class TeamInboxRequestHandler {
             throw TeamInboxRequestError.recipientNotFound(name: recipient, available: available)
         }
         // AGENT-6.17: an explicit `#agent-id` suffix binds the row to that
-        // exact reachable agent and fails closed here when it is gone.
+        // exact reachable agent and fails closed here when it is gone,
+        // unless the worktree's sole remaining agent succeeds it (AGENT-6.319).
         // AGENT-6.24: a `#runtime` suffix intentionally stays session-free
         // so it can wait durably for that provider's next agent. A plain
         // worktree address also stays unpinned: delivery re-resolves its
         // default agent per attempt (AGENT-6.3).
         let selectedAgent: TeamAgentDescriptor?
+        var text = text
         if let explicitAgentID = addressed.agentID {
+            let directory = TeamAgentDirectory(
+                records: agentRecords().filter { $0.teamID == teamID(target.team) },
+                isReachable: agentReachability
+            )
             do {
-                selectedAgent = try TeamAgentDirectory(
-                    records: agentRecords().filter { $0.teamID == teamID(target.team) },
-                    isReachable: agentReachability
-                ).resolve(
+                selectedAgent = try directory.resolve(
                     worktreePath: target.member.worktreePath,
                     explicitAgentID: explicitAgentID
                 )
-            } catch TeamAgentDirectoryError.explicitAgentNotFound(let id) {
-                throw TeamInboxRequestError.agentNotFound(id)
-            } catch TeamAgentDirectoryError.explicitAgentUnavailable(let id) {
-                throw TeamInboxRequestError.agentUnavailable(id)
+            } catch let error as TeamAgentDirectoryError {
+                // AGENT-6.319: a restarted sole agent keeps its role.
+                guard let successor = Self.soleSuccessor(of: explicitAgentID, in: target.member.worktreePath,
+                                                         directory: directory) else {
+                    switch error {
+                    case .explicitAgentNotFound(let id): throw TeamInboxRequestError.agentNotFound(id)
+                    case .explicitAgentUnavailable(let id): throw TeamInboxRequestError.agentUnavailable(id)
+                    }
+                }
+                selectedAgent = successor
+                text = """
+                    (Sent to \(target.member.worktreePath)#\(explicitAgentID), which no longer answers; \
+                    Graftty delivered it to this worktree's only agent.)
+
+                    \(text)
+                    """
             }
         } else {
             selectedAgent = nil
@@ -207,6 +222,21 @@ public final class TeamInboxRequestHandler {
             recipientAgentID: selectedAgent?.id.rawValue
         )!
         return TeamInboxDelivery(recipient: target.member, message: message)
+    }
+
+    /// @spec AGENT-6.319
+    /// The agent that now holds a worktree whose addressed agent is gone,
+    /// when no one else shares that worktree. Presence records of dead
+    /// sessions are swept, so "the only other agent" is the test: with two
+    /// live agents the message could have been meant for either.
+    static func soleSuccessor(
+        of staleAgentID: String,
+        in worktreePath: String,
+        directory: TeamAgentDirectory
+    ) -> TeamAgentDescriptor? {
+        let others = directory.agents.filter { $0.worktreePath == worktreePath && $0.id.rawValue != staleAgentID }
+        guard others.count == 1, let successor = others.first, successor.isReachable else { return nil }
+        return successor
     }
 
     @discardableResult
