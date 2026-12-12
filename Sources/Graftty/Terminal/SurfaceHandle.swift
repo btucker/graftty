@@ -1287,6 +1287,8 @@ final class SurfaceNSView: NSView {
     /// repeated HIDDEN actions (e.g., while the user types). We only
     /// forward the first → hide, and on VISIBLE we unhide once.
     private var cursorHidden: Bool = false
+    /// Whether the surface has been sized for a window on a real screen.
+    private var hasSynchronizedOnScreen = false
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -1320,6 +1322,7 @@ final class SurfaceNSView: NSView {
         NotificationCenter.default.removeObserver(self, name: NSWindow.didMiniaturizeNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: NSWindow.didDeminiaturizeNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeScreenNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
         if let window {
             NotificationCenter.default.addObserver(self, selector: #selector(updateWindowVisibility(_:)),
                                                   name: NSWindow.didChangeOcclusionStateNotification, object: window)
@@ -1329,6 +1332,12 @@ final class SurfaceNSView: NSView {
                                                   name: NSWindow.didDeminiaturizeNotification, object: window)
             NotificationCenter.default.addObserver(self, selector: #selector(windowDidChangeScreen(_:)),
                                                   name: NSWindow.didChangeScreenNotification, object: window)
+            // A display plugged in or unplugged can move the window to a
+            // screen with the same scale, where viewDidChangeBackingProperties
+            // stays silent, or reconnect the window's own screen, where
+            // didChangeScreen does.
+            NotificationCenter.default.addObserver(self, selector: #selector(screenDidChange(_:)),
+                                                  name: NSApplication.didChangeScreenParametersNotification, object: nil)
             NotificationCenter.default.addObserver(self, selector: #selector(windowLostTextInputFocus(_:)),
                                                   name: NSWindow.didResignKeyNotification, object: window)
             NotificationCenter.default.addObserver(self, selector: #selector(windowGainedTextInputFocus(_:)),
@@ -1358,7 +1367,7 @@ final class SurfaceNSView: NSView {
     }
 
     @objc private func windowDidChangeScreen(_ notification: Notification) {
-        synchronizeDisplayID()
+        screenDidChange(notification)
     }
 
     private func synchronizeDisplayID() {
@@ -1373,6 +1382,19 @@ final class SurfaceNSView: NSView {
         super.viewDidChangeBackingProperties()
         guard window != nil else { return }
         synchronizeSurfaceSize(frame.size)
+    }
+
+    /// @spec TERM-4.5
+    /// Resynchronizes now and again a runloop turn later: the window's new
+    /// scale and AppKit's layout can settle only after the notification.
+    @objc private func screenDidChange(_ notification: Notification) {
+        guard window != nil else { return }
+        synchronizeDisplayID()
+        synchronizeSurfaceSize(frame.size)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window != nil else { return }
+            self.synchronizeSurfaceSize(self.frame.size)
+        }
     }
 
     /// Maintain a single full-bounds tracking area so AppKit routes
@@ -1450,6 +1472,10 @@ final class SurfaceNSView: NSView {
     @discardableResult
     private func synchronizeSurfaceSize(_ size: NSSize) -> Bool {
         guard let surface else { return false }
+        // A window whose display is momentarily gone reports a 1x scale.
+        // Keep the grid the surface has until a screen is back; the screen
+        // notifications resynchronize it then.
+        if let window, window.screen == nil, hasSynchronizedOnScreen { return false }
         let pixels = followerPixelSize ?? convertToBacking(size)
         guard let proposed = SurfacePixelDimension.resizeProposal(
             width: pixels.width,
@@ -1458,6 +1484,7 @@ final class SurfaceNSView: NSView {
             return false
         }
         let scale = Double(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
+        if window?.screen != nil { hasSynchronizedOnScreen = true }
         surfaceOperations.setContentScale?(surface, scale, scale)
         surfaceOperations.setSize(
             surface,

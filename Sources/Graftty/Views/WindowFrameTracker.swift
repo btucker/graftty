@@ -11,6 +11,11 @@ import AppKit
 /// After attach, subscribes to `didResize` and `didMove` notifications and
 /// reports frame changes via `onFrameChange`, debounced so rapid drags don't
 /// generate a flood of writes.
+///
+/// A display being plugged in or unplugged makes AppKit move and shrink the
+/// window on its own. Those frames are not the user's choice, so they are not
+/// reported; once the displays settle, the user's last frame is put back if
+/// a screen can show it.
 struct WindowFrameTracker: NSViewRepresentable {
     let initialFrame: CGRect?
     let debounceInterval: TimeInterval
@@ -66,19 +71,38 @@ struct WindowFrameTracker: NSViewRepresentable {
         private var pendingFrame: CGRect?
         private weak var window: NSWindow?
         private var didApplyInitialFrame = false
+        /// Visible frames of the connected screens.
+        private let screens: () -> [CGRect]
+        private let settleInterval: TimeInterval
+        /// Where display reconfigurations are announced; tests pass their own.
+        private let displayChanges: NotificationCenter
+        private var displayObserver: NSObjectProtocol?
+        private var settleTask: Task<Void, Never>?
+        /// The last frame the user chose, as opposed to one AppKit or this
+        /// tracker imposed.
+        private var userFrame: CGRect?
+        /// A frame this tracker set; its resize and move notifications are
+        /// not the user's.
+        private var appliedFrame: CGRect?
 
         init(
             initialFrame: CGRect?,
             onFrameChange: @escaping (CGRect) -> Void,
             debounceInterval: TimeInterval,
             onAttach: @escaping (NSWindow) -> Bool = { _ in true },
-            onDetach: @escaping (NSWindow) -> Void = { _ in }
+            onDetach: @escaping (NSWindow) -> Void = { _ in },
+            screens: @escaping () -> [CGRect] = { NSScreen.screens.map(\.visibleFrame) },
+            settleInterval: TimeInterval = 1,
+            displayChanges: NotificationCenter = .default
         ) {
             self.initialFrame = initialFrame
             self.onFrameChange = onFrameChange
             self.debounceInterval = debounceInterval
             self.onAttach = onAttach
             self.onDetach = onDetach
+            self.screens = screens
+            self.settleInterval = settleInterval
+            self.displayChanges = displayChanges
         }
 
         func attach(to window: NSWindow) {
@@ -115,15 +139,27 @@ struct WindowFrameTracker: NSViewRepresentable {
                     self?.detach()
                 }
             }
+            let screensChanged = displayChanges.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.screensDidChange() }
+            }
             observers = [resize, move, close] + restorationObservers
+            displayObserver = screensChanged
         }
 
         func detach() {
             observers.forEach(NotificationCenter.default.removeObserver)
             observers.removeAll()
+            displayObserver.map(displayChanges.removeObserver)
+            displayObserver = nil
             pendingTask?.cancel()
             pendingTask = nil
             pendingFrame = nil
+            settleTask?.cancel()
+            settleTask = nil
             if let window {
                 self.window = nil
                 onDetach(window)
@@ -133,31 +169,78 @@ struct WindowFrameTracker: NSViewRepresentable {
         private func applyInitialFrameIfNeeded(to window: NSWindow) {
             guard !didApplyInitialFrame, let frame = initialFrame else { return }
             didApplyInitialFrame = true
-            guard Self.frameIsVisibleOnAnyScreen(frame) else {
+            userFrame = frame
+            guard let fitted = Self.constrained(frame, to: screens()) else {
                 // Saved frame is on a monitor that's no longer attached.
                 // Leave the window where SwiftUI/AppKit placed it.
                 return
             }
+            apply(fitted, to: window)
+        }
+
+        private func apply(_ frame: CGRect, to window: NSWindow) {
+            appliedFrame = frame
             window.setFrame(frame, display: true)
+        }
+
+        /// @spec LAYOUT-5.6
+        /// AppKit is about to move the window off a display that left, or
+        /// has a display back. Drop what it reported meanwhile and decide
+        /// once the screens stop changing.
+        private func screensDidChange() {
+            pendingTask?.cancel()
+            pendingTask = nil
+            pendingFrame = nil
+            settleTask?.cancel()
+            settleTask = Task { [weak self] in
+                guard let self else { return }
+                try? await Task.sleep(for: .seconds(self.settleInterval))
+                if Task.isCancelled { return }
+                self.settleTask = nil
+                self.restoreUserFrame()
+            }
+        }
+
+        /// Puts the user's frame back where a screen can show it; otherwise
+        /// keeps AppKit's placement, made to fit the screen it is on.
+        private func restoreUserFrame() {
+            guard let window else { return }
+            let screens = screens()
+            let target = userFrame.flatMap { Self.constrained($0, to: screens) }
+                ?? Self.constrained(window.frame, to: screens)
+            guard let target, target != window.frame else { return }
+            apply(target, to: window)
+        }
+
+        /// @spec LAYOUT-5.5
+        /// The frame moved and, if needed, shrunk to lie inside the visible
+        /// frame of the screen it overlaps most; nil when no screen shows
+        /// enough of it to grab (see `frameIsVisibleOnAnyScreen`).
+        static func constrained(_ frame: CGRect, to screens: [CGRect]) -> CGRect? {
+            let minOverlap: CGFloat = 40
+            let best = screens
+                .map { (screen: $0, overlap: $0.intersection(frame)) }
+                .filter { $0.overlap.width >= minOverlap && $0.overlap.height >= minOverlap }
+                .max { $0.overlap.width * $0.overlap.height < $1.overlap.width * $1.overlap.height }
+            guard let screen = best?.screen else { return nil }
+            let width = min(frame.width, screen.width)
+            let height = min(frame.height, screen.height)
+            let x = min(max(frame.minX, screen.minX), screen.maxX - width)
+            let y = min(max(frame.minY, screen.minY), screen.maxY - height)
+            return CGRect(x: x, y: y, width: width, height: height)
         }
 
         /// A frame is "visible" if it overlaps any connected screen's visible
         /// frame by at least 40pt in each dimension — enough to see the
         /// title bar and grab it.
         static func frameIsVisibleOnAnyScreen(_ frame: CGRect) -> Bool {
-            let minOverlap: CGFloat = 40
-            for screen in NSScreen.screens {
-                let intersection = screen.visibleFrame.intersection(frame)
-                if intersection.width >= minOverlap && intersection.height >= minOverlap {
-                    return true
-                }
-            }
-            return false
+            constrained(frame, to: NSScreen.screens.map(\.visibleFrame)) != nil
         }
 
         private func scheduleFrameChange() {
+            guard let window, settleTask == nil, window.frame != appliedFrame else { return }
             pendingTask?.cancel()
-            guard let window else { return }
+            appliedFrame = nil
             pendingFrame = window.frame
             pendingTask = Task { [weak self] in
                 guard let self else { return }
@@ -170,11 +253,15 @@ struct WindowFrameTracker: NSViewRepresentable {
         private func reportPendingFrame() {
             guard let frame = pendingFrame else { return }
             pendingFrame = nil
+            // A pending frame dropped by a display change never becomes the
+            // user's.
+            userFrame = frame
             onFrameChange(frame)
         }
 
         deinit {
             observers.forEach(NotificationCenter.default.removeObserver)
+            settleTask?.cancel()
         }
     }
 

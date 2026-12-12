@@ -668,6 +668,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-5.4** When Graftty starts on macOS without Full Disk Access, the application shall check Full Disk Access off the main actor and present a window-attached sheet prompting the user to grant it in System Settings (`x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles`), firing at most once per process, skipping when Full Disk Access is granted or indeterminate, and remaining permanently suppressible via a "Don't Ask Again" choice persisted in UserDefaults.
 
+**LAYOUT-5.5** When the application restores or puts back a main window frame, it shall move and if necessary shrink the frame to lie inside the visible frame of the screen it overlaps most, and shall not apply a frame that no screen shows by at least 40 points in each dimension.
+
+**LAYOUT-5.6** When the displays are reconfigured, the application shall not save the frames AppKit gives the main window meanwhile, and once the displays settle shall put back the user's last frame if a screen shows it, or otherwise fit the window's current frame to its screen.
+
 ## STATE — Worktree Entry States
 
 ### STATE-1.x — State Definitions
@@ -751,6 +755,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TERM-4.3** When the user releases a divider drag, the application shall persist the new ratio in the worktree's split tree so that the layout survives app restarts. Intermediate positions during the drag need not be persisted.
 
 **TERM-4.4** When a pane is removed from the split tree, the application shall forward the new layout size to libghostty so remaining panes reflow to fill the vacated space.
+
+**TERM-4.5** When the window's screen changes or the displays are reconfigured, the application shall resynchronize each local terminal pane's content scale and backing-pixel viewport even if the scale did not change, and while the window has no screen it shall keep the pane's last on-screen size rather than resize it at the 1x scale AppKit reports meanwhile.
 
 ### TERM-5.x — Closing a Pane
 
