@@ -273,26 +273,28 @@ public final class TeamEventDispatcher {
 
     // MARK: - Auto-track handoff (GIT-6.11)
 
-    /// Writes one `auto_track_handoff` row addressed to the main worktree,
-    /// which need not belong to a team.
+    /// Writes one `auto_track_handoff` row addressed to the worktree the
+    /// handoff concerns: the main checkout for a pull, the linked worktree
+    /// for a merge. Neither need belong to a team.
     @discardableResult
     public func dispatchAutoTrackHandoff(
         _ handoff: GitAutoTracking.PullHandoff,
         repos: [RepoEntry]
     ) throws -> TeamInboxMessage? {
-        guard let repo = repos.first(where: { $0.path == handoff.path }),
-              let main = repo.worktrees.first(where: { $0.path == repo.path }) else { return nil }
+        guard let indices = GitAutoTracking.handoffIndices(handoff, in: repos) else { return nil }
+        let repo = repos[indices.repo]
+        let target = repo.worktrees[indices.worktree]
         let event = TeamChannelEvents.autoTrackHandoff(handoff)
         guard case let .event(type, _, _) = event else { return nil }
-        let rendered = renderBody(event: event, recipientWorktreePath: repo.path, subjectWorktreePath: repo.path, repos: repos)
+        let rendered = renderBody(event: event, recipientWorktreePath: target.path, subjectWorktreePath: target.path, repos: repos)
         return try inbox.appendMessage(
             teamID: TeamLookup.id(forRepoPath: repo.path),
             teamName: repo.displayName,
             repoPath: repo.path,
             from: .system(repoPath: repo.path),
             to: TeamInboxEndpoint(
-                member: WorktreeNameSanitizer.sanitize(main.branch),
-                worktree: repo.path,
+                member: WorktreeNameSanitizer.sanitize(target.branch),
+                worktree: target.path,
                 runtime: nil
             ),
             priority: .normal,

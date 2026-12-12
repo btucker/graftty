@@ -114,10 +114,42 @@ public enum TeamChannelEvents {
 
     // MARK: - auto_track_handoff (GIT-6.11)
 
-    /// Tells the main checkout's agent how to finish an automatic pull. The
-    /// stash stack is shared by every worktree, so the instructions name the
-    /// entry by commit ID and never use `git stash pop`.
+    /// Tells the main checkout's agent how to finish an automatic pull, or a
+    /// linked worktree's agent what an automatic merge left. The stash stack
+    /// is shared by every worktree, so pull instructions name the entry by
+    /// commit ID and never use `git stash pop`.
     public static func autoTrackHandoff(_ handoff: GitAutoTracking.PullHandoff) -> ChannelServerMessage {
+        let branch = handoff.branch
+        let check = "Before you push, run `git diff --stat \(branch)` and confirm every difference is this branch's own work."
+        switch handoff.kind {
+        case .pull:
+            break
+        case .mergeConflict:
+            return .event(
+                type: EventType.autoTrackHandoff,
+                attrs: ["worktree": handoff.path, "branch": branch],
+                body: """
+                Auto-Track Default Branch stopped merging \(branch) into this branch on a conflict and aborted the merge, so the branch is unchanged. \
+                Merge \(branch) yourself and resolve each conflict so that both sides' changes survive; do not take one side wholesale. \(check)
+
+                Git reported:
+                \(handoff.detail)
+                """
+            )
+        case .mergeDrift(let files):
+            return .event(
+                type: EventType.autoTrackHandoff,
+                attrs: ["worktree": handoff.path, "branch": branch],
+                body: """
+                Auto-Track Default Branch merged \(branch) into this branch, but the branch still differs from \(branch) in \(files.count) \(files.count == 1 ? "file" : "files") that no commit of its own changed. \
+                An earlier merge probably kept this branch's old side of them, so pushing would revert that work on \(branch). \
+                Unless a difference is intended, restore each file with `git checkout \(branch) -- <file>` and commit. \(check)
+
+                Files:
+                \(handoff.detail)
+                """
+            )
+        }
         let drop = "then drop only that entry: find its index with `git stash list --format='%H %gs'` and run `git stash drop stash@{<index>}`. Do not use `git stash pop`; the stash stack is shared with other worktrees."
         let steps: String
         switch handoff.stash {

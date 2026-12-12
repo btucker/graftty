@@ -1280,7 +1280,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-6.3** When the local default branch changes, the application shall attempt git merge in every opted-in pinned agent, including closed worktrees, without requiring main-checkout tracking or a remote change.
 
-**GIT-6.4** If an automatic pull or merge fails, then the application shall leave Git's resulting state for the user, refresh divergence stats, and retry only when its upstream commit changes or tracking is re-enabled.
+**GIT-6.4** If an automatic pull or merge fails, then the application shall refresh divergence stats and retry only when its upstream commit changes or tracking is re-enabled.
 
 **GIT-6.5** While an automatic tracking operation is in flight, the application shall serialize tracking within that repository, coalesce new signals, and recheck current opt-in and worktree eligibility before subsequent operations.
 
@@ -1301,6 +1301,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **GIT-6.13** While the main checkout has a merge, cherry-pick, or revert waiting to be committed, Auto-Track Remote shall neither stash nor pull it.
 
 **GIT-6.14** While auto-tracking is enabled, recurring polling ticks shall check each repository on a 30-second fallback cadence using the cached origin default branch while event-driven ref changes and fetches continue triggering immediate checks.
+
+**GIT-6.15** If an automatic merge into a linked worktree stops on a conflict, then the application shall abort the merge so the branch, index, and working tree return to their state before the merge, and hand off Git's conflict report for that worktree's agent and the user to resolve.
+
+**GIT-6.16** When an automatic merge into a linked worktree completes, the application shall compare the branch with the merged default branch and, if it differs in files that no non-merge commit of its own changed, hand off a warning naming those files.
+
+**GIT-6.17** When an automatic merge into a linked worktree hands off a conflict or a warning, the application shall append one auto_track_handoff inbox row to that linked worktree naming the default branch, the files or Git's report, and how to check the branch against the default branch, and shall raise a sidebar notice on that worktree.
 
 ## ATTN — Attention Notification System
 

@@ -48,7 +48,7 @@ struct GitAutoTrackingTests {
         #expect(fixture.operations.count == 2)
     }
 
-    @Test("@spec GIT-6.4: If an automatic pull or merge fails, then the application shall leave Git's resulting state for the user, refresh divergence stats, and retry only when its upstream commit changes or tracking is re-enabled.")
+    @Test("@spec GIT-6.4: If an automatic pull or merge fails, then the application shall refresh divergence stats and retry only when its upstream commit changes or tracking is re-enabled.")
     func failureWaitsForChangedTarget() async {
         let fixture = Fixture()
         fixture.repo.worktrees[0].autoTrackEnabled = true
@@ -334,8 +334,9 @@ struct GitAutoTrackingTests {
         executor.stub(command: "git", args: ["branch", "--show-current"],
                       output: .init(stdout: "role\n", stderr: "", exitCode: 0))
         executor.stub(command: "git", args: ["merge", "--no-edit", "--", "refs/heads/trunk"],
-                      output: .init(stdout: "", stderr: "conflict", exitCode: 1))
-        await #expect(throws: CLIError.self) {
+                      output: .init(stdout: "", stderr: "refused", exitCode: 1))
+        // No MERGE_HEAD stub: a refused merge has nothing to abort.
+        await #expect(throws: GitAutoTracking.GitFailure.self) {
             try await GitAutoTracking.perform(.merge(path: "/repo/role", branch: "trunk"), using: executor)
         }
         #expect(executor.invocations.allSatisfy { $0.directory == "/repo/role" })

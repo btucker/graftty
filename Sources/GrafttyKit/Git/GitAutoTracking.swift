@@ -37,7 +37,18 @@ public final class GitAutoTracking {
     /// @spec GIT-6.10
     /// A main-checkout pull that left work unfinished: where the user's
     /// stashed changes stand, if any, and Git's error for whoever resolves it.
+    /// A merge into a linked worktree hands off the same way, with its kind.
     public struct PullHandoff: Equatable, Sendable {
+        public enum Kind: Equatable, Sendable {
+            case pull
+            /// The merge stopped on a conflict and was aborted.
+            case mergeConflict
+            /// The merge completed, but the branch differs from the default
+            /// branch in these files although none of its own commits
+            /// changed them.
+            case mergeDrift(files: [String])
+        }
+
         public enum Stash: Equatable, Sendable {
             /// The pull stopped mid-merge before the changes were reapplied.
             case unapplied(commit: String)
@@ -50,12 +61,14 @@ public final class GitAutoTracking {
         public let branch: String
         public let stash: Stash?
         public let detail: String
+        public let kind: Kind
 
-        public init(path: String, branch: String, stash: Stash?, detail: String) {
+        public init(path: String, branch: String, stash: Stash?, detail: String, kind: Kind = .pull) {
             self.path = path
             self.branch = branch
             self.stash = stash
             self.detail = detail
+            self.kind = kind
         }
 
         public var stashCommit: String? {
@@ -107,8 +120,8 @@ public final class GitAutoTracking {
         return false
     }
 
-    /// Sends the handoff to the main checkout's agent and flags the main
-    /// worktree in the sidebar. The inbox row waits for an agent; the notice
+    /// Sends the handoff to the agent of the worktree it concerns and flags
+    /// that worktree in the sidebar. The inbox row waits for an agent; the notice
     /// reaches the user regardless.
     public nonisolated static func deliver(
         _ handoff: PullHandoff,
@@ -125,13 +138,25 @@ public final class GitAutoTracking {
     }
 
     /// @spec GIT-6.11
-    /// Flags the main worktree in the sidebar so the user sees the handoff
-    /// even when no agent is running there to receive it.
+    /// Flags the handoff's worktree in the sidebar so the user sees it even
+    /// when no agent is running there to receive it.
     public nonisolated static func raiseNotice(for handoff: PullHandoff, in repos: inout [RepoEntry], at now: Date) {
-        guard let repoIndex = repos.firstIndex(where: { $0.path == handoff.path }),
-              let index = repos[repoIndex].worktrees.firstIndex(where: { $0.path == handoff.path }) else { return }
-        let text = handoff.stash == nil ? "Auto-track pull failed" : "Auto-track pull stashed changes"
-        repos[repoIndex].worktrees[index].setAttention(Attention(text: text, timestamp: now), pane: nil)
+        guard let indices = handoffIndices(handoff, in: repos) else { return }
+        let text = switch handoff.kind {
+        case .pull: handoff.stash == nil ? "Auto-track pull failed" : "Auto-track pull stashed changes"
+        case .mergeConflict: "Auto-track merge stopped on a conflict"
+        case .mergeDrift(let files):
+            "Auto-track merge: \(files.count) \(files.count == 1 ? "file differs" : "files differ") from \(handoff.branch)"
+        }
+        repos[indices.repo].worktrees[indices.worktree].setAttention(Attention(text: text, timestamp: now), pane: nil)
+    }
+
+    /// A pull concerns the main checkout; a merge, the linked worktree it ran in.
+    nonisolated static func handoffIndices(_ handoff: PullHandoff, in repos: [RepoEntry]) -> (repo: Int, worktree: Int)? {
+        for (repoIndex, repo) in repos.enumerated() where handoff.kind != .pull || repo.path == handoff.path {
+            if let index = repo.worktrees.firstIndex(where: { $0.path == handoff.path }) { return (repoIndex, index) }
+        }
+        return nil
     }
 
     public func reset(worktreePath: String) {
@@ -226,11 +251,16 @@ public final class GitAutoTracking {
                 return false
             }
         } catch {
-            NSLog("[Graftty] auto-tracking failed for %@: %@", worktree.path, String(describing: error))
-            if case .pull(let path, let branch) = operation {
+            NSLog("[Graftty] auto-tracking stopped for %@: %@", worktree.path, String(describing: error))
+            switch operation {
+            case .pull(let path, let branch):
                 let unfinished = error as? PullHandoffError
                 onHandoff(PullHandoff(path: path, branch: branch, stash: unfinished?.stash,
                                       detail: unfinished?.detail ?? Self.describe(error)))
+            case .merge(let path, let branch):
+                if let stopped = error as? MergeHandoffError {
+                    onHandoff(PullHandoff(path: path, branch: branch, stash: nil, detail: stopped.detail, kind: stopped.kind))
+                }
             }
         }
         // A toggle reset during the await belongs to the new opt-in and must
@@ -285,6 +315,14 @@ public final class GitAutoTracking {
         let detail: String
     }
 
+    /// Thrown by a merge that stopped on a conflict, or that completed but
+    /// left the branch differing from the default branch in files it never
+    /// changed. Either way someone has to look before the branch is pushed.
+    struct MergeHandoffError: Error {
+        let kind: PullHandoff.Kind
+        let detail: String
+    }
+
     /// A failed Git command with everything it printed. Merges and stash
     /// applies report their conflicts on stdout, not stderr.
     struct GitFailure: Error {
@@ -301,23 +339,23 @@ public final class GitAutoTracking {
         stashTag: String = "graftty-auto-track-\(UUID().uuidString)",
         timeout: Duration = .seconds(20)
     ) async throws -> Bool {
+        func budgeted(at path: String) -> GitCommand {
+            let deadline = GitCommandDeadline(timeout: timeout)
+            return { args in
+                let out = try await GitRunner.captureAll(args: args, at: path, timeout: deadline.remaining(),
+                                                         allowSSH: args.first == "pull", using: executor)
+                guard out.exitCode == 0 else {
+                    throw GitFailure(output: [out.stderr, out.stdout]
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                        .joined(separator: "\n"))
+                }
+                return out.stdout
+            }
+        }
         switch operation {
         case .pull(let path, let branch):
-            func budgeted() -> GitCommand {
-                let deadline = GitCommandDeadline(timeout: timeout)
-                return { args in
-                    let out = try await GitRunner.captureAll(args: args, at: path, timeout: deadline.remaining(),
-                                                             allowSSH: args.first == "pull", using: executor)
-                    guard out.exitCode == 0 else {
-                        throw GitFailure(output: [out.stderr, out.stdout]
-                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                            .filter { !$0.isEmpty }
-                            .joined(separator: "\n"))
-                    }
-                    return out.stdout
-                }
-            }
-            let git = budgeted()
+            let git = budgeted(at: path)
             // Never pull a feature branch in the main checkout.
             guard !branch.isEmpty, branch.utf8.first != 0x2D, try await git(["branch", "--show-current"])
                 .trimmingCharacters(in: .whitespacesAndNewlines) == branch else { return false }
@@ -326,19 +364,56 @@ public final class GitAutoTracking {
             for head in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
                 if (try? await git(["rev-parse", "-q", "--verify", head])) != nil { return false }
             }
-            try await pullPreservingChanges(branch: branch, tag: stashTag, git: git, restoring: budgeted)
+            try await pullPreservingChanges(branch: branch, tag: stashTag, git: git, restoring: { budgeted(at: path) })
         case .merge(let path, let branch):
-            let deadline = GitCommandDeadline(timeout: timeout)
+            let git = budgeted(at: path)
             // Never merge into a detached HEAD or the default branch after a
             // checkout raced the monitor.
-            let current = try await GitRunner.run(args: ["branch", "--show-current"], at: path,
-                                                  timeout: deadline.remaining(), using: executor)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let current = try await git(["branch", "--show-current"]).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !current.isEmpty, current != branch else { return false }
-            _ = try await GitRunner.run(args: ["merge", "--no-edit", "--", "refs/heads/\(branch)"], at: path,
-                                        timeout: deadline.remaining(), using: executor)
+            try await mergeWithoutResolving(branch: branch, git: git, restoring: { budgeted(at: path) })
         }
         return true
+    }
+
+    /// @spec GIT-6.15, GIT-6.16
+    /// Merges the default branch, but never decides a conflict: a stopped
+    /// merge is aborted and handed off. A completed merge is checked for
+    /// files the branch differs in without having changed them, the trace
+    /// an earlier merge leaves when it kept the branch's old side; pushed,
+    /// the branch would revert that work on the default branch.
+    private static func mergeWithoutResolving(
+        branch: String,
+        git: GitCommand,
+        restoring: () -> GitCommand
+    ) async throws {
+        let ref = "refs/heads/\(branch)"
+        do {
+            _ = try await git(["merge", "--no-edit", "--", ref])
+        } catch {
+            let restore = restoring()
+            // A refused merge changed nothing; only a stopped one needs undoing.
+            guard (try? await restore(["rev-parse", "-q", "--verify", "MERGE_HEAD"])) != nil else { throw error }
+            var detail = describe(error)
+            do {
+                _ = try await restore(["merge", "--abort"])
+            } catch {
+                detail = "Graftty could not abort the merge, so it is still in progress.\n\(describe(error))\n\(detail)"
+            }
+            throw MergeHandoffError(kind: .mergeConflict, detail: detail)
+        }
+        let check = restoring()
+        func paths(_ args: [String]) async throws -> [String] {
+            try await check(args).split(separator: "\n").map(String.init)
+        }
+        let differing = try await paths(["diff", "--name-only", "--no-renames", ref, "HEAD", "--"])
+        guard !differing.isEmpty else { return }
+        let own = Set(try await paths(["log", "--no-merges", "--no-renames", "--format=", "--name-only", "\(ref)..HEAD", "--"]))
+        let untouched = differing.filter { !own.contains($0) }
+        guard !untouched.isEmpty else { return }
+        let shown = untouched.prefix(50).joined(separator: "\n")
+        let more = untouched.count > 50 ? "\n…and \(untouched.count - 50) more" : ""
+        throw MergeHandoffError(kind: .mergeDrift(files: untouched), detail: shown + more)
     }
 
     /// Sets uncommitted and untracked work aside so Git cannot refuse the

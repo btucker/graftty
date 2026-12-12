@@ -313,6 +313,45 @@ struct TeamEventDispatcherTests {
         #expect(repos[0].worktrees.first(where: { $0.path == "/repo" })?.attention?.text == "Auto-track pull failed")
     }
 
+    @Test("@spec GIT-6.17: When an automatic merge into a linked worktree hands off a conflict or a warning, the application shall append one auto_track_handoff inbox row to that linked worktree naming the default branch, the files or Git's report, and how to check the branch against the default branch, and shall raise a sidebar notice on that worktree.")
+    func autoTrackMergeHandoffAddressesLinkedWorktree() throws {
+        let root = try makeTempDir()
+        let repo = TeamTestFixtures.makeRepo(path: "/repo", displayName: "repo", branches: ["main", "lane"])
+        let lane = "/repo/.worktrees/lane"
+        let inbox = TeamInbox(rootDirectory: root)
+        let dispatcher = TeamEventDispatcher(inbox: inbox, preferencesProvider: { TeamEventRoutingPreferences() },
+                                             templateProvider: { "" })
+        let conflict = GitAutoTracking.PullHandoff(path: lane, branch: "main", stash: nil,
+                                                   detail: "CONFLICT (content): Merge conflict in file.txt", kind: .mergeConflict)
+        let drift = GitAutoTracking.PullHandoff(path: lane, branch: "main", stash: nil,
+                                                detail: "file.txt", kind: .mergeDrift(files: ["file.txt"]))
+        try dispatcher.dispatchAutoTrackHandoff(conflict, repos: [repo])
+        try dispatcher.dispatchAutoTrackHandoff(drift, repos: [repo])
+
+        let messages = try inbox.messages(teamID: TeamLookup.id(forRepoPath: "/repo"))
+        #expect(messages.count == 2)
+        #expect(messages.allSatisfy { $0.kind == "auto_track_handoff" && $0.to.worktree == lane && $0.to.member == "lane" })
+        let conflictBody = try #require(messages.first?.body)
+        #expect(conflictBody.contains("aborted the merge"))
+        #expect(conflictBody.contains("CONFLICT (content): Merge conflict in file.txt"))
+        #expect(conflictBody.contains("git diff --stat main"))
+        let driftBody = try #require(messages.last?.body)
+        #expect(driftBody.contains("file.txt"))
+        #expect(driftBody.contains("git checkout main -- <file>"))
+        #expect(!driftBody.contains("stash"))
+
+        var repos = [repo]
+        GitAutoTracking.raiseNotice(for: conflict, in: &repos, at: Date(timeIntervalSince1970: 1))
+        let attention = try #require(repos[0].worktrees.first(where: { $0.path == lane })?.attention)
+        #expect(attention.text == "Auto-track merge stopped on a conflict")
+        #expect(Attention.isValidText(attention.text))
+        GitAutoTracking.raiseNotice(for: drift, in: &repos, at: Date())
+        let warning = try #require(repos[0].worktrees.first(where: { $0.path == lane })?.attention?.text)
+        #expect(warning == "Auto-track merge: 1 file differs from main")
+        #expect(Attention.isValidText(warning))
+        #expect(repos[0].worktrees[0].attention == nil)
+    }
+
     @Test func autoTrackHandoffWithoutStashCoversMergeInProgress() throws {
         let event = TeamChannelEvents.autoTrackHandoff(.init(path: "/repo", branch: "main", stash: nil, detail: "CONFLICT"))
         guard case let .event(_, _, body) = event else { throw CancellationError() }
