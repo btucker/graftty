@@ -85,12 +85,10 @@ public struct AgentChatWorkspace: View {
     let worktreePath: String
     let showTerminal: (String) -> Void
     let focus: (String) -> Void
-    let aboveComposer: () -> AnyView
 
     public init(agents: [ChatWorkspaceAgent], initial: String, theme: GhosttyThemeColors,
                 isPaneFocused: Bool, worktreePath: String, showTerminal: @escaping (String) -> Void,
-                focus: @escaping (String) -> Void, aboveComposer: @escaping () -> AnyView = { AnyView(EmptyView()) }) {
-        self.aboveComposer = aboveComposer
+                focus: @escaping (String) -> Void) {
         self.agents = agents
         self.initial = initial
         self.theme = theme
@@ -112,7 +110,7 @@ public struct AgentChatWorkspace: View {
                     AgentChatView(model: agent.model, tabID: agent.assignment, agentName: agent.name,
                                   connection: agent.connection, theme: theme, worktreePath: worktreePath,
                                   isPaneFocused: isPaneFocused, managesFeed: false,
-                                  aboveComposer: { AnyView(VStack(spacing: 0) { offstageRequests(agent); aboveComposer() }) },
+                                  aboveComposer: { AnyView(offstageRequests(agent)) },
                                   showTerminal: { showTerminal(agent.id) })
                 }
             }

@@ -6400,9 +6400,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.265** While Chat is narrow or on iPhone, the application shall show agent chips only when at least two worktree agents are working, asking or recently active.
 
-**AGENT-6.266** When the user requests an explanation of a completed reply or passage, the application shall show read-only answers inline on Mac or in a sheet on mobile, with a single Why action per finished turn.
+**AGENT-6.266** When the user holds or secondary-clicks a completed passage, the application shall offer Select and Why in a menu and show explanations in a navigable Time Machine stack without persistent transcript buttons.
 
-**AGENT-6.267** When the user asks why, the application shall generate only the requested explanation in isolation and reuse it when the same passage and evidence reopen.
+**AGENT-6.267** When the user asks for a new depth, the application shall show loading progress, request one explanation from the bound session through the Why skill and CLI, and reuse completed levels when navigating or reopening.
 
 **AGENT-6.268** When live preview HTML changes, the application shall retain recent snapshots and offer a timeline that holds the selected version as new saves arrive.
 

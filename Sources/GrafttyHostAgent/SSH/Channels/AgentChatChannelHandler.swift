@@ -66,6 +66,8 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
                     await send(.unavailable(reason: reason), on: channel)
                 case .attached(let snapshot, let updates):
                     await adopt(connection, on: channel)
+                    var snapshot = snapshot
+                    if features.contains(.why) { snapshot.supportsWhy = true }
                     guard await send(.snapshot(snapshot), on: channel) else { return }
                     for await update in updates {
                         guard !Task.isCancelled, await send(.update(update), on: channel) else { return }
@@ -80,6 +82,13 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
                         guard !Task.isCancelled, await send(.update(update), on: channel) else { return }
                     }
                 }
+            }
+        case .explain(let id, let question):
+            guard features.contains(.why) else { close(context); return }
+            let connection = connection
+            run(on: channel) { [self] in
+                let result = await connection?.explain(question) ?? .unavailable
+                await send(.explanation(id: id, result: result), on: channel)
             }
         case .submit(let submission):
             let connection = connection

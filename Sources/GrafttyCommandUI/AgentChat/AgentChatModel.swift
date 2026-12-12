@@ -73,7 +73,20 @@ public final class AgentChatModel {
     private var isFollowingTerminal = false
 
     @ObservationIgnored private var presented: AgentChatPresentation.Transcript?
-    let explanations = FiveWhysHistory()
+    @ObservationIgnored lazy var explanations = FiveWhysHistory { [weak self] question in
+        // The CLI can answer before the provider finishes the preceding
+        // turn. Let it settle without interrupting work or sending a draft.
+        for _ in 0..<60 {
+            guard let self, let snapshot = self.snapshot, snapshot.binding == question.binding,
+                  snapshot.endedReason == nil, let connection = self.connection else { return .unavailable }
+            if snapshot.turnState == .idle && !self.isSending {
+                return await connection.explain(question)
+            }
+            guard snapshot.turnState != .waitingOnRequest else { return .busy }
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return .unavailable }
+        }
+        return .busy
+    }
     let markdown = AgentChatMarkdown.Cache()
 
     func presentation(worktreePath: String?) -> AgentChatPresentation.Transcript? {
@@ -154,7 +167,8 @@ public final class AgentChatModel {
                 binding: priorSnapshot.binding,
                 sinceSequence: priorSnapshot.sequence,
                 sessionToken: token,
-                supportsSteering: priorSnapshot.queuedMessages != nil, supportsImages: priorSnapshot.supportsImages
+                supportsSteering: priorSnapshot.queuedMessages != nil, supportsImages: priorSnapshot.supportsImages,
+                supportsWhy: priorSnapshot.supportsWhy
             )
         } else {
             nil

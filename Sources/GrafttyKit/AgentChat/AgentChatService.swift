@@ -62,6 +62,18 @@ public final class AgentChatService {
                 let current = await self.resolveBinding(worktreePath: worktreePath, agentID: agentID)
                 return await self.host.editQueued(binding: binding, submissionID: id, text: text, current: current)
             },
+            explain: { [weak self] question in
+                guard let self, question.binding.agentID == agentID else { return .unavailable }
+                let id = UUID()
+                let result = await WhyHandoff(id: id).request(question, worktree: worktreePath) {
+                    let submission = AgentChatSubmission(binding: question.binding, submissionID: id.uuidString,
+                                                         text: AgentChatWhy.invocation(id))
+                    return await self.submit(submission, worktreePath: worktreePath, features: features)
+                }
+                guard await self.resolveBinding(worktreePath: worktreePath, agentID: agentID) == question.binding
+                else { return .unavailable }
+                return result
+            },
             interrupt: { [weak self] binding in
                 guard features.contains(.midTurnSteering), binding.agentID == agentID, let self else { return false }
                 let current = await self.resolveBinding(worktreePath: worktreePath, agentID: agentID)

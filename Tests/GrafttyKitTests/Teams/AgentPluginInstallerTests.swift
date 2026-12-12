@@ -5,6 +5,15 @@ import Testing
 
 @Suite("Native agent plugin installer")
 struct AgentPluginInstallerTests {
+    @Test("Both providers can answer one requested Why level through the CLI")
+    func whySkill() throws {
+        for skill in try preparedSkillTexts(named: "graftty-why") {
+            #expect(skill.contains("graftty why show"))
+            #expect(skill.contains("graftty why answer"))
+            #expect(skill.contains("previous"))
+        }
+    }
+
     @Test("@spec AGENT-6.254: When Graftty prepares provider plugins, the bundled graftty-preview skill for both providers shall instruct agents to maintain a task-tailored, live-reloading HTML visual progress view during multi-step builds by updating the same previewed file as milestones land and showing how the architecture and plan evolved.")
     func bundledPreviewSkillsDescribeLiveBuildProgress() throws {
         let skills = try preparedSkillTexts(named: "graftty-preview")

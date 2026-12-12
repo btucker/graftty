@@ -72,6 +72,8 @@ struct AgentChatChannelClientTests {
                 write(.answered(requestID: requestID, accepted: true), on: channel)
             case .cancelQueued(_, let id), .promoteQueued(_, let id), .editQueued(_, let id, _):
                 if !holdQueueReplies { write(.queueUpdated(submissionID: id, accepted: true), on: channel) }
+            case .explain(let id, let question):
+                write(.explanation(id: id, result: .answer(question.previous.last ?? question.passage)), on: channel)
             case .interrupt:
                 write(.interrupted(accepted: true), on: channel)
             }
@@ -121,6 +123,22 @@ struct AgentChatChannelClientTests {
         AgentChatSubmission(binding: Self.binding, submissionID: id, text: text)
     }
 
+    @Test(arguments: [true, false])
+    func whyRequiresHostSupport(available: Bool) async throws {
+        let host = Host()
+        host.snapshot.supportsWhy = available
+        let (link, connection) = try await connect(host)
+        guard case .attached(_, let updates) = await connection.open() else {
+            Issue.record("Expected an open channel")
+            return
+        }
+        defer { withExtendedLifetime(updates) {} }
+        let question = AgentChatWhy(binding: Self.binding, passage: "Result", evidence: [], previous: ["Cause"])
+        #expect(await connection.explain(question) == (available ? .answer("Cause") : .unsupported))
+        #expect(host.received.count == (available ? 2 : 1))
+        await link.close()
+    }
+
     @Test func aRemoteViewerReceivesTheSnapshotAndUpdates() async throws {
         let host = Host()
         host.snapshot.items = [AgentChatItem(id: "i1", turnID: "t1", kind: .agent, text: "Hello", isComplete: true)]
@@ -131,7 +149,7 @@ struct AgentChatChannelClientTests {
             return
         }
         #expect(snapshot == host.snapshot)
-        #expect(host.received == [.open(worktreePath: "/repo/wt", agentID: "codex-1", features: ["terminalDraft", "midTurnSteering", "images"])])
+        #expect(host.received == [.open(worktreePath: "/repo/wt", agentID: "codex-1", features: ["terminalDraft", "midTurnSteering", "images", "why"])])
 
         let update = AgentChatUpdate(sequence: 1, event: .turnState(.active))
         host.push(update)

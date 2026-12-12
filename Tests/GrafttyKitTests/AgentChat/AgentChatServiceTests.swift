@@ -96,6 +96,37 @@ struct AgentChatServiceTests {
         return nil
     }
 
+    @Test func whyCallsTheBoundSkillAndReturnsOnlyItsCLIAnswer() async throws {
+        let fixture = try Fixture()
+        let binding = fixture.binding()
+        let connection = fixture.service.connection(worktreePath: fixture.path, agentID: binding.agentID, features: [])
+        #expect(attached(await connection.open()) != nil)
+        let question = AgentChatWhy(binding: binding, passage: "Result", evidence: ["Test"], previous: ["Cause"])
+        let task = Task { await connection.explain(question) }
+        defer { task.cancel() }
+        let server = try #require(fixture.servers.all.first)
+        for _ in 0..<100 where server.sent("turn/start").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let params = try #require(server.sent("turn/start").first?["params"] as? [String: Any])
+        let input = try #require(params["input"] as? [[String: Any]])
+        let prompt = try #require(input.first?["text"] as? String)
+        #expect(prompt.contains("graftty-why"))
+        #expect(!prompt.contains("Cause"))
+        let id = try #require(AgentChatWhy.requestID(in: prompt))
+        let handoff = WhyHandoff(id: id)
+        #expect(throws: (any Error).self) { try handoff.question(worktree: "/other", environment: [:]) }
+        #expect(try handoff.question(worktree: fixture.path, environment: [:]) == question)
+        #expect(throws: (any Error).self) {
+            try handoff.answer("Other", worktree: fixture.path, environment: ["GRAFTTY_ASSIGNMENT_ID": "other"])
+        }
+        #expect(throws: (any Error).self) { try handoff.answer("Cause", worktree: fixture.path, environment: [:]) }
+        try handoff.answer("Constraint", worktree: fixture.path, environment: [:])
+        #expect(await task.value == .answer("Constraint"))
+        #expect(throws: (any Error).self) { try handoff.answer("Late", worktree: fixture.path, environment: [:]) }
+        try fixture.switchConversation(to: "other")
+        #expect(await connection.explain(question) == .unavailable)
+        #expect(server.sent("turn/start").count == 1)
+    }
+
     @Test func submittingStartsATurnOnTheBoundSession() async throws {
         let fixture = try Fixture()
         #expect(attached(await fixture.service.open(worktreePath: fixture.path, agentID: fixture.agent.id)) != nil)

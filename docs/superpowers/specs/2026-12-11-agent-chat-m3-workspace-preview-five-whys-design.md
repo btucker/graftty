@@ -11,10 +11,10 @@ Graftty is a native macOS and iOS app — not an 80×40 terminal. Today, Chat is
 **Success:** on Mac, iPad, and iPhone:
 
 1. **Unified Per-Worktree Preview + Browser:** Graftty Browser and `graftty preview` collapse into **one per-worktree Preview surface**. A worktree's Preview holds whatever agents or detected ports put in it — files/HTML/images/PDFs/Markdown (live-reloading on save) **and** live `http://localhost:<port>` / web URLs (rendered natively on Mac, or transparently tunneled over Graftty's existing SSH `LocalPortForward` / `BrowserProxy` on paired Mac, iPhone, and iPad). Content choice stays 100% up to the agents.
-2. **Docked Integrated Split Workspace:** On wide Mac and iPad panes (≥ ~900pt), Chat sits on the left and the worktree's **Preview | Changes** pane docks seamlessly on the right (resizable, collapsible with one click, auto-opening when a preview or file changes appear, and never resetting when switching agents). On narrow Mac panes and iPhone, the split collapses cleanly to inline preview cards + a 1-tap Preview switcher.
+2. **Docked Integrated Split Workspace:** On wide Mac and iPad panes (≥ ~900pt), Chat sits on the left and the worktree's **Preview | Changes** pane docks seamlessly on the right (resizable, collapsible with one click, auto-opening when a preview or file changes appear, and never resetting when switching agents). Narrow Mac panes and iPhone use the existing worktree controls to open the panel.
 3. **Tabless Multi-Agent Worktree:** Agents in a worktree do not need separate tabs in Chat. The architectural/preview view and Changes file list show **where each agent is working** (grounded in the files each agent actually touched, plus status/asking dots). Clicking an agent pin focuses that agent's conversation (dimming other agents' lines or switching focus cleanly without losing the shared right pane) and targets the composer to that agent. Off-stage agent approvals surface above the composer labeled with that agent's name. On narrow panes and iPhone, a compact agent-chip row appears **only when 2+ agents in the worktree are recently active**.
-4. **Per-Turn "Five Whys" Time Machine Depth Stack (Pure Comprehension):** Every agent turn provides a quiet trigger (and clickable passages/bullets) to drill deeper into *why* using a **macOS Time Machine style receding Z-axis card stack + right-edge tick scrubber** (peeking parent headers on Mac/iPad, stacked card deck with swipe-back on iPhone). Five Whys is **strictly read-only comprehension** — it never sends messages to or mutates the main conversation. The same Time Machine scrubber lets the user fly back through saved revisions of a worktree's live preview/progress HTML to watch how the architecture and plan evolved.
-5. **Plain UI language:** Never use the word `"steer"` anywhere in user-facing UI (use `Send now`, `Queue`, `Sent while working`, `Go deeper` / `Why?`).
+4. **Five Whys** opens from the context menu of a completed passage or activity. Each new level runs a skill in the selected agent’s session. The Time Machine stack keeps the answers separate from the visible chat transcript.
+5. **Plain UI language:** Never use the word `"steer"` anywhere in user-facing UI (use `Send`, `Go deeper` or `Why?`).
 
 ## Scope & Architecture
 
@@ -49,27 +49,22 @@ Graftty is a native macOS and iOS app — not an 80×40 terminal. Today, Chat is
 
 ### 4. Per-Turn "Five Whys" Time Machine Depth Stack (`Sources/GrafttyCommandUI/AgentChat/`, `Sources/GrafttyKit/AgentChat/`)
 
-- **Trigger on every agent turn (pure comprehension, never sends to main thread):**
-  - Every completed agent turn exposes a quiet `"Go deeper"` / `"Why?"` affordance, and individual sections/bullets inside an agent reply are clickable/tappable to open the depth stack anchored on that exact passage.
-- **Mac Time Machine Z-Axis Depth Stack (Mac, iPad, iPhone):**
-  - Front card (`Z = 0`) displays the active depth level at 100% full width.
-  - Parent levels (`Summary`, `Why 1`, `Why 2`, …) recede smoothly upward & slightly scaled down behind the front card with readable peeking title headers.
-  - A **right-edge Time Machine tick scrubber** lets the user click, drag, or use `↑`/`↓`/`Esc` (or swipe down / tap peeking headers with subtle tick haptics on iPhone) to fly smoothly forward and backward through the stack.
-- **Two-tier read-only evidence & explanation backend:**
-  - **Tier 0 (instant, 0ms, 0 tokens):** First level surfaces local evidence already captured for that turn/claim (matching diff hunks, cited file lines, command output, reasoning summary).
-  - **Tier 1 (recursive "Why?" side-channel):** Asking deeper runs an **isolated read-only** explanation query scoped to the selected passage + worktree context/evidence — never injecting messages into the main agent's turn or mutating conversation state.
-  - **Explicitly non-steering:** No button in Five Whys sends a message to or modifies the main agent's thread.
+- Hold or secondary-click a completed passage or activity for **Select** and **Why?**. The existing worktree controls open Preview and Changes. Chat and Terminal have no extra preview bar at the bottom.
+- The first question opens a sheet with the original passage behind the loading card. Earlier levels recede behind the active card. Use the tick rail, parent headers or horizontal swipes to revisit levels without calling the agent again.
+- Each new level requests one cause from the live session. This supersedes the original isolated-query proposal. The request is a real provider turn and remains in Terminal history. Chat filters the generated turn from the ordinary conversation.
+- The host creates a private request. The graftty-why skill reads the quoted passage, retained evidence and earlier answers via `graftty why show`. It explains the latest cause and returns one level via `graftty why answer --stdin`. The skill asks for evidence and instructs the agent to leave project files alone.
+- The requesting viewer caches the path by conversation, reply, passage and evidence. Failure leaves the previous levels intact and offers a retry.
 - **Preview & Architecture Evolution Time Machine:**
   - Retain recent revision snapshots of a worktree's live-reloading preview HTML (in `FilePreviewHistory` / `RemotePreviewHistory`) and expose the same Time Machine receding stack + right-edge time scrubber so the user can fly back through earlier versions of `progress.html` or UI drafts to watch how the architecture and plan evolved.
 
 ## EARS `@spec` Requirements (TDD)
 
 - **AGENT-6.262** When a worktree preview collection includes a live web or `localhost` URL alongside files, the application shall render both file previews and live web views inside the same per-worktree Preview surface, tunneling `localhost` URLs over the host SSH port-forwarding/proxy path for paired Mac and Mobile viewers.
-- **AGENT-6.263** While Agent Chat is open in a pane at least 900pt wide on Mac or iPad and the worktree has a preview or file changes, the application shall dock the per-worktree Preview and Changes pane beside Chat without covering Chat with a floating tray, and shall collapse to single-column inline cards and a header switcher below 900pt and on iPhone.
+- **AGENT-6.263** While Agent Chat is open in a pane at least 900pt wide on Mac or iPad and the worktree has a preview or file changes, the application shall dock the per-worktree Preview and Changes pane beside Chat without covering Chat with a floating tray, and shall use the header controls to open the panel below 900pt and on iPhone.
 - **AGENT-6.264** While multiple agents share a worktree in Chat, the application shall display each agent's live presence on the files and architectural components it is touching, keep the right-hand Preview/Changes pane stable when switching focused agents, and surface off-stage agent approvals above the composer named for the asking agent.
 - **AGENT-6.265** On narrow panes and iPhone, the application shall show the compact multi-agent chip row above Chat only when two or more agents in the worktree are recently active, omitting it for single-agent or quiet worktrees.
-- **AGENT-6.266** Every completed agent turn in Chat shall offer a read-only Five Whys drill-down trigger (and section-level tap/click targeting) that opens a Time Machine style receding depth stack with peeking parent headers and a right-edge scrubber without sending messages to or mutating the main conversation.
-- **AGENT-6.267** When the user opens Five Whys on a turn or passage, Tier 0 shall surface locally retained backing evidence immediately, and deeper "Why?" requests shall execute in an isolated read-only side-channel without modifying the main agent's turn or context.
+- **AGENT-6.266** When the user holds or secondary-clicks a completed passage, the application shall offer Select and Why in a menu and show explanations in a navigable Time Machine stack without persistent transcript buttons.
+- **AGENT-6.267** When the user asks for a new depth, the application shall show loading progress, request one explanation from the bound session through the Why skill and CLI, and reuse completed levels when navigating or reopening.
 - **AGENT-6.268** While a worktree preview HTML updates across revisions, the application shall retain recent revision snapshots and let the user scrub backward and forward through them with the Time Machine stack to inspect how the architecture or design evolved.
 - **AGENT-6.269** No user-facing label, button, tooltip, or accessibility string in Agent Chat shall use the word "steer".
 - **AGENT-6.270** When an agent publishes a `localhost` URL via `graftty preview <url>` or the user activates a worktree port chip while in Chat, the URL shall open inside the worktree's unified Preview subject to the host's `browserTunnelAllowed` security policy.

@@ -30,6 +30,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     private var pending: [String: SSHReplyWaiter<AgentChatServerMessage>] = [:]
     private var supportsSteering = false
     private var supportsImages = false
+    private var supportsWhy = false
     private var updates: AsyncStream<AgentChatUpdate>.Continuation?
 
     public convenience init(parentChannel: Channel, parentHandler: NIOSSHHandler, timeout: Duration = .seconds(30)) {
@@ -122,7 +123,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         let reply = try? await request("open", .open(
             worktreePath: worktreePath,
             agentID: agentID,
-            features: AgentChatFeatures([.terminalDraft, .midTurnSteering, .images]).names,
+            features: AgentChatFeatures([.terminalDraft, .midTurnSteering, .images, .why]).names,
             sinceSequence: resume?.sinceSequence,
             binding: resume?.binding,
             sessionToken: resume?.sessionToken
@@ -132,12 +133,14 @@ public final class AgentChatChannelClient: @unchecked Sendable {
             lock.withLock {
                 supportsSteering = snapshot.queuedMessages != nil
                 supportsImages = snapshot.supportsImages == true
+                supportsWhy = snapshot.supportsWhy == true
             }
             return .attached(snapshot, stream)
         case .resumed(let binding, let sequence, let missed, let token):
             lock.withLock {
                 supportsSteering = resume?.supportsSteering == true
                 supportsImages = resume?.supportsImages == true
+                supportsWhy = resume?.supportsWhy == true
             }
             return .resumed(binding, sequence: sequence, missed, stream, sessionToken: token)
         case .unavailable(let reason):
@@ -229,6 +232,15 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         return try? await request(key, message, onAbort: { [weak self] in self?.close() })
     }
 
+    fileprivate func explain(_ question: AgentChatWhy) async -> AgentChatWhy.Result {
+        guard lock.withLock({ supportsWhy }) else { return .unsupported }
+        let id = UUID()
+        guard case .explanation(_, let result) = try? await request(
+            "why:\(id)", .explain(id: id, question: question), timeout: .after(.seconds(150))
+        ) else { return .unavailable }
+        return result
+    }
+
     public func close() {
         let channel = lock.withLock { () -> SubsystemChannel? in
             closed = true
@@ -241,7 +253,8 @@ public final class AgentChatChannelClient: @unchecked Sendable {
 
     /// Sends one message and waits for the reply filed under `key`.
     private func request(
-        _ key: String, _ message: AgentChatClientMessage, onAbort: @escaping @Sendable () -> Void = {},
+        _ key: String, _ message: AgentChatClientMessage, timeout: ReplyDeadline? = nil,
+        onAbort: @escaping @Sendable () -> Void = {},
         onWritten: @escaping @Sendable () -> Void = {}
     ) async throws -> AgentChatServerMessage {
         let body = try JSONEncoder.shared.encode(message)
@@ -258,7 +271,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         guard registered else { throw ClientError.closed }
         defer { lock.withLock { if pending[key] === waiter { pending[key] = nil } } }
         return try await waiter.wait(
-            scheduleTimeout: deadline.schedule,
+            scheduleTimeout: (timeout ?? deadline).schedule,
             timeoutError: ClientError.timedOut,
             onAbort: onAbort,
             start: {
@@ -292,6 +305,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         case .submitted(let submissionID, _): key = "submit:\(submissionID)"
         case .answered(let requestID, _): key = "answer:\(requestID)"
         case .queueUpdated(let submissionID, _): key = "queue:\(submissionID)"
+        case .explanation(let id, _): key = "why:\(id)"
         case .interrupted: key = "interrupt"
         }
         lock.withLock { pending.removeValue(forKey: key) }?.finish(.success(message))
@@ -354,6 +368,9 @@ extension AgentChatConnection {
             },
             editQueued: { binding, id, text in
                 await current.withLockedValue { $0 }?.editQueued(binding: binding, submissionID: id, text: text) ?? false
+            },
+            explain: { question in
+                await current.withLockedValue { $0 }?.explain(question) ?? .unavailable
             },
             interrupt: { binding in
                 await current.withLockedValue { $0 }?.interrupt(binding: binding) ?? false

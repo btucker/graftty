@@ -62,7 +62,7 @@ struct AgentChatWorkspaceTests {
         #expect(ChatAgentPresence.isRecent(active: true, updated: nil, now: now))
     }
 
-    @Test("@spec AGENT-6.266: When the user requests an explanation of a completed reply or passage, the application shall show read-only answers inline on Mac or in a sheet on mobile, with a single Why action per finished turn.")
+    @Test("@spec AGENT-6.266: When the user holds or secondary-clicks a completed passage, the application shall offer Select and Why in a menu and show explanations in a navigable Time Machine stack without persistent transcript buttons.")
     func passage() throws {
         let why = try #require(FiveWhysContext(reply: reply, passage: "changes", items: [file, reply]))
         #expect(why.passage == "changes")
@@ -73,27 +73,28 @@ struct AgentChatWorkspaceTests {
         #expect(FiveWhysContext(reply: partial, passage: nil, items: []) == nil)
     }
 
-    @Test("@spec AGENT-6.267: When the user asks why, the application shall generate only the requested explanation in isolation and reuse it when the same passage and evidence reopen.")
+    @Test("@spec AGENT-6.267: When the user asks for a new depth, the application shall show loading progress, request one explanation from the bound session through the Why skill and CLI, and reuse completed levels when navigating or reopening.")
     func evidence() throws {
         let other = AgentChatItem(id: "another", turnID: "old", kind: .command, text: "unrelated", isComplete: true)
         let why = try #require(FiveWhysContext(reply: reply, passage: nil, items: [other, file, reply]))
         #expect(why.evidence == [file])
-        #expect(why.prompt(previous: []).contains("+updated"))
-        #expect(!why.prompt(previous: []).contains("unrelated"))
+        let question = why.question(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), previous: ["First"])
+        #expect(question.evidence == ["Sources/Widgets.swift\n+updated"])
+        #expect(question.previous == ["First"])
     }
 
     @MainActor @Test("Opening evidence is free and reopening a passage reuses answers within its conversation")
     func explicitExplanations() async throws {
-        let history = FiveWhysHistory()
+        let history = FiveWhysHistory { question in
+            #expect(question.previous.isEmpty)
+            return .answer("An answer")
+        }
         let binding = AgentChatBinding(agentID: "a", assignmentID: "b", conversationID: "c")
         let context = try #require(FiveWhysContext(reply: reply, passage: nil, items: [file, reply]))
         let trail = history.open(context, binding: binding)
         #expect(trail.answers.isEmpty)
         #expect(!trail.querying)
-        await trail.ask { previous in
-            #expect(previous.isEmpty)
-            return "An answer"
-        }
+        await trail.advance()
         let reopened = history.open(context, binding: binding)
         #expect(reopened.answers == ["An answer"])
         let other = AgentChatBinding(agentID: "a", assignmentID: "b", conversationID: "d")
@@ -119,13 +120,58 @@ struct AgentChatWorkspaceTests {
         #expect(parts == [.notes(sender: "reviewer", messages: ["Check the retry.", "Check the timeout."]), .user("Try again.")])
     }
 
-    @Test("Only a finished turn has a Why action, even when interim replies are complete")
-    func finishedTurns() {
-        let rows = AgentChatPresentation.rows([reply, file, reply])
-        #expect(!AgentChatPresentation.endsTurn(rows, at: 0, idle: true))
-        #expect(!AgentChatPresentation.endsTurn(rows, at: 1, idle: true))
-        #expect(!AgentChatPresentation.endsTurn(rows, at: 2, idle: false))
-        #expect(AgentChatPresentation.endsTurn(rows, at: 2, idle: true))
+    @MainActor @Test("Each requested depth uses the full path once, shows progress, and can be revisited")
+    func navigateDepth() async throws {
+        let context = try #require(FiveWhysContext(reply: reply, passage: nil, items: [file, reply]))
+        weak var observing: FiveWhysHistory.Trail?
+        var calls: [AgentChatWhy] = []
+        let history = FiveWhysHistory { question in
+            calls.append(question)
+            #expect(observing?.querying == true)
+            #expect(observing?.depth == question.previous.count + 1)
+            if calls.count == 1 { await observing?.advance() }
+            switch calls.count {
+            case 1: return .answer("First cause")
+            case 2: return .answer("Underlying constraint")
+            default: return .timedOut
+            }
+        }
+        let trail = history.open(context, binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"))
+        observing = trail
+        await trail.advance()
+        await trail.advance()
+        trail.select(1)
+        #expect(trail.depth == 1)
+        await trail.advance()
+        #expect(trail.depth == 2)
+        #expect(trail.answers == ["First cause", "Underlying constraint"])
+        #expect(calls.map(\.previous) == [[], ["First cause"]])
+        await trail.advance()
+        #expect(trail.error != nil)
+        #expect(trail.answers.count == 2)
+        #expect(!trail.querying)
+    }
+
+    @Test("The skill turn stays in provider history and out of the visible transcript, including streamed updates")
+    func whyTurn() throws {
+        let initial = AgentChatSnapshot(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), items: [reply])
+        var transcript = AgentChatTranscript(snapshot: initial)
+        var presentation = AgentChatPresentation.Transcript(initial, worktreePath: nil)
+        let events: [AgentChatEvent] = [
+            .item(.init(id: "ask", turnID: "skill", kind: .user, text: AgentChatWhy.invocation(UUID()), isComplete: true)),
+            .item(.init(id: "cli", turnID: "skill", kind: .command, text: "graftty why show", isComplete: true)),
+            .textDelta(itemID: "ack", turnID: "skill", kind: .agent, delta: "Explanation"),
+            .textDelta(itemID: "ack", turnID: "skill", kind: .agent, delta: " ready."),
+            .item(.init(id: "next", turnID: nil, kind: .user, text: "Continue", isComplete: true))
+        ]
+        for (index, event) in events.enumerated() {
+            let update = AgentChatUpdate(sequence: index + 1, event: event)
+            transcript.apply(update)
+            presentation = try #require(presentation.updating(update, snapshot: transcript.snapshot))
+            #expect(presentation.rows == AgentChatPresentation.rows(transcript.snapshot.items))
+        }
+        #expect(presentation.rows.filter { !$0.isWhy }.map(\.id) == ["answer", "next"])
+        #expect(transcript.snapshot.items.count == 5)
     }
 
     @Test("@spec AGENT-6.269: While Agent Chat is visible, the application shall use plain wording for mid-turn actions, status, tooltips and accessibility labels.")

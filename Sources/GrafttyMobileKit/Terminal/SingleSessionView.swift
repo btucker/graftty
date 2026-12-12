@@ -566,30 +566,6 @@ struct SingleSessionView: View {
         }
     }
 
-    @ViewBuilder private var previewBar: some View {
-        if !isEmbeddedPane, let path = step.worktreePath, let coordinator,
-           let panel = coordinator.previewHistory.panel(host: step.host.id, path: path),
-           let offers = coordinator.resourceOfferPolls.snapshot(for: ResourceOfferPolls.key(hostID: step.host.id, worktree: path))?.offers {
-            let choices = RemoteOpenOffer.previewCollections(in: offers + coordinator.previewHistory.ports(host: step.host.id, path: path))
-            if let selected = choices.first(where: { $0.id == panel.collectionID }) ?? choices.first {
-                Button { panel.selection = .preview } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "rectangle.on.rectangle")
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(selected.title).font(.callout.weight(.medium)).lineLimit(1)
-                            if let title = paneWorktreeContext?.brief?.history.last?.title {
-                                Text(title).font(.caption).lineLimit(1).foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption)
-                    }
-                    .frame(minHeight: 44).padding(.horizontal, 14).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(terminalTheme.foreground)
-            }
-        }
-    }
-
     private var sessionViewport: some View {
         VStack(spacing: 0) {
             if isEmbeddedPane, embeddedPaneHeader != nil || (step.worktreePath != nil && coordinator != nil) {
@@ -628,7 +604,7 @@ struct SingleSessionView: View {
                             MobileChatViewChoice.setShowsChat(false, hostID: step.host.id, worktreePath: path, sessionName: target)
                             selectWorkspaceSession(target)
                         } else if isEmbeddedPane { onEmbeddedShowTerminal(paneWorktree?.agents?.first(where: { $0.id == id })?.sessionName ?? step.sessionName) } else { setCompactShowsChat(false) }
-                    }, focus: focusAgent, aboveComposer: { AnyView(previewBar) })
+                    }, focus: focusAgent)
                     .padding(.top, compactContentTopInset)
                     // The terminal reports its own touches. Chat selects its pane here.
                     .simultaneousGesture(TapGesture().onEnded { _ in onPaneInteraction?() })
@@ -651,7 +627,6 @@ struct SingleSessionView: View {
                                 }
                             }
                             .overlay(alignment: .bottom) {
-                                // Float above the terminal, leaving the preview bar tappable.
                                 if connection == .live, !isKeyboardVisible, isPaneFocused {
                                     terminalChrome
                                 }
@@ -663,7 +638,6 @@ struct SingleSessionView: View {
                         // lands at the keyboard top and the terminal inherently
                         // reserves its height — no PreferenceKey measurement, no
                         // overlay/keyboard-avoidance mismatch.
-                        previewBar
                         if isKeyboardVisible && isPaneFocused {
                             terminalChrome
                         }

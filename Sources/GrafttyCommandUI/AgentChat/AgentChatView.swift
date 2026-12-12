@@ -40,7 +40,7 @@ public struct AgentChatView: View {
                 unavailable(reason)
             } else if let snapshot = model.snapshot, let presentation = model.presentation(worktreePath: worktreePath) {
                 let expanded = model.isDraftExpanded && snapshot.endedReason == nil
-                if expanded { lastReply(snapshot) } else { transcript(snapshot, presentation) }
+                if expanded { lastReply(presentation) } else { transcript(snapshot, presentation) }
                 aboveComposer()
                 ForEach(snapshot.requests) { request in requestCard(request) }
                 if snapshot.requests.isEmpty, snapshot.turnState == .waitingOnRequest, snapshot.endedReason == nil {
@@ -211,8 +211,8 @@ public struct AgentChatView: View {
     }
 
     /// The agent's latest reply, kept in view above an expanded draft.
-    @ViewBuilder private func lastReply(_ snapshot: AgentChatSnapshot) -> some View {
-        if let reply = snapshot.items.last(where: { $0.kind == .agent }) {
+    @ViewBuilder private func lastReply(_ presentation: AgentChatPresentation.Transcript) -> some View {
+        if let reply = presentation.rows.last(where: { !$0.isWhy && $0.items.last?.kind == .agent })?.items.last {
             Button { model.isDraftExpanded = false } label: {
                 HStack(spacing: 6) {
                     Text(agentName).font(.caption.weight(.semibold))
