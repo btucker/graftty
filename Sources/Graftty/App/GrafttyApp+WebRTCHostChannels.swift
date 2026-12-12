@@ -301,6 +301,11 @@ extension GrafttyApp {
             case let .openResource(worktreeID, request):
                 do {
                     switch request {
+                    case .changes:
+                        guard let path = await MainActor.run(body: { appStateBinding.wrappedValue.worktree(forPath: worktreeID)?.path }) else {
+                            return .error(code: "unknown-worktree", message: "The worktree is unavailable.", forceAllowed: false, shortStatus: nil)
+                        }
+                        return .openResource(.changes(try await WorktreeChatChanges.read(in: path)))
                     case .list:
                         return .openResource(.offers(await RemoteOpenStore.shared.list(worktree: worktreeID)))
                     case .authenticate(let url):

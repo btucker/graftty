@@ -5,6 +5,19 @@ import GrafttyProtocol
 
 @Suite("@spec IOS-12.2: When a user opens an offered host file on mobile, the application shall download its bounded snapshot to a temporary local file and reject invalid names and incomplete transfers.")
 struct FilePreviewDownloadTests {
+    @Test func mixedCollectionReadsOnlyTheFile() async throws {
+        let url = URL(string: "http://localhost:3000/dashboard")!
+        let web = RemoteOpenOffer(id: UUID(), filename: "dashboard", byteCount: 0, url: url, previewKind: "web")
+        let page = RemoteOpenOffer(id: UUID(), filename: "page.html", byteCount: 1, previewKind: "file")
+        let files = try await FilePreviewDownload.download([web, page]) { offer, offset in
+            #expect(offer.id == page.id && offset == 0)
+            return Data([42])
+        }
+        defer { files.forEach(FilePreviewDownload.remove) }
+        #expect(files.first == url)
+        #expect(try Data(contentsOf: #require(files.last)) == Data([42]))
+    }
+
     @Test("@spec PREVIEW-2.6: If any file in a preview collection fails to download, then mobile shall remove previously downloaded files from that collection and present no partial collection.")
     func collectionFailureRemovesEarlierFiles() async throws {
         let name = UUID().uuidString + ".html"

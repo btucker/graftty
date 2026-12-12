@@ -13,7 +13,7 @@ public struct RemoteOpenOffer: Codable, Sendable, Equatable, Identifiable {
     public let browserOwnerDeviceID: RemoteDeviceID?
     /// The explicit "image" and "file" values identify native preview requests.
     /// Unknown intent values remain ordinary manually opened resources.
-    public var isNativePreview: Bool { previewKind == "image" || previewKind == "file" }
+    public var isNativePreview: Bool { WorktreePreviewItem(offer: self) != nil }
     public let previewGroupID: UUID?
     public let previewKind: String?
     public let previewOwnerDeviceID: RemoteDeviceID?
@@ -50,6 +50,7 @@ public struct RemoteOpenOffer: Codable, Sendable, Equatable, Identifiable {
 
 public enum RemoteOpenRequest: Codable, Sendable, Equatable {
     case list
+    case changes
     case read(id: UUID, offset: Int)
     case port(UInt16)
     case authenticate(URL)
@@ -57,6 +58,7 @@ public enum RemoteOpenRequest: Codable, Sendable, Equatable {
 
 public enum RemoteOpenResponse: Codable, Sendable, Equatable {
     case offers([RemoteOpenOffer])
+    case changes([String: String])
     case chunk(Data)
     case url(URL)
     case authentication(url: URL, callbackHost: String)
@@ -85,7 +87,7 @@ public extension RemoteOpenOffer {
     static func previewCollections(in offers: [RemoteOpenOffer]) -> [WorktreePreviewCollection] {
         var order: [UUID] = []
         var groups: [UUID: [RemoteOpenOffer]] = [:]
-        for offer in offers where offer.isNativePreview && offer.url == nil {
+        for offer in offers where offer.isNativePreview {
             let id = offer.previewGroupID ?? offer.id
             if groups[id] == nil { order.append(id) }
             groups[id, default: []].append(offer)

@@ -10,7 +10,7 @@ enum RemoteImageOffers {
     static func latest(in offers: [RemoteOpenOffer], scope: TerminalBrowserRequest.Scope) -> RemoteOpenOffer? {
         guard let device = scope.ownerDeviceID else { return nil }
         return offers.last {
-            $0.isNativePreview && $0.url == nil && $0.paneSessionName == scope.sessionName
+            $0.isNativePreview && $0.paneSessionName == scope.sessionName
                 && $0.previewOwnerDeviceID == device
         }
     }
@@ -19,7 +19,7 @@ enum RemoteImageOffers {
         guard let latest = latest(in: offers, scope: scope) else { return [] }
         guard let group = latest.previewGroupID else { return [latest] }
         return offers.filter {
-            $0.isNativePreview && $0.previewGroupID == group && $0.url == nil
+            $0.isNativePreview && $0.previewGroupID == group
                 && $0.paneSessionName == scope.sessionName && $0.previewOwnerDeviceID == scope.ownerDeviceID
         }
     }

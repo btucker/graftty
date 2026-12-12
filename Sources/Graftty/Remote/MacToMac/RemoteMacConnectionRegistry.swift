@@ -458,6 +458,18 @@ final class RemoteMacConnectionRegistry {
         )
     }
 
+    func previewConnector(for identity: RemoteMacIdentity) -> HostBrowserNetwork.Connector {
+        { [weak self] socket, host, port, reply in
+            guard let connection = await self?.entries[identity]?.connection as? DirectSSHHostConnection else {
+                throw ConnectionError.notConnected(identity)
+            }
+            guard BrowserDestination(host: host, port: port)?.isLoopback == true else {
+                throw RemoteWorktreePortTarget.Failure.notLoopback
+            }
+            try await connection.openBrowserTunnel(socket, host: host, port: port, handshakeReply: reply)
+        }
+    }
+
     func forwardedURL(identity: RemoteMacIdentity, host: String, port: Int) async throws -> URL {
         guard let entry = entries[identity] else { throw ConnectionError.notConnected(identity) }
         let key = ForwardKey(connectionID: entry.id, host: host, port: port)

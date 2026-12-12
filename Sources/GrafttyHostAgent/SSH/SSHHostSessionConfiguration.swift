@@ -178,7 +178,12 @@ struct SSHHostSessionConfiguration: Sendable {
                                 return AgentChatConnection(
                                     openResuming: connection.openResuming,
                                     submit: { allowed() ? await connection.submit($0) : .rejected(.notController) },
-                                    answer: { allowed() ? await connection.answer($0, $1, $2) : false }
+                                    answer: { allowed() ? await connection.answer($0, $1, $2) : false },
+                                    cancelQueued: { allowed() ? await connection.cancelQueued($0, $1) : false },
+                                    promoteQueued: { allowed() ? await connection.promoteQueued($0, $1) : false },
+                                    editQueued: { allowed() ? await connection.editQueued($0, $1, $2) : false },
+                                    explain: { allowed() ? await connection.explain($0) : .unavailable },
+                                    interrupt: { allowed() ? await connection.interrupt($0) : false }
                                 )
                             }
                         },

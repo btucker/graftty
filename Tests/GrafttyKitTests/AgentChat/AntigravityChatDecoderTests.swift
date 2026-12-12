@@ -53,6 +53,8 @@ struct AntigravityChatDecoderTests {
         #expect(items[5].text == "curl -s -o page.html https://example.com")
         #expect(items[5].detail == "Command exited with code 6.\n\nNo output from the command.")
         #expect(items.allSatisfy { $0.isComplete })
+        // The shared presentation uses the user item ID as the boundary for these provider rows.
+        #expect(items.allSatisfy { $0.turnID == nil })
     }
 
     @Test("@spec AGENT-6.209: While an Antigravity planner step is generating, the application shall show its text as an incomplete agent row and complete it when the step is done.")

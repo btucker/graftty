@@ -739,6 +739,31 @@ final class RemoteMacsModel: ObservableObject {
         )
     }
 
+    func previewBrowser(on mac: RemoteMac, worktree: WorktreePanes) -> PairedPreviewBrowser? {
+        let identity = RemoteMacIdentity(mac)
+        guard let hostID = UUID(uuidString: mac.id.value), worktree.route == nil, (worktree.origin?.relayDepth ?? 0) == 0 else { return nil }
+        let resolve: @MainActor @Sendable (URL) async throws -> URL = { [weak self] url in
+            guard let self, let endpoint = BrowserDestination(url: url), !endpoint.isBlocked else {
+                throw RemoteWorktreePortTarget.Failure.unavailable
+            }
+            guard endpoint.isLoopback else {
+                if endpoint.numericHost != nil && !endpoint.isPublicAddress { throw RemoteWorktreePortTarget.Failure.notLoopback }
+                return url
+            }
+            guard let current = self.worktreePanesByRemote[identity]?.first(where: { $0.path == worktree.path }),
+                  let (session, bindings) = current.portBindings?.first(where: { $0.value.contains { $0.port == endpoint.port } }),
+                  let binding = bindings.first(where: { $0.port == endpoint.port }),
+                  var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw RemoteWorktreePortTarget.Failure.unavailable }
+            let forwarded = try await self.forwardedPortURL(on: mac, worktreePath: worktree.path, sessionName: session, binding: binding)
+            parts.host = forwarded.host
+            parts.port = forwarded.port
+            guard let result = parts.url else { throw RemoteWorktreePortTarget.Failure.unavailable }
+            return result
+        }
+        return PairedPreviewBrowser(hostID: hostID, authorize: { _ = try await resolve($0) },
+                                    connect: connectionRegistry.previewConnector(for: identity), externalURL: resolve)
+    }
+
     func forwardedPortURL(on remoteMac: RemoteMac, worktreePath: String,
                           sessionName: String, binding: PortBinding) async throws -> URL {
         let identity = RemoteMacIdentity(remoteMac)

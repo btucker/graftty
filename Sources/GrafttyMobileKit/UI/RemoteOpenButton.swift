@@ -336,7 +336,7 @@ struct RemoteOpenButton: View {
                             })
         } else if let url = preview.url, preview.imageRequest != nil {
             MobilePreviewCollection(urls: preview.files.isEmpty ? [url] : preview.files, snapshot: preview.retainedFiles,
-                                    theme: theme,
+                                    theme: theme, host: host, worktree: worktree,
                                     dismiss: { if self.preview?.id == preview.id { showingPreview = false } })
         } else if let url = preview.url, url.isFileURL {
             NativeFilePreview(url: url, collectionTheme: theme)
@@ -539,6 +539,13 @@ struct RemoteOpenButton: View {
             error = "Take control of the originating pane and tap Preview again. If the preview expired, run graftty preview again."
             return
         }
+        if imageRequest != nil, allOffers.contains(offer),
+           let panel = coordinator.previewHistory.panel(host: host.id, path: worktree) {
+            panel.collectionID = offer.previewGroupID ?? offer.id
+            panel.selection = .preview
+            coordinator.completePreviewAutoOpen(offer.id)
+            return
+        }
         if let imageRequest, let retained = retainedPreview, retained.offer == offer {
             cancelOperation()
             present(Preview(url: retained.files.first, imageRequest: imageRequest,
@@ -553,7 +560,7 @@ struct RemoteOpenButton: View {
         }
         cancelOperation()
         let currentOperation = operationID
-        if let url = offer.url {
+        if !offer.isNativePreview, let url = offer.url {
             guard RemoteOpenPresentation.belongsToPane(offer, sessionName: sessionName, ownerDeviceID: ownerDeviceID) else {
                 coordinator.deferAuthenticationOffer(offer.id)
                 if !automatically { error = "Open this link from its originating pane after taking control." }
@@ -705,6 +712,8 @@ private struct MountedResourceContent<Content: View>: View {
 struct NativeFilePreview: UIViewControllerRepresentable {
     let url: URL
     var collectionTheme: GhosttyThemeColors? = nil
+    var pins: [ChatPreviewPin] = []
+    var focusAgent: ((String) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         let coordinator = Coordinator(url: url)
@@ -741,6 +750,7 @@ struct NativeFilePreview: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
+        (uiViewController.view as? SelectableFilePreview)?.setAgentPins(pins, focus: focusAgent)
         guard let collectionTheme, context.coordinator.collectionTheme != collectionTheme,
               SelectableFilePreview.rendersMarkdown(url),
               let web = uiViewController.view as? SelectableFilePreview else { return }

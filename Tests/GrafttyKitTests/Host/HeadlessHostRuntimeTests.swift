@@ -523,18 +523,21 @@ struct HeadlessHostRuntimeTests {
         }
         let urls = ["diagram.html", "notes.txt"].map { root.appendingPathComponent($0) }
         for url in urls { try Data(url.lastPathComponent.utf8).write(to: url) }
-        let request = NotificationMessage.previewFiles(path: "", targets: urls.map(\.path), paneSessionName: session)
+        let web = try #require(URL(string: "http://localhost:8080/preview"))
+        let request = NotificationMessage.previewFiles(path: "", targets: urls.map(\.path) + [web.absoluteString], paneSessionName: session)
         try #require(await runtime.handle(request) == .ok)
         guard case .openResource(.offers(let offers)) = await runtime.manage(.openResource(worktreeID: root.path, request: .list)) else {
             Issue.record("Paired client could not list the published files")
             return
         }
-        #expect(offers.map(\.filename) == urls.map(\.lastPathComponent))
+        #expect(offers.dropLast().map(\.filename) == urls.map(\.lastPathComponent))
+        #expect(offers.last?.url == web)
         let group = try #require(offers.first?.previewGroupID)
         for offer in offers {
             #expect(offer.previewGroupID == group)
             #expect(offer.paneSessionName == session)
             #expect(offer.previewOwnerDeviceID?.value == (mobileOwner ? "phone" : nil))
+            if offer.url == web { continue }
             let read = RemoteOpenRequest.read(id: offer.id, offset: 0)
             #expect(await runtime.manage(.openResource(worktreeID: root.path, request: read)) == .openResource(.chunk(Data(offer.filename.utf8))))
             guard case .error = await runtime.manage(.openResource(worktreeID: "/unknown", request: read)) else {
@@ -560,6 +563,7 @@ struct HeadlessHostRuntimeTests {
             try await Task.sleep(for: .milliseconds(50))
         }
         #expect(revised.map(\.id) == offers.map(\.id))
+        #expect(revised.last?.url == web)
         let first = try #require(revised.first)
         let restored = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake())
         #expect(await restored.manage(.openResource(worktreeID: root.path, request: .read(id: first.id, offset: 0)))

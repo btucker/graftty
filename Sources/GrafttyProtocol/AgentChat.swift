@@ -30,10 +30,12 @@ public struct AgentChatItem: Codable, Sendable, Equatable, Identifiable {
     /// The submission ID of a message sent from Chat.
     public let submissionID: String?
     public var isComplete: Bool
+    public var fileDiffs: [String: String]?
+    public var isSteer: Bool?
 
     public init(
         id: String, turnID: String?, kind: Kind, text: String, detail: String? = nil,
-        submissionID: String? = nil, isComplete: Bool
+        submissionID: String? = nil, isComplete: Bool, isSteer: Bool? = nil
     ) {
         self.id = id
         self.turnID = turnID
@@ -42,6 +44,7 @@ public struct AgentChatItem: Codable, Sendable, Equatable, Identifiable {
         self.detail = detail
         self.submissionID = submissionID
         self.isComplete = isComplete
+        self.isSteer = isSteer
     }
 }
 
@@ -125,6 +128,22 @@ public struct AgentChatSlashQuery: Sendable, Equatable {
     }
 }
 
+public struct AgentChatQueuedMessage: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { submissionID }
+    public let submissionID: String
+    public var text: String
+    public let createdAt: Date
+    /// Host-owned paths for a queued native image input. Never accepted from a peer.
+    package var stagedImagePaths: [String] = []
+    private enum CodingKeys: String, CodingKey { case submissionID, text, createdAt }
+
+    public init(submissionID: String, text: String, createdAt: Date) {
+        self.submissionID = submissionID
+        self.text = text
+        self.createdAt = createdAt
+    }
+}
+
 /// Everything a viewer needs to draw Chat for a conversation, as of `sequence`.
 public struct AgentChatSnapshot: Codable, Sendable, Equatable {
     public let binding: AgentChatBinding
@@ -139,6 +158,10 @@ public struct AgentChatSnapshot: Codable, Sendable, Equatable {
     /// What is typed but not sent in the agent's terminal: `""` when its input
     /// is empty, nil when unknown or for providers that do not mirror it.
     public var terminalDraft: String?
+    /// Nil when the host or viewer does not support the shared queue.
+    public var queuedMessages: [AgentChatQueuedMessage]?
+    public var supportsImages: Bool?
+    public var supportsWhy: Bool?
     /// Ephemeral host session token distinguishing recreated backend instances
     /// that share the same `AgentChatBinding`. Older peers omit it.
     public var sessionToken: String?
@@ -147,6 +170,7 @@ public struct AgentChatSnapshot: Codable, Sendable, Equatable {
         binding: AgentChatBinding, items: [AgentChatItem] = [], turnState: AgentChatTurnState = .idle,
         requests: [AgentChatPendingRequest] = [], commands: [AgentChatCommand] = [],
         sequence: Int = 0, endedReason: String? = nil, terminalDraft: String? = nil,
+        queuedMessages: [AgentChatQueuedMessage]? = nil,
         sessionToken: String? = nil
     ) {
         self.binding = binding
@@ -157,6 +181,7 @@ public struct AgentChatSnapshot: Codable, Sendable, Equatable {
         self.sequence = sequence
         self.endedReason = endedReason
         self.terminalDraft = terminalDraft
+        self.queuedMessages = queuedMessages
         self.sessionToken = sessionToken
     }
 }
@@ -170,7 +195,15 @@ public struct AgentChatFeatures: OptionSet, Sendable, Hashable {
     /// The terminal's unsent input, and the `draftChanged` rejection.
     public static let terminalDraft = AgentChatFeatures(rawValue: 1 << 0)
 
-    private static let named: [(String, AgentChatFeatures)] = [("terminalDraft", .terminalDraft)]
+    public static let midTurnSteering = AgentChatFeatures(rawValue: 1 << 1)
+
+    public static let images = AgentChatFeatures(rawValue: 1 << 2)
+
+    public static let why = AgentChatFeatures(rawValue: 1 << 3)
+
+    private static let named: [(String, AgentChatFeatures)] = [
+        ("terminalDraft", .terminalDraft), ("midTurnSteering", .midTurnSteering), ("images", .images), ("why", .why),
+    ]
 
     /// The features a viewer listed. Names this build does not know are ignored.
     public init(names: [String]?) {
@@ -194,6 +227,8 @@ public enum AgentChatEvent: Codable, Sendable, Equatable {
     case ended(reason: String)
     /// The terminal's unsent input changed. Sent only to viewers with `.terminalDraft`.
     case terminalDraft(String?)
+    /// The complete queue, sent only to viewers with midTurnSteering.
+    case queuedMessages([AgentChatQueuedMessage])
 }
 
 public struct AgentChatUpdate: Codable, Sendable, Equatable {
@@ -262,6 +297,9 @@ public struct AgentChatTranscript: Sendable, Equatable {
             snapshot.endedReason = reason
             snapshot.requests = []
             snapshot.turnState = .idle
+            snapshot.queuedMessages = nil
+        case .queuedMessages(let messages):
+            snapshot.queuedMessages = messages
         case .terminalDraft(let draft):
             snapshot.terminalDraft = draft
         }
@@ -299,6 +337,10 @@ public enum AgentChatSubmissionResult: Codable, Sendable, Equatable {
     case uncertain
 }
 
+public enum AgentChatSubmissionMode: String, Codable, Sendable {
+    case steer, queue
+}
+
 public struct AgentChatSubmission: Codable, Sendable, Equatable {
     public let binding: AgentChatBinding
     /// Chosen by the viewer. A retry with the same ID never starts a second turn.
@@ -307,12 +349,27 @@ public struct AgentChatSubmission: Codable, Sendable, Equatable {
     /// The terminal draft the viewer last saw. A provider that mirrors the
     /// terminal refuses the send if its input changed since.
     public let expectedDraft: String?
+    /// Nil preserves the idle-only behavior of older viewers.
+    public let mode: AgentChatSubmissionMode?
+    public let images: [Data]?
+    /// Set by the host only after staging validated bytes.
+    package var stagedImagePaths: [String] = []
+    private enum CodingKeys: String, CodingKey { case binding, submissionID, text, expectedDraft, mode, images }
 
-    public init(binding: AgentChatBinding, submissionID: String, text: String, expectedDraft: String? = nil) {
+    package static func imageReferences(_ paths: [String]) -> String {
+        "Read the attached images:\n" + paths.joined(separator: "\n")
+    }
+
+    public init(
+        binding: AgentChatBinding, submissionID: String, text: String, expectedDraft: String? = nil,
+        mode: AgentChatSubmissionMode? = nil, images: [Data]? = nil
+    ) {
         self.binding = binding
         self.submissionID = submissionID
         self.text = text
         self.expectedDraft = expectedDraft
+        self.mode = mode
+        self.images = images?.isEmpty == false ? images : nil
     }
 }
 
@@ -322,11 +379,23 @@ public struct AgentChatResumeCursor: Codable, Sendable, Equatable {
     public let binding: AgentChatBinding
     public let sinceSequence: Int
     public let sessionToken: String?
+    /// Local-only capability carried across delta-resumed remote channels.
+    public let supportsSteering: Bool?
+    public let supportsImages: Bool?
+    public let supportsWhy: Bool?
 
-    public init(binding: AgentChatBinding, sinceSequence: Int, sessionToken: String? = nil) {
+    public init(
+        binding: AgentChatBinding,
+        sinceSequence: Int,
+        sessionToken: String? = nil,
+        supportsSteering: Bool? = nil, supportsImages: Bool? = nil, supportsWhy: Bool? = nil
+    ) {
         self.binding = binding
         self.sinceSequence = sinceSequence
         self.sessionToken = sessionToken
+        self.supportsSteering = supportsSteering
+        self.supportsImages = supportsImages
+        self.supportsWhy = supportsWhy
     }
 }
 
@@ -345,10 +414,22 @@ public enum AgentChatClientMessage: Codable, Sendable, Equatable {
         sessionToken: String? = nil
     )
     case submit(AgentChatSubmission)
+    case explain(id: UUID, question: AgentChatWhy)
     case answer(binding: AgentChatBinding, requestID: String, decision: AgentChatDecision)
 
-    /// Bounds one encoded viewer message. A draft is the only large field.
-    public static let maximumEncodedBytes = 1 << 20
+    case cancelQueued(binding: AgentChatBinding, submissionID: String)
+    case promoteQueued(binding: AgentChatBinding, submissionID: String)
+    case editQueued(binding: AgentChatBinding, submissionID: String, text: String)
+    case interrupt(binding: AgentChatBinding)
+
+    /// Includes base64-encoded prompt images and JSON escaping within the paired transport limit.
+    public static let maximumEncodedBytes = 8 << 20
+    public static let maximumTextFrameBytes = 1 << 20
+
+    public var encodedByteLimit: Int {
+        if case .submit(let submission) = self, submission.images?.isEmpty == false { return Self.maximumEncodedBytes }
+        return Self.maximumTextFrameBytes
+    }
 }
 
 /// What the host sends on the agent chat channel.
@@ -358,8 +439,11 @@ public enum AgentChatServerMessage: Codable, Sendable, Equatable {
     /// and `binding` matching an active host session with intact ring history.
     case resumed(binding: AgentChatBinding, sequence: Int, updates: [AgentChatUpdate], sessionToken: String? = nil)
     case update(AgentChatUpdate)
+    case explanation(id: UUID, result: AgentChatWhy.Result)
     case submitted(submissionID: String, result: AgentChatSubmissionResult)
     case answered(requestID: String, accepted: Bool)
+    case queueUpdated(submissionID: String, accepted: Bool)
+    case interrupted(accepted: Bool)
     /// Chat cannot attach to this tab. The terminal stays usable.
     case unavailable(reason: String)
 }
@@ -377,27 +461,52 @@ public struct AgentChatConnection: Sendable {
     public var openResuming: @Sendable (AgentChatResumeCursor?) async -> AgentChatFeed
     public var submit: @Sendable (AgentChatSubmission) async -> AgentChatSubmissionResult
     public var answer: @Sendable (AgentChatBinding, String, AgentChatDecision) async -> Bool
+    public var cancelQueued: @Sendable (AgentChatBinding, String) async -> Bool
+    public var promoteQueued: @Sendable (AgentChatBinding, String) async -> Bool
+    public var editQueued: @Sendable (AgentChatBinding, String, String) async -> Bool
+    public var explain: @Sendable (AgentChatWhy) async -> AgentChatWhy.Result
+    public var interrupt: @Sendable (AgentChatBinding) async -> Bool
 
     public init(
         open: @escaping @Sendable () async -> AgentChatFeed,
         submit: @escaping @Sendable (AgentChatSubmission) async -> AgentChatSubmissionResult,
-        answer: @escaping @Sendable (AgentChatBinding, String, AgentChatDecision) async -> Bool
+        answer: @escaping @Sendable (AgentChatBinding, String, AgentChatDecision) async -> Bool,
+        cancelQueued: @escaping @Sendable (AgentChatBinding, String) async -> Bool = { _, _ in false },
+        promoteQueued: @escaping @Sendable (AgentChatBinding, String) async -> Bool = { _, _ in false },
+        editQueued: @escaping @Sendable (AgentChatBinding, String, String) async -> Bool = { _, _, _ in false },
+        explain: @escaping @Sendable (AgentChatWhy) async -> AgentChatWhy.Result = { _ in .unsupported },
+        interrupt: @escaping @Sendable (AgentChatBinding) async -> Bool = { _ in false }
     ) {
         self.open = open
         self.openResuming = { _ in await open() }
         self.submit = submit
         self.answer = answer
+        self.cancelQueued = cancelQueued
+        self.promoteQueued = promoteQueued
+        self.editQueued = editQueued
+        self.explain = explain
+        self.interrupt = interrupt
     }
 
     public init(
         openResuming: @escaping @Sendable (AgentChatResumeCursor?) async -> AgentChatFeed,
         submit: @escaping @Sendable (AgentChatSubmission) async -> AgentChatSubmissionResult,
-        answer: @escaping @Sendable (AgentChatBinding, String, AgentChatDecision) async -> Bool
+        answer: @escaping @Sendable (AgentChatBinding, String, AgentChatDecision) async -> Bool,
+        cancelQueued: @escaping @Sendable (AgentChatBinding, String) async -> Bool = { _, _ in false },
+        promoteQueued: @escaping @Sendable (AgentChatBinding, String) async -> Bool = { _, _ in false },
+        editQueued: @escaping @Sendable (AgentChatBinding, String, String) async -> Bool = { _, _, _ in false },
+        explain: @escaping @Sendable (AgentChatWhy) async -> AgentChatWhy.Result = { _ in .unsupported },
+        interrupt: @escaping @Sendable (AgentChatBinding) async -> Bool = { _ in false }
     ) {
         self.open = { await openResuming(nil) }
         self.openResuming = openResuming
         self.submit = submit
         self.answer = answer
+        self.cancelQueued = cancelQueued
+        self.promoteQueued = promoteQueued
+        self.editQueued = editQueued
+        self.explain = explain
+        self.interrupt = interrupt
     }
 
     /// A connection to nothing, which says why.

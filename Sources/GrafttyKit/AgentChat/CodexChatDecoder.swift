@@ -10,6 +10,7 @@ enum CodexChatDecoder {
     struct History: Equatable {
         var items: [AgentChatItem]
         var turnState: AgentChatTurnState
+        var activeTurnID: String?
     }
 
     static func events(notification method: String, params: [String: Any], threadID: String) -> [AgentChatEvent] {
@@ -70,6 +71,7 @@ enum CodexChatDecoder {
         for turn in thread["turns"] as? [[String: Any]] ?? [] {
             let turnID = turn["id"] as? String
             let inProgress = turn["status"] as? String == "inProgress"
+            if inProgress { history.activeTurnID = turnID }
             let rawItems = turn["items"] as? [[String: Any]] ?? []
             for (index, raw) in rawItems.enumerated() {
                 // Only the last item of a running turn can still be streaming.
@@ -81,6 +83,8 @@ enum CodexChatDecoder {
         }
         if let status = thread["status"] as? [String: Any] {
             history.turnState = turnState(status)
+        } else if history.activeTurnID != nil {
+            history.turnState = .active
         }
         return history
     }
@@ -150,8 +154,8 @@ enum CodexChatDecoder {
         let running = raw["status"] as? String == "inProgress"
         switch type {
         case "userMessage":
-            let parts = (raw["content"] as? [[String: Any]] ?? []).compactMap(userText)
-            return make(.user, parts.joined(separator: "\n"), submissionID: raw["clientId"] as? String,
+            let parts = raw["content"] as? [[String: Any]] ?? []
+            return make(.user, userMessageText(parts), submissionID: raw["clientId"] as? String,
                         complete: true)
         case "agentMessage":
             return make(.agent, raw["text"] as? String ?? "")
@@ -168,9 +172,20 @@ enum CodexChatDecoder {
             return make(.command, raw["command"] as? String ?? "", detail: output,
                         complete: turnComplete && !running)
         case "fileChange":
-            let paths = (raw["changes"] as? [[String: Any]] ?? []).compactMap { $0["path"] as? String }
-            return make(.fileChange, paths.isEmpty ? "Changed files" : paths.joined(separator: "\n"),
+            let changes = raw["changes"] as? [[String: Any]] ?? []
+            let paths = changes.compactMap { $0["path"] as? String }
+            var row = make(.fileChange, paths.isEmpty ? "Changed files" : paths.joined(separator: "\n"),
                         complete: turnComplete && !running)
+            var diffs: [String: String] = [:]
+            var remaining = Self.outputLimit
+            for change in changes where remaining > 0 {
+                guard let path = change["path"] as? String, let diff = change["diff"] as? String else { continue }
+                let bounded = String(diff.prefix(remaining))
+                diffs[path] = bounded
+                remaining -= bounded.count
+            }
+            row.fileDiffs = diffs.isEmpty ? nil : diffs
+            return row
         case "mcpToolCall", "dynamicToolCall":
             let name = [raw["server"] as? String, raw["tool"] as? String].compactMap { $0 }.joined(separator: ".")
             return make(.tool, name, complete: turnComplete && !running)
@@ -185,6 +200,10 @@ enum CodexChatDecoder {
         default:
             return nil
         }
+    }
+
+    static func userMessageText(_ parts: [[String: Any]]) -> String {
+        parts.compactMap(userText).joined(separator: "\n")
     }
 
     private static func userText(_ part: [String: Any]) -> String? {

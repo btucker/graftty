@@ -26,7 +26,7 @@ struct WorktreePreviewMenu: View {
     @State private var error: String?
     @State private var refresh: Task<Void, Never>?
 
-    private var collections: [WorktreePreviewCollection] { RemoteOpenOffer.previewCollections(in: offers) }
+    private var collections: [WorktreePreviewCollection] { RemoteOpenOffer.previewCollections(in: offers + (coordinator?.previewHistory.ports(host: host.id, path: worktree) ?? [])) }
     private var ready: Bool { LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked) }
     private var scope: String { "\(host.id):\(worktree):\(ready)" }
     private var pollKey: String { ResourceOfferPolls.key(hostID: host.id, worktree: worktree) }
@@ -64,7 +64,7 @@ struct WorktreePreviewMenu: View {
             refreshPresented()
         }
         .sheet(item: $presented, onDismiss: { refresh?.cancel() }) { item in
-            MobilePreviewCollection(urls: item.files, snapshot: item, theme: theme, dismiss: { presented = nil })
+            MobilePreviewCollection(urls: item.files, snapshot: item, theme: theme, host: host, worktree: worktree, dismiss: { presented = nil })
         }
         .onChange(of: scope) { _, _ in
             cancelDownload()
@@ -95,9 +95,22 @@ struct WorktreePreviewMenu: View {
 
     private var library: some View {
         Group {
+            if let panel = coordinator?.previewHistory.panel(host: host.id, path: worktree) {
+                Button(panel.selection == .preview ? "Close Preview" : "Preview", systemImage: "sidebar.right") {
+                    panel.selection = panel.selection == .preview ? nil : .preview
+                }
+                Button("Evolution", systemImage: "clock.arrow.circlepath") { panel.selection = .evolution }
+                Button("Changes", systemImage: "plus.forwardslash.minus") { panel.selection = .changes }
+                Divider()
+            }
             if collections.isEmpty { Text("No previews in this worktree") }
             ForEach(collections) { collection in
-                Button(collection.menuTitle) { open(collection.offers) }
+                Button(collection.menuTitle) {
+                    if let panel = coordinator?.previewHistory.panel(host: host.id, path: worktree) {
+                        panel.collectionID = collection.id
+                        panel.selection = .preview
+                    } else { open(collection.offers) }
+                }
             }
         }
     }

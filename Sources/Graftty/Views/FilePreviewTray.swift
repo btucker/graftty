@@ -13,6 +13,8 @@ struct FilePreviewTray: NSViewRepresentable {
     var onPopOut: (() -> Void)? = nil
     var theme: GhosttyTheme = .fallback
     var navigation: FilePreviewNavigation? = nil
+    var pins: [ChatPreviewPin] = []
+    var focusAgent: ((String) -> Void)?
     func makeNSView(context: Context) -> NativeFilePreviewTray {
         NativeFilePreviewTray(preview: preview, onDismiss: onDismiss, onInteraction: onInteraction,
                               isWindowed: isWindowed, onPopOut: onPopOut, theme: theme, navigation: navigation)
@@ -25,6 +27,7 @@ struct FilePreviewTray: NSViewRepresentable {
         view.onInteraction = onInteraction
         view.onPopOut = onPopOut
         view.configure(theme: theme, navigation: navigation, preview: preview)
+        view.setAgentPins(pins, focus: focusAgent)
     }
 }
 
@@ -32,6 +35,14 @@ struct FilePreviewTray: NSViewRepresentable {
 @MainActor
 final class NativeFilePreviewTray: NSView {
     let quickLook: QLPreviewView
+    private var pins: [ChatPreviewPin] = []
+    private var focusAgent: ((String) -> Void)?
+    func setAgentPins(_ pins: [ChatPreviewPin], focus: ((String) -> Void)?) {
+        self.pins = pins
+        focusAgent = focus
+        textPreview?.setAgentPins(pins, focus: focus)
+    }
+    private var liveBrowser: NSHostingView<LiveWebPreview>?
     private var textPreview: SelectableFilePreview?
     let picker = NSPopUpButton()
     let worktreePicker = NSPopUpButton()
@@ -162,7 +173,7 @@ final class NativeFilePreviewTray: NSView {
         close.isHidden = isWindowed
         bottom.isHidden = isWindowed
         grip.isHidden = isWindowed
-        header.movesWindow = isWindowed
+        header.movesWindow = isWindowed && navigation?.isDocked != true
         for handle in [header, bottom, grip] {
             handle.onInteraction = { [weak self] interaction in
                 guard let self else { return }
@@ -267,6 +278,7 @@ final class NativeFilePreviewTray: NSView {
         next.isEnabled = selectedIndex + 1 < preview.files.count
         loadDocument()
         let file = preview.files[selectedIndex]
+        open.isHidden = file.webURL != nil
         if let app = NSWorkspace.shared.urlForApplication(toOpen: file.url) {
             let name = FileManager.default.displayName(atPath: app.path)
             open.title = "Open in " + (name as NSString).deletingPathExtension
@@ -274,9 +286,25 @@ final class NativeFilePreviewTray: NSView {
     }
 
     private func loadDocument() {
+        liveBrowser?.removeFromSuperview()
+        liveBrowser = nil
+        let file = preview.files[selectedIndex]
+        if file.webURL != nil {
+            textPreview?.removeFromSuperview()
+            textPreview = nil
+            quickLook.isHidden = true
+            quickLook.previewItem = nil
+            let browser = NSHostingView(rootView: LiveWebPreview(file: file))
+            liveBrowser = browser
+            browser.frame = quickLook.frame
+            addSubview(browser)
+            errorLabel.isHidden = true
+            return
+        }
         let url = previewURL
         if openErrorMessage == nil { errorLabel.isHidden = true }
         if let view = SelectableFilePreview.displaying(url, markdownTheme: theme.core, reusing: textPreview) {
+            view.setAgentPins(pins, focus: focusAgent)
             if textPreview == nil {
                 textPreview = view
                 quickLook.previewItem = nil
@@ -301,14 +329,14 @@ final class NativeFilePreviewTray: NSView {
         picker.removeAllItems()
         let history = navigation?.choices ?? []
         let older = history.first.map { $0.id != preview.id } ?? false
-        let name = preview.files[selectedIndex].url.lastPathComponent
+        let name = preview.files[selectedIndex].title
         let title = older ? WorktreePreviewCollection.menuTitle(name, createdAt: preview.createdAt) : name
         filenameLabel.stringValue = title
         filenameLabel.toolTip = title
         for (index, file) in preview.files.enumerated() {
             // addItem(withTitle:) coalesces identical titles. A collection can
             // contain distinct files with the same basename.
-            let item = NSMenuItem(title: index == selectedIndex ? title : file.url.lastPathComponent,
+            let item = NSMenuItem(title: index == selectedIndex ? title : file.title,
                                   action: #selector(selectFile(_:)), keyEquivalent: "")
             item.target = self
             item.tag = index
@@ -355,7 +383,7 @@ final class NativeFilePreviewTray: NSView {
         let widestTitle = picker.itemArray.map { ($0.title as NSString).size(withAttributes: textAttributes).width }.max() ?? 0
         let chromeWidth = max(0, picker.intrinsicContentSize.width - picker.attributedTitle.size().width)
         preferredPickerWidth = ceil(widestTitle + chromeWidth)
-        showInTerminal.isHidden = !isWindowed || navigation == nil
+        showInTerminal.isHidden = !isWindowed || navigation == nil || navigation?.isDocked == true
         showInTerminal.isEnabled = navigation?.canShowInTerminal == true
         needsLayout = true
     }
@@ -450,8 +478,8 @@ final class NativeFilePreviewTray: NSView {
             button.imagePosition = iconsOnly ? .imageOnly : .imageLeading
             if !button.isHidden { place(button, width: iconsOnly ? 24 : ceil(button.intrinsicContentSize.width) + 4, y: y) }
         }
-        var left: CGFloat = isWindowed ? 80 : 8
-        let showWorktree = navigation != nil && (isWindowed || width >= 600)
+        var left: CGFloat = isWindowed && navigation?.isDocked != true ? 80 : 8
+        let showWorktree = navigation?.isDocked == false && (isWindowed || width >= 600)
         worktreePicker.isHidden = !showWorktree || (navigation?.worktreePaths.count ?? 0) < 2
         worktreeLabel.isHidden = !showWorktree || !worktreePicker.isHidden
         separatorLabel.isHidden = !showWorktree
@@ -483,6 +511,7 @@ final class NativeFilePreviewTray: NSView {
         let bottomInset = isWindowed ? 0.0 : 10.0
         quickLook.frame = NSRect(x: 0, y: bottomInset, width: width, height: max(0, bounds.height - headerHeight - bottomInset))
         textPreview?.frame = quickLook.frame
+        liveBrowser?.frame = quickLook.frame
         errorLabel.frame = NSRect(x: 8, y: 12, width: max(0, width - 40), height: 36)
         bottom.frame = NSRect(x: 0, y: 0, width: max(0, width - 24), height: 10)
         grip.frame = NSRect(x: max(0, width - 24), y: 0, width: 24, height: 24)

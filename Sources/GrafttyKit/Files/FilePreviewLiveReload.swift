@@ -9,7 +9,7 @@ package struct FilePreviewSourceSignature: Equatable, Sendable {
     private let signature: TeamFileSignature
 
     package init?(url: URL) {
-        guard let signature = TeamFileSignature(path: url.path) else { return nil }
+        guard url.isFileURL, let signature = TeamFileSignature(path: url.path) else { return nil }
         self.signature = signature
     }
 }
@@ -51,6 +51,7 @@ package final class FilePreviewLiveReload {
                 sourceScope: FilePreviewLoader.Scope, worktreePath: String, paneSessionName: String) -> Task<Void, Never> {
         let pane = Pane(worktreePath: worktreePath, sessionName: paneSessionName)
         stop(pane)
+        guard urls.contains(where: \.isFileURL) else { return Task {} }
         if order.count >= Self.maximumFollowed, let oldest = order.first { stop(oldest) }
         order.append(pane)
         let published = Task.detached(priority: .utility) { Self.digest(of: snapshots) }

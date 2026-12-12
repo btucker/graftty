@@ -5,6 +5,28 @@ import Testing
 
 @Suite("Native agent plugin installer")
 struct AgentPluginInstallerTests {
+    @Test("Both providers can answer one requested Why level through the CLI")
+    func whySkill() throws {
+        for skill in try preparedSkillTexts(named: "graftty-why") {
+            #expect(skill.contains("graftty why show"))
+            #expect(skill.contains("graftty why answer"))
+            #expect(skill.contains("previous"))
+        }
+    }
+
+    @Test("@spec AGENT-6.254: When Graftty prepares provider plugins, the bundled graftty-preview skill for both providers shall instruct agents to maintain a task-tailored, live-reloading HTML visual progress view during multi-step builds by updating the same previewed file as milestones land and showing how the architecture and plan evolved.")
+    func bundledPreviewSkillsDescribeLiveBuildProgress() throws {
+        let skills = try preparedSkillTexts(named: "graftty-preview")
+        #expect(skills.count == 2)
+        for skill in skills {
+            #expect(skill.contains("Live visual progress while building"))
+            #expect(skill.contains("same HTML file"))
+            #expect(skill.contains("milestones"))
+            #expect(skill.contains("evolved"))
+            #expect(skill.contains("originally planned"))
+        }
+    }
+
     @Test("@spec REMOTE-21.34: When a non-root runner prepares its bundled agent plugins, the application shall create user-owned, writable snapshots without requiring ownership of the installed resources.")
     func preparesPrivateWritablePluginCopies() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

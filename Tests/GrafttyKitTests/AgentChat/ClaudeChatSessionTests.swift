@@ -95,6 +95,62 @@ struct ClaudeChatSessionTests {
         AgentChatSubmission(binding: binding, submissionID: id, text: text, expectedDraft: expected)
     }
 
+    #if canImport(Darwin)
+    @Test("@spec AGENT-6.261: While ClaudeChatSession follows a live transcript file on macOS, the session shall react to file-write events via DispatchSource rather than waiting for a 1-second poll interval, while preserving rotation recovery and fallback polling.")
+    func reactsToTranscriptWritesBeforeTheFallbackTimer() async throws {
+        let target = ClaudeChatTarget(sessionID: "session-1", transcriptURL: transcript,
+            sessionsDirectory: transcript.deletingLastPathComponent(), paneSessionName: "pane", pid: 501)
+        let session = ClaudeChatSession(binding: binding, target: target, pane: FakePane([""]).io,
+            registry: registry, tickInterval: .seconds(60), readStatus: { status(.idle) }, isAlive: { _ in true })
+        try await session.start()
+        try append(readRow)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while await session.snapshot.items.count == 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await session.snapshot.items.count == 3)
+        await session.stop(reason: "Test finished")
+    }
+    @Test func followsReplacedTranscriptAndAtomicStatusFile() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let state = directory.appendingPathComponent("501.json")
+        func writeStatus(_ value: String) throws {
+            let json = #"{"pid":501,"sessionId":"session-1","status":"\#(value)"}"#
+            try Data(json.utf8).write(to: state, options: .atomic)
+        }
+        try writeStatus("idle")
+        let target = ClaudeChatTarget(sessionID: "session-1", transcriptURL: transcript,
+            sessionsDirectory: directory, paneSessionName: "pane", pid: 501)
+        let session = ClaudeChatSession(binding: binding, target: target, pane: FakePane([""]).io,
+            registry: registry, tickInterval: .seconds(60), isAlive: { _ in true })
+        try await session.start()
+        try writeStatus("busy")
+        let replacement = readRow.replacingOccurrences(of: "/repo/a.swift", with: String(repeating: "a", count: 450))
+        try Data((replacement + "\n").utf8).write(to: transcript, options: .atomic)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            let snapshot = await session.snapshot
+            if snapshot.turnState == .active && snapshot.items.count == 3 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await session.snapshot.turnState == .active)
+        #expect(await session.snapshot.items.last?.text == "Read: " + String(repeating: "a", count: 450))
+        try writeStatus("idle")
+        try append(userRow.replacingOccurrences(of: "u-1", with: "u-2"))
+        let secondDeadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < secondDeadline {
+            let snapshot = await session.snapshot
+            if snapshot.turnState == .idle && snapshot.items.count == 4 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await session.snapshot.turnState == .idle)
+        #expect(await session.snapshot.items.count == 4)
+        await session.stop(reason: "Test finished")
+    }
+    #endif
+
     @Test("@spec AGENT-6.228: When Chat opens on a Claude tab, the application shall show the transcript history and then each row Claude appends.")
     func historyAndAppendedRowsAppear() async throws {
         let session = try await started(pane: FakePane([try screen("empty-placeholder")]), statuses: Replay([status(.idle)]))
@@ -250,7 +306,7 @@ struct ClaudeChatSessionTests {
             try screen("multi-line"), try screen("single-line"), try screen("empty-placeholder"),
             try boxed("Run the tests"), try screen("empty-placeholder"),
         ])
-        statuses.set([status(.idle), status(.idle), status(.idle), status(.busy)])
+        statuses.set(Array(repeating: status(.idle), count: 5) + [status(.busy)])
 
         let result = await session.submit(submission("Run the tests", expected: "first line\nsecond line"), features: .terminalDraft)
         #expect(result == .accepted)
@@ -289,7 +345,7 @@ struct ClaudeChatSessionTests {
             try screen("empty-placeholder"), try screen("empty-placeholder"), try boxed("Run the"),
             try boxed("Run the tests"), try screen("empty-placeholder"),
         ])
-        busy.set([status(.idle), status(.busy)])
+        busy.set([status(.idle), status(.idle), status(.idle), status(.busy)])
         #expect(await later.submit(submission("Run the tests", id: "sub-2"), features: .terminalDraft) == .accepted)
         #expect(slow.sent.last == "\r")
 
@@ -298,7 +354,7 @@ struct ClaudeChatSessionTests {
         let longStatus = Replay<ClaudeSessionStatus?>([status(.idle)])
         let folded = try await started(pane: long, statuses: longStatus)
         long.screens.set([try screen("empty-placeholder"), try screen("pasted-token"), try screen("empty-placeholder")])
-        longStatus.set([status(.idle), status(.busy)])
+        longStatus.set([status(.idle), status(.idle), status(.idle), status(.busy)])
         #expect(await folded.submit(submission("Run the tests", id: "sub-3"), features: .terminalDraft) == .accepted)
     }
 
@@ -310,7 +366,7 @@ struct ClaudeChatSessionTests {
         let mixed = try screen("pasted-token").replacingOccurrences(of: token, with: "xyz" + token)
         #expect(mixed.contains("xyz" + token))
         pane.screens.set([try screen("empty-placeholder"), mixed])
-        statuses.set([status(.idle), status(.busy)])
+        statuses.set([status(.idle), status(.idle), status(.idle), status(.busy)])
         #expect(await session.submit(submission("Run the tests"), features: .terminalDraft) == .uncertain)
         #expect(!pane.sent.contains("\r"))
     }
@@ -342,9 +398,87 @@ struct ClaudeChatSessionTests {
         let statuses = Replay<ClaudeSessionStatus?>([status(.idle)])
         let session = try await started(pane: pane, statuses: statuses)
         pane.screens.set([try screen("empty-placeholder"), try screen(fixture), try screen("empty-placeholder")])
-        statuses.set([status(.idle), status(.busy)])
+        statuses.set([status(.idle), status(.idle), status(.idle), status(.busy)])
         #expect(await session.submit(submission(text), features: .terminalDraft) == .accepted)
         #expect(pane.sent.last == "\r")
+    }
+
+    @Test("@spec AGENT-6.252: When a viewer sends a mid-turn steer to a busy Claude Chat tab, the application shall paste and submit only if the session is busy and the terminal input box is readable and matches the expected draft, otherwise enqueueing safely until idle when the box is unreadable or a dialog is waiting. Stop shall send Escape only while busy.")
+    func busySteerUsesTheInputBoxAndWaitingNeverTypes() async throws {
+        let pane = FakePane([try screen("empty-placeholder")])
+        let statuses = Replay<ClaudeSessionStatus?>([status(.busy)])
+        let session = try await started(pane: pane, statuses: statuses)
+        pane.screens.set([try screen("empty-placeholder"), try boxed("Redirect"), try screen("empty-placeholder")])
+        let steer = AgentChatSubmission(binding: binding, submissionID: "s", text: "Redirect", mode: .steer)
+        #expect(await session.submit(steer, features: [.midTurnSteering, .terminalDraft]) == .accepted)
+        #expect(pane.sent == ["\u{1B}[200~Redirect\u{1B}[201~", "\r"])
+        #expect(await session.interrupt())
+        #expect(pane.sent.last == "\u{1B}")
+
+        statuses.set([status(.waiting)])
+        let waiting = AgentChatSubmission(binding: binding, submissionID: "w", text: "After dialog", mode: .steer)
+        #expect(await session.submit(waiting, features: .midTurnSteering) == .accepted)
+        #expect(await session.snapshot.queuedMessages?.map(\.id) == ["w"])
+        #expect(await session.interrupt() == false)
+        #expect(pane.sent.count == 3)
+    }
+
+    @Test func queuedClaudeMessageStaysAtTheHeadWhenTheDraftChanges() async throws {
+        let pane = FakePane([try screen("permission-dialog")])
+        let statuses = Replay<ClaudeSessionStatus?>([status(.busy)])
+        let session = try await started(pane: pane, statuses: statuses)
+        let steer = AgentChatSubmission(binding: binding, submissionID: "head", text: "Later", mode: .steer)
+        #expect(await session.submit(steer, features: [.midTurnSteering, .terminalDraft]) == .accepted)
+        #expect(pane.sent.isEmpty)
+
+        statuses.set([status(.idle)])
+        pane.screens.set([try screen("single-line")])
+        await session.tick()
+        #expect(await session.snapshot.terminalDraft == "fix the login bug")
+        #expect(await session.snapshot.queuedMessages?.map(\.id) == ["head"])
+        #expect(pane.sent.isEmpty)
+
+        pane.screens.set([try screen("empty-placeholder")])
+        await session.tick()
+        #expect(await session.snapshot.queuedMessages?.map(\.id) == ["head"])
+        #expect(pane.sent.isEmpty)
+
+        pane.screens.set([try screen("empty-placeholder"), try boxed("Revised"), try screen("empty-placeholder")])
+        statuses.set([status(.idle), status(.idle), status(.idle), status(.busy)])
+        #expect(await session.editQueued(submissionID: "head", text: "Revised"))
+        for _ in 0..<100 {
+            if await session.snapshot.queuedMessages?.isEmpty == true { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await session.snapshot.queuedMessages?.isEmpty == true)
+        #expect(pane.sent == ["\u{1B}[200~Revised\u{1B}[201~", "\r"])
+    }
+
+    @Test func queueRequiresAMatchingLiveClaudeSession() async throws {
+        let pane = FakePane([try screen("permission-dialog")])
+        let statuses = Replay<ClaudeSessionStatus?>([status(.busy)])
+        let session = try await started(pane: pane, statuses: statuses)
+        let message = AgentChatSubmission(binding: binding, submissionID: "later", text: "Later", mode: .queue)
+        for absent in [nil, status(.busy, session: "another")] {
+            statuses.set([absent])
+            #expect(await session.submit(message, features: .midTurnSteering) == .rejected(.busy))
+        }
+        statuses.set([status(.busy), nil])
+        let immediate = AgentChatSubmission(binding: binding, submissionID: "now", text: "Now", mode: .steer)
+        #expect(await session.submit(immediate, features: .midTurnSteering) == .rejected(.busy))
+        #expect(await session.snapshot.queuedMessages?.isEmpty != false)
+        #expect(pane.sent.isEmpty)
+    }
+
+    @Test func aPermissionThatAppearsAfterTheBusyPasteDoesNotReceiveReturn() async throws {
+        let pane = FakePane([try screen("empty-placeholder")])
+        let statuses = Replay<ClaudeSessionStatus?>([status(.busy)])
+        let session = try await started(pane: pane, statuses: statuses)
+        pane.screens.set([try screen("empty-placeholder"), try boxed("Redirect")])
+        statuses.set([status(.busy), status(.busy), status(.waiting)])
+        let steer = AgentChatSubmission(binding: binding, submissionID: "s", text: "Redirect", mode: .steer)
+        #expect(await session.submit(steer, features: .midTurnSteering) == .uncertain)
+        #expect(pane.sent == ["\u{1B}[200~Redirect\u{1B}[201~"])
     }
 
     @Test func draftChangedRejectsWithoutTyping() async throws {
@@ -365,7 +499,7 @@ struct ClaudeChatSessionTests {
         let pane = FakePane([try screen("single-line")])
         let statuses = Replay<ClaudeSessionStatus?>([status(.idle)])
         let session = try await started(pane: pane, statuses: statuses)
-        statuses.set([status(.idle), status(.busy)])
+        statuses.set([status(.idle), status(.idle), status(.busy)])
         #expect(await session.submit(submission("hi", expected: "fix the login bug"), features: .terminalDraft) == .rejected(.busy))
         #expect(pane.sent == ["\u{05}\u{15}\u{7F}"])
 
@@ -379,6 +513,7 @@ struct ClaudeChatSessionTests {
         let session = try await started(pane: pane, statuses: Replay([status(.idle)]))
         #expect(await session.submit(submission("/clear"), features: []) == .rejected(.unavailable))
         #expect(await session.submit(submission("  !rm -rf x", id: "sub-2"), features: []) == .rejected(.unavailable))
+        #expect(await session.submit(submission("\u{7}\t", id: "no-text"), features: []) == .rejected(.unavailable))
         #expect(pane.sent.isEmpty)
     }
 
@@ -386,7 +521,7 @@ struct ClaudeChatSessionTests {
         let pane = FakePane([try screen("empty-placeholder")])
         let statuses = Replay<ClaudeSessionStatus?>([status(.idle)])
         let session = try await started(pane: pane, statuses: statuses)
-        statuses.set([status(.idle), status(.busy)])
+        statuses.set([status(.idle), status(.idle), status(.idle), status(.busy)])
         _ = await session.submit(submission("a\u{1B}[201~b\u{07}c\nd\te"), features: [])
         #expect(pane.sent.first == "\u{1B}[200~a[201~bc\nd\te\u{1B}[201~")
     }

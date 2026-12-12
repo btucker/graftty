@@ -254,7 +254,32 @@ public actor AgentChatHost {
         guard let session = session(for: submission.binding, current: current) else {
             return .rejected(current == submission.binding ? .unavailable : .staleBinding)
         }
-        let result = await session.submit(submission, features: features)
+        guard submission.mode == nil || features.contains(.midTurnSteering) else { return .rejected(.unavailable) }
+        var prepared: AgentChatSubmission
+        if let images = submission.images, !images.isEmpty {
+            guard features.contains(.images), WorktreePromptImageSet.validationError(images) == nil else {
+                return .rejected(.unavailable)
+            }
+            do {
+                let paths = try await Self.offActor {
+                    let staging = HostFileStaging()
+                    return try images.enumerated().map { index, image in
+                        try staging.stage(image, named: "image-\(index + 1).png", id: UUID()).path
+                    }
+                }
+                guard self.session(for: submission.binding, current: current) === session else { return .rejected(.staleBinding) }
+                let references = AgentChatSubmission.imageReferences(paths)
+                prepared = AgentChatSubmission(binding: submission.binding, submissionID: submission.submissionID,
+                    text: submission.text.isEmpty ? references : submission.text + "\n\n" + references,
+                    expectedDraft: submission.expectedDraft, mode: submission.mode)
+                prepared.stagedImagePaths = paths
+            } catch {
+                return .rejected(.unavailable)
+            }
+        } else {
+            prepared = submission
+        }
+        let result = await session.submit(prepared, features: features)
         // An older viewer cannot decode `draftChanged`; to it the terminal is busy.
         if result == .rejected(.draftChanged), !features.contains(.terminalDraft) { return .rejected(.busy) }
         return result
@@ -266,6 +291,30 @@ public actor AgentChatHost {
     ) async -> Bool {
         guard let session = session(for: binding, current: current) else { return false }
         return await session.answer(requestID: requestID, decision: decision)
+    }
+
+    public func cancelQueued(binding: AgentChatBinding, submissionID: String, current: AgentChatBinding?) async -> Bool {
+        guard let session = session(for: binding, current: current) else { return false }
+        return await session.cancelQueued(submissionID: submissionID)
+    }
+
+    public func promoteQueued(
+        binding: AgentChatBinding, submissionID: String, current: AgentChatBinding?, features: AgentChatFeatures
+    ) async -> Bool {
+        guard let session = session(for: binding, current: current) else { return false }
+        return await session.promoteQueued(submissionID: submissionID, features: features)
+    }
+
+    public func editQueued(
+        binding: AgentChatBinding, submissionID: String, text: String, current: AgentChatBinding?
+    ) async -> Bool {
+        guard let session = session(for: binding, current: current) else { return false }
+        return await session.editQueued(submissionID: submissionID, text: text)
+    }
+
+    public func interrupt(binding: AgentChatBinding, current: AgentChatBinding?) async -> Bool {
+        guard let session = session(for: binding, current: current) else { return false }
+        return await session.interrupt()
     }
 
     /// Launching a provider's client and its handshake can block. They run

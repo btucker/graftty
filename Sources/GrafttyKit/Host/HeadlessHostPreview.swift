@@ -14,7 +14,7 @@ extension HeadlessHostRuntime {
         let token = await previewStore.beginPreviewRequest(worktree: scope.worktreePath)
         defer { Task { await previewStore.endPreviewRequest(token) } }
         do {
-            let urls = targets.map { URL(fileURLWithPath: $0) }
+            let urls = targets.map { WorktreePreviewItem.webURL($0) ?? URL(fileURLWithPath: $0) }
             let excluded = [configuration.stateDirectory, configuration.runtimeDirectory]
             let (source, snapshots) = try await Task.detached(priority: .userInitiated) {
                 let source = try FilePreviewLoader.Scope(worktree: scope.worktreePath, excluding: excluded)

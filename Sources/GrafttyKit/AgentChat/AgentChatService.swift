@@ -38,12 +38,46 @@ public final class AgentChatService {
                     ?? .unavailable("Chat is unavailable on this host.")
             },
             submit: { [weak self] submission in
-                await self?.submit(submission, worktreePath: worktreePath, features: features)
+                guard submission.binding.agentID == agentID else { return .rejected(.staleBinding) }
+                return await self?.submit(submission, worktreePath: worktreePath, features: features)
                     ?? .rejected(.unavailable)
             },
             answer: { [weak self] binding, requestID, decision in
-                await self?.answer(binding: binding, requestID: requestID, decision: decision,
+                guard binding.agentID == agentID else { return false }
+                return await self?.answer(binding: binding, requestID: requestID, decision: decision,
                                    worktreePath: worktreePath) ?? false
+            },
+            cancelQueued: { [weak self] binding, id in
+                guard features.contains(.midTurnSteering), binding.agentID == agentID, let self else { return false }
+                let current = await self.resolveBinding(worktreePath: worktreePath, agentID: agentID)
+                return await self.host.cancelQueued(binding: binding, submissionID: id, current: current)
+            },
+            promoteQueued: { [weak self] binding, id in
+                guard features.contains(.midTurnSteering), binding.agentID == agentID, let self else { return false }
+                let current = await self.resolveBinding(worktreePath: worktreePath, agentID: agentID)
+                return await self.host.promoteQueued(binding: binding, submissionID: id, current: current, features: features)
+            },
+            editQueued: { [weak self] binding, id, text in
+                guard features.contains(.midTurnSteering), binding.agentID == agentID, let self else { return false }
+                let current = await self.resolveBinding(worktreePath: worktreePath, agentID: agentID)
+                return await self.host.editQueued(binding: binding, submissionID: id, text: text, current: current)
+            },
+            explain: { [weak self] question in
+                guard let self, question.binding.agentID == agentID else { return .unavailable }
+                let id = UUID()
+                let result = await WhyHandoff(id: id).request(question, worktree: worktreePath) {
+                    let submission = AgentChatSubmission(binding: question.binding, submissionID: id.uuidString,
+                                                         text: AgentChatWhy.invocation(id))
+                    return await self.submit(submission, worktreePath: worktreePath, features: features)
+                }
+                guard await self.resolveBinding(worktreePath: worktreePath, agentID: agentID) == question.binding
+                else { return .unavailable }
+                return result
+            },
+            interrupt: { [weak self] binding in
+                guard features.contains(.midTurnSteering), binding.agentID == agentID, let self else { return false }
+                let current = await self.resolveBinding(worktreePath: worktreePath, agentID: agentID)
+                return await self.host.interrupt(binding: binding, current: current)
             }
         )
     }

@@ -116,6 +116,9 @@ public extension HeadlessHostRuntime {
                 } catch let error as GitWorktreeAdd.Error {
                     return .creationFailure(message: WorktreeCreationError(gitAddFailure: error).userMessage)
                 } catch { return .creationFailure(message: String(describing: error)) }
+            case .openResource(let path, .changes):
+                let worktree = try requireWorktree(path)
+                return .openResource(.changes(try await WorktreeChatChanges.read(in: worktree.path)))
             case .openResource(let path, .list):
                 let worktree = try requireWorktree(path)
                 return .openResource(.offers(await previewStore.list(worktree: worktree.path)))

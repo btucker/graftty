@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import GrafttyKit
 import GrafttyProtocol
@@ -69,6 +70,19 @@ struct FilePreviewLiveReloadTests {
             _ = ownership.claimOwner(sessionName: session, clientID: phone, kind: .ios, grid: grid)
             return manager
         }
+    }
+
+    @Test("@spec AGENT-6.268: When live preview HTML changes, the application shall retain recent snapshots and offer a timeline that holds the selected version as new saves arrive.", .timeLimit(.minutes(1)))
+    func retainsHTMLRevision() async throws {
+        let fixture = try Fixture()
+        let url = try fixture.write("first")
+        let entry = try await fixture.request([url])
+        _ = try fixture.write("second")
+        defer { fixture.reload.stopAll() }
+        let revised = await fixture.history.$entries.values.first { $0.first?.preview.contentRevision == 1 }
+        let original = try #require(revised?.first?.priorRevisions.first)
+        #expect(original.id == entry.id)
+        #expect(try String(contentsOf: original.files[0].url, encoding: .utf8) == "first")
     }
 
     /// Set from a `Data` deallocator or a detached task, and read while polling on the main actor.

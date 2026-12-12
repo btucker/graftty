@@ -7,6 +7,55 @@ import GrafttyProtocol
 
 @MainActor
 struct AgentChatRenderingTests {
+    @Test func whyDeckRendersAtDepthAndReturnsToThePassage() async throws {
+        let reply = AgentChatItem(id: "r", turnID: "turn", kind: .agent,
+                                  text: "The phone uses a separate terminal layer.", isComplete: true)
+        let context = try #require(FiveWhysContext(reply: reply, passage: nil, items: [reply]))
+        let answers = [
+            "Building the terminal and the rest of the session at once exhausted the main thread stack.",
+            "SwiftUI nested each layer’s setup on the same call stack before returning to the run loop.",
+            "The previous view built the workspace, session controls and terminal inside a single body pass."
+        ]
+        let history = FiveWhysHistory { question in .answer(answers[question.previous.count]) }
+        let trail = history.open(context, binding: Self.snapshot.binding)
+        for _ in answers { await trail.advance() }
+        let deck = FiveWhysView(trail: trail, needsApproval: false, close: {})
+            .environment(\.colorScheme, .dark).frame(width: 540, height: 520)
+        let host = NSHostingView(rootView: deck)
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 540, height: 520),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded()
+        let rendered = try bitmap(of: host)
+        #expect(rendered.pixelsWide >= 540)
+        let png = try #require(rendered.representation(using: .png, properties: [:]))
+        try png.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("graftty-why-deck.png"))
+        trail.select(0)
+        host.layoutSubtreeIfNeeded()
+        #expect(trail.depth == 0)
+        #expect(trail.answers == answers)
+    }
+
+    @Test func nativeEditorPastesImageBytesAndFallsBackForText() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let view = AgentChatPasteTextView.Editor()
+        var received: [NSItemProvider] = []
+        view.pasteImages = { received = $0 }
+        pasteboard.setData(Data([1, 2, 3]), forType: .png)
+        #expect(view.readSelection(from: pasteboard))
+        #expect(received.count == 1)
+        #expect(view.string.isEmpty)
+        pasteboard.clearContents()
+        pasteboard.setString("plain text", forType: .string)
+        #expect(view.readSelection(from: pasteboard))
+        #expect(view.string == "plain text")
+    }
+
     @Test("@spec AGENT-6.200: When a viewer opens agent Chat, the application shall render the conversation with the viewer's Ghostty background and foreground and use its readable ANSI blue for links.")
     func conversationFitsWideAndNarrowPanes() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("graftty-agent-chat-renders")
@@ -21,7 +70,9 @@ struct AgentChatRenderingTests {
             for theme in themes {
                 let model = AgentChatModel()
                 let (updates, continuation) = AsyncStream<AgentChatUpdate>.makeStream()
-                let snapshot = Self.snapshot
+                var fixture = Self.snapshot
+                fixture.supportsImages = true
+                let snapshot = fixture
                 let connection = AgentChatConnection(open: { .attached(snapshot, updates) },
                     submit: { _ in .accepted }, answer: { _, _, _ in true })
                 let view = AgentChatView(model: model, tabID: "preview", agentName: "Codex",
@@ -45,7 +96,7 @@ struct AgentChatRenderingTests {
                 // Exercise both supported scroller styles without changing the user's preferences.
                 for scroll in scrollViews { scroll.scrollerStyle = theme.isDark ? .legacy : .overlay }
                 host.layoutSubtreeIfNeeded()
-                let editor = try #require(views.compactMap { $0 as? NSTextView }.first { $0.isEditable }?.enclosingScrollView)
+                let editor = try #require(views.compactMap { $0 as? AgentChatPasteTextView.Editor }.first?.enclosingScrollView)
                 let editorFrame = editor.convert(editor.bounds, to: host)
                 let column = min(width - 40, 760)
                 // The single-row composer places the `/` and Send controls inline beside the editor.
@@ -160,6 +211,24 @@ struct AgentChatRenderingTests {
             }
             #expect(readablePixels >= 20, "Expected readable glyphs against \(theme.backgroundRGB)")
         }
+    }
+
+    @Test("@spec AGENT-6.258: When the user expands command or tool output inside Agent Chat, the application shall cap the inline output height and provide copy and full-output inspection controls so long output does not expand the transcript unboundedly.")
+    func longOutputShowsTheTailAndKeepsFullInspectionControls() async throws {
+        let output = (1...200).map { "Output line \($0)" }.joined(separator: "\n")
+        let view = AgentChatOutputView(text: output)
+        let host = NSHostingView(rootView: view.frame(width: 350).fixedSize(horizontal: false, vertical: true)
+            .environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(host.fittingSize.height <= 200)
+        #expect(accessibilityContainsText("Output line 200", in: host))
+        #expect(accessibilityContainsText("Full output", in: host))
+        #expect(accessibilityContainsText("Copy", in: host))
     }
 
     @Test("@spec AGENT-6.198: When the user expands work details and command output in agent Chat, the application shall reveal the retained activity and output while keeping the conversation within the pane width.")

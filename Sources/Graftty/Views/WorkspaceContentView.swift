@@ -67,10 +67,20 @@ struct WorkspaceContentView: View {
     private var layout: WorkspaceLayout<PaneSlotID> { worktree.workspaceLayout ?? .preserving(worktree.splitTree) }
     private var theme: GhosttyTheme { terminalManager.theme }
 
+    private var chatSelection: Binding<Bool>? {
+        guard let session = layout.focusedSession, chatService != nil, agent(session).map(AgentChatHost.offers) == true else { return nil }
+        return Binding(get: { showsChat(session) }, set: { setView(session, chat: $0) })
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            stage
-                .worktreeHeaderWatermarkOverflow()
+            MacWorktreePanel(context: attentionContext, worktreeKey: worktree.path,
+                worktreePath: worktree.path, agents: { participants },
+                chat: chatSelection, target: layout.focusedSession.flatMap { showsChat($0) ? agent($0)?.id : nil },
+                theme: theme, focusAgent: { showAgent($0, chat: true) },
+                content: stage.worktreeHeaderWatermarkOverflow())
+                .environment(\.worktreeContextActions, contextActions)
+                .id(worktree.path)
             WorkspaceRightColumn(showsGallery: showsGallery) { gallery }
         }
         .background(theme.background)
@@ -414,17 +424,29 @@ struct WorkspaceContentView: View {
         // LAYOUT-2.278: a card's switch may belong to an agent that is off stage.
         stageAgent(slot)
     }
+    private var participants: [ChatWorkspaceAgent] {
+        guard let chatService else { return [] }
+        return worktree.agents.compactMap { candidate -> ChatWorkspaceAgent? in
+            let completion = candidate.completion
+            guard AgentChatHost.offers(candidate) || completion.map({ Date().timeIntervalSince($0.date) <= 900 }) == true, let pane = candidate.presentationSlotID else { return nil }
+            return ChatWorkspaceAgent(id: candidate.id, name: candidate.name, assignment: "\(candidate.id)/\(candidate.providerSessionID ?? "")",
+                active: completion == nil && (isBusy(pane) == true || needsInput(pane)), updated: completion?.date ?? candidate.nowUpdatedAt,
+                model: chatModels.model(for: pane), completion: completion?.result,
+                connection: chatService.connection(worktreePath: worktree.path, agentID: candidate.id, features: [.terminalDraft, .midTurnSteering, .images]))
+        }
+    }
+
+    private func showAgent(_ id: String, chat: Bool) {
+        if let target = worktree.agents.first(where: { $0.id == id })?.presentationSlotID {
+            setView(target, chat: chat)
+        }
+    }
+
     private func chatContent(_ slot: PaneSlotID) -> AnyView? {
-        guard showsChat(slot), let chatService, let agent = agent(slot) else { return nil }
-        return AnyView(AgentChatView(
-            model: chatModels.model(for: slot),
-            tabID: "\(agent.id)/\(agent.providerSessionID ?? "")", agentName: agent.name,
-            connection: chatService.connection(
-                worktreePath: worktree.path, agentID: agent.id, features: .terminalDraft
-            ),
-            theme: theme.core, isPaneFocused: layout.focusedSession == slot,
-            showTerminal: { setView(slot, chat: false) }
-        ))
+        guard showsChat(slot), let agent = agent(slot) else { return nil }
+        return AnyView(AgentChatWorkspace(agents: participants, initial: agent.id, theme: theme.core,
+            isPaneFocused: layout.focusedSession == slot, worktreePath: worktree.path,
+            showTerminal: { showAgent($0, chat: false) }, focus: { showAgent($0, chat: true) }))
     }
     private func title(_ slot: PaneSlotID) -> String {
         WorkspaceTerminalTitle.text(terminalManager: terminalManager, slot: slot,

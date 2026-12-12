@@ -145,7 +145,7 @@ struct MainWindow: View {
                 }, chatConnection: { agentID in
                     remoteMacsModel.agentChatConnection(identity: RemoteMacIdentity(remote),
                         worktreePath: snapshot.path, agentID: agentID)
-                })
+                }, previewRequest: previewCatalogRequest(identity: RemoteMacIdentity(remote), snapshot: snapshot))
                 .id(RemoteWorktreeViewerController.WorktreeKey(identity: RemoteMacIdentity(remote), worktreePath: snapshot.path))
                 .task(id: "\(remote.id.value)\u{0}\(snapshot.path)\u{0}\(snapshot.sidebar?.detailRevision ?? "")") {
                     await remoteMacsModel.ensureDetailLoaded(for: snapshot, identity: RemoteMacIdentity(remote))
@@ -329,6 +329,9 @@ struct MainWindow: View {
         // transparent titlebar + full-size content view, and NSAppearance
         // matching the theme's dark/light-ness so system chrome (traffic
         // lights, context menus, alerts) renders with correct contrast.
+        .environment(\.pairedPreviewBrowser, selectedRemoteMac.flatMap { mac in
+            selectedRemoteWorktreeSnapshot.flatMap { remoteMacsModel.previewBrowser(on: mac, worktree: $0) }
+        })
         .windowBackgroundTint(theme: terminalManager.theme)
         .onChange(of: terminalManager.theme, initial: true) { _, theme in
             previewWindows.updateTheme(theme)
@@ -768,7 +771,7 @@ struct MainWindow: View {
             showsContext: showsWorktreeContext,
             hostLabel: headerHostLabel(remote: mac, local: local),
             portChips: headerPortChips(remote: mac, row: remote, local: worktree),
-            onOpenPort: remotePortOpener(mac: mac, row: remote)
+            onOpenPort: portOpener(mac: mac, row: remote, local: worktree)
         )
     }
     private func previewCatalogRequest(identity: RemoteMacIdentity?, snapshot: WorktreePanes?) -> ((RemoteOpenRequest) async throws -> RemoteOpenResponse)? {
@@ -780,15 +783,32 @@ struct MainWindow: View {
             return result
         }
     }
-    private func remotePortOpener(mac: RemoteMac?, row: WorktreePanes?) -> ((HeaderPortChips.Entry) -> Void)? {
-        guard let mac, let row else { return nil }
-        return { entry in openRemotePort(entry, worktree: row, on: mac) }
+    private func portOpener(mac: RemoteMac?, row: WorktreePanes?, local: WorktreeEntry?) -> ((HeaderPortChips.Entry) -> Void)? {
+        if let mac, let row {
+            return { entry in openRemotePort(entry, worktree: row, on: mac) }
+        }
+        guard let local else { return nil }
+        return { entry in
+            guard let url = PortChip.url(for: entry.binding) else { return }
+            if !openPortInWorkspace(url, path: local.path) { NSWorkspace.shared.open(url) }
+        }
+    }
+
+    private func openPortInWorkspace(_ url: URL, path: String, pairedBrowser: PairedPreviewBrowser? = nil) -> Bool {
+        guard FilePreviewWindows.shared.hasWorkspace(for: path),
+              let file = try? FilePreviewFile(.init(webURL: url), pairedBrowser: pairedBrowser) else { return false }
+        let entry = FilePreviewHistory.shared.record(files: [file], pane: PaneSlotID(), worktreePath: path)
+        FilePreviewWindows.shared.show(entry)
+        return true
     }
 
     private func openRemotePort(_ entry: HeaderPortChips.Entry, worktree: WorktreePanes, on mac: RemoteMac) {
         guard let session = entry.session else { return }
         Task {
             do {
+                let path = "remote-preview:\(RemoteMacIdentity(mac)):\(worktree.path)"
+                if let original = PortChip.url(for: entry.binding), let browser = remoteMacsModel.previewBrowser(on: mac, worktree: worktree),
+                   openPortInWorkspace(original, path: path, pairedBrowser: browser) { return }
                 let url = try await remoteMacsModel.forwardedPortURL(on: mac, worktreePath: worktree.path,
                     sessionName: session, binding: entry.binding)
                 try Task.checkCancellation()

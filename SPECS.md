@@ -2810,6 +2810,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.78** When fetching a remote worktree drawing with `preferSVG: true`, the application shall accept a compact SVG + hue payload, validate the SVG and its content-addressed revision, render the white-outlined PNG locally on Mac and iOS, persist colon-delimited revisions in `DiskRevisionCache`, and reject tampered or invalid SVGs so callers fall back to host-rendered PNGs.
 
+**IOS-4.79** When the user opens a worktree terminal on iPhone, the application shall render the selected session's output on the first visit and after returning to the worktree.
+
 ### IOS-5.x — Multi-pane layout
 
 **IOS-5.4** When multiple panes exist, only one pane shall be focused at a time. The keyboard accessory bar and hardware keyboard routing shall deliver input only to the focused pane.
@@ -6292,7 +6294,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.212** When a viewer opens Chat on an Antigravity tab, the application shall load the conversation history and follow its live updates, keeping updates that arrive while the history loads.
 
-**AGENT-6.213** When Chat sends a message to an idle Antigravity agent, the application shall send it once with the submission ID as its client message ID and reject a second message while the turn runs.
+**AGENT-6.213** When Chat sends a message to an idle Antigravity agent, the application shall send it once with the submission ID as its client message ID and reject a second legacy submission without a mode while the turn runs.
 
 **AGENT-6.214** When a viewer answers an Antigravity permission request from Chat, the application shall answer the waiting step once; a request that is already settled shall not be answered.
 
@@ -6359,6 +6361,60 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.245** When the application connects to a registered Codex app server, it shall require a user-owned Unix socket in a directory with mode 0700 and verify that the peer has the application's effective user ID.
 
 **AGENT-6.246** When a managed Codex session starts, the wrapper shall create a private app-server directory beneath a verified user runtime directory and remove it at normal exit.
+
+**AGENT-6.247** When a viewer without the midTurnSteering feature attaches to Agent Chat, the application shall omit queued messages from snapshots and skip queued-message update events.
+
+**AGENT-6.248** When a viewer submits a queued message while a turn is active, the host shall store it in the shared session queue, broadcast the updated queue to every midTurnSteering viewer, and automatically submit the head queued message once the turn returns to idle with no pending requests.
+
+**AGENT-6.249** When a viewer cancels, edits, or promotes a queued Chat message, the host shall update the shared queue for all viewers and, on promotion, immediately submit that message as a mid-turn steer.
+
+**AGENT-6.250** When a viewer sends a mid-turn steer to an active Codex Chat tab, the application shall send turn/steer with the active turn's expectedTurnId, retry once with turn/start if the turn completed in flight, and send turn/interrupt on Stop.
+
+**AGENT-6.251** When a viewer sends a mid-turn steer to an active Antigravity Chat tab, the application shall call SendUserCascadeMessage, falling back to the host queue if refused while busy, and call CancelCascadeInvocation on Stop.
+
+**AGENT-6.252** When a viewer sends a mid-turn steer to a busy Claude Chat tab, the application shall paste and submit only if the session is busy and the terminal input box is readable and matches the expected draft, otherwise enqueueing safely until idle when the box is unreadable or a dialog is waiting. Stop shall send Escape only while busy.
+
+**AGENT-6.253** While a Chat turn is active, AgentChatModel shall keep sending enabled, clear the draft optimistically on Send now or Queue, restore it on rejection, pull the last queued message into an empty draft on edit, and show echoed mid-turn messages in the conversation as user messages.
+
+**AGENT-6.254** When Graftty prepares provider plugins, the bundled graftty-preview skill for both providers shall instruct agents to maintain a task-tailored, live-reloading HTML visual progress view during multi-step builds by updating the same previewed file as milestones land and showing how the architecture and plan evolved.
+
+**AGENT-6.255** When Antigravity Chat decodes steps without explicit turn IDs, or when consecutive activity items share a nil turn ID, the application shall group consecutive work steps between user prompts into a single collapsible activity row rather than rendering one disclosure row per step.
+
+**AGENT-6.256** When Agent Chat formats file paths and tool calls in activity summaries and details, the application shall strip file:// prefixes, shorten worktree paths to worktree-relative paths, deduplicate repeated reads of the same file with a count, and fold routine Graftty context housekeeping into the group.
+
+**AGENT-6.257** When Agent Chat renders a user prompt containing Graftty's injected managed-agent lifecycle suffix, the application shall strip the boilerplate suffix from the displayed message while preserving the user's own prompt text.
+
+**AGENT-6.258** When the user expands command or tool output inside Agent Chat, the application shall cap the inline output height and provide copy and full-output inspection controls so long output does not expand the transcript unboundedly.
+
+**AGENT-6.259** While the user types in the Agent Chat composer, draft edits shall update composer state without re-evaluating transcript presentation row computation or Markdown block parsing.
+
+**AGENT-6.260** When Agent Chat renders completed and streaming Markdown replies, the application shall reuse cached parsed blocks for unchanged completed items and parse only the active streaming tail rather than reparsing the entire transcript on every delta.
+
+**AGENT-6.261** While ClaudeChatSession follows a live transcript file on macOS, the session shall react to file-write events via DispatchSource rather than waiting for a 1-second poll interval, while preserving rotation recovery and fallback polling.
+
+**AGENT-6.262** When a worktree preview includes web URLs and files, the application shall display both in one collection and route paired localhost views through the host.
+
+**AGENT-6.263** When the user opens Preview or Changes from Terminal or Chat, the application shall show one resizable worktree panel at widths of at least 900 points on Mac and iPad, a sheet on smaller panes, and a full-screen view on iPhone.
+
+**AGENT-6.264** While agents share a worktree, the application shall place agent pins on touched files and mapped components, focus their conversation independently of Preview, and name off-stage approvals above the composer.
+
+**AGENT-6.265** While Chat is narrow or on iPhone, the application shall show agent chips only when at least two worktree agents are working, asking or recently active.
+
+**AGENT-6.266** When the user holds or secondary-clicks a completed passage, the application shall offer Select and Why in a menu and show explanations in a navigable Time Machine stack without persistent transcript buttons.
+
+**AGENT-6.267** When the user asks for a new depth, the application shall show loading progress, request one explanation from the bound session through the Why skill and CLI, and reuse completed levels when navigating or reopening.
+
+**AGENT-6.268** When live preview HTML changes, the application shall retain recent snapshots and offer a timeline that holds the selected version as new saves arrive.
+
+**AGENT-6.269** While Agent Chat is visible, the application shall use plain wording for mid-turn actions, status, tooltips and accessibility labels.
+
+**AGENT-6.270** When a user opens a port chip or an agent publishes a web URL, the application shall open the worktree Preview and enforce the host browser tunnel policy for remote connections.
+
+**AGENT-6.271** When a viewer pastes images in the chat composer, the application shall keep them in the draft until submission, allow an image-only message, and retain the images if the host rejects the message.
+
+**AGENT-6.272** When a viewer sends pasted images, the chat host shall deliver the images on the agent's machine and reject an unsupported or invalid attachment before starting a turn.
+
+**AGENT-6.273** When a turn includes peer notes and a human request, the application shall fold the notes under their sender and show only the human request as the user’s message.
 
 ## CLI — CLI
 

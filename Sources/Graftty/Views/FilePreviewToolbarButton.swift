@@ -9,6 +9,7 @@ struct FilePreviewToolbarButton: View {
     let inlinePane: PaneSlotID?
     let resolveInlineWorktree: ((PaneSlotID) -> String?)?
     private let catalogRequest: ((RemoteOpenRequest) async throws -> RemoteOpenResponse)?
+    @Environment(\.pairedPreviewBrowser) private var pairedBrowser
     @State private var catalog: [WorktreePreviewCollection] = []
     @State private var loading = false
     @State private var error: String?
@@ -78,7 +79,7 @@ struct FilePreviewToolbarButton: View {
 
     var body: some View {
         Group {
-        if !entries.isEmpty || !catalog.isEmpty {
+        if !windows.hasWorkspace(for: worktreePath), !entries.isEmpty || !catalog.isEmpty {
             Menu {
                 ForEach(FilePreviewNavigation(worktreePath: worktreePath, entries: entries, catalog: catalog).choices) { choice in
                     Button(choice.title) {
@@ -142,7 +143,7 @@ struct FilePreviewToolbarButton: View {
         download = Task { @MainActor in
             defer { if downloadID == id { loading = false; download = nil; downloadID = nil } }
             do {
-                let files = try await FilePreviewCollectionLoader.load(collection) { try await request($0) }
+                let files = try await FilePreviewCollectionLoader.load(collection, pairedBrowser: pairedBrowser, remote: catalogRequest != nil) { try await self.request($0) }
                 try Task.checkCancellation()
                 let entry = history.record(files: files, pane: inlinePane ?? PaneSlotID(), worktreePath: worktreePath,
                     id: collection.id, createdAt: collection.createdAt, contentRevision: collection.contentRevision)
@@ -156,6 +157,6 @@ struct FilePreviewToolbarButton: View {
     }
 
     private func show(_ entry: FilePreviewHistory.Entry) {
-        windows.show(entry, inlinePane: inlinePane, resolveInlineWorktree: resolveInlineWorktree, catalogRequest: catalogRequest)
+        windows.show(entry, inlinePane: inlinePane, resolveInlineWorktree: resolveInlineWorktree, catalogRequest: catalogRequest, pairedBrowser: pairedBrowser)
     }
 }

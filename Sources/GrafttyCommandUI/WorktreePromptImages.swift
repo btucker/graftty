@@ -3,7 +3,7 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Shared clipboard handling and attachment previews for the worktree sheets.
+/// Shared clipboard handling and attachment previews for prompt and chat editors.
 public struct WorktreePromptImages<Editor: View>: View {
     @Binding private var images: [Data]
     @Binding private var isLoading: Bool
@@ -11,17 +11,34 @@ public struct WorktreePromptImages<Editor: View>: View {
     @State private var pasteTask: Task<Void, Never>?
     /// Decoded once per change to `images`, not on every keystroke's render.
     @State private var thumbnails: [CGImage?] = []
+    private let showsPasteButton: Bool
     private let editor: Editor
 
-    public init(images: Binding<[Data]>, isLoading: Binding<Bool>, @ViewBuilder editor: () -> Editor) {
+    public init(images: Binding<[Data]>, isLoading: Binding<Bool>, showsPasteButton: Bool = true, @ViewBuilder editor: () -> Editor) {
         _images = images
         _isLoading = isLoading
+        self.showsPasteButton = showsPasteButton
         self.editor = editor()
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if !showsPasteButton, !images.isEmpty || error != nil || isLoading {
+                attachmentControls.frame(maxWidth: 748, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .frame(maxWidth: .infinity)
+            }
             pasteAwareEditor
+            if showsPasteButton { attachmentControls }
+        }
+        .onChange(of: images, initial: true) { _, images in
+            thumbnails = images.map { Self.thumbnail(from: $0, maximumPixelSize: 144) }
+        }
+        .onDisappear { pasteTask?.cancel() }
+    }
+
+    private var attachmentControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
             if !images.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
@@ -33,27 +50,29 @@ public struct WorktreePromptImages<Editor: View>: View {
                 .scrollIndicators(.hidden)
             }
             HStack {
-                PasteButton(supportedContentTypes: [.image], payloadAction: paste)
-                    .controlSize(.small)
-                    .accessibilityLabel("Paste images")
-                    .disabled(isLoading || images.count >= WorktreeAgentConfiguration.maximumPromptImageCount)
+                if showsPasteButton {
+                    PasteButton(supportedContentTypes: [.image], payloadAction: paste)
+                        .controlSize(.small)
+                        .accessibilityLabel("Paste images")
+                        .disabled(isLoading || images.count >= WorktreeAgentConfiguration.maximumPromptImageCount)
+                }
                 if isLoading { ProgressView().controlSize(.small).accessibilityLabel("Preparing images") }
             }
             if let error {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
         }
-        .onChange(of: images, initial: true) { _, images in
-            thumbnails = images.map { Self.thumbnail(from: $0, maximumPixelSize: 144) }
-        }
-        .onDisappear { pasteTask?.cancel() }
     }
 
     @ViewBuilder private var pasteAwareEditor: some View {
         #if os(macOS)
-        editor.onPasteCommand(of: [.image], perform: paste)
+        if showsPasteButton {
+            editor.onPasteCommand(of: [.image], perform: paste)
+        } else {
+            editor.environment(\.pasteComposerImages, paste)
+        }
         #else
-        editor
+        editor.environment(\.pasteComposerImages, paste)
         #endif
     }
 
@@ -80,6 +99,7 @@ public struct WorktreePromptImages<Editor: View>: View {
     /// Removes the preview with its image, so the render before the previews
     /// are decoded again doesn't show the removed image's preview (GIT-5.47).
     static func remove(at index: Int, images: inout [Data], thumbnails: inout [CGImage?]) {
+        guard images.indices.contains(index) else { return }
         images.remove(at: index)
         if index < thumbnails.count { thumbnails.remove(at: index) }
     }
@@ -94,7 +114,7 @@ public struct WorktreePromptImages<Editor: View>: View {
         isLoading = true
         pasteTask = Task { @MainActor in
             defer { isLoading = false }
-            var proposedImages = images
+            var prepared: [Data] = []
             for provider in providers {
                 let image = await Self.png(from: provider)
                 guard !Task.isCancelled else { return }
@@ -102,13 +122,14 @@ public struct WorktreePromptImages<Editor: View>: View {
                     error = "A clipboard image could not be prepared."
                     return
                 }
-                proposedImages.append(image)
+                prepared.append(image)
+                let proposedImages = images + prepared
                 if let sizeError = WorktreeAgentConfiguration.promptImageSizeError(proposedImages) {
                     error = sizeError
                     return
                 }
             }
-            images = proposedImages
+            images += prepared
         }
     }
 
@@ -136,5 +157,17 @@ public struct WorktreePromptImages<Editor: View>: View {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maximumPixelSize,
         ] as CFDictionary)
+    }
+}
+
+
+private struct ComposerImagePasteKey: EnvironmentKey {
+    static let defaultValue: (([NSItemProvider]) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var pasteComposerImages: (([NSItemProvider]) -> Void)? {
+        get { self[ComposerImagePasteKey.self] }
+        set { self[ComposerImagePasteKey.self] = newValue }
     }
 }
