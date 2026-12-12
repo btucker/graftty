@@ -182,6 +182,7 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
             }
         }
         let child: Channel
+        let openingStarted = ContinuousClock.now
         do {
             let passThrough = passThroughBinaryPaging
             child = try await openChildChannel(
@@ -208,8 +209,11 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
             throw ClientError.openFailed(error)
         }
 
+        // SSH child open already exchanges a request and confirmation.
+        let roundTrip = ContinuousClock.now - openingStarted
         let openingAccepted = lock.withLock {
             guard !closed else { return false }
+            outputPacing?.recordRoundTrip(roundTrip)
             openingChannel = child
             return true
         }

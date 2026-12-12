@@ -206,4 +206,62 @@ struct HeadlessPanesStateFeedTests {
         #expect(resyncRows.count == 4)
         #expect(resyncRev == newRev)
     }
+
+    @MainActor
+    @Test("@spec REMOTE-36.26: When the headless runtime changes pane state, the feed shall coalesce a burst into one refresh for legacy and v3 viewers without waiting for a polling tick.", .timeLimit(.minutes(1)))
+    func mutationRefreshesBothFeeds() async throws {
+        @MainActor final class State {
+            var name = "before"
+            var reads = 0
+            var afterRead: (() -> Void)?
+        }
+        let state = State()
+        let feed = HeadlessPanesStateFeed(ticks: { AsyncStream { $0.finish() } }) {
+            state.reads += 1
+            defer { state.afterRead?() }
+            return .snapshot([WorktreePanes(path: "/wt", displayName: state.name, repoDisplayName: "repo",
+                displayBranch: "main", state: .running, isMainCheckout: true, prBadge: nil,
+                stats: nil, attentionText: nil, layout: nil)])
+        }
+        let (legacy, l) = AsyncStream<PanesStateMessage>.makeStream()
+        let (v3, v) = AsyncStream<PanesStateMessage>.makeStream()
+        let first = await feed.subscribe(supportsResourceFrames: false) { l.yield($0.message) }
+        let second = await feed.subscribeV3(.init()) { v.yield($0.message) }
+        defer { first.cancel(); second.cancel() }
+        var left = legacy.makeAsyncIterator()
+        var right = v3.makeAsyncIterator()
+        _ = await left.next()
+        _ = await right.next()
+        let before = state.reads
+        for index in 1...20 {
+            state.name = "after-\(index)"
+            feed.requestRefresh()
+        }
+        guard case .snapshot(let rows, _, _) = await left.next(),
+              case .delta(_, _, let changes, _, _, _) = await right.next() else {
+            Issue.record("No mutation update before the next poll")
+            return
+        }
+        #expect(changes.first?.displayName == "after-20")
+        #expect(rows == changes)
+        #expect(state.reads == before + 1)
+
+        // Another mutation occurs after the current snapshot has been
+        // captured, before the producer is ready for a new pass.
+        state.afterRead = { [weak feed, weak state] in
+            guard let state else { return }
+            state.afterRead = nil
+            state.name = "during-publication"
+            feed?.requestRefresh()
+        }
+        state.name = "before-publication"
+        feed.requestRefresh()
+        while let message = await left.next() {
+            if case .snapshot(let rows, _, _) = message, rows.first?.displayName == "during-publication" {
+                #expect(state.reads == before + 3)
+                return
+            }
+        }
+        Issue.record("A mutation during publication was lost")
+    }
 }

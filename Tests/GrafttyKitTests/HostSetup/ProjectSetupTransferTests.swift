@@ -112,4 +112,41 @@ struct ProjectSetupTransferTests {
         }
         Issue.record("The terminal did not finish")
     }
+
+    @Test("@spec REMOTE-36.28: While copying project history between paired hosts, the application shall read ahead one chunk while awaiting the previous append and report progress only for acknowledged bytes.", .timeLimit(.minutes(1)))
+    func historyReadAhead() async throws {
+        let (events, signal) = AsyncStream<Int>.makeStream()
+        let setup = RemoteProjectSetup(origin: "https://example.invalid/repo", agents: [], expectedOriginKey: "repo")
+        let export = UUID(), upload = UUID()
+        var progress = [Int]()
+        let reply = try await ProjectHistoryCopy.run(repositoryID: "/repo", sourceName: "source", setup: setup, openSource: {
+            { request in
+                switch request {
+                case .projectSetup(.export): return .projectSetup(.exported(export, .init(branch: "main", commit: "abc", size: 2)))
+                case .projectSetup(.read(export, let offset)):
+                    if offset == 1 { signal.yield(offset) }
+                    return .projectSetup(.bytes(Data([UInt8(offset)])))
+                case .projectSetup(.close(export)): return .ok
+                default: throw CancellationError()
+                }
+            }
+        }, destination: { action in
+            switch action {
+            case .check, .close: return .ok
+            case .receive: return .projectSetup(.started(upload))
+            case .append(upload, let offset, let data):
+                #expect(data == Data([UInt8(offset)]))
+                if offset == 0 {
+                    var iterator = events.makeAsyncIterator()
+                    #expect(await iterator.next() == 1)
+                }
+                #expect(progress.last == offset)
+                return .ok
+            case .finish(upload): return .ok
+            default: throw CancellationError()
+            }
+        }, progress: { n, _ in progress.append(n) })
+        guard case .ok = reply else { Issue.record("Transfer failed"); return }
+        #expect(progress == [0, 1, 2])
+    }
 }

@@ -1,3 +1,5 @@
+import Foundation
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOSSH
 
@@ -41,16 +43,32 @@ func requestSubsystem(
     on child: Channel,
     waiter: SSHSubsystemReplyWaiter,
     timeout: Duration,
-    timeoutError: any Error
+    timeoutError: any Error,
+    initialFrame: Data? = nil
 ) async throws {
+    // For read-only opening frames, send both in the same event-loop turn.
+    // Always inspect the ACK first so a refusal wins over a racing write
+    // failure and the caller can select a compatible subsystem.
+    let write = NIOLockedValueBox<EventLoopFuture<Void>?>(nil)
     try await waiter.wait(
         timeout: timeout,
         timeoutError: timeoutError,
         onAbort: { child.close(promise: nil) },
         start: {
-            child.triggerUserOutboundEvent(SSHChannelRequestEvent.SubsystemRequest(
-                subsystem: subsystem, wantReply: true
-            )).whenFailure { waiter.finish(.failure($0)) }
+            let request = SSHChannelRequestEvent.SubsystemRequest(subsystem: subsystem, wantReply: true)
+            guard let initialFrame else {
+                child.triggerUserOutboundEvent(request).whenFailure { waiter.finish(.failure($0)) }
+                return
+            }
+            let promise = child.eventLoop.makePromise(of: Void.self)
+            write.withLockedValue { $0 = promise.futureResult }
+            child.eventLoop.execute {
+                child.triggerUserOutboundEvent(request).whenFailure { waiter.finish(.failure($0)) }
+                child.writeAndFlush(child.allocator.buffer(bytes: initialFrame), promise: promise)
+            }
         }
     )
+    if let future = write.withLockedValue({ $0 }) {
+        try await future.get()
+    }
 }

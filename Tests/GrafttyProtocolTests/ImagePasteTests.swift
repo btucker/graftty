@@ -64,4 +64,21 @@ struct ImagePasteTests {
         let legacy = "{\"type\":\"imagePaste\",\"message\":{\"begin\":{\"id\":\"\(id.uuidString)\",\"byteCount\":3}}}"
         #expect(try WebControlEnvelope.parse(Data(legacy.utf8)) == image)
     }
+
+    @Test("@spec IOS-11.39: When sending or receiving a paste chunk, the application shall use a typed JSON envelope compatible with the existing file and image upload format.")
+    func typedPasteWireInteroperates() throws {
+        let id = UUID()
+        let bytes = Data(repeating: 255, count: ImagePasteMessage.chunkSize)
+        let message = ImagePasteMessage.chunk(id: id, offset: 42, data: bytes)
+        let wire = WebControlEnvelope.imagePaste(message).encoded()
+        let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(message))
+        let legacy = try JSONSerialization.data(withJSONObject: ["message": body, "type": "imagePaste"],
+                                                options: [.sortedKeys, .withoutEscapingSlashes])
+        #expect(Data(wire.utf8) == legacy)
+        #expect(try WebControlEnvelope.parse(legacy) == .imagePaste(message))
+        let spoof = wire.replacingOccurrences(of: "imagePaste", with: "other")
+        #expect(throws: WebControlEnvelope.ParseError.unknownType("other")) {
+            try WebControlEnvelope.parse(Data(spoof.utf8))
+        }
+    }
 }

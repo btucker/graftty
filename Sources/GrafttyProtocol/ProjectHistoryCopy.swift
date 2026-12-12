@@ -57,6 +57,10 @@ public enum ProjectSetupReply: Codable, Equatable, Sendable {
 public enum ProjectHistoryCopy {
     public typealias Send = @MainActor (ProjectSetupAction) async throws -> WorktreeManagementResponse
 
+    private struct TransferFailure: Error {
+        let reply: WorktreeManagementResponse
+    }
+
     private static func failure(_ message: String) -> WorktreeManagementResponse {
         .error(code: "project-setup-failed", message: message, forceAllowed: false, shortStatus: nil)
     }
@@ -86,20 +90,25 @@ public enum ProjectHistoryCopy {
             let begin = try await destination(.receive(setup, info))
             guard case .projectSetup(.started(let id)) = begin else { return unexpected(begin, from: "the destination host") }
             uploadID = id
-            var offset = 0
             progress(0, info.size)
-            while offset < info.size {
-                try Task.checkCancellation()
-                let chunk = try await source(.projectSetup(.read(exportID, offset: offset)))
-                guard case .projectSetup(.bytes(let bytes)) = chunk else { return unexpected(chunk, from: sourceName) }
-                guard !bytes.isEmpty, bytes.count <= min(ProjectSetupAction.chunkSize, info.size - offset) else {
-                    return failure("The source checkout returned an incomplete Git bundle.")
+            do {
+                let incomplete = failure("The source checkout returned an incomplete Git bundle.")
+                try await transferChunks(size: info.size, limit: ProjectSetupAction.chunkSize,
+                                         invalidChunk: TransferFailure(reply: incomplete)) { offset in
+                    let chunk = try await source(.projectSetup(.read(exportID, offset: offset)))
+                    guard case .projectSetup(.bytes(let bytes)) = chunk else {
+                        throw TransferFailure(reply: unexpected(chunk, from: sourceName))
+                    }
+                    return bytes
+                } append: { offset, bytes in
+                    let ack = try await destination(.append(id, offset: offset, bytes: bytes))
+                    guard case .ok = ack else {
+                        throw TransferFailure(reply: unexpected(ack, from: "the destination host"))
+                    }
+                    progress(offset + bytes.count, info.size)
                 }
-                try Task.checkCancellation()
-                let ack = try await destination(.append(id, offset: offset, bytes: bytes))
-                guard case .ok = ack else { return unexpected(ack, from: "the destination host") }
-                offset += bytes.count
-                progress(offset, info.size)
+            } catch let error as TransferFailure {
+                return error.reply
             }
             try Task.checkCancellation()
             return try await destination(.finish(id))

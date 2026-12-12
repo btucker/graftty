@@ -8,7 +8,10 @@ import GrafttyProtocol
 public final class HeadlessHostRuntime {
     public let configuration: HostConfiguration
     public let launcher: ZmxLauncher
-    public internal(set) var state: AppState
+    public internal(set) var state: AppState {
+        didSet { onPanesChanged?() }
+    }
+    package var onPanesChanged: (@MainActor () -> Void)?
     let terminals: any HostTerminalDriver
     let inbox: TeamInbox
     let presence: TeamPresenceStorage
