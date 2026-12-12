@@ -28,6 +28,11 @@ The socket pair joins SwiftNIO to Tailcat's C API without a local TCP listener.
 Blocking C calls run on dispatch workers. Reads and writes use fixed-size
 buffers and socket backpressure.
 
+The [Cloudflare phone-home fixture](Cloudflare/README.md) exercises a Linux
+container that dials a Mac over Tailcat. The Mac opens an SSH channel back over
+the same connection. The fixture records startup and restart times separately
+from the iOS simulator measurements below.
+
 ## Build
 
 Requirements: Apple Silicon Mac, Xcode, XcodeGen, Git, and Go with automatic

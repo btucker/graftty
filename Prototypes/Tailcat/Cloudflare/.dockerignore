@@ -1,0 +1,9 @@
+*
+!Dockerfile
+!peer/
+peer/*
+!peer/go.mod
+!peer/go.sum
+!peer/main.go
+!peer/privileges_linux.go
+!peer/privileges_other.go

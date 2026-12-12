@@ -1,0 +1,25 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "tailcat-callback-demo",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-14",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "secrets": {
+    "required": ["CONTROL_TOKEN", "PARENT_TAILCAT_ADDRESS", "PARENT_SSH_PUBLIC_KEY", "WORKER_SSH_PRIVATE_KEY"]
+  },
+  "observability": { "enabled": true },
+  "containers": [{
+    "class_name": "PhoneHomeContainer",
+    "scheduling_policy": "durable_object",
+    "images": {
+      "base": { "dockerfile": "./Dockerfile" }
+    }
+  }],
+  "durable_objects": {
+    "bindings": [{ "name": "PHONE_HOME", "class_name": "PhoneHomeContainer" }]
+  },
+  "exports": {
+    "PhoneHomeContainer": { "type": "durable-object", "storage": "sqlite" }
+  }
+}
