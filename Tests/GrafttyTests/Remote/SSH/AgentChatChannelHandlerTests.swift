@@ -117,14 +117,13 @@ struct AgentChatChannelHandlerTests {
     }
 
     @Test func explanationsReturnOnTheRequestingChannel() async throws {
-        let session = Session(AgentChatSnapshot(binding: binding))
+        var offered = AgentChatSnapshot(binding: binding)
+        offered.supportsWhy = true
+        let session = Session(offered)
         let channel = try await channel(session)
         try await send(.open(worktreePath: "/repo/wt", agentID: "codex-1", features: ["why"]), on: channel)
-        guard case .snapshot(let snapshot) = try await next(channel) else {
-            Issue.record("Missing snapshot")
-            return
-        }
-        #expect(snapshot.supportsWhy == true)
+        #expect(try await next(channel) == .snapshot(offered))
+        #expect(session.opens.first?.3 == .why)
         let id = UUID()
         let question = AgentChatWhy(binding: binding, passage: "Result", evidence: [], previous: ["Cause"])
         try await send(.explain(id: id, question: question), on: channel)

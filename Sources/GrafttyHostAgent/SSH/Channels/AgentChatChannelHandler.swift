@@ -66,8 +66,6 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
                     await send(.unavailable(reason: reason), on: channel)
                 case .attached(let snapshot, let updates):
                     await adopt(connection, on: channel)
-                    var snapshot = snapshot
-                    if features.contains(.why) { snapshot.supportsWhy = true }
                     guard await send(.snapshot(snapshot), on: channel) else { return }
                     for await update in updates {
                         guard !Task.isCancelled, await send(.update(update), on: channel) else { return }
