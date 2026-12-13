@@ -269,8 +269,8 @@ private struct AgentChatComposerView: View {
         VStack(spacing: 0) {
             if !model.isReconnecting && model.unavailable == nil { composerStatus(snapshot) }
             if snapshot.supportsImages == true || snapshot.supportsDocuments == true || model.hasAttachments {
-                WorktreePromptImages(images: $model.draftImages, isLoading: $model.isPreparingAttachments, showsPasteButton: false,
-                                     documents: $model.draftDocuments, acceptsDocuments: snapshot.supportsDocuments == true) {
+                WorktreePromptImages(images: $model.draftImages, documents: $model.draftDocuments,
+                                     preparation: $model.attachmentPreparation, acceptsDocuments: snapshot.supportsDocuments == true) {
                     draftEditor
                 }
             } else {

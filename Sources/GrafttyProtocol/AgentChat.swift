@@ -343,15 +343,9 @@ public enum AgentChatSubmissionMode: String, Codable, Sendable {
 }
 
 /// A file copied into a draft. Only the host chooses where its bytes are staged.
-public struct AgentChatDocument: Codable, Sendable, Equatable {
-    public let name: String
-    public let data: Data
+public typealias AgentChatDocument = WorktreePromptFile
 
-    public init(name: String, data: Data) {
-        self.name = name
-        self.data = data
-    }
-
+extension WorktreePromptFile {
     // Leave room for base64, the caption and the JSON envelope in the SSH frame.
     public static let maximumBytes = 4 * 1024 * 1024
 

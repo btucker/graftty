@@ -3,53 +3,116 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Shared clipboard handling and attachment previews for prompt and chat editors.
+/// The sheet owns the batch so reloading a host or scrolling the editor
+/// out of the form doesn't discard pending files or their errors.
+public struct WorktreePromptPreparation {
+    fileprivate var task: Task<Void, Never>?
+    fileprivate var error: String?
+    public var isLoading: Bool { task != nil }
+
+    public init() {}
+    public func cancel() { task?.cancel() }
+}
+
+/// Worktree prompts and Chat share attachment preparation and previews.
+/// Chat pastes through its native editor and negotiates document support per host.
 public struct WorktreePromptImages<Editor: View>: View {
     @Binding private var images: [Data]
-    @Binding private var isLoading: Bool
-    @Binding private var documents: [AgentChatDocument]
-    private let acceptsDocuments: Bool
-    @State private var error: String?
-    @State private var pasteTask: Task<Void, Never>?
+    @Binding private var files: [WorktreePromptFile]
+    @Binding private var preparation: WorktreePromptPreparation
+    private enum Destination {
+        case worktree
+        case chat(acceptsDocuments: Bool)
+    }
+    private let destination: Destination
+    private var isChat: Bool {
+        if case .chat = destination { return true }
+        return false
+    }
+    private var isLoading: Bool { preparation.isLoading }
+    @State private var choosingFiles = false
     /// Decoded once per change to `images`, not on every keystroke's render.
     @State private var thumbnails: [CGImage?] = []
-    private let showsPasteButton: Bool
-    private let editor: Editor
+    private let editor: (@escaping ([NSItemProvider]) -> Void) -> Editor
+    #if os(iOS)
+    private let pasteTarget: UIPasteConfigurationSupporting?
 
-    public init(images: Binding<[Data]>, isLoading: Binding<Bool>, showsPasteButton: Bool = true,
-                documents: Binding<[AgentChatDocument]> = .constant([]), acceptsDocuments: Bool = false,
-                @ViewBuilder editor: () -> Editor) {
+    public init(images: Binding<[Data]>, files: Binding<[WorktreePromptFile]>, preparation: Binding<WorktreePromptPreparation>,
+                pasteTarget: UIPasteConfigurationSupporting,
+                @ViewBuilder editor: @escaping (@escaping ([NSItemProvider]) -> Void) -> Editor) {
+        destination = .worktree
         _images = images
-        _documents = documents
-        self.acceptsDocuments = acceptsDocuments
-        _isLoading = isLoading
-        self.showsPasteButton = showsPasteButton
-        self.editor = editor()
+        _files = files
+        _preparation = preparation
+        self.pasteTarget = pasteTarget
+        self.editor = editor
+    }
+    #else
+    public init(images: Binding<[Data]>, preparation: Binding<WorktreePromptPreparation>, @ViewBuilder editor: () -> Editor) {
+        destination = .worktree
+        _images = images
+        _files = .constant([])
+        _preparation = preparation
+        let content = editor()
+        self.editor = { _ in content }
+    }
+    #endif
+
+    init(images: Binding<[Data]>, documents: Binding<[AgentChatDocument]>,
+         preparation: Binding<WorktreePromptPreparation>, acceptsDocuments: Bool,
+         @ViewBuilder editor: () -> Editor) {
+        destination = .chat(acceptsDocuments: acceptsDocuments)
+        _images = images
+        _files = documents
+        _preparation = preparation
+        #if os(iOS)
+        pasteTarget = nil
+        #endif
+        let content = editor()
+        self.editor = { _ in content }
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !showsPasteButton, !images.isEmpty || !documents.isEmpty || error != nil || isLoading {
-                attachmentControls.frame(maxWidth: 748, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .frame(maxWidth: .infinity)
+            if isChat {
+                if !images.isEmpty || !files.isEmpty || preparation.error != nil || isLoading {
+                    attachmentControls.frame(maxWidth: 748, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .frame(maxWidth: .infinity)
+                }
+                editor(paste).environment(\.pasteComposerImages, paste)
+            } else {
+                pasteAwareEditor
+                attachmentControls
             }
-            pasteAwareEditor
-            if showsPasteButton { attachmentControls }
         }
         .onChange(of: images, initial: true) { _, images in
             thumbnails = images.map { Self.thumbnail(from: $0, maximumPixelSize: 144) }
         }
-        .onDisappear { pasteTask?.cancel() }
     }
 
     private var attachmentControls: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !images.isEmpty || !documents.isEmpty {
+            if !images.isEmpty || !files.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
-                        ForEach(documents.indices, id: \.self) { index in
-                            let document = documents[index]
+                        ForEach(images.indices, id: \.self) { index in
+                            preview(index < thumbnails.count ? thumbnails[index] : nil, index: index)
+                        }
+                        #if os(iOS)
+                        ForEach(files.indices, id: \.self) { index in
+                            let name = files[index].name
+                            attachment(removeLabel: "Remove \(name)", remove: { files.remove(at: index) }) {
+                                Label(name, systemImage: "doc.text")
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1).truncationMode(.middle)
+                                    .padding(.leading, 12).padding(.trailing, 20)
+                                    .frame(maxWidth: 190)
+                            }
+                        }
+                        #else
+                        ForEach(files.indices, id: \.self) { index in
+                            let document = files[index]
                             HStack(spacing: 8) {
                                 Image(systemName: "doc")
                                 VStack(alignment: .leading, spacing: 2) {
@@ -58,8 +121,8 @@ public struct WorktreePromptImages<Editor: View>: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Button {
-                                    documents.remove(at: index)
-                                    error = nil
+                                    files.remove(at: index)
+                                    preparation.error = nil
                                 } label: { Image(systemName: "xmark.circle.fill") }
                                 .buttonStyle(.plain).disabled(isLoading)
                                 .accessibilityLabel("Remove \(document.name)")
@@ -67,40 +130,106 @@ public struct WorktreePromptImages<Editor: View>: View {
                             .font(.callout).padding(10).frame(maxWidth: 250)
                             .background(.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 9))
                         }
-                        ForEach(images.indices, id: \.self) { index in
-                            preview(index < thumbnails.count ? thumbnails[index] : nil, index: index)
-                        }
+                        #endif
                     }
                 }
                 .scrollIndicators(.hidden)
             }
             HStack {
-                if showsPasteButton {
-                    PasteButton(supportedContentTypes: [.image], payloadAction: paste)
-                        .controlSize(.small)
-                        .accessibilityLabel("Paste images")
-                        .disabled(isLoading || images.count >= WorktreeAgentConfiguration.maximumPromptImageCount)
-                }
-                if isLoading { ProgressView().controlSize(.small).accessibilityLabel("Preparing images") }
+                if !isChat { promptButtons }
+                if isLoading { ProgressView().controlSize(.small).accessibilityLabel("Preparing attachments") }
             }
-            if let error {
+            if let error = preparation.error {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
         }
     }
 
-    @ViewBuilder private var pasteAwareEditor: some View {
-        #if os(macOS)
-        if showsPasteButton {
-            editor.onPasteCommand(of: [.image], perform: paste)
-        } else {
-            editor.environment(\.pasteComposerImages, paste)
+    @ViewBuilder private var promptButtons: some View {
+        #if os(iOS)
+        if let pasteTarget {
+            Button { choosingFiles = true } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "paperclip")
+                    Text("Files")
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(isLoading || atLimit)
+            .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+                switch result {
+                case .success(let urls): prepare(urls.map(Input.file))
+                case .failure(let failure): preparation.error = failure.localizedDescription
+                }
+            }
+            PromptPasteControl(target: pasteTarget)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(height: 44)
+                .accessibilityLabel("Paste into prompt")
+                .disabled(isLoading)
         }
         #else
-        editor.environment(\.pasteComposerImages, paste)
+        PasteButton(supportedContentTypes: [.image], payloadAction: paste)
+            .controlSize(.small)
+            .accessibilityLabel("Paste images")
+            .disabled(isLoading || atLimit)
         #endif
     }
 
+    @ViewBuilder private var pasteAwareEditor: some View {
+        #if os(macOS)
+        editor(paste).onPasteCommand(of: [.image], perform: paste)
+        #else
+        editor(paste)
+        #endif
+    }
+
+    #if os(iOS)
+    private func attachment(removeLabel: String, remove: @escaping () -> Void, @ViewBuilder content: () -> some View) -> some View {
+        content()
+            .frame(height: 60)
+            .background(Color(uiColor: .quaternarySystemFill))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.top, 6)
+            .padding(.trailing, 6)
+            .overlay(alignment: .topTrailing) {
+                Button {
+                    remove()
+                    preparation.error = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(.black.opacity(0.7), in: Circle())
+                        .overlay(Circle().strokeBorder(Color(uiColor: .secondarySystemGroupedBackground), lineWidth: 1.5))
+                        .frame(width: 44, height: 44, alignment: .topTrailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(removeLabel)
+                .disabled(isLoading)
+            }
+    }
+
+    private func preview(_ image: CGImage?, index: Int) -> some View {
+        attachment(removeLabel: "Remove image \(index + 1)", remove: {
+            Self.remove(at: index, images: &images, thumbnails: &thumbnails)
+        }) {
+            Group {
+                if let image {
+                    Image(decorative: image, scale: 1).resizable().scaledToFill()
+                } else {
+                    Image(systemName: "photo")
+                }
+            }
+            .frame(width: 60, height: 60)
+            .accessibilityHidden(true)
+        }
+    }
+    #else
     private func preview(_ image: CGImage?, index: Int) -> some View {
         ZStack(alignment: .topTrailing) {
             if let image {
@@ -110,7 +239,7 @@ public struct WorktreePromptImages<Editor: View>: View {
             }
             Button {
                 Self.remove(at: index, images: &images, thumbnails: &thumbnails)
-                error = nil
+                preparation.error = nil
             } label: {
                 Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
                     .foregroundStyle(.white, .black)
@@ -121,6 +250,8 @@ public struct WorktreePromptImages<Editor: View>: View {
         }
     }
 
+    #endif
+
     /// Removes the preview with its image, so the render before the previews
     /// are decoded again doesn't show the removed image's preview (GIT-5.47).
     static func remove(at index: Int, images: inout [Data], thumbnails: inout [CGImage?]) {
@@ -129,43 +260,74 @@ public struct WorktreePromptImages<Editor: View>: View {
         if index < thumbnails.count { thumbnails.remove(at: index) }
     }
 
-    private func paste(_ providers: [NSItemProvider]) {
-        guard !isLoading, !providers.isEmpty else { return }
-        guard providers.count <= WorktreeAgentConfiguration.maximumPromptImageCount - images.count - documents.count else {
-            error = "Attach up to \(WorktreeAgentConfiguration.maximumPromptImageCount) attachments."
+    private var atLimit: Bool { images.count + files.count >= WorktreeAgentConfiguration.maximumPromptImageCount }
+
+    private enum Input {
+        case provider(NSItemProvider)
+        case file(URL)
+    }
+
+    private func paste(_ providers: [NSItemProvider]) { prepare(providers.map(Input.provider)) }
+
+    private func prepare(_ inputs: [Input]) {
+        guard !inputs.isEmpty else { return }
+        guard !isLoading else {
+            preparation.error = "Wait for the current attachments to finish, then paste again."
             return
         }
-        error = nil
-        isLoading = true
-        pasteTask = Task { @MainActor in
-            defer { isLoading = false }
+        guard inputs.count <= WorktreeAgentConfiguration.maximumPromptImageCount - images.count - files.count else {
+            preparation.error = "Attach up to \(WorktreeAgentConfiguration.maximumPromptImageCount) items."
+            return
+        }
+        preparation.error = nil
+        preparation.task = Task { @MainActor in
+            defer { preparation.task = nil }
             var pictures: [Data] = []
-            var files: [AgentChatDocument] = []
-            for provider in providers {
-                if !showsPasteButton, let type = provider.chatDocumentType {
-                    guard acceptsDocuments else {
-                        error = "Update the host to paste documents in Chat."
-                        return
+            var documents: [WorktreePromptFile] = []
+            for input in inputs {
+                do {
+                    switch input {
+                    case .provider(let provider):
+                        // A document can also advertise a thumbnail. Chat must send
+                        // the original file when the provider offers both.
+                        if case .chat(let acceptsDocuments) = destination, let type = provider.chatDocumentType {
+                            guard acceptsDocuments else {
+                                preparation.error = "Update the host to paste documents in Chat."
+                                return
+                            }
+                            guard let file = await Self.document(from: provider, type: type) else {
+                                preparation.error = "Couldn’t read the document. Choose a file up to 4 MB."
+                                return
+                            }
+                            documents.append(file)
+                        } else if isChat || provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                            guard let image = await Self.png(from: provider) else {
+                                preparation.error = "A clipboard attachment could not be prepared."
+                                return
+                            }
+                            pictures.append(image)
+                        } else {
+                            documents.append(try await PromptFileReader.document(from: provider))
+                        }
+                    case .file(let url):
+                        documents.append(try await PromptFileReader.selectedFile(url))
                     }
-                    guard let file = await Self.document(from: provider, type: type) else {
-                        error = "Couldn’t read the document. Choose a file up to 4 MB."
-                        return
-                    }
-                    files.append(file)
-                } else if let image = await Self.png(from: provider) {
-                    pictures.append(image)
-                } else {
-                    error = "A clipboard attachment could not be prepared."
+                } catch let failure {
+                    preparation.error = failure.localizedDescription
                     return
                 }
                 guard !Task.isCancelled else { return }
-                if let sizeError = AgentChatDocument.validationError(documents + files, images: images + pictures) {
-                    error = sizeError
+                let sizeError = isChat
+                    ? AgentChatDocument.validationError(files + documents, images: images + pictures)
+                    : WorktreeAgentConfiguration.attachmentError(images: images + pictures, files: files + documents)
+                if let sizeError {
+                    preparation.error = sizeError
                     return
                 }
             }
-            images += pictures
-            if !files.isEmpty { documents += files }
+            // A completed Chat send may have cleared earlier attachments during a read.
+            if !pictures.isEmpty { images += pictures }
+            if !documents.isEmpty { files += documents }
         }
     }
 
@@ -174,13 +336,7 @@ public struct WorktreePromptImages<Editor: View>: View {
         // The provider's temporary URL expires when its completion handler returns.
         return await withCheckedContinuation { continuation in
             _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
-                guard let url, let file = try? FileHandle(forReadingFrom: url) else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                defer { try? file.close() }
-                guard let data = try? file.read(upToCount: AgentChatDocument.maximumBytes + 1),
-                      !data.isEmpty, data.count <= AgentChatDocument.maximumBytes else {
+                guard let url else {
                     continuation.resume(returning: nil)
                     return
                 }
@@ -188,7 +344,10 @@ public struct WorktreePromptImages<Editor: View>: View {
                 if (name as NSString).pathExtension.isEmpty, let ext = type.preferredFilenameExtension {
                     name += "." + ext
                 }
-                continuation.resume(returning: AgentChatDocument(name: name, data: data))
+                let file = try? PromptFileReader.readFile(url, name: name, maximumBytes: AgentChatDocument.maximumBytes)
+                continuation.resume(returning: file.flatMap {
+                    $0.data.isEmpty || $0.data.count > AgentChatDocument.maximumBytes ? nil : $0
+                })
             }
         }
     }
@@ -220,6 +379,90 @@ public struct WorktreePromptImages<Editor: View>: View {
     }
 }
 
+#if os(iOS)
+/// Keep the system paste permission behavior with the same plain styling as Files.
+private struct PromptPasteControl: UIViewRepresentable {
+    let target: UIPasteConfigurationSupporting
+
+    func makeUIView(context: Context) -> UIPasteControl {
+        let configuration = UIPasteControl.Configuration()
+        configuration.baseForegroundColor = .systemBlue
+        configuration.baseBackgroundColor = .secondarySystemGroupedBackground
+        return UIPasteControl(configuration: configuration)
+    }
+
+    func updateUIView(_ control: UIPasteControl, context: Context) {
+        let activeTarget = context.environment.isEnabled ? target : nil
+        if control.target !== activeTarget { control.target = activeTarget }
+    }
+}
+#endif
+
+private enum PromptFileReader {
+    private enum ReadError: LocalizedError {
+        case unavailable
+        var errorDescription: String? { "Couldn’t read this file. Choose it with Files instead." }
+    }
+
+    static func selectedFile(_ url: URL, requireScope: Bool = false) async throws -> WorktreePromptFile {
+        let scoped = url.startAccessingSecurityScopedResource()
+        if requireScope && !scoped { throw ReadError.unavailable }
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return try readFile(url, name: url.lastPathComponent)
+    }
+
+    nonisolated static func readFile(_ url: URL, name: String,
+                                     maximumBytes: Int = WorktreeAgentConfiguration.maximumPromptImageBytes) throws -> WorktreePromptFile {
+        guard url.isFileURL, try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw ReadError.unavailable
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        // Read at most one byte over budget so the usual limit message applies.
+        let limit = maximumBytes + 1
+        var data = Data()
+        while data.count < limit, let chunk = try handle.read(upToCount: limit - data.count), !chunk.isEmpty {
+            data.append(chunk)
+        }
+        return WorktreePromptFile(name: name, data: data)
+    }
+
+    @MainActor static func document(from provider: NSItemProvider) async throws -> WorktreePromptFile {
+        let hasFileURL = provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+        if hasFileURL {
+            // A bare URL on the clipboard isn't permission to read a local file.
+            // Files may supply a scoped URL or a separate file representation.
+            let url: URL? = await withCheckedContinuation { continuation in
+                _ = provider.loadObject(ofClass: NSURL.self) { value, _ in
+                    continuation.resume(returning: value as? URL)
+                }
+            }
+            if let url, url.isFileURL, let file = try? await selectedFile(url, requireScope: true) {
+                return file
+            }
+        }
+        // Files can include a plain-text name or path alongside the URL.
+        // Never use that label as the contents of an inaccessible document.
+        let candidates = provider.registeredContentTypes.filter { type in
+            type.conforms(to: .data) && !type.conforms(to: .url)
+                && (!hasFileURL || (!type.isDynamic && !type.conforms(to: .text) && type != .data))
+        }
+        let suggested = provider.suggestedName
+        let preferred = suggested.flatMap { UTType(filenameExtension: ($0 as NSString).pathExtension) }
+        guard let type = candidates.first(where: { $0 == preferred }) ?? candidates.first else {
+            throw ReadError.unavailable
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            // The system removes the temporary copy when this callback returns.
+            _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
+                continuation.resume(with: Result {
+                    guard let url else { throw error ?? CocoaError(.fileReadUnknown) }
+                    return try readFile(url, name: suggested ?? url.lastPathComponent)
+                })
+            }
+        }
+    }
+}
 
 private struct ComposerImagePasteKey: EnvironmentKey {
     static let defaultValue: (([NSItemProvider]) -> Void)? = nil

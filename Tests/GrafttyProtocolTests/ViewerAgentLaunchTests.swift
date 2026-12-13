@@ -3,6 +3,26 @@ import Testing
 @testable import GrafttyProtocol
 
 struct ViewerAgentLaunchTests {
+    @Test("@spec GIT-5.49: When a mobile worktree prompt includes files, the application shall send their names and bytes with the draft, require a host that supports files, and give the first agent turn private host paths for those files.")
+    func promptFilesRequireAnUpdatedHost() throws {
+        let json = Data(#"{"taskDescription":"Read", "promptFiles":[{"name":"notes.txt","data":"YWJj"}]}"#.utf8)
+        let agent = try JSONDecoder().decode(WorktreeAgentConfiguration.self, from: json)
+        #expect(agent.promptFiles == [.init(name: "notes.txt", data: Data("abc".utf8))])
+        let request = WorktreeManagementRequest.create(repositoryID: "repo", worktreeName: "files",
+            branchName: "files", existingSource: nil, agent: agent)
+        let data = try JSONEncoder().encode(request)
+        let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(object["type"] as? String == "create_with_prompt_files")
+        #expect(try JSONDecoder().decode(WorktreeManagementRequest.self, from: data) == request)
+    }
+
+    @Test func promptFilesShareTheImageBudget() {
+        let file = WorktreePromptFile(name: "a.pdf", data: Data([1]))
+        #expect(WorktreeAgentConfiguration.attachmentError(images: [Data(count: WorktreeAgentConfiguration.maximumPromptImageBytes)], files: [file]) != nil)
+        #expect(WorktreeAgentConfiguration.attachmentError(images: [], files: Array(repeating: file, count: 9)) != nil)
+        #expect(WorktreeAgentConfiguration(promptFiles: [file]).initialPrompt != nil)
+    }
+
     @Test("@spec GIT-5.37: When a worktree creation request specifies an agent or task, the application shall use a distinct request type so older hosts reject the request rather than silently discard its configuration.")
     func configuredCreationUsesDistinctRequestType() throws {
         for agent in [WorktreeAgentConfiguration(provider: "claude"), .init(taskDescription: "Fix this.\nThen test.")] {
@@ -88,7 +108,8 @@ struct ViewerAgentLaunchTests {
     }
 
     @Test func shellOnlyCreationOmitsTheUnusedAgentDraft() throws {
-        let draft = WorktreeAgentConfiguration(provider: "codex", taskDescription: "private draft", promptImages: [Data([1])])
+        let draft = WorktreeAgentConfiguration(provider: "codex", taskDescription: "private draft", promptImages: [Data([1])],
+                                               promptFiles: [.init(name: "private.txt", data: Data([2]))])
         let request = WorktreeManagementRequest.create(repositoryID: "repo", worktreeName: "task", branchName: "task",
                                                       existingSource: nil, launchDefaultAgent: false, agent: draft)
         let data = try JSONEncoder().encode(request)

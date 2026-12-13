@@ -6,6 +6,8 @@ import GrafttyProtocol
 struct WorktreePromptImageSet: Codable, Equatable, Sendable {
     let id: UUID
     let count: Int
+    // Existing image-only records have no file names.
+    private var fileNames: [String]?
 
     enum StagingError: LocalizedError {
         case invalid(String)
@@ -14,23 +16,26 @@ struct WorktreePromptImageSet: Codable, Equatable, Sendable {
         }
     }
 
-    static func validationError(_ images: [Data]) -> String? {
-        if let error = WorktreeAgentConfiguration.promptImageSizeError(images) { return error }
+    static func validationError(_ images: [Data], files: [WorktreePromptFile] = []) -> String? {
+        if let error = WorktreeAgentConfiguration.attachmentError(images: images, files: files) { return error }
         guard images.allSatisfy(isBoundedPNG) else {
             return "Prompt attachments must be valid PNG images."
         }
         return nil
     }
 
-    static func stage(_ images: [Data], in promptDirectory: URL) throws -> Self {
-        if let error = validationError(images) { throw StagingError.invalid(error) }
-        let set = Self(id: UUID(), count: images.count)
+    static func stage(_ images: [Data], files: [WorktreePromptFile] = [], in promptDirectory: URL) throws -> Self {
+        if let error = validationError(images, files: files) { throw StagingError.invalid(error) }
+        let set = Self(id: UUID(), count: images.count, fileNames: files.isEmpty ? nil : files.map(\.name))
         let directory = set.directory(in: promptDirectory)
         let manager = FileManager.default
         try manager.createDirectory(at: directory, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
         do {
-            for (file, data) in zip(set.files(in: promptDirectory), images) {
+            let urls = set.files(in: promptDirectory) + (try set.documents(in: promptDirectory))
+            for (file, data) in zip(urls, images + files.map(\.data)) {
+                try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: 0o700])
                 guard manager.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
                     throw CocoaError(.fileWriteUnknown)
                 }
@@ -40,6 +45,21 @@ struct WorktreePromptImageSet: Codable, Equatable, Sendable {
             throw error
         }
         return set
+    }
+
+    /// A separate directory per document preserves duplicate names without
+    /// allowing a document to replace an image or another attachment.
+    func documents(in promptDirectory: URL) throws -> [URL] {
+        let names = fileNames ?? []
+        guard (0...WorktreeAgentConfiguration.maximumPromptImageCount).contains(count),
+              names.count <= WorktreeAgentConfiguration.maximumPromptImageCount - count,
+              names.allSatisfy(WorktreePromptFile.validName) else {
+            throw StagingError.invalid("Invalid prompt attachments.")
+        }
+        let directory = directory(in: promptDirectory)
+        return names.enumerated().map { index, name in
+            directory.appendingPathComponent("file-\(index + 1)", isDirectory: true).appendingPathComponent(name)
+        }
     }
 
     func files(in promptDirectory: URL) -> [URL] {

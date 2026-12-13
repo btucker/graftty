@@ -28,7 +28,7 @@ public final class AgentChatModel {
         }
     }
     var hasAttachments: Bool { !draftDocuments.isEmpty || !draftImages.isEmpty }
-    var isPreparingAttachments = false
+    var attachmentPreparation = WorktreePromptPreparation()
     public var draft = "" {
         didSet {
             if !isFollowingTerminal, !draft.utf8.elementsEqual(oldValue.utf8) {
@@ -117,7 +117,7 @@ public final class AgentChatModel {
 
     private var hasSendableDraft: Bool {
         guard let snapshot, snapshot.endedReason == nil, !isSending else { return false }
-        guard connection != nil, !isPreparingAttachments,
+        guard connection != nil, !attachmentPreparation.isLoading,
               draftImages.isEmpty || snapshot.supportsImages == true,
               draftDocuments.isEmpty || snapshot.supportsDocuments == true else { return false }
         return hasAttachments || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

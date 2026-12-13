@@ -140,7 +140,9 @@ final class MobilePagedTerminalRenderer: PagedTerminalRenderer {
 
     func isAtHistoryTop(screen: UInt16, generation: UInt64) -> Bool {
         #if GRAFTTY_PAGED_HISTORY
-        session.nearHistoryTop(generation: generation, screen: screen, thresholdRows: 0)
+        // At the top of a tall pane the oldest row is on the history
+        // display, so the native viewport starts below it.
+        session.nearHistoryTop(generation: generation, screen: screen, thresholdRows: additionalHistoryRows())
         #else
         false
         #endif

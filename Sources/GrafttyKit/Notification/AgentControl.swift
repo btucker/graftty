@@ -175,7 +175,7 @@ public enum AgentControl {
         return agent.sessionInstructions
     }
 
-    public static func handle(_ request: AgentControlRequest, promptImages: [Data] = [],
+    public static func handle(_ request: AgentControlRequest, promptImages: [Data] = [], promptFiles: [WorktreePromptFile] = [],
                               platform: any ControlPlatform) async -> ResponseMessage {
         do {
             if request.action == .capability {
@@ -185,7 +185,7 @@ public enum AgentControl {
                 throw AgentControlError.unknownAgent
             }
             if request.action == .add {
-                return try await add(request, repoIndex: repoIndex, promptImages: promptImages, platform: platform)
+                return try await add(request, repoIndex: repoIndex, promptImages: promptImages, promptFiles: promptFiles, platform: platform)
             }
             let repoPath = platform.state.repos[repoIndex].path
             try? repairParentEndpoints(repoPath: repoPath, platform: platform)
@@ -328,7 +328,7 @@ public enum AgentControl {
         return worktree.splitTree.allLeaves.firstIndex(of: slot).map { $0 + 1 }
     }
 
-    private static func add(_ request: AgentControlRequest, repoIndex: Int, promptImages: [Data],
+    private static func add(_ request: AgentControlRequest, repoIndex: Int, promptImages: [Data], promptFiles: [WorktreePromptFile],
                             platform: any ControlPlatform) async throws -> ResponseMessage {
         guard let name = request.name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AgentControlError.invalidRequest
@@ -440,7 +440,7 @@ public enum AgentControl {
             agentRuntime: provider, agentPrompt: request.prompt, operationID: agent.launchOperationID,
             managedAgent: agent, selectTab: request.selectTab ?? false,
             existingBranchSource: request.existingBranchSource, sourcePaneSessionName: request.paneSessionName),
-            promptImages: promptImages, platform: platform.worktreeCreation)
+            promptImages: promptImages, promptFiles: promptFiles, platform: platform.worktreeCreation)
         guard case .worktreeCreate(let status) = response else {
             if let path = platform.state.repos.flatMap(\.worktrees).first(where: { $0.agents.contains { $0.id == agent.id } })?.path {
                 agent.paneSlotID = nil

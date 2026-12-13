@@ -7,6 +7,40 @@ import GrafttyProtocol
 struct ViewerAgentLaunchTests {
     private static let clipboardPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
 
+    @Test(arguments: [true, false])
+    func promptFilesReachTheAgentWithDistinctPrivatePaths(includeImage: Bool) async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let files = ["first", "second"].map { WorktreePromptFile(name: "my notes.txt", data: Data($0.utf8)) }
+        let images = includeImage ? [try #require(Data(base64Encoded: Self.clipboardPNG))] : []
+        var plan: CLIWorktreeCreationPlan?
+        platform.finishCreation = { plan = $0; return nil }
+        let result = await ViewerAgentLaunch.create(repository: "/repo", name: "files", branch: "files", existingSource: nil,
+            agent: .init(taskDescription: "Compare", promptImages: images, promptFiles: files),
+            platform: platform, configuredProvider: { .codex })
+        guard case .created(let path, _) = result else { Issue.record("Expected creation: \(result)"); return }
+        let agent = try #require(platform.state.worktree(forPath: path)?.agents.first)
+        let promptFile = try #require(WorktreeAgentLaunchCommand.recoveryPromptFiles(in: platform.agentPromptDirectory).first)
+        let prompt = try String(contentsOf: promptFile, encoding: .utf8)
+        let paths = prompt.components(separatedBy: "\n").filter { $0.hasSuffix("/my notes.txt") }
+        try #require(paths.count == files.count)
+        for (line, file) in zip(paths, files) {
+            let url = URL(fileURLWithPath: String(line.dropFirst(2)))
+            #expect(try Data(contentsOf: url) == file.data)
+            #expect(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == 0o600)
+        }
+        #expect(plan?.initialCommand?.contains("--image") == includeImage)
+        #expect(agent.summary().promptImageSet == nil)
+        let restored = try JSONDecoder().decode(ManagedAgent.self, from: JSONEncoder().encode(agent))
+        let retry = try WorktreeAgentLaunchCommand.prepare(agent: .codex, prompt: restored.initialPrompt,
+            exactCommand: nil, managedAgent: restored, promptDirectory: platform.agentPromptDirectory)
+        #expect(try String(contentsOf: #require(retry.promptFile), encoding: .utf8) == prompt)
+    }
+
+    @Test(arguments: ["", ".", "..", "../file", "a/b", "a\nb", "a\u{0}b"])
+    func rejectsInvalidPromptFileNames(name: String) {
+        #expect(WorktreeAgentConfiguration.attachmentError(images: [], files: [.init(name: name, data: Data())]) != nil)
+    }
+
     @Test("@spec GIT-5.34: When a worktree is created without an explicit shell command, the application shall launch exactly one primary agent using the selected provider or the owning host's default, with the optional description as its initial message.", arguments: [TeamHookRuntime.codex, .claude], [nil, "Fix the tests.\nKeep $(literal syntax).\n"] as [String?])
     func creationStartsOnePrimaryAgent(provider: TeamHookRuntime, prompt: String?) async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
