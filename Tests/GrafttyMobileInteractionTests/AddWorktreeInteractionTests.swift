@@ -121,9 +121,17 @@ final class AddWorktreeInteractionTests: XCTestCase {
         )
     }
 
-    /// @spec IOS-9.26: When a mobile Add Worktree host refresh temporarily removes the chosen checkout, the application shall keep the user's selection and draft, disable Create while the checkout is missing, and use that checkout when it returns.
+    /// @spec IOS-9.26: When a host refresh removes the chosen checkout or marks it offline in mobile Add Worktree, the application shall keep the selection and draft, disable Create while the checkout is unavailable, and use that checkout when it returns.
     func testHostSelectionSurvivesCheckoutRefresh() {
-        let app = launch("--refresh-studio")
+        checkHostRecovery("--refresh-studio")
+    }
+
+    func testCachedOfflineHostCannotCreate() {
+        checkHostRecovery("--offline-studio")
+    }
+
+    private func checkHostRecovery(_ scenario: String) {
+        let app = launch(scenario)
         enterName("studio-refresh", in: app)
         chooseHost("Studio Mac", in: app)
 
@@ -137,6 +145,7 @@ final class AddWorktreeInteractionTests: XCTestCase {
         let createButton = app.buttons["Create"]
         XCTAssertTrue(createButton.wait(for: \.isEnabled, toEqual: true, timeout: 5))
         XCTAssertTrue(picker.label.contains("Studio Mac") || picker.value as? String == "Studio Mac", app.debugDescription)
+        attach("Selected host after refresh", app: app)
         create(in: app)
         expectReceipt("Studio Mac | /studio/fieldnotes | studio-refresh | studio-refresh | new | none | default | none", in: app)
     }
@@ -203,6 +212,33 @@ final class AddWorktreeInteractionTests: XCTestCase {
         remove.tap()
         XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
         XCTAssertEqual(prompt.value as? String ?? "", "")
+    }
+
+    func testPastedFileUsesDocumentInsteadOfClipboardLabel() {
+        let app = launch("--prompt-paste", "--file-sidecar")
+        enterName("document", in: app)
+        _ = pasteIntoPrompt(in: app)
+        XCTAssertTrue(app.buttons["Remove Sketch.pdf"].waitForExistence(timeout: 5), app.debugDescription)
+        create(in: app)
+        expectReceipt("Desk Mac | /desk/fieldnotes | document | document | new | none | default | none | Sketch.pdf sample", in: app)
+    }
+
+    func testFilePasteSurvivesHostSwitch() {
+        let app = launch("--delayed-file")
+        enterName("switch", in: app)
+        let prompt = app.textViews["What do you want to do?"]
+        if !prompt.isHittable { app.swipeUp() }
+        prompt.tap()
+        app.buttons["Start file transfer"].tap()
+        let finish = app.buttons["Finish file transfer"]
+        XCTAssertTrue(finish.waitForExistence(timeout: 5))
+        if !hostPicker(in: app).isHittable { app.swipeDown() }
+        chooseHost("Studio Mac", in: app)
+        XCTAssertFalse(app.buttons["Create"].isEnabled)
+        finish.tap()
+        XCTAssertTrue(app.buttons["Create"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        create(in: app)
+        expectReceipt("Studio Mac | /studio/fieldnotes | switch | switch | new | none | default | none | Sketch.pdf sample", in: app)
     }
 
     func testPasteButtonUsesTheSameComposer() {

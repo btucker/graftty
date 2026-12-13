@@ -3024,7 +3024,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-9.25** When a user chooses a paired host that lacks the project in Add Worktree, the application shall preserve the draft on cancellation and use the confirmed checkout and selected agent for creation.
 
-**IOS-9.26** When a mobile Add Worktree host refresh temporarily removes the chosen checkout, the application shall keep the user's selection and draft, disable Create while the checkout is missing, and use that checkout when it returns.
+**IOS-9.26** When a host refresh removes the chosen checkout or marks it offline in mobile Add Worktree, the application shall keep the selection and draft, disable Create while the checkout is unavailable, and use that checkout when it returns.
 
 **IOS-9.27** When the user pastes text and images into the mobile Add Worktree prompt, the application shall insert the text at the selection, preserve line breaks, and attach the images in order for the first agent turn.
 

@@ -55,7 +55,7 @@ public struct AddWorktreeSheetView: View {
     @State private var branchMirrorsWorktree: Bool = true
     @State private var branchMode: BranchMode = .newBranch
     @State private var isSubmitting: Bool = false
-    @State private var isPreparingAttachments = false
+    @State private var promptPreparation = WorktreePromptPreparation()
     @State private var promptPasteTarget = WorktreePromptEditor.PasteTarget()
     @State private var submissionTask: Task<Void, Never>?
     @State private var profileSourceID: String?
@@ -106,7 +106,9 @@ public struct AddWorktreeSheetView: View {
         return routes.filter { $0.host.id != prepared.route.host.id ||
             ($0.choice.setupHost == nil && $0.repositoryID != prepared.route.repositoryID) } + [prepared.route]
     }
-    private var selectedRoute: Route? { routes.first { $0.id == selectedChoice?.id } }
+    private var selectedRoute: Route? {
+        routes.first { $0.id == selectedChoice?.id && $0.choice.isSelectable && $0.choice.setupHost == nil }
+    }
 
     /// Opening the sheet only dials a cached host when every host needs reconnection.
     private func chooseDefaultRoute() {
@@ -115,7 +117,8 @@ public struct AddWorktreeSheetView: View {
     }
 
     private func selectRoute(_ routeID: String?) {
-        guard selectedChoice?.id != routeID, let route = routes.first(where: { $0.id == routeID }) else { return }
+        guard selectedChoice?.id != routeID, let route = routes.first(where: { $0.id == routeID }),
+              route.choice.isSelectable else { return }
         focusedField = nil
         if route.choice.setupHost != nil {
             setupRoute = route
@@ -243,7 +246,7 @@ public struct AddWorktreeSheetView: View {
                         })
                 }
             }
-            .onDisappear { submissionTask?.cancel() }
+            .onDisappear { submissionTask?.cancel(); promptPreparation.cancel() }
         }
     }
 
@@ -280,15 +283,14 @@ public struct AddWorktreeSheetView: View {
         if AddWorktreeHostChoice.showsRow(choices) || (selectedChoice != nil && selectedRoute == nil) {
             Section("Host") {
                 Picker("Host", selection: Binding(get: { selectedChoice?.id }, set: selectRoute)) {
-                    if selectedRoute == nil {
-                        if let selectedChoice {
-                            Text("\(selectedChoice.host) · Unavailable").tag(Optional(selectedChoice.id)).selectionDisabled(true)
-                        } else {
-                            Text("Choose a host").tag(String?.none)
-                        }
+                    if let selectedChoice, !choices.contains(where: { $0.id == selectedChoice.id }) {
+                        Text("\(selectedChoice.host) · Unavailable").tag(Optional(selectedChoice.id)).selectionDisabled(true)
+                    } else if selectedChoice == nil {
+                        Text("Choose a host").tag(String?.none)
                     }
                     ForEach(choices) { choice in
-                        Text(choice.label).tag(Optional(choice.id)).selectionDisabled(!choice.isSelectable)
+                        Text(choice.isSelectable ? choice.label : "\(choice.label) · Unavailable")
+                            .tag(Optional(choice.id)).selectionDisabled(!choice.isSelectable)
                     }
                 }
                 .pickerStyle(.menu)
@@ -369,7 +371,7 @@ public struct AddWorktreeSheetView: View {
             if let profileError { Text(profileError).foregroundStyle(.red) }
         }
         Section {
-            WorktreePromptImages(images: $agent.promptImages, files: $agent.promptFiles, isLoading: $isPreparingAttachments,
+            WorktreePromptImages(images: $agent.promptImages, files: $agent.promptFiles, preparation: $promptPreparation,
                                  pasteIntoEditor: promptPasteTarget.paste) { attach in
                 WorktreePromptEditor(text: $agent.taskDescription, pasteTarget: promptPasteTarget, attach: attach)
                     .frame(minHeight: 100)
@@ -391,7 +393,7 @@ public struct AddWorktreeSheetView: View {
     }
 
     private var canSubmit: Bool {
-        guard !isSubmitting, !isPreparingAttachments, case .loaded = reposState else { return false }
+        guard !isSubmitting, !promptPreparation.isLoading, case .loaded = reposState else { return false }
         return WorktreeNameSuggestion.canSubmit(
             worktreeName: worktreeName, branchName: branchName, existing: branchMode == .existing
         )

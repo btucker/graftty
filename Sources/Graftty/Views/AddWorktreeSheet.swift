@@ -28,7 +28,7 @@ struct AddWorktreeSheet: View {
     @State private var setupChoice: AddWorktreeHostChoice?
     @State private var controller: AddWorktreeFormController
     @State private var isSubmitting: Bool = false
-    @State private var isPreparingImages = false
+    @State private var promptPreparation = WorktreePromptPreparation()
     @State private var isPullingDefaultBranch: Bool = false
     @State private var defaultBranchOfferDismissed: Bool = false
     @State private var errorMessage: String?
@@ -111,7 +111,7 @@ struct AddWorktreeSheet: View {
                             }
                         }
                         .labelsHidden()
-                        .disabled(isSubmitting || isPreparingImages || isLoadingHost)
+                        .disabled(isSubmitting || promptPreparation.isLoading || isLoadingHost)
                         if isLoadingHost {
                             ProgressView().controlSize(.small)
                                 .accessibilityLabel("Loading branches")
@@ -204,7 +204,7 @@ struct AddWorktreeSheet: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text("What do you want to do?").foregroundStyle(.secondary)
-                WorktreePromptImages(images: $controller.agent.promptImages, isLoading: $isPreparingImages) {
+                WorktreePromptImages(images: $controller.agent.promptImages, preparation: $promptPreparation) {
                     TextEditor(text: $controller.agent.taskDescription)
                         .focused($taskFieldFocused)
                         .font(.body)
@@ -232,7 +232,7 @@ struct AddWorktreeSheet: View {
                             defaultBranchOfferDismissed = true
                             startSubmission()
                         }
-                        .disabled(isPullingDefaultBranch || isSubmitting || isPreparingImages || !controller.canSubmit
+                        .disabled(isPullingDefaultBranch || isSubmitting || promptPreparation.isLoading || !controller.canSubmit
                                   || isLoadingHost)
                     }
                 }
@@ -267,7 +267,7 @@ struct AddWorktreeSheet: View {
                     }
                 }
                 .keyboardShortcut(.return, modifiers: taskFieldFocused ? .command : [])
-                .disabled(hostContext?.selectedID == "" || !controller.canSubmit || isSubmitting || isPreparingImages
+                .disabled(hostContext?.selectedID == "" || !controller.canSubmit || isSubmitting || promptPreparation.isLoading
                           || isPullingDefaultBranch || shouldOfferDefaultBranchPull || isLoadingHost)
             }
         }
@@ -285,7 +285,7 @@ struct AddWorktreeSheet: View {
                     })
             }
         }
-        .onDisappear { submissionTask?.cancel() }
+        .onDisappear { submissionTask?.cancel(); promptPreparation.cancel() }
         .onAppear {
             worktreeFieldFocused = true
             if !initialWorktreeName.isEmpty {
@@ -297,7 +297,7 @@ struct AddWorktreeSheet: View {
     }
 
     private func startSubmission() {
-        guard hostContext?.selectedID != "", controller.canSubmit, !isSubmitting, !isPreparingImages, !isLoadingHost,
+        guard hostContext?.selectedID != "", controller.canSubmit, !isSubmitting, !promptPreparation.isLoading, !isLoadingHost,
               !isPullingDefaultBranch, !shouldOfferDefaultBranchPull else { return }
         errorMessage = nil
         isSubmitting = true
