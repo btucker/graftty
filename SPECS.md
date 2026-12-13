@@ -3116,6 +3116,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-11.38** While file and image uploads are in flight, the host shall reserve their declared byte counts against one shared budget until the corresponding buffers are released.
 
+**IOS-11.39** When sending or receiving a paste chunk, the application shall use a typed JSON envelope compatible with the existing file and image upload format.
+
 ### IOS-12.x
 
 **IOS-12.1** When graftty open offers a regular file, the application shall retain a bounded temporary snapshot scoped to the caller's worktree and allow paired clients to retrieve only that offered snapshot in bounded chunks.
@@ -4856,6 +4858,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-28.30** When applying Git author configuration to a remote checkout, the application shall reject author names and email addresses that begin with a hyphen.
 
+**REMOTE-28.31** When the user types or resizes an idle clone terminal, the application shall wake the next poll without overlapping terminal requests.
+
 ### REMOTE-29.x — AWS Spot evacuation
 
 **REMOTE-29.1** When configuring AWS compute, the application shall support Spot instances in the initial AWS provider implementation.
@@ -5267,6 +5271,24 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-36.22** When TailcatHostDialer sends Wake-on-LAN packets before dialing, it shall bypass cached warm peers and apply progressive per-attempt dial timeouts across Wake-on-LAN retries.
 
 **REMOTE-36.23** When CompressedFrameCodec encodes and decodes frames on a channel, it shall reuse per-channel deflate and inflate z_stream instances across frames, operate directly on ByteBuffers, and fast-bypass deflate for payloads starting with pre-compressed binary magic headers.
+
+**REMOTE-36.24** When opening chat v2, the viewer shall send its read-only open request with subsystem selection and retain the first live update even if the snapshot arrives immediately.
+
+**REMOTE-36.25** When copying between paired file endpoints, the CLI shall overlap one next read with the pending append and commit only after the last acknowledgement.
+
+**REMOTE-36.26** When the headless runtime changes pane state, the feed shall coalesce a burst into one refresh for legacy and v3 viewers without waiting for a polling tick.
+
+**REMOTE-36.27** When adaptive terminal pacing is enabled, the viewer shall allow for the measured SSH round trip and credit batching without exceeding the negotiated window.
+
+**REMOTE-36.28** While copying project history between paired hosts, the application shall read ahead one chunk while awaiting the previous append and report progress only for acknowledged bytes.
+
+**REMOTE-36.29** While receiving chat replies, the viewer shall queue a bounded number of bytes and frames for ordered decoding off the SSH event loop and drain accepted frames before a peer close.
+
+**REMOTE-36.30** When pane state changes during the first v3 subscription, the headless runner shall publish the change after the initial snapshot without waiting for a polling tick.
+
+**REMOTE-36.31** If a destination rejects an append, then the transfer shall drain the outstanding read without cancelling the shared source channel.
+
+**REMOTE-36.32** If an SSH subsystem accepts selection but its pipelined initial frame stalls, then the client shall enforce a write deadline and close the child channel.
 
 ### REMOTE-37.x
 

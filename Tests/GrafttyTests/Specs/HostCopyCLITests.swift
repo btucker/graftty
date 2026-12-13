@@ -30,6 +30,7 @@ struct HostCopyCLITests {
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
             sessions[peer.id] = HostFileSessions(baseDirectory: home.path)
         }
+        let endpoints = sessions
         let name = "artifact: data.bin"
         let source = root.appendingPathComponent(name), result = root.appendingPathComponent("result")
         let bytes = Data((0..<(HostFileRequest.chunkSize * 2 + 31)).map { UInt8(truncatingIfNeeded: $0) })
@@ -40,7 +41,7 @@ struct HostCopyCLITests {
                 let frame = try JSONEncoder().encode(request)
                 #expect(frame.count < 1 << 20)
                 guard case let .hostFile(host, action) = try JSONDecoder().decode(NotificationMessage.self, from: frame),
-                      let receiver = sessions[host] else { throw HostFileError("Unexpected host") }
+                      let receiver = endpoints[host] else { throw HostFileError("Unexpected host") }
                 let reply = ResponseMessage.hostFile(try await receiver.handle(action))
                 return try JSONDecoder().decode(ResponseMessage.self, from: JSONEncoder().encode(reply))
             }
@@ -69,7 +70,7 @@ struct HostCopyCLITests {
     @Test func cancelledSourceOpenClosesWithoutOpeningDestination() async throws {
         let id = UUID()
         let operation = Task {
-            var closed = false
+            let (closed, signal) = AsyncStream<Void>.makeStream()
             do {
                 try await HostCopy.copy(source: "source", destination: "dest", read: { request in
                     if case .openSource = request {
@@ -77,7 +78,7 @@ struct HostCopyCLITests {
                         return .source(id, size: 1)
                     }
                     #expect(request == .close(id))
-                    closed = true
+                    signal.yield()
                     return .ok
                 }, write: { _ in
                     Issue.record("Cancelled copy contacted the destination")
@@ -85,7 +86,9 @@ struct HostCopyCLITests {
                 })
                 Issue.record("Expected cancellation")
             } catch is CancellationError {}
-            #expect(closed)
+            signal.finish()
+            var iterator = closed.makeAsyncIterator()
+            #expect(await iterator.next() != nil)
         }
         try await operation.value
     }
@@ -127,5 +130,36 @@ struct HostCopyCLITests {
         try await HostCopy.copy(source: "source", destination: "output", read: { try await files.handle($0) },
                                 write: { try await files.handle($0) })
         #expect(try Data(contentsOf: output).isEmpty)
+    }
+
+    @Test("@spec REMOTE-36.25: When copying between paired file endpoints, the CLI shall overlap one next read with the pending append and commit only after the last acknowledgement.", .timeLimit(.minutes(1)))
+    func overlapsReadButSerializesAppends() async throws {
+        let input = UUID(), output = UUID()
+        let (events, signal) = AsyncStream<Void>.makeStream()
+        var writes = [Int64]()
+        try await HostCopy.copy(source: "a", destination: "b", read: { request in
+            switch request {
+            case .openSource: return .source(input, size: 3)
+            case .read(input, 0): return .bytes(Data([1]))
+            case .read(input, 1):
+                signal.yield()
+                return .bytes(Data([2, 3]))
+            case .close(input): return .ok
+            default: throw HostFileError("Unexpected read")
+            }
+        }, write: { request in
+            switch request {
+            case .openDestination: return .destination(output)
+            case .append(output, 0, Data([1])):
+                var iterator = events.makeAsyncIterator()
+                #expect(await iterator.next() != nil)
+                writes.append(0)
+            case .append(output, 1, Data([2, 3])): writes.append(1)
+            case .commit(output): #expect(writes == [0, 1])
+            default: throw HostFileError("Unexpected write")
+            }
+            return .ok
+        })
+        #expect(writes == [0, 1])
     }
 }

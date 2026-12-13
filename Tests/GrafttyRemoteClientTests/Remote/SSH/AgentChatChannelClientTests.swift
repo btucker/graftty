@@ -18,10 +18,12 @@ struct AgentChatChannelClientTests {
         private var _received: [AgentChatClientMessage] = []
         private var channels: [Channel] = []
         var refusesSubsystem = false
+        var requirePipelinedOpen = false
         var unavailable: String?
         var result: AgentChatSubmissionResult = .accepted
         /// Close the channel when a submission arrives, before any reply.
         var dropsOnSubmit = false
+        var closesAfterReply = false
         var snapshot = AgentChatSnapshot(binding: AgentChatChannelClientTests.binding)
 
         var received: [AgentChatClientMessage] { lock.withLock { _received } }
@@ -31,6 +33,7 @@ struct AgentChatChannelClientTests {
             try pipeline.addHandler(SSHChannelDataCodec())
             try pipeline.addHandler(LengthPrefixedFraming.makeFrameDecoder())
             try pipeline.addHandler(LengthPrefixedFraming.makeFramePrepender())
+            if requirePipelinedOpen { try pipeline.addHandler(CompressedFrameCodec()) }
             try pipeline.addHandler(Handler(host: self))
         }
 
@@ -60,6 +63,7 @@ struct AgentChatChannelClientTests {
                     channel.close(promise: nil)
                 } else {
                     write(.submitted(submissionID: submission.submissionID, result: result), on: channel)
+                    if closesAfterReply { channel.close(promise: nil) }
                 }
             case .answer(_, let requestID, _):
                 write(.answered(requestID: requestID, accepted: true), on: channel)
@@ -75,6 +79,12 @@ struct AgentChatChannelClientTests {
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
             let bytes = Data(unwrapInboundIn(data).readableBytesView)
             guard let message = try? JSONDecoder().decode(AgentChatClientMessage.self, from: bytes) else { return }
+            if host.requirePipelinedOpen, case .open = message {
+                context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil)
+                host.handle(message, on: context.channel)
+                host.push(.init(sequence: 1, event: .turnState(.active)))
+                return
+            }
             host.handle(message, on: context.channel)
         }
 
@@ -82,6 +92,10 @@ struct AgentChatChannelClientTests {
             guard let request = event as? SSHChannelRequestEvent.SubsystemRequest else {
                 context.fireUserInboundEventTriggered(event)
                 return
+            }
+            if host.requirePipelinedOpen {
+                #expect(request.subsystem == SSHChannelTypeNames.agentChatV2)
+                return // Withhold success until the initial frame arrives.
             }
             // This mock speaks uncompressed agent-chat v1; reject unknown/v2 subsystems
             // just like a pre-v2 host so the client exercises its v2->v1 fallback.
@@ -149,6 +163,21 @@ struct AgentChatChannelClientTests {
 
         #expect(await connection.answer(Self.binding, "r1", .accept))
         #expect(host.received.last == .answer(binding: Self.binding, requestID: "r1", decision: .accept))
+        await link.close()
+    }
+
+    @Test func finalAcknowledgementPrecedesPeerClose() async throws {
+        let host = Host()
+        host.closesAfterReply = true
+        let (link, connection) = try await connect(host)
+        guard case .attached(_, let updates) = await connection.open() else {
+            Issue.record("Expected an attached conversation")
+            await link.close()
+            return
+        }
+        #expect(await connection.submit(submission("hello")) == .accepted)
+        var iterator = updates.makeAsyncIterator()
+        #expect(await iterator.next() == nil)
         await link.close()
     }
 
@@ -221,5 +250,41 @@ struct AgentChatChannelClientTests {
         #expect(await connection.submit(submission("hello")) == .rejected(.unavailable))
         #expect(host.received.count == 1)
         await link.close()
+    }
+
+    @Test("@spec REMOTE-36.24: When opening chat v2, the viewer shall send its read-only open request with subsystem selection and retain the first live update even if the snapshot arrives immediately.")
+    func pipelinesOpenAndRetainsEarlyUpdate() async throws {
+        let host = Host()
+        host.requirePipelinedOpen = true
+        let link = try await InMemorySSHLink.make(serverChild: { try host.install($0) })
+        let client = AgentChatChannelClient(parentChannel: link.client, parentHandler: link.clientHandler)
+        let resume = AgentChatResumeCursor(binding: Self.binding, sinceSequence: 12, sessionToken: "resume-token")
+        let feed = await client.open(worktreePath: "/repo/wt", agentID: "codex-1", resume: resume)
+        if case .attached(let snapshot, let updates) = feed {
+            #expect(snapshot == host.snapshot)
+            var iterator = updates.makeAsyncIterator()
+            #expect(await iterator.next() == .init(sequence: 1, event: .turnState(.active)))
+        } else {
+            Issue.record("The host awaited the opening frame before acknowledging chat v2")
+        }
+        #expect(host.received == [.open(worktreePath: "/repo/wt", agentID: "codex-1",
+                                        features: ["terminalDraft"], sinceSequence: 12,
+                                        binding: Self.binding, sessionToken: "resume-token")])
+        client.close()
+        await link.close()
+    }
+
+    @Test("@spec REMOTE-36.29: While receiving chat replies, the viewer shall queue a bounded number of bytes and frames for ordered decoding off the SSH event loop and drain accepted frames before a peer close.")
+    func boundsAndDrainsFramesInOrder() async {
+        let inbox = ChatFrameInbox(maximumBytes: 4, maximumFrames: 2)
+        #expect(inbox.enqueue(Data([1, 2])))
+        #expect(!inbox.enqueue(Data([3, 4, 5])))
+        #expect(inbox.enqueue(Data([3])))
+        #expect(!inbox.enqueue(Data([4])))
+        inbox.finish()
+        var received = [Data]()
+        await inbox.drain { received.append($0) }
+        #expect(received == [Data([1, 2]), Data([3])])
+        #expect(!inbox.enqueue(Data([5])))
     }
 }

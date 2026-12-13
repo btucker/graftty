@@ -53,7 +53,7 @@ struct HostCopy: AsyncParsableCommand {
         }
     }
 
-    typealias Send = (HostFileRequest) async throws -> HostFileReply
+    typealias Send = @Sendable (HostFileRequest) async throws -> HostFileReply
 
     func run() async throws {
         try await withCLIInterruptCancellation {
@@ -61,7 +61,7 @@ struct HostCopy: AsyncParsableCommand {
         }
     }
 
-    func run(hosts: [RemoteMacConnectionSummary], send: @escaping (NotificationMessage) async throws -> ResponseMessage) async throws {
+    func run(hosts: [RemoteMacConnectionSummary], send: @escaping @Sendable (NotificationMessage) async throws -> ResponseMessage) async throws {
         let from = try Operand(source), to = try Operand(destination)
         let local = HostFileSessions(baseDirectory: FileManager.default.currentDirectoryPath)
 
@@ -80,7 +80,7 @@ struct HostCopy: AsyncParsableCommand {
         try await Self.copy(source: from.path, destination: to.path, read: endpoint(from), write: endpoint(to))
     }
 
-    static func copy(source: String, destination: String, read: Send, write: Send) async throws {
+    static func copy(source: String, destination: String, read: Send, write: (HostFileRequest) async throws -> HostFileReply) async throws {
         let unexpected = HostFileError("Invalid file transfer reply.")
         try Task.checkCancellation()
         guard case let .source(input, size) = try await read(.openSource(path: source)), size >= 0 else { throw unexpected }
@@ -91,14 +91,11 @@ struct HostCopy: AsyncParsableCommand {
                 throw unexpected
             }
             do {
-                var offset: Int64 = 0
-                while offset < size {
-                    try Task.checkCancellation()
-                    guard case let .bytes(bytes) = try await read(.read(input, offset: offset)),
-                          !bytes.isEmpty, bytes.count <= HostFileRequest.chunkSize, Int64(bytes.count) <= size - offset else { throw unexpected }
-                    try Task.checkCancellation()
+                try await transferChunks(size: size, limit: HostFileRequest.chunkSize, invalidChunk: unexpected) { offset in
+                    guard case let .bytes(bytes) = try await read(.read(input, offset: offset)) else { throw unexpected }
+                    return bytes
+                } append: { offset, bytes in
                     guard try await write(.append(output, offset: offset, bytes: bytes)) == .ok else { throw unexpected }
-                    offset += Int64(bytes.count)
                 }
                 try Task.checkCancellation()
                 guard try await write(.commit(output)) == .ok else { throw unexpected }

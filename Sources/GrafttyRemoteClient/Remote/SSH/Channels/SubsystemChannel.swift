@@ -92,7 +92,7 @@ final class SubsystemChannel: @unchecked Sendable {
         /// Resolve on the peer's ChannelSuccess. ChannelFailure throws
         /// `SubsystemErrors.rejected`; no reply within `timeout` closes the
         /// channel and throws `SubsystemErrors.timedOut`.
-        case acknowledged(timeout: Duration)
+        case acknowledged(timeout: Duration, initialFrame: Data? = nil)
     }
 
     private enum State {
@@ -215,11 +215,11 @@ final class SubsystemChannel: @unchecked Sendable {
                 try await child.triggerUserOutboundEvent(
                     SSHChannelRequestEvent.SubsystemRequest(subsystem: subsystem, wantReply: wantReply)
                 ).get()
-            case .acknowledged(let timeout):
+            case .acknowledged(let timeout, let initialFrame):
                 guard let waiter else { preconditionFailure("acknowledged open without a waiter") }
                 try await requestSubsystem(
                     subsystem, on: child, waiter: waiter,
-                    timeout: timeout, timeoutError: errors.timedOut
+                    timeout: timeout, timeoutError: errors.timedOut, initialFrame: initialFrame
                 )
             }
         } catch {

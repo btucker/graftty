@@ -1,3 +1,4 @@
+import Foundation
 import NIOCore
 import NIOSSH
 
@@ -41,16 +42,34 @@ func requestSubsystem(
     on child: Channel,
     waiter: SSHSubsystemReplyWaiter,
     timeout: Duration,
-    timeoutError: any Error
+    timeoutError: any Error,
+    initialFrame: Data? = nil
 ) async throws {
+    // For read-only opening frames, send both in the same event-loop turn.
+    // Always inspect the ACK first so a refusal wins over a racing write
+    // failure and the caller can select a compatible subsystem.
+    let write = initialFrame.map { _ in SSHReplyWaiter<Void>() }
     try await waiter.wait(
         timeout: timeout,
         timeoutError: timeoutError,
         onAbort: { child.close(promise: nil) },
         start: {
-            child.triggerUserOutboundEvent(SSHChannelRequestEvent.SubsystemRequest(
-                subsystem: subsystem, wantReply: true
-            )).whenFailure { waiter.finish(.failure($0)) }
+            let request = SSHChannelRequestEvent.SubsystemRequest(subsystem: subsystem, wantReply: true)
+            guard let initialFrame, let write else {
+                child.triggerUserOutboundEvent(request).whenFailure { waiter.finish(.failure($0)) }
+                return
+            }
+            child.eventLoop.execute {
+                child.triggerUserOutboundEvent(request).whenFailure { waiter.finish(.failure($0)) }
+                child.writeAndFlush(child.allocator.buffer(bytes: initialFrame)).whenComplete { write.finish($0) }
+            }
         }
+    )
+    // The peer can acknowledge selection while its data window is stalled.
+    try await write?.wait(
+        timeout: timeout,
+        timeoutError: timeoutError,
+        onAbort: { child.close(promise: nil) },
+        start: {}
     )
 }
