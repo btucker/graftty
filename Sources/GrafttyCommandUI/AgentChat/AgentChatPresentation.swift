@@ -32,7 +32,7 @@ enum AgentChatPresentation {
             guard let last = snapshot.items.last, last.id == id else { return nil }
             var updated = rows
             if let previous = rows.last, previous.id == id, !previous.isActivity, last.kind == .agent {
-                updated[updated.count - 1] = Row(items: [last], isActivity: false, turn: previous.turn, isWhy: previous.isWhy)
+                updated[updated.count - 1] = Row(items: [last], isActivity: false, turn: previous.turn)
             } else {
                 // Reconsider the preceding work and any short narration now bracketed by work.
                 let suffix = rows.suffix(3)
@@ -40,7 +40,7 @@ enum AgentChatPresentation {
                 let count = suffix.reduce(appended ? 1 : 0) { $0 + $1.items.count }
                 updated.removeLast(suffix.count)
                 updated += AgentChatPresentation.rows(Array(snapshot.items.suffix(count)),
-                    worktreePath: worktreePath, initialTurn: updated.last?.turn, initialWhy: updated.last?.isWhy == true)
+                    worktreePath: worktreePath, initialTurn: updated.last?.turn)
             }
             return Transcript(rows: updated, sequence: snapshot.sequence, worktreePath: worktreePath)
         }
@@ -50,19 +50,15 @@ enum AgentChatPresentation {
         var id: String { items[0].id }
         let items: [AgentChatItem]
         let turn: String?
-        // Retain internal rows for incremental indexing and terminal history.
-        // They are shown by the depth stack, outside the normal conversation.
-        let isWhy: Bool
         let isActivity: Bool
         /// Precomputed factual summary so historical collapsed rows skip string
         /// work while later replies stream.
         let summary: String
         let steps: [AgentChatItem]
 
-        init(items: [AgentChatItem], isActivity: Bool, worktreePath: String? = nil, turn: String? = nil, isWhy: Bool = false) {
+        init(items: [AgentChatItem], isActivity: Bool, worktreePath: String? = nil, turn: String? = nil) {
             self.items = items
             self.turn = turn
-            self.isWhy = isWhy
             self.isActivity = isActivity
             steps = isActivity ? Self.displaySteps(items, worktreePath: worktreePath) : []
             summary = isActivity ? Self.makeSummary(for: steps) : ""
@@ -118,7 +114,6 @@ enum AgentChatPresentation {
         }
 
         func liveLabel(in snapshot: AgentChatSnapshot) -> String? {
-            if isWhy { return nil }
             if let current = currentStep(in: snapshot) {
                 if current.kind == .reasoning { return "Thinking…" }
                 return steps.first { $0.id == current.id }?.text
@@ -295,14 +290,13 @@ enum AgentChatPresentation {
         return path
     }
 
-    static func rows(_ items: [AgentChatItem], worktreePath: String? = nil, initialTurn: String? = nil, initialWhy: Bool = false) -> [Row] {
+    static func rows(_ items: [AgentChatItem], worktreePath: String? = nil, initialTurn: String? = nil) -> [Row] {
         var rows: [Row] = []
         var group: [AgentChatItem] = []
         var turn = initialTurn
-        var isWhy = initialWhy
         func flush() {
             if !group.isEmpty {
-                rows.append(Row(items: group, isActivity: true, worktreePath: worktreePath, turn: turn, isWhy: isWhy))
+                rows.append(Row(items: group, isActivity: true, worktreePath: worktreePath, turn: turn))
                 group.removeAll(keepingCapacity: true)
             }
         }
@@ -311,9 +305,7 @@ enum AgentChatPresentation {
             if item.kind == .user {
                 flush()
                 turn = item.turnID ?? item.id
-                isWhy = AgentChatWhy.requestID(in: item.text) != nil
             } else if let explicit = item.turnID {
-                if turn != explicit { isWhy = false }
                 turn = explicit
             }
             // A user or notice always ends the group, including on providers with no turn IDs.
@@ -326,7 +318,7 @@ enum AgentChatPresentation {
                 group.append(item)
             } else {
                 flush()
-                rows.append(Row(items: [item], isActivity: false, turn: turn, isWhy: isWhy))
+                rows.append(Row(items: [item], isActivity: false, turn: turn))
             }
         }
         flush()
@@ -347,12 +339,13 @@ enum AgentChatPresentation {
 enum AgentChatMarkdown {
     struct Block {
         enum Kind: Equatable {
-            case paragraph, heading(Int), bullet, numbered(Int), listContinuation, quote, code(String?), table
+            case image, document, paragraph, heading(Int), bullet, numbered(Int), listContinuation, quote, code(String?), table
         }
         var text: AttributedString
         let kind: Kind
         let depth: Int
         var tableRows: [[AttributedString]] = []
+        var resource: URL?
     }
 
     static func blocks(_ source: String) -> [Block] {
@@ -372,7 +365,7 @@ enum AgentChatMarkdown {
         var result: [Block] = []
         var markedItems: Set<Int> = []
         var tableID: Int?
-        for (intent, range) in parsed.runs[\.presentationIntent] {
+        for (intent, image, range) in parsed.runs[\.presentationIntent, \.imageURL] {
             let components = intent?.components ?? []
             var text = AttributedString(parsed[range])
             text.presentationIntent = nil
@@ -413,6 +406,19 @@ enum AgentChatMarkdown {
                     kind = list?.kind == .orderedList ? .numbered(ordinal) : .bullet
                 } else {
                     kind = .listContinuation
+                }
+            }
+            // Use parsed intents so fenced examples never load as resources.
+            if kind == .paragraph, let url = image ?? text.link,
+               url.scheme?.lowercased() == "https", url.host != nil {
+                let isDocument = ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "txt", "md", "rtf"]
+                    .contains(url.pathExtension.lowercased())
+                if image != nil || isDocument {
+                    let label = String(text.characters)
+                    let title = label.isEmpty || label == "\u{fffc}" ? url.lastPathComponent : label
+                    result.append(Block(text: AttributedString(title), kind: image == nil ? .document : .image,
+                                        depth: 0, resource: url))
+                    continue
                 }
             }
             result.append(Block(text: text, kind: kind, depth: max(0, listDepth - 1)))

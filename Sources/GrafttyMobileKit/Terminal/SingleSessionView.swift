@@ -6,7 +6,7 @@ import GrafttyCommandUI
 import SwiftUI
 
 /// Let SwiftUI build each large part of the terminal in a separate body pass.
-/// In debug builds, composing the panel, chrome and session modifiers inline
+/// In debug builds, composing the viewport, chrome and session modifiers inline
 /// keeps their temporary values on the stack together, exceeding the iPhone's
 /// main-thread stack during navigation. Store only the builder between passes.
 private struct SessionLayer<Content: View>: View {
@@ -116,14 +116,13 @@ struct SingleSessionView: View {
     private let embeddedPaneBanner: AnyView?
     /// The iPad workspace's Chat or Terminal choice for this tab.
     private let embeddedShowsChat: Bool
-    private let onEmbeddedShowChat: (String) -> Void
-    private let onEmbeddedShowTerminal: (String) -> Void
+    private let onEmbeddedShowTerminal: () -> Void
     /// The iPad workspace's model for this tab, which outlives a tab change.
-    private let embeddedChatModels: AgentChatModelStore<String>?
+    private let embeddedChatModel: AgentChatModel?
     /// The iPhone's choice for this tab, mirrored from `MobileChatViewChoice`.
     @State private var compactShowsChat = false
     /// Kept while Terminal shows, so the draft is here on the way back.
-    @State private var chatModels = AgentChatModelStore<String>()
+    @State private var chatModel = AgentChatModel()
     /// Fired from the terminal's UIKit touch observer before focus/input is
     /// attempted, allowing the split tree to select this leaf first.
     let onPaneInteraction: (() -> Void)?
@@ -262,9 +261,8 @@ struct SingleSessionView: View {
         embeddedPaneHeader: AnyView? = nil,
         embeddedPaneBanner: AnyView? = nil,
         embeddedShowsChat: Bool = false,
-        onEmbeddedShowTerminal: @escaping (String) -> Void = { _ in },
-        onEmbeddedShowChat: @escaping (String) -> Void = { _ in },
-        embeddedChatModels: AgentChatModelStore<String>? = nil,
+        onEmbeddedShowTerminal: @escaping () -> Void = {},
+        embeddedChatModel: AgentChatModel? = nil,
         isTerminalSheet: Bool = false,
         onPaneInteraction: (() -> Void)? = nil,
         onBackToWorktrees: (() -> Void)? = nil,
@@ -292,8 +290,7 @@ struct SingleSessionView: View {
         self.embeddedPaneBanner = embeddedPaneBanner
         self.embeddedShowsChat = embeddedShowsChat
         self.onEmbeddedShowTerminal = onEmbeddedShowTerminal
-        self.onEmbeddedShowChat = onEmbeddedShowChat
-        self.embeddedChatModels = embeddedChatModels
+        self.embeddedChatModel = embeddedChatModel
         self._compactShowsChat = State(initialValue: step.worktreePath.map {
             MobileChatViewChoice.showsChat(hostID: step.host.id, worktreePath: $0, sessionName: step.sessionName)
         } ?? false)
@@ -313,7 +310,12 @@ struct SingleSessionView: View {
     }
 
     var body: some View {
-        SessionLayer { workspace }
+        ZStack {
+            // Terminal theme background also fills keyboard transitions.
+            // Content reserves keyboard clearance independently.
+            terminalBackground
+            SessionLayer { sessionView }
+        }
         // IPAD-2.26: explicit padding is the only keyboard avoidance. Without
         // this, SwiftUI also avoids the keyboard and the UIKit terminal
         // expands back into the keyboard safe area.
@@ -365,22 +367,6 @@ struct SingleSessionView: View {
         )) { Button("OK") { terminalBrowserError = nil } } message: { Text(terminalBrowserError ?? "") }
         .background {
             ViewAttachmentObserver(didDetach: detachSession).frame(width: 0, height: 0)
-        }
-    }
-
-    private var workspace: some View {
-        let session = SessionLayer { sessionView }
-        return ZStack {
-            // Terminal theme background also fills keyboard transitions.
-            // Content reserves keyboard clearance independently.
-            terminalBackground
-            if !isEmbeddedPane, !isTerminalSheet, let path = step.worktreePath {
-                MobileWorktreePanel(host: step.host, worktreePath: path, context: paneWorktreeContext,
-                    models: chatModels, theme: terminalTheme, target: showsChat ? chatAgent?.id : nil,
-                    ownedSession: client?.isOwner == true ? step.sessionName : nil,
-                    focusAgent: focusAgent, content: session)
-                    .id(ResourceOfferPolls.key(hostID: step.host.id, worktree: path))
-            } else { session }
         }
     }
 
@@ -543,29 +529,6 @@ struct SingleSessionView: View {
         }
     }
 
-    private func focusAgent(_ id: String) {
-        guard let path = step.worktreePath,
-              let session = paneWorktree?.agents?.first(where: { $0.id == id })?.presentationSessionName else { return }
-        if isEmbeddedPane { onEmbeddedShowChat(session) }
-        else if session == step.sessionName { setCompactShowsChat(true) }
-        else {
-            MobileChatViewChoice.setShowsChat(true, hostID: step.host.id, worktreePath: path, sessionName: session)
-            selectWorkspaceSession(session)
-        }
-    }
-
-    private func chatParticipants(_ agent: AgentSessionInfo, path: String) -> [ChatWorkspaceAgent] {
-        var available = (paneWorktree?.agents ?? []).filter {
-            $0.chatAvailable == true || $0.finishedAt.map { Date().timeIntervalSince($0) <= 900 } == true
-        }
-        if !available.contains(where: { $0.id == agent.id }) { available.append(agent) }
-        return available.map {
-            ChatWorkspaceAgent(info: $0, model: (embeddedChatModels ?? chatModels).model(for: $0.presentationSessionName ?? $0.id),
-                connection: coordinator?.agentChatConnection(worktreePath: path, agentID: $0.id, on: step.host)
-                    ?? .unavailable("The host connection is unavailable."))
-        }
-    }
-
     private var sessionViewport: some View {
         VStack(spacing: 0) {
             if isEmbeddedPane, embeddedPaneHeader != nil || (step.worktreePath != nil && coordinator != nil) {
@@ -596,15 +559,9 @@ struct SingleSessionView: View {
                 .padding(.top, compactContentTopInset)
             } else if showsChat, let agent = chatAgent, let path = step.worktreePath {
                 // The terminal session stays attached underneath; only this view changes.
-                AgentChatWorkspace(agents: chatParticipants(agent, path: path), initial: agent.id,
-                    theme: terminalTheme, isPaneFocused: isPaneFocused, worktreePath: path,
-                    showTerminal: { id in
-                        if let target = paneWorktree?.agents?.first(where: { $0.id == id })?.sessionName, target != step.sessionName,
-                           !isEmbeddedPane {
-                            MobileChatViewChoice.setShowsChat(false, hostID: step.host.id, worktreePath: path, sessionName: target)
-                            selectWorkspaceSession(target)
-                        } else if isEmbeddedPane { onEmbeddedShowTerminal(paneWorktree?.agents?.first(where: { $0.id == id })?.sessionName ?? step.sessionName) } else { setCompactShowsChat(false) }
-                    }, focus: focusAgent)
+                MobileAgentChatView(host: step.host, worktreePath: path, agent: agent, model: embeddedChatModel ?? chatModel,
+                    theme: terminalTheme, isPaneFocused: isPaneFocused,
+                    showTerminal: { if isEmbeddedPane { onEmbeddedShowTerminal() } else { setCompactShowsChat(false) } })
                     .padding(.top, compactContentTopInset)
                     // The terminal reports its own touches. Chat selects its pane here.
                     .simultaneousGesture(TapGesture().onEnded { _ in onPaneInteraction?() })
@@ -624,11 +581,6 @@ struct SingleSessionView: View {
                                         .frame(maxHeight: 240)
                                         .padding(.horizontal, 8)
                                         .padding(.bottom, 8)
-                                }
-                            }
-                            .overlay(alignment: .bottom) {
-                                if connection == .live, !isKeyboardVisible, isPaneFocused {
-                                    terminalChrome
                                 }
                             }
                             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { terminalContentBottom = $0 }
@@ -686,7 +638,7 @@ struct SingleSessionView: View {
                 }
             }
             .overlay(alignment: .top) {
-                if let client, client.connectionState != .live {
+                if !showsChat, let client, client.connectionState != .live {
                     reconnectBanner(client: client)
                         .padding(.top, topOverlayInset)
                         .padding(.horizontal, 16)
@@ -694,7 +646,7 @@ struct SingleSessionView: View {
                 }
             }
             .overlay(alignment: .top) {
-                if let client, let paging = client.paging, isPaneFocused,
+                if !showsChat, let client, let paging = client.paging, isPaneFocused,
                    client.connectionState == .live, client.imagePasteProgress == nil {
                     PagedHistoryBanner(paging: paging)
                         .padding(.top, topOverlayInset)
@@ -769,6 +721,15 @@ struct SingleSessionView: View {
 
     private var sessionView: some View {
         SessionLayer { sessionChrome }
+            .overlay(alignment: .bottom) {
+                // Keyboard-hidden affordances (Take Control / show-keyboard)
+                // float over the edge-to-edge terminal. When the keyboard is up
+                // the bar is laid out in-flow instead (see the `.live` VStack),
+                // so the terminal reserves its height.
+                if connection == .live, !isKeyboardVisible, isPaneFocused {
+                    terminalChrome
+                }
+            }
             .onPreferenceChange(WorkspaceInputRequestHeightKey.self) { inputRequestHeight = $0 }
             .animation(.easeInOut(duration: 0.25), value: keyboardBottomInset)
             .animation(.easeInOut(duration: 0.15), value: keyboardAllowed)
@@ -931,16 +892,13 @@ struct SingleSessionView: View {
                 Spacer(minLength: 0)
                 if chatAgent != nil {
                     TerminalFloatingControlGroup(compactGlyphs: true) {
-                        ViewThatFits(in: .horizontal) {
-                            Picker("View", selection: Binding(get: { showsChat }, set: setCompactShowsChat)) {
-                                Text("Chat").tag(true)
-                                Text("Terminal").tag(false)
-                            }.pickerStyle(.segmented).fixedSize()
-                            Button(showsChat ? "Show Terminal" : "Show Chat",
-                                   systemImage: showsChat ? "apple.terminal" : "bubble.left.and.text.bubble.right") {
-                                setCompactShowsChat(!showsChat)
-                            }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                        Button(showsChat ? "Show Terminal" : "Show Chat",
+                               systemImage: showsChat ? "apple.terminal" : "bubble.left.and.text.bubble.right") {
+                            setCompactShowsChat(!showsChat)
                         }
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                         .accessibilityIdentifier("workspace.chat.toggle")
                     }
                 }

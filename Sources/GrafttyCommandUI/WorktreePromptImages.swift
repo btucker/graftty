@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 public struct WorktreePromptImages<Editor: View>: View {
     @Binding private var images: [Data]
     @Binding private var isLoading: Bool
+    @Binding private var documents: [AgentChatDocument]
+    private let acceptsDocuments: Bool
     @State private var error: String?
     @State private var pasteTask: Task<Void, Never>?
     /// Decoded once per change to `images`, not on every keystroke's render.
@@ -14,8 +16,12 @@ public struct WorktreePromptImages<Editor: View>: View {
     private let showsPasteButton: Bool
     private let editor: Editor
 
-    public init(images: Binding<[Data]>, isLoading: Binding<Bool>, showsPasteButton: Bool = true, @ViewBuilder editor: () -> Editor) {
+    public init(images: Binding<[Data]>, isLoading: Binding<Bool>, showsPasteButton: Bool = true,
+                documents: Binding<[AgentChatDocument]> = .constant([]), acceptsDocuments: Bool = false,
+                @ViewBuilder editor: () -> Editor) {
         _images = images
+        _documents = documents
+        self.acceptsDocuments = acceptsDocuments
         _isLoading = isLoading
         self.showsPasteButton = showsPasteButton
         self.editor = editor()
@@ -23,7 +29,7 @@ public struct WorktreePromptImages<Editor: View>: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !showsPasteButton, !images.isEmpty || error != nil || isLoading {
+            if !showsPasteButton, !images.isEmpty || !documents.isEmpty || error != nil || isLoading {
                 attachmentControls.frame(maxWidth: 748, alignment: .leading)
                     .padding(.horizontal, 14)
                     .frame(maxWidth: .infinity)
@@ -39,9 +45,28 @@ public struct WorktreePromptImages<Editor: View>: View {
 
     private var attachmentControls: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !images.isEmpty {
+            if !images.isEmpty || !documents.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
+                        ForEach(documents.indices, id: \.self) { index in
+                            let document = documents[index]
+                            HStack(spacing: 8) {
+                                Image(systemName: "doc")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(document.name).lineLimit(1).truncationMode(.middle)
+                                    Text(ByteCountFormatter.string(fromByteCount: Int64(document.data.count), countStyle: .file))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Button {
+                                    documents.remove(at: index)
+                                    error = nil
+                                } label: { Image(systemName: "xmark.circle.fill") }
+                                .buttonStyle(.plain).disabled(isLoading)
+                                .accessibilityLabel("Remove \(document.name)")
+                            }
+                            .font(.callout).padding(10).frame(maxWidth: 250)
+                            .background(.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 9))
+                        }
                         ForEach(images.indices, id: \.self) { index in
                             preview(index < thumbnails.count ? thumbnails[index] : nil, index: index)
                         }
@@ -106,30 +131,65 @@ public struct WorktreePromptImages<Editor: View>: View {
 
     private func paste(_ providers: [NSItemProvider]) {
         guard !isLoading, !providers.isEmpty else { return }
-        guard providers.count <= WorktreeAgentConfiguration.maximumPromptImageCount - images.count else {
-            error = "Attach up to \(WorktreeAgentConfiguration.maximumPromptImageCount) images."
+        guard providers.count <= WorktreeAgentConfiguration.maximumPromptImageCount - images.count - documents.count else {
+            error = "Attach up to \(WorktreeAgentConfiguration.maximumPromptImageCount) attachments."
             return
         }
         error = nil
         isLoading = true
         pasteTask = Task { @MainActor in
             defer { isLoading = false }
-            var prepared: [Data] = []
+            var pictures: [Data] = []
+            var files: [AgentChatDocument] = []
             for provider in providers {
-                let image = await Self.png(from: provider)
-                guard !Task.isCancelled else { return }
-                guard let image else {
-                    error = "A clipboard image could not be prepared."
+                if !showsPasteButton, let type = provider.chatDocumentType {
+                    guard acceptsDocuments else {
+                        error = "Update the host to paste documents in Chat."
+                        return
+                    }
+                    guard let file = await Self.document(from: provider, type: type) else {
+                        error = "Couldn’t read the document. Choose a file up to 4 MB."
+                        return
+                    }
+                    files.append(file)
+                } else if let image = await Self.png(from: provider) {
+                    pictures.append(image)
+                } else {
+                    error = "A clipboard attachment could not be prepared."
                     return
                 }
-                prepared.append(image)
-                let proposedImages = images + prepared
-                if let sizeError = WorktreeAgentConfiguration.promptImageSizeError(proposedImages) {
+                guard !Task.isCancelled else { return }
+                if let sizeError = AgentChatDocument.validationError(documents + files, images: images + pictures) {
                     error = sizeError
                     return
                 }
             }
-            images += prepared
+            images += pictures
+            if !files.isEmpty { documents += files }
+        }
+    }
+
+    static func document(from provider: NSItemProvider, type: UTType) async -> AgentChatDocument? {
+        let suggested = provider.suggestedName
+        // The provider's temporary URL expires when its completion handler returns.
+        return await withCheckedContinuation { continuation in
+            _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
+                guard let url, let file = try? FileHandle(forReadingFrom: url) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                defer { try? file.close() }
+                guard let data = try? file.read(upToCount: AgentChatDocument.maximumBytes + 1),
+                      !data.isEmpty, data.count <= AgentChatDocument.maximumBytes else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                var name = suggested ?? url.lastPathComponent
+                if (name as NSString).pathExtension.isEmpty, let ext = type.preferredFilenameExtension {
+                    name += "." + ext
+                }
+                continuation.resume(returning: AgentChatDocument(name: name, data: data))
+            }
         }
     }
 
@@ -169,5 +229,28 @@ extension EnvironmentValues {
     var pasteComposerImages: (([NSItemProvider]) -> Void)? {
         get { self[ComposerImagePasteKey.self] }
         set { self[ComposerImagePasteKey.self] = newValue }
+    }
+}
+
+extension NSItemProvider {
+    /// Keep plain text and links on the system paste path. Files may also
+    /// advertise a thumbnail, which must not replace the original document.
+    var chatDocumentType: UTType? {
+        let types = registeredContentTypes
+        if types.contains(.pdf) { return .pdf }
+        if let suggestedName, let type = UTType(filenameExtension: (suggestedName as NSString).pathExtension),
+           !type.conforms(to: .image), hasItemConformingToTypeIdentifier(type.identifier) {
+            return type
+        }
+        if types.contains(where: { $0.conforms(to: .image) }) { return nil }
+        if types.contains(where: { $0.conforms(to: .text) }) { return nil }
+        return types.first(where: \.isChatDocument)
+    }
+}
+
+extension UTType {
+    var isChatDocument: Bool {
+        !isDynamic && conforms(to: .data) && !conforms(to: .url) && !conforms(to: .text) &&
+            !conforms(to: .image) && self != .rtfd && self != .flatRTFD && preferredFilenameExtension != nil
     }
 }

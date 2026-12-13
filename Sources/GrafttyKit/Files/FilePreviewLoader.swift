@@ -14,21 +14,11 @@ public enum FilePreviewLoader {
     public struct Snapshot: Sendable {
         public let filename: String
         public let bytes: Data
-        public let webURL: URL?
         public let executable: Bool
         public init(filename: String, bytes: Data, executable: Bool = false) {
-            self.webURL = nil
             self.filename = filename
             self.bytes = bytes
             self.executable = executable
-        }
-
-        public init(webURL: URL) throws {
-            guard WorktreePreviewItem.webURL(webURL.absoluteString) != nil else { throw Failure.unreadable }
-            self.webURL = webURL
-            filename = webURL.host(percentEncoded: true) ?? "Web preview"
-            bytes = Data()
-            executable = false
         }
     }
 
@@ -83,8 +73,7 @@ public enum FilePreviewLoader {
 
         public func snapshots(_ urls: [URL]) throws -> [Snapshot] {
             try FilePreviewLoader.snapshots(urls) { url in
-                if !url.isFileURL { return try Snapshot(webURL: url) }
-                guard !url.path.utf8.contains(0) else { throw Failure.unreadable }
+                guard url.isFileURL, !url.path.utf8.contains(0) else { throw Failure.unreadable }
                 let path = try Self.physical(url).path
                 guard path.hasPrefix(prefix), !excluded.contains(where: path.lowercased().hasPrefix) else {
                     throw Failure.outsideWorktree

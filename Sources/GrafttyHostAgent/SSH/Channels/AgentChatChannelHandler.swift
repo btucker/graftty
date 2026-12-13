@@ -42,8 +42,10 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
             close(context)
             return
         }
-        if case .submit(let submission) = message, let images = submission.images {
-            guard features.contains(.images), WorktreeAgentConfiguration.promptImageSizeError(images) == nil,
+        if case .submit(let submission) = message {
+            guard submission.images == nil || features.contains(.images),
+                  submission.documents == nil || features.contains(.documents),
+                  AgentChatDocument.validationError(submission.documents ?? [], images: submission.images ?? []) == nil,
                   submission.text.utf8.count <= AgentChatClientMessage.maximumTextFrameBytes else { close(context); return }
         }
         let channel = context.channel
@@ -80,13 +82,6 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
                         guard !Task.isCancelled, await send(.update(update), on: channel) else { return }
                     }
                 }
-            }
-        case .explain(let id, let question):
-            guard features.contains(.why) else { close(context); return }
-            let connection = connection
-            run(on: channel) { [self] in
-                let result = await connection?.explain(question) ?? .unavailable
-                await send(.explanation(id: id, result: result), on: channel)
             }
         case .submit(let submission):
             let connection = connection

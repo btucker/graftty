@@ -8,18 +8,12 @@ struct MobilePreviewCollection: View {
     let urls: [URL]
     let snapshot: (any Sendable)?
     let theme: GhosttyThemeColors
-    var host: Host?
-    var worktree: String?
-    var pins: [ChatPreviewPin] = []
-    var focusAgent: ((String) -> Void)?
-    var embedded = false
-    var webView: ((URL, Int) -> AnyView)?
     let dismiss: () -> Void
     @State private var selection = 0
     @State private var fullScreen = false
 
     static func canPreview(_ url: URL) -> Bool {
-        WorktreePreviewItem.webURL(url.absoluteString) != nil || SelectableFilePreview.rendersRichText(url) || QLPreviewController.canPreview(url as NSURL)
+        SelectableFilePreview.rendersRichText(url) || QLPreviewController.canPreview(url as NSURL)
     }
 
     var body: some View {
@@ -33,24 +27,16 @@ struct MobilePreviewCollection: View {
     }
 
     private func page(expanded: Bool) -> some View {
-        MobilePreviewPage(urls: urls, snapshot: snapshot, theme: theme, host: host, worktree: worktree,
-                          pins: pins, focusAgent: focusAgent, embedded: embedded, webView: webView, dismiss: dismiss,
+        MobilePreviewPage(urls: urls, snapshot: snapshot, theme: theme, dismiss: dismiss,
                           selection: $selection, expanded: expanded,
                           toggleSize: { fullScreen = !expanded })
     }
 }
 
 private struct MobilePreviewPage: View {
-    @Environment(\.remoteConnectionCoordinator) private var coordinator
     let urls: [URL]
     let snapshot: (any Sendable)?
     let theme: GhosttyThemeColors
-    let host: Host?
-    let worktree: String?
-    let pins: [ChatPreviewPin]
-    let focusAgent: ((String) -> Void)?
-    let embedded: Bool
-    let webView: ((URL, Int) -> AnyView)?
     let dismiss: () -> Void
     @Binding var selection: Int
     let expanded: Bool
@@ -64,9 +50,7 @@ private struct MobilePreviewPage: View {
     }
 
     private var index: Int { min(max(0, selection), urls.count - 1) }
-    private var usesPageView: Bool {
-        urls.contains { !$0.isFileURL || SelectableFilePreview.rendersRichText($0) }
-    }
+    private var usesRichText: Bool { urls.contains(where: SelectableFilePreview.rendersRichText) }
     private var selectedURL: URL {
         let current = quickLook.controller?.currentPreviewItemIndex ?? index
         return urls[urls.indices.contains(current) ? current : index]
@@ -98,14 +82,14 @@ private struct MobilePreviewPage: View {
                     .contentShape(Rectangle())
             }
             Spacer()
-            if urls[index].isFileURL, SelectableFilePreview.rendersHTML(urls[index]) {
+            if SelectableFilePreview.rendersHTML(urls[index]) {
                 Button(action: openInBrowser) {
                     Label("Open in Browser", systemImage: "safari")
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .disabled(openingBrowser)
-            } else if urls[index].isFileURL {
+            } else {
                 PreviewOpenInButton(file: { selectedURL }, snapshot: snapshot) {
                     error = "No installed app can open this file."
                 }
@@ -131,33 +115,25 @@ private struct MobilePreviewPage: View {
     }
 
     @ViewBuilder private var content: some View {
-        if usesPageView {
+        if usesRichText {
             let url = urls[index]
             NavigationStack {
                 TabView(selection: $selection) {
                     ForEach(urls.indices, id: \.self) { index in
-                        Group {
-                            if urls[index].isFileURL {
-                                NativeFilePreview(url: urls[index], collectionTheme: theme, pins: pins, focusAgent: focusAgent)
-                            } else if let webView {
-                                webView(urls[index], index)
-                            } else if let host, let coordinator, let worktree {
-                                HostBrowserView(url: urls[index], host: host, coordinator: coordinator, previewWorktree: worktree)
-                            } else { Text("The paired host is unavailable.") }
-                        }.id(urls[index]).tag(index)
+                        NativeFilePreview(url: urls[index], collectionTheme: theme)
+                            .id(urls[index])
+                            .tag(index)
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
-                .navigationTitle(url.isFileURL ? url.lastPathComponent : url.absoluteString)
+                .navigationTitle(url.lastPathComponent)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    if !embedded {
-                        ToolbarItem(placement: .cancellationAction) { Button("Done", action: dismiss) }
-                    }
+                    ToolbarItem(placement: .cancellationAction) { Button("Done", action: dismiss) }
                     if urls.count > 1 {
                         ToolbarItem(placement: .principal) {
                             Picker("Preview file", selection: $selection) {
-                                ForEach(urls.indices, id: \.self) { Text(urls[$0].isFileURL ? urls[$0].lastPathComponent : urls[$0].absoluteString).tag($0) }
+                                ForEach(urls.indices, id: \.self) { Text(urls[$0].lastPathComponent).tag($0) }
                             }
                             .pickerStyle(.menu)
                         }

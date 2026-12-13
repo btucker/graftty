@@ -11,20 +11,21 @@ public struct AgentChatView: View {
     private let agentName: String
     private let connection: AgentChatConnection
     private let isPaneFocused: Bool
-    private let managesFeed: Bool
-    private let aboveComposer: () -> AnyView
     private let showTerminal: () -> Void
     /// Counts the viewer's requests to attach again after a failure.
     @State private var attempt = 0
+    #if os(iOS)
+    @Environment(\.scenePhase) private var scenePhase
+    private var suspended: Bool { scenePhase == .background }
+    #else
+    private var suspended: Bool { false }
+    #endif
 
     public init(
         model: AgentChatModel, tabID: String, agentName: String, connection: AgentChatConnection,
-        theme: GhosttyThemeColors, worktreePath: String? = nil, isPaneFocused: Bool = true, managesFeed: Bool = true,
-        aboveComposer: @escaping () -> AnyView = { AnyView(EmptyView()) }, showTerminal: @escaping () -> Void
+        theme: GhosttyThemeColors, worktreePath: String? = nil, isPaneFocused: Bool = true, showTerminal: @escaping () -> Void
     ) {
         self.worktreePath = worktreePath
-        self.managesFeed = managesFeed
-        self.aboveComposer = aboveComposer
         self.model = model
         self.tabID = tabID
         self.agentName = agentName
@@ -36,13 +37,23 @@ public struct AgentChatView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            if let reason = model.unavailable {
+            if let reason = model.unavailable, model.snapshot == nil {
                 unavailable(reason)
             } else if let snapshot = model.snapshot, let presentation = model.presentation(worktreePath: worktreePath) {
                 let expanded = model.isDraftExpanded && snapshot.endedReason == nil
-                if expanded { lastReply(presentation) } else { transcript(snapshot, presentation) }
-                aboveComposer()
-                ForEach(snapshot.requests) { request in requestCard(request) }
+                if expanded { lastReply(snapshot) } else { transcript(snapshot, presentation) }
+                if model.isReconnecting {
+                    ProgressView("Reconnecting…").controlSize(.small).font(.caption).padding(6)
+                } else if let reason = model.unavailable {
+                    HStack {
+                        Text(reason).foregroundStyle(.secondary)
+                        Button("Try Again") { attempt += 1 }
+                        Button("Show Terminal", action: showTerminal)
+                    }.font(.callout).padding(8)
+                }
+                ForEach(snapshot.requests) { request in
+                    requestCard(request).disabled(model.isReconnecting || model.unavailable != nil)
+                }
                 if snapshot.requests.isEmpty, snapshot.turnState == .waitingOnRequest, snapshot.endedReason == nil {
                     // Asked before Chat attached, so only the terminal has it.
                     requestCard(AgentChatPendingRequest(
@@ -64,8 +75,9 @@ public struct AgentChatView: View {
         .tint(theme.chatTint)
         .background(theme.background)
         .environment(\.colorScheme, theme.isDark ? .dark : .light)
-        .task(id: "\(tabID)/\(attempt)") {
-            if managesFeed { await model.run(connection) }
+        .task(id: "\(tabID)/\(attempt)/\(suspended)") {
+            guard !suspended else { return }
+            await model.run(connection)
         }
     }
 
@@ -73,7 +85,7 @@ public struct AgentChatView: View {
         VStack(spacing: 12) {
             Text(reason).multilineTextAlignment(.center).foregroundStyle(.secondary)
             HStack {
-                Button("Try Again") { if managesFeed { attempt += 1 } else { model.reconnectGeneration += 1 } }
+                Button("Try Again") { attempt += 1 }
                 Button("Show Terminal", action: showTerminal)
             }
         }
@@ -83,12 +95,12 @@ public struct AgentChatView: View {
 
     @ViewBuilder private func transcript(_ snapshot: AgentChatSnapshot, _ presentation: AgentChatPresentation.Transcript) -> some View {
         if #available(macOS 15, iOS 18, *) {
-            AgentChatModernScrollView(snapshot: snapshot, presentation: presentation, markdown: model.markdown, explanations: model.explanations, theme: theme)
+            AgentChatModernScrollView(snapshot: snapshot, presentation: presentation, markdown: model.markdown, theme: theme)
                 .id(tabID)
         } else {
             ScrollView {
                 AgentChatTranscriptView(
-                    snapshot: snapshot, presentation: presentation, markdown: model.markdown, explanations: model.explanations,
+                    snapshot: snapshot, presentation: presentation, markdown: model.markdown,
                     disclosureForeground: theme.chatDisclosureForeground
                 )
             }
@@ -211,8 +223,8 @@ public struct AgentChatView: View {
     }
 
     /// The agent's latest reply, kept in view above an expanded draft.
-    @ViewBuilder private func lastReply(_ presentation: AgentChatPresentation.Transcript) -> some View {
-        if let reply = presentation.rows.last(where: { !$0.isWhy && $0.items.last?.kind == .agent })?.items.last {
+    @ViewBuilder private func lastReply(_ snapshot: AgentChatSnapshot) -> some View {
+        if let reply = snapshot.items.last(where: { $0.kind == .agent }) {
             Button { model.isDraftExpanded = false } label: {
                 HStack(spacing: 6) {
                     Text(agentName).font(.caption.weight(.semibold))
@@ -255,9 +267,10 @@ private struct AgentChatComposerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            composerStatus(snapshot)
-            if snapshot.supportsImages == true || !model.draftImages.isEmpty {
-                WorktreePromptImages(images: $model.draftImages, isLoading: $model.isPreparingImages, showsPasteButton: false) {
+            if !model.isReconnecting && model.unavailable == nil { composerStatus(snapshot) }
+            if snapshot.supportsImages == true || snapshot.supportsDocuments == true || model.hasAttachments {
+                WorktreePromptImages(images: $model.draftImages, isLoading: $model.isPreparingAttachments, showsPasteButton: false,
+                                     documents: $model.draftDocuments, acceptsDocuments: snapshot.supportsDocuments == true) {
                     draftEditor
                 }
             } else {
@@ -631,7 +644,7 @@ private struct AgentChatComposerView: View {
             guard let last = model.queuedMessages.last else { return false }
             recall(last.id)
             return true
-        case .escape where !model.isBrowsingCommands && model.draft.isEmpty && model.draftImages.isEmpty && model.isTurnActive && model.supportsSteering:
+        case .escape where !model.isBrowsingCommands && model.draft.isEmpty && !model.hasAttachments && model.isTurnActive && model.supportsSteering:
             Task { await model.interrupt() }
             return true
         default:
@@ -661,7 +674,6 @@ private struct AgentChatModernScrollView: View {
     let snapshot: AgentChatSnapshot
     let presentation: AgentChatPresentation.Transcript
     let markdown: AgentChatMarkdown.Cache
-    let explanations: FiveWhysHistory
     let theme: GhosttyThemeColors
     @State private var scrollPosition = ScrollPosition(edge: .bottom)
     @State private var isScrolledUp = false
@@ -675,7 +687,7 @@ private struct AgentChatModernScrollView: View {
     var body: some View {
         ScrollView {
             AgentChatTranscriptView(
-                snapshot: snapshot, presentation: presentation, markdown: markdown, explanations: explanations,
+                snapshot: snapshot, presentation: presentation, markdown: markdown,
                 disclosureForeground: theme.chatDisclosureForeground
             )
         }

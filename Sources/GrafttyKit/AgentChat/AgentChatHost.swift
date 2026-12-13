@@ -256,23 +256,32 @@ public actor AgentChatHost {
         }
         guard submission.mode == nil || features.contains(.midTurnSteering) else { return .rejected(.unavailable) }
         var prepared: AgentChatSubmission
-        if let images = submission.images, !images.isEmpty {
-            guard features.contains(.images), WorktreePromptImageSet.validationError(images) == nil else {
+        let images = submission.images ?? []
+        let documents = submission.documents ?? []
+        if !images.isEmpty || !documents.isEmpty {
+            guard images.isEmpty || features.contains(.images),
+                  documents.isEmpty || features.contains(.documents),
+                  AgentChatDocument.validationError(documents, images: images) == nil,
+                  WorktreePromptImageSet.validationError(images) == nil else {
                 return .rejected(.unavailable)
             }
             do {
-                let paths = try await Self.offActor {
+                let (imagePaths, documentPaths) = try await Self.offActor {
                     let staging = HostFileStaging()
-                    return try images.enumerated().map { index, image in
+                    let files = try documents.map { try staging.stage($0.data, named: $0.name, id: UUID()).path }
+                    let pictures = try images.enumerated().map { index, image in
                         try staging.stage(image, named: "image-\(index + 1).png", id: UUID()).path
                     }
+                    return (pictures, files)
                 }
                 guard self.session(for: submission.binding, current: current) === session else { return .rejected(.staleBinding) }
-                let references = AgentChatSubmission.imageReferences(paths)
+                var parts = submission.text.isEmpty ? [] : [submission.text]
+                if !documentPaths.isEmpty { parts.append("Attached documents:\n" + documentPaths.joined(separator: "\n")) }
+                // Codex consumes this suffix as native image inputs. Keep it last.
+                if !imagePaths.isEmpty { parts.append(AgentChatSubmission.imageReferences(imagePaths)) }
                 prepared = AgentChatSubmission(binding: submission.binding, submissionID: submission.submissionID,
-                    text: submission.text.isEmpty ? references : submission.text + "\n\n" + references,
-                    expectedDraft: submission.expectedDraft, mode: submission.mode)
-                prepared.stagedImagePaths = paths
+                    text: parts.joined(separator: "\n\n"), expectedDraft: submission.expectedDraft, mode: submission.mode)
+                prepared.stagedImagePaths = imagePaths
             } catch {
                 return .rejected(.unavailable)
             }

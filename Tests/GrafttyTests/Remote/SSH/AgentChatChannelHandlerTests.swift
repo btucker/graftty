@@ -72,7 +72,6 @@ struct AgentChatChannelHandlerTests {
                     editQueued: { [self] binding, id, text in
                         lock.withLock { binding == _snapshot.binding && id == "edit" && text == "Revised" }
                     },
-                    explain: { question in .answer(question.previous.last ?? question.passage) },
                     interrupt: { [self] binding in
                         lock.withLock { binding == _snapshot.binding }
                     }
@@ -113,22 +112,6 @@ struct AgentChatChannelHandlerTests {
         for update in updates {
             #expect(try await next(channel) == .update(update))
         }
-        _ = try? await channel.finish()
-    }
-
-    @Test func explanationsReturnOnTheRequestingChannel() async throws {
-        var offered = AgentChatSnapshot(binding: binding)
-        offered.supportsWhy = true
-        let session = Session(offered)
-        let channel = try await channel(session)
-        try await send(.open(worktreePath: "/repo/wt", agentID: "codex-1", features: ["why"]), on: channel)
-        #expect(try await next(channel) == .snapshot(offered))
-        #expect(session.opens.first?.3 == .why)
-        let id = UUID()
-        let question = AgentChatWhy(binding: binding, passage: "Result", evidence: [], previous: ["Cause"])
-        try await send(.explain(id: id, question: question), on: channel)
-        #expect(try await next(channel) == .explanation(id: id, result: .answer("Cause")))
-        #expect(session.submissions.isEmpty)
         _ = try? await channel.finish()
     }
 

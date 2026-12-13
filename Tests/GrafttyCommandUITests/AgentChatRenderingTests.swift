@@ -1,45 +1,13 @@
 #if os(macOS)
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import Testing
 import GrafttyProtocol
 @testable import GrafttyCommandUI
 
 @MainActor
 struct AgentChatRenderingTests {
-    @Test func whyDeckRendersAtDepthAndReturnsToThePassage() async throws {
-        let reply = AgentChatItem(id: "r", turnID: "turn", kind: .agent,
-                                  text: "The phone uses a separate terminal layer.", isComplete: true)
-        let context = try #require(FiveWhysContext(reply: reply, passage: nil, items: [reply]))
-        let answers = [
-            "Building the terminal and the rest of the session at once exhausted the main thread stack.",
-            "SwiftUI nested each layer’s setup on the same call stack before returning to the run loop.",
-            "The previous view built the workspace, session controls and terminal inside a single body pass."
-        ]
-        let history = FiveWhysHistory { question in .answer(answers[question.previous.count]) }
-        let trail = history.open(context, binding: Self.snapshot.binding)
-        for _ in answers { await trail.advance() }
-        let deck = FiveWhysView(trail: trail, needsApproval: false, close: {})
-            .environment(\.colorScheme, .dark).frame(width: 540, height: 520)
-        let host = NSHostingView(rootView: deck)
-        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 540, height: 520),
-                              styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.orderFront(nil)
-        defer { window.close() }
-        try await Task.sleep(for: .milliseconds(100))
-        host.layoutSubtreeIfNeeded()
-        let rendered = try bitmap(of: host)
-        #expect(rendered.pixelsWide >= 540)
-        let png = try #require(rendered.representation(using: .png, properties: [:]))
-        try png.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("graftty-why-deck.png"))
-        trail.select(0)
-        host.layoutSubtreeIfNeeded()
-        #expect(trail.depth == 0)
-        #expect(trail.answers == answers)
-    }
-
     @Test func nativeEditorPastesImageBytesAndFallsBackForText() async throws {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
@@ -54,6 +22,34 @@ struct AgentChatRenderingTests {
         pasteboard.setString("plain text", forType: .string)
         #expect(view.readSelection(from: pasteboard))
         #expect(view.string == "plain text")
+    }
+
+    @Test func editorPastesFinderFilesAndPDFDataWithoutEatingOrdinaryText() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let view = AgentChatPasteTextView.Editor()
+        var received: [NSItemProvider] = []
+        view.pasteImages = { received = $0 }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Report \(UUID()).txt")
+        let data = Data("Notes".utf8)
+        try data.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        pasteboard.writeObjects([url as NSURL])
+        #expect(view.readSelection(from: pasteboard))
+        let provider = try #require(received.first)
+        let type = try #require(provider.chatDocumentType)
+        let file = await WorktreePromptImages<EmptyView>.document(from: provider, type: type)
+        #expect(file == .init(name: url.lastPathComponent, data: data))
+        pasteboard.clearContents()
+        let pdf = Data("%PDF-1.5".utf8)
+        pasteboard.setData(pdf, forType: .pdf)
+        #expect(view.readSelection(from: pasteboard))
+        let other = try #require(received.first)
+        #expect(other.chatDocumentType == .pdf)
+        let loaded = await WorktreePromptImages<EmptyView>.document(from: other, type: .pdf)
+        #expect(loaded?.data == pdf)
+        #expect(view.string.isEmpty)
+        #expect(NSItemProvider(object: "Hello" as NSString).chatDocumentType == nil)
     }
 
     @Test("@spec AGENT-6.200: When a viewer opens agent Chat, the application shall render the conversation with the viewer's Ghostty background and foreground and use its readable ANSI blue for links.")

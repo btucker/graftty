@@ -10,7 +10,6 @@ struct MobileWorktreeReportContent: View {
     let onClose: () -> Void
     var host: Host? = nil
     var remoteConnectionProvider: RemoteConnectionProvider? = nil
-    @Environment(\.remoteConnectionCoordinator) private var coordinator
     @Environment(\.multiHostFeed) private var feed
     @State private var browserURL: PortPreview?
     @State private var openingPort = false
@@ -70,9 +69,7 @@ struct MobileWorktreeReportContent: View {
                     try await RelayedWorktreeManagementClient.send(request, using: remoteConnectionProvider)
                 }
                 guard !Task.isCancelled else { return }
-                if let host, coordinator?.previewHistory.selectPort(url, host: host.id, path: context.worktree.path) == true {
-                    onClose()
-                } else { browserURL = PortPreview(url: url) }
+                browserURL = PortPreview(url: url)
             } catch { if !Task.isCancelled { portError = error.localizedDescription } }
         }
     }

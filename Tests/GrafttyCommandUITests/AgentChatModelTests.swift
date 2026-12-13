@@ -13,7 +13,6 @@ struct AgentChatModelTests {
         var result: AgentChatSubmissionResult = .accepted
         var submissions: [AgentChatSubmission] = []
         var answers: [String] = []
-        var questions: [AgentChatWhy] = []
         var answerAccepted = true
         var queuedCancellations: [String] = []
         /// Runs while a submission is in flight, before its result returns.
@@ -41,38 +40,16 @@ struct AgentChatModelTests {
                 cancelQueued: { _, id in
                     self.queuedCancellations.append(id)
                     return self.snapshot.queuedMessages?.contains { $0.id == id } == true
-                },
-                explain: { question in
-                    self.questions.append(question)
-                    return .answer("Level " + String(question.previous.count + 1))
                 }
             )
         }
     }
 
     private func attached(_ host: Host) async -> (AgentChatModel, Task<Void, Never>) {
-        let model = AgentChatModel()
+        let model = AgentChatModel(retryDelays: [])
         let task = Task { await model.run(host.connection) }
         while model.snapshot == nil { await Task.yield() }
         return (model, task)
-    }
-
-    @Test func eachWhyUsesTheAttachedSessionAndPreservesTheDraft() async throws {
-        let host = idleHost()
-        let reply = AgentChatItem(id: "response", turnID: "t", kind: .agent, text: "Changed the layout", isComplete: true)
-        host.snapshot.items = [reply]
-        let (model, task) = await attached(host)
-        defer { task.cancel() }
-        model.draft = "Next request"
-        let context = try #require(FiveWhysContext(reply: reply, passage: "layout", items: host.snapshot.items))
-        let trail = model.explanations.open(context, binding: binding)
-        #expect(host.questions.isEmpty)
-        for _ in 0..<6 { await trail.advance() }
-        #expect(host.questions.count == 5)
-        #expect(host.questions.last?.previous == ["Level 1", "Level 2", "Level 3", "Level 4"])
-        #expect(host.questions.allSatisfy { $0.binding == binding && $0.passage == "layout" })
-        #expect(host.submissions.isEmpty)
-        #expect(model.draft == "Next request")
     }
 
     @Test("@spec AGENT-6.259: While the user types in the Agent Chat composer, draft edits shall update composer state without re-evaluating transcript presentation row computation or Markdown block parsing.")
@@ -425,12 +402,66 @@ struct AgentChatModelTests {
         #expect(model.snapshot?.requests.isEmpty == true)
     }
 
+    @Test("@spec AGENT-6.274: When a live Chat feed drops, the viewer shall keep the transcript and draft visible, suspend sends, and automatically resume from the last sequence without resending a message.")
+    func reconnectsWithoutClearingTheDraft() async throws {
+        let host = idleHost()
+        host.snapshot.sessionToken = "live"
+        let model = AgentChatModel(retryDelays: [.zero, .zero])
+        model.draft = "unfinished"
+        let bound = binding
+        var connection = host.connection
+        let (updates, push) = AsyncStream<AgentChatUpdate>.makeStream()
+        let first = host.updates
+        let initial = host.snapshot
+        connection.openResuming = { cursor in
+            guard let cursor else { return .attached(initial, first) }
+            #expect(cursor.sinceSequence == 1)
+            #expect(cursor.sessionToken == "live")
+            await MainActor.run {
+                #expect(model.snapshot?.sequence == 1)
+                #expect(model.isReconnecting)
+                #expect(!model.canSend)
+            }
+            let missed = AgentChatUpdate(sequence: 2, event: .turnState(.idle))
+            return .resumed(bound, sequence: 2, [missed], updates, sessionToken: "live")
+        }
+        host.push.yield(.init(sequence: 1, event: .turnState(.active)))
+        host.push.finish()
+        push.yield(.init(sequence: 3, event: .ended(reason: "Finished")))
+        push.finish()
+        await model.run(connection)
+        #expect(model.snapshot?.sequence == 3)
+        #expect(model.draft == "unfinished")
+        #expect(!model.isReconnecting)
+        #expect(model.unavailable == nil)
+        #expect(host.submissions.isEmpty)
+    }
+
+    @Test("@spec AGENT-6.275: When a viewer pastes documents into Chat, the composer shall preserve attachments on rejection, support a document-only message, and remove sent attachments on acceptance.")
+    func documentDraftSurvivesRejection() async throws {
+        let host = idleHost()
+        host.snapshot.supportsDocuments = true
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        let file = AgentChatDocument(name: "notes.txt", data: Data("hello".utf8))
+        model.draftDocuments = [file]
+        #expect(model.canSend)
+        host.result = .rejected(.busy)
+        await model.send()
+        #expect(model.draftDocuments == [file])
+        host.result = .accepted
+        await model.send()
+        #expect(host.submissions.last?.documents == [file])
+        #expect(model.draftDocuments.isEmpty)
+    }
+
     @Test func aFeedThatStopsWithoutTheConversationEndingSaysSo() async {
         let host = idleHost()
         let (model, task) = await attached(host)
         host.push.finish()
         await task.value
-        #expect(model.snapshot == nil)
+        #expect(model.snapshot != nil)
+        #expect(!model.canSend)
         #expect(model.unavailable == "Chat lost its connection to the agent.")
     }
 

@@ -15,7 +15,7 @@ Agent Chat currently wastes most of the viewport on vertical tool-call lists, le
 3. File references in collapsed/expanded work rows display **worktree-relative paths** (or `~/` for home/skill paths, stripping `file://` prefixes) and deduplicate consecutive/repeated chunked reads (`SKILL.md ×3`).
 4. Expanded command output is **height-capped** (e.g., 6–8 lines tail-first inline) with Copy and a full-output viewer, never stretching the transcript by 200 lines.
 5. Typing in the composer **never rebuilds the transcript** (`@Observable` isolation), presentation rows and Markdown blocks are cached/incremental, user messages no longer perform 3× hidden text layout, and Claude transcript updates arrive via filesystem events (`DispatchSource`) instead of 1-second polling.
-6. User-facing UI copy never uses the word `"steer"` (uses plain language such as `Send now`, `Queue`, `Sent while working`).
+6. The composer uses plain labels such as Send now and Stop. Follow-ups look like ordinary user messages.
 
 ## Scope & Architecture
 

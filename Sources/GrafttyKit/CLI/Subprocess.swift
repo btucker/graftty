@@ -28,7 +28,6 @@ struct SubprocessLaunch: Sendable {
     var standardInput: URL?
     var capture: Capture = .pipes
     /// Optional rolling capture limit and observer, used by worktree creation.
-    var capturePrefix = false
     var captureLimit: Int?
     var onOutput: (@Sendable (Data) -> Void)?
     var timeout: Duration?
@@ -108,7 +107,7 @@ enum Subprocess {
             process.standardInput = handle
         }
 
-        let buffers = PipeBuffers(limit: launch.captureLimit, prefix: launch.capturePrefix, onOutput: launch.onOutput)
+        let buffers = PipeBuffers(limit: launch.captureLimit, onOutput: launch.onOutput)
         var files: (directory: URL, stdout: URL, stderr: URL)?
         defer { if let files { try? FileManager.default.removeItem(at: files.directory) } }
         switch launch.capture {
@@ -430,8 +429,8 @@ private final class PipeBuffers: Sendable {
     let stdout: PipeStream
     let stderr: PipeStream
 
-    init(limit: Int?, prefix: Bool = false, onOutput: (@Sendable (Data) -> Void)?) {
-        stdout = PipeStream(limit: limit, prefix: prefix, onOutput: onOutput)
+    init(limit: Int?, onOutput: (@Sendable (Data) -> Void)?) {
+        stdout = PipeStream(limit: limit, onOutput: onOutput)
         stderr = PipeStream(limit: limit, onOutput: onOutput)
     }
 }
@@ -457,12 +456,10 @@ private final class PipeStream: @unchecked Sendable {
     private var scratchCapacity = 0
 
     private let limit: Int?
-    private let prefix: Bool
     private let onOutput: (@Sendable (Data) -> Void)?
 
-    init(limit: Int?, prefix: Bool = false, onOutput: (@Sendable (Data) -> Void)?) {
+    init(limit: Int?, onOutput: (@Sendable (Data) -> Void)?) {
         self.limit = limit
-        self.prefix = prefix
         self.onOutput = onOutput
     }
 
@@ -560,11 +557,9 @@ private final class PipeStream: @unchecked Sendable {
             count = read(fd, pointer, capacity)
         } while count < 0 && errno == EINTR
         if count > 0 {
-            if let limit, prefix {
-                bytes.append(pointer, count: min(count, limit - bytes.count))
-            } else {
-                bytes.append(pointer, count: count)
-                if let limit, bytes.count > limit { bytes = Data(bytes.suffix(limit)) }
+            bytes.append(pointer, count: count)
+            if let limit, bytes.count > limit {
+                bytes = Data(bytes.suffix(limit))
             }
             if let onOutput {
                 onOutput(Data(bytes: pointer, count: count))

@@ -6,7 +6,7 @@ import UIKit
 import AppKit
 #endif
 
-/// Lets both the editing menu and Command-V paste an image into this draft.
+/// Lets both the editing menu and Command-V paste images and files into this draft.
 struct AgentChatPasteTextView {
     @Binding var text: String
     var focus: Binding<Bool>
@@ -55,15 +55,43 @@ extension AgentChatPasteTextView: UIViewRepresentable {
         }
 
         override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-            if action == #selector(paste(_:)), pasteImages != nil, UIPasteboard.general.hasImages { return true }
+            if action == #selector(paste(_:)), pasteImages != nil {
+                let board = UIPasteboard.general
+                if board.hasImages || board.types.contains(where: { identifier in
+                    guard let type = UTType(identifier) else { return false }
+                    return type == .fileURL || type.isChatDocument
+                }) { return true }
+            }
             return super.canPerformAction(action, withSender: sender)
         }
 
         override func paste(_ sender: Any?) {
-            if let pasteImages, UIPasteboard.general.hasImages {
-                let images = UIPasteboard.general.itemProviders.filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
-                if !images.isEmpty {
-                    pasteImages(images)
+            if let pasteImages {
+                let board = UIPasteboard.general
+                var items = board.itemProviders.filter { provider in
+                    provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) || provider.chatDocumentType != nil
+                }
+                // Some Files copies expose only a file URL, and some clipboard
+                // images are available through UIImage but not item providers.
+                if items.isEmpty, board.contains(pasteboardTypes: [UTType.fileURL.identifier]) {
+                    items = board.items.compactMap { item in
+                        let value = item[UTType.fileURL.identifier]
+                        let url: URL?
+                        switch value {
+                        case let data as Data: url = URL(dataRepresentation: data, relativeTo: nil)
+                        case let string as String: url = URL(string: string)
+                        default: url = value as? URL
+                        }
+                        guard let url, url.isFileURL, let provider = NSItemProvider(contentsOf: url) else { return nil }
+                        provider.suggestedName = url.lastPathComponent
+                        return provider
+                    }
+                }
+                if items.isEmpty, board.hasImages, let image = board.image {
+                    items = [NSItemProvider(object: image)]
+                }
+                if !items.isEmpty {
+                    pasteImages(items)
                     return
                 }
             }
@@ -136,20 +164,21 @@ extension AgentChatPasteTextView: NSViewRepresentable {
         }
 
         override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
-            super.readablePasteboardTypes + [.png, .tiff]
+            super.readablePasteboardTypes + [.fileURL, .pdf, .png, .tiff]
         }
 
         override func readSelection(from pasteboard: NSPasteboard) -> Bool {
             guard let pasteImages else { return super.readSelection(from: pasteboard) }
             let providers = (pasteboard.pasteboardItems ?? []).compactMap { item -> NSItemProvider? in
-                for type in item.types where UTType(type.rawValue)?.conforms(to: .image) == true {
+                if let path = item.string(forType: .fileURL), let url = URL(string: path), url.isFileURL,
+                   let provider = NSItemProvider(contentsOf: url) {
+                    provider.suggestedName = url.lastPathComponent
+                    return provider
+                }
+                for type in item.types where type == .pdf || UTType(type.rawValue)?.conforms(to: .image) == true {
                     if let data = item.data(forType: type) {
                         return NSItemProvider(item: data as NSData, typeIdentifier: type.rawValue)
                     }
-                }
-                if let path = item.string(forType: .fileURL), let url = URL(string: path), url.isFileURL,
-                   UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true {
-                    return NSItemProvider(contentsOf: url)
                 }
                 return nil
             }

@@ -6,16 +6,7 @@ import GrafttyProtocol
 /// Terminal, so the draft is still here when the viewer switches back.
 @MainActor @Observable
 public final class AgentChatModel {
-    public private(set) var snapshot: AgentChatSnapshot? {
-        didSet {
-            if let oldValue, let snapshot, oldValue.binding == snapshot.binding, snapshot.sequence > oldValue.sequence {
-                lastActivity = Date()
-            }
-        }
-    }
-    private(set) var fileActivity = ChatAgentFileActivity([])
-    var reconnectGeneration = 0
-    public private(set) var lastActivity: Date?
+    public private(set) var snapshot: AgentChatSnapshot?
     public private(set) var unavailable: String?
     /// Why the last send or answer did not go through.
     public private(set) var notice: String?
@@ -29,7 +20,15 @@ public final class AgentChatModel {
             }
         }
     }
-    var isPreparingImages = false
+    var draftDocuments: [AgentChatDocument] = [] {
+        didSet {
+            if let pendingSend, !draftDocuments.starts(with: pendingSend.documents) {
+                self.pendingSend?.retainsSentDocuments = false
+            }
+        }
+    }
+    var hasAttachments: Bool { !draftDocuments.isEmpty || !draftImages.isEmpty }
+    var isPreparingAttachments = false
     public var draft = "" {
         didSet {
             if !isFollowingTerminal, !draft.utf8.elementsEqual(oldValue.utf8) {
@@ -54,6 +53,8 @@ public final class AgentChatModel {
         let binding: AgentChatBinding
         let submissionID: String
         let images: [Data]
+        let documents: [AgentChatDocument]
+        var retainsSentDocuments = true
         var retainsSentImages = true
         var draftWasEdited = false
         var confirmed = false
@@ -67,26 +68,9 @@ public final class AgentChatModel {
     private var awaitingTerminalClear = false
     /// The conversation lives in a terminal whose input box Chat mirrors.
     private var mirrorsTerminal = false
-    /// Retained across Chat ↔ Terminal switches and brief disconnects so
-    /// re-entering Chat can request delta resume via `sinceSequence` + `binding`.
-    private var resumeSnapshot: AgentChatSnapshot?
     private var isFollowingTerminal = false
 
     @ObservationIgnored private var presented: AgentChatPresentation.Transcript?
-    @ObservationIgnored lazy var explanations = FiveWhysHistory { [weak self] question in
-        // The CLI can answer before the provider finishes the preceding
-        // turn. Let it settle without interrupting work or sending a draft.
-        for _ in 0..<60 {
-            guard let self, let snapshot = self.snapshot, snapshot.binding == question.binding,
-                  snapshot.endedReason == nil, let connection = self.connection else { return .unavailable }
-            if snapshot.turnState == .idle && !self.isSending {
-                return await connection.explain(question)
-            }
-            guard snapshot.turnState != .waitingOnRequest else { return .busy }
-            do { try await Task.sleep(for: .milliseconds(250)) } catch { return .unavailable }
-        }
-        return .busy
-    }
     let markdown = AgentChatMarkdown.Cache()
 
     func presentation(worktreePath: String?) -> AgentChatPresentation.Transcript? {
@@ -99,34 +83,11 @@ public final class AgentChatModel {
         return result
     }
 
-    @ObservationIgnored private var feedTask: Task<Void, Never>?
-    @ObservationIgnored private var feedKey: String?
-    @ObservationIgnored private var viewers = Set<UUID>()
+    private let retryDelays: [Duration]
+    private(set) var isReconnecting = false
 
-    public init() {}
-
-    /// Watchers in multiple visible panes share one provider attachment and one draft.
-    func watch(_ connection: AgentChatConnection, assignment: String) async {
-        guard !Task.isCancelled else { return }
-        let key = "\(assignment)/\(reconnectGeneration)"
-        if feedKey != key {
-            feedTask?.cancel()
-            viewers.removeAll()
-            feedKey = key
-            feedTask = Task { await run(connection) }
-        }
-        let id = UUID()
-        viewers.insert(id)
-        defer {
-            if viewers.remove(id) != nil, viewers.isEmpty {
-                feedTask?.cancel()
-                feedTask = nil
-                feedKey = nil
-            }
-        }
-        let (lifetime, continuation) = AsyncStream<Void>.makeStream()
-        defer { continuation.finish() }
-        for await _ in lifetime {}
+    public init(retryDelays: [Duration] = [.milliseconds(500), .seconds(1), .seconds(2), .seconds(4), .seconds(8)]) {
+        self.retryDelays = retryDelays
     }
 
     /// AGENT-6.233: the user edited the composer and the terminal's draft
@@ -142,8 +103,10 @@ public final class AgentChatModel {
 
     private var hasSendableDraft: Bool {
         guard let snapshot, snapshot.endedReason == nil, !isSending else { return false }
-        guard !isPreparingImages, draftImages.isEmpty || snapshot.supportsImages == true else { return false }
-        return !draftImages.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard connection != nil, !isPreparingAttachments,
+              draftImages.isEmpty || snapshot.supportsImages == true,
+              draftDocuments.isEmpty || snapshot.supportsDocuments == true else { return false }
+        return hasAttachments || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public var canSend: Bool {
@@ -153,22 +116,48 @@ public final class AgentChatModel {
     public var isTurnActive: Bool { snapshot?.turnState == .active }
     public var supportsSteering: Bool { snapshot?.queuedMessages != nil }
     public var queuedMessages: [AgentChatQueuedMessage] { snapshot?.queuedMessages ?? [] }
-    var canEditQueued: Bool { !isSending && !editingQueue }
-    var canRecallQueued: Bool { draft.isEmpty && draftImages.isEmpty && canEditQueued }
+    var canEditQueued: Bool { connection != nil && !isSending && !editingQueue }
+    var canRecallQueued: Bool { draft.isEmpty && !hasAttachments && canEditQueued }
 
     /// Attaches and follows the conversation until the view goes away or the
     /// conversation ends. Re-entering Chat after switching to Terminal sends
     /// `sinceSequence` + `binding` so the host replays only missed updates.
     public func run(_ connection: AgentChatConnection) async {
-        self.connection = connection
-        let priorSnapshot = snapshot ?? resumeSnapshot
+        var retries = retryDelays[...]
+        while !Task.isCancelled {
+            self.connection = nil
+            unavailable = nil
+            isReconnecting = snapshot != nil
+            let started = ContinuousClock.now
+            await attach(connection)
+            guard !Task.isCancelled else { return }
+            self.connection = nil
+            guard let snapshot, snapshot.endedReason == nil else {
+                isReconnecting = false
+                return
+            }
+            // Bound repeated failures, but give a stable session a fresh retry budget.
+            if !isReconnecting, started.duration(to: .now) > .seconds(30) { retries = retryDelays[...] }
+            guard let delay = retries.popFirst() else {
+                isReconnecting = false
+                unavailable = unavailable ?? "Chat lost its connection to the agent."
+                return
+            }
+            isReconnecting = true
+            unavailable = nil
+            do { try await Task.sleep(for: delay) } catch { return }
+        }
+    }
+
+    private func attach(_ connection: AgentChatConnection) async {
+        let priorSnapshot = snapshot
         let cursor: AgentChatResumeCursor? = if let priorSnapshot, let token = priorSnapshot.sessionToken {
             AgentChatResumeCursor(
                 binding: priorSnapshot.binding,
                 sinceSequence: priorSnapshot.sequence,
                 sessionToken: token,
                 supportsSteering: priorSnapshot.queuedMessages != nil, supportsImages: priorSnapshot.supportsImages,
-                supportsWhy: priorSnapshot.supportsWhy
+                supportsDocuments: priorSnapshot.supportsDocuments
             )
         } else {
             nil
@@ -184,16 +173,15 @@ public final class AgentChatModel {
         }
         switch feed {
         case .unavailable(let reason):
-            snapshot = nil
             unavailable = reason
         case .attached(let initial, let updates):
             unavailable = nil
             var transcript = AgentChatTranscript(snapshot: initial)
             markdown.reset()
             presented = nil
-            fileActivity = ChatAgentFileActivity(initial.items)
             snapshot = initial
-            resumeSnapshot = initial
+            self.connection = connection
+            isReconnecting = false
             if let pendingSend, pendingSend.binding != initial.binding {
                 self.pendingSend = nil
                 if notice == Self.uncertainNotice { notice = nil }
@@ -206,7 +194,6 @@ public final class AgentChatModel {
                   base.binding == binding,
                   let priorToken = base.sessionToken,
                   priorToken == token else {
-                snapshot = nil
                 unavailable = "Chat could not resume this conversation."
                 return
             }
@@ -219,9 +206,9 @@ public final class AgentChatModel {
             transcript.advanceSequence(to: resumedSequence)
             markdown.reset()
             presented = nil
-            fileActivity = ChatAgentFileActivity(transcript.snapshot.items)
             snapshot = transcript.snapshot
-            resumeSnapshot = transcript.snapshot
+            self.connection = connection
+            isReconnecting = false
             followTerminalDraft()
             await consume(updates, into: &transcript)
         }
@@ -234,29 +221,12 @@ public final class AgentChatModel {
         for await update in updates {
             if Task.isCancelled { return }
             if transcript.apply(update) {
-                let filesChanged: Bool
-                switch update.event {
-                case .item(let item):
-                    filesChanged = item.kind == .fileChange || item.kind == .tool || item.kind == .user ||
-                        item.turnID != snapshot?.items.last?.turnID
-                case .textDelta(_, let turn, let kind, _):
-                    filesChanged = kind == .fileChange || kind == .tool || turn != snapshot?.items.last?.turnID
-                default: filesChanged = false
-                }
-                if filesChanged { fileActivity = ChatAgentFileActivity(transcript.snapshot.items) }
                 markdown.observe(update.event)
                 presented = presented?.updating(update, snapshot: transcript.snapshot)
                 snapshot = transcript.snapshot
-                resumeSnapshot = transcript.snapshot
                 if case .terminalDraft = update.event { followTerminalDraft() }
                 observeConfirmation(in: update.event)
             }
-        }
-        // The feed stopped while the conversation is still going: the
-        // link to the host dropped. A stale transcript would look live.
-        if !Task.isCancelled, transcript.snapshot.endedReason == nil {
-            snapshot = nil
-            unavailable = "Chat lost its connection to the agent."
         }
     }
 
@@ -274,9 +244,11 @@ public final class AgentChatModel {
         replaceDraft("")
         let submission = AgentChatSubmission(
             binding: binding, submissionID: UUID().uuidString, text: text,
-            expectedDraft: mirroredBase, mode: supportsSteering ? mode ?? .steer : nil, images: draftImages
+            expectedDraft: mirroredBase, mode: supportsSteering ? mode ?? .steer : nil, images: draftImages,
+            documents: draftDocuments
         )
-        pendingSend = PendingSend(binding: binding, submissionID: submission.submissionID, images: draftImages)
+        pendingSend = PendingSend(binding: binding, submissionID: submission.submissionID,
+                                  images: draftImages, documents: draftDocuments)
         let result = await connection.submit(submission)
         isSending = false
         guard let pendingSend, pendingSend.submissionID == submission.submissionID else { return }
@@ -368,7 +340,7 @@ public final class AgentChatModel {
             awaitingTerminalClear = false
             if mirrored.isEmpty { mirroredBase = "" }
         }
-        guard draftImages.isEmpty, draft == (mirroredBase ?? "") else { return }
+        guard !hasAttachments, draft == (mirroredBase ?? "") else { return }
         mirroredBase = mirrored
         guard draft != mirrored else { return }
         replaceDraft(mirrored)
@@ -424,10 +396,13 @@ public final class AgentChatModel {
         if !send.draftWasEdited {
             replaceDraft("")
         }
+        if send.retainsSentDocuments, !send.documents.isEmpty {
+            draftDocuments.removeFirst(send.documents.count)
+        }
         if send.retainsSentImages, !send.images.isEmpty {
             draftImages.removeFirst(send.images.count)
         }
-        if draft.isEmpty && draftImages.isEmpty { isDraftExpanded = false }
+        if draft.isEmpty && !hasAttachments { isDraftExpanded = false }
         notice = remainingNotice
         // Queuing can leave the terminal draft in place. Keep the known base
         // until the mirror confirms that an actual send has emptied the box.

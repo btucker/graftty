@@ -9,7 +9,6 @@ struct FilePreviewNavigation {
     var worktreePaths: [String] = []
     var entries: [FilePreviewHistory.Entry] = []
     var catalog: [WorktreePreviewCollection] = []
-    var isDocked = false
     var canShowInTerminal = false
     var onSelectEntry: (FilePreviewHistory.Entry) -> Void = { _ in }
     var onOpenCollection: (WorktreePreviewCollection) -> Void = { _ in }
@@ -39,7 +38,6 @@ struct FilePreviewNavigation {
 @MainActor
 enum FilePreviewCollectionLoader {
     static func load(_ collection: WorktreePreviewCollection, sourceURLs: [URL?] = [],
-                     pairedBrowser: PairedPreviewBrowser? = nil, remote: Bool = false,
                      request: (RemoteOpenRequest) async throws -> RemoteOpenResponse) async throws -> [FilePreviewFile] {
         guard (1...20).contains(collection.offers.count),
               collection.offers.allSatisfy({ (0...RemoteOpenOffer.maxBytes).contains($0.byteCount) }),
@@ -48,11 +46,6 @@ enum FilePreviewCollectionLoader {
         }
         var files: [FilePreviewFile] = []
         for (index, offer) in collection.offers.enumerated() {
-            if case .web(let url) = WorktreePreviewItem(offer: offer) {
-                guard !remote || pairedBrowser != nil else { throw RemoteOpenStore.Failure.invalidFile }
-                files.append(try FilePreviewFile(.init(webURL: url), pairedBrowser: pairedBrowser))
-                continue
-            }
             var bytes = Data()
             while bytes.count < offer.byteCount {
                 try Task.checkCancellation()

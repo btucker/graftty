@@ -84,6 +84,33 @@ struct AgentChatHostTests {
         #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == png)
     }
 
+    @Test("@spec AGENT-6.276: When a Chat submission includes documents, the host shall require negotiated document support, reject invalid or oversized attachments and stage each file on the agent’s machine.")
+    func deliversPastedDocuments() async throws {
+        let servers = Servers()
+        let host = host(servers)
+        let tab = endpoint()
+        let (snapshot, _) = try await host.open(tab, features: [.documents, .images])
+        #expect(snapshot.supportsDocuments == true)
+        func message(_ data: Data) -> AgentChatSubmission {
+            .init(binding: tab.binding, submissionID: UUID().uuidString, text: "Review",
+                  documents: [.init(name: "notes.txt", data: data)])
+        }
+        let bytes = Data("sample".utf8)
+        #expect(await host.submit(message(bytes), current: tab.binding, features: .images) == .rejected(.unavailable))
+        #expect(await host.submit(message(Data()), current: tab.binding, features: .documents) == .rejected(.unavailable))
+        let large = Data(repeating: 0, count: AgentChatDocument.maximumBytes + 1)
+        #expect(await host.submit(message(large), current: tab.binding, features: .documents) == .rejected(.unavailable))
+        #expect(await host.submit(message(bytes), current: tab.binding, features: .documents) == .accepted)
+        let turns = try #require(servers.all.first).sent("turn/start")
+        #expect(turns.count == 1)
+        let params = try #require(turns.first?["params"] as? [String: Any])
+        let input = try #require(params["input"] as? [[String: Any]])
+        let text = try #require(input.first?["text"] as? String)
+        let path = try #require(text.components(separatedBy: "\n").last)
+        #expect(path.hasSuffix("/notes.txt"))
+        #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == bytes)
+    }
+
     @Test func queuedImagesReachCodexOnPromotion() async throws {
         let servers = Servers()
         let host = host(servers)

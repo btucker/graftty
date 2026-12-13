@@ -76,8 +76,6 @@ struct AgentChatChannelClientTests {
                 write(.answered(requestID: requestID, accepted: true), on: channel)
             case .cancelQueued(_, let id), .promoteQueued(_, let id), .editQueued(_, let id, _):
                 if !holdQueueReplies { write(.queueUpdated(submissionID: id, accepted: true), on: channel) }
-            case .explain(let id, let question):
-                write(.explanation(id: id, result: .answer(question.previous.last ?? question.passage)), on: channel)
             case .interrupt:
                 write(.interrupted(accepted: true), on: channel)
             }
@@ -137,22 +135,6 @@ struct AgentChatChannelClientTests {
         AgentChatSubmission(binding: Self.binding, submissionID: id, text: text)
     }
 
-    @Test(arguments: [true, false])
-    func whyRequiresHostSupport(available: Bool) async throws {
-        let host = Host()
-        host.snapshot.supportsWhy = available
-        let (link, connection) = try await connect(host)
-        guard case .attached(_, let updates) = await connection.open() else {
-            Issue.record("Expected an open channel")
-            return
-        }
-        defer { withExtendedLifetime(updates) {} }
-        let question = AgentChatWhy(binding: Self.binding, passage: "Result", evidence: [], previous: ["Cause"])
-        #expect(await connection.explain(question) == (available ? .answer("Cause") : .unsupported))
-        #expect(host.received.count == (available ? 2 : 1))
-        await link.close()
-    }
-
     @Test func aRemoteViewerReceivesTheSnapshotAndUpdates() async throws {
         let host = Host()
         host.snapshot.items = [AgentChatItem(id: "i1", turnID: "t1", kind: .agent, text: "Hello", isComplete: true)]
@@ -163,7 +145,7 @@ struct AgentChatChannelClientTests {
             return
         }
         #expect(snapshot == host.snapshot)
-        #expect(host.received == [.open(worktreePath: "/repo/wt", agentID: "codex-1", features: ["terminalDraft", "midTurnSteering", "images", "why"])])
+        #expect(host.received == [.open(worktreePath: "/repo/wt", agentID: "codex-1", features: ["terminalDraft", "midTurnSteering", "images", "documents"])])
 
         let update = AgentChatUpdate(sequence: 1, event: .turnState(.active))
         host.push(update)
@@ -224,7 +206,7 @@ struct AgentChatChannelClientTests {
         let (link, connection) = try await connect(host)
         let cursor = AgentChatResumeCursor(
             binding: Self.binding, sinceSequence: 4, sessionToken: "same-session",
-            supportsSteering: negotiated, supportsImages: negotiated, supportsWhy: negotiated
+            supportsSteering: negotiated, supportsImages: negotiated, supportsDocuments: negotiated
         )
         guard case .resumed(_, 5, _, let updates, _) = await connection.openResuming(cursor) else {
             Issue.record("expected a delta resume")
@@ -236,8 +218,10 @@ struct AgentChatChannelClientTests {
         #expect(host.received.contains(.cancelQueued(binding: Self.binding, submissionID: "q")) == negotiated)
         let image = AgentChatSubmission(binding: Self.binding, submissionID: "paste", text: "", images: [Data([1])])
         #expect(await connection.submit(image) == (negotiated ? .accepted : .rejected(.unavailable)))
-        let question = AgentChatWhy(binding: Self.binding, passage: "Result", evidence: [], previous: [])
-        #expect(await connection.explain(question) == (negotiated ? .answer("Result") : .unsupported))
+        let document = AgentChatSubmission(binding: Self.binding, submissionID: "doc", text: "",
+                                           documents: [.init(name: "report.pdf", data: Data([1]))])
+        #expect(await connection.submit(document) == (negotiated ? .accepted : .rejected(.unavailable)))
+        #expect(host.received.contains(.submit(document)) == negotiated)
         await link.close()
     }
 
@@ -359,6 +343,30 @@ struct AgentChatChannelClientTests {
         await link.close()
     }
 
+    @Test("@spec AGENT-6.278: When a burst of remote Chat updates briefly outpaces rendering, the client shall preserve their order without disconnecting or growing the update buffer.")
+    func burstWhileTheReaderIsBusy() async throws {
+        let host = Host()
+        let (link, connection) = try await connect(host)
+        guard case .attached(_, let updates) = await connection.open() else {
+            Issue.record("Expected a live feed")
+            await link.close()
+            return
+        }
+        for sequence in 1...16 {
+            host.push(.init(sequence: sequence, event: .turnState(.active)))
+        }
+        // Leave the consumer idle across a few display frames.
+        try await Task.sleep(for: .milliseconds(50))
+        var iterator = updates.makeAsyncIterator()
+        var received: [Int] = []
+        while received.count < 16, let update = await iterator.next() {
+            received.append(update.sequence)
+        }
+        #expect(received == Array(1...16))
+        #expect(await connection.submit(submission("next")) == .accepted)
+        await link.close()
+    }
+
     @Test func aFeedNobodyReadsClosesItsChannel() async throws {
         let host = Host()
         let (link, connection) = try await connect(host)
@@ -388,7 +396,7 @@ struct AgentChatChannelClientTests {
             Issue.record("The host awaited the opening frame before acknowledging chat v2")
         }
         #expect(host.received == [.open(worktreePath: "/repo/wt", agentID: "codex-1",
-                                        features: ["terminalDraft", "midTurnSteering", "images", "why"],
+                                        features: ["terminalDraft", "midTurnSteering", "images", "documents"],
                                         sinceSequence: 12,
                                         binding: Self.binding, sessionToken: "resume-token")])
         client.close()

@@ -5,6 +5,42 @@ import GrafttyProtocol
 @testable import GrafttyCommandUI
 
 struct AgentChatPresentationTests {
+    @Test("@spec AGENT-6.269: While Agent Chat is visible, the application shall use plain wording for mid-turn actions, status, tooltips and accessibility labels.")
+    func plainWording() throws {
+        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/GrafttyCommandUI/AgentChat")
+        for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) where url.pathExtension == "swift" {
+            let source = try String(contentsOf: url, encoding: .utf8)
+            #expect(source.range(of: #"(?i)"[^"\n]*\bsteer(?:ing|ed|s)?\b[^"\n]*""#, options: .regularExpression) == nil)
+        }
+    }
+
+    @Test("@spec AGENT-6.277: When a reply contains a Markdown image or a linked document, Chat shall render it inline with a readable label and preserve literal code examples.")
+    func richReplyBlocks() {
+        let blocks = AgentChatMarkdown.blocks("![Layout](https://example.org/mock.png)\n\n[Report](https://example.org/report.pdf)")
+        #expect(blocks.map(\.kind) == [.image, .document])
+        #expect(String(blocks.first?.text.characters ?? AttributedString("").characters) == "Layout")
+        #expect(AgentChatMarkdown.blocks("~~~\n![Layout](https://example.org/a.png)\n~~~").first?.kind == .code(nil))
+        #expect(AgentChatMarkdown.blocks("[Site](https://example.org)").first?.kind == .paragraph)
+    }
+
+    @Test("@spec AGENT-6.273: When a turn includes peer notes and a human request, the application shall fold the notes under their sender and show only the human request as the user’s message.")
+    func peerNotes() {
+        let input = """
+        <graftty-peer-message agent="/work/reviewer#claude-123">
+        Check the retry.
+        </graftty-peer-message>
+        <graftty-peer-message agent="/work/reviewer#claude-123">
+        Check the timeout.
+        </graftty-peer-message>
+        Try again.
+        """
+        let named = input.replacingOccurrences(of: "claude-123", with: "editor")
+        #expect(AgentChatPresentation.promptParts(named).first == .notes(sender: "editor", messages: ["Check the retry.", "Check the timeout."]))
+        let parts = AgentChatPresentation.promptParts(input)
+        #expect(parts == [.notes(sender: "reviewer", messages: ["Check the retry.", "Check the timeout."]), .user("Try again.")])
+    }
+
     private func item(_ id: String, _ kind: AgentChatItem.Kind, turn: String? = "turn", complete: Bool = true) -> AgentChatItem {
         AgentChatItem(id: id, turnID: turn, kind: kind, text: id, isComplete: complete)
     }
