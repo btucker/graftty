@@ -88,7 +88,19 @@ public enum WebControlEnvelope: Equatable {
         case invalidDimension
     }
 
+    private struct PasteEnvelope: Codable {
+        let type: String
+        let message: ImagePasteMessage
+    }
+
     public static func parse(_ data: Data) throws -> WebControlEnvelope {
+        // Sorted paste frames put the large Base64 field before the type.
+        // Use the prefix only as a hint and verify the decoded discriminator.
+        if data.starts(with: #"{"message":"#.utf8),
+           let paste = try? JSONDecoder.shared.decode(PasteEnvelope.self, from: data),
+           paste.type == "imagePaste" {
+            return .imagePaste(paste.message)
+        }
         let json: Any
         do {
             json = try JSONSerialization.jsonObject(with: data)
@@ -103,8 +115,7 @@ public enum WebControlEnvelope: Equatable {
             guard JSONSerialization.isValidJSONObject(message) else {
                 throw ParseError.invalidField("message")
             }
-            let bytes = try JSONSerialization.data(withJSONObject: message)
-            return .imagePaste(try JSONDecoder().decode(ImagePasteMessage.self, from: bytes))
+            return .imagePaste(try JSONDecoder.shared.decode(PasteEnvelope.self, from: data).message)
         case "resize":
             let grid = try parseGrid(dict)
             return .resize(cols: grid.cols, rows: grid.rows)
@@ -226,9 +237,8 @@ public enum WebControlEnvelope: Equatable {
             if ypixel > 0 { object["ypixel"] = ypixel }
             return Self.encodeObject(object)
         case let .imagePaste(message):
-            let data = try! JSONEncoder.shared.encode(message)
-            let object = try! JSONSerialization.jsonObject(with: data)
-            return Self.encodeObject(["type": "imagePaste", "message": object])
+            let data = try! JSONEncoder.canonical.encode(PasteEnvelope(type: "imagePaste", message: message))
+            return String(decoding: data, as: UTF8.self)
         case let .ownership(snapshot):
             let snapshotData = try! JSONEncoder.shared.encode(snapshot)
             let snapshotObject = try! JSONSerialization.jsonObject(with: snapshotData)

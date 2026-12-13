@@ -52,4 +52,18 @@ struct TerminalOutputPacingTests {
         #expect(pacing.acknowledgement(consumed: 0, acknowledged: 0) == nil)
         #expect(pacing.acknowledgement(consumed: 1, acknowledged: 2) == nil)
     }
+
+    @Test("@spec REMOTE-36.27: When adaptive terminal pacing is enabled, the viewer shall allow for the measured SSH round trip and credit batching without exceeding the negotiated window.")
+    func highLatencyCreditCoversReturnTrip() {
+        var pacing = TerminalOutputPacing(windowBytes: maximum, adaptive: true)
+        pacing.recordRoundTrip(.milliseconds(200))
+        pacing.didDeliver(bytes: 128 * 1024, atNanoseconds: 0)
+        pacing.consumerReady(atNanoseconds: 62_500_000)
+        #expect(pacing.windowBytes >= 512 * 1024)
+        #expect(pacing.windowBytes < maximum)
+        pacing.recordRoundTrip(.seconds(5))
+        pacing.didDeliver(bytes: 128 * 1024, atNanoseconds: 0)
+        pacing.consumerReady(atNanoseconds: 62_500_000)
+        #expect(pacing.windowBytes == maximum)
+    }
 }

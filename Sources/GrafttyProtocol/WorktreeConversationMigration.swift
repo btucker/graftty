@@ -219,14 +219,14 @@ public enum WorktreeConversationMigration {
 
     static func transfer(exportID: UUID, receiveID: UUID, startOffset: Int = 0, size: Int, source: ProjectSetupSend,
                          destination: ProjectSetupSend) async throws {
-        var offset = startOffset
-        while offset < size {
-            try Task.checkCancellation()
+        let invalid = unexpected
+        try await transferChunks(from: startOffset, size: size, limit: ProjectSetupAction.chunkSize,
+                                 invalidChunk: invalid) { offset in
             let chunk = try await check(source(.projectSetup(.read(exportID, offset: offset))))
-            guard case .projectSetup(.bytes(let bytes)) = chunk, !bytes.isEmpty,
-                  bytes.count <= min(ProjectSetupAction.chunkSize, size - offset) else { throw unexpected }
+            guard case .projectSetup(.bytes(let bytes)) = chunk else { throw invalid }
+            return bytes
+        } append: { offset, bytes in
             guard case .ok = try await check(destination(.projectSetup(.append(receiveID, offset: offset, bytes: bytes)))) else { throw unexpected }
-            offset += bytes.count
         }
     }
 

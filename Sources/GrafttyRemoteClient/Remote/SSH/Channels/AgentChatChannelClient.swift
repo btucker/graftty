@@ -4,6 +4,38 @@ import NIOConcurrencyHelpers
 import NIOCore
 import NIOSSH
 
+/// Each candidate has one consumer so decoding a large snapshot cannot
+/// block sibling SSH channels. Count the frame being decoded in the budget.
+struct ChatFrameInbox: Sendable {
+    private let maximumBytes: Int
+    private let bufferedBytes = NIOLockedValueBox(0)
+    private let frames: AsyncStream<Data>
+    private let continuation: AsyncStream<Data>.Continuation
+
+    init(maximumBytes: Int, maximumFrames: Int) {
+        self.maximumBytes = maximumBytes
+        (frames, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(maximumFrames))
+    }
+
+    func enqueue(_ data: Data) -> Bool {
+        bufferedBytes.withLockedValue { bytes in
+            guard data.count <= maximumBytes - bytes,
+                  case .enqueued = continuation.yield(data) else { return false }
+            bytes += data.count
+            return true
+        }
+    }
+
+    func finish() { continuation.finish() }
+
+    func drain(_ receive: (Data) -> Void) async {
+        for await frame in frames {
+            receive(frame)
+            bufferedBytes.withLockedValue { $0 -= frame.count }
+        }
+    }
+}
+
 /// One paired viewer's Chat channel for one agent tab. The host answers the
 /// opening frame with the conversation so far and then streams every change.
 /// Replies to submissions and answers carry the ID they answer, so they can
@@ -62,7 +94,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         self.onV2Outcome = nil
     }
 
-    private func makeChannel(subsystem: String, compressed: Bool) -> SubsystemChannel {
+    private func makeChannel(subsystem: String, compressed: Bool, initialFrame: Data?) -> SubsystemChannel {
         SubsystemChannel(
             parentChannel: parentChannel,
             parentHandler: parentHandler,
@@ -72,7 +104,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
             maxDecompressedBytes: Self.maximumResponseBytes,
             // A failed open must not take the whole link down with it.
             closeParentOnOpenTimeout: false,
-            reply: .acknowledged(timeout: subsystemReplyTimeout),
+            reply: .acknowledged(timeout: subsystemReplyTimeout, initialFrame: initialFrame),
             errors: SubsystemErrors(
                 closed: ClientError.closed, rejected: ClientError.rejected, timedOut: ClientError.timedOut
             )
@@ -88,93 +120,103 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         agentID: String,
         resume: AgentChatResumeCursor? = nil
     ) async -> AgentChatFeed {
-        var openedV2 = false
-        if preferV2() {
-            do {
-                try await openChannel(subsystem: SSHChannelTypeNames.agentChatV2, compressed: true)
-                onV2Outcome?(true)
-                openedV2 = true
-            } catch ClientError.rejected {
-                onV2Outcome?(false)
-            } catch {
-                return .unavailable(Self.unreachable)
-            }
-        }
-        if !openedV2 {
-            do {
-                try await openChannel(subsystem: SSHChannelTypeNames.agentChat, compressed: false)
-            } catch ClientError.rejected {
-                return .unavailable(Self.unsupported)
-            } catch {
-                return .unavailable(Self.unreachable)
-            }
-        }
-        let (stream, continuation) = AsyncStream<AgentChatUpdate>.makeStream(bufferingPolicy: .bufferingOldest(8))
-        let accepted = lock.withLock { () -> Bool in
-            guard !closed, activeChannel != nil else { return false }
-            updates = continuation
-            return true
-        }
-        guard accepted else {
-            continuation.finish()
-            return .unavailable(Self.unreachable)
-        }
-        continuation.onTermination = { [weak self] _ in self?.close() }
-        let reply = try? await request("open", .open(
+        let message = AgentChatClientMessage.open(
             worktreePath: worktreePath,
             agentID: agentID,
             features: AgentChatFeatures([.terminalDraft, .midTurnSteering, .images, .why]).names,
             sinceSequence: resume?.sinceSequence,
             binding: resume?.binding,
             sessionToken: resume?.sessionToken
-        ))
-        switch reply {
-        case .snapshot(let snapshot):
-            lock.withLock {
-                supportsSteering = snapshot.queuedMessages != nil
-                supportsImages = snapshot.supportsImages == true
-                supportsWhy = snapshot.supportsWhy == true
+        )
+        do {
+            if preferV2() {
+                do {
+                    let feed = try await openChannel(message, compressed: true, resume: resume)
+                    onV2Outcome?(true)
+                    return feed
+                } catch ClientError.rejected {
+                    onV2Outcome?(false)
+                }
             }
-            return .attached(snapshot, stream)
-        case .resumed(let binding, let sequence, let missed, let token):
-            lock.withLock {
-                supportsSteering = resume?.supportsSteering == true
-                supportsImages = resume?.supportsImages == true
-                supportsWhy = resume?.supportsWhy == true
-            }
-            return .resumed(binding, sequence: sequence, missed, stream, sessionToken: token)
-        case .unavailable(let reason):
-            close()
-            return .unavailable(reason)
-        default:
-            close()
+            return try await openChannel(message, compressed: false, resume: resume)
+        } catch ClientError.rejected {
+            return .unavailable(Self.unsupported)
+        } catch {
             return .unavailable(Self.unreachable)
         }
     }
 
-    private func openChannel(subsystem: String, compressed: Bool) async throws {
-        let candidate = makeChannel(subsystem: subsystem, compressed: compressed)
-        guard lock.withLock({ guard !closed else { return false }; activeChannel = candidate; return true }) else {
-            throw ClientError.closed
+    private func openChannel(
+        _ message: AgentChatClientMessage, compressed: Bool, resume: AgentChatResumeCursor?
+    ) async throws -> AgentChatFeed {
+        let body = try JSONEncoder.shared.encode(message)
+        guard body.count <= message.encodedByteLimit else { throw ClientError.closed }
+        let subsystem = compressed ? SSHChannelTypeNames.agentChatV2 : SSHChannelTypeNames.agentChat
+        let candidate = makeChannel(subsystem: subsystem, compressed: compressed, initialFrame: compressed ? body : nil)
+        // The snapshot and live events can arrive before open() resumes.
+        // Install both destinations first, scoped to this candidate.
+        let waiter = SSHReplyWaiter<AgentChatServerMessage>()
+        let (stream, continuation) = AsyncStream<AgentChatUpdate>.makeStream(bufferingPolicy: .bufferingOldest(8))
+        try lock.withLock {
+            guard !closed, activeChannel == nil else { throw ClientError.closed }
+            activeChannel = candidate
+            pending["open"] = waiter
+            updates = continuation
         }
+        let inbox = ChatFrameInbox(maximumBytes: Self.maximumResponseBytes + Self.maximumUpdateBytes, maximumFrames: 64)
         do {
             try await candidate.open(
-                onFrame: { [self] bytes in receive(bytes) },
-                onError: { [weak self] _ in
-                    guard let self else { return }
-                    if self.lock.withLock({ self.activeChannel === candidate }) { self.close() }
+                onFrame: { bytes in
+                    if !inbox.enqueue(bytes) {
+                        inbox.finish()
+                        candidate.close()
+                    }
                 },
-                onClose: { [weak self] in
-                    guard let self else { return }
-                    if self.lock.withLock({ self.activeChannel === candidate }) { self.channelClosed() }
+                onError: { _ in inbox.finish() },
+                onClose: { inbox.finish() }
+            )
+            // A refused candidate must never terminate the fallback stream.
+            continuation.onTermination = { [weak self] _ in self?.close() }
+            // Drain only the accepted candidate. Even a close in the same
+            // network read as the final reply must follow that reply.
+            Task { [self] in
+                await inbox.drain { receive($0, from: candidate) }
+                channelClosed(for: candidate)
+            }
+            let reply = try await waiter.wait(
+                scheduleTimeout: deadline.schedule,
+                timeoutError: ClientError.timedOut,
+                onAbort: { candidate.close() },
+                start: {
+                    guard !compressed, let child = candidate.channel else { return }
+                    child.writeAndFlush(child.allocator.buffer(bytes: body)).whenFailure { waiter.finish(.failure($0)) }
                 }
             )
-        } catch {
-            // Clear activeChannel before closing so a rejected V2 candidate's
-            // onClose callback cannot tear down the subsequent V1 fallback.
-            lock.withLock {
-                if activeChannel === candidate { activeChannel = nil }
+            switch reply {
+            case .snapshot(let snapshot):
+                lock.withLock {
+                    supportsSteering = snapshot.queuedMessages != nil
+                    supportsImages = snapshot.supportsImages == true
+                    supportsWhy = snapshot.supportsWhy == true
+                }
+                return .attached(snapshot, stream)
+            case .resumed(let binding, let sequence, let missed, let token):
+                // A delta reply omits the capabilities from the original snapshot.
+                lock.withLock {
+                    supportsSteering = resume?.supportsSteering == true
+                    supportsImages = resume?.supportsImages == true
+                    supportsWhy = resume?.supportsWhy == true
+                }
+                return .resumed(binding, sequence: sequence, missed, stream, sessionToken: token)
+            case .unavailable(let reason):
+                close()
+                return .unavailable(reason)
+            default:
+                throw ClientError.closed
             }
+        } catch {
+            inbox.finish()
+            channelClosed(for: candidate)
             candidate.close()
             throw error
         }
@@ -242,13 +284,14 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     }
 
     public func close() {
-        let channel = lock.withLock { () -> SubsystemChannel? in
+        let channel = lock.withLock {
             closed = true
-            defer { activeChannel = nil }
             return activeChannel
         }
-        channel?.close()
-        channelClosed()
+        if let channel {
+            channelClosed(for: channel)
+            channel.close()
+        }
     }
 
     /// Sends one message and waits for the reply filed under `key`.
@@ -258,17 +301,13 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         onWritten: @escaping @Sendable () -> Void = {}
     ) async throws -> AgentChatServerMessage {
         let body = try JSONEncoder.shared.encode(message)
-        guard body.count <= message.encodedByteLimit,
-              let child = lock.withLock({ activeChannel?.channel }) else {
-            throw ClientError.closed
-        }
+        guard body.count <= message.encodedByteLimit else { throw ClientError.closed }
         let waiter = SSHReplyWaiter<AgentChatServerMessage>()
-        let registered = lock.withLock {
-            guard pending[key] == nil else { return false }
+        let child = try lock.withLock {
+            guard !closed, pending[key] == nil, let child = activeChannel?.channel else { throw ClientError.closed }
             pending[key] = waiter
-            return true
+            return child
         }
-        guard registered else { throw ClientError.closed }
         defer { lock.withLock { if pending[key] === waiter { pending[key] = nil } } }
         return try await waiter.wait(
             scheduleTimeout: (timeout ?? deadline).schedule,
@@ -285,7 +324,8 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         )
     }
 
-    private func receive(_ bytes: Data) {
+    private func receive(_ bytes: Data, from channel: SubsystemChannel) {
+        guard lock.withLock({ activeChannel === channel }) else { return }
         guard let message = try? JSONDecoder.shared.decode(AgentChatServerMessage.self, from: bytes) else {
             close()
             return
@@ -311,10 +351,15 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         lock.withLock { pending.removeValue(forKey: key) }?.finish(.success(message))
     }
 
-    private func channelClosed() {
-        let (waiters, continuation) = lock.withLock {
-            defer { pending = [:]; updates = nil }
-            return (Array(pending.values), updates)
+    private func channelClosed(for channel: SubsystemChannel) {
+        var waiters = [SSHReplyWaiter<AgentChatServerMessage>]()
+        let continuation = lock.withLock { () -> AsyncStream<AgentChatUpdate>.Continuation? in
+            guard activeChannel === channel else { return nil }
+            activeChannel = nil
+            waiters = Array(pending.values)
+            pending = [:]
+            defer { updates = nil }
+            return updates
         }
         waiters.forEach { $0.finish(.failure(ClientError.closed)) }
         continuation?.finish()
