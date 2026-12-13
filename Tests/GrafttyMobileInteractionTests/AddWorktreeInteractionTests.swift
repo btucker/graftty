@@ -241,16 +241,25 @@ final class AddWorktreeInteractionTests: XCTestCase {
         expectReceipt("Studio Mac | /studio/fieldnotes | switch | switch | new | none | default | none | Sketch.pdf sample", in: app)
     }
 
+    /// @spec IOS-9.28: When the mobile Add Worktree prompt contains images and files, the application shall show them in one horizontal row with a separate removal control for each attachment.
     func testPasteButtonUsesTheSameComposer() {
         let app = launch("--prompt-paste")
         let paste = app.buttons["Paste into prompt"]
-        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        XCTAssertTrue(paste.waitForExistence(timeout: 5), app.debugDescription)
         if !paste.isHittable { app.swipeUp() }
         paste.tap()
-        XCTAssertTrue(app.buttons["Remove Sketch.pdf"].waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.buttons["Remove image 2"].exists)
+        let removeFile = app.buttons["Remove Sketch.pdf"]
+        XCTAssertTrue(removeFile.waitForExistence(timeout: 5), app.debugDescription)
+        for index in 1...2 {
+            let removeImage = app.buttons["Remove image \(index)"]
+            XCTAssertTrue(removeImage.exists)
+            XCTAssertEqual(removeImage.frame.midY, removeFile.frame.midY, accuracy: 2)
+        }
         let prompt = app.textViews["What do you want to do?"]
         XCTAssertEqual(prompt.value as? String, "Compare\nthese")
+        app.buttons["Remove image 1"].tap()
+        XCTAssertTrue(app.buttons["Remove image 2"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(removeFile.exists)
     }
 
     func testImageOnlyPaste() {

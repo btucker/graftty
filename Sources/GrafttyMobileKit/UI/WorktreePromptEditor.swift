@@ -11,9 +11,14 @@ struct WorktreePromptEditor: UIViewRepresentable {
 
     /// The system Paste button supplies item providers without a second
     /// clipboard read. Use the editor's current selection even after a reload.
-    @MainActor final class PasteTarget {
+    @MainActor final class PasteTarget: NSObject, UIPasteConfigurationSupporting {
+        var pasteConfiguration: UIPasteConfiguration? = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.data.identifier])
         weak var editor: Editor?
-        func paste(_ providers: [NSItemProvider]) {
+        func canPaste(_ itemProviders: [NSItemProvider]) -> Bool {
+            itemProviders.contains { $0.hasItemConformingToTypeIdentifier(UTType.data.identifier) }
+        }
+
+        func paste(itemProviders providers: [NSItemProvider]) {
             editor?.paste(itemProviders: providers)
         }
     }
@@ -24,9 +29,21 @@ struct WorktreePromptEditor: UIViewRepresentable {
         view.font = .preferredFont(forTextStyle: .body)
         view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear
+        view.textContainer.lineFragmentPadding = 0
+        view.textContainerInset = UIEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
         view.delegate = context.coordinator
         view.accessibilityLabel = "What do you want to do?"
         return view
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Editor, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0, let font = uiView.font else { return nil }
+        let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let insets = uiView.textContainerInset
+        let padding = insets.top + insets.bottom
+        let minimum = 3 * font.lineHeight + padding
+        let maximum = 6 * font.lineHeight + padding
+        return CGSize(width: width, height: min(maximum, max(minimum, height)))
     }
 
     func updateUIView(_ view: Editor, context: Context) {

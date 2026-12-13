@@ -24,71 +24,82 @@ public struct WorktreePromptImages<Editor: View>: View {
     /// Decoded once per change to `images`, not on every keystroke's render.
     @State private var thumbnails: [CGImage?] = []
     private let editor: (@escaping ([NSItemProvider]) -> Void) -> Editor
-    private let pasteIntoEditor: (([NSItemProvider]) -> Void)?
-
-    public init(images: Binding<[Data]>, preparation: Binding<WorktreePromptPreparation>, @ViewBuilder editor: () -> Editor) {
-        _images = images
-        _files = .constant([])
-        _preparation = preparation
-        pasteIntoEditor = nil
-        let content = editor()
-        self.editor = { _ in content }
-    }
-
     #if os(iOS)
+    private let pasteTarget: UIPasteConfigurationSupporting
+
     public init(images: Binding<[Data]>, files: Binding<[WorktreePromptFile]>, preparation: Binding<WorktreePromptPreparation>,
-                pasteIntoEditor: @escaping ([NSItemProvider]) -> Void,
+                pasteTarget: UIPasteConfigurationSupporting,
                 @ViewBuilder editor: @escaping (@escaping ([NSItemProvider]) -> Void) -> Editor) {
         _images = images
         _files = files
         _preparation = preparation
-        self.pasteIntoEditor = pasteIntoEditor
+        self.pasteTarget = pasteTarget
         self.editor = editor
+    }
+    #else
+    public init(images: Binding<[Data]>, preparation: Binding<WorktreePromptPreparation>, @ViewBuilder editor: () -> Editor) {
+        _images = images
+        _files = .constant([])
+        _preparation = preparation
+        let content = editor()
+        self.editor = { _ in content }
     }
     #endif
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             pasteAwareEditor
-            if !images.isEmpty {
+            if !images.isEmpty || !files.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         ForEach(images.indices, id: \.self) { index in
                             preview(index < thumbnails.count ? thumbnails[index] : nil, index: index)
                         }
+                        #if os(iOS)
+                        ForEach(files.indices, id: \.self) { index in
+                            let name = files[index].name
+                            attachment(removeLabel: "Remove \(name)", remove: { files.remove(at: index) }) {
+                                Label(name, systemImage: "doc.text")
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1).truncationMode(.middle)
+                                    .padding(.leading, 12).padding(.trailing, 20)
+                                    .frame(maxWidth: 190)
+                            }
+                        }
+                        #endif
                     }
                 }
                 .scrollIndicators(.hidden)
             }
-            ForEach(files.indices, id: \.self) { index in
-                HStack {
-                    Label(files[index].name, systemImage: "doc").lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    Button {
-                        files.remove(at: index)
-                        preparation.error = nil
-                    } label: { Image(systemName: "xmark.circle.fill") }
-                    .accessibilityLabel("Remove \(files[index].name)")
-                    .buttonStyle(.borderless)
-                    .disabled(isLoading)
-                }
-            }
             HStack {
                 #if os(iOS)
-                Button { choosingFiles = true } label: { Label("Files", systemImage: "paperclip") }
-                    .buttonStyle(.borderless)
-                    .disabled(isLoading || atLimit)
-                    .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
-                        switch result {
-                        case .success(let urls): prepare(urls.map(Input.file))
-                        case .failure(let failure): preparation.error = failure.localizedDescription
-                        }
+                Button { choosingFiles = true } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "paperclip")
+                        Text("Files")
                     }
-                #endif
-                PasteButton(supportedContentTypes: pasteIntoEditor == nil ? [.image] : [.data], payloadAction: pasteIntoEditor ?? paste)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(isLoading || atLimit)
+                .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+                    switch result {
+                    case .success(let urls): prepare(urls.map(Input.file))
+                    case .failure(let failure): preparation.error = failure.localizedDescription
+                    }
+                }
+                PromptPasteControl(target: pasteTarget)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(height: 44)
+                    .accessibilityLabel("Paste into prompt")
+                    .disabled(isLoading)
+                #else
+                PasteButton(supportedContentTypes: [.image], payloadAction: paste)
                     .controlSize(.small)
-                    .accessibilityLabel(pasteIntoEditor == nil ? "Paste images" : "Paste into prompt")
-                    .disabled(isLoading || (pasteIntoEditor == nil && atLimit))
+                    .accessibilityLabel("Paste images")
+                    .disabled(isLoading || atLimit)
+                #endif
                 if isLoading { ProgressView().controlSize(.small).accessibilityLabel("Preparing attachments") }
             }
             if let error = preparation.error {
@@ -108,6 +119,50 @@ public struct WorktreePromptImages<Editor: View>: View {
         #endif
     }
 
+    #if os(iOS)
+    private func attachment(removeLabel: String, remove: @escaping () -> Void, @ViewBuilder content: () -> some View) -> some View {
+        content()
+            .frame(height: 60)
+            .background(Color(uiColor: .quaternarySystemFill))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.top, 6)
+            .padding(.trailing, 6)
+            .overlay(alignment: .topTrailing) {
+                Button {
+                    remove()
+                    preparation.error = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(.black.opacity(0.7), in: Circle())
+                        .overlay(Circle().strokeBorder(Color(uiColor: .secondarySystemGroupedBackground), lineWidth: 1.5))
+                        .frame(width: 44, height: 44, alignment: .topTrailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(removeLabel)
+                .disabled(isLoading)
+            }
+    }
+
+    private func preview(_ image: CGImage?, index: Int) -> some View {
+        attachment(removeLabel: "Remove image \(index + 1)", remove: {
+            Self.remove(at: index, images: &images, thumbnails: &thumbnails)
+        }) {
+            Group {
+                if let image {
+                    Image(decorative: image, scale: 1).resizable().scaledToFill()
+                } else {
+                    Image(systemName: "photo")
+                }
+            }
+            .frame(width: 60, height: 60)
+            .accessibilityHidden(true)
+        }
+    }
+    #else
     private func preview(_ image: CGImage?, index: Int) -> some View {
         ZStack(alignment: .topTrailing) {
             if let image {
@@ -127,6 +182,8 @@ public struct WorktreePromptImages<Editor: View>: View {
             .disabled(isLoading)
         }
     }
+
+    #endif
 
     /// Removes the preview with its image, so the render before the previews
     /// are decoded again doesn't show the removed image's preview (GIT-5.47).
@@ -214,6 +271,25 @@ public struct WorktreePromptImages<Editor: View>: View {
         ] as CFDictionary)
     }
 }
+
+#if os(iOS)
+/// Keep the system paste permission behavior with the same plain styling as Files.
+private struct PromptPasteControl: UIViewRepresentable {
+    let target: UIPasteConfigurationSupporting
+
+    func makeUIView(context: Context) -> UIPasteControl {
+        let configuration = UIPasteControl.Configuration()
+        configuration.baseForegroundColor = .systemBlue
+        configuration.baseBackgroundColor = .secondarySystemGroupedBackground
+        return UIPasteControl(configuration: configuration)
+    }
+
+    func updateUIView(_ control: UIPasteControl, context: Context) {
+        let activeTarget = context.environment.isEnabled ? target : nil
+        if control.target !== activeTarget { control.target = activeTarget }
+    }
+}
+#endif
 
 private enum PromptFileReader {
     private enum ReadError: LocalizedError {

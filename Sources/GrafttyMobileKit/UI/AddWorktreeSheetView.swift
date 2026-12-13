@@ -215,6 +215,7 @@ public struct AddWorktreeSheetView: View {
                         ProgressView().controlSize(.small)
                     } else {
                         Button("Create") { submit() }
+                            .buttonStyle(.borderedProminent)
                             .disabled(!canSubmit)
                     }
                 }
@@ -272,7 +273,7 @@ public struct AddWorktreeSheetView: View {
     private var projectAndHostPickers: some View {
         let choices = AddWorktreeHostChoice.labeled(routes.map(\.choice))
         if initialProjectID == nil, targets.count > 1 {
-            Section("Project") {
+            Section {
                 Picker("Project", selection: $selectedProjectID) {
                     Text("Select a project").tag(String?.none)
                     ForEach(targets) { target in Text(target.name).tag(Optional(target.id)) }
@@ -281,7 +282,7 @@ public struct AddWorktreeSheetView: View {
             }
         }
         if AddWorktreeHostChoice.showsRow(choices) || (selectedChoice != nil && selectedRoute == nil) {
-            Section("Host") {
+            Section {
                 Picker("Host", selection: Binding(get: { selectedChoice?.id }, set: selectRoute)) {
                     if let selectedChoice, !choices.contains(where: { $0.id == selectedChoice.id }) {
                         Text("\(selectedChoice.host) · Unavailable").tag(Optional(selectedChoice.id)).selectionDisabled(true)
@@ -357,7 +358,7 @@ public struct AddWorktreeSheetView: View {
                     }
             }
         }
-        Section("Agent") {
+        Section {
             WorktreeAgentPicker(agent: $agent)
             if let route = selectedRoute, case .loaded(let repo) = reposState,
                repo.supportsRunnerEnvironment == true || (agent.launchAgent && agent.provider == "claude" && repo.supportsRunnerClaudeProfile == true),
@@ -369,17 +370,19 @@ public struct AddWorktreeSheetView: View {
                 }
             }
             if let profileError { Text(profileError).foregroundStyle(.red) }
-        }
-        Section {
             WorktreePromptImages(images: $agent.promptImages, files: $agent.promptFiles, preparation: $promptPreparation,
-                                 pasteIntoEditor: promptPasteTarget.paste) { attach in
+                                 pasteTarget: promptPasteTarget) { attach in
                 WorktreePromptEditor(text: $agent.taskDescription, pasteTarget: promptPasteTarget, attach: attach)
-                    .frame(minHeight: 100)
+                    .overlay(alignment: .topLeading) {
+                        if agent.taskDescription.isEmpty {
+                            Text("What do you want to do?")
+                                .foregroundStyle(Color(uiColor: .placeholderText))
+                                .padding(.top, 6)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
             }.disabled(!agent.launchAgent)
-        } header: {
-            Text("What do you want to do?")
-        } footer: {
-            Text("Paste text, screenshots, or files for the agent’s first turn. Attach up to 8 items totaling 2.5 MB.")
         }
     }
 
