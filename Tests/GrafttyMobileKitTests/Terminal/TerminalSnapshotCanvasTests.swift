@@ -517,6 +517,49 @@ struct MountedTerminalSnapshotCanvasTests {
     }
 
     #if GRAFTTY_PAGED_HISTORY
+    @Test("A scrolled follower keeps the row under the pinch when the history display changes size")
+    func zoomPreservesHistoryAnchor() async throws {
+        let (window, container) = try await Self.mountedFollower()
+        defer { container.removeFromSuperview(); window.isHidden = true }
+        let scroll = container.snapshotScrollView
+        scroll.showsAdditionalHistory = true
+        container.layoutIfNeeded()
+        let height = try Self.followerRowHeight(container)
+        scroll.contentOffset.y = 30.5 * height
+        let point = CGPoint(x: 150, y: 160)
+        let original = scroll.contentOffset.y + point.y
+        for scale in [CGFloat(1.5), 3, 1] {
+            scroll.setFollowerZoomScale(scale, around: point)
+            #expect(abs(scroll.contentOffset.y + point.y - original * scale) < 1)
+        }
+        let surface = try #require(container.terminalView.surface)
+        let bar = try #require(surface.currentScrollbar)
+        #expect(surface.scrollToRow(UInt(bar.total - bar.len)))
+        scroll.updateScrollbar(try #require(surface.currentScrollbar))
+        #expect(abs(scroll.bounds.maxY - scroll.contentSize.height) < 0.5)
+    }
+
+    @Test("The history cell limit leaves all earlier rows reachable on wide grids")
+    func cappedHistoryKeepsScrollRange() throws {
+        let terminal = UITerminalView(frame: .zero)
+        let scroll = TerminalSnapshotScrollView(terminalView: terminal)
+        scroll.frame = CGRect(x: 0, y: 0, width: 500, height: 800)
+        scroll.showsAdditionalHistory = true
+        let grid = CGSize(width: 1000, height: 24)
+        let canvas = try #require(TerminalSnapshotCanvas.layout(
+            grid: grid, measuredGrid: grid, measuredPixels: CGSize(width: 10000, height: 480),
+            cellPixels: CGSize(width: 10, height: 20), displayScale: 2, container: scroll.bounds.size
+        ))
+        scroll.configure(canvas: canvas, nativeRowHeight: 10, columns: 1000)
+        scroll.updateScrollbar(.init(total: 524, offset: 500, len: 24))
+        // Each fitted row is one point tall. At most 262 fit in the history surface.
+        #expect(scroll.contentSize.height - scroll.bounds.height >= 500 - 262)
+        #expect(abs(scroll.bounds.maxY - terminal.frame.maxY) < 0.5)
+        scroll.contentOffset = .zero
+        #expect(terminal.frame.minY >= 0)
+        #expect(terminal.frame.maxY >= scroll.bounds.maxY - 0.5)
+    }
+
     @Test("@spec TERM-12.85: While a mobile follower fills spare height with scrollback, the application shall count each loaded row once in the scroll range and scrollback map and keep the oldest row at the top when the content exceeds the viewport.")
     func shortScreenDoesNotScrollPastLoadedHistory() async throws {
         let (window, container) = try await Self.mountedFollower()
@@ -579,6 +622,11 @@ struct MountedTerminalSnapshotCanvasTests {
         #expect(abs(scroll.bounds.minY - terminal.frame.minY - rowHeight / 2) < 0.5)
         scroll.contentOffset.y = scroll.contentSize.height - scroll.bounds.height
         #expect(surface.currentScrollbar?.offset == bar.total - bar.len)
+        // One extra row is buffered for smooth scrolling, but it isn't visible.
+        container.frame.size.height = totalHeight - 1.5 * rowHeight
+        container.layoutIfNeeded()
+        #expect(map.viewport.offset == 1)
+        #expect(!renderer.isAtHistoryTop(screen: 0, generation: 1))
         container.frame.size.height = totalHeight + 80
         container.layoutIfNeeded()
         #expect(map.viewport.length == Int(bar.total))

@@ -65,6 +65,12 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
         }
     }
 
+    // Pinch can change which row starts the native display. Measure both
+    // frames from row zero so the anchor stays on the same text.
+    private var frameAtRowZero: CGRect {
+        terminalView.frame.offsetBy(dx: 0, dy: -CGFloat(nativeRow) * rowHeight)
+    }
+
     /// Zoom the presentation around a point in the visible viewport. The
     /// terminal bounds and its native font and grid are unchanged.
     func setFollowerZoomScale(_ scale: CGFloat, around point: CGPoint) {
@@ -72,14 +78,14 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
         let next = min(4, max(1, scale))
         guard next != followerZoomScale else { return }
         let oldOffset = contentOffset
-        let oldFrame = terminalView.frame
+        let oldFrame = frameAtRowZero
         followerZoomScale = next
         superview?.setNeedsLayout()
         configure(canvas: canvas, nativeRowHeight: nativeRowHeight, columns: columns)
         adjusting = true
         if let presentation {
             var offset = presentation.anchoredOffset(
-                from: oldFrame, oldOffset: oldOffset, to: terminalView.frame, anchor: point
+                from: oldFrame, oldOffset: oldOffset, to: frameAtRowZero, anchor: point
             )
             offset.y = min(offset.y, max(0, contentSize.height - bounds.height))
             if protectsFirstLine { offset.y = 0 }
@@ -169,6 +175,11 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
 
     var hasScrollback: Bool { historyRows > 0 }
 
+    private var firstVisibleRow: UInt64 {
+        guard rowHeight > 0 else { return 0 }
+        return UInt64(min(CGFloat(historyRows), max(0, floor(contentOffset.y / rowHeight))))
+    }
+
     // The map describes the entire pane. The native scrollbar describes
     // only the lower display, which can stay put as the last rows scroll.
     private func reportVisibleScrollbar() {
@@ -178,7 +189,7 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
             return
         }
         let extra = min(historyRows, UInt64(ceil(visibleHistoryHeight / rowHeight)))
-        let first = min(historyRows - extra, UInt64(max(0, floor(contentOffset.y / rowHeight))))
+        let first = min(historyRows - extra, firstVisibleRow)
         onVisibleScrollbarChange?(.init(total: scrollbar.total, offset: first, len: scrollbar.len + extra))
     }
 
@@ -188,9 +199,18 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
         didSet { updateContentTimer() }
     }
 
-    /// Capacity of the history display, including partial and unfetched rows.
+    /// Paging measures the distance to the first visible row. Near the
+    /// bottom the history display can include a fully clipped buffer row.
     var additionalHistoryRowCapacity: UInt32 {
-        guard window != nil, includesAdditionalHistory, let canvas else { return 0 }
+        guard window != nil else { return 0 }
+        let first = firstVisibleRow
+        guard first > 0 else { return historyDisplayCapacity }
+        return min(historyDisplayCapacity, UInt32(clamping: nativeRow - min(nativeRow, first)))
+    }
+
+    // A retained pane keeps its layout while detached from its window.
+    private var historyDisplayCapacity: UInt32 {
+        guard includesAdditionalHistory, let canvas else { return 0 }
         let screenHeight = canvas.size.height * presentationScale
         guard usableViewport.height > screenHeight else { return 0 }
         // At a fractional scroll offset both ends of the history display
@@ -241,7 +261,10 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
         if hasScrollback != hadScrollback { updateContentTimer() }
         nativeRow = min(value.offset, historyRows)
         guard canvas != nil else { return reportVisibleScrollbar() }
-        reconcile(wasAtBottom: wasAtBottom || replacedHistory, withinCanvas: withinCanvas)
+        // A native jump to the end supersedes the previous fractional
+        // offset. Local acknowledgements have already returned above.
+        let jumpedToEnd = !geometryChanged && nativeRow == historyRows && visibleHistoryHeight > 0
+        reconcile(wasAtBottom: wasAtBottom || replacedHistory || jumpedToEnd, withinCanvas: withinCanvas)
     }
 
     private func reconcile(wasAtBottom: Bool, withinCanvas: CGFloat) {
@@ -268,8 +291,11 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
         // height. Counting that height twice lets the oldest row scroll
         // down past the top of the pane.
         let hadVisibleHistory = visibleHistoryHeight > 0
-        visibleHistoryHeight = includesAdditionalHistory
-            ? min(CGFloat(historyRows) * rowHeight, max(0, usableViewport.height - screenHeight)) : 0
+        // Respect the history cell budget on wide grids. Reserve one row
+        // for fractional scrolling, keeping the remaining rows reachable.
+        let drawableRows = max(0, CGFloat(historyDisplayCapacity) - 1)
+        visibleHistoryHeight = min(CGFloat(historyRows) * rowHeight, drawableRows * rowHeight,
+                                   max(0, usableViewport.height - screenHeight))
         contentSize = CGSize(width: presentation.contentSize.width,
                              height: presentation.contentSize.height + topContentInset - visibleHistoryHeight)
         let offset = protectsFirstLine ? 0 : CGFloat(nativeRow) * rowHeight
@@ -346,7 +372,7 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
             removeHistoryView()
             return
         }
-        let rows = min(additionalHistoryRowCapacity, UInt32(clamping: nativeRow))
+        let rows = min(historyDisplayCapacity, UInt32(clamping: nativeRow))
         guard rows > 0, let source = terminalView.surface,
               let history = source.readHistory(beforeRow: nativeRow, rows: rows) else {
             removeHistoryView()
@@ -452,9 +478,8 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
         // bottom as the final row instead of occasionally stopping one row up.
         // Allow one point for a near-bottom offset plus display-pixel rounding.
         let atBottom = contentOffset.y >= contentSize.height - bounds.height - 1
-        let first = max(0, floor(contentOffset.y / rowHeight))
-        let row = atBottom ? historyRows
-            : UInt64(min(CGFloat(historyRows), first + CGFloat(additionalHistoryRowCapacity)))
+        let first = firstVisibleRow
+        let row = atBottom ? historyRows : first + min(historyRows - first, UInt64(historyDisplayCapacity))
         if row != nativeRow {
             nativeRow = row
             // positionCanvas moves the canvas by whole rows in this
