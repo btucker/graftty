@@ -9,6 +9,7 @@ import UIKit
 @MainActor
 final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     var onHistoryScroll: (() -> Void)?
+    var onVisibleScrollbarChange: ((TerminalScrollbar) -> Void)?
     let terminalView: UITerminalView
     private var canvas: TerminalSnapshotCanvas.Layout?
     private(set) var followerZoomScale: CGFloat = 1
@@ -80,6 +81,7 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
             var offset = presentation.anchoredOffset(
                 from: oldFrame, oldOffset: oldOffset, to: terminalView.frame, anchor: point
             )
+            offset.y = min(offset.y, max(0, contentSize.height - bounds.height))
             if protectsFirstLine { offset.y = 0 }
             contentOffset = offset
         }
@@ -92,9 +94,11 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
     private var nativeRow: UInt64 = 0
     private var adjusting = false
     private var viewportHeight: CGFloat = 0
+    private var visibleHistoryHeight: CGFloat = 0
     var showsAdditionalHistory = false {
         didSet {
             guard showsAdditionalHistory != oldValue else { return }
+            superview?.setNeedsLayout()
             updateContentTimer()
         }
     }
@@ -164,17 +168,35 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
     }
 
     var hasScrollback: Bool { historyRows > 0 }
+
+    // The map describes the entire pane. The native scrollbar describes
+    // only the lower display, which can stay put as the last rows scroll.
+    private func reportVisibleScrollbar() {
+        guard let scrollbar else { return }
+        guard visibleHistoryHeight > 0, rowHeight > 0 else {
+            onVisibleScrollbarChange?(scrollbar)
+            return
+        }
+        let extra = min(historyRows, UInt64(ceil(visibleHistoryHeight / rowHeight)))
+        let first = min(historyRows - extra, UInt64(max(0, floor(contentOffset.y / rowHeight))))
+        onVisibleScrollbarChange?(.init(total: scrollbar.total, offset: first, len: scrollbar.len + extra))
+    }
+
     var pollsContentForTesting: Bool { contentTimer != nil }
     private(set) var contentPollCountForTesting = 0
     var sceneActivationStateForTesting: UIScene.ActivationState? {
         didSet { updateContentTimer() }
     }
 
-    /// Rows visible above the live grid, including rows not fetched yet.
+    /// Capacity of the history display, including partial and unfetched rows.
     var additionalHistoryRowCapacity: UInt32 {
         guard window != nil, includesAdditionalHistory, let canvas else { return 0 }
+        let screenHeight = canvas.size.height * presentationScale
+        guard usableViewport.height > screenHeight else { return 0 }
+        // At a fractional scroll offset both ends of the history display
+        // can cut through a row. Keep its grid stable across row crossings.
         return TerminalSnapshotCanvas.additionalHistoryRows(
-            containerHeight: usableViewport.height, screenHeight: canvas.size.height * presentationScale,
+            containerHeight: usableViewport.height + rowHeight, screenHeight: screenHeight,
             rowHeight: rowHeight, columns: columns, precedingRows: .max
         )
     }
@@ -208,6 +230,7 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
         if !geometryChanged, value.offset == nativeRow {
             // Acknowledging our current row needs no contentOffset assignment.
             scrollbar = value
+            reportVisibleScrollbar()
             return
         }
         let wasAtBottom = contentOffset.y >= contentSize.height - bounds.height - 1
@@ -217,14 +240,18 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
         scrollbar = value
         if hasScrollback != hadScrollback { updateContentTimer() }
         nativeRow = min(value.offset, historyRows)
-        guard canvas != nil else { return }
+        guard canvas != nil else { return reportVisibleScrollbar() }
         reconcile(wasAtBottom: wasAtBottom || replacedHistory, withinCanvas: withinCanvas)
     }
 
     private func reconcile(wasAtBottom: Bool, withinCanvas: CGFloat) {
         adjusting = true
-        defer { adjusting = false }
+        defer {
+            adjusting = false
+            reportVisibleScrollbar()
+        }
         guard let canvas, let presentation, rowHeight > 0 else {
+            visibleHistoryHeight = 0
             contentSize = bounds.size
             contentOffset = .zero
             terminalView.transform = .identity
@@ -237,18 +264,27 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
         }
         let screenHeight = canvas.size.height * presentationScale
         let overflow = max(0, screenHeight - usableViewport.height)
+        // Rows above the native screen already occupy the spare viewport
+        // height. Counting that height twice lets the oldest row scroll
+        // down past the top of the pane.
+        let hadVisibleHistory = visibleHistoryHeight > 0
+        visibleHistoryHeight = includesAdditionalHistory
+            ? min(CGFloat(historyRows) * rowHeight, max(0, usableViewport.height - screenHeight)) : 0
         contentSize = CGSize(width: presentation.contentSize.width,
-                             height: presentation.contentSize.height + topContentInset)
+                             height: presentation.contentSize.height + topContentInset - visibleHistoryHeight)
         let offset = protectsFirstLine ? 0 : CGFloat(nativeRow) * rowHeight
-            + (wasAtBottom && nativeRow == historyRows ? overflow : max(0, withinCanvas))
+            + (wasAtBottom && nativeRow == historyRows ? overflow : withinCanvas)
         contentOffset = CGPoint(x: min(contentOffset.x, max(0, contentSize.width - bounds.width)),
-                                y: min(offset, max(0, contentSize.height - bounds.height)))
+                                y: max(0, min(offset, contentSize.height - bounds.height)))
+        // When the viewport shrinks, the native screen must take over
+        // the rows previously drawn by the history display.
+        if hadVisibleHistory || visibleHistoryHeight > 0 { synchronizeNativeRow() }
         positionCanvas(canvas)
     }
 
     private func positionCanvas(_ canvas: TerminalSnapshotCanvas.Layout) {
         guard let presentation else { return }
-        let frame = presentation.screenFrame(at: nativeRow).offsetBy(dx: 0, dy: topContentInset)
+        let frame = presentation.screenFrame(at: nativeRow).offsetBy(dx: 0, dy: topContentInset - visibleHistoryHeight)
         terminalView.bounds = CGRect(origin: .zero, size: canvas.size)
         terminalView.center = CGPoint(x: frame.midX, y: frame.midY)
         terminalView.transform = CGAffineTransform(scaleX: presentationScale, y: presentationScale)
@@ -310,10 +346,7 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
             removeHistoryView()
             return
         }
-        let rows = TerminalSnapshotCanvas.additionalHistoryRows(
-            containerHeight: usableViewport.height, screenHeight: canvas.size.height * presentationScale,
-            rowHeight: rowHeight, columns: columns, precedingRows: nativeRow
-        )
+        let rows = min(additionalHistoryRowCapacity, UInt32(clamping: nativeRow))
         guard rows > 0, let source = terminalView.surface,
               let history = source.readHistory(beforeRow: nativeRow, rows: rows) else {
             removeHistoryView()
@@ -409,12 +442,19 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard !adjusting, let canvas, rowHeight > 0 else { return }
         defer { if isDragging || isDecelerating { onHistoryScroll?() } }
+        synchronizeNativeRow()
+        positionCanvas(canvas)
+        if visibleHistoryHeight > 0 { reportVisibleScrollbar() }
+    }
+
+    private func synchronizeNativeRow() {
         // UIScrollView quantizes offsets to display pixels. Treat its rounded
         // bottom as the final row instead of occasionally stopping one row up.
         // Allow one point for a near-bottom offset plus display-pixel rounding.
         let atBottom = contentOffset.y >= contentSize.height - bounds.height - 1
+        let first = max(0, floor(contentOffset.y / rowHeight))
         let row = atBottom ? historyRows
-            : UInt64(min(CGFloat(historyRows), max(0, floor(contentOffset.y / rowHeight))))
+            : UInt64(min(CGFloat(historyRows), first + CGFloat(additionalHistoryRowCapacity)))
         if row != nativeRow {
             nativeRow = row
             // positionCanvas moves the canvas by whole rows in this
@@ -424,7 +464,6 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
                 terminalView.presentLatestFrame()
             }
         }
-        positionCanvas(canvas)
     }
 }
 #endif
