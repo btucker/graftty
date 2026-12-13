@@ -97,6 +97,7 @@ final class HeadlessPanesStateFeed {
     private var pollTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var refreshRequested = false
+    private var refreshGeneration: UInt64 = 0
     private var latestSnapshot: PanesStatePublication?
     private var lastStructuralMessage: PanesStateMessage?
     private var lastResources: HostResourceSnapshot?
@@ -141,8 +142,13 @@ final class HeadlessPanesStateFeed {
         _ onChange: @escaping @Sendable (PanesStatePublication) async -> Void
     ) async -> PanesStateChannelHandler.V3SubscriptionHandle {
         let broker = ensureV3Broker()
+        // The broker reports its first viewer only after building the
+        // initial snapshot. Catch changes made while that work suspended.
+        let generation = refreshGeneration
+        let wasIdle = v3SubscriberCount == 0
         let handle = await broker.subscribe(hello, onChange: onChange)
         await reconcileV3SubscriberCount()
+        if wasIdle, generation != refreshGeneration { requestRefresh() }
         return handle
     }
 
@@ -155,22 +161,26 @@ final class HeadlessPanesStateFeed {
         let (initialStream, initialDone) = AsyncStream<Void>.makeStream()
         subscribers[id] = Subscriber(supportsResourceFrames: supportsResourceFrames, mailbox: mailbox)
 
-        let needsFreshInitial: Bool
-        if let latest = latestSnapshot {
-            needsFreshInitial = Self.extractResources(latest.message) != lastResources
+        let cached = latestSnapshot
+        if let cached, Self.extractResources(cached.message) == lastResources {
+            await mailbox.enqueueSnapshot(cached)
         } else {
-            needsFreshInitial = true
-        }
-        if needsFreshInitial {
             let initial = await snapshot()
             let publication = await Task.detached { PanesStatePublication(initial) }.value
-            latestSnapshot = publication
-            lastStructuralMessage = Self.strippingResources(initial)
-            lastResources = Self.extractResources(initial)
-            lastLegacyFullBroadcast = .now
-        }
-        if let latest = latestSnapshot {
-            await mailbox.enqueueSnapshot(latest)
+            if let latestSnapshot, latestSnapshot !== cached {
+                // A newer broadcast finished while the snapshot was encoding.
+                await mailbox.enqueueSnapshot(latestSnapshot)
+            } else {
+                // A fresh sample for one joiner must not advance the last
+                // broadcast state for viewers still waiting for a change.
+                if cached == nil {
+                    latestSnapshot = publication
+                    lastStructuralMessage = Self.strippingResources(initial)
+                    lastResources = Self.extractResources(initial)
+                    lastLegacyFullBroadcast = .now
+                }
+                await mailbox.enqueueSnapshot(publication)
+            }
         }
 
         let delivery = Task {
@@ -207,6 +217,7 @@ final class HeadlessPanesStateFeed {
     /// Coalesce mutations without postponing a refresh indefinitely. A change
     /// during publication schedules one more pass on the same serial producer.
     func requestRefresh() {
+        refreshGeneration &+= 1
         guard hasAnySubscribers else { return }
         refreshRequested = true
         guard refreshTask == nil else { return }

@@ -85,6 +85,10 @@ struct HeadlessPanesStateFeedTests {
         // Because legacy received NO resource-only snapshots during the 60s throttle window,
         // its very next message MUST be this structural snapshot!
         state.branch = "feat/optimized"
+        // The new viewer needs a fresh sample. Its initial snapshot must
+        // not consume the branch update owed to the two existing viewers.
+        let joining = await feed.subscribe(supportsResourceFrames: true) { _ in }
+        defer { joining.cancel() }
         tickContinuation.yield()
         let finalV2Z = await v2zIterator.next()
         let finalLegacy = await legacyIterator.next()
@@ -263,5 +267,37 @@ struct HeadlessPanesStateFeedTests {
             }
         }
         Issue.record("A mutation during publication was lost")
+    }
+
+    @MainActor
+    @Test("@spec REMOTE-36.30: When pane state changes during the first v3 subscription, the headless runner shall publish the change after the initial snapshot without waiting for a polling tick.", .timeLimit(.minutes(1)))
+    func mutationDuringFirstV3Snapshot() async {
+        @MainActor final class State {
+            weak var feed: HeadlessPanesStateFeed?
+            var first = true
+        }
+        let state = State()
+        let feed = HeadlessPanesStateFeed(ticks: { AsyncStream { $0.finish() } }) {
+            let name = state.first ? "before" : "after"
+            if state.first {
+                state.first = false
+                state.feed?.requestRefresh()
+            }
+            return .snapshot([WorktreePanes(path: "/wt", displayName: name, repoDisplayName: "repo",
+                displayBranch: "main", state: .running, isMainCheckout: true, prBadge: nil,
+                stats: nil, attentionText: nil, layout: nil)])
+        }
+        state.feed = feed
+        let (messages, sender) = AsyncStream<PanesStateMessage>.makeStream()
+        let handle = await feed.subscribeV3(.init()) { sender.yield($0.message) }
+        defer { handle.cancel() }
+        var iterator = messages.makeAsyncIterator()
+        guard case .snapshot(let initial, _, _) = await iterator.next(),
+              case .delta(_, _, let changes, _, _, _) = await iterator.next() else {
+            Issue.record("Missing initial snapshot or follow-up delta")
+            return
+        }
+        #expect(initial.first?.displayName == "before")
+        #expect(changes.first?.displayName == "after")
     }
 }

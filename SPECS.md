@@ -5284,6 +5284,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-36.29** While receiving chat replies, the viewer shall queue a bounded number of bytes and frames for ordered decoding off the SSH event loop and drain accepted frames before a peer close.
 
+**REMOTE-36.30** When pane state changes during the first v3 subscription, the headless runner shall publish the change after the initial snapshot without waiting for a polling tick.
+
+**REMOTE-36.31** If a destination rejects an append, then the transfer shall drain the outstanding read without cancelling the shared source channel.
+
+**REMOTE-36.32** If an SSH subsystem accepts selection but its pipelined initial frame stalls, then the client shall enforce a write deadline and close the child channel.
+
 ### REMOTE-37.x
 
 **REMOTE-37.1** When panes-state-v3 projects a worktree for the wire, it shall omit cold detail fields and strip host-internal historyReceipts, consumedLaunchInputIDs, and launchExpectations from both hot frames and on-demand WorktreeDetail payloads, while applying the fetched detail shall restore full context and timeline state.

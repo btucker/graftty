@@ -149,4 +149,25 @@ struct ProjectSetupTransferTests {
         guard case .ok = reply else { Issue.record("Transfer failed"); return }
         #expect(progress == [0, 1, 2])
     }
+
+    @Test("@spec REMOTE-36.31: If a destination rejects an append, then the transfer shall drain the outstanding read without cancelling the shared source channel.", .timeLimit(.minutes(1)))
+    func rejectedAppendPreservesSource() async throws {
+        enum Failure: Error { case rejected }
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        await #expect(throws: Failure.rejected) {
+            try await transferChunks(size: 2, limit: 1, invalidChunk: CancellationError()) { offset in
+                if offset == 1 {
+                    signal.yield()
+                    try? await Task.sleep(for: .milliseconds(50))
+                    #expect(!Task.isCancelled)
+                }
+                return Data([UInt8(offset)])
+            } append: { offset, _ in
+                #expect(offset == 0)
+                var iterator = started.makeAsyncIterator()
+                _ = await iterator.next()
+                throw Failure.rejected
+            }
+        }
+    }
 }

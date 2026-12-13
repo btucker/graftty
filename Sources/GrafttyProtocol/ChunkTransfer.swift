@@ -23,7 +23,14 @@ package func transferChunks<Offset: FixedWidthInteger & SignedInteger & Sendable
             return
         }
         async let next = read(end)
-        try await append(offset, bytes)
+        do {
+            try await append(offset, bytes)
+        } catch {
+            // Implicitly cancelling a speculative read closes the source
+            // SSH channel, which later conversations may still need.
+            _ = try? await next
+            throw error
+        }
         bytes = try await next
         offset = end
     }
