@@ -384,6 +384,16 @@ struct RemoteWorkspaceContentView: View {
                 guard let agent = worktree.agents?.first(where: { $0.presentationSessionName.flatMap(slot) == id && $0.isCompleted }) else { return nil }
                 return AnyView(AgentConversationView(agent: agent) { action in try await conversationRequest(agent.id, action) })
             },
+            terminalWhy: { id in
+                guard let session = layout.sessions.first(where: { slot($0) == id }),
+                      let agent = chatAgent(session) else { return nil }
+                return { text in
+                    guard let connection = chatConnection(agent.id) else { return nil }
+                    return TerminalWhyRequest(selection: text, agentID: agent.id, assignmentID: agent.assignmentID,
+                                              conversationID: agent.chatConversationID,
+                                              model: chatModels.model(for: session), connection: connection)
+                }
+            },
             paneDropTarget: headers ? { id, content in AnyView(dropTarget(id, content: content)) } : nil,
             leadingContentInset: WorkspaceContentView.leadingContentInset)
     }

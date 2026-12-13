@@ -11,6 +11,18 @@ struct CodexChatDecoderTests {
         try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
     }
 
+    @Test func whyInvokesRegisteredSkillAndRecognizesItsEcho() {
+        let id = UUID()
+        let skill = CodexChatDecoder.Skill(command: .init(name: "graftty-why", description: "", invocation: "$graftty-why"),
+                                           path: "/skills/graftty-why/SKILL.md")
+        let input = CodexChatDecoder.input(text: AgentChatWhy.invocation(id), skills: [skill])
+        #expect(input.last?["type"] as? String == "skill")
+        #expect(AgentChatWhy.requestID(in: CodexChatDecoder.userMessageText(input)) == id)
+        #expect(WorktreeUserPrompt.text(from: ["prompt": AgentChatWhy.invocation(id)]) == nil)
+        let manual = AgentChatWhy.invocation(id) + " Please explain the command."
+        #expect(WorktreeUserPrompt.text(from: ["prompt": manual]) == manual)
+    }
+
     @Test func aUserMessageKeepsItsSubmissionID() throws {
         let params = try json("""
         {"threadId":"thread-1","turnId":"turn-2","completedAtMs":1,

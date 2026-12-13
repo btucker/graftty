@@ -19,6 +19,17 @@ struct AgentChatBroadcasterTests {
         #expect(snapshot.items.first?.text == "m51")
     }
 
+    @Test func whyIsAdvertisedOnlyForLiveSessionsAndCompatibleViewers() {
+        var feed = AgentChatBroadcaster(binding: binding)
+        let (modern, _) = feed.subscribe(features: .why)
+        let (legacy, _) = feed.subscribe(features: [])
+        #expect(modern.supportsWhy == true)
+        #expect(legacy.supportsWhy == nil)
+        feed.finish(reason: "done")
+        let (ended, _) = feed.subscribe(features: .why)
+        #expect(ended.supportsWhy == nil)
+    }
+
     @Test func terminalDraftWithheldFromLegacySubscriber() async {
         var broadcaster = AgentChatBroadcaster(binding: binding)
         broadcaster.emit(.terminalDraft("typed"))

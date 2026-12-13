@@ -73,6 +73,7 @@ struct AgentChatBroadcaster {
         var snapshot = transcript.snapshot
         snapshot.sessionToken = sessionToken
         snapshot.supportsDocuments = !isEnded && features.contains(.documents) ? true : nil
+        snapshot.supportsWhy = !isEnded && features.contains(.why) ? true : nil
         snapshot.supportsImages = !isEnded && features.contains(.images) ? true : nil
         if snapshot.items.count > Self.snapshotItemLimit {
             snapshot.items.removeFirst(snapshot.items.count - Self.snapshotItemLimit)

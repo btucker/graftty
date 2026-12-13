@@ -93,6 +93,7 @@ extension WorktreePanes {
                 launched: agent.launchOperationID != nil,
                 chatAvailable: inputs.offersChat && AgentChatHost.offers(agent) ? true : nil)
             let parent = agent.parentManagedAgentID.flatMap { id in entry.agents.first { $0.id == id } }
+            if info.chatAvailable == true { info.chatConversationID = agent.providerSessionID }
             info.parentAgentID = parent?.id
             info.role = agent.role ?? agent.launchRole
             info.previousRoles = agent.previousRoles

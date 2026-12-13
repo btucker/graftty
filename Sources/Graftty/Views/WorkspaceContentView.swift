@@ -210,6 +210,17 @@ struct WorkspaceContentView: View {
                             return AnyView(CompletedAgentContent(agent: agent, launching: launching,
                                 onResume: { perform(.init(action: .resume, callerWorktree: worktree.path, agentID: agent.id)) }))
                         },
+                        terminalWhy: { slot in
+                            guard let agent = agent(slot), AgentChatHost.offers(agent), let chatService else { return nil }
+                            return { text in
+                                TerminalWhyRequest(
+                                    selection: text, agentID: agent.id, assignmentID: agent.assignmentID.uuidString,
+                                    conversationID: agent.providerSessionID,
+                                    model: chatModels.model(for: slot),
+                                    connection: chatService.connection(worktreePath: worktree.path, agentID: agent.id,
+                                        features: [.terminalDraft, .midTurnSteering, .images, .documents, .why]))
+                            }
+                        },
                         paneDropTarget: { slot, content in AnyView(dropDestination(slot, content: content)) },
                         leadingContentInset: Self.leadingContentInset)
                 } else {
@@ -420,7 +431,7 @@ struct WorkspaceContentView: View {
             model: chatModels.model(for: slot),
             tabID: "\(agent.id)/\(agent.providerSessionID ?? "")", agentName: agent.name,
             connection: chatService.connection(
-                worktreePath: worktree.path, agentID: agent.id, features: [.terminalDraft, .midTurnSteering, .images, .documents]
+                worktreePath: worktree.path, agentID: agent.id, features: [.terminalDraft, .midTurnSteering, .images, .documents, .why]
             ),
             theme: theme.core, worktreePath: worktree.path, isPaneFocused: layout.focusedSession == slot,
             showTerminal: { setView(slot, chat: false) }

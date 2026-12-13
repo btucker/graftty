@@ -182,6 +182,7 @@ struct SSHHostSessionConfiguration: Sendable {
                                     cancelQueued: { allowed() ? await connection.cancelQueued($0, $1) : false },
                                     promoteQueued: { allowed() ? await connection.promoteQueued($0, $1) : false },
                                     editQueued: { allowed() ? await connection.editQueued($0, $1, $2) : false },
+                                    explain: { allowed() ? await connection.explain($0) : .unavailable },
                                     interrupt: { allowed() ? await connection.interrupt($0) : false }
                                 )
                             }

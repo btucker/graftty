@@ -13,6 +13,7 @@ struct AgentChatModelTests {
         var result: AgentChatSubmissionResult = .accepted
         var submissions: [AgentChatSubmission] = []
         var answers: [String] = []
+        var questions: [AgentChatWhy] = []
         var answerAccepted = true
         var queuedCancellations: [String] = []
         /// Runs while a submission is in flight, before its result returns.
@@ -40,6 +41,10 @@ struct AgentChatModelTests {
                 cancelQueued: { _, id in
                     self.queuedCancellations.append(id)
                     return self.snapshot.queuedMessages?.contains { $0.id == id } == true
+                },
+                explain: { question in
+                    self.questions.append(question)
+                    return .answer("Level " + String(question.depth))
                 }
             )
         }
@@ -50,6 +55,60 @@ struct AgentChatModelTests {
         let task = Task { await model.run(host.connection) }
         while model.snapshot == nil { await Task.yield() }
         return (model, task)
+    }
+
+    @Test func terminalWhyRequiresAMatchingAssignmentAndOnlyAsksOnce() async throws {
+        let model = AgentChatModel(retryDelays: [])
+        let host = idleHost()
+        let stale = try #require(TerminalWhyRequest(
+            selection: "A warning", agentID: binding.agentID, assignmentID: "older", model: model,
+            connection: host.connection))
+        host.push.finish()
+        await stale.run()
+        #expect(stale.failed)
+        #expect(host.questions.isEmpty)
+
+        let rebound = try #require(TerminalWhyRequest(
+            selection: "A warning", agentID: binding.agentID, assignmentID: binding.assignmentID,
+            conversationID: "previous", model: model, connection: host.connection))
+        await rebound.run()
+        #expect(rebound.failed)
+        #expect(host.questions.isEmpty)
+
+        let active = idleHost()
+        let request = try #require(TerminalWhyRequest(
+            selection: "A warning", agentID: binding.agentID, assignmentID: binding.assignmentID,
+            model: model, connection: active.connection))
+        #expect(active.questions.isEmpty)
+        let task = Task { await request.run() }
+        defer { task.cancel() }
+        for _ in 0..<100 where request.trail?.answers.isEmpty != false {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(request.trail?.answers == ["Level 1"])
+        active.push.finish()
+        await task.value
+        await request.run()
+        #expect(active.questions.map(\.passage) == ["A warning"])
+        #expect(active.submissions.isEmpty)
+    }
+
+    @Test func eachWhyUsesTheAttachedSessionAndPreservesTheDraft() async throws {
+        let host = idleHost()
+        let reply = AgentChatItem(id: "response", turnID: "t", kind: .agent, text: "Changed the layout", isComplete: true)
+        host.snapshot.items = [reply]
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        model.draft = "Next request"
+        let context = try #require(FiveWhysContext(reply: reply, passage: "layout", items: host.snapshot.items))
+        let trail = model.explanations.open(context, binding: binding)
+        #expect(host.questions.isEmpty)
+        for _ in 0..<6 { await trail.advance() }
+        #expect(host.questions.count == 6)
+        #expect(host.questions.last?.previous == ["Level 1", "Level 2", "Level 3", "Level 4", "Level 5"])
+        #expect(host.questions.allSatisfy { $0.binding == binding && $0.passage == "layout" })
+        #expect(host.submissions.isEmpty)
+        #expect(model.draft == "Next request")
     }
 
     @Test("@spec AGENT-6.259: While the user types in the Agent Chat composer, draft edits shall update composer state without re-evaluating transcript presentation row computation or Markdown block parsing.")
