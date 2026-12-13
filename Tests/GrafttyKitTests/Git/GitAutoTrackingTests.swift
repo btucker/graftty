@@ -584,13 +584,14 @@ struct GitAutoTrackingTests {
         let before = await compute(clone.path, clone.path, "role", "main")
         #expect(before.stats?.behind == 1)
         #expect(before.stats?.upstreamRefs?.defaultRef == "refs/heads/main")
-        await #expect(throws: CLIError.self) {
+        await #expect(throws: GitAutoTracking.MergeHandoffError.self) {
             try await GitAutoTracking.perform(.merge(path: clone.path, branch: "main"), using: executor)
         }
-        #expect(FileManager.default.fileExists(atPath: clone.appendingPathComponent(".git/MERGE_HEAD").path))
+        // GIT-6.15 aborts the conflicted merge; the branch stays visibly behind.
+        #expect(!FileManager.default.fileExists(atPath: clone.appendingPathComponent(".git/MERGE_HEAD").path))
         let after = await compute(clone.path, clone.path, "role", "main")
         #expect(after.stats?.behind == 1)
-        #expect(after.stats?.hasUncommittedChanges == true)
+        #expect(after.stats?.hasUncommittedChanges == false)
         // The regular origin comparison cannot see the unpushed main commit.
         let origin = await WorktreeStatsStore.makeDefaultCompute(executor: executor)(clone.path, clone.path, "role", "main")
         #expect(origin.stats?.behind == 0)
