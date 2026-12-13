@@ -278,17 +278,23 @@ struct DirectSSHLoopbackTests {
             #expect(await bridge.handle(.init(parent: parentID, request: .open(sessionID: old, scope: scope))) == .opened)
             // The mutation runs, but its result is never received by the worker.
             try await callTool(session: old, waitForToolReply: false)
-            try await waitFor("unacknowledged tool execution") { FileManager.default.fileExists(atPath: marker.path) }
+            // Opening the file for append creates it before the fixture flushes its write.
+            let execution = "parent executed\n"
+            try await waitFor("unacknowledged tool execution") {
+                (try? String(contentsOf: marker, encoding: .utf8)) == execution
+            }
             #expect(await f.registry.count == 1)
             await f.registry.revoke(deviceID: parentPeer.id)
             #expect(await f.registry.count == 0)
             try await waitFor("reconnection") { provider.attempts >= 2 && service.statuses.first?.state == .connected }
             #expect(await bridge.handle(.init(parent: parentID, request: .receive(sessionID: old))) == .error(.outcomeUnknown))
-            #expect(try String(contentsOf: marker, encoding: .utf8) == "parent executed\n")
+            let afterReconnect = try String(contentsOf: marker, encoding: .utf8)
+            #expect(afterReconnect == execution)
             let fresh = UUID()
             #expect(await bridge.handle(.init(parent: parentID, request: .open(sessionID: fresh, scope: scope))) == .opened)
             try await callTool(session: fresh)
-            #expect(try String(contentsOf: marker, encoding: .utf8) == "parent executed\nparent executed\n")
+            let afterFreshCall = try String(contentsOf: marker, encoding: .utf8)
+            #expect(afterFreshCall == execution + execution)
             provider.revoke()
             try await waitFor("revocation") { service.statuses.first?.state == .blocked }
             let attempts = provider.attempts
