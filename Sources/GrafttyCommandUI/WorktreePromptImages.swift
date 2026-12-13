@@ -6,18 +6,36 @@ import UniformTypeIdentifiers
 /// Shared clipboard handling and attachment previews for the worktree sheets.
 public struct WorktreePromptImages<Editor: View>: View {
     @Binding private var images: [Data]
+    @Binding private var files: [WorktreePromptFile]
     @Binding private var isLoading: Bool
+    @State private var choosingFiles = false
     @State private var error: String?
     @State private var pasteTask: Task<Void, Never>?
     /// Decoded once per change to `images`, not on every keystroke's render.
     @State private var thumbnails: [CGImage?] = []
-    private let editor: Editor
+    private let editor: (@escaping ([NSItemProvider]) -> Void) -> Editor
+    private let pasteIntoEditor: (([NSItemProvider]) -> Void)?
 
     public init(images: Binding<[Data]>, isLoading: Binding<Bool>, @ViewBuilder editor: () -> Editor) {
         _images = images
+        _files = .constant([])
         _isLoading = isLoading
-        self.editor = editor()
+        pasteIntoEditor = nil
+        let content = editor()
+        self.editor = { _ in content }
     }
+
+    #if os(iOS)
+    public init(images: Binding<[Data]>, files: Binding<[WorktreePromptFile]>, isLoading: Binding<Bool>,
+                pasteIntoEditor: @escaping ([NSItemProvider]) -> Void,
+                @ViewBuilder editor: @escaping (@escaping ([NSItemProvider]) -> Void) -> Editor) {
+        _images = images
+        _files = files
+        _isLoading = isLoading
+        self.pasteIntoEditor = pasteIntoEditor
+        self.editor = editor
+    }
+    #endif
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -32,12 +50,36 @@ public struct WorktreePromptImages<Editor: View>: View {
                 }
                 .scrollIndicators(.hidden)
             }
+            ForEach(files.indices, id: \.self) { index in
+                HStack {
+                    Label(files[index].name, systemImage: "doc").lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Button {
+                        files.remove(at: index)
+                        error = nil
+                    } label: { Image(systemName: "xmark.circle.fill") }
+                    .accessibilityLabel("Remove \(files[index].name)")
+                    .buttonStyle(.borderless)
+                    .disabled(isLoading)
+                }
+            }
             HStack {
-                PasteButton(supportedContentTypes: [.image], payloadAction: paste)
+                #if os(iOS)
+                Button { choosingFiles = true } label: { Label("Files", systemImage: "paperclip") }
+                    .buttonStyle(.borderless)
+                    .disabled(isLoading || atLimit)
+                    .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+                        switch result {
+                        case .success(let urls): prepare(urls.map(Input.file))
+                        case .failure(let failure): error = failure.localizedDescription
+                        }
+                    }
+                #endif
+                PasteButton(supportedContentTypes: pasteIntoEditor == nil ? [.image] : [.data], payloadAction: pasteIntoEditor ?? paste)
                     .controlSize(.small)
-                    .accessibilityLabel("Paste images")
-                    .disabled(isLoading || images.count >= WorktreeAgentConfiguration.maximumPromptImageCount)
-                if isLoading { ProgressView().controlSize(.small).accessibilityLabel("Preparing images") }
+                    .accessibilityLabel(pasteIntoEditor == nil ? "Paste images" : "Paste into prompt")
+                    .disabled(isLoading || (pasteIntoEditor == nil && atLimit))
+                if isLoading { ProgressView().controlSize(.small).accessibilityLabel("Preparing attachments") }
             }
             if let error {
                 Text(error).font(.caption).foregroundStyle(.red)
@@ -51,9 +93,9 @@ public struct WorktreePromptImages<Editor: View>: View {
 
     @ViewBuilder private var pasteAwareEditor: some View {
         #if os(macOS)
-        editor.onPasteCommand(of: [.image], perform: paste)
+        editor(paste).onPasteCommand(of: [.image], perform: paste)
         #else
-        editor
+        editor(paste)
         #endif
     }
 
@@ -84,10 +126,23 @@ public struct WorktreePromptImages<Editor: View>: View {
         if index < thumbnails.count { thumbnails.remove(at: index) }
     }
 
-    private func paste(_ providers: [NSItemProvider]) {
-        guard !isLoading, !providers.isEmpty else { return }
-        guard providers.count <= WorktreeAgentConfiguration.maximumPromptImageCount - images.count else {
-            error = "Attach up to \(WorktreeAgentConfiguration.maximumPromptImageCount) images."
+    private var atLimit: Bool { images.count + files.count >= WorktreeAgentConfiguration.maximumPromptImageCount }
+
+    private enum Input {
+        case provider(NSItemProvider)
+        case file(URL)
+    }
+
+    private func paste(_ providers: [NSItemProvider]) { prepare(providers.map(Input.provider)) }
+
+    private func prepare(_ inputs: [Input]) {
+        guard !inputs.isEmpty else { return }
+        guard !isLoading else {
+            error = "Wait for the current attachments to finish, then paste again."
+            return
+        }
+        guard inputs.count <= WorktreeAgentConfiguration.maximumPromptImageCount - images.count - files.count else {
+            error = "Attach up to \(WorktreeAgentConfiguration.maximumPromptImageCount) items."
             return
         }
         error = nil
@@ -95,20 +150,33 @@ public struct WorktreePromptImages<Editor: View>: View {
         pasteTask = Task { @MainActor in
             defer { isLoading = false }
             var proposedImages = images
-            for provider in providers {
-                let image = await Self.png(from: provider)
-                guard !Task.isCancelled else { return }
-                guard let image else {
-                    error = "A clipboard image could not be prepared."
+            var proposedFiles = files
+            for input in inputs {
+                do {
+                    switch input {
+                    case .provider(let provider) where provider.hasItemConformingToTypeIdentifier(UTType.image.identifier):
+                        guard let image = await Self.png(from: provider) else {
+                            error = "A clipboard image could not be prepared."
+                            return
+                        }
+                        proposedImages.append(image)
+                    case .provider(let provider):
+                        proposedFiles.append(try await PromptFileReader.document(from: provider))
+                    case .file(let url):
+                        proposedFiles.append(try await PromptFileReader.selectedFile(url))
+                    }
+                } catch let failure {
+                    error = failure.localizedDescription
                     return
                 }
-                proposedImages.append(image)
-                if let sizeError = WorktreeAgentConfiguration.promptImageSizeError(proposedImages) {
+                guard !Task.isCancelled else { return }
+                if let sizeError = WorktreeAgentConfiguration.attachmentError(images: proposedImages, files: proposedFiles) {
                     error = sizeError
                     return
                 }
             }
             images = proposedImages
+            files = proposedFiles
         }
     }
 
@@ -136,5 +204,62 @@ public struct WorktreePromptImages<Editor: View>: View {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maximumPixelSize,
         ] as CFDictionary)
+    }
+}
+
+private enum PromptFileReader {
+    private enum ReadError: LocalizedError {
+        case unavailable
+        var errorDescription: String? { "Couldn’t read this file. Choose it with Files instead." }
+    }
+
+    static func selectedFile(_ url: URL, requireScope: Bool = false) async throws -> WorktreePromptFile {
+        let scoped = url.startAccessingSecurityScopedResource()
+        if requireScope && !scoped { throw ReadError.unavailable }
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return try readFile(url, name: url.lastPathComponent)
+    }
+
+    nonisolated private static func readFile(_ url: URL, name: String) throws -> WorktreePromptFile {
+        guard url.isFileURL, try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw ReadError.unavailable
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        // Read at most one byte over budget so the usual limit message applies.
+        let limit = WorktreeAgentConfiguration.maximumPromptImageBytes + 1
+        var data = Data()
+        while data.count < limit, let chunk = try handle.read(upToCount: limit - data.count), !chunk.isEmpty {
+            data.append(chunk)
+        }
+        return WorktreePromptFile(name: name, data: data)
+    }
+
+    @MainActor static func document(from provider: NSItemProvider) async throws -> WorktreePromptFile {
+        if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            // A bare URL on the clipboard isn't permission to read a local file.
+            // Files may supply a scoped URL or a separate file representation.
+            let url: URL? = await withCheckedContinuation { continuation in
+                _ = provider.loadObject(ofClass: NSURL.self) { value, _ in
+                    continuation.resume(returning: value as? URL)
+                }
+            }
+            if let url, url.isFileURL, let file = try? await selectedFile(url, requireScope: true) {
+                return file
+            }
+        }
+        guard let type = provider.registeredContentTypes.first(where: { $0.conforms(to: .data) && !$0.conforms(to: .url) }) else {
+            throw ReadError.unavailable
+        }
+        let suggested = provider.suggestedName
+        return try await withCheckedThrowingContinuation { continuation in
+            // The system removes the temporary copy when this callback returns.
+            _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
+                continuation.resume(with: Result {
+                    guard let url else { throw error ?? CocoaError(.fileReadUnknown) }
+                    return try readFile(url, name: suggested ?? url.lastPathComponent)
+                })
+            }
+        }
     }
 }

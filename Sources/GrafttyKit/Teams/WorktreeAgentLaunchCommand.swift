@@ -177,10 +177,12 @@ public enum WorktreeAgentLaunchCommand {
             }
             let file = promptDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("prompt")
             let imageFiles = managedAgent?.promptImageSet?.files(in: promptDirectory) ?? []
-            guard managedAgent?.promptImageSet == nil || (!imageFiles.isEmpty && imageFiles.allSatisfy({
+            let documents = try managedAgent?.promptImageSet?.documents(in: promptDirectory) ?? []
+            let attachments = imageFiles + documents
+            guard managedAgent?.promptImageSet == nil || (!attachments.isEmpty && attachments.allSatisfy({
                 fileManager.isReadableFile(atPath: $0.path)
             })) else {
-                throw WorktreePromptImageSet.StagingError.invalid("The initial prompt images are no longer available.")
+                throw WorktreePromptImageSet.StagingError.invalid("The initial prompt attachments are no longer available.")
             }
             // Codex splits --image values on commas even if the shell quotes them.
             let usesImageArguments = agent == .codex && !imageFiles.contains { $0.path.contains(",") }
@@ -188,7 +190,9 @@ public enum WorktreeAgentLaunchCommand {
                 ? "\n\nRead the following attached images before working on this task:\n"
                     + imageFiles.map { "- " + $0.path }.joined(separator: "\n")
                 : ""
-            let task = initialPrompt(prompt) + imageReferences
+            let fileReferences = documents.isEmpty ? "" : "\n\nAttached files:\n"
+                + documents.map { "- " + $0.path }.joined(separator: "\n")
+            let task = initialPrompt(prompt) + imageReferences + fileReferences
             if let error = validationError(prompt: task) {
                 throw WorktreePromptImageSet.StagingError.invalid(error)
             }

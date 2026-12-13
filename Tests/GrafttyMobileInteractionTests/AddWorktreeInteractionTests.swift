@@ -121,6 +121,26 @@ final class AddWorktreeInteractionTests: XCTestCase {
         )
     }
 
+    /// @spec IOS-9.26: When a mobile Add Worktree host refresh temporarily removes the chosen checkout, the application shall keep the user's selection and draft, disable Create while the checkout is missing, and use that checkout when it returns.
+    func testHostSelectionSurvivesCheckoutRefresh() {
+        let app = launch("--refresh-studio")
+        enterName("studio-refresh", in: app)
+        chooseHost("Studio Mac", in: app)
+
+        let restore = app.buttons["Restore Studio Mac"]
+        XCTAssertTrue(restore.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Create"].isEnabled, app.debugDescription)
+        let picker = hostPicker(in: app)
+        XCTAssertTrue(picker.label.contains("Studio Mac") || (picker.value as? String)?.contains("Studio Mac") == true, app.debugDescription)
+        restore.tap()
+
+        let createButton = app.buttons["Create"]
+        XCTAssertTrue(createButton.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertTrue(picker.label.contains("Studio Mac") || picker.value as? String == "Studio Mac", app.debugDescription)
+        create(in: app)
+        expectReceipt("Studio Mac | /studio/fieldnotes | studio-refresh | studio-refresh | new | none | default | none", in: app)
+    }
+
     func testDraftSurvivesHostWithoutAdvertisedBranch() {
         let app = launch()
         chooseExistingBranch(in: app)
@@ -158,6 +178,62 @@ final class AddWorktreeInteractionTests: XCTestCase {
         finishEditing(in: app)
         XCTAssertEqual(app.textFields["Automatic if blank"].value as? String, "docs-pass")
         XCTAssertEqual(app.textFields["feature-xyz"].value as? String, "docs-pass")
+    }
+
+    /// @spec IOS-9.27: When the user pastes text and images into the mobile Add Worktree prompt, the application shall insert the text at the selection, preserve line breaks, and attach the images in order for the first agent turn.
+    func testPasteIntoTaskAttachesImagesInOrder() {
+        let app = launch("--prompt-paste")
+        enterName("paste-test", in: app)
+        let prompt = pasteIntoPrompt(in: app)
+        XCTAssertTrue(app.buttons["Remove image 2"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Remove Sketch.pdf"].exists, app.debugDescription)
+        XCTAssertEqual(prompt.value as? String, "Compare\nthese")
+        prompt.typeText(" screenshots")
+        attach("Prompt with two screenshots and a file", app: app)
+        create(in: app)
+        expectReceipt("Desk Mac | /desk/fieldnotes | paste-test | paste-test | new | none | default | Compare\nthese screenshots | square | wide | Sketch.pdf sample", in: app)
+    }
+
+    func testFileOnlyPasteCanBeRemoved() {
+        let app = launch("--prompt-paste", "--file-only")
+        let prompt = pasteIntoPrompt(in: app)
+        let remove = app.buttons["Remove Sketch.pdf"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5), app.debugDescription)
+        if !remove.isHittable { app.swipeUp() }
+        remove.tap()
+        XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(prompt.value as? String ?? "", "")
+    }
+
+    func testPasteButtonUsesTheSameComposer() {
+        let app = launch("--prompt-paste")
+        let paste = app.buttons["Paste into prompt"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        if !paste.isHittable { app.swipeUp() }
+        paste.tap()
+        XCTAssertTrue(app.buttons["Remove Sketch.pdf"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Remove image 2"].exists)
+        let prompt = app.textViews["What do you want to do?"]
+        XCTAssertEqual(prompt.value as? String, "Compare\nthese")
+    }
+
+    func testImageOnlyPaste() {
+        let app = launch("--prompt-paste", "--image-only")
+        let prompt = pasteIntoPrompt(in: app)
+        XCTAssertTrue(app.buttons["Remove image 1"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(prompt.value as? String ?? "", "")
+    }
+
+    private func pasteIntoPrompt(in app: XCUIApplication) -> XCUIElement {
+        let prompt = app.textViews["What do you want to do?"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        if !prompt.isHittable { app.swipeUp() }
+        prompt.tap()
+        prompt.tap()
+        let paste = app.descendants(matching: .any)["Paste"].firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 5), app.debugDescription)
+        paste.tap()
+        return prompt
     }
 
     func testTaskReturnInsertsNewline() {

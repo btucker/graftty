@@ -1,5 +1,21 @@
 import Foundation
 
+public struct WorktreePromptFile: Codable, Equatable, Sendable {
+    public let name: String
+    public let data: Data
+
+    public init(name: String, data: Data) {
+        self.name = name
+        self.data = data
+    }
+
+    public static func validName(_ name: String) -> Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && name != "." && name != ".." && name.utf8.count <= 255
+            && name.rangeOfCharacter(from: .controlCharacters.union(.newlines).union(CharacterSet(charactersIn: "/\\:"))) == nil
+    }
+}
+
 /// @spec GIT-5.35
 /// When a client creates a worktree with an agent choice and optional task description, the application shall preserve the provider and exact multiline description across transport and use the destination's default agent when the provider is omitted.
 public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
@@ -13,11 +29,14 @@ public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
     public var provider: String?
     public var taskDescription: String
     public var promptImages: [Data]
+    public var promptFiles: [WorktreePromptFile]
 
-    public init(provider: String? = nil, taskDescription: String = "", promptImages: [Data] = []) {
+    public init(provider: String? = nil, taskDescription: String = "", promptImages: [Data] = [],
+                promptFiles: [WorktreePromptFile] = []) {
         self.provider = provider
         self.taskDescription = taskDescription
         self.promptImages = promptImages
+        self.promptFiles = promptFiles
     }
 
     /// A new container may have no default provider configured.
@@ -29,17 +48,25 @@ public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
 
     public var initialPrompt: String? {
         if !taskDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return taskDescription }
+        if !promptFiles.isEmpty { return "Review the attachments." }
         return promptImages.isEmpty ? nil : "Review the attached images."
     }
 
     public static func promptImageSizeError(_ images: [Data]) -> String? {
-        guard images.count <= maximumPromptImageCount else {
-            return "Attach up to \(maximumPromptImageCount) images."
+        attachmentError(images: images, files: [])
+    }
+
+    public static func attachmentError(images: [Data], files: [WorktreePromptFile]) -> String? {
+        guard images.count + files.count <= maximumPromptImageCount else {
+            return "Attach up to \(maximumPromptImageCount) items."
+        }
+        guard files.allSatisfy({ WorktreePromptFile.validName($0.name) }) else {
+            return "An attachment has an invalid file name."
         }
         var remaining = maximumPromptImageBytes
-        for image in images {
-            guard image.count <= remaining else { return "Prompt images must total 2.5 MB or less." }
-            remaining -= image.count
+        for data in images + files.map(\.data) {
+            guard data.count <= remaining else { return "Attachments must total 2.5 MB or less." }
+            remaining -= data.count
         }
         return nil
     }
@@ -50,6 +77,7 @@ public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
         provider = try c.decodeIfPresent(String.self, forKey: .provider)
         taskDescription = try c.decodeIfPresent(String.self, forKey: .taskDescription) ?? ""
         promptImages = try c.decodeIfPresent([Data].self, forKey: .promptImages) ?? []
+        promptFiles = try c.decodeIfPresent([WorktreePromptFile].self, forKey: .promptFiles) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -58,7 +86,8 @@ public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
         try c.encodeIfPresent(provider, forKey: .provider)
         try c.encode(taskDescription, forKey: .taskDescription)
         if !promptImages.isEmpty { try c.encode(promptImages, forKey: .promptImages) }
+        if !promptFiles.isEmpty { try c.encode(promptFiles, forKey: .promptFiles) }
     }
 
-    private enum CodingKeys: String, CodingKey { case launchAgent, provider, taskDescription, promptImages }
+    private enum CodingKeys: String, CodingKey { case launchAgent, provider, taskDescription, promptImages, promptFiles }
 }

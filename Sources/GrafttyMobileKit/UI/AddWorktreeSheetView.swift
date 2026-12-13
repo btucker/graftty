@@ -43,7 +43,9 @@ public struct AddWorktreeSheetView: View {
     @State private var migration: WorktreeMigrationSheet.Request?
     @State private var setupRoute: Route?
     @State private var prepared: (project: String, route: Route)?
-    @State private var selectedRouteID: String?
+    // A host refresh can temporarily remove a checkout. Keep its label for the
+    // picker, but only load or submit through a route in the current list.
+    @State private var selectedChoice: AddWorktreeHostChoice?
     @State private var loadGeneration = 0
     @State private var repositoryLoad: (id: LoadID, state: ReposState)?
     @State private var worktreeName: String = ""
@@ -53,7 +55,8 @@ public struct AddWorktreeSheetView: View {
     @State private var branchMirrorsWorktree: Bool = true
     @State private var branchMode: BranchMode = .newBranch
     @State private var isSubmitting: Bool = false
-    @State private var isPreparingImages = false
+    @State private var isPreparingAttachments = false
+    @State private var promptPasteTarget = WorktreePromptEditor.PasteTarget()
     @State private var submissionTask: Task<Void, Never>?
     @State private var profileSourceID: String?
     @State private var profileError: String?
@@ -103,22 +106,22 @@ public struct AddWorktreeSheetView: View {
         return routes.filter { $0.host.id != prepared.route.host.id ||
             ($0.choice.setupHost == nil && $0.repositoryID != prepared.route.repositoryID) } + [prepared.route]
     }
-    private var selectedRoute: Route? { routes.first { $0.id == selectedRouteID } }
+    private var selectedRoute: Route? { routes.first { $0.id == selectedChoice?.id } }
 
     /// Opening the sheet only dials a cached host when every host needs reconnection.
     private func chooseDefaultRoute() {
         let lastUsed = selectedProjectID.flatMap { UserDefaults.standard.string(forKey: "addWorktree.lastHost.\($0)") }
-        selectRoute(AddWorktreeHostChoice.defaultChoice(routes.map(\.choice), lastUsedID: lastUsed)?.choice.id)
+        selectedChoice = AddWorktreeHostChoice.defaultChoice(routes.map(\.choice), lastUsedID: lastUsed)?.choice
     }
 
     private func selectRoute(_ routeID: String?) {
-        guard selectedRouteID != routeID else { return }
+        guard selectedChoice?.id != routeID, let route = routes.first(where: { $0.id == routeID }) else { return }
         focusedField = nil
-        if let route = routes.first(where: { $0.id == routeID }), route.choice.setupHost != nil {
+        if route.choice.setupHost != nil {
             setupRoute = route
             return
         }
-        selectedRouteID = routeID
+        selectedChoice = route.choice
         loadGeneration += 1
     }
 
@@ -213,10 +216,11 @@ public struct AddWorktreeSheetView: View {
                     }
                 }
             }
-            .onAppear { if selectedRouteID == nil { chooseDefaultRoute() } }
+            .onAppear { if selectedChoice == nil { chooseDefaultRoute() } }
             .onChange(of: selectedProjectID) { _, _ in chooseDefaultRoute() }
             .onChange(of: routes.map(\.choice)) { _, _ in
-                if selectedRoute == nil { chooseDefaultRoute() }
+                if selectedChoice == nil { chooseDefaultRoute() }
+                if selectedRoute == nil { repositoryLoad = nil }
             }
             .task(id: id) {
                 guard let route, let id, repositoryLoad?.id != id else { return }
@@ -233,7 +237,7 @@ public struct AddWorktreeSheetView: View {
                             let id = AddWorktreeHostChoice.checkoutID(hostID, repository.id)
                             let choice = AddWorktreeHostChoice(id: id, host: route.choice.host, path: repository.id, availability: .reachable)
                             prepared = (target.id, Route(choice: choice, host: route.host, provider: route.provider, repositoryID: repository.id))
-                            selectedRouteID = id
+                            selectedChoice = choice
                             loadGeneration += 1
                             if let loadID { repositoryLoad = (loadID, .loaded(repository)) }
                         })
@@ -244,7 +248,7 @@ public struct AddWorktreeSheetView: View {
     }
 
     private func copySource(for target: Target) -> RemoteProjectSetupSheet.CopySource? {
-        guard target.originKey != nil, let source = Self.migrationSource(in: routes, selectedID: selectedRouteID),
+        guard target.originKey != nil, let source = Self.migrationSource(in: routes, selectedID: selectedChoice?.id),
               let repositoryID = source.repositoryID else { return nil }
         return .init(name: source.choice.host, repositoryID: repositoryID) {
             try await openSetup(source)
@@ -273,9 +277,16 @@ public struct AddWorktreeSheetView: View {
                 .pickerStyle(.menu)
             }
         }
-        if AddWorktreeHostChoice.showsRow(choices) {
+        if AddWorktreeHostChoice.showsRow(choices) || (selectedChoice != nil && selectedRoute == nil) {
             Section("Host") {
-                Picker("Host", selection: Binding(get: { selectedRouteID }, set: selectRoute)) {
+                Picker("Host", selection: Binding(get: { selectedChoice?.id }, set: selectRoute)) {
+                    if selectedRoute == nil {
+                        if let selectedChoice {
+                            Text("\(selectedChoice.host) · Unavailable").tag(Optional(selectedChoice.id)).selectionDisabled(true)
+                        } else {
+                            Text("Choose a host").tag(String?.none)
+                        }
+                    }
                     ForEach(choices) { choice in
                         Text(choice.label).tag(Optional(choice.id)).selectionDisabled(!choice.isSelectable)
                     }
@@ -358,16 +369,15 @@ public struct AddWorktreeSheetView: View {
             if let profileError { Text(profileError).foregroundStyle(.red) }
         }
         Section {
-            WorktreePromptImages(images: $agent.promptImages, isLoading: $isPreparingImages) {
-                TextEditor(text: $agent.taskDescription)
-                    .submitLabel(.return)
+            WorktreePromptImages(images: $agent.promptImages, files: $agent.promptFiles, isLoading: $isPreparingAttachments,
+                                 pasteIntoEditor: promptPasteTarget.paste) { attach in
+                WorktreePromptEditor(text: $agent.taskDescription, pasteTarget: promptPasteTarget, attach: attach)
                     .frame(minHeight: 100)
-                    .accessibilityLabel("What do you want to do?")
             }.disabled(!agent.launchAgent)
         } header: {
             Text("What do you want to do?")
         } footer: {
-            Text("Optional. Text and images go to the agent's first turn.")
+            Text("Paste text, screenshots, or files for the agent’s first turn. Attach up to 8 items totaling 2.5 MB.")
         }
     }
 
@@ -381,7 +391,7 @@ public struct AddWorktreeSheetView: View {
     }
 
     private var canSubmit: Bool {
-        guard !isSubmitting, !isPreparingImages, case .loaded = reposState else { return false }
+        guard !isSubmitting, !isPreparingAttachments, case .loaded = reposState else { return false }
         return WorktreeNameSuggestion.canSubmit(
             worktreeName: worktreeName, branchName: branchName, existing: branchMode == .existing
         )
