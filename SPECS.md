@@ -1272,6 +1272,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.48** When first-time host setup finishes, Add Worktree shall keep an explicit launch choice or select an installed agent, opening a shell when none was selected.
 
+**GIT-5.49** When a mobile worktree prompt includes files, the application shall send their names and bytes with the draft, require a host that supports files, and give the first agent turn private host paths for those files.
+
 ### GIT-6.x — Auto-tracking Pinned Agents
 
 **GIT-6.1** When the user enables auto-tracking on a pinned agent or main checkout, the application shall persist the opt-in across relaunches and default older worktrees to disabled.
@@ -3021,6 +3023,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-9.24** When a paired host cannot recognize project setup, the application shall tell the user to update Graftty on that host.
 
 **IOS-9.25** When a user chooses a paired host that lacks the project in Add Worktree, the application shall preserve the draft on cancellation and use the confirmed checkout and selected agent for creation.
+
+**IOS-9.26** When a host refresh removes the chosen checkout or marks it offline in mobile Add Worktree, the application shall keep the selection and draft, disable Create while the checkout is unavailable, and use that checkout when it returns.
+
+**IOS-9.27** When the user pastes text and images into the mobile Add Worktree prompt, the application shall insert the text at the selection, preserve line breaks, and attach the images in order for the first agent turn.
+
+**IOS-9.28** When the mobile Add Worktree prompt contains images and files, the application shall show them in one horizontal row with a separate removal control for each attachment.
 
 ### IOS-10.x
 

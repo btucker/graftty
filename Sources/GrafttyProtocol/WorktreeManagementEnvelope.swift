@@ -351,7 +351,8 @@ extension WorktreeManagementRequest: Codable {
             // reject configured launches before they can discard the task.
             var type = "create"
             if launchDefaultAgent {
-                if !agent.promptImages.isEmpty { type = "create_with_prompt_images" }
+                if !agent.promptFiles.isEmpty { type = "create_with_prompt_files" }
+                else if !agent.promptImages.isEmpty { type = "create_with_prompt_images" }
                 else if agent != .init() { type = "create_with_agent" }
                 try c.encode(agent, forKey: .agent)
             }
@@ -463,7 +464,7 @@ extension WorktreeManagementRequest: Codable {
             self = .renameRemoteMac(deviceID: try c.decode(RemoteDeviceID.self, forKey: .deviceID),
                                     fingerprint: try c.decode(RemoteIdentityFingerprint.self, forKey: .fingerprint),
                                     name: try c.decode(String.self, forKey: .name))
-        case "create", "create_with_agent", "create_with_prompt_images":
+        case "create", "create_with_agent", "create_with_prompt_images", "create_with_prompt_files":
             self = .create(
                 repositoryID: try c.decode(String.self, forKey: .repositoryID),
                 worktreeName: try c.decode(String.self, forKey: .worktreeName),
