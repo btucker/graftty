@@ -12,13 +12,16 @@ function wslc.exe {
         'container inspect *' {
             $mount = @{ Type='volume'; Destination='/home/runner'; Name='graftty-runner-home'; ReadWrite=$true }
             if ($scenario -eq 'wrongHome') { $mount.Name = 'other' }
+            if ($scenario -eq 'case') { $mount.Destination = '/home/Runner' }
             $config = @{Image=$latest}
             if ($scenario -eq 'custom') { $config.Env = @('CUSTOM=1') }
             if ($scenario -eq 'pinned') { $config.Image = 'ghcr.io/btucker/graftty-runner:1.0.0' }
             $obj = @{ Id='original'; Image=$oldID; Config=$config; State=@{Running=$scenario -ne 'stopped'}
                       Mounts=@($mount); Ports=@{} }
             if ($scenario -eq 'ports') { $obj.Ports = @{'80/tcp'=@('80')} }
-            if ($state.started) { $obj.Id='replacement'; $obj.Image=$state.started }
+            if ($state.started) { $obj.Id='replacement'; $obj.Image=$state.started
+                $obj.Labels=@{'io.graftty.update'=$state.label}
+            }
             return ($obj | ConvertTo-Json -Depth 5)
         }
         'exec *' {
@@ -60,26 +63,29 @@ function wslc.exe {
         'run -d *' {
             if ($args -notcontains 'graftty-runner-home:/home/runner') { throw 'Missing persistent volume' }
             $state.started = if ($args[-1] -eq $latest) { $newID } else { $oldID }
+            if ($scenario -eq 'collision') { throw 'Name already in use' }
+            $state.label = ($args[($args.IndexOf('--label') + 1)] -split '=')[1]
             return 'replacement'
         }
         default { throw "Unexpected command $line" }
     }
 }
 
-foreach ($scenario in 'update','same','busy','race','stopped','wrongHome','pinned','ports','custom','offline','snapshot','lost','unhealthy') {
+foreach ($scenario in 'update','same','busy','race','stopped','wrongHome','case','pinned','ports','custom','offline','snapshot','collision','lost','unhealthy') {
     $calls = New-Object 'System.Collections.Generic.List[string]'
     $state = @{checks=0}
     $failed = $false
     try { & $update } catch {
-        if ($scenario -notin 'wrongHome','pinned','ports','custom','offline','snapshot','lost','unhealthy') { throw }
+        if ($scenario -notin 'wrongHome','case','pinned','ports','custom','offline','snapshot','collision','lost','unhealthy') { throw }
         $failed = $true
     }
-    if ($scenario -in 'wrongHome','pinned','ports','custom' -and !$failed) { throw "Accepted $scenario" }
-    $changed = $scenario -in 'update','unhealthy','lost','snapshot'
+    if ($scenario -in 'wrongHome','case','pinned','ports','custom' -and !$failed) { throw "Accepted $scenario" }
+    $changed = $scenario -in 'update','unhealthy','lost','snapshot','collision'
     if ([bool]($calls -match '^container stop ') -ne $changed -or
         ($scenario -eq 'update' -and $state.started -ne $newID) -or
         ($scenario -in 'unhealthy','lost' -and (!$failed -or $state.started -ne $oldID)) -or
         ($scenario -eq 'snapshot' -and (!$state.restarted -or ($calls -match '^container rm '))) -or
+        ($scenario -eq 'collision' -and (!$failed -or ($calls -match '^container stop replacement'))) -or
         ($scenario -eq 'offline' -and !$failed)) {
         throw "Failed $scenario : $calls"
     }
@@ -88,9 +94,11 @@ $global:LASTEXITCODE = 0
 
 # Exercise the real task constructors on Windows without registering a task.
 if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    Import-Module ScheduledTasks
+    function Get-ScheduledTask {}
     $originalData = $env:LOCALAPPDATA
     $temp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
-    function Register-ScheduledTask($TaskName, $Action, $Trigger, $Principal, $Settings, [switch]$Force) {
+    function Register-ScheduledTask($TaskName, $Description, $Action, $Trigger, $Principal, $Settings, [switch]$Force) {
         $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         if ($Principal.UserId -ne $sid -or $Principal.LogonType -ne 'Interactive' -or
             $Principal.RunLevel -ne 'Limited' -or [Xml.XmlConvert]::ToTimeSpan($Trigger.Repetition.Interval).TotalHours -ne 1 -or

@@ -11,6 +11,9 @@ $volume = 'graftty-runner-home'
 if ($Install) {
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $task = "Graftty WSLC updates ($sid)"
+    $description = 'Check for stable Graftty runner image updates on WSLC.'
+    $existing = Get-ScheduledTask -TaskName $task -TaskPath '\' -ErrorAction SilentlyContinue
+    if ($existing -and $existing.Description -cne $description) { throw "Task name already in use: $task" }
     $directory = Join-Path $env:LOCALAPPDATA 'Graftty'
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
     $path = Join-Path $directory 'Update-GrafttyWSLC.ps1'
@@ -18,6 +21,7 @@ if ($Install) {
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $parameters = @{
         TaskName = $task
+        Description = $description
         Action = New-ScheduledTaskAction -Execute $powershell -Argument (
             '-NoProfile -NonInteractive -WindowStyle Hidden -File "' + $path + '"')
         Trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Hours 1)
@@ -50,7 +54,9 @@ function Get-RunnerStatus {
 }
 
 function Start-Image($image, $expectedID, $expectedRepos) {
-    Invoke-WSLC run -d --name $name --hostname $name -v "${volume}:/home/runner" $image | Out-Null
+    $launch = @('run','-d','--name',$name,'--hostname',$name,'--label',"io.graftty.update=$updateID",
+        '-v',"${volume}:/home/runner",$image)
+    Invoke-WSLC @launch | Out-Null
     if ((Get-Inspection container $name).Image -ne $expectedID) { throw 'Unexpected runner image' }
     for ($attempt = 0; $attempt -lt 15; $attempt++) {
         Start-Sleep -Seconds 2
@@ -61,14 +67,15 @@ function Start-Image($image, $expectedID, $expectedRepos) {
     throw "Runner did not become ready on $image"
 }
 
+$updateID = [guid]::NewGuid().ToString()
 $container = Get-Inspection container $name
 if (!$container.State.Running) { Write-Output 'Runner stopped; skipping.'; return }
 $mount = $container.Mounts
-if ($mount.Count -ne 1 -or $mount[0].Type -ne 'volume' -or $mount[0].Name -ne $volume -or
-    $mount[0].Destination -ne '/home/runner' -or !$mount[0].ReadWrite -or
+if ($mount.Count -ne 1 -or $mount[0].Type -ne 'volume' -or $mount[0].Name -cne $volume -or
+    $mount[0].Destination -cne '/home/runner' -or !$mount[0].ReadWrite -or
     $container.HostConfig.AutoRemove -or $container.HostConfig.Memory -or $container.HostConfig.NanoCpus -or
     $container.HostConfig.NetworkMode -notin $null,'','bridge','default' -or
-    $container.Ports.PSObject.Properties.Name -or $container.Config.Image -notin $latest,$previous -or
+    $container.Ports.PSObject.Properties.Name -or $container.Config.Image -cnotin $latest,$previous -or
     $container.Image -notmatch '^(sha256:)?[a-f0-9]{64}$') {
     throw 'Expected the standard WSLC runner image, no published ports and one writable home volume'
 }
@@ -77,7 +84,7 @@ if ((Get-RunnerStatus).paneCount -ne 0) { Write-Output 'Runner busy; deferring.'
 # Pin the current image before moving latest. Verify rollback works without a registry.
 $rollback = $null
 try { $rollback = Get-Inspection image $previous } catch { } # Missing before the first run.
-if ($rollback.Id -ne $container.Image -and $container.Config.Image -ne $previous) {
+if ($rollback.Id -ne $container.Image -and $container.Config.Image -cne $previous) {
     $local = Get-Inspection image $latest
     $source = if ($local.Id -eq $container.Image) { $latest } else { $container.Image }
     Invoke-WSLC image tag $source $previous | Out-Null
@@ -99,6 +106,7 @@ Invoke-WSLC run --rm --entrypoint /opt/graftty/libexec/graftty-runner $latest --
 
 # The pull can take minutes. Recheck the original container and live panes.
 if ((Get-Inspection container $name).Id -ne $container.Id) { throw 'Runner changed during update' }
+if ((Get-Inspection image $latest).Id -ne $candidate.Id) { throw 'Image changed during preflight' }
 $before = Get-RunnerStatus
 if ($before.paneCount -ne 0) { Write-Output 'Runner busy; deferring.'; return }
 Invoke-WSLC container stop $container.Id | Out-Null
@@ -108,6 +116,7 @@ try {
         'set -eu; umask 077; cd /home/runner/.local/share/graftty;'
         'set -- state.json; if test -d worktree-history; then set -- state.json worktree-history; fi;'
         'backup=$(mktemp ./update-backup.XXXXXX);'
+        'trap ''rm -f -- $backup'' EXIT;'
         'tar -cf $backup $@; mv -T $backup pre-update.tar'
     ) -join ' '
     $backupArgs = @('run','--rm','-v',"${volume}:/home/runner",'--entrypoint','/bin/bash',$previous,'-c',$snapshot)
@@ -126,7 +135,9 @@ try {
     $replacement = $null
     try { $replacement = Get-Inspection container $name } catch {}
     if ($replacement) {
-        if ($replacement.Image -ne $candidate.Id) { throw 'Unexpected replacement; refusing removal' }
+        if ($replacement.Labels.'io.graftty.update' -cne $updateID) {
+            throw 'Container name belongs to another launch; refusing removal'
+        }
         if ($replacement.State.Running) { Invoke-WSLC container stop $replacement.Id | Out-Null }
         Invoke-WSLC container rm $replacement.Id | Out-Null
     }
