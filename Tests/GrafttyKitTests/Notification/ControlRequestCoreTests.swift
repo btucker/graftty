@@ -189,6 +189,24 @@ struct ControlRequestCoreTests {
         #expect(platform.state.repos[index.repo].worktrees[index.worktree].unreadAgentNotices.count == 1)
     }
 
+    @Test func promptHonorsConfirmationBeforeHostDrainsStop() async throws {
+        let platform = try RecordingPlatform()
+        let handoff = platform.contextHandoff
+        let recap = AttentionRecap(title: "Task", completed: "Ready", next: "Review")
+        platform.state.recordAgentRecap(recap, callerPath: "/repo", reportedAt: Date().addingTimeInterval(-90_000))
+        let prompt = NotificationMessage.teamHook(callerWorktree: "/repo", callerAgentID: "one", runtime: .codex,
+                                                   event: .userPromptSubmit, sessionID: "s", paneSessionName: nil)
+        let before = await ControlRequestCore.handleRequest(prompt, platform: platform)
+        guard case .teamHookOutput(let first) = before else { Issue.record("Missing hook output"); return }
+        #expect(first.contains("Context check is due"))
+        try handoff.publish(.init(update: .init(unchanged: true)), worktree: "/repo", agentID: "one")
+        _ = try handoff.stop(worktree: "/repo", agentID: "one", runtime: .codex, sessionID: "s",
+                             paneSessionName: nil, stopHookActive: false)
+        let after = await ControlRequestCore.handleRequest(prompt, platform: platform)
+        guard case .teamHookOutput(let next) = after else { Issue.record("Missing hook output"); return }
+        #expect(next.contains("Context is fresh"))
+    }
+
     @Test("@spec CONTEXT-83: When a socket report persists retained context, the application shall refresh its read-back snapshot without requiring another hook, while unchanged tool hooks shall not republish the snapshot.")
     func socketReportsRefreshSnapshotsWithoutPerToolPublication() async throws {
         let platform = try RecordingPlatform()
@@ -280,8 +298,10 @@ struct ControlRequestCoreTests {
         restarted.state = try JSONDecoder().decode(AppState.self, from: JSONEncoder().encode(platform.state))
         #expect(await ControlRequestCore.handleRequest(roundTripped, platform: restarted) == .teamHookOutput("{}"))
         #expect(restarted.notifications.isEmpty)
-        let next = await ControlRequestCore.handleRequest(.teamHook(callerWorktree: "/repo", callerAgentID: "codex-a", runtime: .codex, event: .stop, sessionID: "s", paneSessionName: nil, turnID: "second", fallbackReport: report), platform: platform)
-        #expect(next == .teamHookOutput(TeamHookRenderer.requestRecap()))
+        let next = await ControlRequestCore.handleRequest(.teamHook(callerWorktree: "/repo", callerAgentID: "codex-a", runtime: .codex, event: .stop, sessionID: "s", paneSessionName: nil, turnID: "second", fallbackReport: report), platform: restarted)
+        #expect(next == .teamHookOutput("{}"))
+        #expect(restarted.state.worktree(forPath: "/repo")?.unseenAgentStop?.recap == nil)
+        #expect(restarted.notifications.isEmpty)
     }
 
     @Test("@spec AGENT-3.31: When a report recovers after completion through another delivery path, the application shall ignore duplicate completion and record newer provider turns without reusing the consumed recap.", arguments: ["first", "second"])
@@ -332,8 +352,8 @@ struct ControlRequestCoreTests {
         try handoff.publish(recap, worktree: "/repo", agentID: "codex-a")
         let report = try #require(handoff.publishedReport(worktree: "/repo", agentID: "codex-a"))
         _ = await ControlRequestCore.handleRequest(.teamHook(callerWorktree: "/repo", callerAgentID: "codex-a", runtime: .codex, event: .stop, sessionID: "s", paneSessionName: nil, turnID: "first", fallbackReport: report), platform: platform)
-        #expect(await ControlRequestCore.handleRequest(.teamHook(callerWorktree: "/repo", callerAgentID: "codex-a", runtime: .codex, event: .stop, sessionID: "s", paneSessionName: nil, turnID: "second", fallbackReport: report), platform: platform) == .teamHookOutput(TeamHookRenderer.requestRecap()))
-        let failedCorrection = NotificationMessage.teamHook(callerWorktree: "/repo", callerAgentID: "codex-a", runtime: .codex, event: .stop, sessionID: "s", paneSessionName: nil, stopHookActive: true, turnID: "second", fallbackReport: report)
+        #expect(await ControlRequestCore.handleRequest(.teamHook(callerWorktree: "/repo", callerAgentID: "codex-a", runtime: .codex, event: .stop, sessionID: "s", paneSessionName: nil, turnID: "second", fallbackReport: report, contextRequired: true), platform: platform) == .teamHookOutput(TeamHookRenderer.requestRecap()))
+        let failedCorrection = NotificationMessage.teamHook(callerWorktree: "/repo", callerAgentID: "codex-a", runtime: .codex, event: .stop, sessionID: "s", paneSessionName: nil, stopHookActive: true, turnID: "second", fallbackReport: report, contextRequired: true)
         #expect(await ControlRequestCore.handleRequest(failedCorrection, platform: platform) == .teamHookOutput("{}"))
         #expect(platform.notifications.count == 1)
         #expect(platform.state.worktree(forPath: "/repo")?.unseenAgentStop?.recap == nil)

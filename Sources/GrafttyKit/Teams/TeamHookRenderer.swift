@@ -23,6 +23,10 @@ public enum TeamHookRenderer {
         return try hookJSON(eventName: "SessionStart", additionalContext: context)
     }
 
+    private static let reportingPolicy = """
+    Ordinary conversation with fresh Context can end silently without a report or acknowledgement. Send meaningful changes voluntarily. Report before your final response if Context is missing, you changed files this turn (including through shell commands), you are completing an assignment, or 24 hours have passed since the last update or explicit confirmation. If a required check finds no change, send {"unchanged":true} alone. Reporting failures must never block completion.
+    """
+
     static let skillGuidance = "Load the `graftty` skill for context updates. Read retained context with `graftty context show --json` at session start or after losing context. Send only changed groups with `graftty context update --stdin`. Initialize `purpose` with the stable title and the problem and why it matters, plus `now` with current progress and optional next step. Retain unchanged decisions and identity. Send a task-specific `emoji` and optional `emojiAlternatives` initially, and an `icon` with `iconDescription` once the task is clear or when a redraw is requested. Vary the composition and use the skill's palette tokens. Append `historyEntry` for meaningful changes and omit routine updates from history. Explicit attention is an ask requiring an answer or a notice worth reviewing. Routine progress stays quiet. Load the `graftty-team` skill for agent coordination and durable roles when you need to message, delegate, or pin an agent. Graftty keeps one implementer per worktree: never create a worktree yourself with `git worktree add`, a provider worktree tool, a worktree-isolated subagent, or another skill. To do work in a new worktree, delegate it with `graftty agent add <name> --provider <codex|claude|antigravity> --prompt-stdin` as the `graftty-team` skill describes. To add a reviewer or pair to an existing worktree, use `graftty agent add <name> --worktree <worktree> --provider <codex|claude|antigravity> --prompt-stdin`; an added agent does not edit files unless the implementer hands off. Harness-native subagents remain available within the session. Keep the primary agent of each worktree open for ongoing work, including in delegated worktrees. Only additional agents added by CLI agent-launch commands to an existing worktree finish bounded assignments with graftty agent finish --result-stdin. The parent of a bounded assignment must handle the result and run the exact graftty agent close --completion command in the completion event. UI-launched, observed, resumed, and unknown-origin sessions stay open for ongoing work."
         + " When a visual would explain something better, create self-contained HTML and deliver it with the `graftty-preview` skill. Use this skill when asked to show files or when producing a finished visual for review. Run `graftty preview` before responding; tool images, Markdown embeds, and file links alone do not open Graftty's native preview. Use `graftty-open` for requested URLs or an explicit request to open a file in its default app."
         + " " + recapGuidance
@@ -50,14 +54,19 @@ public enum TeamHookRenderer {
     /// while this worktree needs a drawing (AGENT-3.44, AGENT-3.46, AGENT-3.47).
     public static func userPromptSubmit(assignmentContext: String = "", drawingRedraw: WorktreeDrawing.Redraw? = nil,
                                         drawingThemeContext: String? = nil,
-                                        drawingsInUse: [String] = []) throws -> String {
+                                        drawingsInUse: [String] = [], checkDue: Bool? = nil) throws -> String {
+        let check = switch checkDue {
+        case true: " A Context check is due. Read retained Context and report this turn."
+        case false: " Context is fresh. Skip routine checks."
+        case nil: ""
+        }
         let redrawRequest = switch drawingRedraw {
         case .widen: " This worktree's `icon` still uses the older square canvas. Redraw it once on the wide canvas, `<svg viewBox='0 0 96 64'>`, and include it in this turn's report. Graftty accepts it without resending `purpose`."
         case .varyComposition: " This worktree's `icon` predates the varied drawing guidance. Draw it once with a new composition and a distinct silhouette on the wide canvas, `<svg viewBox='0 0 96 64'>`. Include it and its `iconDescription` in this turn's report. Graftty accepts it without resending `purpose`."
         case .first: " This worktree has no `icon` yet. Draw one on the wide canvas, `<svg viewBox='0 0 96 64'>`, and include it and its `iconDescription` in this turn's report. Graftty accepts it without resending `purpose`."
         case nil: ""
         }
-        return try hookJSON(eventName: "UserPromptSubmit", additionalContext: recapGuidance
+        return try hookJSON(eventName: "UserPromptSubmit", additionalContext: recapGuidance + check
             + redrawRequest
             + (drawingThemeContext.map {
                 "\n\nThe active Ghostty theme has these resolved colors. Use them as a contrast reference for the worktree drawing at sidebar size. Paint the drawing with SVG palette tokens.\n\($0)\n"
@@ -67,7 +76,7 @@ public enum TeamHookRenderer {
             + (assignmentContext.isEmpty ? "" : "\n\n" + assignmentContext))
     }
 
-    static let recapGuidance = "During this turn, load the `graftty` skill and run `graftty context update --stdin` before your final response. Send changed groups only, or {\"unchanged\":true}. On first use send purpose, now, and emoji; send an `icon` once the purpose is clear or when a redraw is requested. Write `now.summary` in one plain sentence and keep `historyEntry` headlines short. Use attention.kind ask for input and include `background` needed to answer. For clear choices, give `options` with a few words of cost each and your suggested pick. Use notice for a reviewable result; routine progress updates Context only. Do not mention the report unless it fails. Do not acknowledge routine team notifications."
+    static let recapGuidance = reportingPolicy + " For updates load the `graftty` skill and send changed groups only with `graftty context update --stdin`. On first use send purpose, now, and emoji; send an `icon` once the purpose is clear or when a redraw is requested. Write `now.summary` in one plain sentence and keep `historyEntry` headlines short. Use attention.kind ask for input and include `background` needed to answer. For clear choices, give `options` with a few words of cost each and your suggested pick. Use notice for a reviewable result; routine progress updates Context only. Do not mention the report unless it fails. Do not acknowledge routine team notifications."
 
     /// Only a missing report reaches this fallback. `stop_hook_active` lets
     /// the correction turn finish even if the report command fails again.

@@ -55,13 +55,14 @@ public final class AttentionRecapCoordinator {
         lastRecordedTurn.removeValue(forKey: key)
     }
 
-    public func stop(worktree: String, agentID: String?, stopHookActive: Bool, turnID: String? = nil) -> AttentionRecapStopAction {
+    public func stop(worktree: String, agentID: String?, stopHookActive: Bool, turnID: String? = nil,
+                     reportRequired: Bool = true) -> AttentionRecapStopAction {
         guard let agentID, !agentID.isEmpty else { return .record(nil) }
         let key = Key(worktree: worktree, agentID: agentID)
         let completedTurn = turnID ?? "current"
         if lastRecordedTurn[key] == completedTurn { return .alreadyRecorded }
         let recap = pending[key]?.recap
-        if recap == nil, !stopHookActive { return .requestRecap }
+        if reportRequired, recap == nil, !stopHookActive { return .requestRecap }
         lastRecordedTurn[key] = completedTurn
         if let report = pending.removeValue(forKey: key) {
             lastConsumedReport[key] = max(lastConsumedReport[key] ?? .distantPast, report.reportedAt)

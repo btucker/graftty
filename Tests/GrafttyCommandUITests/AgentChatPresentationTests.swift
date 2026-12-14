@@ -121,6 +121,24 @@ struct AgentChatPresentationTests {
         }
     }
 
+    @Test func boundedAssignmentsUseCurrentContextInstructionsAndHideHistoricalFooters() {
+        let assignment = UUID().uuidString
+        let current = ManagedAgentPrompt.bounded.footer(id: "agent", assignmentID: assignment)
+        #expect(current.contains("first report Context with `graftty context update --stdin`"))
+        #expect(current.contains("A failed Context update must not block completion."))
+        let historical = """
+        Managed agent agent, assignment \(assignment). You are an additional agent in this worktree. When this assignment is complete, report the result using:
+        graftty agent finish agent --assignment \(assignment) --result-stdin
+        Supply the result on stdin. This explicitly finishes the assignment and asks your parent to clean up this terminal. Do not run it merely because a turn ends or you need input. Continue to use the graftty Attention skill for ordinary turn recaps. Harness-native subagents remain available for work inside this session.
+        """
+        for footer in [current, historical] {
+            let text = "Review the change.\n\n" + footer
+            #expect(AgentChatPresentation.userText(text) == "Review the change.")
+            #expect(AgentChatPresentation.userText(text + "\n[image]") == "Review the change.\n[image]")
+            #expect(AgentChatPresentation.userText(text + "\nMore") == text + "\nMore")
+        }
+    }
+
     @Test("@spec AGENT-6.260: When Agent Chat renders completed and streaming Markdown replies, the application shall reuse cached parsed blocks for unchanged completed items and parse only the active streaming tail rather than reparsing the entire transcript on every delta.")
     func markdownCacheParsesOnlyTheUnsettledParagraph() {
         var parsed: [String] = []

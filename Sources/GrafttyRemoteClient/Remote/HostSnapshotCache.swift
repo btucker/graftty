@@ -54,12 +54,11 @@ public struct HostSnapshotCache: Sendable {
         resumeState: PanesStateResumeSeed? = nil
     ) throws {
         try Self.writeLock.withLock {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try JSONEncoder.shared.encode(
-                Snapshot(projects: projects, rows: rows, resumeState: nil)
-            ).write(to: url(for: hostID), options: .atomic)
+            try PrivateFile.ensureDirectory(at: directory)
+            let snapshot = Snapshot(projects: projects, rows: rows, resumeState: nil)
+            try PrivateFile.write(JSONEncoder.shared.encode(snapshot), to: url(for: hostID), createsDirectory: false)
             if let resumeState {
-                try JSONEncoder.shared.encode(resumeState).write(to: resumeURL(for: hostID), options: .atomic)
+                try PrivateFile.write(JSONEncoder.shared.encode(resumeState), to: resumeURL(for: hostID), createsDirectory: false)
             }
         }
     }
@@ -68,8 +67,8 @@ public struct HostSnapshotCache: Sendable {
     /// touching or racing with sleeping-host display snapshots.
     public func saveResumeState(_ resumeState: PanesStateResumeSeed, for hostID: RemoteDeviceID) throws {
         try Self.writeLock.withLock {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try JSONEncoder.shared.encode(resumeState).write(to: resumeURL(for: hostID), options: .atomic)
+            try PrivateFile.ensureDirectory(at: directory)
+            try PrivateFile.write(JSONEncoder.shared.encode(resumeState), to: resumeURL(for: hostID), createsDirectory: false)
         }
     }
 

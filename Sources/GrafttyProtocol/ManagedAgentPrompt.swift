@@ -17,7 +17,16 @@ public enum ManagedAgentPrompt: CaseIterable {
             """
         }
         return """
-        \(identity) You are an additional agent in this worktree. When this assignment is complete, report the result using:
+        \(identity) You are an additional agent in this worktree. When this assignment is complete, first report Context with `graftty context update --stdin`, then report the result using:
+        graftty agent finish \(id) --assignment \(assignmentID) --result-stdin
+        Supply the result on stdin. This explicitly finishes the assignment and asks your parent to clean up this terminal. Do not run it merely because a turn ends or you need input. A failed Context update must not block completion. Harness-native subagents remain available for work inside this session.
+        """
+    }
+
+    // Existing transcripts retain the pre-#1065 assignment instructions.
+    private static func historicalBoundedFooter(id: String, assignmentID: String) -> String {
+        """
+        Managed agent \(id), assignment \(assignmentID). You are an additional agent in this worktree. When this assignment is complete, report the result using:
         graftty agent finish \(id) --assignment \(assignmentID) --result-stdin
         Supply the result on stdin. This explicitly finishes the assignment and asks your parent to clean up this terminal. Do not run it merely because a turn ends or you need input. Continue to use the graftty Attention skill for ordinary turn recaps. Harness-native subagents remain available for work inside this session.
         """
@@ -33,7 +42,10 @@ public enum ManagedAgentPrompt: CaseIterable {
         let id = String(identity[..<separator.lowerBound])
         let suffix = text[text.index(marker.lowerBound, offsetBy: 2)...]
         for role in allCases {
-            let footer = role.footer(id: id, assignmentID: assignment)
+            var footer = role.footer(id: id, assignmentID: assignment)
+            if role == .bounded, !suffix.hasPrefix(footer) {
+                footer = historicalBoundedFooter(id: id, assignmentID: assignment)
+            }
             guard suffix.hasPrefix(footer) else { continue }
             let remainder = suffix.dropFirst(footer.count)
             // Codex flattens trailing image parts to one marker per line.
