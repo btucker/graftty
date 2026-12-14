@@ -181,7 +181,9 @@ public final class WorktreeStatsStore {
 
     @ObservationIgnored
     private var recordAutoTrackingAttempt: @MainActor (String, GitAutoTracking.Target) -> Void = { _, _ in }
-    private var handOffAutoTrackingPull: @MainActor (GitAutoTracking.PullHandoff) -> Void = { _ in }
+
+    @ObservationIgnored
+    private var onAutoTrackingHandoff: @MainActor (GitAutoTracking.Handoff) -> Void = { _ in }
 
     private struct PollCandidate {
         let worktreePath: String
@@ -801,17 +803,29 @@ public final class WorktreeStatsStore {
         ticker: PollingTickerLike,
         getRepos: @escaping @MainActor () -> [RepoEntry],
         recordAutoTrackingAttempt: @escaping @MainActor (String, GitAutoTracking.Target) -> Void = { _, _ in },
-        handOffAutoTrackingPull: @escaping @MainActor (GitAutoTracking.PullHandoff) -> Void = { _ in }
+        onAutoTrackingHandoff: @escaping @MainActor (GitAutoTracking.Handoff) -> Void = { _ in }
     ) {
         stop()
         self.getRepos = getRepos
         self.recordAutoTrackingAttempt = recordAutoTrackingAttempt
-        self.handOffAutoTrackingPull = handOffAutoTrackingPull
+        self.onAutoTrackingHandoff = onAutoTrackingHandoff
         self.ticker = ticker
         let repos = getRepos
         ticker.start { [weak self] in
             await self?.pollTick(repos: repos())
         }
+    }
+
+    /// Keep the original callback pull-only for clients that assume a main checkout.
+    @available(*, deprecated, message: "Use onAutoTrackingHandoff to receive both pull and merge failures.")
+    public func start(
+        ticker: PollingTickerLike,
+        getRepos: @escaping @MainActor () -> [RepoEntry],
+        recordAutoTrackingAttempt: @escaping @MainActor (String, GitAutoTracking.Target) -> Void = { _, _ in },
+        handOffAutoTrackingPull: @escaping @MainActor (GitAutoTracking.PullHandoff) -> Void
+    ) {
+        start(ticker: ticker, getRepos: getRepos, recordAutoTrackingAttempt: recordAutoTrackingAttempt,
+              onAutoTrackingHandoff: { if !$0.isMerge { handOffAutoTrackingPull($0) } })
     }
 
     public func stop() {
@@ -847,7 +861,7 @@ public final class WorktreeStatsStore {
                     && (worktree.path == path || (path == repoPath && (worktree.state == .running || worktree.autoTrackEnabled))) {
                     self.enqueueRefresh(worktreePath: worktree.path, repoPath: repoPath, branch: worktree.branch)
                 }
-            }, onHandoff: self.handOffAutoTrackingPull)
+            }, onHandoff: self.onAutoTrackingHandoff)
         }
         inFlightAutoTrackingTasks[repoPath, default: [:]][taskID] = task
     }
