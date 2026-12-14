@@ -44,12 +44,13 @@ struct PRStatusStoreHostCacheTests {
         ])
         // A saved project key may already match the newly configured URL.
         repo.originKey = "github.com/example/one"
-        let model = repo
-        let store = PRStatusStore(fetcherFor: { _ in OriginFetcher(path: path) })
+        let model = MutableBox(repo)
+        let fetcher = OriginFetcher(path: path)
+        let store = PRStatusStore(fetcherFor: { _ in fetcher })
         let work = ManualWorkQueue()
         store.dispatchWork = work.enqueue
         let ticker = ManualTicker()
-        store.start(ticker: ticker, getRepos: { [model] })
+        store.start(ticker: ticker, getRepos: { [model.value] })
         defer { store.stop() }
 
         func poll(_ args: String...) async throws {
@@ -65,6 +66,17 @@ struct PRStatusStoreHostCacheTests {
         #expect(store.infos[path]?.title == "github.com/one")
         try await poll("set-url", "origin", "https://github.com/example/two.git")
         #expect(store.infos[path]?.title == "github.com/two")
+        // PR-7.10 also covers late identity publication and unrelated config writes.
+        let previous = try #require(store.infos[path])
+        fetcher.failure.value = .network
+        model.withValue { $0.originKey = "github.com/example/two" }
+        try await poll()
+        #expect(store.infos[path] == previous)
+        fetcher.failure.value = .configEdit
+        try await poll()
+        #expect(store.infos[path] == previous)
+        #expect(store.prsByRepoBranch[path]?["main"] == previous)
+        fetcher.failure.value = nil
         try await poll("set-url", "origin", "https://example.org/example/two.git")
         #expect(store.originByRepo[path]?.provider == .unsupported)
         #expect(store.infos[path] == nil)
@@ -73,7 +85,7 @@ struct PRStatusStoreHostCacheTests {
         // The fake changes origin during the fetch, before the old response arrives.
         try await poll("set-url", "origin", "https://github.com/example/racing.git")
         #expect(store.infos[path] == nil)
-        #expect(store.originByRepo[path] == nil)
+        #expect(store.originByRepo[path]?.repo == "new")
         #expect(store.prsByRepoBranch[path]?.isEmpty != false)
         await ticker.fire()
         await work.runBatch()
@@ -272,9 +284,17 @@ private final class SyncCounter: @unchecked Sendable {
 }
 
 private struct OriginFetcher: PRFetcher {
+    enum Failure: Error { case network, configEdit }
+    let failure = MutableBox<Failure?>(nil)
     let path: String
 
     func fetch(origin: HostingOrigin, branchesOfInterest: Set<String>) async throws -> RepoPRSnapshot {
+        if let failure = failure.value {
+            if failure == .configEdit {
+                _ = try await GitRunner.run(args: ["config", "--local", "branch.main.remote", "origin"], at: path)
+            }
+            throw failure
+        }
         if origin.repo == "racing" {
             _ = try await GitRunner.run(
                 args: ["remote", "set-url", "origin", "https://github.com/example/new.git"], at: path

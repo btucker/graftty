@@ -363,17 +363,38 @@ public final class PRStatusStore {
         }
     }
 
-    /// Check both the scheduler slot and the config that the command started
-    /// with. An edit during a Git or forge call needs a trailing scoped poll.
-    private func stillCurrent(_ path: String, generation: Int, config: TeamFileSignature?) async -> Bool {
-        let latest = await OriginMetadataInspector.configSignature(repoPath: path)
-        guard scheduler.isCurrent(path, generation: generation) else { return false }
-        guard latest == config else {
-            clearOrigin(repoPath: path)
-            forcedRepoPaths.insert(path)
-            return false
+    /// A config edit can also be an unrelated upstream change. Recheck Git
+    /// before dropping published PRs and their notification baselines.
+    private func resolveHost(_ path: String, generation: Int) async -> CachedHost? {
+        let config = await OriginMetadataInspector.configSignature(repoPath: path)
+        guard scheduler.isCurrent(path, generation: generation) else { return nil }
+        if let cached = hostByRepo[path], cached.config == config { return cached }
+
+        let origin: HostingOrigin?
+        do {
+            origin = try await detectHost(path)
+        } catch {
+            guard scheduler.isCurrent(path, generation: generation) else { return nil }
+            logger.debug("host detect failed for \(path): \(String(describing: error))")
+            if originByRepo[path] == nil {
+                applySnapshot(RepoPRSnapshot(prsByBranch: [:]), repoPath: path, origin: nil)
+            }
+            scheduler.recordCompletion(path)
+            return nil
         }
-        return true
+        let latest = await OriginMetadataInspector.configSignature(repoPath: path)
+        guard scheduler.isCurrent(path, generation: generation) else { return nil }
+        guard latest == config else {
+            forcedRepoPaths.insert(path)
+            return nil
+        }
+        if originByRepo[path] != origin {
+            clearOrigin(repoPath: path)
+            if let origin { originByRepo[path] = origin }
+        }
+        let host = CachedHost(origin: origin, config: config)
+        hostByRepo[path] = host
+        return host
     }
 
     private func performRepoFetch(repoPath: String, fetchGeneration: Int) async {
@@ -385,31 +406,8 @@ public final class PRStatusStore {
             }
         }
 
-        let config = await OriginMetadataInspector.configSignature(repoPath: repoPath)
-        guard scheduler.isCurrent(repoPath, generation: fetchGeneration) else { return }
-        let origin: HostingOrigin?
-        if let cached = hostByRepo[repoPath], cached.config == config {
-            origin = cached.origin
-        } else {
-            do {
-                origin = try await detectHost(repoPath)
-            } catch {
-                guard scheduler.isCurrent(repoPath, generation: fetchGeneration) else { return }
-                logger.debug("host detect failed for \(repoPath): \(String(describing: error))")
-                if hostByRepo[repoPath] == nil {
-                    applySnapshot(RepoPRSnapshot(prsByBranch: [:]), repoPath: repoPath, origin: nil)
-                }
-                scheduler.recordCompletion(repoPath)
-                return
-            }
-            guard await stillCurrent(repoPath, generation: fetchGeneration, config: config) else { return }
-            if hostByRepo[repoPath]?.origin != origin {
-                clearOrigin(repoPath: repoPath)
-            }
-            hostByRepo[repoPath] = CachedHost(origin: origin, config: config)
-            if let origin { originByRepo[repoPath] = origin }
-        }
-        guard let origin, origin.provider != .unsupported,
+        guard let host = await resolveHost(repoPath, generation: fetchGeneration) else { return }
+        guard let origin = host.origin, origin.provider != .unsupported,
               let fetcher = fetcherFor(origin.provider) else {
             applySnapshot(RepoPRSnapshot(prsByBranch: [:]), repoPath: repoPath, origin: nil)
             scheduler.recordCompletion(repoPath)
@@ -425,22 +423,27 @@ public final class PRStatusStore {
         let branchesOfInterest = Set(views.filter(\.hasRemote).map(\.prLookupBranch))
             .union(views.compactMap { matchedHeadRef(for: $0, in: lastSnapshot, fallback: fallback) })
 
-        let snapshot: RepoPRSnapshot
+        let result: Result<RepoPRSnapshot, Error>
         do {
-            snapshot = try await fetcher.fetch(origin: origin, branchesOfInterest: branchesOfInterest)
+            result = .success(try await fetcher.fetch(origin: origin, branchesOfInterest: branchesOfInterest))
         } catch {
-            guard await stillCurrent(repoPath, generation: fetchGeneration, config: config) else { return }
-            logger.info("PR fetch failed for repo \(repoPath): \(String(describing: error))")
-            // PR-7.10: per-worktree `infos` stays untouched on
-            // failure. Next successful fetch reconciles.
-            scheduler.recordFailure(repoPath)
-            return
+            result = .failure(error)
         }
 
-        guard await stillCurrent(repoPath, generation: fetchGeneration, config: config) else { return }
-        scheduler.recordSuccess(repoPath)
-
-        applySnapshot(snapshot, repoPath: repoPath, origin: origin)
+        guard let current = await resolveHost(repoPath, generation: fetchGeneration) else { return }
+        guard current.origin == origin else {
+            forcedRepoPaths.insert(repoPath)
+            return
+        }
+        switch result {
+        case .success(let snapshot):
+            scheduler.recordSuccess(repoPath)
+            applySnapshot(snapshot, repoPath: repoPath, origin: origin)
+        case .failure(let error):
+            logger.info("PR fetch failed for repo \(repoPath): \(String(describing: error))")
+            // PR-7.10: preserve the last good snapshot for this origin.
+            scheduler.recordFailure(repoPath)
+        }
     }
 
     /// Distributes `snapshot` to each worktree of `repoPath`. When
@@ -722,7 +725,7 @@ extension PRStatusStore {
             if let previous = observedOriginKeys.updateValue(repo.originKey, forKey: repo.path),
                previous != repo.originKey {
                 scheduler.invalidate(repo.path)
-                clearOrigin(repoPath: repo.path)
+                hostByRepo.removeValue(forKey: repo.path)
                 forcedRepoPaths.insert(repo.path)
             }
         }
