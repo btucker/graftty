@@ -306,6 +306,8 @@ public final class GitAutoTracking {
     struct GitFailure: Error {
         let output: String
         var exitCode: Int32?
+        // Only a dispatched apply can leave partial changes in the checkout.
+        var mayHaveAppliedStash = false
     }
 
     /// Quiet rev-parse uses status 1 for an absent ref. A timeout or
@@ -370,18 +372,21 @@ public final class GitAutoTracking {
             func run(_ args: [String]) async throws -> String {
                 let step = stepName(args)
                 let out: CLIOutput
+                var applying = false
                 do {
-                    out = try await GitRunner.captureAll(args: args, at: path, timeout: deadline.remaining(),
+                    let remaining = try deadline.remaining()
+                    applying = args.starts(with: ["stash", "apply"])
+                    out = try await GitRunner.captureAll(args: args, at: path, timeout: remaining,
                                                          allowSSH: args.first == "pull", using: executor)
-                } catch let error as CLIError {
-                    throw GitFailure(output: "\(step) failed. \(describe(error))")
+                } catch {
+                    throw GitFailure(output: "\(step) failed. \(describe(error))", mayHaveAppliedStash: applying)
                 }
                 guard out.exitCode == 0 else {
                     let output = ["\(step) exited with status \(out.exitCode).", out.stderr, out.stdout]
                         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                         .filter { !$0.isEmpty }
                         .joined(separator: "\n")
-                    throw GitFailure(output: output, exitCode: out.exitCode)
+                    throw GitFailure(output: output, exitCode: out.exitCode, mayHaveAppliedStash: applying)
                 }
                 return out.stdout
             }
@@ -483,7 +488,8 @@ public final class GitAutoTracking {
             } catch {
                 let change = error as? IneligibleCheckout
                 let detail = [pullFailure, change?.detail ?? describe(error)].compactMap { $0 }.joined(separator: "\n")
-                let saved: Handoff.Stash = change == nil ? .conflicted(commit: stash) : .unapplied(commit: stash)
+                let partial = (error as? GitFailure)?.mayHaveAppliedStash == true
+                let saved: Handoff.Stash = partial ? .conflicted(commit: stash) : .unapplied(commit: stash)
                 throw PullHandoffError(stash: saved, detail: detail)
             }
             try? await drop(stash, git: restore)
@@ -504,7 +510,7 @@ public final class GitAutoTracking {
             // No fallback after a timeout, a blocked preflight or a lock
             // error. Plain apply is only for an incompatible staged index.
             // CLIRunner forces LC_ALL=C for Git diagnostics.
-            guard let failure = error as? GitFailure, failure.exitCode != nil,
+            guard let failure = error as? GitFailure, failure.mayHaveAppliedStash, failure.exitCode != nil,
                   failure.output.contains("Try without --index"), !failure.output.contains("index.lock"),
                   let before, (try? await git(["status", "--porcelain"])) == before else { throw error }
             _ = try await git(["stash", "apply", stash])

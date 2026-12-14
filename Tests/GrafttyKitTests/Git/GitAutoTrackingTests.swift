@@ -653,6 +653,17 @@ struct GitAutoTrackingTests {
 
     @Test("@spec GIT-6.18: If the checkout changes branch or starts a pending Git operation during an index lock wait before a pull and no changes were stashed, then Auto-Track Remote shall skip the checkout without a handoff, notice or recorded attempt and retry the same target when eligible.", arguments: LockStage.allCases, [true, false])
     func eligibilityChangesDuringLockWait(stage: LockStage, switchBranch: Bool) async throws {
+        try await checkLockWait(stage: stage, outcome: switchBranch ? .branchSwitch : .pendingMerge)
+    }
+
+    @Test("@spec GIT-6.19: If an index lock prevents stash restoration from starting, then Auto-Track Remote shall report the stash as unapplied and include the lock diagnostic and the command to apply that commit.")
+    func persistentLockBeforeRestore() async throws {
+        try await checkLockWait(stage: .restore, outcome: .locked)
+    }
+
+    private enum LockOutcome: Sendable { case branchSwitch, pendingMerge, locked }
+
+    private func checkLockWait(stage: LockStage, outcome: LockOutcome) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let metadata = root.appendingPathComponent(".git")
@@ -688,10 +699,13 @@ struct GitAutoTrackingTests {
             let executor: CLIExecutor = first && stage != .beforeStash
                 ? LockingExecutor(fake: fake, lock: lock, after: stage == .restore ? ["pull"] : ["stash", "list"])
                 : fake
-            return try await GitAutoTracking.perform(operation, using: executor, stashTag: "test", sleepForIndex: { _ in
-                if switchBranch {
+            return try await GitAutoTracking.perform(operation, using: executor, stashTag: "test", sleepForIndex: { duration in
+                switch outcome {
+                case .locked:
+                    return try await Task.sleep(for: duration)
+                case .branchSwitch:
                     fake.stub(command: "git", args: branch, output: .init(stdout: "feature", stderr: "", exitCode: 0))
-                } else {
+                case .pendingMerge:
                     fake.stub(command: "git", args: ["rev-parse", "-q", "--verify", "MERGE_HEAD"],
                               output: .init(stdout: commit, stderr: "", exitCode: 0))
                 }
@@ -707,7 +721,7 @@ struct GitAutoTrackingTests {
             })
         }
         await refresh()
-        #expect(!FileManager.default.fileExists(atPath: lock.path))
+        #expect(FileManager.default.fileExists(atPath: lock.path) == (outcome == .locked))
         #expect(fake.invocations.filter { $0.args == pull }.count == (stage == .restore ? 1 : 0))
         #expect(!fake.invocations.contains { $0.args.starts(with: ["stash", "apply"]) || $0.args.starts(with: ["stash", "drop"]) })
         let messages = try inbox.messages(teamID: TeamLookup.id(forRepoPath: repo.path))
@@ -715,6 +729,10 @@ struct GitAutoTrackingTests {
             #expect(messages.count == 1)
             #expect(repos[0].worktrees[0].attention != nil)
             if stage == .restore { #expect(handoffs.first?.detail.contains("git pull exited with status 128") == true) }
+            if outcome == .locked {
+                #expect(handoffs.first?.detail.contains("index.lock") == true)
+                #expect(messages.first?.body.contains("git stash apply \(commit)") == true)
+            }
             #expect(handoffs.map(\.stash) == [.unapplied(commit: commit)])
             #expect(recorded == ["remote"])
             return
