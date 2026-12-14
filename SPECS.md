@@ -2558,7 +2558,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PR-4.3** For worktrees belonging to a repository whose origin resolves to an `unsupported` provider or to no origin at all, the application shall not attempt PR fetches and shall not display a PR badge.
 
-**PR-4.4** `GitOriginHost.detect` shall treat a `git remote get-url origin` nonZeroExit as a legitimate "no origin remote" answer (returning nil, cacheable per `PR-7.11`) only when stderr contains "no such remote" (case-insensitive). Every other nonZeroExit shall rethrow so the store's caller-side don't-cache-on-throw safeguard prevents a transient failure — e.g. `.git/config` being rewritten during a concurrent `git worktree add`, brief lock contention under load, an FSEvents-driven re-read mid-pack-operation — from poisoning `hostByRepo` with nil for the remainder of the session. Without this discrimination, a single transient git error at first-poll turns a repo's PR status off until Espalier is relaunched; the symptom is silent (no logs, no badge) because `tick()` skips cached-nil repos and `performFetch` treats the cache as authoritative. `LC_ALL=C` (`TECH-5`) keeps the stderr match locale-stable.
+**PR-4.4** When `git remote get-url origin` exits unsuccessfully, the application shall return a cacheable missing origin only for stderr containing "no such remote" (case-insensitive) and rethrow all other failures.
 
 **PR-4.5** When the user adds a repository whose origin's host CLI (`gh` for github, `glab` for gitlab) is not available on the application's PATH, the application shall present an informational nudge with installation guidance. The nudge shall fire at most once per provider per process and shall be permanently suppressible per provider via a "Don't show again" affordance persisted in UserDefaults.
 
@@ -2594,7 +2594,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PR-7.10** When a PR fetch fails (network error, rate limit, expired `gh` auth), the application shall preserve every worktree's last-known `PRInfo` cache entry for that repo rather than removing them. A transient failure is not evidence that any PR stopped existing, and dropping cached info on every failed poll makes the sidebar badge and breadcrumb PR button flicker in and out while the per-repo backoff waits to retry. The next successful fetch either confirms the cached state or updates it.
 
-**PR-7.11** When host detection (`GitOriginHost.detect` or equivalent) throws for a repository — process launch failure, git binary missing from PATH, etc. — the application shall not cache the failure in the `hostByRepo` map. Only successful detections (whether returning a resolved `HostingOrigin` or a legitimate "no origin remote" nil) shall be cached. Otherwise a transient environment glitch at first fetch poisons the repo's PR tracking for the whole session, since the poll tick skips cached-nil repos and no code path re-attempts detection.
+**PR-7.11** When host detection throws, the application shall retry detection on a subsequent eligible poll without caching the failure as a missing origin.
 
 **PR-7.12** When the user selects a worktree, the application shall refresh its pull request immediately unless a successful repository query covering that worktree completed within five seconds.
 
@@ -2605,6 +2605,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PR-7.15** PRStatusStore.onTransition shall deliver a (RoutableEvent, worktreePath, attrs) tuple on every PR state or CI conclusion transition, so consumers can re-route via TeamEventDispatcher without parsing wire-format event types.
 
 **PR-7.16** When PR polling detects an uncached repository origin, the application shall time-bound the local `git remote get-url origin` subprocess below the 30-second in-flight replacement threshold so a filesystem-blocked detection cannot accumulate abandoned Git children and pipe descriptors.
+
+**PR-7.17** When a tracked repository adds, changes or removes origin, the application shall refresh PR discovery on the next eligible poll and discard badges and pending results from the previous origin.
 
 ### PR-8.x
 
