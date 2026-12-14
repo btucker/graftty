@@ -5,50 +5,86 @@ import GrafttyTestSupport
 
 @Suite("Codex wrapper shell template")
 struct CodexWrapperTemplateTests {
+    struct StartupCase: Sendable {
+        let readyAt: Int
+        var exitAt: Int = 999
+        var failure: String? = nil
+    }
+
     @Test("@spec TEAM-10.27: When starting the Codex app-server, the wrapper shall proceed immediately on socket readiness through the final poll after 300 waits of 100 ms, distinguish early exit from timeout, and preserve the server log on either failure.",
-          arguments: [0, 65, 300, 301, -1])
-    func serverStartup(readyAt: Int) throws {
+          arguments: [
+            StartupCase(readyAt: 0), StartupCase(readyAt: 65), StartupCase(readyAt: 300),
+            StartupCase(readyAt: 301, failure: "timed out"),
+            StartupCase(readyAt: 65, exitAt: 3, failure: "exited"),
+            StartupCase(readyAt: 3, exitAt: 3, failure: "exited"),
+            StartupCase(readyAt: 301, exitAt: 300, failure: "exited"),
+          ])
+    func serverStartup(_ scenario: StartupCase) throws {
         let wrapper = try AgentHookInstaller.codexWrapperScript(
-            wrapperDirectory: "/wrapper", grafttyCLIPath: "/cli",
+            wrapperDirectory: "/wrapper", grafttyCLIPath: "/usr/bin/true",
             codexHomeDirectory: "/managed", codexSourceDirectory: "/source"
         )
-        // Exercise the rendered startup block with a virtual clock and no real child or socket.
+        let cleanup = try #require(wrapper.range(of: "cleanup_after_runtime() {"))
+        let cleanupEnd = try #require(wrapper.range(of: "\n}", range: cleanup.upperBound..<wrapper.endIndex))
         let start = try #require(wrapper.range(of: "_graftty_codex_app_server_pid=$!"))
         let end = try #require(wrapper.range(of: " team codex-app-server register --socket"))
-        let block = wrapper[start.upperBound..<end.lowerBound].split(separator: "\n").dropLast()
-            .joined(separator: "\n")
+        let block = wrapper[start.upperBound..<wrapper.lineRange(for: end).lowerBound]
             .replacingOccurrences(of: #"[ -S "$_graftty_codex_socket" ]"#, with: #"[ "$tick" -eq "$ready" ]"#)
+
+        // Run real cleanup on temporary files. The simulated child ignores TERM
+        // so a timeout must escalate before wait can reap it.
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
         let script = """
+            \(wrapper[cleanup.lowerBound..<cleanupEnd.upperBound])
             tick=0
-            ready=\(readyAt)
+            ready=\(scenario.readyAt)
+            _graftty_codex_app_server_pid=12345
             _graftty_codex_app_server_log=server.log
-            sleep() { [ "$1" = 0.1 ] || exit 42; tick=$((tick+1)); [ "$tick" -le 301 ] || exit 43; }
-            kill() { [ "$ready" -ne -1 ] || [ "$tick" -lt 3 ]; }
-            cleanup_after_runtime() { echo "preserve=$_graftty_preserve_codex_app_server_log"; }
+            _graftty_codex_socket=socket
+            echo retained >server.log
+            : >socket
+            sleep() { [ "$1" = 0.1 ] || exit 42; tick=$((tick+1)); [ "$tick" -le 320 ] || exit 43; }
+            kill() {
+                case "$#:$1:${2-}" in
+                    2:-0:12345) [ "$tick" -lt \(scenario.exitAt) ] ;;
+                    1:12345:) echo "TERM $tick" ;;
+                    2:-KILL:12345) echo "KILL $tick" ;;
+                    *) exit 44 ;;
+                esac
+            }
+            wait() { [ "$#" = 1 ] && [ "$1" = 12345 ] || exit 45; echo "wait $tick"; }
             trap 'echo "ticks=$tick"' EXIT
             \(block)
             """
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", script, "wrapper", "private-task"]
-        process.environment = [:]
+        process.currentDirectoryURL = root
+        process.standardInput = FileHandle.nullDevice
+        process.environment = ["PATH": "/usr/bin:/bin"]
         let output = Pipe()
+        let errors = Pipe()
         process.standardOutput = output
-        process.standardError = output
+        process.standardError = errors
         try process.run()
         let result = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let diagnostic = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         process.waitUntilExit()
-        let success = (0...300).contains(readyAt)
-        #expect(process.terminationStatus == (success ? 0 : 1))
-        let ticks = readyAt < 0 ? 3 : min(readyAt, 300)
-        #expect(result.hasSuffix("ticks=\(ticks)\n"))
-        #expect(!result.contains("private-task"))
-        if success {
-            #expect(result == "ticks=\(ticks)\n")
+        if let failure = scenario.failure {
+            #expect(process.terminationStatus == 1)
+            #expect(diagnostic.contains(failure))
+            #expect(diagnostic.contains("server.log"))
+            #expect(!diagnostic.contains("private-task"))
+            let ticks = failure == "timed out" ? 320 : scenario.exitAt
+            let signals = failure == "timed out" ? "TERM 300\nKILL 320\n" : "TERM \(ticks)\n"
+            #expect(result == "\(signals)wait \(ticks)\nticks=\(ticks)\n")
+            #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("socket").path))
+            #expect(try String(contentsOf: root.appendingPathComponent("server.log"), encoding: .utf8) == "retained\n")
         } else {
-            #expect(result.contains(readyAt < 0 ? "exited" : "timed out"))
-            #expect(result.contains("server.log"))
-            #expect(result.contains("preserve=1"))
+            #expect(process.terminationStatus == 0)
+            #expect(result == "ticks=\(scenario.readyAt)\n")
+            #expect(diagnostic.isEmpty)
         }
     }
 

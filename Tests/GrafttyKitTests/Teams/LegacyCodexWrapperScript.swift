@@ -5,7 +5,7 @@ import Foundation
 /// from Swift string literals before the wrapper moved to
 /// `Teams/Resources/codex-wrapper.sh`, with deliberate #533 corrections for
 /// path quoting, the durable-home default, and missing lockf fallback,
-/// plus the AGENT-6.59 inline TUI flag the TEAM-10.26 launch refresh,
+/// plus the AGENT-6.59 inline TUI flag, the TEAM-10.26 launch refresh,
 /// and the TEAM-10.27 startup wait.
 /// `CodexWrapperTemplateTests` proves the template matches those reviewed
 /// bytes; delete this file and those tests once the template has shipped.
