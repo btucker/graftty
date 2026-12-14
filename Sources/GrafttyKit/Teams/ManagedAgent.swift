@@ -381,7 +381,8 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
     }
 
     public var canResumeConversation: Bool {
-        providerSessionID?.isEmpty == false && completion != nil && status != .closing
+        // Imported conversations are closed without a local completion.
+        providerSessionID?.isEmpty == false && (completion != nil || status == .closed) && status != .closing
             && processObservation != .disconnected
     }
 
