@@ -592,7 +592,7 @@ struct MacPagedTerminalTests {
         defer { backend.close(); backend.releaseReceiveUserdataAfterSurfaceFree() }
         var completed = false
         var failure: String?
-        backend.bindAttachmentFailure { failure = $0 }
+        backend.bindAttachmentFailure { failure = $0.message }
         backend.bindAttachmentGrid { grid in
             if let grid { terminal.prepareGrid(grid) }
             else { completed = true }

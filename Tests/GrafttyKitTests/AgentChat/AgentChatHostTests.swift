@@ -27,7 +27,7 @@ struct AgentChatHostTests {
         AgentChatSubmission(binding: endpoint.binding, submissionID: id, text: "hello")
     }
 
-    @Test("@spec AGENT-6.249: When a viewer cancels, edits, or promotes a queued Chat message, the host shall update the shared queue for all viewers and, on promotion, immediately submit that message as a mid-turn steer.")
+    @Test("@spec AGENT-6.283: When a viewer cancels, edits, or promotes a queued Chat message, the host shall update the shared queue for all viewers and, on promotion, immediately submit that message as a mid-turn steer.")
     func hostRoutesQueueActionsToTheCurrentBinding() async throws {
         let servers = Servers()
         let host = host(servers)

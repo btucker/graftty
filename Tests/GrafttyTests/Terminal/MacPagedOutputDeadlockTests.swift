@@ -463,7 +463,7 @@ final class MacPagedOutputDeadlockChild: XCTestCase {
             env: daemon.launcher.subprocessEnv(from: ProcessInfo.processInfo.environment),
             workingDirectory: daemon.launcher.zmxDir, shellReadySignalAvailable: false), initialSize: .init(cols: 80, rows: 24))
         session.bindAttachmentGrid { canvas.prepareGrid($0) }
-        session.bindAttachmentFailure { XCTFail($0) }
+        session.bindAttachmentFailure { XCTFail($0.message) }
         defer { session.close(); canvas.close() }
         try session.start()
         let started = await session.waitForStartup()

@@ -152,7 +152,7 @@ struct AntigravityChatSessionTests {
         #expect(snapshot.items.first { $0.submissionID != nil }?.submissionID == "fixture-submission-1")
     }
 
-    @Test("@spec AGENT-6.251: When a viewer sends a mid-turn steer to an active Antigravity Chat tab, the application shall call SendUserCascadeMessage, falling back to the host queue if refused while busy, and call CancelCascadeInvocation on Stop.")
+    @Test("@spec AGENT-6.285: When a viewer sends a mid-turn steer to an active Antigravity Chat tab, the application shall call SendUserCascadeMessage, falling back to the host queue if refused while busy, and call CancelCascadeInvocation on Stop.")
     func steersWhileRunningAndQueuesAnHTTPRefusal() async throws {
         let rpc = FakeAntigravityRPC(history: try history(first: 2))
         let session = try await started(rpc)

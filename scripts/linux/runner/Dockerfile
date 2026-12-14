@@ -9,14 +9,18 @@ LABEL org.opencontainers.image.title="graftty-runner" \
 RUN sed -E -i.bak 's#http://(archive|security)\.ubuntu\.com/ubuntu/#http://azure.archive.ubuntu.com/ubuntu/#g' /etc/apt/sources.list.d/ubuntu.sources \
     && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update \
     && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends \
-        bash ca-certificates curl gh git glab librsvg2-bin openssh-client tini \
+        bash ca-certificates curl gh git glab librsvg2-bin openssh-client tini python3 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --create-home --shell /bin/bash runner \
     && install -d -o runner -g runner /home/runner/projects
 
-# The build context contains only this recipe and a trusted Linux archive.
+# The build context contains only this recipe, its supervisor and a trusted Linux archive.
 # Reuse its launchers, Swift libraries, resources, and Graftty-patched zmx.
-ADD graftty-linux.tar.gz /opt/graftty/
+ADD graftty-linux.tar.gz /opt/graftty-base/
+COPY supervisor.py /opt/supervisor.py
+RUN install -d -o runner -g runner /opt/graftty-runtime \
+    && ln -s /opt/graftty-base /opt/graftty-runtime/current \
+    && ln -s /opt/graftty-runtime/current /opt/graftty
 
 ENV HOME=/home/runner \
     SHELL=/bin/bash \
@@ -36,9 +40,8 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
     CMD ["sh", "-c", "exec curl -fsS --max-time 3 --noproxy '*' --unix-socket \"${XDG_RUNTIME_DIR:-/tmp/graftty-runtime}/graftty/host-admin.sock\" http://localhost/health"]
 
 # zmx daemons fork; tini reaps them and forwards termination to the runner.
-# Invoke the ELF binary directly (linked with DT_RPATH=$ORIGIN/../lib) so no
-# bash wrapper or leaked LD_LIBRARY_PATH sits between tini and the runner.
-ENTRYPOINT ["/usr/bin/tini", "--", "/opt/graftty/libexec/graftty-runner"]
+# Keep the non-root supervisor alive when swapping the Graftty bundle.
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/bin/python3", "-I", "/opt/supervisor.py"]
 # Macs reach the runner over Tailcat. The direct listener stays on all
 # interfaces inside the container's own namespace, so a container paired
 # earlier through a published port keeps working; nothing is reachable unless

@@ -163,6 +163,53 @@ extension RemoteProjectEnvironmentTests {
         #expect(try String(contentsOf: target.appendingPathComponent("\(location)/existing/SKILL.md"), encoding: .utf8) == "keep")
     }
 
+    @Test("@spec REMOTE-28.32: When a local user skill changes on the source host, the application shall keep the destination skill and report a collision by default, and replace the destination skill with the new version (including removed files) when overwriting existing skills is enabled, while preserving unrelated destination skills.")
+    func overwritesChangedUserSkillsOnlyWhenRequested() throws {
+        let fixture = try SkillFixture()
+        defer { fixture.remove() }
+        let source = fixture.root.appendingPathComponent("home")
+        let target = fixture.root.appendingPathComponent("target")
+        let lockRoot = fixture.root.appendingPathComponent("locks")
+        try FileManager.default.createDirectory(at: lockRoot, withIntermediateDirectories: true)
+
+        try fixture.write("home/.claude/skills/flower/SKILL.md", "version 1")
+        try fixture.write("home/.claude/skills/flower/obsolete.txt", "remove me")
+        try fixture.write("target/.claude/skills/unrelated/SKILL.md", "keep unrelated")
+
+        let (initialSkills, _) = try RemoteProjectEnvironment.captureUserSkills(.claude, home: source, environment: [:])
+        let initial = RemoteProjectEnvironment(author: .init(), provider: .claude, plugins: [], skills: initialSkills)
+        #expect(try initial.installUserSkills(home: target, environment: [:], lockRoot: lockRoot).isEmpty)
+
+        // Update the local skill: modify SKILL.md, delete obsolete.txt, add helper script.
+        try fixture.write("home/.claude/skills/flower/SKILL.md", "version 2")
+        try FileManager.default.removeItem(at: source.appendingPathComponent(".claude/skills/flower/obsolete.txt"))
+        try fixture.write("home/.claude/skills/flower/helper.sh", "#!/bin/sh\necho ok\n", executable: true)
+
+        let (updatedSkills, _) = try RemoteProjectEnvironment.captureUserSkills(.claude, home: source, environment: [:])
+        let defaultProfile = RemoteProjectEnvironment(author: .init(), provider: .claude, plugins: [], skills: updatedSkills)
+        let skipped = try defaultProfile.installUserSkills(home: target, environment: [:], lockRoot: lockRoot)
+        #expect(skipped == [.init(name: "flower", reason: ClaudeProfileSkippedSkill.differentSkillReason)])
+        #expect(try String(contentsOf: target.appendingPathComponent(".claude/skills/flower/SKILL.md"), encoding: .utf8) == "version 1")
+        #expect(FileManager.default.fileExists(atPath: target.appendingPathComponent(".claude/skills/flower/obsolete.txt").path))
+
+        // Overwrite enabled replaces the changed skill cleanly and removes deleted files.
+        let overwriteProfile = RemoteProjectEnvironment(author: .init(), provider: .claude, plugins: [], skills: updatedSkills, overwriteExistingSkills: true)
+        let afterOverwrite = try overwriteProfile.installUserSkills(home: target, environment: [:], lockRoot: lockRoot)
+        #expect(afterOverwrite.isEmpty)
+        #expect(try String(contentsOf: target.appendingPathComponent(".claude/skills/flower/SKILL.md"), encoding: .utf8) == "version 2")
+        #expect(!FileManager.default.fileExists(atPath: target.appendingPathComponent(".claude/skills/flower/obsolete.txt").path))
+        #expect(FileManager.default.isExecutableFile(atPath: target.appendingPathComponent(".claude/skills/flower/helper.sh").path))
+        #expect(try String(contentsOf: target.appendingPathComponent(".claude/skills/unrelated/SKILL.md"), encoding: .utf8) == "keep unrelated")
+
+        // Removing only a secondary file while SKILL.md stays identical must also be detected as a change.
+        try FileManager.default.removeItem(at: source.appendingPathComponent(".claude/skills/flower/helper.sh"))
+        let (trimmedSkills, _) = try RemoteProjectEnvironment.captureUserSkills(.claude, home: source, environment: [:])
+        let trimmedDefault = RemoteProjectEnvironment(author: .init(), provider: .claude, plugins: [], skills: trimmedSkills)
+        #expect(try trimmedDefault.installUserSkills(home: target, environment: [:], lockRoot: lockRoot) == [.init(name: "flower", reason: ClaudeProfileSkippedSkill.differentSkillReason)])
+        #expect(try trimmedDefault.installUserSkills(home: target, environment: [:], lockRoot: lockRoot, overwriteExistingSkills: true).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: target.appendingPathComponent(".claude/skills/flower/helper.sh").path))
+    }
+
     @Test func leavesDifferentMarketplaceAlone() async throws {
         let fixture = try SkillFixture()
         defer { fixture.remove() }

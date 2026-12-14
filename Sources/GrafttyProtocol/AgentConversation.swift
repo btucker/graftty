@@ -2,17 +2,24 @@ import Foundation
 
 public enum AgentConversationAction: Codable, Equatable, Sendable {
     case read, resume, messages(from: UInt64)
+    public enum RecoveryOperation: String, Codable, Sendable { case restart, close }
+    case recover(completionID: UUID, operation: RecoveryOperation)
 
     // Preserve the original scalar wire format for existing viewers and hosts.
     private enum Legacy: String, Codable { case read, resume }
-    private enum Keys: String, CodingKey { case messagesFrom }
+    private enum Keys: String, CodingKey { case messagesFrom, completionID, operation }
 
     public init(from decoder: Decoder) throws {
         if let legacy = try? decoder.singleValueContainer().decode(Legacy.self) {
             self = legacy == .read ? .read : .resume
         } else {
             let values = try decoder.container(keyedBy: Keys.self)
-            self = .messages(from: try values.decode(UInt64.self, forKey: .messagesFrom))
+            if values.contains(.operation) {
+                self = .recover(completionID: try values.decode(UUID.self, forKey: .completionID),
+                                operation: try values.decode(RecoveryOperation.self, forKey: .operation))
+            } else {
+                self = .messages(from: try values.decode(UInt64.self, forKey: .messagesFrom))
+            }
         }
     }
 
@@ -21,6 +28,10 @@ public enum AgentConversationAction: Codable, Equatable, Sendable {
         case .read, .resume:
             var value = encoder.singleValueContainer()
             try value.encode(self == .read ? Legacy.read : .resume)
+        case .recover(let completionID, let operation):
+            var values = encoder.container(keyedBy: Keys.self)
+            try values.encode(completionID, forKey: .completionID)
+            try values.encode(operation, forKey: .operation)
         case .messages(let offset):
             var values = encoder.container(keyedBy: Keys.self)
             try values.encode(offset, forKey: .messagesFrom)
@@ -62,6 +73,8 @@ public struct AgentConversationDetail: Codable, Sendable, Equatable {
     public let failure: String?
     public let messages: AgentConversationMessages?
     public let canResume: Bool
+    /// A retried launch may have a fresh terminal session.
+    public var restartedSession: String?
     public init(agentID: String, assignmentID: String, result: String?, transcript: String?, failure: String?, canResume: Bool,
                 messages: AgentConversationMessages? = nil) {
         self.messages = messages

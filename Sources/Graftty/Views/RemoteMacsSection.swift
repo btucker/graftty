@@ -324,6 +324,7 @@ struct RemoteMacsSection: View {
     var singleRow: SingleRow? = nil
     var onDismissRequest: (SidebarWorktreeContext) -> Void = { _ in }
     var contextForWorktree: (WorktreePanes) -> SidebarWorktreeContext = { .init(worktree: $0) }
+    var moveDestinations: (WorktreePanes, RemoteMac) -> [WorktreeMigrationMenu.Destination] = { _, _ in [] }
 
     @ViewBuilder
     var body: some View {
@@ -777,6 +778,9 @@ struct RemoteMacsSection: View {
                     try await model.renameWorktree(worktree, name: name, on: remoteMac)
                 }
             })
+        }
+        if worktree.state.hasOnDiskWorktree {
+            WorktreeMigrationMenu.add(to: menu, destinations: moveDestinations(worktree, remoteMac))
         }
         guard !worktree.isMainCheckout else {
             return menu.droppingTrailingSeparator()

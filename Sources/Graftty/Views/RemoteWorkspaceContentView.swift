@@ -382,7 +382,16 @@ struct RemoteWorkspaceContentView: View {
                     return chat
                 }
                 guard let agent = worktree.agents?.first(where: { $0.presentationSessionName.flatMap(slot) == id && $0.isCompleted }) else { return nil }
-                return AnyView(AgentConversationView(agent: agent) { action in try await conversationRequest(agent.id, action) })
+                return AnyView(AgentConversationView(agent: agent,
+                    chooseAgent: AnyView(newAgentMenu(label: AnyView(Text("Choose Another Agent"))))) { action in
+                    let response = try await conversationRequest(agent.id, action)
+                    if case .agentConversation(let detail) = response, detail.agentID == agent.id,
+                       let session = detail.restartedSession {
+                        pendingAgentSession = session
+                        showNewAgent()
+                    }
+                    return response
+                })
             },
             terminalWhy: { id in
                 guard let session = layout.sessions.first(where: { slot($0) == id }),

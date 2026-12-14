@@ -5,6 +5,209 @@ import GrafttyProtocol
 
 @MainActor
 struct ViewerAgentLaunchTests {
+    @Test("@spec AGENT-6.248: When a viewer chooses Restart or Close for an exited agent, the host shall act only on that failed or interrupted completion and reject duplicate or stale requests.", arguments: [true, false])
+    func recoverExitedAgent(restart: Bool) async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        platform.controlCapabilities.insert(.paneAgent)
+        var agent = ManagedAgent(name: "Failed", provider: .codex, parent: nil, status: .starting)
+        agent.initialPrompt = "Run once"
+        agent.launchFailed(reason: "Missing codex")
+        if !restart {
+            agent.transcriptArchive = AgentTranscriptArchive(id: String(repeating: "b", count: 64), byteCount: 10)
+        }
+        platform.state.repos[0].worktrees[0].agents = [agent]
+        let unscoped = await AgentControl.conversation(path: "/repo", agentID: agent.id, action: .resume, platform: platform)
+        guard case .error = unscoped else { Issue.record("Unscoped Resume replayed the task"); return }
+        let completion = try #require(agent.completion)
+        let action = AgentConversationAction.recover(completionID: completion.id, operation: restart ? .restart : .close)
+        let decoded = try JSONDecoder().decode(AgentConversationAction.self, from: JSONEncoder().encode(action))
+        #expect(decoded == action)
+        let result = await AgentControl.conversation(path: "/repo", agentID: agent.id, action: decoded, platform: platform)
+        guard case .agentConversation = result else { Issue.record("Recovery refused: \(result)"); return }
+        let duplicate = await AgentControl.conversation(path: "/repo", agentID: agent.id, action: decoded, platform: platform)
+        guard case .error = duplicate else { Issue.record("Accepted an obsolete completion"); return }
+        #expect(platform.platformRequests.count == (restart ? 1 : 0))
+        let current = try #require(platform.state.repos[0].worktrees[0].agents.first)
+        #expect(current.status == (restart ? .starting : .closed))
+        #expect(current.results.contains(completion))
+        if restart {
+            guard case .addPane(let request) = platform.platformRequests.first else { Issue.record("No launch"); return }
+            #expect(request.agentPrompt == "Run once")
+            #expect(current.assignmentID != agent.assignmentID)
+        }
+    }
+
+    @Test("@spec AGENT-6.249: While an agent is disconnected or has explicitly finished, the application shall withhold failure recovery actions.")
+    func noRecoveryForDisconnectOrCompletion() throws {
+        var agent = ManagedAgent(name: "Active", provider: .codex, parent: nil, status: .running,
+            launchOrigin: .cliAgentAdd, isPrimary: false)
+        agent.processObservation = .disconnected
+        #expect(agent.exitRecovery == nil)
+        _ = try agent.finish(assignment: agent.assignmentID, result: "Done")
+        agent.sessionEnded(reason: "Exited")
+        #expect(agent.exitRecovery == nil)
+    }
+
+    @Test("A disconnected saved agent cannot be resumed until the original session ends")
+    func disconnectedConversation() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        platform.controlCapabilities.insert(.paneAgent)
+        var agent = ManagedAgent(name: "Saved", provider: .codex, parent: nil)
+        agent.providerSessionID = "saved"
+        agent.launchFailed(reason: "Resume failed")
+        agent.processObservation = .disconnected
+        platform.state.repos[0].worktrees[0].agents = [agent]
+        let response = await AgentControl.conversation(path: "/repo", agentID: agent.id, action: .resume, platform: platform)
+        guard case .error = response else { Issue.record("Resumed a disconnected session"); return }
+        #expect(platform.platformRequests.isEmpty)
+    }
+
+    @Test("A saved closed conversation can resume without taking over a reused slot")
+    func resumeClosedConversation() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        platform.controlCapabilities.insert(.paneAgent)
+        var agent = ManagedAgent(name: "Saved", provider: .codex, parent: nil)
+        agent.providerSessionID = "saved"
+        let slot = try #require(platform.state.repos[0].worktrees[0].paneSessions.keys.first)
+        agent.paneSlotID = slot
+        agent.paneSessionID = PaneSessionID()
+        agent.sessionEnded(reason: "Exited")
+        try agent.beginClose(completion: #require(agent.completion?.id))
+        agent.didClose()
+        platform.state.repos[0].worktrees[0].agents = [agent]
+        let response = await AgentControl.conversation(path: "/repo", agentID: agent.id, action: .resume, platform: platform)
+        guard case .agentConversation = response else { Issue.record("Resume refused"); return }
+        #expect(platform.closedAgentSlots.isEmpty)
+        #expect(platform.state.repos[0].worktrees[0].agents.first?.paneSlotID != slot)
+    }
+
+    @Test("Interrupted conversations resume without a synthetic task and reject an obsolete completion")
+    func recoverInterruptedAgent() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        platform.controlCapabilities.insert(.paneAgent)
+        var agent = ManagedAgent(name: "Interrupted", provider: .codex, parent: nil)
+        agent.providerSessionID = "saved"
+        agent.initialPrompt = "Do not repeat"
+        agent.sessionEnded(reason: "Exited")
+        platform.state.repos[0].worktrees[0].agents = [agent]
+        #expect(agent.exitRecovery == .resumeConversation)
+        let stale = await AgentControl.conversation(path: "/repo", agentID: agent.id,
+            action: .recover(completionID: UUID(), operation: .restart), platform: platform)
+        guard case .error = stale else { Issue.record("Accepted stale completion"); return }
+        #expect(platform.platformRequests.isEmpty)
+        let id = try #require(agent.completion?.id)
+        _ = await AgentControl.conversation(path: "/repo", agentID: agent.id,
+            action: .recover(completionID: id, operation: .restart), platform: platform)
+        guard case .addPane(let request) = platform.platformRequests.first else { Issue.record("No restart"); return }
+        #expect(request.managedAgent?.resumingSessionID == "saved")
+        #expect(request.agentPrompt == nil)
+    }
+
+    @Test("Recovery leaves a reused slot intact and restarts in a fresh pane", arguments: [true, false])
+    func preserveReboundSlot(restart: Bool) async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        platform.controlCapabilities.insert(.paneAgent)
+        var agent = ManagedAgent(name: "Failed", provider: .codex, parent: nil)
+        let slot = try #require(platform.state.repos[0].worktrees[0].paneSessions.keys.first)
+        agent.paneSlotID = slot
+        agent.paneSessionID = PaneSessionID()
+        agent.launchFailed(reason: "Provider startup failed")
+        platform.state.repos[0].worktrees[0].agents = [agent]
+        let completion = try #require(agent.completion?.id)
+        let binding = platform.state.repos[0].worktrees[0].paneSessions[slot]
+        platform.liveAgentSessionNames = [ZmxLauncher.sessionName(for: try #require(agent.paneSessionID))]
+        let refused = await AgentControl.conversation(path: "/repo", agentID: agent.id,
+            action: .recover(completionID: completion, operation: restart ? .restart : .close), platform: platform)
+        guard case .error = refused else { Issue.record("Ignored a live session"); return }
+        platform.liveAgentSessionNames = []
+        let response = await AgentControl.conversation(path: "/repo", agentID: agent.id,
+            action: .recover(completionID: completion, operation: restart ? .restart : .close), platform: platform)
+        guard case .agentConversation = response else { Issue.record("Recovery refused: \(response)"); return }
+        #expect(platform.closedAgentSlots.isEmpty)
+        #expect(platform.platformRequests.count == (restart ? 1 : 0))
+        let tree = platform.state.repos[0].worktrees[0]
+        #expect(tree.paneSessions[slot] == binding)
+        let updated = try #require(tree.agents.first)
+        #expect(updated.presentationSlotID != slot)
+        #expect(updated.status == (restart ? .starting : .closed))
+    }
+
+    @Test("@spec AGENT-6.250: When a new worktree’s Codex process exits with status 1 before binding a conversation, the host shall retain the diagnostic and wait for an explicit restart before retrying the initial task.")
+    func newWorktreeProviderExitsOne() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        platform.controlCapabilities.insert(.paneAgent)
+        let root = platform.agentPromptDirectory
+        let program = root.appendingPathComponent("codex")
+        try "#!/bin/sh\necho startup-failed >&2\nexit 1\n".write(to: program, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: program.path)
+        var agent = ManagedAgent(name: "Primary", provider: .codex, parent: nil, status: .starting,
+                                 launchOrigin: .cliAgentAdd, isPrimary: true)
+        agent.launchTargetWorktree = "/repo"
+        agent.initialPrompt = "Initial task"
+        let worktree = platform.state.repos[0].worktrees[0]
+        let binding = try #require(worktree.paneSessions.first)
+        agent.paneSlotID = binding.key
+        agent.paneSessionID = binding.value
+        platform.state.repos[0].worktrees[0].agents = [agent]
+        let launch = try WorktreeAgentLaunchCommand.prepare(agent: .codex, prompt: agent.initialPrompt,
+            exactCommand: nil, managedAgent: agent, newWorktreePath: "/repo", promptDirectory: root)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", try #require(launch.command)]
+        process.environment = ["PATH": root.path]
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 1)
+        await AgentControl.reconcileOutbox(platform: platform)
+        let failed = try #require(platform.state.repos[0].worktrees[0].agents.first)
+        #expect(failed.exitRecovery == .retryTask)
+        #expect(failed.failure?.contains("status 1.") == true)
+        #expect(platform.platformRequests.isEmpty)
+        let completion = try #require(failed.completion)
+        _ = await AgentControl.conversation(path: "/repo", agentID: agent.id,
+            action: .recover(completionID: completion.id, operation: .restart), platform: platform)
+        #expect(platform.platformRequests.count == 1)
+        let slot = try #require(agent.paneSlotID)
+        #expect(platform.closedAgentSlots == [slot])
+    }
+
+    @Test("@spec AGENT-6.251: While another agent has taken over a failed primary’s worktree, the host shall refuse to retry the failed task and preserve both sessions.")
+    func protectReplacement() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        platform.controlCapabilities.insert(.paneAgent)
+        var agent = ManagedAgent(name: "Primary", provider: .codex, parent: nil, status: .starting,
+                                 launchOrigin: .cliAgentAdd, isPrimary: true)
+        agent.initialPrompt = "Do not replay"
+        agent.launchFailed(reason: "Codex exited with status 1.")
+        let replacement = ManagedAgent(name: "Replacement", provider: .codex, parent: nil,
+                                       launchOrigin: .userInterface, isPrimary: false)
+        platform.state.repos[0].worktrees[0].agents = [agent, replacement]
+        let completion = try #require(agent.completion?.id)
+        let result = await AgentControl.conversation(path: "/repo", agentID: agent.id,
+            action: .recover(completionID: completion, operation: .restart), platform: platform)
+        guard case .error = result else { Issue.record("Started duplicate work"); return }
+        #expect(platform.closedAgentSlots.isEmpty)
+        #expect(platform.platformRequests.isEmpty)
+        #expect(platform.state.repos[0].worktrees[0].agents == [agent, replacement])
+
+        var creator = platform.state.repos[0]
+        agent.launchTargetWorktree = "/missing"
+        creator.worktrees[0].agents = [agent]
+        let orphan = WorktreePanes(entry: creator.worktrees[0], repo: creator,
+            inputs: .init(origin: nil, projectID: "fixture", displayName: "fixture"))
+        #expect(orphan.agents?.first?.exitRecovery == .closeOnly)
+
+        agent.launchTargetWorktree = nil
+        agent.processObservation = .disconnected
+        var repo = platform.state.repos[0]
+        repo.worktrees[0].agents[0] = agent
+        let row = WorktreePanes(entry: repo.worktrees[0], repo: repo,
+            inputs: .init(origin: nil, projectID: "fixture", displayName: "fixture"))
+        let projected = try #require(row.agents?.first)
+        #expect(projected.exitRecovery == nil)
+    }
+
     private static let clipboardPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
 
     @Test(arguments: [true, false])

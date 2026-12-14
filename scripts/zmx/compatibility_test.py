@@ -1312,6 +1312,37 @@ def signal_client_once(candidate: Path, env: dict[str, str], session: str, sig: 
         os.close(slave)
 
 
+def shell_signal_status(candidate: Path) -> None:
+    for command, expected in [("(exit 137); exit", 0), ("kill -KILL $$", 200)]:
+        directory, env = make_scope()
+        env["GRAFTTY_REPORT_SHELL_SIGNAL"] = "1"
+        session = "shell-exit"
+        owner = None
+        try:
+            owner = Attach(candidate, env, session, rows=24, cols=80, xpixel=0, ypixel=0)
+            prepare_shell(owner)
+            if expected:
+                # Let the daemon queue more than one socket read and close
+                # before the attach client processes the final output.
+                owner.process.send_signal(signal.SIGSTOP)
+                try:
+                    subprocess.run([str(candidate), "send", session,
+                                    "printf '%8192sEND_MARKER' x; " + command + "\n"],
+                                   env=env, check=True, timeout=3)
+                    time.sleep(0.2)
+                finally:
+                    owner.process.send_signal(signal.SIGCONT)
+            else:
+                owner.write(command + "\n")
+            output = owner.drain_for(0.5)
+            if expected:
+                assert "END_MARKER" in output, output[-80:]
+            actual = owner.process.wait(timeout=5)
+            assert actual == expected, (command, actual, expected)
+        finally:
+            cleanup_case(directory, env, session, candidate, candidate, candidate, owner)
+
+
 def client_signal_restores_terminal(daemon_binary: Path, candidate: Path) -> None:
     """A signaled client restores its terminal, dies by that signal, and detaches."""
     directory, env = make_scope()
@@ -1451,6 +1482,7 @@ def main() -> None:
     print("  ✓ upstream 8-byte resize remains compatible")
     new_daemon_preserves_large_scrollback(legacy, candidate)
     print("  ✓ complete, non-duplicated large-history replay")
+    shell_signal_status(candidate)
     dense_history_pages_stay_bounded(candidate)
     print("  ✓ dense wide history stays bounded with stable page retries")
     client_signal_restores_terminal(candidate, candidate)

@@ -115,18 +115,28 @@ struct MobileWorktreeReportTarget<Content: View>: View {
     }
 }
 
+struct MobileWorktreeMoveTarget: Identifiable {
+    let id: String
+    let label: String
+    let needsProjectSetup: Bool
+    let action: () -> Void
+}
+
 /// What touching and holding a worktree row offers (LAYOUT-2.141).
 struct MobileWorktreeRowMenu: View {
-    enum Action: Equatable { case dismissRequest, showReport, rename }
+    enum Action: Equatable { case dismissRequest, showReport, rename, moveToHost }
 
     let context: SidebarWorktreeContext
     let onReport: () -> Void
     let onDismiss: () -> Void
     var onRename: (() -> Void)? = nil
+    var moveTargets: [MobileWorktreeMoveTarget] = []
 
     var actions: [Action] {
         (SidebarAttentionDismissal.isAvailable(context) ? [.dismissRequest] : [])
-            + [.showReport] + (onRename == nil ? [] : [.rename])
+            + [.showReport]
+            + (onRename == nil ? [] : [.rename])
+            + (moveTargets.isEmpty ? [] : [.moveToHost])
     }
 
     func perform(_ action: Action) {
@@ -134,6 +144,7 @@ struct MobileWorktreeRowMenu: View {
         case .dismissRequest: onDismiss()
         case .showReport: onReport()
         case .rename: onRename?()
+        case .moveToHost: break
         }
     }
 
@@ -146,6 +157,22 @@ struct MobileWorktreeRowMenu: View {
                 Button("Show Report", systemImage: "doc.text") { perform(action) }
             case .rename:
                 Button("Rename Worktree…", systemImage: "pencil") { perform(action) }
+            case .moveToHost:
+                Menu {
+                    let existing = moveTargets.filter { !$0.needsProjectSetup }
+                    let setup = moveTargets.filter(\.needsProjectSetup)
+                    ForEach(existing) { target in
+                        Button(target.label, action: target.action)
+                    }
+                    if !existing.isEmpty && !setup.isEmpty {
+                        Divider()
+                    }
+                    ForEach(setup) { target in
+                        Button("\(target.label) (Set Up Project…)", action: target.action)
+                    }
+                } label: {
+                    Label("Move Worktree to", systemImage: "arrow.right.arrow.left")
+                }
             }
         }
     }

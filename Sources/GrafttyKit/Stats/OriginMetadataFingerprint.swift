@@ -33,6 +33,16 @@ enum OriginMetadataInspector {
         attributes: .concurrent
     )
 
+    /// A local remote edit changes the common config even when no refs change.
+    static func configSignature(repoPath: String) async -> TeamFileSignature? {
+        await withCheckedContinuation { continuation in
+            ioQueue.async {
+                let directory = GitdirResolver.resolveCommonGitDirectory(repoPath: repoPath)
+                continuation.resume(returning: directory.flatMap { TeamFileSignature(path: $0 + "/config") })
+            }
+        }
+    }
+
     /// Captures metadata that can change the answer of
     /// `GitOriginDefaultBranch.resolveResult(repoPath:)`.
     ///

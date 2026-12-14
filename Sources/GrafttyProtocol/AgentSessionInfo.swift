@@ -31,6 +31,8 @@ public struct AgentSessionInfo: Codable, Sendable, Hashable, Identifiable {
     public var retainedSessionName: String?
     public var retainedSlotID: String?
     public var canResume: Bool?
+    public enum ExitRecovery: String, Codable, Sendable { case retryTask, resumeConversation, closeOnly }
+    public var exitRecovery: ExitRecovery?
     public var transcriptRevision: String?
     public var presentationSessionName: String? { sessionName ?? retainedSessionName }
     /// The status the host recorded, typed; an unrecognised value from a newer host is `.unknown`.

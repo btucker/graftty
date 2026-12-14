@@ -6,9 +6,14 @@ public enum PairedHostRequest {
     @TaskLocal public static var identity: RemoteMacConnectionSummary.ID?
 
     public static func canManageWorktrees(from device: RemoteDeviceID, in store: TrustedPeerStore) -> Bool {
-        guard let identity, identity.deviceID == device, let peer = try? store.get(id: device) else { return false }
+        guard identity?.deviceID == device else { return false }
+        return authorizedComputer(in: store) != nil
+    }
+
+    static func authorizedComputer(in store: TrustedPeerStore) -> RemoteDeviceKind? {
+        guard let identity, let peer = try? store.get(id: identity.deviceID) else { return nil }
         return peer.fingerprint == identity.fingerprint && (peer.kind == .mac || peer.kind == .linux)
-            && peer.capabilities.terminalControl == .allowed && peer.capabilities.worktreeManagement == .allowed
+            && peer.capabilities.terminalControl == .allowed && peer.capabilities.worktreeManagement == .allowed ? peer.kind : nil
     }
 }
 
@@ -175,8 +180,16 @@ public extension HeadlessHostRuntime {
                 return .tailcatEndpoint(tailcatEndpointProvider?())
             case .wakeOnLAN:
                 return .wakeOnLAN(nil)
-            case .hostPresentation:
-                return .hostPresentation(RemoteHostPresentation(ghosttyConfig: "", keybindings: .init(bindings: [:])))
+            case .hostPresentation, .runnerUpdate:
+                let settings = runnerUpdates
+                if case .runnerUpdate(let action) = request {
+                    let store = TrustedPeerStore(directory: configuration.identityDirectory)
+                    guard let settings, PairedHostRequest.authorizedComputer(in: store) == .mac else {
+                        return .error(code: "unsupported", message: "Runner updates require a paired Mac with terminal and worktree control.", forceAllowed: false, shortStatus: nil)
+                    }
+                    try settings.apply(action)
+                }
+                return .hostPresentation(.init(ghosttyConfig: "", keybindings: .init(bindings: [:]), runnerUpdate: settings?.status))
             case .setWorktreeOrder(let repositoryID, let mode):
                 var candidate = state
                 guard SidebarHostNavigation.setWorktreeOrder(mode, in: &candidate, repositoryID: repositoryID) else {

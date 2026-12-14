@@ -71,6 +71,10 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
         return try await runtime.terminals.sessions().contains(runtime.launcher.sessionName(for: session))
     }
 
+    func recentAgentOutput(session: PaneSessionID) async -> String? {
+        try? await runtime.terminals.show(runtime.launcher.sessionName(for: session), lines: 200)
+    }
+
     func closeAgentSession(worktree path: String, slot: PaneSlotID) async throws {
         guard let worktree = state.worktree(forPath: path), let session = worktree.paneSessions[slot] else { return }
         let name = runtime.launcher.sessionName(for: session)

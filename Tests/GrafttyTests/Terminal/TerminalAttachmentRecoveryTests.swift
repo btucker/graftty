@@ -149,7 +149,7 @@ struct TerminalAttachmentRecoveryTests {
         }
         defer { cleanup.cancel() }
         var failure: String?
-        session.bindAttachmentFailure { failure = $0 }
+        session.bindAttachmentFailure { failure = $0.message }
         let receiptWriter = Task { @MainActor in
             if receiptArrives {
                 try await Task.sleep(for: .milliseconds(50))
@@ -233,7 +233,7 @@ struct TerminalAttachmentRecoveryTests {
             startupTimeout: .milliseconds(50))
         defer { session.close() }
         var failure: String?
-        session.bindAttachmentFailure { failure = $0 }
+        session.bindAttachmentFailure { failure = $0.message }
         try session.start()
         let started = ContinuousClock.now
         #expect(!(await session.waitForStartup()))
@@ -322,18 +322,19 @@ struct TerminalAttachmentRecoveryTests {
         #expect(!(await session.waitForStartup()))
     }
 
-    @Test("Typing k after an attachment failure does not close the native surface", arguments: [FailureMode.start, .queryUnavailable, .missingDaemon])
+    @Test("Typing k after an attachment failure does not close the native surface", arguments: [FailureMode.start, .queryUnavailable, .missingDaemon, .missingShell, .signaled])
     func typingAfterFailureKeepsPane(mode: FailureMode) async throws {
         _ = NSApplication.shared
         #expect(ghosttyInitWithoutArguments() == 0)
         let app = GhosttyApp(config: GhosttyConfig()) { _, _ in true }
         let manager = TerminalManager(socketPath: "/tmp/graftty-attachment-test.sock")
         let id = PaneSlotID()
-        let fixture = try makeFakeZmx(attachCommand: "exit 1")
+        let fixture = try makeFakeZmx(attachCommand: mode == .signaled ? "test \"$GRAFTTY_REPORT_SHELL_SIGNAL\" = 1 && exit 200" : "exit 1")
         defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
-        let executable = mode == .missingDaemon ? fixture.path : "/usr/bin/false"
+        let executable = mode == .missingDaemon || mode == .missingShell || mode == .signaled ? fixture.path : "/usr/bin/false"
         let config = ZmxSpawnConfiguration(sessionName: "test", argv: [executable, "attach"],
-            env: [:], workingDirectory: URL(fileURLWithPath: "/tmp"), shellReadySignalAvailable: false)
+            env: mode == .missingShell ? ["SHELL": "/nonexistent/no-shell"] : [:],
+            workingDirectory: fixture.deletingLastPathComponent(), shellReadySignalAvailable: false)
         let backend = HostManagedZmxBackend(spawnConfiguration: config,
             sessionFactory: { surface, config, size in
                 if mode != .start { return MacPagedZmxSession(surface: surface, configuration: config, initialSize: size) }
@@ -353,6 +354,7 @@ struct TerminalAttachmentRecoveryTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         try #require(manager.attachmentFailures[id] != nil)
+        #expect(manager.attachmentFailures[id]?.isShellFailure == (mode == .missingShell || mode == .signaled))
         var key = ghostty_input_key_s()
         key.action = GHOSTTY_ACTION_PRESS
         key.keycode = 40 // macOS virtual key for k
@@ -367,6 +369,9 @@ struct TerminalAttachmentRecoveryTests {
         }
         #expect(!closed)
         #expect(manager.handle(for: id) === handle)
+        manager.onCloseRequest = { _ in closed = true }
+        manager.dispatchPaneCommand(.close, for: id)
+        #expect(closed)
         withExtendedLifetime(app) {}
     }
 
@@ -388,7 +393,7 @@ struct TerminalAttachmentRecoveryTests {
         _ = manager.recordTitle("Existing terminal", for: id)
         // PWD reassignment changes the owner while preserving the surface.
         manager.recordPaneSession(session, for: id, worktreePath: "/tmp/new-owner")
-        manager.recordAttachmentFailure("Disconnected", for: old)
+        manager.recordAttachmentFailure(.init(message: "Disconnected"), for: old)
         var closes = 0
         manager.onSurfaceClosed = { _ in closes += 1 }
         #expect(await manager.retryAttachment(for: id))
@@ -402,7 +407,7 @@ struct TerminalAttachmentRecoveryTests {
         #expect(manager.wasRehydrated(id))
         #expect(manager.attachmentFailures[id] == nil)
         manager.receiveSurfaceClosed(oldBox)
-        manager.recordAttachmentFailure("Late failure", for: old)
+        manager.recordAttachmentFailure(.init(message: "Late failure"), for: old)
         #expect(closes == 0)
         #expect(manager.attachmentFailures[id] == nil)
         let currentBox = Unmanaged<SurfaceUserdataBox>.fromOpaque(
@@ -421,7 +426,7 @@ struct TerminalAttachmentRecoveryTests {
         let id = PaneSlotID()
         defer { manager.evictSurface(terminalID: id, forRetry: true) }
         let old = try #require(manager.createSurface(terminalID: id, paneSessionID: PaneSessionID(), worktreePath: "/tmp"))
-        manager.recordAttachmentFailure("Disconnected", for: old)
+        manager.recordAttachmentFailure(.init(message: "Disconnected"), for: old)
         manager.ptyDeviceAvailability = { .unavailable }
         #expect(!(await manager.retryAttachment(for: id)))
         #expect(manager.handle(for: id) == nil)
@@ -485,8 +490,12 @@ struct TerminalAttachmentRecoveryTests {
         manager.onShellReady = { _ in ready += 1 }
         manager.shellBecameReady(for: id)
         #expect(manager.lookupShellPID(for: id) == 111)
-        manager.recordAttachmentFailure("Disconnected", for: old)
+        manager.queueInitialInputUntilShellReadyForTesting("do-not-replay", for: id)
+        manager.recordAttachmentFailure(.init(message: "Shell failed", isShellFailure: true), for: old)
+        #expect(!manager.consumeExplicitInitialInputMarker(id))
+        #expect(!(await manager.waitForExplicitInitialInputDelivery(for: id, timeout: 0)))
         #expect(await manager.retryAttachment(for: id))
+        #expect(!(await manager.retryAttachment(for: id)))
         #expect(manager.lookupShellPID(for: id) == nil, "An old log must not repopulate the PID cache")
         try "pty spawned session=\(name) pid=222\n".write(to: log, atomically: true, encoding: .utf8)
         #expect(manager.lookupShellPID(for: id) == 222)
@@ -494,7 +503,7 @@ struct TerminalAttachmentRecoveryTests {
         #expect(ready == 2, "The replacement shell must initialize normally")
     }
 
-    enum FailureMode: Sendable { case start, queryUnavailable, missingDaemon }
+    enum FailureMode: Sendable { case start, queryUnavailable, missingDaemon, missingShell, signaled }
 
     private func makeFakeZmx(attachCommand: String) throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

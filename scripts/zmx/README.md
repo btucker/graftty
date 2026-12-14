@@ -182,3 +182,16 @@ release.
 
 For a quick check of the compatibility harness's process-lifecycle helpers
 without rebuilding zmx, run `python3 scripts/test_zmx_compatibility.py`.
+
+### Shell exit reporting in graftty13
+
+Clients that set capability bit 4 receive a negative signal number in
+`PagedEnded` when waitpid reports signal termination. Normal exits retain
+their full 0–255 status. Earlier paging clients still receive 128 + signal.
+An older daemon cannot prove signal termination, so a bare shell exit always
+closes normally there.
+
+For fresh Mac panes, `GRAFTTY_REPORT_SHELL_SIGNAL=1` opts the attach client
+into the same report. Only a negative status suppresses the final screen
+reset and returns attach code 200. The shell's own `exit 200` still returns
+attach code zero.

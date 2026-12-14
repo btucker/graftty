@@ -43,7 +43,7 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
     private var startup = Startup.notStarted
     private var startedAt = ProcessInfo.processInfo.systemUptime
     private let startupTimeout: Duration
-    private var attachmentFailure: (String) -> Void = { _ in }
+    private var attachmentFailure: (TerminalFailure) -> Void = { _ in }
     private var rendererVisible = true
     @MainActor private weak var pagedAttachment: MacPagedAttachment?
 
@@ -81,7 +81,7 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
             spawnFailed: { [weak self] in self?.reportFailure("Could not attach to the terminal: \($0)") })
     }
 
-    func bindAttachmentFailure(_ handler: @escaping (String) -> Void) {
+    func bindAttachmentFailure(_ handler: @escaping (TerminalFailure) -> Void) {
         lock.withLock { attachmentFailure = handler }
     }
 
@@ -197,7 +197,7 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
             zmxExecutable: URL(fileURLWithPath: config.argv[0]),
             zmxDir: URL(fileURLWithPath: config.env["ZMX_DIR"] ?? ""),
             sessionName: config.sessionName, workingDirectory: config.workingDirectory
-        ))
+        ), reportShellSignal: true)
         guard adopt(.paged(stream, restored: false), evenIfFailed: true) else { return }
         do { try await stream.start() }
         catch {
@@ -332,8 +332,13 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
             let name = configuration.sessionName
             let existing = try await launcher.liveSessionNames().contains(name)
             guard !Task.isCancelled, isRunning else { return }
+            if !existing, let failure = configuration.shellLaunchFailure {
+                reportFailure(failure, shell: true)
+                return
+            }
             if existing, !(await acceptExistingStartupCommand()) { return }
             var env = configuration.env
+            env["GRAFTTY_REPORT_SHELL_SIGNAL"] = "1"
             if existing || configuration.startupReceipt.map({ FileManager.default.fileExists(atPath: $0.path) }) == true {
                 // If the daemon exits before attach, its replacement must not
                 // replay a command already accepted by the previous shell.
@@ -436,15 +441,19 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
             zmxDir: URL(fileURLWithPath: configuration.env["ZMX_DIR"] ?? ""))
         // Legacy zmx attach returns success for a completed shell, including
         // a shell that exits nonzero. A failed attach can leave no daemon too.
-        if status == 0, launcher.isSessionMissing(configuration.sessionName) {
+        // NativePtySession supplies raw waitpid status. Only our opted-in
+        // attach client reserves exit 200 for a signaled PTY child.
+        if status == (200 << 8) {
+            reportFailure("Shell terminated by a signal. Restart opens a fresh shell.", shell: true)
+        } else if status == 0, launcher.isSessionMissing(configuration.sessionName) {
             Task { await self.reportExit(status: 0) }
         } else {
             reportFailure("Terminal attachment ended. Reconnect to resume the session.")
         }
     }
 
-    private func reportFailure(_ message: String, onlyDuringStartup: Bool = false) {
-        let handler = lock.withLock { () -> ((String) -> Void)? in
+    private func reportFailure(_ message: String, onlyDuringStartup: Bool = false, shell: Bool = false) {
+        let handler = lock.withLock { () -> ((TerminalFailure) -> Void)? in
             guard case .running(let task, let transport) = lifecycle else { return nil }
             if onlyDuringStartup, case .finished = startup { return nil }
             completeStartupLocked(false)
@@ -455,7 +464,7 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
         commandSink.finish()
         Logger(subsystem: "com.graftty.app", category: "terminal-attachment")
             .error("\(self.configuration.sessionName, privacy: .public): \(message, privacy: .public)")
-        handler(message)
+        handler(TerminalFailure(message: message, isShellFailure: shell))
     }
 
     private func reportExit(status: Int32) async {
@@ -464,6 +473,10 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
         completeStartup(lock.withLock { activeStartupReceipt }.map {
             FileManager.default.fileExists(atPath: $0.path)
         } ?? false)
+        if requiresShellRecovery(status: status) {
+            reportFailure("Shell terminated by signal \(-status). Restart opens a fresh shell.", shell: true)
+            return
+        }
         let elapsed = lock.withLock { ProcessInfo.processInfo.systemUptime - startedAt }
         let milliseconds = UInt64(max(0, elapsed) * 1_000)
         _ = await surface.perform { ghostty_surface_process_exit($0, UInt32(clamping: status), milliseconds) }

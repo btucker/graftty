@@ -3,6 +3,31 @@ import Testing
 @testable import GrafttyKit
 
 struct AgentLaunchObserverTests {
+    @Test("@spec AGENT-6.247: When the execution shell cannot find a provider, the application shall report the missing executable and assignment exit before reading the task.")
+    func missingProvider() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var agent = ManagedAgent(name: "Missing", provider: .codex, parent: nil)
+        agent.paneSessionID = PaneSessionID()
+        let launch = try WorktreeAgentLaunchCommand.prepare(agent: .codex, prompt: "private task", exactCommand: nil,
+            managedAgent: agent, promptDirectory: root)
+        let prompt = try #require(launch.promptFile)
+        try FileManager.default.removeItem(at: prompt)
+        let process = Process(), errors = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", try #require(launch.command)]
+        process.environment = ["PATH": root.path]
+        process.standardError = errors
+        try process.run()
+        process.waitUntilExit()
+        let diagnostic = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        #expect(diagnostic.contains("codex"))
+        #expect(!diagnostic.contains(prompt.path))
+        let event = try #require(AgentLifecycleHandoff(directory: root.appendingPathComponent("lifecycle")).pending().first?.1)
+        #expect(event.exitCode == 127)
+        #expect(event.assignmentID == agent.assignmentID)
+    }
+
     @Test("@spec AGENT-6.166: When a user launches an Antigravity agent, the application shall start agy interactively with the exact initial task, and when reopening that conversation, it shall pass the saved conversation ID without resubmitting the task.", arguments: [false, true])
     func launchesAntigravityConversation(resuming: Bool) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("agent-agy-\(UUID().uuidString)")

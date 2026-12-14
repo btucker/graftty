@@ -114,7 +114,11 @@ public struct LinuxHostSetup: Sendable {
             do {
                 _ = try await remote(plan.destination, operation: "Installing missing \(tool.title)", command: LinuxHostScripts.ensureAgentCLI(provider: provider, staging: staging))
                 await progress(.init(message: "Copying \(tool.title) configuration", completed: 2, total: total))
-                let message = try await syncPlugins(provider, destination: plan.destination, temporary: local)
+                let message = try await Self.syncPlugins(provider, overwriteExistingSkills: plan.overwriteExistingSkills,
+                    providerExecutor: providerExecutor, skillHome: skillHome, skillEnvironment: skillEnvironment, temporary: local) { file in
+                    try await remote(plan.destination, operation: "Copying provider configuration",
+                        command: LinuxHostScripts.runnerCommand + " setup --plugins-from-stdin", inputFile: file)
+                }
                 toolOutcomes.append(.init(component: tool, status: .succeeded, message: "\(tool.title) is available." + message))
             } catch is CancellationError { throw CancellationError() }
             catch {
@@ -156,26 +160,41 @@ public struct LinuxHostSetup: Sendable {
         return LinuxHostSetupResult(identity: identity, openSSH: resolved, destination: plan.destination, projectPaths: paths, toolOutcomes: toolOutcomes)
     }
 
-    private func syncPlugins(_ provider: TeamHookRuntime, destination: LinuxHostDestination, temporary: URL) async throws -> String {
+    static func syncPlugins(
+        _ provider: TeamHookRuntime,
+        overwriteExistingSkills: Bool,
+        providerExecutor: (any CLIExecutor)?,
+        skillHome: URL,
+        skillEnvironment: [String: String],
+        temporary: URL,
+        send: (URL) async throws -> CLIOutput
+    ) async throws -> String {
         do {
             let cli: any CLIExecutor
             if let providerExecutor { cli = providerExecutor } else { cli = try await RemoteProjectEnvironment.executor() }
-            let (profile, sourceIssues) = try await RemoteProjectEnvironment.capturePlugins(provider, executor: cli, skillHome: skillHome, skillEnvironment: skillEnvironment)
+            var (profile, sourceIssues) = try await RemoteProjectEnvironment.capturePlugins(provider, executor: cli, skillHome: skillHome, skillEnvironment: skillEnvironment)
+            if overwriteExistingSkills { profile.overwriteExistingSkills = true }
             var skipped = sourceIssues
             if profile.hasConfiguration {
                 let bytes = try JSONEncoder().encode(profile)
                 guard bytes.count <= RemoteProjectEnvironment.maximumBytes else { throw RemoteSkillError("The plugin profile exceeds the transfer limit.") }
-                let file = temporary.appendingPathComponent(provider.rawValue + "-plugins.json")
+                let file = temporary.appendingPathComponent(provider.rawValue + "-plugins-" + UUID().uuidString + ".json")
                 try bytes.write(to: file, options: .withoutOverwriting)
-                let output = try await remote(destination, operation: "Copying provider configuration",
-                    command: LinuxHostScripts.runnerCommand + " setup --plugins-from-stdin", inputFile: file)
+                let output = try await send(file)
                 skipped += try JSONDecoder().decode([ClaudeProfileSkippedSkill].self, from: Data(output.stdout.utf8))
             }
-            if skipped.isEmpty { return profile.hasConfiguration ? " Copied user skills and plugin settings." : "" }
+            if skipped.isEmpty {
+                guard profile.hasConfiguration else { return "" }
+                return overwriteExistingSkills ? " Updated user skills and plugin settings." : " Copied user skills and plugin settings."
+            }
             let details = skipped.prefix(12).map { "\($0.name): \($0.reason)" }.joined(separator: "\n")
             let extra = skipped.count > 12 ? "\nAnd \(skipped.count - 12) more." : ""
             return "\n\(details)\(extra)"
         } catch is CancellationError { throw CancellationError() }
+        catch let error as CLIError {
+            if case .timedOut = error { throw error }
+            return " Configuration copy did not finish. Check the provider on both hosts and the installed runner version, then retry."
+        }
         catch { return " Configuration copy did not finish. Check the provider on both hosts and the installed runner version, then retry." }
     }
 
@@ -251,23 +270,38 @@ public struct LinuxHostSetup: Sendable {
         }
         let origin = originOutput.exitCode == 0 ? originOutput.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : nil
         if let origin { try validateOrigin(origin) }
-        let commit = try await writeCommittedHistory(project: project, output: output, executor: executor)
+        let history = try await writeCommittedHistory(project: project, output: output, executor: executor)
         let source = URL(fileURLWithPath: project.localPath).resolvingSymlinksInPath().standardizedFileURL.path
         let key = SHA256.hash(data: Data((source + "\n" + (origin ?? "")).utf8)).map { String(format: "%02x", $0) }.joined()
         let author = try await RemoteProjectEnvironment.captureAuthor(at: project.localPath, executor: executor)
-        return LinuxHostRepositorySnapshot(branch: project.branch, commit: commit, origin: origin, importKey: key, author: author)
+        return LinuxHostRepositorySnapshot(branch: project.branch, commit: history.commit, origin: origin, importKey: key, author: author, shallowCommits: history.shallowCommits)
+    }
+
+    struct CommittedHistory: Sendable {
+        let commit: String
+        let shallowCommits: [String]
+    }
+
+    static func validCommitOID(_ value: String, expectedLength: Int? = nil) -> Bool {
+        let count = value.utf8.count
+        guard expectedLength.map({ count == $0 }) ?? [40, 64].contains(count) else { return false }
+        return value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    static func validShallowCommits(_ commits: [String], commitLength: Int) -> Bool {
+        commits.count <= 10_000 && commits.allSatisfy { validCommitOID($0, expectedLength: commitLength) }
     }
 
     /// The bundle contains only local branch and tag history. A paired copy
     /// restores the reviewed origin independently of the source Git config.
-    static func writeCommittedHistory(project: LinuxHostProject, output: URL, executor: any CLIExecutor, selectedBranchOnly: Bool = false) async throws -> String {
+    static func writeCommittedHistory(project: LinuxHostProject, output: URL, executor: any CLIExecutor, selectedBranchOnly: Bool = false) async throws -> CommittedHistory {
         try Task.checkCancellation()
         _ = try await executor.run(command: "git", args: ["check-ref-format", "refs/heads/" + project.branch], at: project.localPath, timeout: .seconds(15))
-        let shallow = try await executor.run(command: "git", args: ["rev-parse", "--is-shallow-repository"], at: project.localPath, timeout: .seconds(15))
-        guard shallow.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "false" else {
-            throw LinuxHostSetupError.invalidPlan("\(project.directoryName) is a shallow repository. Fetch its full history before importing.")
-        }
         let commit = try await executor.run(command: "git", args: ["rev-parse", "--verify", "refs/heads/\(project.branch)^{commit}"], at: project.localPath, timeout: .seconds(15)).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard validCommitOID(commit) else {
+            throw LinuxHostSetupError.invalidPlan("Could not verify \(project.directoryName)'s selected branch commit.")
+        }
+        let shallowCommits = try await readShallowCommits(project: project, commitLength: commit.utf8.count, selectedBranchOnly: selectedBranchOnly, executor: executor)
         _ = try await executor.run(command: "git", args: ["bundle", "create", output.path] + (selectedBranchOnly ? ["refs/heads/" + project.branch] : ["--branches", "--tags"]), at: project.localPath, timeout: .seconds(300))
         // A concurrent local commit must not silently change the selected branch
         // between snapshot and bundle creation. Inspect the bundle itself.
@@ -276,6 +310,36 @@ public struct LinuxHostSetup: Sendable {
             throw LinuxHostSetupError.invalidPlan("\(project.directoryName)'s selected branch changed during setup. Retry to capture its new commit.")
         }
         try Task.checkCancellation()
-        return commit
+        return CommittedHistory(commit: commit, shallowCommits: shallowCommits)
+    }
+
+    private static func readShallowCommits(project: LinuxHostProject, commitLength: Int, selectedBranchOnly: Bool, executor: any CLIExecutor) async throws -> [String] {
+        let shallow = try await executor.run(command: "git", args: ["rev-parse", "--is-shallow-repository"], at: project.localPath, timeout: .seconds(15))
+            .stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        if shallow == "false" { return [] }
+        guard shallow == "true" else {
+            throw LinuxHostSetupError.invalidPlan("Could not determine shallow history state for \(project.directoryName).")
+        }
+        let pathOutput = try await executor.run(command: "git", args: ["rev-parse", "--path-format=absolute", "--git-path", "shallow"], at: project.localPath, timeout: .seconds(15))
+            .stdout.trimmingCharacters(in: .newlines)
+        let shallowURL = pathOutput.hasPrefix("/")
+            ? URL(fileURLWithPath: pathOutput)
+            : URL(fileURLWithPath: project.localPath).appendingPathComponent(pathOutput)
+        guard FileManager.default.fileExists(atPath: shallowURL.path) else { return [] }
+        let raw: String
+        do { raw = try String(contentsOf: shallowURL, encoding: .utf8) }
+        catch { throw LinuxHostSetupError.invalidPlan("Could not read shallow history boundaries for \(project.directoryName).") }
+        let entries = raw.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        // An empty shallow file imposes no boundary grafts.
+        if entries.isEmpty { return [] }
+        guard validShallowCommits(entries, commitLength: commitLength) else {
+            throw LinuxHostSetupError.invalidPlan("\(project.directoryName) has invalid shallow history metadata.")
+        }
+        let refArgs = selectedBranchOnly ? ["refs/heads/" + project.branch] : ["--branches", "--tags"]
+        let rootsOutput = try await executor.run(command: "git", args: ["rev-list", "--max-parents=0"] + refArgs, at: project.localPath, timeout: .seconds(60))
+        let reachableRoots = Set(rootsOutput.stdout.split(whereSeparator: \.isNewline).map(String.init))
+        return Array(Set(entries).intersection(reachableRoots)).sorted()
     }
 }

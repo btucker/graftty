@@ -32,12 +32,8 @@ public enum GitdirResolver {
         return CanonicalPath.canonicalize(absolute)
     }
 
-    /// Resolves the common `.git` directory for a repository root, bare
-    /// repository, or linked worktree without spawning `git` or triggering
-    /// iCloud dataless file materialization (`GIT-3.20`). Returns `nil` when
-    /// Git metadata is absent, broken, dataless, or `commondir` exists but
-    /// cannot be safely read.
-    static func resolveCommonGitDirectory(repoPath: String) -> String? {
+    /// The index and its lock live in this checkout's own Git directory.
+    static func resolveGitDirectory(repoPath: String) -> String? {
         let dotGit = repoPath + "/.git"
         var st = stat()
         let gitDir: String
@@ -63,7 +59,16 @@ public enum GitdirResolver {
         } else {
             return nil
         }
+        return gitDir
+    }
 
+    /// Resolves the common `.git` directory for a repository root, bare
+    /// repository, or linked worktree without spawning `git` or triggering
+    /// iCloud dataless file materialization (`GIT-3.20`). Returns `nil` when
+    /// Git metadata is absent, broken, dataless, or `commondir` exists but
+    /// cannot be safely read.
+    static func resolveCommonGitDirectory(repoPath: String) -> String? {
+        guard let gitDir = resolveGitDirectory(repoPath: repoPath) else { return nil }
         let commonDirFile = gitDir + "/commondir"
         var commonStat = stat()
         if stat(commonDirFile, &commonStat) != 0 {

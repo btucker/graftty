@@ -2,7 +2,7 @@ import Foundation
 import Testing
 
 struct LinuxRunnerPackagingTests {
-    @Test("@spec DIST-4.11: When packaging graftty-runner from a Linux archive, the build script shall select the archive architecture and send only the archive and image recipe to Docker, excluding checkout files and credentials.")
+    @Test("@spec DIST-4.11: When packaging graftty-runner from a Linux archive, the build script shall select the archive architecture and send only the archive, supervisor and image recipe to Docker, excluding checkout files and credentials.")
     func isolatedBuildContext() throws {
         try run("python3", "scripts/linux/runner/test-runner.py", "RunnerBuildTests")
     }
@@ -17,6 +17,11 @@ struct LinuxRunnerPackagingTests {
     func containerLifecycle() throws {
         let image = try #require(ProcessInfo.processInfo.environment["GRAFTTY_RUNNER_IMAGE"])
         try run("bash", "scripts/linux/runner/smoke-test.sh", image)
+    }
+
+    @Test("@spec DIST-4.25: When a container runner checks for updates, it shall install only a newer checksum-verified stable Linux bundle while idle and roll back if the replacement fails readiness checks.")
+    func containerUpdates() throws {
+        try run("python3", "scripts/linux/runner/test-supervisor.py")
     }
 
     private func run(_ executable: String, _ script: String, _ arguments: String...) throws {

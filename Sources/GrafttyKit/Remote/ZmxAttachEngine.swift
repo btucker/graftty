@@ -254,6 +254,10 @@ public final class ZmxAttachEngine: TerminalByteStream, TerminalSizeReporting, T
             ghosttyResourcesDir: ghosttyResourcesDir
         )
         if let spawnConfiguration = config.spawnConfiguration {
+            if let reason = spawnConfiguration.shellLaunchFailure, launcher.isSessionMissing(config.sessionName) {
+                throw Error.spawnFailed(NSError(domain: NSPOSIXErrorDomain, code: Int(ENOENT),
+                    userInfo: [NSLocalizedDescriptionKey: reason]))
+            }
             env = spawnConfiguration.env
         }
         do {

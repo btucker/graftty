@@ -366,23 +366,24 @@ _graftty_codex_runtime_home={{CODEX_HOME}}
   _graftty_codex_app_server_pid=$!
   _graftty_wait_for_codex_socket() {
     _graftty_wait_count=0
-    while [ "$_graftty_wait_count" -lt 50 ]; do
+    while :; do
+      if ! kill -0 "$_graftty_codex_app_server_pid" 2>/dev/null; then
+        printf '%s\n' "graftty: codex app-server exited before socket readiness; see $_graftty_codex_app_server_log" >&2
+        return 1
+      fi
       if [ -S "$_graftty_codex_socket" ]; then
         return 0
       fi
-      if ! kill -0 "$_graftty_codex_app_server_pid" 2>/dev/null; then
+      # Check readiness even after the last sleep (about 30 seconds total).
+      if [ "$_graftty_wait_count" -ge 300 ]; then
+        printf '%s\n' "graftty: timed out waiting for codex app-server socket; see $_graftty_codex_app_server_log" >&2
         return 1
       fi
       sleep 0.1
       _graftty_wait_count=$((_graftty_wait_count + 1))
     done
-    return 1
   }
   if ! _graftty_wait_for_codex_socket; then
-    printf '%s\n' "graftty: codex app-server failed to start; see $_graftty_codex_app_server_log" >&2
-    kill "$_graftty_codex_app_server_pid" 2>/dev/null || true
-    wait "$_graftty_codex_app_server_pid" 2>/dev/null || true
-    rm -f "$_graftty_codex_socket"
     _graftty_preserve_codex_app_server_log=1
     cleanup_after_runtime
     exit 1

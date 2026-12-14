@@ -1,5 +1,12 @@
 import Foundation
 
+/// Only clients opting into zmx signal reporting receive -signo.
+/// All byte-sized exit statuses can be inherited by a bare shell exit,
+/// including conventional 128 + signo values from older daemons.
+public func requiresShellRecovery(status: Int32) -> Bool {
+    (-64 ... -1).contains(status)
+}
+
 /// What Graftty should do when libghostty's `close_surface_cb` fires for
 /// a pane — i.e., the PTY child (the `zmx attach` process) has exited.
 public enum PaneCloseAction: Equatable, Sendable {

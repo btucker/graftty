@@ -26,7 +26,7 @@ public actor HostAgentSetup {
         let profile = try JSONDecoder().decode(RemoteProjectEnvironment.self, from: bytes)
         guard profile.provider != nil, profile.author.entries.isEmpty else { throw RemoteSkillError("Expected a provider plugin inventory.") }
         let root = configuration.stateDirectory.appendingPathComponent("plugin-marketplaces")
-        let skipped = try await OffMainIO.run { try profile.installUserSkills(lockRoot: root) }
+        let skipped = try await OffMainIO.run { try profile.installUserSkills(lockRoot: root, overwriteExistingSkills: profile.overwriteExistingSkills == true) }
         guard !profile.plugins.isEmpty else { return skipped }
         return try await skipped + profile.installPlugins(root: root, executor: RemoteProjectEnvironment.executor())
     }

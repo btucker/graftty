@@ -171,7 +171,7 @@ struct GitOriginHostDetectTests {
     }
 
     @Test("""
-    @spec PR-4.4: `GitOriginHost.detect` shall treat a `git remote get-url origin` nonZeroExit as a legitimate "no origin remote" answer (returning nil, cacheable per `PR-7.11`) only when stderr contains "no such remote" (case-insensitive). Every other nonZeroExit shall rethrow so the store's caller-side don't-cache-on-throw safeguard prevents a transient failure — e.g. `.git/config` being rewritten during a concurrent `git worktree add`, brief lock contention under load, an FSEvents-driven re-read mid-pack-operation — from poisoning `hostByRepo` with nil for the remainder of the session. Without this discrimination, a single transient git error at first-poll turns a repo's PR status off until Espalier is relaunched; the symptom is silent (no logs, no badge) because `tick()` skips cached-nil repos and `performFetch` treats the cache as authoritative. `LC_ALL=C` (`TECH-5`) keeps the stderr match locale-stable.
+    @spec PR-4.4: When `git remote get-url origin` exits unsuccessfully, the application shall return a cacheable missing origin only for stderr containing "no such remote" (case-insensitive) and rethrow all other failures.
     """)
     func throwsOnTransientGitFailure() async throws {
         // PR-4.4: any `git remote get-url origin` failure OTHER than

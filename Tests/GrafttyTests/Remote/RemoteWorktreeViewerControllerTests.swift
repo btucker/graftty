@@ -493,9 +493,7 @@ struct RemoteWorktreeViewerControllerTests {
         let a = try viewer.terminal("a")
         viewer.surfaces.send(command, from: a)
         viewer.surfaces.send(.split(.down), from: a)
-        await viewer.settle()
-        viewer.clock.fire(.seconds(30))
-        await viewer.settle()
+        try await viewer.expireFirstPaneRequest()
         #expect(viewer.model.requests.count == 1)
         #expect(viewer.errors.messages.count == 1)
         #expect(viewer.errors.messages.first?.contains("timed out") == true)
@@ -509,9 +507,7 @@ struct RemoteWorktreeViewerControllerTests {
         let viewer = try await ViewerHarness.opened(layout: .leaf("a"))
         let a = try viewer.terminal("a")
         viewer.surfaces.send(.split(.right), from: a)
-        await viewer.settle()
-        viewer.clock.fire(.seconds(30))
-        await viewer.settle()
+        try await viewer.expireFirstPaneRequest()
         viewer.surfaces.send(.split(.down), from: a)
         viewer.surfaces.send(.close, from: a)
         await viewer.settle()
@@ -996,6 +992,16 @@ private final class ViewerHarness {
 
     func terminal(_ sessionName: String) throws -> PaneSlotID {
         try #require(surfaces.liveTerminal(forSession: sessionName))
+    }
+
+    // Dispatch and deadline registration run in separate tasks. Firing the
+    // manual clock before its sleeper registers would lose the timeout.
+    func expireFirstPaneRequest() async throws {
+        try await until("first pane request is in flight with its deadline armed") {
+            !model.operationTasks.isEmpty && clock.requested.contains(.seconds(30))
+        }
+        clock.fire(.seconds(30))
+        try await until("the viewer reports the timeout") { !errors.messages.isEmpty }
     }
 
     /// Answers the `index`th pane-control request once the viewer has sent

@@ -22,6 +22,21 @@ public struct ZmxSpawnConfiguration: Sendable, Equatable {
         env["GRAFTTY_STARTUP_RECEIPT"].map { URL(fileURLWithPath: $0) }
     }
 
+    /// Only check absolute paths on the execution host, and only before a
+    /// new spawn. A running daemon does not need its login shell on disk.
+    public var shellLaunchFailure: String? {
+        guard sharesHostFileSystem else { return nil }
+        let wrapper = argv.count == 4 && argv[1] == "attach" ? argv.last : nil
+        for path in [env["SHELL"], wrapper].compactMap({ $0 }) where path.hasPrefix("/") {
+            var directory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: path, isDirectory: &directory),
+                  !directory.boolValue, FileManager.default.isExecutableFile(atPath: path) else {
+                return "Cannot start shell. Check that \(path) exists and is executable."
+            }
+        }
+        return nil
+    }
+
     public static func make(
         launcher: ZmxLauncher,
         paneSessionID: PaneSessionID,

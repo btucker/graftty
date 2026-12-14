@@ -85,6 +85,28 @@ struct LinuxHostMaintenanceTests {
         #expect(await ssh.commands.count == 2)
     }
 
+    @Test("@spec REMOTE-22.72: When Update Runner syncs agent tools with skill overwrite enabled, the application shall transfer each selected provider's local user skills and plugins with overwrite requested after verifying the runner's identity.")
+    func maintenanceSyncsAndOverwritesUserSkills() async throws {
+        let fixture = try SkillFixture()
+        defer { fixture.remove() }
+        try fixture.write("home/.claude/skills/flower/SKILL.md", "updated skill")
+        let ssh = MaintenanceSSH()
+        let executor = MaintenancePluginExecutor()
+        let maintenance = LinuxHostMaintenance(ssh: ssh, releases: { [] }, providerExecutor: executor,
+                                               skillHome: fixture.root.appendingPathComponent("home"), skillEnvironment: [:])
+        let inspection = try await maintenance.inspect(destination: .init("alias"), expected: expected)
+        let results = await maintenance.run(inspection: inspection, components: [.claude], syncSkills: true, overwriteExistingSkills: true)
+        #expect(results.map(\.status) == [.succeeded])
+        let syncCall = try #require(await ssh.recordedCalls.first { $0.command.contains("--plugins-from-stdin") })
+        #expect(syncCall.command.contains("GRAFTTY_VERIFY_IDENTITY_D782"))
+        let payload = try #require(syncCall.input)
+        let profile = try JSONDecoder().decode(RemoteProjectEnvironment.self, from: payload)
+        #expect(profile.provider == .claude)
+        #expect(profile.overwriteExistingSkills == true)
+        #expect(profile.skills?.files.first?.path == ".claude/skills/flower/SKILL.md")
+        #expect(String(decoding: try #require(profile.skills?.files.first?.contents), as: UTF8.self) == "updated skill")
+    }
+
     @Test("@spec REMOTE-22.25: When selected agent tools are installed on Linux, the application shall use bounded official native installers, verify their executable versions in the user's local bin directory, and keep authentication separate.")
     func officialTools() {
         let codex = LinuxHostToolScripts.install(.codex)
@@ -275,7 +297,9 @@ struct LinuxHostMaintenanceTests {
 }
 
 private actor MaintenanceSSH: LinuxHostSSHExecuting {
+    struct Call { let command: String; let input: Data? }
     var commands: [String] = []
+    var recordedCalls: [Call] = []
     let wrongIdentity: Bool
     let failCodex: Bool
     let cancelCodex: Bool
@@ -285,6 +309,7 @@ private actor MaintenanceSSH: LinuxHostSSHExecuting {
     func capture(arguments: [String], inputFile: URL?) async throws -> CLIOutput {
         let command = arguments.last ?? ""
         commands.append(command)
+        recordedCalls.append(.init(command: command, input: try inputFile.map { try Data(contentsOf: $0) }))
         if command.contains("GRAFTTY_MAINTENANCE_PROBE") {
             let value = LinuxHostMaintenance.Probe(deviceID: wrongIdentity ? "other" : "linux", publicKey: Data(repeating: 1, count: 32).base64EncodedString(), architecture: "aarch64", version: "development", home: "/home/user", data: "/home/user/.local/share", sshPort: 9001)
             return .init(stdout: String(decoding: try JSONEncoder().encode(value), as: UTF8.self), stderr: "", exitCode: 0)
@@ -293,6 +318,18 @@ private actor MaintenanceSSH: LinuxHostSSHExecuting {
             if cancelCodex { throw CancellationError() }
             if failCodex { return .init(stdout: "", stderr: "download failed", exitCode: 42) }
         }
+        if command.contains("--plugins-from-stdin") {
+            return .init(stdout: "[]", stderr: "", exitCode: 0)
+        }
         return .init(stdout: "tool 1.2.3", stderr: "", exitCode: 0)
+    }
+}
+
+private struct MaintenancePluginExecutor: CLIExecutor {
+    func run(command: String, args: [String], at directory: String) async throws -> CLIOutput {
+        .init(stdout: "[]", stderr: "", exitCode: 0)
+    }
+    func capture(command: String, args: [String], at directory: String) async throws -> CLIOutput {
+        try await run(command: command, args: args, at: directory)
     }
 }

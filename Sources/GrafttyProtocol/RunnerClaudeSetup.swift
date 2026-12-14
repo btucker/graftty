@@ -3,6 +3,7 @@ import Foundation
 /// @spec REMOTE-28.25
 /// If a Claude user skill cannot be copied to a runner, then the application shall leave that whole skill out of the profile and list its name with a short reason that names no source path, while copying every other skill.
 public struct ClaudeProfileSkippedSkill: Codable, Sendable, Equatable {
+    public static let differentSkillReason = "A different skill already uses this name on the destination."
     public let name: String
     public let reason: String
     public init(name: String, reason: String) { self.name = name; self.reason = reason }
@@ -13,8 +14,10 @@ public struct ClaudeProfileInfo: Codable, Sendable, Equatable {
     public let sha256: String
     /// Set by the exporting source for its client only; never sent to a runner.
     public let skipped: [ClaudeProfileSkippedSkill]?
-    public init(size: Int, sha256: String, skipped: [ClaudeProfileSkippedSkill]? = nil) {
-        self.size = size; self.sha256 = sha256; self.skipped = skipped
+    /// When true, the destination replaces existing user skills whose files differ.
+    public let overwriteExistingSkills: Bool?
+    public init(size: Int, sha256: String, skipped: [ClaudeProfileSkippedSkill]? = nil, overwriteExistingSkills: Bool? = nil) {
+        self.size = size; self.sha256 = sha256; self.skipped = skipped; self.overwriteExistingSkills = overwriteExistingSkills
     }
 }
 
@@ -36,14 +39,17 @@ public enum RunnerClaudeSetup {
     }
 
     @MainActor public static func copyEnvironment(repositoryID: String, destinationID: String, origin: String, provider: TeamHookRuntime?,
+                                                  overwriteExistingSkills: Bool = false,
                                                   source: @escaping ProjectSetupSend, destination: @escaping ProjectSetupSend) async throws -> [ClaudeProfileSkippedSkill] {
         try await transfer(repositoryID: repositoryID, destinationID: destinationID, origin: origin,
-                           source: source, destination: destination, environment: true, provider: provider)
+                           source: source, destination: destination, environment: true, provider: provider,
+                           overwriteExistingSkills: overwriteExistingSkills)
     }
 
     @MainActor private static func transfer(repositoryID: String, destinationID: String, origin: String,
                                             source: @escaping ProjectSetupSend, destination: @escaping ProjectSetupSend,
-                                            environment: Bool, provider: TeamHookRuntime?) async throws -> [ClaudeProfileSkippedSkill] {
+                                            environment: Bool, provider: TeamHookRuntime?,
+                                            overwriteExistingSkills: Bool = false) async throws -> [ClaudeProfileSkippedSkill] {
         func require(_ result: WorktreeManagementResponse) throws -> WorktreeManagementResponse {
             if case let .error(code, message, _, _) = result {
                 throw Failure(code == "malformed-request" ? "Update Graftty on both hosts to copy project configuration." : message)
@@ -66,7 +72,8 @@ public enum RunnerClaudeSetup {
         var skipped = info.skipped ?? []
         var upload: UUID?
         do {
-            let metadata = ClaudeProfileInfo(size: info.size, sha256: info.sha256)
+            let metadata = ClaudeProfileInfo(size: info.size, sha256: info.sha256,
+                                             overwriteExistingSkills: environment && overwriteExistingSkills ? true : nil)
             let receive: ProjectSetupAction = environment ? .receiveEnvironment(repositoryID: destinationID, originKey: origin, info: metadata)
                 : .claudeProfile(.receive(repositoryID: destinationID, originKey: origin, info: metadata))
             let begin = try require(await destination(.projectSetup(receive)))

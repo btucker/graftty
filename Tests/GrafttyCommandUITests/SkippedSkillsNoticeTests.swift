@@ -38,5 +38,25 @@ struct SkippedSkillsNoticeTests {
         #expect(accessibilityContainsText("tool-0 — \(reason)", in: host))
         #expect(accessibilityContainsText("Continue", in: host))
     }
+
+    @Test("@spec REMOTE-13.87: When skipped skills include a destination skill collision and an overwrite handler is provided, SkippedSkillsNotice shall offer Overwrite Changed Skills, apply the overwrite, and continue once resolved.")
+    func offersAndAppliesOverwriteForChangedSkillCollisions() async throws {
+        let notice = SkippedSkillsNotice()
+        var overwriteCalled = false
+        let skipped = [ClaudeProfileSkippedSkill(name: "flower", reason: ClaudeProfileSkippedSkill.differentSkillReason)]
+        let pending = Task {
+            await notice.acknowledge(skipped) {
+                overwriteCalled = true
+                return []
+            }
+        }
+        while notice.skills.isEmpty { await Task.yield() }
+        #expect(notice.canOverwrite)
+        await notice.overwrite()
+        await pending.value
+        #expect(overwriteCalled)
+        #expect(notice.skills.isEmpty)
+        #expect(!notice.canOverwrite)
+    }
 }
 #endif
