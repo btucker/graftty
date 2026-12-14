@@ -740,7 +740,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-5.19** When a new local shell is unavailable, the host shall reject the launch before spawning zmx without blocking attachment to an existing session or checking a container path locally.
 
-**TERM-5.20** When zmx reports a shell launch error or signal exit, the Mac shall retain output and offer Close and Restart without replaying startup input.
+**TERM-5.20** When zmx confirms signal termination of a shell, the Mac shall retain output and offer Close and Restart without replaying startup input.
 
 ### TERM-6.x — Stopping a Worktree
 

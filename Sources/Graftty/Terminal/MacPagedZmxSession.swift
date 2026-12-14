@@ -197,7 +197,7 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
             zmxExecutable: URL(fileURLWithPath: config.argv[0]),
             zmxDir: URL(fileURLWithPath: config.env["ZMX_DIR"] ?? ""),
             sessionName: config.sessionName, workingDirectory: config.workingDirectory
-        ))
+        ), reportShellSignal: true)
         guard adopt(.paged(stream, restored: false), evenIfFailed: true) else { return }
         do { try await stream.start() }
         catch {
@@ -338,6 +338,7 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
             }
             if existing, !(await acceptExistingStartupCommand()) { return }
             var env = configuration.env
+            env["GRAFTTY_REPORT_SHELL_SIGNAL"] = "1"
             if existing || configuration.startupReceipt.map({ FileManager.default.fileExists(atPath: $0.path) }) == true {
                 // If the daemon exits before attach, its replacement must not
                 // replay a command already accepted by the previous shell.
@@ -440,7 +441,11 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
             zmxDir: URL(fileURLWithPath: configuration.env["ZMX_DIR"] ?? ""))
         // Legacy zmx attach returns success for a completed shell, including
         // a shell that exits nonzero. A failed attach can leave no daemon too.
-        if status == 0, launcher.isSessionMissing(configuration.sessionName) {
+        // NativePtySession supplies raw waitpid status. Only our opted-in
+        // attach client reserves exit 200 for a signaled PTY child.
+        if status == (200 << 8) {
+            reportFailure("Shell terminated by a signal. Restart opens a fresh shell.", shell: true)
+        } else if status == 0, launcher.isSessionMissing(configuration.sessionName) {
             Task { await self.reportExit(status: 0) }
         } else {
             reportFailure("Terminal attachment ended. Reconnect to resume the session.")
@@ -469,7 +474,7 @@ final class MacPagedZmxSession: HostManagedZmxSession, @unchecked Sendable {
             FileManager.default.fileExists(atPath: $0.path)
         } ?? false)
         if requiresShellRecovery(status: status) {
-            reportFailure("Shell exited with status \(status). Restart opens a fresh shell.", shell: true)
+            reportFailure("Shell terminated by signal \(-status). Restart opens a fresh shell.", shell: true)
             return
         }
         let elapsed = lock.withLock { ProcessInfo.processInfo.systemUptime - startedAt }

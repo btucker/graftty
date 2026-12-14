@@ -1,10 +1,10 @@
 import Foundation
 
-/// Paged zmx encodes fatal signals as 128 + signo. Ordinary nonzero
-/// statuses can simply be the last command's status when the user types exit.
-/// Never apply this to an attach client's status.
+/// Only clients opting into zmx signal reporting receive -signo.
+/// All byte-sized exit statuses can be inherited by a bare shell exit,
+/// including conventional 128 + signo values from older daemons.
 public func requiresShellRecovery(status: Int32) -> Bool {
-    status == 126 || status == 127 || (129...159).contains(status)
+    (-64 ... -1).contains(status)
 }
 
 /// What Graftty should do when libghostty's `close_surface_cb` fires for

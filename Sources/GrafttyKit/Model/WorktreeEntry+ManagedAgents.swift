@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 
 public extension WorktreeEntry {
     /// Reservations for another worktree do not elect or replace this worktree's primary.
@@ -9,6 +10,18 @@ public extension WorktreeEntry {
     func isPrimaryAgent(_ agent: ManagedAgent) -> Bool {
         if isRecordedPrimaryAgent(agent) { return true }
         return successorToEndedPrimary?.id == agent.id
+    }
+
+    func exitRecovery(for agent: ManagedAgent) -> AgentSessionInfo.ExitRecovery? {
+        guard let recovery = agent.exitRecovery else { return nil }
+        if recovery == .retryTask, let target = agent.launchTargetWorktree, target != path { return .closeOnly }
+        return hasReplacement(for: agent) ? .closeOnly : recovery
+    }
+
+    func slotWasReused(for agent: ManagedAgent) -> Bool {
+        guard let slot = agent.presentationSlotID, let session = agent.paneSessionID,
+              let bound = paneSessions[slot] else { return false }
+        return bound != session
     }
 
     /// A manual replacement may already be doing the failed primary's task.

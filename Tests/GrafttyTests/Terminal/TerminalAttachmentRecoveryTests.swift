@@ -322,16 +322,16 @@ struct TerminalAttachmentRecoveryTests {
         #expect(!(await session.waitForStartup()))
     }
 
-    @Test("Typing k after an attachment failure does not close the native surface", arguments: [FailureMode.start, .queryUnavailable, .missingDaemon, .missingShell])
+    @Test("Typing k after an attachment failure does not close the native surface", arguments: [FailureMode.start, .queryUnavailable, .missingDaemon, .missingShell, .signaled])
     func typingAfterFailureKeepsPane(mode: FailureMode) async throws {
         _ = NSApplication.shared
         #expect(ghosttyInitWithoutArguments() == 0)
         let app = GhosttyApp(config: GhosttyConfig()) { _, _ in true }
         let manager = TerminalManager(socketPath: "/tmp/graftty-attachment-test.sock")
         let id = PaneSlotID()
-        let fixture = try makeFakeZmx(attachCommand: "exit 1")
+        let fixture = try makeFakeZmx(attachCommand: mode == .signaled ? "test \"$GRAFTTY_REPORT_SHELL_SIGNAL\" = 1 && exit 200" : "exit 1")
         defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
-        let executable = mode == .missingDaemon || mode == .missingShell ? fixture.path : "/usr/bin/false"
+        let executable = mode == .missingDaemon || mode == .missingShell || mode == .signaled ? fixture.path : "/usr/bin/false"
         let config = ZmxSpawnConfiguration(sessionName: "test", argv: [executable, "attach"],
             env: mode == .missingShell ? ["SHELL": "/nonexistent/no-shell"] : [:],
             workingDirectory: fixture.deletingLastPathComponent(), shellReadySignalAvailable: false)
@@ -354,7 +354,7 @@ struct TerminalAttachmentRecoveryTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         try #require(manager.attachmentFailures[id] != nil)
-        #expect(manager.attachmentFailures[id]?.isShellFailure == (mode == .missingShell))
+        #expect(manager.attachmentFailures[id]?.isShellFailure == (mode == .missingShell || mode == .signaled))
         var key = ghostty_input_key_s()
         key.action = GHOSTTY_ACTION_PRESS
         key.keycode = 40 // macOS virtual key for k
@@ -503,7 +503,7 @@ struct TerminalAttachmentRecoveryTests {
         #expect(ready == 2, "The replacement shell must initialize normally")
     }
 
-    enum FailureMode: Sendable { case start, queryUnavailable, missingDaemon, missingShell }
+    enum FailureMode: Sendable { case start, queryUnavailable, missingDaemon, missingShell, signaled }
 
     private func makeFakeZmx(attachCommand: String) throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

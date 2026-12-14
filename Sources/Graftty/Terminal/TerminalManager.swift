@@ -1160,7 +1160,7 @@ final class TerminalManager: ObservableObject {
             completeInitialInputDelivery(for: terminalID, success: false)
         }
         shellStartupCommands.removeValue(forKey: terminalID)
-        shellStartupReceipts.removeValue(forKey: terminalID)
+        // Concurrent startup waiters may still need the receipt until pane teardown.
         explicitInitialInputSurfaces.remove(terminalID)
     }
 

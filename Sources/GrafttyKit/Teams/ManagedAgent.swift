@@ -380,6 +380,11 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
         status == .failed && completion?.outcome == .failed && providerSessionID?.isEmpty != false
     }
 
+    public var canResumeConversation: Bool {
+        providerSessionID?.isEmpty == false && completion != nil && status != .closing
+            && processObservation != .disconnected
+    }
+
     public var exitRecovery: AgentSessionInfo.ExitRecovery? {
         guard completion?.assignmentID == assignmentID, processObservation == .exited,
               status == .failed || status == .interrupted,

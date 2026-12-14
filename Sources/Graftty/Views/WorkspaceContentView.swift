@@ -210,7 +210,7 @@ struct WorkspaceContentView: View {
                             return AnyView(CompletedAgentContent(agent: agent, launching: launching,
                                 onResume: { perform(.init(action: .resume, callerWorktree: worktree.path, agentID: agent.id,
                                     completionID: agent.exitRecovery == nil ? nil : agent.completion?.id)) },
-                                hasReplacement: worktree.hasReplacement(for: agent),
+                                recovery: worktree.exitRecovery(for: agent),
                                 onClose: { perform(.init(action: .close, callerWorktree: worktree.path, agentID: agent.id,
                                     completionID: agent.completion?.id)) },
                                 chooseAgent: AnyView(newAgentMenu(label: AnyView(Text("Choose Another Agent")))),
@@ -510,7 +510,7 @@ struct CompletedAgentContent: View {
     let agent: ManagedAgent
     let launching: Bool
     let onResume: () -> Void
-    var hasReplacement = false
+    var recovery: AgentSessionInfo.ExitRecovery?
     var onClose: () -> Void = {}
     var chooseAgent: AnyView?
     var loadTranscript: @MainActor (ManagedAgent) async throws -> String? = { agent in
@@ -520,7 +520,7 @@ struct CompletedAgentContent: View {
     @State private var failure: String?
 
     private var canResume: Bool {
-        agent.providerSessionID?.isEmpty == false && agent.completion != nil && agent.status != .closing
+        agent.canResumeConversation
     }
 
     var body: some View {
@@ -529,12 +529,12 @@ struct CompletedAgentContent: View {
                 Text(agent.status == .closed ? "Session closed" : agent.completion?.outcome == .interrupted ? "Assignment interrupted" : agent.completion?.outcome == .failed ? "Assignment failed" : "Assignment finished")
                     .foregroundStyle(.secondary)
                 Spacer()
-                if agent.exitRecovery == nil {
+                if recovery == nil {
                     Button("Resume session", action: onResume).disabled(launching || !canResume)
                 }
             }.padding(12)
-            if let recovery = agent.exitRecovery {
-                AgentRecoveryControls(recovery: hasReplacement ? .closeOnly : recovery, chooseAgent: chooseAgent) { operation in
+            if let recovery {
+                AgentRecoveryControls(recovery: recovery, chooseAgent: chooseAgent) { operation in
                     if operation == .restart { onResume() } else { onClose() }
                 }.disabled(launching)
             } else if !canResume {

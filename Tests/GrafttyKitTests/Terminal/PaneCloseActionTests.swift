@@ -15,10 +15,25 @@ struct PaneCloseActionTests {
         #expect(config.shellLaunchFailure == nil)
     }
 
-    @Test("@spec TERM-5.20: When zmx reports a shell launch error or signal exit, the Mac shall retain output and offer Close and Restart without replaying startup input.")
+    @Test("A viewer creating the first shell gets the host preflight failure")
+    func remotePreflight() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let executable = URL(fileURLWithPath: "/usr/bin/true")
+        let config = ZmxSpawnConfiguration(sessionName: "fixture", argv: [executable.path, "attach", "fixture"],
+            env: ["SHELL": root.appendingPathComponent("missing").path], workingDirectory: root,
+            shellReadySignalAvailable: false)
+        let engine = ZmxAttachEngine(config: .init(zmxExecutable: executable, zmxDir: root,
+            sessionName: "fixture", spawnConfiguration: config))
+        #expect(throws: ZmxAttachEngine.Error.self) { try engine.start() }
+        await engine.close()
+    }
+
+    @Test("@spec TERM-5.20: When zmx confirms signal termination of a shell, the Mac shall retain output and offer Close and Restart without replaying startup input.")
     func shellExitStatus() {
-        for code: Int32 in [0, 1, 42] { #expect(!requiresShellRecovery(status: code)) }
-        for code: Int32 in [126, 127, 137, 139] { #expect(requiresShellRecovery(status: code)) }
+        for code: Int32 in 0...255 { #expect(!requiresShellRecovery(status: code)) }
+        for code: Int32 in [-9, -11] { #expect(requiresShellRecovery(status: code)) }
     }
 
     /// TERM-5.3 regression guard for commit `0a553d1` (ZMX-7.2).
