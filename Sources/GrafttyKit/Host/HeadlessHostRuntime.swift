@@ -7,6 +7,7 @@ import GrafttyProtocol
 @MainActor
 public final class HeadlessHostRuntime {
     public let configuration: HostConfiguration
+    var runnerUpdates: RunnerUpdateSettings?
     public let launcher: ZmxLauncher
     public internal(set) var state: AppState {
         didSet { onPanesChanged?() }
@@ -80,6 +81,7 @@ public final class HeadlessHostRuntime {
         self.devContainers = devContainers ?? DevContainerPreparer(profileDirectory: configuration.stateDirectory.appendingPathComponent("agent-profiles"))
         previewStore = RemoteOpenStore(previewDirectory: configuration.stateDirectory.appendingPathComponent("WorktreePreviews"))
         self.configuration = configuration
+        runnerUpdates = .container(state: configuration.stateDirectory)
         self.portScanner = portScanner ?? PortScanner()
         self.agentSetup = agentSetup ?? HostAgentSetup(configuration: configuration)
         launcher = ZmxLauncher(executable: configuration.zmxExecutable, zmxDir: configuration.zmxDirectory)

@@ -64,6 +64,15 @@ for _ in $(seq 1 100); do
 done
 [[ $found == 1 ]] || { echo "$output" >&2; exit 1; }
 [[ $output == */bin/graftty* && $output == */bin/zmx* ]] || { echo "$output" >&2; exit 1; }
+# A manual update must stay queued while the fixture pane is open.
+updates=/home/runner/.local/share/graftty/runner-updates
+docker exec "$name" touch "$updates/check-now"
+for _ in $(seq 1 30); do
+    if [[ $(docker exec "$name" cat "$updates/phase") == waiting ]]; then break; fi
+    sleep 0.5
+done
+[[ $(docker exec "$name" cat "$updates/phase") == waiting ]]
+docker exec "$name" rm "$updates/check-now"
 # Compare hashes without printing the private identity file.
 identity_before=$(docker exec "$name" sha256sum /home/runner/.local/share/graftty/Remote/host-identity.json)
 docker stop --time 10 "$name" >/dev/null

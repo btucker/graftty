@@ -2120,7 +2120,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIST-4.10** When building Linux zmx, the release scripts shall run its complete test suite in the same ReleaseSafe mode as the shipped executable, retaining runtime safety checks for large-history tests.
 
-**DIST-4.11** When packaging graftty-runner from a Linux archive, the build script shall select the archive architecture and send only the archive and image recipe to Docker, excluding checkout files and credentials.
+**DIST-4.11** When packaging graftty-runner from a Linux archive, the build script shall select the archive architecture and send only the archive, supervisor and image recipe to Docker, excluding checkout files and credentials.
 
 **DIST-4.12** When graftty-runner starts with a persistent home volume, the image shall serve as a non-root user without systemd, support terminal input and output, and retain its identity and repositories after container replacement.
 
@@ -2147,6 +2147,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **DIST-4.23** If the runner does not come online before the invite timeout, then the runner bootstrap script shall stop within that timeout even when an invite request never returns, and print the last runner error with the command that issues an invite later.
 
 **DIST-4.24** When a Linux installer unpacks a release, it shall reject absolute or parent paths, hardlinks, special files, setuid and setgid modes, and symlinks that resolve outside the unpack directory before running archive code.
+
+**DIST-4.25** When a container runner checks for updates, it shall install only a newer checksum-verified stable Linux bundle while idle and roll back if the replacement fails readiness checks.
 
 ## WEB — Web Access
 
@@ -5066,6 +5068,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-32.18** When a native Windows host negotiates SSH, the application shall obtain cryptographic randomness from a verified Windows system provider and fail closed if entropy generation fails.
 
+**REMOTE-32.19** When automatic WSLC updates are enabled, the updater shall replace an idle standard runner only on a changed stable image, reuse its home volume and attempt rollback if the replacement fails to restore the repository count or a previously available Tailcat listener.
+
 ### REMOTE-33.x
 
 **REMOTE-33.1** When the runner is built for Linux, the application shall carry a Tailcat byte stream between a server and a client peer in the runner process.
@@ -5177,6 +5181,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-33.57** When the user removes a saved host, the application shall disconnect it and delete its saved record, trust pin, saved Tailcat endpoint and cached snapshot.
 
 **REMOTE-33.58** When the Mac Devices pane lists a paired device, the application shall show the first eight fingerprint characters in its row and the full fingerprint in its details.
+
+**REMOTE-33.59** When a paired Mac sets automatic updates on a supported container runner, the runner shall persist the opt-in independently of manual update requests and report its current setting and version.
+
+**REMOTE-33.60** When the Mac receives a runner update capability, the Devices pane shall offer automatic updates and an immediate update check for that runner only.
 
 ### REMOTE-34.x
 

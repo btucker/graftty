@@ -38,6 +38,7 @@ jobs:
           ./scripts/windows/test-wsl-setup.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/windows/test-wsl-setup.ps1 -StartupOnly
+          ./scripts/windows/test-wslc-update.ps1
           exit $LASTEXITCODE
       - name: Verify Windows PowerShell compatibility
         if: runner.os == 'Windows'
@@ -45,6 +46,7 @@ jobs:
         run: |
           ./scripts/windows/test-wsl-setup.ps1
           ./scripts/windows/test-wsl-setup.ps1 -StartupOnly
+          ./scripts/windows/test-wslc-update.ps1
           exit $LASTEXITCODE
 
   terminal:
