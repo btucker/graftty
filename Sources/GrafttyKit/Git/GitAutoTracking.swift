@@ -305,6 +305,40 @@ public final class GitAutoTracking {
     /// applies report their conflicts on stdout, not stderr.
     struct GitFailure: Error {
         let output: String
+        var exitCode: Int32?
+    }
+
+    /// Quiet rev-parse uses status 1 for an absent ref. A timeout or
+    /// repository error gives us no assurance that it is safe to proceed.
+    private static func hasPendingOperation(_ git: GitCommand) async throws -> Bool {
+        for head in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
+            do {
+                _ = try await git(["rev-parse", "-q", "--verify", head])
+                return true
+            } catch let failure as GitFailure where failure.exitCode == 1 {
+                continue
+            }
+        }
+        return false
+    }
+
+    /// A lock can outlive a partially completed mutation. Poll the file
+    /// before starting Git and never replay a command to resolve contention.
+    private nonisolated static func waitForIndex(
+        at path: String, step: String, deadline: GitCommandDeadline
+    ) async throws -> Bool {
+        guard let directory = GitdirResolver.resolveGitDirectory(repoPath: path) else { return false }
+        let lock = directory + "/index.lock"
+        guard FileManager.default.fileExists(atPath: lock) else { return false }
+        let limit = ContinuousClock.now.advanced(by: min(.seconds(1), (try? deadline.remaining()) ?? .zero))
+        while FileManager.default.fileExists(atPath: lock) {
+            let remaining = ContinuousClock.now.duration(to: limit)
+            guard remaining > .zero else {
+                throw GitFailure(output: "\(step) did not start because index.lock is still present.")
+            }
+            try await Task.sleep(for: min(.milliseconds(50), remaining))
+        }
+        return true
     }
 
     /// One auto-track Git command, bounded by a shared budget.
@@ -315,21 +349,52 @@ public final class GitAutoTracking {
         _ operation: Operation,
         using executor: CLIExecutor?,
         stashTag: String = "graftty-auto-track-\(UUID().uuidString)",
-        timeout: Duration = .seconds(20)
+        makeDeadline: () -> GitCommandDeadline = { GitCommandDeadline(timeout: .seconds(20)) }
     ) async throws -> Bool {
         func budgeted(at path: String) -> GitCommand {
-            let deadline = GitCommandDeadline(timeout: timeout)
-            return { args in
-                let out = try await GitRunner.captureAll(args: args, at: path, timeout: deadline.remaining(),
+            let deadline = makeDeadline()
+            func stepName(_ args: [String]) -> String {
+                // Only the verb and stash subcommand are fixed literals.
+                // Never include ref names, stash messages or Git configuration.
+                return "git " + args.prefix(args.first == "stash" ? 2 : 1).joined(separator: " ")
+            }
+            func run(_ args: [String]) async throws -> String {
+                let step = stepName(args)
+                let out: CLIOutput
+                do {
+                    out = try await GitRunner.captureAll(args: args, at: path, timeout: deadline.remaining(),
                                                          allowSSH: args.first == "pull", using: executor)
+                } catch let error as CLIError {
+                    throw GitFailure(output: "\(step) failed. \(describe(error))")
+                }
                 guard out.exitCode == 0 else {
-                    let output = [out.stderr, out.stdout]
+                    let output = ["\(step) exited with status \(out.exitCode).", out.stderr, out.stdout]
                         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                         .filter { !$0.isEmpty }
                         .joined(separator: "\n")
-                    throw GitFailure(output: output.isEmpty ? "Git exited with status \(out.exitCode)." : output)
+                    throw GitFailure(output: output, exitCode: out.exitCode)
                 }
                 return out.stdout
+            }
+            return { args in
+                let applying = args.starts(with: ["stash", "apply"])
+                if case .pull(_, let branch) = operation,
+                   applying || args.first == "pull" || args.starts(with: ["stash", "push"]) {
+                    let step = stepName(args)
+                    let waited = try await waitForIndex(at: path, step: step, deadline: deadline)
+                    // The lock owner may have switched branches, including
+                    // during a failed pull before we began restoring changes.
+                    if waited || applying || args.first == "pull" {
+                        let current = try await run(["branch", "--show-current"])
+                        guard current.trimmingCharacters(in: .whitespacesAndNewlines) == branch else {
+                            throw GitFailure(output: "\(step) stopped because the checkout branch changed.")
+                        }
+                    }
+                    if waited, try await hasPendingOperation(run) {
+                        throw GitFailure(output: "\(step) stopped because a Git operation is in progress.")
+                    }
+                }
+                return try await run(args)
             }
         }
 
@@ -341,9 +406,7 @@ public final class GitAutoTracking {
                 .trimmingCharacters(in: .whitespacesAndNewlines) == branch else { return false }
             // Stashing would discard a merge, cherry-pick, or revert that is
             // waiting to be committed.
-            for head in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
-                if (try? await git(["rev-parse", "-q", "--verify", head])) != nil { return false }
-            }
+            if try await hasPendingOperation(git) { return false }
             try await pullPreservingChanges(branch: branch, tag: stashTag, git: git, restoring: { budgeted(at: path) })
         case .merge(let path, let branch):
             let git = budgeted(at: path)
@@ -386,37 +449,30 @@ public final class GitAutoTracking {
                 \(describe(error))
                 """)
         }
+        var pullFailure: String?
         do {
             // An explicit merge keeps unpushed main-checkout commits from
             // stopping the pull when no pull.rebase preference is set.
             _ = try await git(["pull", "--no-edit", "--no-rebase", "--", "origin", "refs/heads/\(branch)"])
         } catch {
+            pullFailure = describe(error)
+        }
+        if let stash {
             let restore = restoring()
-            // A conflicted merge needs resolving before the changes return.
-            let merging = (try? await restore(["rev-parse", "-q", "--verify", "MERGE_HEAD"])) != nil
-            let remaining = merging ? stash.map { .unapplied(commit: $0) } : await reapply(stash, git: restore)
-            throw PullHandoffError(stash: remaining, detail: describe(error))
+            do {
+                if let pullFailure, try await hasPendingOperation(restore) {
+                    throw PullHandoffError(stash: .unapplied(commit: stash), detail: pullFailure)
+                }
+                try await apply(stash, git: restore)
+            } catch let handoff as PullHandoffError {
+                throw handoff
+            } catch {
+                let detail = [pullFailure, describe(error)].compactMap { $0 }.joined(separator: "\n")
+                throw PullHandoffError(stash: .conflicted(commit: stash), detail: detail)
+            }
+            try? await drop(stash, git: restore)
         }
-        guard let stash else { return }
-        let restore = restoring()
-        do {
-            try await apply(stash, git: restore)
-        } catch {
-            throw PullHandoffError(stash: .conflicted(commit: stash), detail: describe(error))
-        }
-        try? await drop(stash, git: restore)
-    }
-
-    /// Returns the stash still holding changes, or nil once restored.
-    private static func reapply(_ stash: String?, git: GitCommand) async -> Handoff.Stash? {
-        guard let stash else { return nil }
-        do {
-            try await apply(stash, git: git)
-        } catch {
-            return .conflicted(commit: stash)
-        }
-        try? await drop(stash, git: git)
-        return nil
+        if let pullFailure { throw PullHandoffError(stash: nil, detail: pullFailure) }
     }
 
     /// Keeps staged changes staged when the stashed index still applies.
@@ -428,7 +484,12 @@ public final class GitAutoTracking {
         do {
             _ = try await git(["stash", "apply", "--index", stash])
         } catch {
-            guard let before, (try? await git(["status", "--porcelain"])) == before else { throw error }
+            // No fallback after a timeout, a blocked preflight or a lock
+            // error. Plain apply is only for an incompatible staged index.
+            // CLIRunner forces LC_ALL=C for Git diagnostics.
+            guard let failure = error as? GitFailure, failure.exitCode != nil,
+                  failure.output.contains("Try without --index"), !failure.output.contains("index.lock"),
+                  let before, (try? await git(["status", "--porcelain"])) == before else { throw error }
             _ = try await git(["stash", "apply", stash])
         }
     }
@@ -458,9 +519,14 @@ public final class GitAutoTracking {
 
     static func describe(_ error: Error) -> String {
         if let failure = error as? GitFailure, !failure.output.isEmpty { return failure.output }
-        if case .nonZeroExit(_, _, let stderr) = error as? CLIError {
-            let trimmed = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
+        // The executor's command and launch message can include argv.
+        if let error = error as? CLIError {
+            switch error {
+            case .notFound: return "Git was not found."
+            case .launchFailed: return "Git could not start."
+            case .timedOut(_, let seconds): return "Git timed out after \(seconds) seconds."
+            case .nonZeroExit(_, let code, let stderr): return "Git exited with status \(code). \(stderr)"
+            }
         }
         return String(describing: error)
     }
