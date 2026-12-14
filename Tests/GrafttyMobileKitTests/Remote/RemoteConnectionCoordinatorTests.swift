@@ -1202,27 +1202,26 @@ struct RemoteConnectionCoordinatorTests {
         defer { Task { await secondCoord.invalidateAll() } }
         #expect(secondCoord.cachedPresentation(for: host) == pres2)
 
-        // 2. Immediate worktreeUpdates retry wake when a connection registers:
-        //    Even with a 10s retry delay, registering a connection wakes the sleeping loop in <1s.
-        secondCoord.worktreeUpdateRetryDelayForTesting = Duration.seconds(10)
+        // Park the fallback retry on a clock that never advances. Only the
+        // connection registration can wake this subscription to deliver a snapshot.
+        let retryClock = VirtualClock()
+        secondCoord.worktreeRetryClock = retryClock
         allowDial.set(false)
         let updates = secondCoord.worktreeUpdates(for: host, wake: .never)
         var iterator = updates.makeAsyncIterator()
-        // First quiet dial fails -> yields .unavailable and enters the 10s retry wait.
         let firstUpdate = await iterator.next()
-        #expect(firstUpdate == .unavailable)
+        try #require(firstUpdate == .unavailable)
+        try await RemoteConnectionTestSupport.pollUntil(timeout: .seconds(10), stage: "retry parked") {
+            retryClock.pendingSleepCount == 1
+        }
 
         // Now allow dialing and wake via connection(for: host, wake: .now).
         allowDial.set(true)
-        let wakeStart = ContinuousClock.now
-        let conn = await secondCoord.connection(for: host, wake: .now)
-        #expect(conn != nil)
+        _ = try #require(await secondCoord.connection(for: host, wake: .now))
         let secondUpdate = await iterator.next()
-        let elapsed = wakeStart.duration(to: .now)
-        if case .frame(.snapshot) = secondUpdate {
-            #expect(elapsed < Duration.seconds(3), "retry loop should wake immediately on registration, not wait 10s (took \(elapsed))")
-        } else {
-            Issue.record("expected live snapshot immediately after registration, got \(String(describing: secondUpdate))")
+        guard case .frame(.snapshot) = secondUpdate else {
+            Issue.record("expected live snapshot after registration, got \(String(describing: secondUpdate))")
+            return
         }
 
         // 3. MultiHostFeed.wake(host) returns live without 200ms polling or 1s retry sleep.
