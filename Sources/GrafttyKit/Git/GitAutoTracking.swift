@@ -31,7 +31,7 @@ public final class GitAutoTracking {
     }
 
     public typealias ReadSnapshot = @MainActor (RepoEntry) async -> Snapshot?
-    /// False means the checkout was ineligible and no mutation was attempted.
+    /// False means the checkout was ineligible and there is no work to recover.
     public typealias Perform = @MainActor (Operation) async throws -> Bool
 
     /// @spec GIT-6.10
@@ -39,7 +39,7 @@ public final class GitAutoTracking {
     /// in the main checkout can leave stashed changes to recover.
     public struct Handoff: Equatable, Sendable {
         public enum Stash: Equatable, Sendable {
-            /// The pull stopped mid-merge before the changes were reapplied.
+            /// The checkout needs attention before the saved changes can be applied.
             case unapplied(commit: String)
             /// Reapplying failed, possibly after restoring part of the changes;
             /// the entry is kept.
@@ -322,10 +322,18 @@ public final class GitAutoTracking {
         return false
     }
 
+    /// Only a preflight check may signal this. Once Git starts, a failure
+    /// can mean partial changes and must still be handed off.
+    private struct IneligibleCheckout: Error {
+        let detail: String
+    }
+
+    typealias IndexSleep = @Sendable (Duration) async throws -> Void
+
     /// A lock can outlive a partially completed mutation. Poll the file
     /// before starting Git and never replay a command to resolve contention.
     private nonisolated static func waitForIndex(
-        at path: String, step: String, deadline: GitCommandDeadline
+        at path: String, step: String, deadline: GitCommandDeadline, sleep: IndexSleep
     ) async throws -> Bool {
         guard let directory = GitdirResolver.resolveGitDirectory(repoPath: path) else { return false }
         let lock = directory + "/index.lock"
@@ -336,7 +344,7 @@ public final class GitAutoTracking {
             guard remaining > .zero else {
                 throw GitFailure(output: "\(step) did not start because index.lock is still present.")
             }
-            try await Task.sleep(for: min(.milliseconds(50), remaining))
+            try await sleep(min(.milliseconds(50), remaining))
         }
         return true
     }
@@ -349,6 +357,7 @@ public final class GitAutoTracking {
         _ operation: Operation,
         using executor: CLIExecutor?,
         stashTag: String = "graftty-auto-track-\(UUID().uuidString)",
+        sleepForIndex: @escaping IndexSleep = { try await Task.sleep(for: $0) },
         makeDeadline: () -> GitCommandDeadline = { GitCommandDeadline(timeout: .seconds(20)) }
     ) async throws -> Bool {
         func budgeted(at path: String) -> GitCommand {
@@ -381,17 +390,17 @@ public final class GitAutoTracking {
                 if case .pull(_, let branch) = operation,
                    applying || args.first == "pull" || args.starts(with: ["stash", "push"]) {
                     let step = stepName(args)
-                    let waited = try await waitForIndex(at: path, step: step, deadline: deadline)
+                    let waited = try await waitForIndex(at: path, step: step, deadline: deadline, sleep: sleepForIndex)
                     // The lock owner may have switched branches, including
                     // during a failed pull before we began restoring changes.
                     if waited || applying || args.first == "pull" {
                         let current = try await run(["branch", "--show-current"])
                         guard current.trimmingCharacters(in: .whitespacesAndNewlines) == branch else {
-                            throw GitFailure(output: "\(step) stopped because the checkout branch changed.")
+                            throw IneligibleCheckout(detail: "\(step) stopped because the checkout branch changed.")
                         }
                     }
                     if waited, try await hasPendingOperation(run) {
-                        throw GitFailure(output: "\(step) stopped because a Git operation is in progress.")
+                        throw IneligibleCheckout(detail: "\(step) stopped because a Git operation is in progress.")
                     }
                 }
                 return try await run(args)
@@ -407,7 +416,7 @@ public final class GitAutoTracking {
             // Stashing would discard a merge, cherry-pick, or revert that is
             // waiting to be committed.
             if try await hasPendingOperation(git) { return false }
-            try await pullPreservingChanges(branch: branch, tag: stashTag, git: git, restoring: { budgeted(at: path) })
+            return try await pullPreservingChanges(branch: branch, tag: stashTag, git: git, restoring: { budgeted(at: path) })
         case .merge(let path, let branch):
             let git = budgeted(at: path)
             // Never merge into a detached HEAD or the default branch after a
@@ -429,9 +438,11 @@ public final class GitAutoTracking {
         tag: String,
         git: GitCommand,
         restoring: () -> GitCommand
-    ) async throws {
+    ) async throws -> Bool {
         do {
             _ = try await git(["stash", "push", "--include-untracked", "-m", tag])
+        } catch is IneligibleCheckout {
+            return false
         } catch {
             // Git stores the entry before resetting and cleaning the tree, so
             // a push that fails or times out late may hold some changes only
@@ -454,6 +465,9 @@ public final class GitAutoTracking {
             // An explicit merge keeps unpushed main-checkout commits from
             // stopping the pull when no pull.rebase preference is set.
             _ = try await git(["pull", "--no-edit", "--no-rebase", "--", "origin", "refs/heads/\(branch)"])
+        } catch let change as IneligibleCheckout {
+            guard let stash else { return false }
+            throw PullHandoffError(stash: .unapplied(commit: stash), detail: change.detail)
         } catch {
             pullFailure = describe(error)
         }
@@ -467,12 +481,15 @@ public final class GitAutoTracking {
             } catch let handoff as PullHandoffError {
                 throw handoff
             } catch {
-                let detail = [pullFailure, describe(error)].compactMap { $0 }.joined(separator: "\n")
-                throw PullHandoffError(stash: .conflicted(commit: stash), detail: detail)
+                let change = error as? IneligibleCheckout
+                let detail = [pullFailure, change?.detail ?? describe(error)].compactMap { $0 }.joined(separator: "\n")
+                let saved: Handoff.Stash = change == nil ? .conflicted(commit: stash) : .unapplied(commit: stash)
+                throw PullHandoffError(stash: saved, detail: detail)
             }
             try? await drop(stash, git: restore)
         }
         if let pullFailure { throw PullHandoffError(stash: nil, detail: pullFailure) }
+        return true
     }
 
     /// Keeps staged changes staged when the stashed index still applies.

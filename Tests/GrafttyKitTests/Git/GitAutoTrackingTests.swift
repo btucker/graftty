@@ -560,10 +560,10 @@ struct GitAutoTrackingTests {
         // deadline reached each command without relying on scheduler timing.
         var budget = 0
         do {
-            try await GitAutoTracking.perform(.pull(path: "/repo", branch: "main"), using: fake, stashTag: tag) {
+            try await GitAutoTracking.perform(.pull(path: "/repo", branch: "main"), using: fake, stashTag: tag, makeDeadline: {
                 budget += 60
                 return GitCommandDeadline(timeout: .seconds(budget))
-            }
+            })
             Issue.record("A timed-out pull must hand off its error")
         } catch let error as GitAutoTracking.PullHandoffError {
             #expect(error.stash == nil)
@@ -627,6 +627,113 @@ struct GitAutoTrackingTests {
         #expect(try Data(contentsOf: lock) == Data("owner".utf8))
     }
 
+    /// Simulate another Git command taking the lock between two steps.
+    private struct LockingExecutor: CLIExecutor {
+        let fake: FakeCLIExecutor
+        let lock: URL
+        let after: [String]
+
+        func run(command: String, args: [String], at directory: String) async throws -> CLIOutput {
+            try await fake.run(command: command, args: args, at: directory)
+        }
+
+        func capture(command: String, args: [String], at directory: String) async throws -> CLIOutput {
+            let output = try await fake.capture(command: command, args: args, at: directory)
+            if gitCommandArguments(args).starts(with: after) {
+                try Data().write(to: lock)
+            }
+            return output
+        }
+    }
+
+    enum LockStage: CaseIterable, Sendable {
+        case beforeStash, cleanPull, stashedPull, restore
+        var hasStash: Bool { self == .stashedPull || self == .restore }
+    }
+
+    @Test("@spec GIT-6.18: If the checkout changes branch or starts a pending Git operation during an index lock wait before a pull and no changes were stashed, then Auto-Track Remote shall skip the checkout without a handoff, notice or recorded attempt and retry the same target when eligible.", arguments: LockStage.allCases, [true, false])
+    func eligibilityChangesDuringLockWait(stage: LockStage, switchBranch: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let metadata = root.appendingPathComponent(".git")
+        try FileManager.default.createDirectory(at: metadata, withIntermediateDirectories: true)
+        let lock = metadata.appendingPathComponent("index.lock")
+        let fake = FakeCLIExecutor()
+        let branch = ["branch", "--show-current"]
+        let push = ["stash", "push", "--include-untracked", "-m", "test"]
+        let pull = ["pull", "--no-edit", "--no-rebase", "--", "origin", "refs/heads/main"]
+        let commit = String(repeating: "a", count: 40)
+        stubNoPendingOperation(fake)
+        fake.stub(command: "git", args: branch, output: .init(stdout: "main", stderr: "", exitCode: 0))
+        fake.stub(command: "git", args: push, output: .init(stdout: "", stderr: "", exitCode: 0))
+        fake.stub(command: "git", args: ["stash", "list", "--format=%H %gs"],
+                  output: .init(stdout: stage.hasStash ? "\(commit) On main: test" : "", stderr: "", exitCode: 0))
+        fake.stub(command: "git", args: pull, output: .init(stdout: "", stderr: "", exitCode: stage == .restore ? 128 : 0))
+        if stage == .beforeStash { try Data().write(to: lock) }
+
+        var home = WorktreeEntry(path: root.path, branch: "main")
+        home.autoTrackEnabled = true
+        let repo = RepoEntry(path: root.path, displayName: "Repo", worktrees: [home], defaultBranchHint: "main")
+        var repos = [repo]
+        let inbox = TeamInbox(rootDirectory: root.appendingPathComponent("inbox"))
+        let dispatcher = TeamEventDispatcher(inbox: inbox, preferencesProvider: { TeamEventRoutingPreferences() },
+                                             templateProvider: { "" })
+        var handoffs: [GitAutoTracking.Handoff] = []
+        var attempts: [String] = []
+        var recorded: [String] = []
+        var first = true
+        let tracker = GitAutoTracking(readSnapshot: { _ in
+            .init(branch: "main", localCommit: "local", remoteCommit: "remote")
+        }, perform: { operation in
+            let executor: CLIExecutor = first && stage != .beforeStash
+                ? LockingExecutor(fake: fake, lock: lock, after: stage == .restore ? ["pull"] : ["stash", "list"])
+                : fake
+            return try await GitAutoTracking.perform(operation, using: executor, stashTag: "test", sleepForIndex: { _ in
+                if switchBranch {
+                    fake.stub(command: "git", args: branch, output: .init(stdout: "feature", stderr: "", exitCode: 0))
+                } else {
+                    fake.stub(command: "git", args: ["rev-parse", "-q", "--verify", "MERGE_HEAD"],
+                              output: .init(stdout: commit, stderr: "", exitCode: 0))
+                }
+                try FileManager.default.removeItem(at: lock)
+            })
+        })
+        func refresh() async {
+            await tracker.refresh(repoPath: root.path, getRepo: { repo }, recordAttempt: { _, target in
+                recorded.append(target.commit)
+            }, onAttempt: { attempts.append($0) }, onHandoff: { handoff in
+                handoffs.append(handoff)
+                GitAutoTracking.deliver(handoff, via: dispatcher, in: &repos, at: Date())
+            })
+        }
+        await refresh()
+        #expect(!FileManager.default.fileExists(atPath: lock.path))
+        #expect(fake.invocations.filter { $0.args == pull }.count == (stage == .restore ? 1 : 0))
+        #expect(!fake.invocations.contains { $0.args.starts(with: ["stash", "apply"]) || $0.args.starts(with: ["stash", "drop"]) })
+        let messages = try inbox.messages(teamID: TeamLookup.id(forRepoPath: repo.path))
+        if stage.hasStash {
+            #expect(messages.count == 1)
+            #expect(repos[0].worktrees[0].attention != nil)
+            if stage == .restore { #expect(handoffs.first?.detail.contains("git pull exited with status 128") == true) }
+            #expect(handoffs.map(\.stash) == [.unapplied(commit: commit)])
+            #expect(recorded == ["remote"])
+            return
+        }
+        if stage == .beforeStash { #expect(!fake.invocations.contains { $0.args == push }) }
+        #expect(handoffs.isEmpty)
+        #expect(messages.isEmpty)
+        #expect(repos[0].worktrees[0].attention == nil)
+        #expect(attempts.isEmpty)
+        #expect(recorded.isEmpty)
+        first = false
+        stubNoPendingOperation(fake)
+        fake.stub(command: "git", args: branch, output: .init(stdout: "main", stderr: "", exitCode: 0))
+        await refresh()
+        #expect(fake.invocations.filter { $0.args == pull }.count == 1)
+        #expect(recorded == ["remote"])
+        #expect(handoffs.isEmpty)
+    }
+
     @Test("@spec GIT-6.17: If the checkout index is locked before an Auto-Track Remote mutation, then the application shall wait briefly within the command deadline and leave a persistent lock untouched without replaying the mutation.", arguments: [true, false])
     func lockedDirtyCheckout(transient: Bool) async throws {
         let (root, clone, _) = try await makeClonedRepoOffMain()
@@ -637,14 +744,13 @@ struct GitAutoTrackingTests {
             """, at: clone) == 0)
         let lock = clone.appendingPathComponent(".git/index.lock")
         try Data("owner".utf8).write(to: lock)
-        let owner = Task {
+        let run = try await runRealTracker(at: clone, sleepForIndex: { duration in
             if transient {
-                try await Task.sleep(for: .milliseconds(350))
                 try FileManager.default.removeItem(at: lock)
+            } else {
+                try await Task.sleep(for: duration)
             }
-        }
-        let run = try await runRealTracker(at: clone)
-        try await owner.value
+        })
         if transient {
             #expect(run.handoffs.isEmpty)
             #expect(run.after.localCommit == run.before.remoteCommit)
@@ -761,7 +867,9 @@ struct GitAutoTrackingTests {
         let handoffs: [GitAutoTracking.Handoff]
     }
 
-    private func runRealTracker(at clone: URL) async throws -> RealTrackerRun {
+    private func runRealTracker(
+        at clone: URL, sleepForIndex: @escaping GitAutoTracking.IndexSleep = { try await Task.sleep(for: $0) }
+    ) async throws -> RealTrackerRun {
         let executor = CLIRunner()
         var home = WorktreeEntry(path: clone.path, branch: "main")
         home.autoTrackEnabled = true
@@ -769,7 +877,7 @@ struct GitAutoTrackingTests {
         let before = try #require(await GitAutoTracking.readSnapshot(repo, using: executor))
         var handoffs: [GitAutoTracking.Handoff] = []
         let tracker = GitAutoTracking(readSnapshot: { await GitAutoTracking.readSnapshot($0, using: executor) },
-                                      perform: { try await GitAutoTracking.perform($0, using: executor) })
+                                      perform: { try await GitAutoTracking.perform($0, using: executor, sleepForIndex: sleepForIndex) })
         await tracker.refresh(repoPath: repo.path, getRepo: { repo }, onAttempt: { _ in },
                               onHandoff: { handoffs.append($0) })
         let after = try #require(await GitAutoTracking.readSnapshot(repo, using: executor))

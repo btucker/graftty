@@ -299,6 +299,7 @@ struct TeamEventDispatcherTests {
         #expect(messages.count == 1)
         #expect(message.kind == "auto_track_handoff")
         #expect(message.to.worktree == "/repo")
+        #expect(message.body.contains("confirm that `main` is checked out"))
         #expect(message.body.contains("git stash apply \(commit)"))
         #expect(message.body.contains("git stash drop stash@{<index>}"))
         #expect(message.body.contains("CONFLICT (content): Merge conflict in file.txt"))
@@ -318,6 +319,7 @@ struct TeamEventDispatcherTests {
         guard case let .event(_, _, body) = event else { throw CancellationError() }
         // A clean checkout can still stop mid-merge; pulling again would fail.
         #expect(body.contains("If it left a merge in progress, finish or abort it"))
+        #expect(body.contains("confirm that `main` is checked out"))
         #expect(!body.contains("still in the working tree"))
     }
 

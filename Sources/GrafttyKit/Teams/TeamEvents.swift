@@ -138,13 +138,13 @@ public enum TeamChannelEvents {
         let steps: String
         switch handoff.stash {
         case .unapplied(let commit):
-            steps = "Your uncommitted changes are saved in stash commit \(commit). Finish or abort the merge in progress, run `git stash apply \(commit)`, resolve any conflicts, \(drop)"
+            steps = "Your uncommitted changes are saved in stash commit \(commit). If the pull stopped mid-merge, finish or abort that merge first. Then run `git stash apply \(commit)`, resolve any conflicts, \(drop)"
         case .conflicted(let commit):
             // A failed apply may have restored only part of the entry, so the
             // agent checks it before dropping.
             steps = "Your uncommitted changes from stash commit \(commit) did not reapply cleanly, so that entry still holds them. Resolve any conflict markers, compare the working tree with `git stash show --include-untracked -p \(commit)` and restore anything missing, \(drop)"
         case nil:
-            steps = "Resolve what Git reported below. If it left a merge in progress, finish or abort it; otherwise pull again with `git pull --no-rebase origin \(handoff.branch)`."
+            steps = "Resolve what Git reported below. If it left a merge in progress, finish or abort it. Otherwise, verify that the pull is still needed before retrying on `\(handoff.branch)`."
         }
         var attrs = ["worktree": handoff.path, "branch": handoff.branch]
         if let commit = handoff.stashCommit { attrs["stash"] = commit }
@@ -152,7 +152,9 @@ public enum TeamChannelEvents {
             type: EventType.autoTrackHandoff,
             attrs: attrs,
             body: """
-            Auto-Track Remote could not finish pulling origin/\(handoff.branch) into this checkout. \(steps)
+            Auto-Track Remote could not finish pulling origin/\(handoff.branch) into this checkout. \
+            Run `git status` and confirm that `\(handoff.branch)` is checked out before taking any recovery steps. \
+            Stop if the branch differs or an unrelated Git operation is in progress. \(steps)
 
             Git reported:
             \(handoff.detail)
