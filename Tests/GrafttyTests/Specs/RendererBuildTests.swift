@@ -13,26 +13,36 @@ struct RendererBuildTests {
         try run(["python3", "-B", "scripts/ghostty-paging/test-renderer-identity.py"])
     }
 
-    @Test("@spec DIST-1.10: When Xcode Cloud clones the repository for GrafttyMobile, its post-clone script shall prepare SwiftNIO SSH and libghostty for iOS before Xcode resolves the package.")
-    func xcodeCloudPreparesNativeDependencies() throws {
+    @Test("@spec DIST-1.10: When Xcode Cloud clones the repository for GrafttyMobile, its post-clone script shall install Go if needed and prepare SwiftNIO SSH, libghostty, and Tailcat for iOS before Xcode resolves the package.", arguments: [false, true])
+    func xcodeCloudPreparesNativeDependencies(goInstalled: Bool) throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let clone = FileManager.default.temporaryDirectory.appendingPathComponent("xcode-cloud-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: clone) }
-        try FileManager.default.createDirectory(at: clone.appendingPathComponent("scripts"), withIntermediateDirectories: true)
+        let scripts = clone.appendingPathComponent("scripts")
+        try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
         let log = clone.appendingPathComponent("calls.log")
-        let deps = clone.appendingPathComponent("scripts/deps")
-        try "#!/bin/sh\necho \"$*\" >> \"\(log.path)\"\n".write(to: deps, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: deps.path)
+        for command in goInstalled ? ["deps", "brew", "go"] : ["deps", "brew"] {
+            let stub = scripts.appendingPathComponent(command)
+            try "#!/bin/sh\necho \"\(command) $*\" >> \"\(log.path)\"\n".write(to: stub, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+        }
 
         let process = Process()
         process.executableURL = root.appendingPathComponent("Apps/GrafttyMobile/ci_scripts/ci_post_clone.sh")
-        process.environment = ["CI_PRIMARY_REPOSITORY_PATH": clone.path, "PATH": "/usr/bin:/bin"]
+        process.environment = ["CI_PRIMARY_REPOSITORY_PATH": clone.path, "PATH": scripts.path]
         try process.run()
         process.waitUntilExit()
         #expect(process.terminationStatus == 0)
-        #expect(try String(contentsOf: log, encoding: .utf8) == "prepare ssh\nprepare ghostty --platforms ios\n")
+        let calls = try String(contentsOf: log, encoding: .utf8)
+        let setup = goInstalled ? "" : "brew install go\n"
+        #expect(calls == setup + """
+        deps prepare ssh
+        deps prepare ghostty --platforms ios
+        deps prepare tailcat --platforms ios
+
+        """)
     }
 
     private func run(_ arguments: [String]) throws {
