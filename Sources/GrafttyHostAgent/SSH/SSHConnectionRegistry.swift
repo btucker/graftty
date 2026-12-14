@@ -1,3 +1,4 @@
+import GrafttyKit
 import GrafttyProtocol
 
 /// Maps an authenticated `RemoteDeviceID` to a closable live SSH connection.
@@ -27,7 +28,30 @@ public actor SSHConnectionRegistry {
     private var entries: [RemoteDeviceID: Entry] = [:]
     private var nextTokenValue: UInt64 = 0
 
-    public init() {}
+    // Retain the grant after disconnect so a later edit also evicts a parked stream.
+    private var observedGrants: [RemoteDeviceID: TrustedPeer] = [:]
+    private let monitoredStore: TrustedPeerStore?
+
+    public init(monitoredStore: TrustedPeerStore? = nil) {
+        self.monitoredStore = monitoredStore
+    }
+
+    /// The direct transport also rechecks its authenticated peer after registration.
+    /// Capture the grant here so the runner can detect changes between polling ticks.
+    public func closeUnauthorizedTransports() async {
+        guard let monitoredStore, !observedGrants.isEmpty else { return }
+        let current = (try? monitoredStore.list()) ?? []
+        let currentByID = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for (deviceID, grant) in observedGrants {
+            guard observedGrants[deviceID] == grant,
+                  !Self.sameGrant(grant, currentByID[deviceID]) else { continue }
+            await revoke(deviceID: deviceID)
+        }
+    }
+
+    private static func sameGrant(_ peer: TrustedPeer, _ other: TrustedPeer?) -> Bool {
+        peer.publicKey == other?.publicKey && peer.kind == other?.kind && peer.capabilities == other?.capabilities
+    }
 
     /// Register the peer's connection with a close action (the agent passes
     /// a closure that closes the SSH parent channel / transport). Replacing
@@ -61,9 +85,21 @@ public actor SSHConnectionRegistry {
         let token = RegistrationToken(rawValue: nextTokenValue)
         nextTokenValue += 1
         entries[deviceID] = Entry(token: token, close: close)
+        var replacedGrant = false
+        if let monitoredStore {
+            guard let grant = try? monitoredStore.get(id: deviceID) else {
+                await revoke(deviceID: deviceID)
+                if let previous { await previous.close() }
+                return token
+            }
+            if let old = observedGrants.updateValue(grant, forKey: deviceID) {
+                replacedGrant = !Self.sameGrant(old, grant)
+            }
+        }
         if let previous {
             await previous.close()
         }
+        if replacedGrant { await TerminalWarmSessionStore.shared.evict(deviceID: deviceID) }
         return token
     }
 
@@ -83,9 +119,9 @@ public actor SSHConnectionRegistry {
     /// whatever connection is CURRENTLY registered, not a specific
     /// generation of it.
     public func revoke(deviceID: RemoteDeviceID) async {
+        observedGrants[deviceID] = nil
+        if let entry = entries.removeValue(forKey: deviceID) { await entry.close() }
         await TerminalWarmSessionStore.shared.evict(deviceID: deviceID)
-        guard let entry = entries.removeValue(forKey: deviceID) else { return }
-        await entry.close()
     }
 
     public var count: Int { entries.count }

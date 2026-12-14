@@ -10,9 +10,9 @@ import NIOSSH
 import Testing
 
 struct TeamChannelHandlerTests {
-    @Test("@spec TEAM-14.23: When a peer opens the team subsystem, the application shall admit the channel only when team messaging is configured and the authenticated peer is an allowed Mac.")
-    func admission() async throws {
-        for allowed in [false, true] {
+    @Test("@spec TEAM-14.23: When a peer opens the team subsystem, the application shall require a currently paired computer with terminal and worktree management permissions.", arguments: [SSHChannelTypeNames.team, SSHChannelTypeNames.teamV2])
+    func admission(subsystem: String) async throws {
+        for (allowed, management) in [(true, false), (false, true), (true, true)] {
             let box = TeamHostTestBox()
             let channel = NIOAsyncTestingChannel()
             let dispatcher = SubsystemDispatcher(
@@ -22,14 +22,15 @@ struct TeamChannelHandlerTests {
                 ownershipStore: SessionDisplayOwnershipStore(),
                 ownershipBroadcaster: DisplayOwnershipBroadcaster(),
                 deviceIDProvider: { RemoteDeviceID(value: "paired-mac") },
+                worktreeManagementAllowed: { management },
                 teamHandler: { _, payload in payload },
                 teamOnConnect: { _, session in await box.register(session) },
                 teamAllowed: { allowed }
             )
             try await channel.pipeline.addHandler(dispatcher).get()
             try await channel.connect(to: .init(unixDomainSocketPath: "/tmp/team-channel-test")).get()
-            channel.pipeline.fireUserInboundEventTriggered(SSHChannelRequestEvent.SubsystemRequest(subsystem: SSHChannelTypeNames.team, wantReply: false))
-            if allowed {
+            channel.pipeline.fireUserInboundEventTriggered(SSHChannelRequestEvent.SubsystemRequest(subsystem: subsystem, wantReply: false))
+            if allowed && management {
                 try await wait(channel) { await box.session != nil }
                 #expect(channel.isActive)
             } else {
