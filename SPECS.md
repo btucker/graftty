@@ -1312,6 +1312,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-6.15** If Auto-Track Default Branch fails to merge into a linked worktree, then the application shall leave Git’s resulting state intact, send one auto_track_handoff inbox message with the default branch and Git’s output to that worktree’s agent, and raise a sidebar notice on that worktree unless it would replace an unanswered agent prompt.
 
+**GIT-6.16** When a Git step fails during Auto-Track Remote, the application shall identify the step in the handoff and include its exit status and both output streams when available, without echoing the argument list.
+
+**GIT-6.17** If the checkout index is locked before an Auto-Track Remote mutation, then the application shall wait briefly within the command deadline and leave a persistent lock untouched without replaying the mutation.
+
+**GIT-6.18** If the checkout changes branch or starts a pending Git operation during an index lock wait before a pull and no changes were stashed, then Auto-Track Remote shall skip the checkout without a handoff, notice or recorded attempt and retry the same target when eligible.
+
+**GIT-6.19** If an index lock prevents stash restoration from starting, then Auto-Track Remote shall report the stash as unapplied and include the lock diagnostic and the command to apply that commit.
+
 ## ATTN — Attention Notification System
 
 ### ATTN-1.x — CLI Tool
