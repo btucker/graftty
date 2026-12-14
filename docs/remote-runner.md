@@ -155,10 +155,10 @@ and email to the destination repository. Linked worktrees inherit that
 identity. A source field with no configured value leaves the destination value in place.
 
 Choose a configuration source to install its user skills and plugins for Claude,
-Codex, or Antigravity. OpenSSH runner setup also copies configuration for each
+Codex, or Antigravity. OpenSSH runner setup and **Update Runner…** can also copy configuration for each
 selected tool. Setup copies skills from each provider's native user directories.
 Antigravity skills referenced only through a personal discovery manifest are outside
-this copy. Graftty keeps any differing destination skill in place and reports the collision.
+this copy. By default, Graftty keeps any differing destination skill in place and reports the collision; enable **Overwrite changed skills** (or choose **Overwrite Changed Skills** in the skipped-skills notice) to replace changed destination skills with the local version while preserving unrelated skills.
 Plugins that are disabled on the source stay disabled on the destination. The host uses each provider’s CLI and verifies its installed
 inventory. For directory-only plugins, Graftty copies the plugin package into a
 private directory. Setup lists plugins it could not install. Existing plugins on
@@ -182,9 +182,11 @@ Later worktrees reuse the checkout. Update a container by replacing its image.
 
 ### Move conversations with a worktree
 
-In **Add Worktree**, choose the destination host, then **Move a worktree with its
-conversations…**. Choose the source checkout and worktree. For a first checkout,
-choose **Copy from** in project setup to see the same action. **Set Up Project**
+Right-click a worktree in the Mac sidebar (or touch and hold it on mobile) and
+choose **Move Worktree to** to move that worktree and its conversations to
+another paired host, or to set up the project on a host that does not have it
+yet. You can also choose **Move a worktree with its conversations…** inside
+**Add Worktree** or **Copy from** in project setup. **Set Up Project**
 is still available for a Git-only copy. On mobile, both hosts must be directly
 paired with the device.
 

@@ -33,6 +33,7 @@ public final class ProjectSetupSessions {
         var profileInfo: ClaudeProfileInfo?
         var profileRepository: UUID?
         var environmentOrigin: String?
+        var overwriteExistingSkills = false
         var size: Int? { profileInfo?.size ?? conversation?.size ?? info?.size }
         var received = 0
         var terminal: ProjectSetupTerminal?
@@ -127,11 +128,12 @@ public final class ProjectSetupSessions {
                     }
                     let branch = String(ref.dropFirst("refs/heads/".count))
                     let project = LinuxHostProject(localPath: repo.path, branch: branch, directoryName: repo.displayName)
-                    let commit = try await LinuxHostSetup.writeCommittedHistory(project: project, output: stage.bundle,
-                                                                                 executor: LinuxHostSetupLocalRunner(localObjectsOnly: true))
+                    let history = try await LinuxHostSetup.writeCommittedHistory(project: project, output: stage.bundle,
+                                                                                  executor: LinuxHostSetupLocalRunner(localObjectsOnly: true))
                     let handle = try FileHandle(forReadingFrom: stage.bundle)
                     guard let size = Int(exactly: try handle.seekToEnd()), size > 0 else { throw invalidTransfer }
-                    let info = ProjectBundleInfo(branch: branch, commit: commit, size: size)
+                    let info = ProjectBundleInfo(branch: branch, commit: history.commit, size: size,
+                                                 shallowCommits: history.shallowCommits.isEmpty ? nil : history.shallowCommits)
                     stage.info = info
                     stage.handle = handle
                     touch(id, stage)
@@ -155,7 +157,8 @@ public final class ProjectSetupSessions {
                 _ = try PairedProjectSetup.validatedSource(request)
                 guard info.size > 0, !info.branch.hasPrefix("-"), !info.branch.isEmpty,
                       !info.branch.contains("\0"), info.branch.utf8.count <= 1024,
-                      [40, 64].contains(info.commit.utf8.count), info.commit.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+                      LinuxHostSetup.validCommitOID(info.commit),
+                      info.shallowCommits.map({ LinuxHostSetup.validShallowCommits($0, commitLength: info.commit.utf8.count) }) ?? true else {
                     throw invalidTransfer
                 }
                 let (id, stage) = try start(in: host.root)
@@ -279,7 +282,10 @@ public final class ProjectSetupSessions {
                 stage.handle = try FileHandle(forWritingTo: stage.bundle)
                 stage.profileInfo = info
                 stage.profileRepository = repo.id
-                if case .receiveEnvironment = operation { stage.environmentOrigin = origin }
+                if case .receiveEnvironment = operation {
+                    stage.environmentOrigin = origin
+                    stage.overwriteExistingSkills = info.overwriteExistingSkills == true
+                }
                 touch(id, stage)
                 return .projectSetup(.started(id))
             } catch { sessions[id] = nil; throw error }
@@ -300,7 +306,8 @@ public final class ProjectSetupSessions {
             try await RemoteProjectEnvironment.applyAuthor(profile.author, at: destination.path)
             if let provider = profile.provider { try await PairedProjectSetup.ensureAgent(provider) }
             let executor: any CLIExecutor = profile.plugins.isEmpty ? CLIRunner() : try await RemoteProjectEnvironment.executor()
-            var issues = try await OffMainIO.run { try profile.installUserSkills(lockRoot: pluginDirectory) }
+            let overwrite = stage.overwriteExistingSkills || (profile.overwriteExistingSkills == true)
+            var issues = try await OffMainIO.run { try profile.installUserSkills(lockRoot: pluginDirectory, overwriteExistingSkills: overwrite) }
             issues += try await profile.installPlugins(root: pluginDirectory, executor: executor)
             return issues.isEmpty ? .ok : .projectSetup(.skippedPlugins(issues))
         case .claudeProfile(.install(let id)):
@@ -334,6 +341,9 @@ public final class ProjectSetupSessions {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
         try await git(["init", "--object-format=" + (info.commit.count == 64 ? "sha256" : "sha1")])
+        if let shallow = info.shallowCommits, !shallow.isEmpty {
+            try Data((shallow.joined(separator: "\n") + "\n").utf8).write(to: checkout.appendingPathComponent(".git/shallow"), options: .atomic)
+        }
         try await git(["check-ref-format", "refs/heads/" + info.branch])
         try await git(["bundle", "verify", bundle.path])
         try await git(["fetch", "--update-head-ok", "--no-tags", "--no-recurse-submodules", "--", bundle.path,
@@ -579,13 +589,14 @@ extension ProjectSetupSessions {
             guard selection?.tree == worktree.id else { throw invalidTransfer }
             let (id, stage) = try start(in: FileManager.default.temporaryDirectory)
             do {
-                let commit = try await LinuxHostSetup.writeCommittedHistory(
+                let history = try await LinuxHostSetup.writeCommittedHistory(
                     project: .init(localPath: path, branch: worktree.branch, directoryName: worktree.branch), output: stage.bundle,
                     executor: LinuxHostSetupLocalRunner(localObjectsOnly: true), selectedBranchOnly: true)
-                guard commit == selection?.commit else { throw LinuxHostSetupError.invalidPlan("The source branch changed. Retry the migration.") }
+                guard history.commit == selection?.commit else { throw LinuxHostSetupError.invalidPlan("The source branch changed. Retry the migration.") }
                 let file = try FileHandle(forReadingFrom: stage.bundle)
                 guard let size = Int(exactly: try file.seekToEnd()), size > 0 else { throw invalidTransfer }
-                let info = ProjectBundleInfo(branch: worktree.branch, commit: commit, size: size)
+                let info = ProjectBundleInfo(branch: worktree.branch, commit: history.commit, size: size,
+                                             shallowCommits: history.shallowCommits.isEmpty ? nil : history.shallowCommits)
                 stage.handle = file
                 stage.info = info
                 stage.worktree = path
@@ -595,7 +606,8 @@ extension ProjectSetupSessions {
             } catch { sessions[id] = nil; throw error }
         case let .receiveBranch(repository, info):
             guard repositories.contains(where: { $0.isGitTracked && $0.path == repository }), info.size > 0,
-                  [40, 64].contains(info.commit.count), info.commit.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw invalidTransfer }
+                  LinuxHostSetup.validCommitOID(info.commit),
+                  info.shallowCommits.map({ LinuxHostSetup.validShallowCommits($0, commitLength: info.commit.utf8.count) }) ?? true else { throw invalidTransfer }
             _ = try await GitRunner.run(args: ["check-ref-format", "refs/heads/" + info.branch], at: repository)
             let (id, stage) = try start(in: FileManager.default.temporaryDirectory)
             do {
@@ -622,6 +634,57 @@ extension ProjectSetupSessions {
                     "GIT_LFS_SKIP_SMUDGE=1", "GIT_TERMINAL_PROMPT=0", "git"]
                     + GitRunner.arguments(["-c", "submodule.recurse=false"] + args), at: path, timeout: .seconds(600)).stdout
             }
+            func fetchFromBundle(refspec: String) async throws {
+                do {
+                    try await git(["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", stage.bundle.path, refspec], at: repo)
+                } catch {
+                    guard let incoming = info.shallowCommits, !incoming.isEmpty else { throw error }
+                    let commonDir = try await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], at: repo)
+                        .trimmingCharacters(in: .newlines)
+                    let shallowPath = try await git(["rev-parse", "--path-format=absolute", "--git-path", "shallow"], at: repo)
+                        .trimmingCharacters(in: .newlines)
+                    let shallowURL = URL(fileURLWithPath: shallowPath)
+                    let lock = try ExclusiveFileLock(url: URL(fileURLWithPath: commonDir).appendingPathComponent("graftty-shallow.lock"))
+                    defer { withExtendedLifetime(lock) {} }
+                    let previousData = try? Data(contentsOf: shallowURL)
+                    let existing = previousData
+                        .flatMap { String(data: $0, encoding: .utf8) }?
+                        .split(whereSeparator: \.isNewline)
+                        .map { $0.trimmingCharacters(in: .whitespaces) }
+                        .filter { !$0.isEmpty } ?? []
+                    var needed: [String] = []
+                    for oid in incoming where !existing.contains(oid) {
+                        let parentsProbe = try await runner.capture(command: "git", args: GitRunner.arguments(["log", "-1", "--format=%P", oid]), at: repo, timeout: .seconds(15))
+                        if parentsProbe.exitCode != 0 {
+                            needed.append(oid)
+                            continue
+                        }
+                        let parents = parentsProbe.stdout.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+                        var missingParent = false
+                        for parent in parents {
+                            let parentProbe = try await runner.capture(command: "git", args: GitRunner.arguments(["cat-file", "-e", "\(parent)^{commit}"]), at: repo, timeout: .seconds(15))
+                            if parentProbe.exitCode != 0 {
+                                missingParent = true
+                                break
+                            }
+                        }
+                        if missingParent { needed.append(oid) }
+                    }
+                    guard !needed.isEmpty else { throw error }
+                    let merged = Array(Set(existing + needed)).sorted()
+                    try Data((merged.joined(separator: "\n") + "\n").utf8).write(to: shallowURL, options: .atomic)
+                    do {
+                        try await git(["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", stage.bundle.path, refspec], at: repo)
+                    } catch {
+                        if let previousData {
+                            try? previousData.write(to: shallowURL, options: .atomic)
+                        } else {
+                            try? FileManager.default.removeItem(at: shallowURL)
+                        }
+                        throw error
+                    }
+                }
+            }
             if let mounted {
                 // Git returns the physical checkout path even when Graftty registered its filesystem alias.
                 let physical = CanonicalPath.canonicalize(mounted.path)
@@ -629,7 +692,7 @@ extension ProjectSetupSessions {
                     $0.state.hasOnDiskWorktree && $0.branch == info.branch && CanonicalPath.canonicalize($0.path) == physical
                 }) else { throw LinuxHostSetupError.invalidPlan("The destination branch is mounted outside the selected project.") }
                 // Download objects without updating a branch. The mounted checkout can then fast-forward normally.
-                try await git(["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", stage.bundle.path, ref], at: repo)
+                try await fetchFromBundle(refspec: ref)
                 guard try await git(["status", "--porcelain=v1", "--untracked-files=normal"], at: registered.path).isEmpty,
                       try await git(["symbolic-ref", "--quiet", "HEAD"], at: registered.path).trimmingCharacters(in: .whitespacesAndNewlines) == ref else {
                     throw LinuxHostSetupError.invalidPlan("Commit or stash the destination worktree changes before moving this branch.")
@@ -637,7 +700,7 @@ extension ProjectSetupSessions {
                 try await git(["merge", "--ff-only", "--no-autostash", "--no-edit", info.commit], at: registered.path)
             } else {
                 // Git rejects divergent updates and a branch concurrently checked out in another worktree.
-                try await git(["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", stage.bundle.path, ref + ":" + ref], at: repo)
+                try await fetchFromBundle(refspec: ref + ":" + ref)
             }
             sessions[id] = nil
             return .ok

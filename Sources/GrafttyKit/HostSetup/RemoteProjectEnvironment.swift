@@ -34,6 +34,7 @@ struct RemoteProjectEnvironment: Codable, Sendable {
     let provider: TeamHookRuntime?
     var plugins: [Plugin]
     var skills: RemoteSkillSnapshot?
+    var overwriteExistingSkills: Bool?
     var hasConfiguration: Bool { !plugins.isEmpty || skills?.files.isEmpty == false }
     static let maximumBytes = RemoteSkillSnapshot.maximumEncodedBytes * 2
 

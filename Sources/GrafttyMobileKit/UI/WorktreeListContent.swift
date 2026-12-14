@@ -65,7 +65,19 @@ public struct WorktreeListContent: View {
     @State private var restoringWorktreeScroll = false
     @State private var restoredWorktreeProjectID: String?
     @State private var expandedPinnedPile: PinnedPileSelection?
+    @State private var pendingMigration: WorktreeMigrationSheet.Request?
+    @State private var pendingMigrationSetup: MobileWorktreeMigrationSetup?
     private var orderMutationInFlight: Bool { orderMutationID != nil }
+
+    private struct MobileWorktreeMigrationSetup: Identifiable {
+        let id = UUID()
+        let route: AddWorktreeSheetView.Route
+        let hostLabel: String
+        let projectName: String
+        let originKey: String
+        let source: RemoteProjectSetupSheet.CopySource
+        let initialWorktreePath: String
+    }
     /// The iPad sidebar paints a themed background that system colors don't follow.
     var sectionTitleColor: Color { theme?.sidebarSecondaryText ?? .secondary }
     private var isHoldingRows: Bool {
@@ -416,6 +428,30 @@ public struct WorktreeListContent: View {
             }
         }
         .sheet(item: $pendingRename) { MobileRenameSheet(request: $0) }
+        .sheet(item: $pendingMigration) { WorktreeMigrationSheet(request: $0) }
+        .sheet(item: $pendingMigrationSetup) { setup in
+            RemoteProjectSetupSheet(
+                host: setup.hostLabel,
+                project: setup.projectName,
+                originKey: setup.originKey,
+                source: setup.source,
+                open: { try await openSetupChannel(for: setup.route) },
+                initialMigrationWorktreePath: setup.initialWorktreePath,
+                didMove: { openMigratedWorktree(on: setup.route.host, path: $0) },
+                ready: { repository, _ in
+                    let request = WorktreeMigrationSheet.Request(
+                        host: setup.hostLabel,
+                        source: setup.source,
+                        origin: setup.originKey,
+                        destination: .checkout(repository.id),
+                        initialWorktreePath: setup.initialWorktreePath,
+                        open: { try await openSetupChannel(for: setup.route) },
+                        didMove: { openMigratedWorktree(on: setup.route.host, path: $0) }
+                    )
+                    DispatchQueue.main.async { pendingMigration = request }
+                }
+            )
+        }
         .sheet(isPresented: $isAddSheetPresented) {
             AddWorktreeSheetView(targets: addWorktreeTargets,
                 initialProjectID: newWorktreeProjectID ?? destinationProjectID(in: merged) ?? (isSidebar ? selectedMergedID : nil),
@@ -446,6 +482,57 @@ public struct WorktreeListContent: View {
             let missing = AddWorktreeHostChoice.missing(paired, choice: \.choice, existing: existing)
             return AddWorktreeSheetView.Target(id: project.id, name: project.name, routes: routes + missing, originKey: project.representative.originKey)
         }
+    }
+
+    private func openSetupChannel(for route: AddWorktreeSheetView.Route) async throws -> ProjectSetupSend {
+        guard let link = await route.provider() else {
+            throw RelayedWorktreeManagementClient.ClientError.pairedConnectionUnavailable
+        }
+        return try await link.openProjectSetupChannel()
+    }
+
+    private func moveTargets(for worktree: WorktreePanes, in merged: SidebarMergedRows) -> [MobileWorktreeMoveTarget] {
+        guard !worktree.state.isInFlight, worktree.state.hasOnDiskWorktree, (worktree.origin?.relayDepth ?? 0) == 0 else { return [] }
+        let memberID = SidebarProjection.projectID(worktree)
+        let projectID = merged.mergedID(forMember: memberID)
+        guard let target = addWorktreeTargets.first(where: { $0.id == projectID }),
+              let originKey = target.originKey,
+              let sourceRoute = target.routes.first(where: { $0.isDirectCheckout && $0.choice.id == memberID }),
+              let sourceRepoID = sourceRoute.repositoryID else { return [] }
+        let choices = AddWorktreeHostChoice.labeled(target.routes.map(\.choice))
+        let sourceLabel = choices.first { $0.id == sourceRoute.id }?.label ?? sourceRoute.choice.host
+        let copySource = RemoteProjectSetupSheet.CopySource(name: sourceLabel, repositoryID: sourceRepoID) {
+            try await openSetupChannel(for: sourceRoute)
+        }
+        let existing = AddWorktreeSheetView.migrationDestinations(in: target.routes, from: sourceRoute).compactMap { route -> MobileWorktreeMoveTarget? in
+            guard let destinationRepoID = route.repositoryID else { return nil }
+            let label = choices.first { $0.id == route.id }?.label ?? route.choice.host
+            return MobileWorktreeMoveTarget(id: route.id, label: label, needsProjectSetup: false) {
+                pendingMigration = WorktreeMigrationSheet.Request(
+                    host: label,
+                    source: copySource,
+                    origin: originKey,
+                    destination: .checkout(destinationRepoID),
+                    initialWorktreePath: worktree.path,
+                    open: { try await openSetupChannel(for: route) },
+                    didMove: { openMigratedWorktree(on: route.host, path: $0) }
+                )
+            }
+        }
+        let setup = target.routes.compactMap { route -> MobileWorktreeMoveTarget? in
+            guard route.choice.setupHost != nil, route.host.remoteDeviceID != sourceRoute.host.remoteDeviceID else { return nil }
+            return MobileWorktreeMoveTarget(id: route.id, label: route.choice.host, needsProjectSetup: true) {
+                pendingMigrationSetup = MobileWorktreeMigrationSetup(
+                    route: route,
+                    hostLabel: route.choice.host,
+                    projectName: target.name,
+                    originKey: originKey,
+                    source: copySource,
+                    initialWorktreePath: worktree.path
+                )
+            }
+        }
+        return existing + setup
     }
 
     /// Keeps saved reports, cards and icons in step with what hosts report.
@@ -1163,7 +1250,8 @@ public struct WorktreeListContent: View {
             .contextMenu {
                 if !wt.state.isInFlight {
                     MobileWorktreeRowMenu(context: context, onReport: { showReport(wt) }, onDismiss: { dismissRequest(wt) },
-                                          onRename: row.availability == .reachable ? { rename(wt) } : nil)
+                                          onRename: row.availability == .reachable ? { rename(wt) } : nil,
+                                          moveTargets: moveTargets(for: wt, in: merged))
                 }
                 // A tile has no swipe, so the row's swipe action lives here.
                 if let action = WorktreePickerGrouping.swipeAction(for: wt) {
@@ -1246,6 +1334,7 @@ public struct WorktreeListContent: View {
             onRemove: { requestDelete(wt, action: .delete, hasRemoveButton: true) },
             removeConfirmation: deleteConfirmation(wt, anchor: .removeButton),
             onRename: row.availability == .reachable ? { rename(wt) } : nil,
+            moveTargets: moveTargets(for: wt, in: merged),
             onDismissRequest: { dismissRequest(wt) },
             onSelectAgent: { logo in
                 // Opening an agent from the logo stack follows the same route as opening its report.

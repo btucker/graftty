@@ -558,6 +558,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.318** While the same pinned worktree exists on multiple hosts, the application shall stack its hosts into one pinned pile tile showing the selected or local host on top, the host count, and the highest-priority status across its hosts, and shall fan the pile out inline inside the pinned shelf when opened so each host can be selected or collapsed back.
 
+**LAYOUT-2.319** When the user right-clicks a sidebar worktree with other available hosts, the menu shall include a Move Worktree to submenu listing existing destination checkouts and hosts that need project setup, and omit it when no destination exists.
+
+**LAYOUT-2.320** When a mobile worktree row or pinned tile has other directly paired hosts available, touching and holding it shall offer a Move Worktree to menu alongside its existing actions.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Repository", the application shall present a standard macOS open panel for selecting a directory.
@@ -4380,6 +4384,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.85** When a remote terminal requests a local session name, the Mac shall require a registered pane session before preparing its launch.
 
+**REMOTE-13.86** When copying a shallow repository or moving a branch from a shallow repository, the application shall preserve its shallow history boundaries without contacting origin, keep non-shallow destinations non-shallow when ancestor commits already exist, and tolerate an empty shallow file.
+
+**REMOTE-13.87** When skipped skills include a destination skill collision and an overwrite handler is provided, SkippedSkillsNotice shall offer Overwrite Changed Skills, apply the overwrite, and continue once resolved.
+
+**REMOTE-13.88** When WorktreeMigrationSheet opens for a specific worktree path, the application shall preselect that worktree's live entry rather than require picking it again.
+
 ### REMOTE-14.x — Shared project navigation
 
 **REMOTE-14.1** When a host publishes sidebar metadata, the application shall preserve the original worktree snapshot fields and decode older snapshots without navigation metadata.
@@ -4524,6 +4534,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-21.38** If a release archive download fails, then the application shall report that the version may have no published Linux archive for the host architecture and suggest the latest release.
 
+**REMOTE-21.39** When Linux setup imports a shallow repository, the application shall preserve its committed local branches, tags, and shallow boundaries without requiring full history beforehand.
+
 ### REMOTE-22.x
 
 **REMOTE-22.1** When a headless host opens a worktree, the application shall start and persist its zmx pane without waiting for a visible client.
@@ -4667,6 +4679,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-22.70** If Git refuses to remove a vanished worktree on a paired runner, then the application shall dismiss its row without overriding Git's lock.
 
 **REMOTE-22.71** While the host administration socket is at its client limit, the application shall promptly reject new clients and release idle or stalled connections at their I/O deadlines.
+
+**REMOTE-22.72** When Update Runner syncs agent tools with skill overwrite enabled, the application shall transfer each selected provider's local user skills and plugins with overwrite requested after verifying the runner's identity.
 
 ### REMOTE-23.x
 
@@ -4895,6 +4909,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-28.30** When applying Git author configuration to a remote checkout, the application shall reject author names and email addresses that begin with a hyphen.
 
 **REMOTE-28.31** When the user types or resizes an idle clone terminal, the application shall wake the next poll without overlapping terminal requests.
+
+**REMOTE-28.32** When a local user skill changes on the source host, the application shall keep the destination skill and report a collision by default, and replace the destination skill with the new version (including removed files) when overwriting existing skills is enabled, while preserving unrelated destination skills.
 
 ### REMOTE-29.x — AWS Spot evacuation
 

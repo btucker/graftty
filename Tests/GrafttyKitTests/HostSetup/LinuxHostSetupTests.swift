@@ -78,6 +78,30 @@ struct LinuxHostSetupTests {
         #expect(try await CLIRunner().run(command: "git", args: ["tag", "--list"], at: clone.path).stdout.contains("release-test"))
     }
 
+    @Test("@spec REMOTE-21.39: When Linux setup imports a shallow repository, the application shall preserve its committed local branches, tags, and shallow boundaries without requiring full history beforehand.", .enabled(if: gnuMove != nil, "Requires GNU mv for the Ubuntu publication command"))
+    func importsShallowRepository() async throws {
+        let fixture = try await RepositoryFixture.make()
+        defer { fixture.remove() }
+        let runner = CLIRunner()
+        let shallow = fixture.root.appendingPathComponent("shallow")
+        _ = try await runner.run(command: "git", args: ["clone", "--depth=1", fixture.repository.absoluteString, shallow.path], at: fixture.root.path)
+        _ = try await runner.run(command: "git", args: ["remote", "set-url", "origin", "git@example.test:org/app.git"], at: shallow.path)
+        _ = try await runner.run(command: "git", args: ["checkout", "-b", "local-work"], at: shallow.path)
+        try "shallow local edit".write(to: shallow.appendingPathComponent("tracked.txt"), atomically: true, encoding: .utf8)
+        _ = try await runner.run(command: "git", args: ["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-am", "shallow work"], at: shallow.path)
+        _ = try await runner.run(command: "git", args: ["tag", "shallow-tag"], at: shallow.path)
+        let bundle = fixture.root.appendingPathComponent("shallow.bundle")
+        let project = LinuxHostProject(localPath: shallow.path, branch: "local-work", directoryName: "app")
+        let snapshot = try await LinuxHostSetup.prepareBundle(project: project, output: bundle, executor: runner)
+        let destination = fixture.root.appendingPathComponent("imported-shallow")
+        let script = Self.movePrefix + LinuxHostScripts.importRepository(bundle: bundle.path, destination: destination.path, snapshot: snapshot)
+        _ = try await runner.run(command: "/bin/sh", args: ["-c", script], at: fixture.root.path)
+        #expect(try await runner.run(command: "git", args: ["rev-parse", "HEAD"], at: destination.path).stdout.trimmingCharacters(in: .whitespacesAndNewlines) == snapshot.commit)
+        #expect(try await runner.run(command: "git", args: ["tag", "--list"], at: destination.path).stdout.contains("shallow-tag"))
+        #expect(try await runner.run(command: "git", args: ["rev-parse", "refs/heads/feature"], at: destination.path).exitCode == 0)
+        #expect(try await runner.run(command: "git", args: ["fsck", "--full"], at: destination.path).exitCode == 0)
+    }
+
     @Test("@spec REMOTE-21.4: When Linux setup retries a repository import, the application shall reuse only its own clean checkout at the imported commit and refuse unrelated, dirty, or advanced destination repositories.", .enabled(if: gnuMove != nil, "Requires GNU mv for the Ubuntu publication command"))
     func safeRetry() async throws {
         let fixture = try await RepositoryFixture.make()

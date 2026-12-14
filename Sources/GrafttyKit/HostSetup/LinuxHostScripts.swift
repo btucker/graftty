@@ -6,6 +6,7 @@ struct LinuxHostRepositorySnapshot: Sendable {
     let origin: String?
     let importKey: String
     var author = RemoteProjectEnvironment.Author()
+    var shallowCommits: [String] = []
 }
 
 /// Scripts run by system OpenSSH. User-controlled values enter only as quoted
@@ -192,8 +193,41 @@ enum LinuxHostScripts {
     static func importRepository(bundle: String, destination: String, snapshot: LinuxHostRepositorySnapshot) -> String {
         let marker = "\(snapshot.importKey)\n\(snapshot.commit)\n\(snapshot.branch)\n"
         let git = "git " + GitRunner.arguments([]).map(quote).joined(separator: " ")
-        let originSetup = snapshot.origin.map { "git -C \"$stage/repository\" remote set-url -- origin \(quote($0))" }
-            ?? "git -C \"$stage/repository\" remote remove origin"
+        let hasShallow = !snapshot.shallowCommits.isEmpty
+        let originSetup: String
+        if hasShallow {
+            originSetup = snapshot.origin.map { "git -C \"$stage/repository\" remote add -- origin \(quote($0))" } ?? ""
+        } else {
+            originSetup = snapshot.origin.map { "git -C \"$stage/repository\" remote set-url -- origin \(quote($0))" }
+                ?? "git -C \"$stage/repository\" remote remove origin"
+        }
+        let populateRepository: String
+        if hasShallow {
+            let objectFormat = snapshot.commit.count == 64 ? "sha256" : "sha1"
+            let shallowBody = snapshot.shallowCommits.joined(separator: "\n") + "\n"
+            populateRepository = """
+            \(git) init --object-format=\(objectFormat) "$stage/repository"
+            printf '%s' \(quote(shallowBody)) > "$stage/repository/.git/shallow"
+            \(git) -C "$stage/repository" bundle verify \(quote(bundle))
+            \(git) -C "$stage/repository" fetch --update-head-ok --no-tags --no-recurse-submodules -- \(quote(bundle)) 'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*'
+            \(git) -C "$stage/repository" symbolic-ref HEAD \(quote("refs/heads/" + snapshot.branch))
+            GIT_LFS_SKIP_SMUDGE=1 \(git) -C "$stage/repository" reset --hard HEAD
+            test "$(git -C "$stage/repository" rev-parse HEAD)" = \(quote(snapshot.commit))
+            """
+        } else {
+            populateRepository = """
+            \(git) clone --no-hardlinks --branch \(quote(snapshot.branch)) -- \(quote(bundle)) "$stage/repository"
+            test "$(git -C "$stage/repository" rev-parse HEAD)" = \(quote(snapshot.commit))
+            # clone puts nonselected heads under refs/remotes/origin. Materialize
+            # all original local branches before removing or repointing that remote.
+            git bundle list-heads \(quote(bundle)) > "$stage/heads"
+            while IFS=' ' read -r commit ref; do
+              case "$ref" in
+                refs/heads/*) git -C "$stage/repository" update-ref "$ref" "$commit" ;;
+              esac
+            done < "$stage/heads"
+            """
+        }
         func setAuthor(in directory: String) -> String {
             snapshot.author.entries.map { key, value in
                 let prefix = "git -C \"" + directory + "\" config"
@@ -233,16 +267,7 @@ enum LinuxHostScripts {
           \(setAuthor(in: "$destination"))
           exit 0
         fi
-        \(git) clone --no-hardlinks --branch \(quote(snapshot.branch)) -- \(quote(bundle)) "$stage/repository"
-        test "$(git -C "$stage/repository" rev-parse HEAD)" = \(quote(snapshot.commit))
-        # clone puts nonselected heads under refs/remotes/origin. Materialize
-        # all original local branches before removing or repointing that remote.
-        git bundle list-heads \(quote(bundle)) > "$stage/heads"
-        while IFS=' ' read -r commit ref; do
-          case "$ref" in
-            refs/heads/*) git -C "$stage/repository" update-ref "$ref" "$commit" ;;
-          esac
-        done < "$stage/heads"
+        \(populateRepository)
         \(originSetup)
         \(setAuthor(in: "$stage/repository"))
         cp "$stage/expected" "$stage/repository/.git/graftty-import"

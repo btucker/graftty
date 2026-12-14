@@ -23,6 +23,7 @@ struct AddWorktreeSheet: View {
     let hostContext: AddWorktreeHostContext?
 
     @State private var useRunnerProfile = true
+    @State private var overwriteExistingSkills = false
     @State private var skippedSkills = SkippedSkillsNotice()
     @State private var migration: WorktreeMigrationSheet.Request?
     @State private var setupChoice: AddWorktreeHostChoice?
@@ -201,6 +202,9 @@ struct AddWorktreeSheet: View {
                let provider = controller.agent.provider.flatMap(TeamHookRuntime.init(rawValue:)) ?? source.defaultProvider,
                source.supportsPlugins || provider == .claude {
                 Toggle("Use " + provider.displayName + " configuration from " + source.name, isOn: $useRunnerProfile).disabled(isSubmitting)
+                if useRunnerProfile && source.supportsPlugins {
+                    Toggle("Overwrite changed skills on runner", isOn: $overwriteExistingSkills).disabled(isSubmitting)
+                }
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text("What do you want to do?").foregroundStyle(.secondary)
@@ -311,7 +315,16 @@ struct AddWorktreeSheet: View {
                 if let source = hostContext?.runnerConfigurationSource {
                     let provider = submission.agent.provider.flatMap(TeamHookRuntime.init(rawValue:)) ?? source.defaultProvider
                     let shouldCopy = useRunnerProfile && submission.agent.launchAgent && (source.supportsPlugins || provider == .claude)
-                    await skippedSkills.acknowledge(try await source.copy(shouldCopy ? provider : nil))
+                    let selectedProvider = shouldCopy ? provider : nil
+                    let overwrite = shouldCopy && source.supportsPlugins && overwriteExistingSkills
+                    let skipped = try await source.copy(selectedProvider, overwrite)
+                    let onOverwrite: (@MainActor () async throws -> [ClaudeProfileSkippedSkill])?
+                    if overwrite || selectedProvider == nil || !source.supportsPlugins {
+                        onOverwrite = nil
+                    } else {
+                        onOverwrite = { try await source.copy(selectedProvider, true) }
+                    }
+                    await skippedSkills.acknowledge(skipped, onOverwrite: onOverwrite)
                     try Task.checkCancellation()
                 }
                 if let err = await onSubmit(submission.worktree, submission.branch, submission.agent) {

@@ -78,6 +78,18 @@ struct SidebarView: View {
 
     @Environment(\.localSetupChannel) private var localSetupChannel
     @Binding var pendingAddWorktree: AddWorktreeRequest?
+    @State private var pendingWorktreeMigration: WorktreeMigrationSheet.Request?
+    @State private var pendingWorktreeMigrationSetup: SidebarWorktreeMigrationSetup?
+
+    private struct SidebarWorktreeMigrationSetup: Identifiable {
+        let id = UUID()
+        let hostID: RemoteDeviceID
+        let hostLabel: String
+        let projectName: String
+        let originKey: String
+        let source: RemoteProjectSetupSheet.CopySource
+        let initialWorktreePath: String
+    }
 
     @State private var remoteSectionExpansion = RemoteSidebarExpansion()
 
@@ -381,7 +393,10 @@ struct SidebarView: View {
                           projects: projects, projectIcons: projectIcons, drawings: iconStore.remoteDrawingCache.images,
                           section: section, singleRow: singleRow,
                           onDismissRequest: { navigation.dismissRequest(in: $0) },
-                          contextForWorktree: projection.remoteContext)
+                          contextForWorktree: projection.remoteContext,
+                          moveDestinations: { worktree, remoteMac in
+                              remoteWorktreeMigrationDestinations(worktree, on: remoteMac, merged: projection.list.merged)
+                          })
     }
 
     private var addRepositoryIconButton: some View {
@@ -544,6 +559,30 @@ struct SidebarView: View {
             handleDrop(providers)
         }
         .sheet(item: $pendingAddWorktree) { addWorktreeSheet($0, merged: merged) }
+        .sheet(item: $pendingWorktreeMigration) { WorktreeMigrationSheet(request: $0) }
+        .sheet(item: $pendingWorktreeMigrationSetup) { setup in
+            RemoteProjectSetupSheet(
+                host: setup.hostLabel,
+                project: setup.projectName,
+                originKey: setup.originKey,
+                source: setup.source,
+                open: { try await openSetupChannel(for: setup.hostID) },
+                initialMigrationWorktreePath: setup.initialWorktreePath,
+                didMove: { selectMigratedWorktree(on: setup.hostID, path: $0) },
+                ready: { repository, _ in
+                    let request = WorktreeMigrationSheet.Request(
+                        host: setup.hostLabel,
+                        source: setup.source,
+                        origin: setup.originKey,
+                        destination: .checkout(repository.id),
+                        initialWorktreePath: setup.initialWorktreePath,
+                        open: { try await openSetupChannel(for: setup.hostID) },
+                        didMove: { selectMigratedWorktree(on: setup.hostID, path: $0) }
+                    )
+                    DispatchQueue.main.async { pendingWorktreeMigration = request }
+                }
+            )
+        }
     }
 
     private var searchRow: some View {
@@ -1211,15 +1250,73 @@ struct SidebarView: View {
         }
         guard choices.count > 1 || selectedID.isEmpty || request.loadingHostID != nil || request.hostLoadError != nil else { return nil }
         let hosts = remoteMacsModel.savedRemoteMacs
-        func open(_ id: RemoteDeviceID) async throws -> ProjectSetupSend {
-            if id == owner.deviceID, let localSetupChannel { return try await localSetupChannel() }
-            guard let host = hosts.first(where: { $0.id == id }) else { throw RemoteMacsModel.ProjectControlError.unavailable }
-            let identity = RemoteMacIdentity(host)
-            if remoteMacsModel.connectionState(for: identity) != .connected { try await remoteMacsModel.connectHost(host) }
-            return try await remoteMacsModel.openProjectSetupChannel(identity: identity)
-        }
         let labeled = AddWorktreeHostChoice.labeled(choices)
-        let checkouts = labeled.compactMap { choice -> AddWorktreeHostContext.Checkout? in
+        let checkouts = migrationCheckouts(for: project, choices: labeled, target: request.target, requestID: request.id)
+        let sourceCheckout = selectedID.isEmpty && checkouts.count == 1 ? checkouts.first : checkouts.first { $0.id == selectedID }
+        let originKey = project.representative.originKey
+        let source = sourceCheckout.flatMap { checkout -> RemoteProjectSetupSheet.CopySource? in
+            guard originKey != nil else { return nil }
+            return .init(name: checkout.label, repositoryID: checkout.repository, open: { try await openSetupChannel(for: checkout.host) })
+        }
+        let runnerSource: (name: String, supportsPlugins: Bool, defaultProvider: TeamHookRuntime?, copy: @MainActor (TeamHookRuntime?, Bool) async throws -> [ClaudeProfileSkippedSkill])?
+        if case .remote(let runner, let repo) = request.target, (repo.supportsRunnerClaudeProfile == true || repo.supportsRunnerEnvironment == true),
+           let local = checkouts.first(where: { $0.host == owner.deviceID }), let originKey {
+            let parent = RemoteProjectSetupSheet.CopySource(name: local.label, repositoryID: local.repository) { try await openSetupChannel(for: local.host) }
+            runnerSource = (local.label, repo.supportsRunnerEnvironment == true, repo.defaultAgentProvider, { provider, overwrite in
+                try await RemoteProjectSetupSheet.configure(to: repo, from: parent, origin: originKey,
+                    providers: provider.map { [$0] } ?? [], copyClaude: provider == .claude && repo.supportsRunnerClaudeProfile == true,
+                    overwriteExistingSkills: overwrite, destination: openSetupChannel(for: runner.id))
+            })
+        } else { runnerSource = nil }
+        return AddWorktreeHostContext(projectName: project.name, choices: labeled, selectedID: selectedID,
+            onSelect: { id, draft in
+                guard let next = project.members.first(where: { $0.id == id }) else { return }
+                presentAddWorktree(member: next, project: project, draft: draft)
+            }, originKey: originKey, copySource: source, migrationTargets: checkouts.filter { $0.host != sourceCheckout?.host },
+            openSetup: openSetupChannel, onSetup: { id, repository, draft in
+                guard pendingAddWorktree?.id == request.id else { return }
+                if id == owner.deviceID, let local = appState.repos.first(where: { $0.path == repository.id }) {
+                    pendingAddWorktree = AddWorktreeRequest(target: .local(local), projectID: project.id, draft: draft)
+                } else if let host = hosts.first(where: { $0.id == id }) {
+                    pendingAddWorktree = AddWorktreeRequest(target: .remote(host, repository), projectID: project.id, draft: draft)
+                }
+            }, onMigrated: { id, path in
+                guard pendingAddWorktree?.id == request.id else { return }
+                pendingAddWorktree.dismiss(request.id)
+                selectMigratedWorktree(on: id, path: path)
+            }, runnerConfigurationSource: runnerSource, onCreated: {
+                var id = currentID
+                if id == nil, case .remote(let mac, let repo) = request.target { id = AddWorktreeHostChoice.checkoutID(mac.id, repo.id) }
+                if let id { UserDefaults.standard.set(id, forKey: "addWorktree.lastHost.\(project.id)") }
+            })
+    }
+
+    private func openSetupChannel(for id: RemoteDeviceID) async throws -> ProjectSetupSend {
+        if id == owner.deviceID, let localSetupChannel { return try await localSetupChannel() }
+        guard let host = remoteMacsModel.savedRemoteMacs.first(where: { $0.id == id }) else {
+            throw RemoteMacsModel.ProjectControlError.unavailable
+        }
+        let identity = RemoteMacIdentity(host)
+        if remoteMacsModel.connectionState(for: identity) != .connected { try await remoteMacsModel.connectHost(host) }
+        return try await remoteMacsModel.openProjectSetupChannel(identity: identity)
+    }
+
+    private func selectMigratedWorktree(on hostID: RemoteDeviceID, path: String) {
+        if hostID == owner.deviceID {
+            onSelect(path)
+        } else if let host = remoteMacsModel.savedRemoteMacs.first(where: { $0.id == hostID }) {
+            onSelectRemoteWorktree(host, path)
+        }
+    }
+
+    private func migrationCheckouts(
+        for project: MergedProject,
+        choices: [AddWorktreeHostChoice],
+        target: AddWorktreeRequest.Target? = nil,
+        requestID: String? = nil
+    ) -> [AddWorktreeHostContext.Checkout] {
+        let hosts = remoteMacsModel.savedRemoteMacs
+        return choices.compactMap { choice -> AddWorktreeHostContext.Checkout? in
             guard choice.setupHost == nil, let repository = choice.path else { return nil }
             if let member = project.members.first(where: { $0.id == choice.id }) {
                 if member.owner?.deviceID == owner.deviceID {
@@ -1231,48 +1328,78 @@ struct SidebarView: View {
                 return .init(id: choice.id, host: route.identity.id, label: choice.label, repository: repository)
             }
             // The setup receipt can precede the destination's sidebar snapshot.
-            if case .remote(let host, let repo) = request.target, choice.id == request.id, (repo.origin?.relayDepth ?? 0) == 0 {
+            if case .remote(let host, let repo) = target, choice.id == requestID, (repo.origin?.relayDepth ?? 0) == 0 {
                 return .init(id: choice.id, host: host.id, label: choice.label, repository: repository)
             }
             return nil
         }
-        let sourceCheckout = selectedID.isEmpty && checkouts.count == 1 ? checkouts.first : checkouts.first { $0.id == selectedID }
-        let originKey = project.representative.originKey
-        let source = sourceCheckout.flatMap { checkout -> RemoteProjectSetupSheet.CopySource? in
-            guard originKey != nil else { return nil }
-            return .init(name: checkout.label, repositoryID: checkout.repository, open: { try await open(checkout.host) })
+    }
+
+    private func localWorktreeMigrationDestinations(_ worktree: WorktreeEntry, repo: RepoEntry, merged: SidebarMergedRows) -> [WorktreeMigrationMenu.Destination] {
+        guard repo.isGitTracked, worktree.state.hasOnDiskWorktree else { return [] }
+        let memberID = localProjectID(repo)
+        return worktreeMigrationDestinations(
+            worktreePath: worktree.path,
+            sourceMemberID: memberID,
+            sourceHostID: owner.deviceID,
+            merged: merged
+        )
+    }
+
+    private func remoteWorktreeMigrationDestinations(_ worktree: WorktreePanes, on remoteMac: RemoteMac, merged: SidebarMergedRows) -> [WorktreeMigrationMenu.Destination] {
+        guard worktree.state.hasOnDiskWorktree, (worktree.origin?.relayDepth ?? 0) == 0 else { return [] }
+        let memberID = SidebarProjection.projectID(worktree)
+        return worktreeMigrationDestinations(
+            worktreePath: worktree.path,
+            sourceMemberID: memberID,
+            sourceHostID: remoteMac.id,
+            merged: merged
+        )
+    }
+
+    private func worktreeMigrationDestinations(
+        worktreePath: String,
+        sourceMemberID: String,
+        sourceHostID: RemoteDeviceID,
+        merged: SidebarMergedRows
+    ) -> [WorktreeMigrationMenu.Destination] {
+        guard let project = merged.project(id: merged.mergedID(forMember: sourceMemberID)),
+              let originKey = project.representative.originKey else { return [] }
+        let allChoices = AddWorktreeHostChoice.labeled(addWorktreeChoices(project, merged: merged) + setupChoices(project))
+        let checkouts = migrationCheckouts(for: project, choices: allChoices)
+        guard let sourceCheckout = checkouts.first(where: { $0.id == sourceMemberID && $0.host == sourceHostID }) else { return [] }
+        let copySource = RemoteProjectSetupSheet.CopySource(name: sourceCheckout.label, repositoryID: sourceCheckout.repository) {
+            try await openSetupChannel(for: sourceCheckout.host)
         }
-        let runnerSource: (name: String, supportsPlugins: Bool, defaultProvider: TeamHookRuntime?, copy: @MainActor (TeamHookRuntime?) async throws -> [ClaudeProfileSkippedSkill])?
-        if case .remote(let runner, let repo) = request.target, (repo.supportsRunnerClaudeProfile == true || repo.supportsRunnerEnvironment == true),
-           let local = checkouts.first(where: { $0.host == owner.deviceID }), let originKey {
-            let parent = RemoteProjectSetupSheet.CopySource(name: local.label, repositoryID: local.repository) { try await open(local.host) }
-            runnerSource = (local.label, repo.supportsRunnerEnvironment == true, repo.defaultAgentProvider, { provider in
-                try await RemoteProjectSetupSheet.configure(to: repo, from: parent, origin: originKey,
-                    providers: provider.map { [$0] } ?? [], copyClaude: provider == .claude && repo.supportsRunnerClaudeProfile == true, destination: open(runner.id))
-            })
-        } else { runnerSource = nil }
-        return AddWorktreeHostContext(projectName: project.name, choices: labeled, selectedID: selectedID,
-            onSelect: { id, draft in
-                guard let next = project.members.first(where: { $0.id == id }) else { return }
-                presentAddWorktree(member: next, project: project, draft: draft)
-            }, originKey: originKey, copySource: source, migrationTargets: checkouts.filter { $0.host != sourceCheckout?.host },
-            openSetup: open, onSetup: { id, repository, draft in
-                guard pendingAddWorktree?.id == request.id else { return }
-                if id == owner.deviceID, let local = appState.repos.first(where: { $0.path == repository.id }) {
-                    pendingAddWorktree = AddWorktreeRequest(target: .local(local), projectID: project.id, draft: draft)
-                } else if let host = hosts.first(where: { $0.id == id }) {
-                    pendingAddWorktree = AddWorktreeRequest(target: .remote(host, repository), projectID: project.id, draft: draft)
+        let existingDestinations = checkouts
+            .filter { $0.host != sourceHostID }
+            .map { target in
+                WorktreeMigrationMenu.Destination(label: target.label, needsProjectSetup: false) {
+                    pendingWorktreeMigration = WorktreeMigrationSheet.Request(
+                        host: target.label,
+                        source: copySource,
+                        origin: originKey,
+                        destination: .checkout(target.repository),
+                        initialWorktreePath: worktreePath,
+                        open: { try await openSetupChannel(for: target.host) },
+                        didMove: { selectMigratedWorktree(on: target.host, path: $0) }
+                    )
                 }
-            }, onMigrated: { id, path in
-                guard pendingAddWorktree?.id == request.id else { return }
-                pendingAddWorktree.dismiss(request.id)
-                if id == owner.deviceID { onSelect(path) }
-                else if let host = hosts.first(where: { $0.id == id }) { onSelectRemoteWorktree(host, path) }
-            }, runnerConfigurationSource: runnerSource, onCreated: {
-                var id = currentID
-                if id == nil, case .remote(let mac, let repo) = request.target { id = AddWorktreeHostChoice.checkoutID(mac.id, repo.id) }
-                if let id { UserDefaults.standard.set(id, forKey: "addWorktree.lastHost.\(project.id)") }
-            })
+            }
+        let setupDestinations = allChoices.compactMap { choice -> WorktreeMigrationMenu.Destination? in
+            guard let setupHostID = choice.setupHost, setupHostID != sourceHostID else { return nil }
+            return WorktreeMigrationMenu.Destination(label: choice.host, needsProjectSetup: true) {
+                pendingWorktreeMigrationSetup = SidebarWorktreeMigrationSetup(
+                    hostID: setupHostID,
+                    hostLabel: choice.host,
+                    projectName: project.name,
+                    originKey: originKey,
+                    source: copySource,
+                    initialWorktreePath: worktreePath
+                )
+            }
+        }
+        return existingDestinations + setupDestinations
     }
 
     private func presentAddWorktree(member: SidebarProject, project: MergedProject, draft: AddWorktreeFormController? = nil) {
@@ -1452,6 +1579,7 @@ struct SidebarView: View {
                 try GrafttyApp.renameWorktree(target: worktree.path, name: name, expectedID: worktree.id, appState: $appState)
             }
         })
+        WorktreeMigrationMenu.add(to: menu, destinations: localWorktreeMigrationDestinations(worktree, repo: repo, merged: mergedSidebar))
         var hasPinnedActions = false
         if worktree.path != repo.path && (worktree.isPinned || worktree.state.hasOnDiskWorktree) {
             menu.addItem(ClosureMenuItem(title: worktree.isPinned ? "Unpin Agent" : "Pin Agent") {
