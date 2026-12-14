@@ -432,13 +432,39 @@ Finish or save running work before replacing the container. Pull the selected
 image tag, stop and remove the container, then repeat the startup command with
 the same home volume. Do not remove the volume.
 
-Use image replacement for updates. The Mac's **Update Runner…** flow manages a
-systemd installation and cannot update this container.
+Use image replacement for base system updates. The Mac’s **Update Runner…**
+flow manages a systemd installation. Container runners have their own controls.
 
 The runner's Tailcat identity lives in the home volume, so replacing the
 container keeps its address and every paired Mac reconnects without a new invite.
 Container restart, Docker engine shutdown, WSL termination, and Windows reboot
 end live processes. Docker's restart policy starts a new host process afterward.
+
+### Update container runners from a Mac
+
+In **Settings → Devices → This Mac connects to**, find the connected Linux
+runner and select **Automatically update runner**. **Update Now** queues a
+single check without changing that setting. The Mac needs terminal and
+worktree control. Older images need a one-time replacement with a supported
+stable image using the same home volume before these controls appear.
+
+The setting defaults to off and lives in the runner’s home volume. With it
+enabled, the running container checks GitHub for a newer stable Graftty Linux
+bundle on startup and hourly, even when the Mac is offline. This works with
+WSLC, Docker and Podman without installing a host task or sharing an engine
+socket. A check waits for all Graftty panes to close, including idle shells.
+The runner checks again after downloading and verifying the SHA-256 checksum.
+
+During installation the runner briefly disconnects. If the new runner fails
+to start, reports a different repository count or loses its existing Tailcat
+listener, the supervisor switches back to the previous bundle. This cannot
+undo data migrations. Keep a separate backup of your home volume.
+
+The bundle includes Graftty, its CLI and zmx. It survives container restarts.
+Recreating the container starts from the version baked into its image, so use
+a current image when replacing it. Replace the image to update the supervisor
+or OS packages. If you previously installed the WSLC scheduled task below,
+disable it before enabling automatic updates from the Mac.
 
 ### Automatic image updates on Windows with WSLC
 
@@ -492,7 +518,7 @@ scripts/linux/runner/smoke-test.sh graftty-runner:local
 
 Use `x86_64` in the filename for AMD64. The build script selects the matching
 Docker platform and creates a temporary build context containing only the
-archive and Dockerfile. The smoke test checks non-root startup, both listeners,
+archive, supervisor and Dockerfile. The smoke test checks non-root startup, both listeners,
 terminal input and output, graceful shutdown, and persistence after replacement.
 
 Release automation publishes `ghcr.io/btucker/graftty-runner` after the Mac

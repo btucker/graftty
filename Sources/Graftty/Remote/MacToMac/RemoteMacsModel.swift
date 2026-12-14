@@ -1476,7 +1476,7 @@ final class RemoteMacsModel: ObservableObject {
             }
             return response
 
-        case .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRemoteMacConnections, .moveProject,
+        case .runnerUpdate, .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRemoteMacConnections, .moveProject,
              .connectRemoteMac:
             return nil
 

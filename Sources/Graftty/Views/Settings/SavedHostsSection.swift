@@ -137,6 +137,13 @@ struct SavedHostsSection: View {
                         text: feedFailure == nil ? state.statusText : "Worktree feed unavailable"
                     )
                 }
+                if pairedKind == .linux, state == .connected {
+                    ContainerUpdateControls { request in
+                        try await model.sendWorktreeManagement(identity: identity, request: request)
+                    }
+                    .id(identity)
+                    .disabled(isRemoving)
+                }
             }
             Spacer(minLength: 8)
             if canMaintain {
@@ -180,6 +187,77 @@ struct SavedHostsSection: View {
                 removalErrors.fail(identity, "Could not remove \(remote.label): \(error.localizedDescription)")
             }
             removingHostIDs.remove(identity)
+        }
+    }
+}
+
+/// Older runners omit the capability from their existing presentation reply.
+private struct ContainerUpdateControls: View {
+    let send: @MainActor (WorktreeManagementRequest) async throws -> WorktreeManagementResponse
+    @State private var status: RunnerUpdateStatus?
+    @State private var sending = false
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let status {
+                HStack {
+                    Toggle("Automatically update runner", isOn: Binding(
+                        get: { status.automatic },
+                        set: { submit(.automatic($0)) }
+                    ))
+                    .toggleStyle(.checkbox)
+                    Button("Update Now") { submit(.checkNow) }
+                        .buttonStyle(.borderless)
+                        .disabled(status.phase == .checking || status.phase == .waiting)
+                }
+                .controlSize(.small)
+                .disabled(sending)
+                Text("v\(status.version) · \(failure ?? message(status.phase))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .task(id: status?.phase) {
+            if status == nil { await perform(.hostPresentation) }
+            while let status, !Task.isCancelled {
+                let pending = status.phase == .checking || status.phase == .waiting
+                do { try await Task.sleep(for: .seconds(pending ? 4 : 60)) } catch { return }
+                if !sending { await perform(.hostPresentation) }
+            }
+        }
+        .help("Check for stable Graftty software updates on this runner. Installation waits for all panes to close.")
+    }
+
+    private func message(_ phase: RunnerUpdateStatus.Phase) -> String {
+        switch phase {
+        case .idle: "Updates install when all panes are closed."
+        case .checking: "Checking for updates…"
+        case .waiting: "Waiting for all panes to close."
+        case .current: "Up to date."
+        case .failed: "Update failed. Check the container logs."
+        case .updated: "Update installed."
+        }
+    }
+
+    private func submit(_ action: RunnerUpdateAction) {
+        Task { await perform(.runnerUpdate(action)) }
+    }
+
+    private func perform(_ request: WorktreeManagementRequest) async {
+        guard !sending else { return }
+        sending = true
+        defer { sending = false }
+        do {
+            switch try await send(request) {
+            case .hostPresentation(let presentation):
+                status = presentation.runnerUpdate
+                failure = nil
+            case .error(_, let message, _, _): failure = message
+            default: failure = "Unexpected runner reply."
+            }
+        } catch {
+            failure = "Could not reach the runner. Reconnect and retry."
         }
     }
 }

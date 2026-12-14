@@ -12,6 +12,6 @@ esac
 context=$(mktemp -d)
 trap 'rm -rf -- "$context"' EXIT
 # Never send a checkout, home directory, or credentials to the image builder.
-cp "$recipe/Dockerfile" "$context/Dockerfile"
+cp "$recipe/Dockerfile" "$recipe/supervisor.py" "$context/"
 cp "$archive" "$context/graftty-linux.tar.gz"
 docker build --platform "$platform" --tag "$image" "$context"

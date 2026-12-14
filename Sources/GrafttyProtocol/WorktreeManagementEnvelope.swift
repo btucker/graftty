@@ -72,18 +72,39 @@ public struct RemoteMacConnectionSummary: Codable, Sendable, Hashable,
     }
 }
 
+public enum RunnerUpdateAction: Codable, Sendable, Equatable {
+    case automatic(Bool)
+    case checkNow
+}
+
+public struct RunnerUpdateStatus: Codable, Sendable, Equatable {
+    public enum Phase: String, Codable, Sendable { case idle, checking, waiting, current, failed, updated }
+    public let version: String
+    public let automatic: Bool
+    public let phase: Phase
+
+    public init(version: String, automatic: Bool, phase: Phase) {
+        self.version = version
+        self.automatic = automatic
+        self.phase = phase
+    }
+}
+
 /// Host appearance and shortcut metadata that mobile clients previously
 /// fetched from unauthenticated Web Access HTTP routes. It now rides the
 /// mutually-authenticated worktree-management SSH subsystem with the rest of
 /// the mobile control plane.
 public struct RemoteHostPresentation: Codable, Sendable, Equatable {
+    public let runnerUpdate: RunnerUpdateStatus?
     public let ghosttyConfig: String
     public let keybindings: GhosttyKeybindingsResponse
 
     public init(
         ghosttyConfig: String,
-        keybindings: GhosttyKeybindingsResponse
+        keybindings: GhosttyKeybindingsResponse,
+        runnerUpdate: RunnerUpdateStatus? = nil
     ) {
+        self.runnerUpdate = runnerUpdate
         self.ghosttyConfig = ghosttyConfig
         self.keybindings = keybindings
     }
@@ -186,6 +207,7 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
     case tailcatEndpoint
     case wakeOnLAN
     case hostPresentation
+    case runnerUpdate(RunnerUpdateAction)
     case listRepositories
     case projectSetup(ProjectSetupAction)
     case setupProject(RemoteProjectSetup)
@@ -331,6 +353,9 @@ extension WorktreeManagementRequest: Codable {
             try c.encode("tailcat_endpoint", forKey: .type)
         case .wakeOnLAN:
             try c.encode("wake_on_lan", forKey: .type)
+        case .runnerUpdate(let action):
+            try c.encode("runner_update", forKey: .type)
+            try c.encode(action, forKey: .action)
         case .hostPresentation:
             try c.encode("host_presentation", forKey: .type)
         case .listRepositories:
@@ -390,6 +415,7 @@ extension WorktreeManagementRequest: Codable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(String.self, forKey: .type) {
+        case "runner_update": self = .runnerUpdate(try c.decode(RunnerUpdateAction.self, forKey: .action))
         case "add_agent":
             self = .addAgent(worktreeID: try c.decode(String.self, forKey: .worktreeID),
                 provider: try c.decodeIfPresent(String.self, forKey: .provider),

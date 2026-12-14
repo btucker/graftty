@@ -23,7 +23,7 @@ import GrafttyRemoteClient
  extension WorktreeManagementRequest {
     var targetsRelayedResource: Bool {
         switch self {
-        case .hostFile, .projectSetup, .setupProject, .agentSkills, .placement, .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRepositories, .moveProject,
+        case .runnerUpdate, .hostFile, .projectSetup, .setupProject, .agentSkills, .placement, .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRepositories, .moveProject,
              .listRemoteMacConnections, .connectRemoteMac, .renameRemoteMac, .renameByAddress:
             return false
         case .create(let repositoryID, _, _, _, _, _),
@@ -439,6 +439,8 @@ extension GrafttyApp {
                         return .ok
                     }
                 }
+            case .runnerUpdate:
+                return .error(code: "unsupported", message: "Connect directly to a container runner.", forceAllowed: false, shortStatus: nil)
             case .tailcatEndpoint:
                 return await .tailcatEndpoint(services.tailcatHost.endpoint)
             case .wakeOnLAN:

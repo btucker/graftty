@@ -37,7 +37,7 @@ pathlib.Path(os.environ['RECORD']).write_text(json.dumps({
                 self.assertEqual(result.returncode, 0, result.stderr)
                 built = json.loads(record.read_text())
                 self.assertEqual(built["args"][:-1], ["build", "--platform", platform, "--tag", "graftty-runner:test"])
-                self.assertEqual(built["files"], ["Dockerfile", "graftty-linux.tar.gz"])
+                self.assertEqual(built["files"], ["Dockerfile", "graftty-linux.tar.gz", "supervisor.py"])
                 self.assertEqual(built["archive"], "fixture archive")
                 self.assertFalse(Path(built["context"]).exists(), "Temporary build context was left behind")
 
