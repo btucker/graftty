@@ -3,14 +3,9 @@ import GrafttyProtocol
 import Foundation
 @testable import GrafttyKit
 import GrafttyTestSupport
+import GrafttyKitTestSupport
 
-/// The `hostByRepo` cache was keyed off the raw `detectHost` return
-/// value, where nil conflated two cases: "repo genuinely has no
-/// origin" (legitimately cacheable) and "detect threw transiently"
-/// (must not be cached, or a transient git-binary or spawn failure
-/// at the first poll poisons the repo's PR tracking for the whole
-/// session). This test pins the distinction.
-@Suite("PRStatusStore — hostByRepo cache-poisoning")
+@Suite("PRStatusStore — origin cache and invalidation")
 struct PRStatusStoreHostCacheTests {
 
     @MainActor
@@ -35,7 +30,65 @@ struct PRStatusStoreHostCacheTests {
     }
 
     @MainActor
-    @Test func transientDetectFailureDoesNotPoisonCache() async throws {
+    @Test("""
+    @spec PR-7.17: When a tracked repository adds, changes or removes origin, the application shall refresh PR discovery on the next eligible poll and discard badges and pending results from the previous origin.
+    """)
+    func followsLocalOriginChanges() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.path
+        _ = try await GitRunner.run(args: ["init", "-q"], at: path)
+        var repo = RepoEntry(path: path, displayName: "test", worktrees: [
+            WorktreeEntry(path: path, branch: "main", state: .running)
+        ])
+        // A saved project key may already match the newly configured URL.
+        repo.originKey = "github.com/example/one"
+        let model = repo
+        let store = PRStatusStore(fetcherFor: { _ in OriginFetcher(path: path) })
+        let work = ManualWorkQueue()
+        store.dispatchWork = work.enqueue
+        let ticker = ManualTicker()
+        store.start(ticker: ticker, getRepos: { [model] })
+        defer { store.stop() }
+
+        func poll(_ args: String...) async throws {
+            if !args.isEmpty { _ = try await GitRunner.run(args: ["remote"] + args, at: path) }
+            store.pulse(repoPath: path)
+            await ticker.fire()
+            await work.runBatch()
+        }
+
+        try await poll()
+        #expect(store.absent.contains(path))
+        try await poll("add", "origin", "https://github.com/example/one.git")
+        #expect(store.infos[path]?.title == "github.com/one")
+        try await poll("set-url", "origin", "https://github.com/example/two.git")
+        #expect(store.infos[path]?.title == "github.com/two")
+        try await poll("set-url", "origin", "https://example.org/example/two.git")
+        #expect(store.originByRepo[path]?.provider == .unsupported)
+        #expect(store.infos[path] == nil)
+        try await poll("set-url", "origin", "https://gitlab.com/example/two.git")
+        #expect(store.infos[path]?.title == "gitlab.com/two")
+        // The fake changes origin during the fetch, before the old response arrives.
+        try await poll("set-url", "origin", "https://github.com/example/racing.git")
+        #expect(store.infos[path] == nil)
+        #expect(store.originByRepo[path] == nil)
+        #expect(store.prsByRepoBranch[path]?.isEmpty != false)
+        await ticker.fire()
+        await work.runBatch()
+        #expect(store.infos[path]?.title == "github.com/new")
+        try await poll("remove", "origin")
+        #expect(store.originByRepo[path] == nil)
+        #expect(store.infos[path] == nil)
+        #expect(store.prsByRepoBranch[path]?.isEmpty != false)
+    }
+
+    @MainActor
+    @Test("""
+    @spec PR-7.11: When host detection throws, the application shall retry detection on a subsequent eligible poll without caching the failure as a missing origin.
+    """)
+    func transientDetectFailureDoesNotPoisonCache() async throws {
         // detectHost throws on call 1 (simulating .notFound / .launchFailed
         // from GitRunner), succeeds on call 2. After the first refresh,
         // the second must re-run detect rather than re-use the cached nil.
@@ -71,6 +124,41 @@ struct PRStatusStoreHostCacheTests {
             callLog.current() >= 2,
             "transient detect failure must not poison the hostByRepo cache"
         )
+    }
+
+    @MainActor
+    @Test func changedProjectKeySupersedesSuspendedDetection() async throws {
+        let path = "/repo"
+        let model = MutableBox(RepoEntry(path: path, displayName: "test", worktrees: [
+            WorktreeEntry(path: path, branch: "main", state: .running)
+        ]))
+        let started = AsyncStream<Void>.makeStream()
+        let resume = AsyncStream<Void>.makeStream()
+        let calls = SyncCounter()
+        let store = PRStatusStore(fetcherFor: { _ in OriginFetcher(path: path) }, detectHost: { _ in
+            let first = calls.incrementAndGet() == 1
+            if first {
+                started.continuation.finish()
+                for await _ in resume.stream {}
+            }
+            return HostingOrigin(provider: .github, host: "github.com", owner: "example", repo: first ? "old" : "new")
+        })
+        let work = ManualWorkQueue()
+        store.dispatchWork = work.enqueue
+        let ticker = ManualTicker()
+        store.start(ticker: ticker, getRepos: { [model.value] })
+        defer { store.stop() }
+        await ticker.fire()
+        try #require(work.count == 1)
+        let old = Task { await work.runBatch() }
+        for await _ in started.stream {}
+        model.withValue { $0.originKey = "github.com/example/new" }
+        await ticker.fire()
+        await work.runBatch()
+        resume.continuation.finish()
+        await old.value
+        #expect(store.originByRepo[path]?.repo == "new")
+        #expect(store.infos[path]?.title == "github.com/new")
     }
 
     @MainActor
@@ -180,5 +268,21 @@ private final class SyncCounter: @unchecked Sendable {
     func current() -> Int {
         lock.lock(); defer { lock.unlock() }
         return value
+    }
+}
+
+private struct OriginFetcher: PRFetcher {
+    let path: String
+
+    func fetch(origin: HostingOrigin, branchesOfInterest: Set<String>) async throws -> RepoPRSnapshot {
+        if origin.repo == "racing" {
+            _ = try await GitRunner.run(
+                args: ["remote", "set-url", "origin", "https://github.com/example/new.git"], at: path
+            )
+        }
+        let info = PRInfo(number: 1, title: origin.host + "/" + origin.repo,
+                          url: URL(string: "https://example.org/pr/1")!, state: .open,
+                          checks: .none, fetchedAt: Date())
+        return RepoPRSnapshot(prsByBranch: ["main": info])
     }
 }

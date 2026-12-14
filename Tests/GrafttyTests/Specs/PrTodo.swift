@@ -100,8 +100,4 @@ struct PrTodo {
     // result lands on the new branch without needing the
     // dispatch-time generation snapshot.
 
-    @Test("""
-@spec PR-7.11: When host detection (`GitOriginHost.detect` or equivalent) throws for a repository — process launch failure, git binary missing from PATH, etc. — the application shall not cache the failure in the `hostByRepo` map. Only successful detections (whether returning a resolved `HostingOrigin` or a legitimate "no origin remote" nil) shall be cached. Otherwise a transient environment glitch at first fetch poisons the repo's PR tracking for the whole session, since the poll tick skips cached-nil repos and no code path re-attempts detection.
-""", .disabled("not yet implemented"))
-    func pr_7_11() async throws { }
 }
