@@ -440,6 +440,39 @@ container keeps its address and every paired Mac reconnects without a new invite
 Container restart, Docker engine shutdown, WSL termination, and Windows reboot
 end live processes. Docker's restart policy starts a new host process afterward.
 
+### Automatic image updates on Windows with WSLC
+
+For a standard `wslc.exe` deployment, run this once from the checkout in
+PowerShell as the Windows user who runs the container. Save your work first.
+
+```powershell
+.\scripts\windows\Update-GrafttyWSLC.ps1 -Install
+```
+
+The installer copies the script to `%LOCALAPPDATA%\Graftty` and registers a
+limited, interactive-user task in Task Scheduler. It starts in one minute and
+checks hourly while you are signed in. Run the script without `-Install` for
+one foreground update. Disable or delete **Graftty WSLC updates (your SID)**
+in Task Scheduler to stop automatic updates.
+
+Use this only with the stock `ghcr.io/btucker/graftty-runner:latest` image,
+container and hostname `graftty-runner`, and the single writable named volume
+`graftty-runner-home` at `/home/runner`. The task recreates that exact setup.
+Use manual updates for custom run flags, port mappings, sidecar networking,
+or data stored outside the volume.
+
+The updater leaves stopped containers alone. It waits for zero live Graftty
+panes, pulls the stable tag, compares image IDs, then checks for panes again.
+An idle shell in a Graftty pane still counts. Independent `wslc exec` sessions
+and background jobs outside Graftty can be interrupted by replacement.
+
+After shutdown, the updater archives `state.json` and its worktree history
+together in `~/.local/share/graftty/pre-update.tar` on the home volume.
+Each update replaces this one backup. It contains private history. Keep a
+separate backup of the volume. If the replacement fails to report live status
+with the original repository count, the updater attempts to start the prior
+image with the same volume. Image rollback does not undo data migrations.
+
 ### Build and validate an image locally
 
 Build an archive on Linux with `scripts/linux/package.sh`, or download the
