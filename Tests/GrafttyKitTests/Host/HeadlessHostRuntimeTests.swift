@@ -530,6 +530,18 @@ struct HeadlessHostRuntimeTests {
             return
         }
         #expect(offers.map(\.filename) == urls.map(\.lastPathComponent))
+        let firstOffer = try #require(offers.first)
+        let other = RemoteMacConnectionSummary.ID(deviceID: .generate(), fingerprint: try .init(rawBytes: Data(repeating: 1, count: 32)))
+        await PairedHostRequest.$identity.withValue(other) {
+            let listing = await runtime.manage(.openResource(worktreeID: root.path, request: .list))
+            #expect(listing == .openResource(.offers(mobileOwner ? [] : offers)))
+            let read = await runtime.manage(.openResource(worktreeID: root.path, request: .read(id: firstOffer.id, offset: 0)))
+            if mobileOwner {
+                guard case .error = read else { Issue.record("A different peer could download the addressed preview"); return }
+            } else {
+                #expect(read == .openResource(.chunk(Data(firstOffer.filename.utf8))))
+            }
+        }
         let group = try #require(offers.first?.previewGroupID)
         for offer in offers {
             #expect(offer.previewGroupID == group)

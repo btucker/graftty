@@ -14,6 +14,7 @@ struct RelayedPaneTarget: Sendable, Equatable {
 struct RelayedWorktreeTarget: Sendable, Equatable {
     let identity: RemoteMacIdentity
     let path: String
+    var downstreamOwnerID: RemoteDeviceID? = nil
 }
 
 struct RelayedRepositoryTarget: Sendable, Equatable {
@@ -26,6 +27,9 @@ struct RelayedRepositoryTarget: Sendable, Equatable {
 /// incoming Mobile terminal/control/management requests.
 @MainActor
 final class RemoteWorktreeRelayRouter {
+    private static let aliasKey = SymmetricKey(size: .bits256)
+    private let directRoutesOnly: Bool
+
     private struct PendingRoute<T> {
         let target: T
         let expiresAt: Date
@@ -33,7 +37,8 @@ final class RemoteWorktreeRelayRouter {
 
     private struct AliasKey: Hashable {
         let kind: String
-        let value: String
+        let downstreamOwner: RemoteDeviceID?
+        let values: [String]
     }
 
     private struct CachedPromotedRow {
@@ -54,6 +59,7 @@ final class RemoteWorktreeRelayRouter {
 
     private static let maxAliasesPerIdentity = 16_384
 
+    private var downstreamPaths: [RemoteMacIdentity: Set<String>] = [:]
     private var panesByAlias: [String: RelayedPaneTarget] = [:]
     private var worktreesByAlias: [String: RelayedWorktreeTarget] = [:]
     private var repositoriesByAlias: [String: RelayedRepositoryTarget] = [:]
@@ -73,8 +79,10 @@ final class RemoteWorktreeRelayRouter {
 
     init(
         now: @escaping @Sendable () -> Date = { Date() },
+        directRoutesOnly: Bool = false,
         pendingRouteLifetime: TimeInterval = 60
     ) {
+        self.directRoutesOnly = directRoutesOnly
         self.now = now
         self.pendingRouteLifetime = pendingRouteLifetime
     }
@@ -127,6 +135,12 @@ final class RemoteWorktreeRelayRouter {
             promotedCacheByIdentity = promotedCacheByIdentity.filter {
                 retainedCacheIdentities.contains($0.key)
             }
+        }
+        if directRoutesOnly && updateRoutes {
+            // Repository discovery and create replies can arrive after a pane
+            // snapshot. Consult the latest depth at lookup time for those routes too.
+            downstreamPaths = snapshots.mapValues(Self.downstreamOnlyPaths)
+            discardDownstreamRoutes()
         }
         var nextPanes = updateRoutes ? pendingPanesByAlias.mapValues(\.target) : [:]
         var nextWorktrees = updateRoutes ? mountedWorktreesByAlias : [:]
@@ -196,11 +210,26 @@ final class RemoteWorktreeRelayRouter {
         return promoted
     }
 
+    private static func downstreamOnlyPaths(_ rows: [WorktreePanes]) -> Set<String> {
+        let direct = Set(rows.filter { ($0.origin?.relayDepth ?? 0) == 0 }.map(\.path))
+        return Set(rows.map(\.path)).subtracting(direct)
+    }
+
+    private func discardDownstreamRoutes() {
+        mountedWorktreesByAlias = mountedWorktreesByAlias.filter { permitsPath($0.value.path, on: $0.value.identity) }
+        pendingWorktreesByAlias = pendingWorktreesByAlias.filter { permitsPath($0.value.target.path, on: $0.value.target.identity) }
+        pendingPanesByAlias = pendingPanesByAlias.filter { permitsPath($0.value.target.worktreePath, on: $0.value.target.identity) }
+    }
+
     /// Updates alias routes for a single remote host on snapshot arrival without
     /// re-promoting or scanning any other connected host.
     func updateRoutes(for remoteMac: RemoteMac, snapshot rows: [WorktreePanes]) {
         pruneExpiredPendingRoutes()
         let identity = RemoteMacIdentity(remoteMac)
+        if directRoutesOnly {
+            downstreamPaths[identity] = Self.downstreamOnlyPaths(rows)
+            discardDownstreamRoutes()
+        }
         worktreesByAlias = worktreesByAlias.filter { alias, target in
             target.identity != identity
                 || mountedWorktreesByAlias[alias] != nil
@@ -227,6 +256,7 @@ final class RemoteWorktreeRelayRouter {
     /// Evicts routes, memoized aliases, and promoted-row cache entries for one
     /// remote host when it disconnects or its pane feed becomes unhealthy.
     func evictHost(_ identity: RemoteMacIdentity) {
+        downstreamPaths[identity] = nil
         panesByAlias = panesByAlias.filter { $0.value.identity != identity }
         worktreesByAlias = worktreesByAlias.filter { $0.value.identity != identity }
         repositoriesByAlias = repositoriesByAlias.filter { $0.value.identity != identity }
@@ -248,16 +278,26 @@ final class RemoteWorktreeRelayRouter {
             return []
         }
         let identity = RemoteMacIdentity(remoteMac)
+        if directRoutesOnly && updateRoutes {
+            let directIDs = Set(projects.filter { ($0.owner?.relayDepth ?? 0) == 0 }.map(\.repositoryID))
+            for project in projects where !directIDs.contains(project.repositoryID) {
+                repositoriesByAlias[alias(kind: "repository", identity: identity, value: project.repositoryID)] = nil
+            }
+        }
         return projects.compactMap { project in
             let depth = project.owner?.relayDepth ?? 0
-            guard depth <= 1 else { return nil }
+            guard depth == 0 || (!directRoutesOnly && depth == 1) else { return nil }
             let ownerID = depth == 0 ? remoteMac.id : project.owner!.deviceID
             if excludingDeviceIDs.contains(ownerID) { return nil }
             var result = project
-            let alias = alias(kind: "repository", identity: identity, value: project.repositoryID)
+            let alias = alias(kind: "repository", identity: identity, downstreamOwner: depth == 0 ? nil : ownerID, value: project.repositoryID)
             if updateRoutes {
-                repositoriesByAlias[alias] = .init(identity: identity, repositoryID: project.repositoryID,
+                let target = RelayedRepositoryTarget(identity: identity, repositoryID: project.repositoryID,
                     downstreamOwnerID: depth == 0 ? nil : project.owner?.deviceID)
+                repositoriesByAlias[alias] = target
+                if !directRoutesOnly && depth == 0 {
+                    repositoriesByAlias[Self.sleepingProjectAlias(project.id, identity: identity)] = target
+                }
             }
             result.repositoryID = alias
             result.owner = WorktreeOrigin(deviceID: ownerID,
@@ -266,7 +306,14 @@ final class RemoteWorktreeRelayRouter {
         }
     }
 
+    /// Cached sidebar rows can outlive the process key. Rebind their stable project ID
+    /// to the live repository only when the directly paired host reports that project.
+    static func sleepingProjectAlias(_ projectID: String, identity: RemoteMacIdentity) -> String {
+        computeAlias(.init(kind: "sleeping-project", downstreamOwner: nil, values: [projectID]), identity: identity)
+    }
+
     func removeAllRoutes() {
+        downstreamPaths.removeAll()
         panesByAlias.removeAll()
         worktreesByAlias.removeAll()
         repositoriesByAlias.removeAll()
@@ -278,11 +325,18 @@ final class RemoteWorktreeRelayRouter {
     }
 
     func resolvePane(_ alias: String) -> RelayedPaneTarget? {
-        panesByAlias[alias]
+        guard let target = panesByAlias[alias], permitsPath(target.worktreePath, on: target.identity) else { return nil }
+        return target
+    }
+
+    private func permitsPath(_ path: String, on identity: RemoteMacIdentity) -> Bool {
+        downstreamPaths[identity]?.contains(path) != true
     }
 
     func resolveWorktree(_ alias: String) -> RelayedWorktreeTarget? {
-        worktreesByAlias[alias]
+        guard let target = worktreesByAlias[alias], (!directRoutesOnly || target.downstreamOwnerID == nil),
+              permitsPath(target.path, on: target.identity) else { return nil }
+        return target
     }
 
     func promotedRepositories(
@@ -353,23 +407,25 @@ final class RemoteWorktreeRelayRouter {
     }
 
     func resolveRepository(_ alias: String) -> RelayedRepositoryTarget? {
-        repositoriesByAlias[alias]
+        guard let target = repositoriesByAlias[alias], !directRoutesOnly || target.downstreamOwnerID == nil else { return nil }
+        return target
     }
 
     func registerCreatedWorktree(
         identity: RemoteMacIdentity,
         path: String,
-        paneSessionName: String
+        paneSessionName: String,
+        downstreamOwner: RemoteDeviceID? = nil
     ) -> (worktreeID: String, paneID: String) {
         let worktreeAlias = alias(
             kind: "worktree",
             identity: identity,
-            value: path
+            downstreamOwner: downstreamOwner, value: path
         )
-        let paneAlias = paneAlias(identity: identity, worktreePath: path, sessionName: paneSessionName)
+        let paneAlias = paneAlias(identity: identity, downstreamOwner: downstreamOwner, worktreePath: path, sessionName: paneSessionName)
         worktreesByAlias[worktreeAlias] = RelayedWorktreeTarget(
             identity: identity,
-            path: path
+            path: path, downstreamOwnerID: downstreamOwner
         )
         panesByAlias[paneAlias] = RelayedPaneTarget(
             identity: identity,
@@ -420,16 +476,18 @@ final class RemoteWorktreeRelayRouter {
         for original in rows {
             let worktree = Self.normalizingSidebarIdentity(original, ownerID: remoteMac.id, ownerLabel: remoteMac.label)
             let depth = worktree.origin?.relayDepth ?? 0
-            guard depth <= 1 else { continue }
+            guard depth == 0 || (!directRoutesOnly && depth == 1) else { continue }
             let ownerID = depth == 0 ? remoteMac.id : worktree.origin!.deviceID
+            let downstreamOwner = depth == 0 ? nil : ownerID
             let worktreeAlias = alias(
                 kind: "worktree",
                 identity: identity,
+                downstreamOwner: downstreamOwner,
                 value: worktree.path
             )
             let worktreeTarget = RelayedWorktreeTarget(
                 identity: identity,
-                path: worktree.path
+                path: worktree.path, downstreamOwnerID: downstreamOwner
             )
             var paneTargets: [(alias: String, target: RelayedPaneTarget)] = []
             let layout = worktree.layout.map {
@@ -437,26 +495,28 @@ final class RemoteWorktreeRelayRouter {
                     $0,
                     identity: identity,
                     worktreePath: worktree.path,
+                    downstreamOwner: downstreamOwner,
                     paneTargets: &paneTargets
                 )
             }
             let repositoryAlias = alias(
                 kind: "repository",
                 identity: identity,
+                downstreamOwner: downstreamOwner,
                 value: worktree.repositoryID ?? worktree.repoDisplayName
             )
             var sidebar = worktree.sidebar
             sidebar?.paneIDs = worktree.sidebar?.paneIDs.map {
-                Dictionary($0.map { (paneAlias(identity: identity, worktreePath: worktree.path, sessionName: $0.key), $0.value) },
+                Dictionary($0.map { (paneAlias(identity: identity, downstreamOwner: downstreamOwner, worktreePath: worktree.path, sessionName: $0.key), $0.value) },
                            uniquingKeysWith: { first, _ in first })
             }
             let agents = worktree.agents?.map { originalAgent in
                 var agent = originalAgent
                 agent.sessionName = originalAgent.sessionName.map {
-                    paneAlias(identity: identity, worktreePath: worktree.path, sessionName: $0)
+                    paneAlias(identity: identity, downstreamOwner: downstreamOwner, worktreePath: worktree.path, sessionName: $0)
                 }
                 agent.retainedSessionName = originalAgent.retainedSessionName.map {
-                    paneAlias(identity: identity, worktreePath: worktree.path, sessionName: $0)
+                    paneAlias(identity: identity, downstreamOwner: downstreamOwner, worktreePath: worktree.path, sessionName: $0)
                 }
                 // The relay serves terminal and saved-conversation requests,
                 // but its live Chat opener resolves only local worktrees.
@@ -511,6 +571,7 @@ final class RemoteWorktreeRelayRouter {
         _ layout: PaneLayoutNode,
         identity: RemoteMacIdentity,
         worktreePath: String,
+        downstreamOwner: RemoteDeviceID?,
         paneTargets: inout [(alias: String, target: RelayedPaneTarget)]
     ) -> PaneLayoutNode {
         switch layout {
@@ -522,7 +583,7 @@ final class RemoteWorktreeRelayRouter {
             attentionSource,
             attentionTimestamp
         ):
-            let alias = paneAlias(identity: identity, worktreePath: worktreePath, sessionName: sessionName)
+            let alias = paneAlias(identity: identity, downstreamOwner: downstreamOwner, worktreePath: worktreePath, sessionName: sessionName)
             paneTargets.append((
                 alias: alias,
                 target: RelayedPaneTarget(
@@ -547,12 +608,14 @@ final class RemoteWorktreeRelayRouter {
                     left,
                     identity: identity,
                     worktreePath: worktreePath,
+                    downstreamOwner: downstreamOwner,
                     paneTargets: &paneTargets
                 ),
                 right: promoteLayout(
                     right,
                     identity: identity,
                     worktreePath: worktreePath,
+                    downstreamOwner: downstreamOwner,
                     paneTargets: &paneTargets
                 )
             )
@@ -569,21 +632,17 @@ final class RemoteWorktreeRelayRouter {
         }
     }
 
-    private func paneAlias(identity: RemoteMacIdentity, worktreePath: String, sessionName: String) -> String {
-        alias(kind: "pane", identity: identity, value: worktreePath + "\u{0}" + sessionName)
+    private func paneAlias(identity: RemoteMacIdentity, downstreamOwner: RemoteDeviceID? = nil, worktreePath: String, sessionName: String) -> String {
+        alias(kind: "pane", identity: identity, downstreamOwner: downstreamOwner, value: worktreePath, sessionName)
     }
 
-    private func alias(
-        kind: String,
-        identity: RemoteMacIdentity,
-        value: String
-    ) -> String {
-        let key = AliasKey(kind: kind, value: value)
+    private func alias(kind: String, identity: RemoteMacIdentity, downstreamOwner: RemoteDeviceID? = nil, value: String...) -> String {
+        let key = AliasKey(kind: kind, downstreamOwner: downstreamOwner, values: value)
         if let cached = aliasCacheByIdentity[identity]?[key] {
             return cached
         }
         aliasComputeCount &+= 1
-        let computed = Self.computeAlias(kind: kind, identity: identity, value: value)
+        let computed = Self.computeAlias(key, identity: identity)
         if (aliasCacheByIdentity[identity]?.count ?? 0) >= Self.maxAliasesPerIdentity {
             aliasCacheByIdentity[identity]?.removeAll(keepingCapacity: true)
         }
@@ -591,20 +650,17 @@ final class RemoteWorktreeRelayRouter {
         return computed
     }
 
-    private static func computeAlias(
-        kind: String,
-        identity: RemoteMacIdentity,
-        value: String
-    ) -> String {
-        var bytes = Data(kind.utf8)
-        bytes.append(0)
-        bytes.append(Data(identity.id.value.utf8))
-        bytes.append(0)
-        bytes.append(identity.fingerprint.rawBytes)
-        bytes.append(0)
-        bytes.append(Data(value.utf8))
-        let digest = SHA256.hash(data: bytes)
-        return "relay-\(kind)-\(Data(digest).base64URLEncodedString())"
+    private static func computeAlias(_ key: AliasKey, identity: RemoteMacIdentity) -> String {
+        var bytes = Data([key.downstreamOwner == nil ? 0 : 1])
+        var fields = [Data(key.kind.utf8), Data(identity.id.value.utf8), identity.fingerprint.rawBytes]
+        if let owner = key.downstreamOwner { fields.append(Data(owner.value.utf8)) }
+        fields += key.values.map { Data($0.utf8) }
+        for field in fields {
+            withUnsafeBytes(of: UInt64(field.count).bigEndian) { bytes.append(contentsOf: $0) }
+            bytes.append(field)
+        }
+        let digest = HMAC<SHA256>.authenticationCode(for: bytes, using: aliasKey)
+        return "relay-\(key.kind)-\(Data(digest).base64URLEncodedString())"
     }
 }
 

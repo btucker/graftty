@@ -1,6 +1,17 @@
 import Foundation
 import GrafttyProtocol
 
+/// Identity supplied by the authenticated transport for the duration of one host RPC.
+public enum PairedHostRequest {
+    @TaskLocal public static var identity: RemoteMacConnectionSummary.ID?
+
+    public static func canManageWorktrees(from device: RemoteDeviceID, in store: TrustedPeerStore) -> Bool {
+        guard let identity, identity.deviceID == device, let peer = try? store.get(id: device) else { return false }
+        return peer.fingerprint == identity.fingerprint && (peer.kind == .mac || peer.kind == .linux)
+            && peer.capabilities.terminalControl == .allowed && peer.capabilities.worktreeManagement == .allowed
+    }
+}
+
 public extension HeadlessHostRuntime {
     func control(_ request: PaneControlRequest) async -> PaneControlResponse {
         do {
@@ -118,9 +129,15 @@ public extension HeadlessHostRuntime {
                 } catch { return .creationFailure(message: String(describing: error)) }
             case .openResource(let path, .list):
                 let worktree = try requireWorktree(path)
+                if let deviceID = PairedHostRequest.identity?.deviceID {
+                    return .openResource(.offers(await previewStore.list(worktree: worktree.path, deviceID: deviceID)))
+                }
                 return .openResource(.offers(await previewStore.list(worktree: worktree.path)))
             case let .openResource(path, .read(id, offset)):
                 let worktree = try requireWorktree(path)
+                if let deviceID = PairedHostRequest.identity?.deviceID {
+                    return .openResource(.chunk(try await previewStore.read(id: id, worktree: worktree.path, offset: offset, deviceID: deviceID)))
+                }
                 return .openResource(.chunk(try await previewStore.read(id: id, worktree: worktree.path, offset: offset)))
             case .openResource(let path, .port(let port)):
                 await refreshPortBindings(waitForCurrent: true)
@@ -323,6 +340,10 @@ public extension HeadlessHostRuntime {
 
     func remoteTeam(_ request: RemoteTeamRequest, deviceID: RemoteDeviceID) async -> RemoteTeamResponse {
         if case .worktree(let operation) = request {
+            let store = TrustedPeerStore(directory: configuration.identityDirectory)
+            guard PairedHostRequest.canManageWorktrees(from: deviceID, in: store) else {
+                return .error("Worktree management requires a currently authorized computer.")
+            }
             return await RemoteCLIWorktreeService.handle(operation, from: deviceID, repos: state.repos,
                 platform: HeadlessWorktreeLifecycle(runtime: self))
         }

@@ -32,6 +32,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
     public typealias OutboundOut = SSHChannelData
 
     private let streamFactory: @Sendable (String, DisplayGrid?) async throws -> TerminalByteStream
+    private let validateWarmTarget: WarmSessionTargetValidator?
     private let pagedFactory: PagedTerminalStreamFactory?
     private let panesStateSubscribe: PanesStateChannelHandler.Subscribe
     private let panesStateV2Subscribe: PanesStateChannelHandler.Subscribe
@@ -77,6 +78,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
     public init(
         streamFactory: @escaping @Sendable (String, DisplayGrid?) async throws -> TerminalByteStream,
         pagedFactory: PagedTerminalStreamFactory? = nil,
+        validateWarmTarget: WarmSessionTargetValidator? = nil,
         panesStateSubscribe: @escaping PanesStateChannelHandler.Subscribe,
         panesStateV2Subscribe: PanesStateChannelHandler.Subscribe? = nil,
         panesStateV2CompressedSubscribe: PanesStateChannelHandler.Subscribe? = nil,
@@ -117,6 +119,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
         self.teamAllowed = teamAllowed
         self.streamFactory = streamFactory
         self.pagedFactory = pagedFactory
+        self.validateWarmTarget = validateWarmTarget
         self.panesStateSubscribe = panesStateSubscribe
         self.panesStateV2Subscribe = panesStateV2Subscribe ?? panesStateSubscribe
         self.panesStateV2CompressedSubscribe = panesStateV2CompressedSubscribe ?? panesStateV2Subscribe ?? panesStateSubscribe
@@ -181,7 +184,8 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
                         ownershipStore: ownershipStore,
                         ownershipBroadcaster: ownershipBroadcaster,
                         deviceID: deviceID,
-                        defaultKind: displayKindProvider()
+                        defaultKind: displayKindProvider(),
+                        canPark: terminalControlAllowed
                     ),
                     position: .after(self)
                 )
@@ -240,11 +244,11 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
                 let compressedOutput = request.subsystem != SSHChannelTypeNames.terminalPaged
                 let singleRTTAttach = request.subsystem == SSHChannelTypeNames.terminalPagedV3
                 try context.pipeline.syncOperations.addHandler(TerminalSessionHandler(
-                    streamFactory: streamFactory, pagedFactory: pagedFactory,
+                    streamFactory: streamFactory, pagedFactory: pagedFactory, validateWarmTarget: validateWarmTarget,
                     ownershipStore: ownershipStore, ownershipBroadcaster: ownershipBroadcaster,
                     deviceID: deviceIDProvider() ?? RemoteDeviceID.generate(), defaultKind: displayKindProvider(),
                     compressedOutput: compressedOutput,
-                    singleRTTAttach: singleRTTAttach
+                    singleRTTAttach: singleRTTAttach, canPark: terminalControlAllowed
                 ), position: .after(self))
                 if request.wantReply { context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil) }
                 context.pipeline.syncOperations.removeHandler(context: context, promise: nil)
@@ -363,7 +367,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
         SSHChannelTypeNames.team: SubsystemSpec(
             maximumBufferSize: TeamRPCSession.maximumEnvelopeBytes
         ) { dispatcher in
-            guard dispatcher.teamAllowed(),
+            guard dispatcher.teamAllowed(), dispatcher.worktreeManagementAllowed(),
                   let deviceID = dispatcher.deviceIDProvider(),
                   let handler = dispatcher.teamHandler else { return nil }
             return TeamChannelHandler(
@@ -376,7 +380,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
             compressed: true,
             maxDecompressedBytes: TeamRPCSession.maximumEnvelopeBytes
         ) { dispatcher in
-            guard dispatcher.teamAllowed(),
+            guard dispatcher.teamAllowed(), dispatcher.worktreeManagementAllowed(),
                   let deviceID = dispatcher.deviceIDProvider(),
                   let handler = dispatcher.teamHandler else { return nil }
             return TeamChannelHandler(

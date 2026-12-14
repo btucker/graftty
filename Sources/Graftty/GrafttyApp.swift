@@ -869,7 +869,7 @@ struct GrafttyApp: App {
         webController.setAgentCompletionsProvider { worktreeID in
             if let worktreeID, worktreeID.hasPrefix("relay-worktree-") {
                 if case .agentCompletions(let candidates) = await services.remoteMacsModel
-                    .sendRelayedWorktreeManagement(.worktreeAgentCompletions(worktreeID: worktreeID)) {
+                    .sendPairedClientWorktreeManagement(.worktreeAgentCompletions(worktreeID: worktreeID)) {
                     return candidates
                 }
                 return []
@@ -880,6 +880,9 @@ struct GrafttyApp: App {
             do {
                 let request = try JSONDecoder().decode(RemoteTeamRequest.self, from: data)
                 if case .worktree(let operation) = request {
+                    guard PairedHostRequest.canManageWorktrees(from: deviceID, in: services.trustedPeerStore) else {
+                        return try JSONEncoder().encode(RemoteTeamResponse.error("Worktree management requires a currently authorized computer."))
+                    }
                     let response = await RemoteCLIWorktreeService.handle(
                         operation, from: deviceID, repos: binding.wrappedValue.repos,
                         platform: worktreeManagement)

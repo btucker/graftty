@@ -5,6 +5,23 @@ import GrafttyProtocol
 
 @Suite("@spec IOS-12.1: When graftty open offers a regular file, the application shall retain a bounded temporary snapshot scoped to the caller's worktree and allow paired clients to retrieve only that offered snapshot in bounded chunks.")
 struct RemoteOpenStoreTests {
+    @Test("@spec REMOTE-13.83: When a preview names a recipient, the host shall disclose its offer and bytes only to that authenticated device or a local viewer.")
+    func recipientLimitsListAndRead() async throws {
+        let store = RemoteOpenStore()
+        let owner = RemoteDeviceID.generate()
+        let other = RemoteDeviceID.generate()
+        let bytes = Data([42])
+        let published = try await store.publishPreviews([.init(filename: "notes", bytes: bytes)], worktree: "/repo",
+                                                       paneSessionName: "pane", ownerDeviceID: owner)
+        let offer = try #require(published.first)
+        #expect(await store.list(worktree: "/repo", deviceID: other).isEmpty)
+        #expect(await store.list(worktree: "/repo", deviceID: owner) == [offer])
+        #expect(try await store.read(id: offer.id, worktree: "/repo", offset: 0, deviceID: owner) == bytes)
+        await #expect(throws: RemoteOpenStore.Failure.self) {
+            try await store.read(id: offer.id, worktree: "/repo", offset: 0, deviceID: other)
+        }
+    }
+
     @Test("@spec IMAGE-2.7: When validated image snapshots are offered to mobile, the application shall attach explicit image intent and recipient metadata, preserve revision ordering and replace only older image snapshots in the same worktree and pane.")
     func imageSnapshotMetadataAndReplacement() async throws {
         let store = RemoteOpenStore()
@@ -75,7 +92,12 @@ struct RemoteOpenStoreTests {
         await #expect(throws: RemoteOpenStore.Failure.self) {
             try await store.offer(file: localURL, worktree: "/project")
         }
-        _ = try await store.offer(file: localURL, worktree: "/project", browserOwnerClientID: owner, now: now)
+        let offer = try await store.offer(file: localURL, worktree: "/project", browserOwnerClientID: owner, now: now)
+        #expect(await store.list(worktree: "/project", deviceID: phone) == [offer])
+        #expect(await store.list(worktree: "/project", deviceID: other).isEmpty)
+        await #expect(throws: RemoteOpenStore.Failure.self) {
+            try await store.read(id: offer.id, worktree: "/project", offset: 0, deviceID: other)
+        }
         #expect(approvals.isApproved(deviceID: phone, host: "localhost", port: 3000, now: now))
         #expect(!approvals.isApproved(deviceID: phone, host: "127.0.0.1", port: 3000, now: now))
         #expect(!approvals.isApproved(deviceID: phone, host: "localhost", port: 3001, now: now))

@@ -23,5 +23,6 @@ public struct TrustedRemotePeerRevoker: Sendable {
         }
         try store.remove(id: peerID)
         await activeRemotePeers.close(peerID: peer.id, fingerprint: peer.fingerprint)
+        await TerminalWarmSessionStore.shared.evict(deviceID: peer.id)
     }
 }
