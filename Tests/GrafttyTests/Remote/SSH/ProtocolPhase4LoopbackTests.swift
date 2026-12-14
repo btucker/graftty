@@ -9,7 +9,7 @@ import Testing
 
 @Suite("ProtocolPhase4Loopback", .serialized)
 struct ProtocolPhase4LoopbackTests {
-    @Test("@spec REMOTE-36.24: When a host revokes a peer, it shall evict warm streams registered while closing that peer's transport.")
+    @Test("@spec REMOTE-36.33: When a host revokes a peer, it shall evict warm streams registered while closing that peer's transport.")
     func revocationEvictsStreamsParkedDuringClose() async {
         let registry = SSHConnectionRegistry()
         let device = RemoteDeviceID.generate()
@@ -181,7 +181,7 @@ struct ProtocolPhase4LoopbackTests {
         try await exerciseWarmResume(targetStillRegistered: true)
     }
 
-    @Test("@spec REMOTE-36.25: When a peer resumes a parked terminal, the host shall require the pane or outward relay alias to remain registered.", .timeLimit(.minutes(1)))
+    @Test("@spec REMOTE-36.34: When a peer resumes a parked terminal, the host shall require the pane or outward relay alias to remain registered.", .timeLimit(.minutes(1)))
     func removedPaneCannotResumeParkedStream() async throws {
         try await exerciseWarmResume(targetStillRegistered: false)
     }

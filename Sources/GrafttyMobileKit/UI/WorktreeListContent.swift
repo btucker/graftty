@@ -1275,6 +1275,7 @@ public struct WorktreeListContent: View {
                 .tint(.red)
             }
         }
+        .listRowBackground(isSidebar ? Color.clear : nil)
     }
 
     private func beginSelectingWorktree(_ worktree: WorktreePanes) {

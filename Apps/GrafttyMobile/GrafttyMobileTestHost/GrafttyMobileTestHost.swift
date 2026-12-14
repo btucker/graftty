@@ -358,13 +358,14 @@ private struct ImageControlsFixture: View {
         directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
         connectionsAllowedInitially: false)
     @State private var host = Host(label: "Fixture Mac", baseURL: URL(string: "https://host.invalid")!)
-    @State private var offer: RemoteOpenOffer?
+    @State private var offers: [RemoteOpenOffer] = []
     @State private var selectionWord = "sample" + UUID().uuidString.prefix(8).lowercased()
     @State private var pastedSelection = false
     private let device = RemoteDeviceID(value: "fixture-phone")
     private var bytes: Data {
         if previewsHTML {
-            return Data("<!doctype html><meta name='viewport' content='width=device-width'><style>p { -webkit-user-select: none }</style><p>\(selectionWord) in this passage</p>".utf8)
+            let title = ProcessInfo.processInfo.arguments.contains("--preview-collection") ? "<h1>Résumé — preview</h1>" : ""
+            return Data("<!doctype html><meta name='viewport' content='width=device-width'><style>p { -webkit-user-select: none }</style>\(title)<p>\(selectionWord) in this passage</p>".utf8)
         }
         return UIGraphicsImageRenderer(size: CGSize(width: 160, height: 120)).pngData { context in
             UIColor.red.setFill()
@@ -409,8 +410,11 @@ private struct ImageControlsFixture: View {
             .overlay(alignment: .topTrailing) {
                 RemoteOpenButton(host: host, worktree: "/fixture", coordinator: coordinator, sessionName: "pane",
                     ownerDeviceID: device, isActive: true, managementTransport: { request, _ in
-                        if case .openResource(_, .read) = request { return .openResource(.chunk(bytes)) }
-                        return .openResource(.offers(offer.map { [$0] } ?? []))
+                        if case .openResource(_, .read(let id, _)) = request {
+                            let data = offers.first(where: { $0.id == id })?.filename == "notes.md" ? Data("# Notes".utf8) : bytes
+                            return .openResource(.chunk(data))
+                        }
+                        return .openResource(.offers(offers))
                     }, browserConnectionReady: true, isPaneFocused: true, hasOwnershipSnapshot: true,
                     isPaneOwner: { true }, canPresentAuthentication: { true }, terminalRequest: .constant(nil))
                     .modifier(TerminalFloatingControlPlacement()).padding(.trailing, 12)
@@ -421,9 +425,14 @@ private struct ImageControlsFixture: View {
             .accessibilityIdentifier("Image pane")
             .preferredColorScheme(wide ? .dark : .light)
             .onAppear {
-                guard offer == nil else { return }
-                offer = RemoteOpenOffer(id: UUID(), filename: previewsHTML ? "report.html" : "image.png", byteCount: bytes.count,
-                    paneSessionName: "pane", previewKind: previewsHTML ? "file" : "image", previewOwnerDeviceID: device)
+                guard offers.isEmpty else { return }
+                let group = UUID()
+                if ProcessInfo.processInfo.arguments.contains("--preview-collection") {
+                    offers.append(RemoteOpenOffer(id: UUID(), filename: "notes.md", byteCount: "# Notes".utf8.count,
+                        paneSessionName: "pane", previewKind: "file", previewOwnerDeviceID: device, previewGroupID: group))
+                }
+                offers.append(RemoteOpenOffer(id: UUID(), filename: previewsHTML ? "report.html" : "image.png", byteCount: bytes.count,
+                    paneSessionName: "pane", previewKind: previewsHTML ? "file" : "image", previewOwnerDeviceID: device, previewGroupID: group))
             }
     }
 }
@@ -681,10 +690,12 @@ private final class WorktreeDeleteFixtureModel {
             WorktreePanes(path: "/repo/merged-wt", displayName: "merged-wt", repoDisplayName: "graftty", repositoryID: "/repo",
                 displayBranch: "merged-wt", state: .running, isMainCheckout: false,
                 prBadge: .init(number: 42, state: .merged, checks: .success, url: URL(string: "https://example.com/pull/42")!),
-                stats: nil, attentionText: nil, layout: nil,
+                stats: .init(ahead: 9, behind: 0, hasUncommittedChanges: false, baseRef: "main"),
+                attentionText: nil, layout: nil,
                 sidebar: .init(id: "studio:repo:merged", projectID: project.id, isPinned: false)),
             WorktreePanes(path: "/repo/feature-wt", displayName: "feature-wt", repoDisplayName: "graftty", repositoryID: "/repo",
-                displayBranch: "feature-wt", state: .running, isMainCheckout: false, prBadge: nil, stats: nil,
+                displayBranch: "feature-wt", state: .running, isMainCheckout: false, prBadge: nil,
+                stats: .init(ahead: 3, behind: 2, hasUncommittedChanges: true, baseRef: "main"),
                 attentionText: nil, layout: nil,
                 sidebar: .init(id: "studio:repo:feature", projectID: project.id, isPinned: false)),
             WorktreePanes(path: "/repo/stale-wt", displayName: "stale-wt", repoDisplayName: "graftty", repositoryID: "/repo",
@@ -712,16 +723,21 @@ private final class WorktreeDeleteFixtureModel {
 @MainActor
 private struct WorktreeDeleteFixture: View {
     @State private var model = WorktreeDeleteFixtureModel()
+    private let theme = GhosttyThemeColors(backgroundRGB: .init(r: 0.1, g: 0.2, b: 0.4),
+                                          foregroundRGB: .init(r: 1, g: 1, b: 1))
 
     var body: some View {
         Group {
             if UIDevice.current.userInterfaceIdiom == .pad {
-                NavigationSplitView(columnVisibility: .constant(.all)) {
-                    WorktreeListContent(feed: model.feed, isSidebar: true, onSelect: { _, _ in }, onSelectPane: { _, _, _ in },
+                RegularSplitView(columnVisibility: .constant(.all), minSidebarWidth: 285,
+                                 idealSidebarWidth: 360, maxSidebarWidth: 676, isDarkTheme: theme.isDark) {
+                    WorktreeListContent(feed: model.feed, isSidebar: true, theme: theme, onSelect: { _, _ in }, onSelectPane: { _, _, _ in },
                         navigation: model.navigation)
+                        .themedSidebarSurface(theme)
                 } detail: {
                     Text("Detail")
                 }
+                .preferredColorScheme(.dark)
             } else {
                 NavigationStack {
                     WorktreeListContent(feed: model.feed, isSidebar: false, onSelect: { _, _ in }, onSelectPane: { _, _, _ in },

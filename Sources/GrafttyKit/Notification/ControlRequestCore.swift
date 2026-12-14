@@ -169,7 +169,7 @@ public enum ControlRequestCore {
         case .addProject, .listPanes, .addPane, .closePane, .showPane, .sendPane,
              .previewFiles, .previewImage, .offerResource, .setWorktreePinned,
              .remoteWorktree, .renameWorktree, .renameRemoteMac, .reconnectRemoteMac, .reconnectRemoteClient,
-             .mcpConnection, .mcpBridge, .remoteSkills, .remotePlacement, .listRemoteHosts,
+             .mcpConnection, .mcpBridge, .hostFile, .remoteSkills, .remotePlacement, .listRemoteHosts,
              .linuxSetupIdentity, .completeLinuxSetup, .addInvitedRunner:
             return await platform.handlePlatformRequest(message)
         }

@@ -237,7 +237,7 @@ struct SocketRouterCharacterizationTests {
         }
     }
 
-    @Test("@spec ATTN-2.30: When a local socket client changes a host MCP connection, enrolls a runner, creates a remote worktree, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.")
+    @Test("@spec ATTN-2.30: When a local socket client changes a host MCP connection, opens a remote file for copying, enrolls a runner, creates a remote worktree, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.")
     func socketMutationsRequireAuthority() async throws {
         let fixture = try RequestRouter()
         let (box, _, sessions) = Self.fixture()
@@ -245,6 +245,8 @@ struct SocketRouterCharacterizationTests {
         var confirmations = 0
         router.confirmSocketAction = { _ in confirmations += 1; return false }
         let target = Self.worktreePath
+        let fileHost = RemoteMacConnectionSummary.ID(deviceID: .init(value: "worker"),
+            fingerprint: try .init(rawBytes: Data(repeating: 9, count: 32)))
         let enrolled = LinuxHostIdentity(deviceID: "runner", displayName: "Runner", publicKey: "key", port: 8801)
         let setup = LinuxHostSetupResult(identity: enrolled, openSSH: try .parse("hostname linux\nuser test\nport 22"),
                                          destination: try .init("linux"), projectPaths: [])
@@ -256,6 +258,8 @@ struct SocketRouterCharacterizationTests {
                 branchName: "new", existing: false, base: nil, command: "fixture", agentRuntime: nil, agentPrompt: nil, operationID: "op"))),
             .remoteWorktree(target: "remote", request: .createDefaultAgent(.init(callerWorktree: target, project: nil, worktreeName: "new",
                 branchName: "new", existing: false, base: nil, command: nil, agentRuntime: nil, agentPrompt: nil, operationID: "op"))),
+            .hostFile(host: fileHost, request: .openSource(path: "/source")),
+            .hostFile(host: fileHost, request: .openDestination(path: "/target", filename: "source", size: 64)),
             .completeLinuxSetup(setup),
             .addInvitedRunner(identity: enrolled, endpoint: .init(address: "fixture", port: 8801)),
             .mcpConnection(.start(.init(provider: "test", operationID: UUID(), policyPath: "/test.json"))),

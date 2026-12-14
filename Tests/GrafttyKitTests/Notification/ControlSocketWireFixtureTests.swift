@@ -81,6 +81,8 @@ struct ControlSocketWireFixtureTests {
              #"{"request":{"parent":{"deviceID":{"value":"worker"},"fingerprint":{"rawBytes":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}},"request":{"close":{"sessionID":"00000000-0000-0000-0000-000000000001"}}},"type":"mcp_bridge"}"#),
             (.listRemoteHosts,
              #"{"type":"list_remote_hosts"}"#),
+            (.hostFile(host: try host(), request: .openSource(path: "/tmp/report")),
+             #"{"host":{"deviceID":{"value":"worker"},"fingerprint":{"rawBytes":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}},"request":{"openSource":{"path":"/tmp/report"}},"type":"host_file"}"#),
             (.remoteSkills(host: try host(), request: .finish(operationID: operationID)),
              #"{"host":{"deviceID":{"value":"worker"},"fingerprint":{"rawBytes":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}},"request":{"finish":{"operationID":"00000000-0000-0000-0000-000000000001"}},"type":"remote_skills"}"#),
             (.remotePlacement(host: try host(), request: .status(operationID: operationID)),
@@ -188,6 +190,7 @@ struct ControlSocketWireFixtureTests {
             (.mcpConnections([]), #"{"mcpConnections":[],"type":"mcp_connections"}"#),
             (.remoteHosts([]),
              #"{"hosts":[],"type":"remote_hosts"}"#),
+            (.hostFile(.bytes(Data([1, 2, 3]))), #"{"hostFile":{"bytes":{"_0":"AQID"}},"type":"host_file"}"#),
             (.agentSkills(skillStatus),
              #"{"agentSkills":{"descriptor":{"byteCount":12,"operationID":"00000000-0000-0000-0000-000000000001","repositoryID":"/repo","revision":"rev","runtime":"codex"},"phase":"staged","receivedBytes":12},"type":"agent_skills"}"#),
             (.placement(try placement()),
@@ -234,12 +237,12 @@ struct ControlSocketWireFixtureTests {
              .createWorktree, .agentPromptStagingCapability, .worktreeBaseCapability,
              .worktreeCreateIdempotencyCapability, .remoteWorktreeCapability, .worktreeCreateStatus, .removeWorktree,
              .worktreeRemoveCapability, .worktreePinnedRemovalCapability, .worktreePinCapability, .setWorktreePinned,
-             .worktreeRemoveStatus, .agent, .capabilities, .mcpConnection, .mcpBridge, .remoteSkills, .remotePlacement, .listRemoteHosts,
+             .worktreeRemoveStatus, .agent, .capabilities, .mcpConnection, .mcpBridge, .hostFile, .remoteSkills, .remotePlacement, .listRemoteHosts,
              .chatPermissionRegister, .chatPermissionPoll, .chatPermissionWithdraw: break
         }
         switch response {
         case .linuxSetupIdentity, .ok, .error, .serverBusy, .paneList, .paneShow, .teamList, .teamHookOutput,
-             .agents, .teamInbox, .worktreeCreate, .worktreeCreateRetry, .worktreeRemove, .capabilities, .mcpConnections, .mcpProxy, .agentSkills, .placement, .remoteHosts, .chatPermission: break
+             .agents, .teamInbox, .worktreeCreate, .worktreeCreateRetry, .worktreeRemove, .capabilities, .mcpConnections, .mcpProxy, .hostFile, .agentSkills, .placement, .remoteHosts, .chatPermission: break
         }
     }
 

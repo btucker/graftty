@@ -9,7 +9,7 @@ import Testing
 @MainActor
 @Suite("TerminalManager pane metadata")
 struct TerminalManagerMetadataTests {
-    @Test("@spec REMOTE-13.81: When a remote terminal requests a local session name, the Mac shall require a registered pane session before preparing its launch.")
+    @Test("@spec REMOTE-13.85: When a remote terminal requests a local session name, the Mac shall require a registered pane session before preparing its launch.")
     func remoteLaunchRequiresRegisteredPane() async {
         let manager = TerminalManager(socketPath: "/tmp/graftty-session-validation.sock")
         await #expect(throws: HostRuntimeError.self) {

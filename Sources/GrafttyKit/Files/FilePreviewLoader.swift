@@ -41,7 +41,7 @@ public enum FilePreviewLoader {
         private let prefix: String
         private let excluded: [String]
 
-        public init(worktree: String) throws {
+        public init(worktree: String, excluding privateDirectories: [URL] = []) throws {
             guard worktree.hasPrefix("/"), !worktree.utf8.contains(0) else { throw Failure.unreadable }
             let root = URL(fileURLWithPath: worktree)
             let physical = try Self.physical(root.deletingLastPathComponent())
@@ -59,9 +59,9 @@ public enum FilePreviewLoader {
             }
             directory = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             prefix = physical.path + "/"
-            excluded = [AppState.defaultDirectory,
+            excluded = (privateDirectories + [AppState.defaultDirectory,
                         HostConfiguration.defaultStateDirectory(),
-                        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh")]
+                        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh")])
                 .map { ((try? Self.physical($0)) ?? $0.standardizedFileURL).path.lowercased() + "/" }
         }
 

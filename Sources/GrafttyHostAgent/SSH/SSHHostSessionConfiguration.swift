@@ -91,6 +91,7 @@ struct SSHHostSessionConfiguration: Sendable {
                     return child.eventLoop.makeFailedFuture(SSHHostSessionError.unsupportedChannelType)
                 }
                 return child.eventLoop.makeCompletedFuture {
+                    let files = HostFileSessions()
                     let projectSessions = ProjectSetupSessions(peer: peerBox.peer.map { .init(deviceID: $0.id, fingerprint: $0.fingerprint) }, signingKey: hostKey)
                     try child.pipeline.syncOperations.addHandler(SubsystemDispatcher(
                         streamFactory: streamFactory,
@@ -105,6 +106,15 @@ struct SSHHostSessionConfiguration: Sendable {
                             return await paneControlMutator(request)
                         },
                         worktreeManagementMutator: { request in
+                            if case .hostFile(let action) = request {
+                                guard !Task.isCancelled, let peer = currentPeer(), peer.kind == .mac || peer.kind == .linux,
+                                      peer.capabilities.worktreeManagement == .allowed,
+                                      peer.capabilities.terminalControl == .allowed else {
+                                    return .error(code: "file-copy-forbidden", message: "File copy requires current pairing, terminal control, and worktree management.", forceAllowed: false, shortStatus: nil)
+                                }
+                                do { return .hostFile(try await files.handle(action)) }
+                                catch { return .error(code: "file-copy-failed", message: error.localizedDescription, forceAllowed: false, shortStatus: nil) }
+                            }
                             guard !Task.isCancelled, let peer = currentPeer(), peer.capabilities.worktreeManagement == .allowed else {
                                 switch request {
                                 case .placement:

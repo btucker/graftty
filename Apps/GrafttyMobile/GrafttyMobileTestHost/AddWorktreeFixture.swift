@@ -1,6 +1,7 @@
 #if GRAFTTY_BROWSER_CONTROL_FIXTURE
 import GrafttyProtocol
 import SwiftUI
+import UniformTypeIdentifiers
 @testable import GrafttyMobileKit
 
 /// Exercises the production sheet with disposable repository responses and a local request receiver.
@@ -11,6 +12,8 @@ struct AddWorktreeFixture: View {
     @State private var prompted = false
     @State private var terminalInput = Data()
     @State private var studioLoads = 0
+    @State private var studioMissing = false
+    @State private var finishFile: (() -> Void)?
     @State private var lateStudioFailures = 0
     @State private var pendingStudioLoad: CheckedContinuation<Void, Never>?
     @State private var receipts: [Receipt] = []
@@ -27,7 +30,8 @@ struct AddWorktreeFixture: View {
     private var originKey: String { arguments.contains("--migration") ? "ssh://git@fixture.invalid/fieldnotes" : "github.com/example/fieldnotes" }
     private var routes: [AddWorktreeSheetView.Route] {
         let second = arguments.contains("--empty-runner") ? Self.runner : Self.studio
-        let hosts = arguments.contains("--studio-only") ? [second] : [Self.desk, second]
+        var hosts = arguments.contains("--studio-only") ? [second] : [Self.desk, second]
+        if studioMissing && arguments.contains("--refresh-studio") { hosts.removeAll { $0 == Self.studio } }
         return hosts.map { host in
             if host == Self.runner {
                 return .init(choice: .init(setupHost: .init(value: "runner"), host: host.label, availability: .reachable),
@@ -35,7 +39,8 @@ struct AddWorktreeFixture: View {
             }
             let repositoryID = host.id == Self.desk.id ? "/desk/fieldnotes" : "/studio/fieldnotes"
             return .init(
-                choice: .init(id: host.label, host: host.label, path: repositoryID, availability: .reachable),
+                choice: .init(id: host.label, host: host.label, path: repositoryID,
+                              availability: studioMissing && host == Self.studio ? .offline : .reachable),
                 host: host,
                 provider: { nil },
                 repositoryID: repositoryID
@@ -55,6 +60,45 @@ struct AddWorktreeFixture: View {
                 }
             }
             .navigationTitle(Self.project)
+            .onAppear {
+                guard arguments.contains("--prompt-paste") else { return }
+                func image(_ width: CGFloat) -> NSItemProvider {
+                    let size = CGSize(width: width * 8, height: 80)
+                    let renderer = UIGraphicsImageRenderer(size: size)
+                    return NSItemProvider(object: renderer.image { context in
+                        let square = size.width == size.height
+                        (square ? UIColor.systemIndigo : UIColor.systemTeal).setFill()
+                        context.fill(CGRect(origin: .zero, size: size))
+                        UIImage(systemName: square ? "map.fill" : "mountain.2.fill")?
+                            .withTintColor(.white).draw(in: CGRect(x: size.width / 2 - 26, y: 18, width: 52, height: 44))
+                    })
+                }
+                let file = NSItemProvider()
+                if arguments.contains("--file-sidecar") {
+                    file.registerDataRepresentation(for: .fileURL, visibility: .all) { done in
+                        done(URL(fileURLWithPath: "/fixture/Sketch.pdf").dataRepresentation, nil)
+                        return nil
+                    }
+                    file.registerDataRepresentation(for: .utf8PlainText, visibility: .all) { done in
+                        done(Data("Sketch.pdf".utf8), nil)
+                        return nil
+                    }
+                }
+                file.registerDataRepresentation(for: .pdf, visibility: .all) { done in
+                    done(Data("sample".utf8), nil)
+                    return nil
+                }
+                file.suggestedName = "Sketch.pdf"
+                let items: [NSItemProvider]
+                if arguments.contains("--file-only") || arguments.contains("--file-sidecar") {
+                    items = [file]
+                } else if arguments.contains("--image-only") {
+                    items = [image(20)]
+                } else {
+                    items = [NSItemProvider(object: "Compare\nthese" as NSString), image(10), file, image(20)]
+                }
+                UIPasteboard.general.setItemProviders(items, localOnly: true, expirationDate: nil)
+            }
         }
         .sheet(isPresented: $showingSheet, onDismiss: finishPendingStudioLoad) {
             AddWorktreeSheetView(
@@ -80,6 +124,12 @@ struct AddWorktreeFixture: View {
                         let expectedOrigin = arguments.contains("--migration") ? "git@fixture.invalid:fieldnotes.git" : "https://github.com/example/fieldnotes"
                         guard setup.origin == expectedOrigin, setup.agents == [.claude], setup.expectedOriginKey == originKey, setup.copyClaudeProfile == true
                         else { throw URLError(.badURL) }
+                        return .ok
+                    case .projectSetup(.exportEnvironment("/desk/fieldnotes", _, _)) where route.host == Self.desk:
+                        return .projectSetup(.exportedEnvironment(transferID, .init(size: fixtureBundle.count, sha256: String(repeating: "1", count: 64))))
+                    case .projectSetup(.receiveEnvironment("/runner/fieldnotes", _, _)) where route.host == Self.runner:
+                        return .projectSetup(.started(transferID))
+                    case .projectSetup(.installEnvironment(transferID)) where route.host == Self.runner:
                         return .ok
                     case .projectSetup(.claudeProfile(.export("/desk/fieldnotes", _))) where route.host == Self.desk:
                         return .projectSetup(.claudeProfile(transferID, .init(size: fixtureBundle.count, sha256: String(repeating: "1", count: 64))))
@@ -114,6 +164,7 @@ struct AddWorktreeFixture: View {
                         var result = RemoteRepositoryInfo(id: "/runner/fieldnotes", displayName: Self.project, origin: nil,
                                                     defaultBranchStatus: nil, branches: [])
                         result.supportsRunnerClaudeProfile = true
+                        result.supportsRunnerEnvironment = true
                         return .repositories([result])
                     default: throw URLError(.badServerResponse)
                     }
@@ -123,6 +174,30 @@ struct AddWorktreeFixture: View {
                 let lateFailures = arguments.contains("--studio-late-error") ? lateStudioFailures : nil
                 receipts.append(Receipt(submission, lateStudioFailures: lateFailures))
             }
+            .safeAreaInset(edge: .bottom) {
+                if studioMissing {
+                    Button("Restore Studio Mac") { studioMissing = false }
+                }
+                if let finishFile {
+                    Button("Finish file transfer") {
+                        finishFile()
+                        self.finishFile = nil
+                    }
+                } else if arguments.contains("--delayed-file") {
+                    // UIPasteboard eagerly loads representations on write. Deliver
+                    // this slow provider directly to the focused editor instead.
+                    Button("Start file transfer") {
+                        let file = NSItemProvider()
+                        file.suggestedName = "Sketch.pdf"
+                        file.registerDataRepresentation(for: .pdf, visibility: .all) { done in
+                            DispatchQueue.main.async { finishFile = { done(Data("sample".utf8), nil) } }
+                            return nil
+                        }
+                        UIApplication.shared.sendAction(#selector(UIPasteConfigurationSupporting.paste(itemProviders:)),
+                                                        to: nil, from: [file], for: nil)
+                    }
+                }
+            }
         }
     }
 
@@ -130,6 +205,11 @@ struct AddWorktreeFixture: View {
         let studio = route.host.id == Self.studio.id
         if studio {
             studioLoads += 1
+            if arguments.contains("--offline-studio"), studioLoads == 1 { studioMissing = true }
+            if arguments.contains("--refresh-studio"), studioLoads == 1 {
+                studioMissing = true
+                return []
+            }
             if arguments.contains("--studio-late-error") {
                 // Hold the response until Desk is selected, even if the task is cancelled.
                 await withCheckedContinuation { continuation in
@@ -170,6 +250,13 @@ struct AddWorktreeFixture: View {
                 request.existing ? "existing" : "new", submission.existingSource?.rawValue ?? "none",
                 request.agent.provider ?? "default", request.agent.taskDescription.isEmpty ? "none" : request.agent.taskDescription,
             ]
+            for data in request.agent.promptImages {
+                let size = UIImage(data: data)?.size ?? .zero
+                fields.append(size.width > size.height ? "wide" : "square")
+            }
+            for file in request.agent.promptFiles {
+                fields.append(file.name + " " + String(decoding: file.data, as: UTF8.self))
+            }
             if let lateStudioFailures {
                 fields.append("Late Studio failures at Create: \(lateStudioFailures)")
             }

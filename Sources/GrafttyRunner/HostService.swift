@@ -108,6 +108,7 @@ final class HostService {
         runtime.displayOwnershipStore = ownership
         let attachment = RemoteAttachmentRegistry()
         let panesFeed = HeadlessPanesStateFeed(localDeviceID: id) { runtime.panesMessage() }
+        runtime.onPanesChanged = { [weak panesFeed] in panesFeed?.requestRefresh() }
         let subscribeLegacy: PanesStateChannelHandler.Subscribe = { onChange in
             await panesFeed.subscribe(supportsResourceFrames: false, onChange)
         }

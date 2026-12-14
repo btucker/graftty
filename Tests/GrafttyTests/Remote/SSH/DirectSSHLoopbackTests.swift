@@ -278,17 +278,23 @@ struct DirectSSHLoopbackTests {
             #expect(await bridge.handle(.init(parent: parentID, request: .open(sessionID: old, scope: scope))) == .opened)
             // The mutation runs, but its result is never received by the worker.
             try await callTool(session: old, waitForToolReply: false)
-            try await waitFor("unacknowledged tool execution") { FileManager.default.fileExists(atPath: marker.path) }
+            // Opening the file for append creates it before the fixture flushes its write.
+            let execution = "parent executed\n"
+            try await waitFor("unacknowledged tool execution") {
+                (try? String(contentsOf: marker, encoding: .utf8)) == execution
+            }
             #expect(await f.registry.count == 1)
             await f.registry.revoke(deviceID: parentPeer.id)
             #expect(await f.registry.count == 0)
             try await waitFor("reconnection") { provider.attempts >= 2 && service.statuses.first?.state == .connected }
             #expect(await bridge.handle(.init(parent: parentID, request: .receive(sessionID: old))) == .error(.outcomeUnknown))
-            #expect(try String(contentsOf: marker, encoding: .utf8) == "parent executed\n")
+            let afterReconnect = try String(contentsOf: marker, encoding: .utf8)
+            #expect(afterReconnect == execution)
             let fresh = UUID()
             #expect(await bridge.handle(.init(parent: parentID, request: .open(sessionID: fresh, scope: scope))) == .opened)
             try await callTool(session: fresh)
-            #expect(try String(contentsOf: marker, encoding: .utf8) == "parent executed\nparent executed\n")
+            let afterFreshCall = try String(contentsOf: marker, encoding: .utf8)
+            #expect(afterFreshCall == execution + execution)
             provider.revoke()
             try await waitFor("revocation") { service.statuses.first?.state == .blocked }
             let attempts = provider.attempts
@@ -589,6 +595,35 @@ struct DirectSSHLoopbackTests {
             _ = await stops.next()
         } catch { await client.close(); await other.close(); await server.close(); throw error }
         await client.close(); await other.close(); await server.close()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func hostFileCopyRequiresCurrentPairingAndOwnChannel() async throws {
+        let f = Fixture(); defer { f.cleanup() }
+        let peer = try f.peer(key: f.clientKey)
+        try f.store.add(peer)
+        let file = f.directory.appendingPathComponent("fixture.bin")
+        let bytes = Data(repeating: 0xff, count: HostFileRequest.chunkSize)
+        try bytes.write(to: file)
+        let server = f.server()
+        let port = try await server.start(host: "127.0.0.1", port: 0)
+        let client = try f.client()
+        do {
+            try await client.connect(host: "127.0.0.1", port: port)
+            let source = try await client.sendWorktreeManagement(.hostFile(.openSource(path: file.path)))
+            guard case let .hostFile(.source(id, size)) = source else { throw HostFileError("Source open failed") }
+            #expect(size == Int64(bytes.count))
+            let other = try await client.makeWorktreeManagementClient()
+            try await other.open()
+            let foreign = try await other.send(.hostFile(.read(id, offset: 0)))
+            guard case .error("file-copy-failed", _, _, _) = foreign else { throw HostFileError("Foreign handle accepted") }
+            let read = try await client.sendWorktreeManagement(.hostFile(.read(id, offset: 0)))
+            #expect(read == .hostFile(.bytes(bytes)))
+            try f.store.remove(id: peer.id)
+            let revoked = try await client.sendWorktreeManagement(.hostFile(.openSource(path: file.path)))
+            guard case .error("file-copy-forbidden", _, _, _) = revoked else { throw HostFileError("Revoked peer could open a file") }
+        } catch { await client.close(); await server.close(); throw error }
+        await client.close(); await server.close()
     }
 
     @Test("@spec REMOTE-28.13: When a peer transfers agent skills over SSH, the host shall derive its device and fingerprint from authentication and recheck current pairing and worktree-management permission before each request.", .timeLimit(.minutes(1)))
