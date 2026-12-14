@@ -8,25 +8,36 @@ struct WorktreeSleepProcessTests {
     @Test("@spec SLEEP-10: When automatic sleep signals an isolated verified process, the application shall preserve its process identity and resume the same process on wake.")
     func isolatedProcessSurvives() throws {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
-        process.arguments = ["30"]
+        let input = Pipe()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/cat")
+        process.standardInput = input
+        process.standardOutput = output
         try process.run()
         defer {
-            _ = kill(process.processIdentifier, SIGCONT)
-            process.terminate()
+            if process.isRunning { _ = kill(process.processIdentifier, SIGCONT) }
+            try? input.fileHandleForWriting.close()
             process.waitUntilExit()
         }
+        func requireEcho(_ byte: UInt8) throws {
+            let message = Data([byte])
+            try input.fileHandleForWriting.write(contentsOf: message)
+            let reader = output.fileHandleForReading
+            var descriptor = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
+            try #require(poll(&descriptor, 1, 5_000) == 1, "Child did not respond")
+            let echo = try reader.read(upToCount: 1)
+            try #require(echo == message)
+        }
+        // Wait for startup I/O to finish before sampling the idle child.
+        try requireEcho(1)
         let initial = try #require(SleepProcessReader.sample(pid: process.processIdentifier))
         #expect(!initial.isStopped)
         let coordinator = WorktreeSleepCoordinator(read: { SleepProcessReader.sample(pid: $0.pid) },
             signal: SleepProcessReader.signal, persist: { _ in true }, recoveryReady: { true })
-        #expect(coordinator.suspend(path: "/isolated-test", processes: [initial], recheck: { true }))
-        let deadline = Date().addingTimeInterval(2)
-        while SleepProcessReader.sample(pid: process.processIdentifier)?.isStopped != true && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.01)
-        }
+        try #require(coordinator.suspend(path: "/isolated-test", processes: [initial], recheck: { true }))
         #expect(SleepProcessReader.sample(pid: process.processIdentifier)?.isStopped == true)
-        #expect(coordinator.wake(path: "/isolated-test"))
+        try #require(coordinator.wake(path: "/isolated-test"))
+        try requireEcho(2)
         #expect(SleepProcessReader.sample(pid: process.processIdentifier)?.identity == initial.identity)
         #expect(process.isRunning)
     }

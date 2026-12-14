@@ -52,6 +52,7 @@ struct PinnedHostStoreTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
 
         #expect(throws: CocoaError.self) { try store.refreshConnectionMetadata(host) }
+        #expect(try FileManager.default.attributesOfItem(atPath: dir.path)[.posixPermissions] as? Int == 0o500)
         var reportedError: (any Error)?
         try TailcatHostDialer.persistRefreshedPin(host, using: store.refreshConnectionMetadata) {
             reportedError = $0
