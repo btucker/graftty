@@ -196,6 +196,7 @@ final class TerminalManager: ObservableObject {
     /// session survives Graftty quits. When nil or unavailable, surfaces
     /// fall back to libghostty's default $SHELL spawn.
     var zmxLauncher: ZmxLauncher?
+    var spawnEnvironmentForTesting: [String: String]?
 
     /// Per-session remote attach counts; injected by GrafttyApp.startup()
     /// like zmxLauncher. Native display size/input authority is handled by
@@ -1582,7 +1583,7 @@ final class TerminalManager: ObservableObject {
         guard let launcher = zmxLauncher, launcher.isAvailable else {
             return nil
         }
-        let processEnv = ProcessInfo.processInfo.environment
+        let processEnv = spawnEnvironmentForTesting ?? ProcessInfo.processInfo.environment
         // A receipt proves the old loader was consumed. Keep it until pane
         // teardown for any concurrent startup waiter, but never replay that
         // loader when a later remote attachment has to recreate the daemon.
