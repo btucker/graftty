@@ -25,11 +25,13 @@ public struct RemoteProjectSetupSheet: View {
     let originKey: String?
     let source: CopySource?
     let open: OpenProjectSetupChannel
+    let initialMigrationWorktreePath: String?
     let didMove: ((String) -> Void)?
     let ready: (RemoteRepositoryInfo, Set<TeamHookRuntime>) -> Void
     @State private var origin: String
     @State private var copyHistory: Bool
     @State private var copyProviderConfiguration = true
+    @State private var overwriteExistingSkills = false
     @State private var agents: Set<TeamHookRuntime> = []
     @State private var job: Task<Void, Never>?
     @State private var terminal: ProjectCloneTerminal?
@@ -41,6 +43,7 @@ public struct RemoteProjectSetupSheet: View {
 
     public init(host: String, project: String, originKey: String?, source: CopySource?,
                 open: @escaping OpenProjectSetupChannel,
+                initialMigrationWorktreePath: String? = nil,
                 didMove: ((String) -> Void)? = nil,
                 ready: @escaping (RemoteRepositoryInfo, Set<TeamHookRuntime>) -> Void) {
         self.host = host
@@ -48,6 +51,7 @@ public struct RemoteProjectSetupSheet: View {
         self.originKey = originKey
         self.source = source
         self.open = open
+        self.initialMigrationWorktreePath = initialMigrationWorktreePath
         self.didMove = didMove
         self.ready = ready
         _origin = State(initialValue: RemoteProjectSetup.suggestedOrigin(originKey))
@@ -108,6 +112,7 @@ public struct RemoteProjectSetupSheet: View {
                     if copyHistory, let source, let originKey, let didMove {
                         Button("Move a worktree with its conversations…") {
                             migration = .init(host: host, source: source, origin: originKey, destination: .firstCheckout(setup),
+                                initialWorktreePath: initialMigrationWorktreePath,
                                 open: open, didMove: { path in dismiss(); didMove(path) })
                         }.disabled(setup.origin.isEmpty)
                     }
@@ -124,6 +129,9 @@ public struct RemoteProjectSetupSheet: View {
                     }
                     if !agents.isEmpty, let source {
                         Toggle("Use agent skills and plugins from " + source.name, isOn: $copyProviderConfiguration)
+                        if copyProviderConfiguration {
+                            Toggle("Overwrite changed skills on " + host, isOn: $overwriteExistingSkills)
+                        }
                     }
                 }.disabled(job != nil)
             }
@@ -172,6 +180,9 @@ public struct RemoteProjectSetupSheet: View {
                 VStack(alignment: .leading, spacing: 12) {
                     details.heading
                     details.rows
+                    if let error = skippedSkills.overwriteError {
+                        Text(error).font(.caption).foregroundStyle(.red)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(20)
@@ -181,8 +192,16 @@ public struct RemoteProjectSetupSheet: View {
             Divider()
             actionLayout {
                 cancelButton.buttonStyle(.bordered)
+                if skippedSkills.canOverwrite {
+                    Button("Overwrite Changed Skills") {
+                        Task { await skippedSkills.overwrite() }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(skippedSkills.isOverwriting)
+                }
                 Button("Continue", action: skippedSkills.dismiss)
                     .buttonStyle(.borderedProminent)
+                    .disabled(skippedSkills.isOverwriting)
                     .keyboardShortcut(.defaultAction)
             }
             .controlSize(.large)
@@ -197,6 +216,7 @@ public struct RemoteProjectSetupSheet: View {
         var setup = RemoteProjectSetup(origin: origin.trimmingCharacters(in: .whitespacesAndNewlines), agents: agents, expectedOriginKey: originKey)
         setup.copyClaudeProfile = source != nil && agents.contains(.claude) && copyProviderConfiguration
         setup.copyProviderPlugins = source != nil && copyProviderConfiguration
+        setup.overwriteExistingSkills = source != nil && copyProviderConfiguration && overwriteExistingSkills
         return setup
     }
 
@@ -238,6 +258,7 @@ public struct RemoteProjectSetupSheet: View {
 
     @MainActor public static func configure(to repository: RemoteRepositoryInfo, from source: CopySource,
                                             origin: String, providers: Set<TeamHookRuntime>, copyClaude: Bool,
+                                            overwriteExistingSkills: Bool = false,
                                             destination: @escaping ProjectSetupSend) async throws -> [ClaudeProfileSkippedSkill] {
         var skipped: [ClaudeProfileSkippedSkill] = []
         if repository.supportsRunnerEnvironment == true {
@@ -245,7 +266,8 @@ public struct RemoteProjectSetupSheet: View {
             let selected: [TeamHookRuntime?] = providers.isEmpty ? [nil] : TeamHookRuntime.allCases.filter(providers.contains)
             for provider in selected {
                 skipped += try await RunnerClaudeSetup.copyEnvironment(repositoryID: source.repositoryID, destinationID: repository.id,
-                    origin: origin, provider: provider, source: send, destination: destination)
+                    origin: origin, provider: provider, overwriteExistingSkills: overwriteExistingSkills,
+                    source: send, destination: destination)
             }
         }
         if repository.supportsRunnerEnvironment != true, !providers.isEmpty {
@@ -277,8 +299,22 @@ public struct RemoteProjectSetupSheet: View {
             switch response {
             case .repositories(let repositories) where repositories.count == 1:
                 if let source, let originKey {
-                    await skippedSkills.acknowledge(try await Self.configure(to: repositories[0], from: source, origin: originKey,
-                        providers: setup.copyProviderPlugins == true ? agents : [], copyClaude: setup.copyClaudeProfile == true, destination: send))
+                    let configuredProviders: Set<TeamHookRuntime> = setup.copyProviderPlugins == true ? agents : []
+                    let copyClaude = setup.copyClaudeProfile == true
+                    let overwrite = setup.overwriteExistingSkills == true
+                    let targetRepo = repositories[0]
+                    let skipped = try await Self.configure(to: targetRepo, from: source, origin: originKey,
+                        providers: configuredProviders, copyClaude: copyClaude, overwriteExistingSkills: overwrite, destination: send)
+                    let onOverwrite: (@MainActor () async throws -> [ClaudeProfileSkippedSkill])?
+                    if overwrite || configuredProviders.isEmpty {
+                        onOverwrite = nil
+                    } else {
+                        onOverwrite = {
+                            try await Self.configure(to: targetRepo, from: source, origin: originKey,
+                                providers: configuredProviders, copyClaude: copyClaude, overwriteExistingSkills: true, destination: send)
+                        }
+                    }
+                    await skippedSkills.acknowledge(skipped, onOverwrite: onOverwrite)
                     try Task.checkCancellation()
                 }
                 dismiss()

@@ -42,6 +42,7 @@ struct LinuxHostSetupSheet: View {
     @State private var installCodex = true
     @State private var installClaude = true
     @State private var installAntigravity = true
+    @State private var overwriteExistingSkills = false
     @State private var toolOutcomes: [LinuxHostComponentOutcome] = []
 
     var body: some View {
@@ -67,6 +68,9 @@ struct LinuxHostSetupSheet: View {
             Toggle("Install Codex if missing", isOn: $installCodex).disabled(form.isRunning)
             Toggle("Install Claude Code if missing", isOn: $installClaude).disabled(form.isRunning)
             Toggle("Install Antigravity if missing", isOn: $installAntigravity).disabled(form.isRunning)
+            if installCodex || installClaude || installAntigravity {
+                Toggle("Overwrite changed skills on runner", isOn: $overwriteExistingSkills).disabled(form.isRunning)
+            }
             Text("Setup copies local user skills and plugins, including disabled plugins for each selected tool. Sign in to each agent on the runner.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
@@ -213,7 +217,8 @@ struct LinuxHostSetupSheet: View {
                 destination: try LinuxHostDestination(form.destination), destinationRoot: form.destinationRoot,
                 projects: projects.filter { selectedPaths.contains($0.localPath) },
                 archive: localArchive.map(LinuxHostArchive.local) ?? LinuxHostArchive(version: form.version), client: client,
-                agentTools: (installCodex ? [.codex] : []) + (installClaude ? [.claude] : []) + (installAntigravity ? [.antigravity] : [])
+                agentTools: (installCodex ? [.codex] : []) + (installClaude ? [.claude] : []) + (installAntigravity ? [.antigravity] : []),
+                overwriteExistingSkills: overwriteExistingSkills
             )
             try LinuxHostSetup.validateProjects(plan.projects, destinationRoot: plan.destinationRoot)
             form.start()

@@ -42,4 +42,31 @@ struct RunnerClaudeSetupTests {
             })
         #expect(result.map(\.name) == ["Source configuration"])
     }
+
+    @Test @MainActor func copyEnvironmentForwardsOverwriteFlagOnlyWhenEnabled() async throws {
+        let bytes = Data("env".utf8)
+        let exportID = UUID(), uploadID = UUID()
+        for overwrite in [false, true] {
+            var received: [WorktreeManagementRequest] = []
+            let source: ProjectSetupSend = { request in
+                switch request {
+                case .projectSetup(.exportEnvironment):
+                    return .projectSetup(.exportedEnvironment(exportID, ClaudeProfileInfo(size: bytes.count, sha256: "digest")))
+                case .projectSetup(.read(_, let offset)):
+                    return .projectSetup(.bytes(bytes.subdata(in: offset..<bytes.count)))
+                default: return .ok
+                }
+            }
+            let destination: ProjectSetupSend = { request in
+                received.append(request)
+                if case .projectSetup(.receiveEnvironment) = request { return .projectSetup(.started(uploadID)) }
+                return .ok
+            }
+            _ = try await RunnerClaudeSetup.copyEnvironment(repositoryID: "source", destinationID: "dest",
+                origin: "origin", provider: .claude, overwriteExistingSkills: overwrite,
+                source: source, destination: destination)
+            #expect(received.first == .projectSetup(.receiveEnvironment(repositoryID: "dest", originKey: "origin",
+                info: ClaudeProfileInfo(size: bytes.count, sha256: "digest", overwriteExistingSkills: overwrite ? true : nil))))
+        }
+    }
 }

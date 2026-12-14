@@ -21,6 +21,8 @@ struct LinuxHostMaintenanceSheet: View {
     @State private var inspection: LinuxHostMaintenance.Inspection?
     @State private var components = Set(LinuxHostComponent.allCases)
     @State private var replaceCustomTools = false
+    @State private var syncSkills = true
+    @State private var overwriteExistingSkills = false
     @State private var confirmPublishedBuild = false
     @State private var outcomes: [LinuxHostComponentOutcome] = []
     @State private var message = ""
@@ -60,6 +62,16 @@ struct LinuxHostMaintenanceSheet: View {
                     .disabled(isRunning)
                 Text("Native Codex and Claude update in place; a native Antigravity updates itself, so only its version is checked. Package-managed or custom commands are skipped unless replacement is selected; replacement installs in ~/.local/bin and may shadow another command. Existing native Claude updates keep its configured release channel.")
                     .font(.caption).foregroundStyle(.secondary)
+                if components.contains(where: { $0.agent != nil }) {
+                    Toggle("Sync local user skills and plugins for selected agents", isOn: $syncSkills)
+                        .disabled(isRunning)
+                    if syncSkills {
+                        Toggle("Overwrite changed skills on runner", isOn: $overwriteExistingSkills)
+                            .disabled(isRunning)
+                        Text("Updates existing runner skills whose files changed on this Mac while keeping unrelated runner skills.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
             if isRunning { ProgressView(cancelling ? "Cancelling…" : message).controlSize(.small) }
             else if !message.isEmpty { Text(message).font(.callout) }
@@ -134,7 +146,7 @@ struct LinuxHostMaintenanceSheet: View {
             do {
                 _ = try await expectedIdentity()
                 try onValidated(inspection.destination)
-                outcomes = await maintenance.run(inspection: inspection, components: Array(components), replaceCustomTools: replaceCustomTools, confirmPublishedReplacement: confirmPublishedBuild) { outcome in
+                outcomes = await maintenance.run(inspection: inspection, components: Array(components), replaceCustomTools: replaceCustomTools, confirmPublishedReplacement: confirmPublishedBuild, syncSkills: syncSkills, overwriteExistingSkills: syncSkills && overwriteExistingSkills) { outcome in
                     await MainActor.run {
                         outcomes.append(outcome)
                         message = "Finished \(outcome.component.title); continuing selected components…"

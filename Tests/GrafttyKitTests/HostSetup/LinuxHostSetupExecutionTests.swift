@@ -44,6 +44,16 @@ struct LinuxHostSetupExecutionTests {
         #expect(profile.plugins.first?.id == "violet@flowers")
         #expect(profile.plugins.first?.enabled == false)
         #expect(profile.skills?.files.first?.path == ".claude/skills/flower/SKILL.md")
+        #expect(profile.overwriteExistingSkills == nil)
+
+        let overwriteSSH = RecordingSetupSSH()
+        let overwriteSetup = LinuxHostSetup(executor: SetupConfigExecutor(disabledClaudePlugin: true), ssh: overwriteSSH, skillHome: skills.root.appendingPathComponent("home"))
+        let overwritePlan = LinuxHostSetupPlan(destination: try .init("host"), destinationRoot: "~/projects", projects: [],
+            archive: .release(version: "1.2.3"), client: .init(deviceID: "mac", displayName: "Mac", publicKey: Data(repeating: 3, count: 32).base64EncodedString()), agentTools: [.claude], overwriteExistingSkills: true)
+        _ = try await overwriteSetup.run(plan: overwritePlan)
+        let overwritePayload = try #require(await overwriteSSH.calls.first { $0.arguments.last?.contains("--plugins-from-stdin") == true }?.input)
+        let overwriteProfile = try JSONDecoder().decode(RemoteProjectEnvironment.self, from: overwritePayload)
+        #expect(overwriteProfile.overwriteExistingSkills == true)
     }
 
     @Test("@spec REMOTE-21.26: When Linux setup reports agent tool outcomes, the application shall bound failure diagnostics and emit concise success messages before serializing the setup result.", arguments: [false, true])

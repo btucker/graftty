@@ -15,15 +15,18 @@ public struct WorktreeMigrationSheet: View {
         let source: RemoteProjectSetupSheet.CopySource
         let origin: String
         let destination: Destination
+        let initialWorktreePath: String?
         let open: OpenProjectSetupChannel
         let didMove: (String) -> Void
 
         public init(host: String, source: RemoteProjectSetupSheet.CopySource, origin: String, destination: Destination,
+                    initialWorktreePath: String? = nil,
                     open: @escaping OpenProjectSetupChannel, didMove: @escaping (String) -> Void) {
             self.host = host
             self.source = source
             self.origin = origin
             self.destination = destination
+            self.initialWorktreePath = initialWorktreePath
             self.open = open
             self.didMove = didMove
         }
@@ -33,6 +36,7 @@ public struct WorktreeMigrationSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var trees: [ConversationWorktree] = []
     @State private var configurationProviders = Set<TeamHookRuntime>()
+    @State private var overwriteExistingSkills = false
     @State private var selected: String?
     @State private var error: String?
     @State private var skippedSkills = SkippedSkillsNotice()
@@ -66,6 +70,10 @@ public struct WorktreeMigrationSheet: View {
                            isOn: Binding(get: { configurationProviders.contains(provider) }, set: { selected in
                                if selected { configurationProviders.insert(provider) } else { configurationProviders.remove(provider) }
                            })).disabled(task != nil)
+                }
+                if !configurationProviders.isEmpty {
+                    Toggle("Overwrite changed skills on " + request.host, isOn: $overwriteExistingSkills)
+                        .disabled(task != nil)
                 }
             }
             if let git { Text(git).font(.callout) }
@@ -129,8 +137,12 @@ public struct WorktreeMigrationSheet: View {
             do {
                 trees = try await WorktreeConversationMigration.choices(repository: request.source.repositoryID,
                     origin: request.origin, source: request.source.open())
-                if trees.count == 1 { selected = trees[0].id }
-                if trees.isEmpty { error = "This project has no worktrees available to move." }
+                selected = Self.initialSelection(in: trees, matchingPath: request.initialWorktreePath)
+                if trees.isEmpty {
+                    error = "This project has no worktrees available to move."
+                } else if request.initialWorktreePath != nil, selected == nil {
+                    error = "The selected worktree is no longer available to move."
+                }
             } catch { self.error = error.localizedDescription }
         }
         .onDisappear { task?.cancel() }
@@ -153,6 +165,16 @@ public struct WorktreeMigrationSheet: View {
 
     private var selectedTree: ConversationWorktree? { trees.first { $0.id == selected } }
 
+    static func initialSelection(in trees: [ConversationWorktree], matchingPath path: String?) -> String? {
+        if let path {
+            if let live = trees.first(where: { !$0.isParentCopy && $0.path == path }) {
+                return live.id
+            }
+            return trees.first(where: { $0.path == path })?.id
+        }
+        return trees.count == 1 ? trees[0].id : nil
+    }
+
     @MainActor private func migrate() async {
         guard let tree = selectedTree else { task = nil; return }
         error = nil
@@ -174,9 +196,23 @@ public struct WorktreeMigrationSheet: View {
                 }
                 repo = target
                 if !configurationProviders.isEmpty || repo.supportsRunnerEnvironment == true {
-                    await skippedSkills.acknowledge(try await RemoteProjectSetupSheet.configure(
-                        to: repo, from: request.source, origin: request.origin, providers: configurationProviders,
-                        copyClaude: configurationProviders.contains(.claude), destination: send))
+                    let providers = configurationProviders
+                    let copyClaude = providers.contains(.claude)
+                    let overwrite = overwriteExistingSkills
+                    let skipped = try await RemoteProjectSetupSheet.configure(
+                        to: repo, from: request.source, origin: request.origin, providers: providers,
+                        copyClaude: copyClaude, overwriteExistingSkills: overwrite, destination: send)
+                    let onOverwrite: (@MainActor () async throws -> [ClaudeProfileSkippedSkill])?
+                    if overwrite || providers.isEmpty {
+                        onOverwrite = nil
+                    } else {
+                        onOverwrite = {
+                            try await RemoteProjectSetupSheet.configure(
+                                to: repo, from: request.source, origin: request.origin, providers: providers,
+                                copyClaude: copyClaude, overwriteExistingSkills: true, destination: send)
+                        }
+                    }
+                    await skippedSkills.acknowledge(skipped, onOverwrite: onOverwrite)
                     try Task.checkCancellation()
                 }
             case .firstCheckout(let setup):
@@ -187,9 +223,23 @@ public struct WorktreeMigrationSheet: View {
                 }
                 repo = repos[0]
                 if setup.copyClaudeProfile == true || repo.supportsRunnerEnvironment == true {
-                    await skippedSkills.acknowledge(try await RemoteProjectSetupSheet.configure(
-                        to: repo, from: request.source, origin: request.origin, providers: setup.copyProviderPlugins == true ? setup.agents : [],
-                        copyClaude: setup.copyClaudeProfile == true, destination: send))
+                    let providers: Set<TeamHookRuntime> = setup.copyProviderPlugins == true ? setup.agents : []
+                    let copyClaude = setup.copyClaudeProfile == true
+                    let overwrite = setup.overwriteExistingSkills == true
+                    let skipped = try await RemoteProjectSetupSheet.configure(
+                        to: repo, from: request.source, origin: request.origin, providers: providers,
+                        copyClaude: copyClaude, overwriteExistingSkills: overwrite, destination: send)
+                    let onOverwrite: (@MainActor () async throws -> [ClaudeProfileSkippedSkill])?
+                    if overwrite || providers.isEmpty {
+                        onOverwrite = nil
+                    } else {
+                        onOverwrite = {
+                            try await RemoteProjectSetupSheet.configure(
+                                to: repo, from: request.source, origin: request.origin, providers: providers,
+                                copyClaude: copyClaude, overwriteExistingSkills: true, destination: send)
+                        }
+                    }
+                    await skippedSkills.acknowledge(skipped, onOverwrite: onOverwrite)
                     try Task.checkCancellation()
                 }
             }
