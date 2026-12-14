@@ -334,6 +334,17 @@ public enum ControlRequestCore {
             try? await AgentControl.recoverObservedSession(path: callerPath, agentID: callerAgentID,
                 paneSessionName: paneSessionName, provider: runtime, providerSessionID: sessionID, platform: platform)
         }
+        // A following prompt can beat the host's asynchronous Stop drain.
+        // Consult its confirmation only when the retained brief looks stale.
+        var fileConfirmation: Double?
+        if event == .userPromptSubmit || event == .stop, let callerAgentID,
+           let brief = platform.state.worktree(forPath: callerPath)?.brief,
+           ContextReporting.required(brief: brief, confirmedAt: nil, now: Date()) {
+            let handoff = platform.contextHandoff
+            fileConfirmation = await OffMainIO.run {
+                handoff.confirmedAt(worktree: callerPath, agentID: callerAgentID)
+            }
+        }
         recordHookLiveness(callerPath: callerPath, runtime: runtime, event: event, sessionID: sessionID ?? callerAgentID,
                            paneSessionName: paneSessionName, attentionReason: attentionReason,
                            subagentsRunning: subagentsRunning, platform: platform)
@@ -342,7 +353,8 @@ public enum ControlRequestCore {
             let worktree = platform.state.worktree(forPath: callerPath)
             let owner = AgentHookAttentionIdentity.key(runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID)
             let confirmed = owner.flatMap { worktree?.consumedAgentReports[$0]?.reportedAt }
-            return ContextReporting.required(brief: worktree?.brief, confirmedAt: confirmed, now: Date())
+            let latest = max(confirmed ?? -.infinity, fileConfirmation ?? -.infinity)
+            return ContextReporting.required(brief: worktree?.brief, confirmedAt: latest, now: Date())
         }
         let action = AgentHookAttentionTransition.action(event: event, reason: attentionReason)
         switch action {

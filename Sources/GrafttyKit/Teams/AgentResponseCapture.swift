@@ -50,8 +50,8 @@ public struct AgentResponseCapture {
         var cursor = saved ?? Cursor(fileNumber: number)
         if isInitialScan { cursor = Cursor(fileNumber: number) }
         guard cursor.offset < size else {
-            if turnCompleted {
-                try completeTurn(cursor: &cursor)
+            if turnCompleted { try completeTurn(cursor: &cursor) }
+            if isInitialScan || turnCompleted {
                 try JSONEncoder().encode(cursor).write(to: cursorURL, options: .atomic)
             }
             return

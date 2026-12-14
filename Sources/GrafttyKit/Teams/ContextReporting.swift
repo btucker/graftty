@@ -11,7 +11,12 @@ public enum ContextReporting {
 
     /// Only attribute successful provider writes to the calling session. Git status
     /// also includes pre-existing edits and concurrent work in the same checkout.
-    public static func changedFiles(_ payload: [String: Any]) -> Bool {
+    public static func changedFiles(_ payload: [String: Any], event: TeamHookEvent = .postToolUse,
+                                    transcriptWrite: Bool = false) -> Bool {
+        // Every hook advances the transcript cursor, even PreToolUse. A turn
+        // start drains the preceding turn, so ignore those historical writes.
+        if transcriptWrite { return event != .sessionStart && event != .userPromptSubmit }
+        guard event == .postToolUse else { return false }
         guard let name = payload["tool_name"] as? String else { return false }
         let response = payload["tool_response"] as? [String: Any]
         guard response?["success"] as? Bool != false, response?["is_error"] as? Bool != true,

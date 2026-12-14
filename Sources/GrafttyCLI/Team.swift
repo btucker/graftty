@@ -261,10 +261,10 @@ struct TeamHook: ParsableCommand {
             ?? environment["GRAFTTY_AGENT_SESSION_ID"]
         // Capture commentary at tool boundaries as well as the final Stop. This
         // file handoff works even when the provider cannot reach the app socket.
-        var changedFiles = event == .postToolUse && ContextReporting.changedFiles(stdinPayload)
+        var transcriptWrite = false
         try? AgentResponseCapture().capture(payload: stdinPayload, runtime: runtime,
             worktree: worktreePath, sessionID: resolvedSessionID, turnCompleted: event == .stop,
-            onFileChange: { changedFiles = true })
+            onFileChange: { transcriptWrite = true })
         let antigravityRegistration: AntigravityHook.RegistrationResult
         if let antigravity, let paneSessionName, event != .stop,
            let antigravityPID = AntigravityHook.providerPID() {
@@ -318,7 +318,8 @@ struct TeamHook: ParsableCommand {
         if effectiveEvent == .sessionStart || effectiveEvent == .userPromptSubmit || attentionReason != nil {
             stageAttentionProgress()
         }
-        if changedFiles, effectiveEvent == .postToolUse || effectiveEvent == .stop, let id = attentionAgentID() {
+        let changedFiles = ContextReporting.changedFiles(stdinPayload, event: effectiveEvent, transcriptWrite: transcriptWrite)
+        if changedFiles, let id = attentionAgentID() {
             try? AttentionFileHandoff().requireContext(worktree: worktreePath, agentID: id)
         }
         let stopTurnID = effectiveEvent == .stop ? antigravity?.turnID ?? AgentStopHookFilter.turnID(stdinJSON: stdinPayload) : nil
@@ -352,6 +353,9 @@ struct TeamHook: ParsableCommand {
             return
         }
         let fallbackAgentID = effectiveEvent == .stop ? attentionAgentID() : nil
+        let requirementID = fallbackAgentID.flatMap {
+            AttentionFileHandoff().requirementID(worktree: worktreePath, agentID: $0)
+        }
         let fallbackReport = fallbackAgentID.flatMap {
             AttentionFileHandoff().publishedReport(worktree: worktreePath, agentID: $0)
         }
@@ -372,9 +376,7 @@ struct TeamHook: ParsableCommand {
                     turnID: stopTurnID,
                     fallbackReport: fallbackReport,
                     subagentsRunning: subagentsRunning,
-                    contextRequired: fallbackAgentID.flatMap {
-                        changedFiles || AttentionFileHandoff().requiresContext(worktree: worktreePath, agentID: $0) ? true : nil
-                    }
+                    contextRequired: requirementID != nil || (effectiveEvent == .stop && changedFiles) ? true : nil
                 )
             )
             switch response {
@@ -384,7 +386,8 @@ struct TeamHook: ParsableCommand {
                     // cannot turn that success into another correction request.
                     try? AttentionFileHandoff().acknowledgeSocketStop(
                         worktree: worktreePath, agentID: fallbackAgentID, sessionID: resolvedSessionID,
-                        turnID: stopTurnID, reportedAt: fallbackReport?.reportedAt, subagentsRunning: subagentsRunning)
+                        turnID: stopTurnID, reportedAt: fallbackReport?.reportedAt, subagentsRunning: subagentsRunning,
+                        requirementID: requirementID)
                 }
                 emit(output)
             case .error, .serverBusy:

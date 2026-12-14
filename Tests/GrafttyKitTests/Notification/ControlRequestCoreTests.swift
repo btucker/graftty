@@ -189,6 +189,24 @@ struct ControlRequestCoreTests {
         #expect(platform.state.repos[index.repo].worktrees[index.worktree].unreadAgentNotices.count == 1)
     }
 
+    @Test func promptHonorsConfirmationBeforeHostDrainsStop() async throws {
+        let platform = try RecordingPlatform()
+        let handoff = platform.contextHandoff
+        let recap = AttentionRecap(title: "Task", completed: "Ready", next: "Review")
+        platform.state.recordAgentRecap(recap, callerPath: "/repo", reportedAt: Date().addingTimeInterval(-90_000))
+        let prompt = NotificationMessage.teamHook(callerWorktree: "/repo", callerAgentID: "one", runtime: .codex,
+                                                   event: .userPromptSubmit, sessionID: "s", paneSessionName: nil)
+        let before = await ControlRequestCore.handleRequest(prompt, platform: platform)
+        guard case .teamHookOutput(let first) = before else { Issue.record("Missing hook output"); return }
+        #expect(first.contains("Context check is due"))
+        try handoff.publish(.init(update: .init(unchanged: true)), worktree: "/repo", agentID: "one")
+        _ = try handoff.stop(worktree: "/repo", agentID: "one", runtime: .codex, sessionID: "s",
+                             paneSessionName: nil, stopHookActive: false)
+        let after = await ControlRequestCore.handleRequest(prompt, platform: platform)
+        guard case .teamHookOutput(let next) = after else { Issue.record("Missing hook output"); return }
+        #expect(next.contains("Context is fresh"))
+    }
+
     @Test("@spec CONTEXT-83: When a socket report persists retained context, the application shall refresh its read-back snapshot without requiring another hook, while unchanged tool hooks shall not republish the snapshot.")
     func socketReportsRefreshSnapshotsWithoutPerToolPublication() async throws {
         let platform = try RecordingPlatform()

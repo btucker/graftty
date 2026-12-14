@@ -61,6 +61,14 @@ struct HybridContextTests {
         #expect(try stop("reset") == .queued)
     }
 
+    @Test func transcriptWritesSurviveIntermediateHooks() {
+        for event in TeamHookEvent.allCases {
+            let newTurn = event == .sessionStart || event == .userPromptSubmit
+            #expect(ContextReporting.changedFiles([:], event: event, transcriptWrite: true) == !newTurn)
+        }
+        #expect(!ContextReporting.changedFiles(["tool_name": "Edit"], event: .preToolUse, transcriptWrite: false))
+    }
+
     @Test func readOnlyAndFailedTools() {
         #expect(!ContextReporting.changedFiles(["tool_name": "Read"]))
         #expect(!ContextReporting.changedFiles(["tool_name": "Bash", "tool_input": ["command": "git status"]]))
@@ -106,5 +114,45 @@ struct HybridContextTests {
         _ = try retain(age: 90_000)
         try turn("stale", required: true)
         #expect(reminders == 4) // Previously all ten unreported turns requested correction.
+    }
+
+    @Test func delayedSocketAcknowledgmentPreservesNewEditAndConfirmation() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try retain(age: 90_000)
+        try handoff.publish(AttentionRecap(update: .init(unchanged: true)), worktree: "/repo", agentID: "a")
+        #expect(try stop("confirmed") == .queued)
+        try handoff.requireContext(worktree: "/repo", agentID: "a")
+        let previous = handoff.requirementID(worktree: "/repo", agentID: "a")
+        try handoff.requireContext(worktree: "/repo", agentID: "a")
+        try handoff.acknowledgeSocketStop(worktree: "/repo", agentID: "a", sessionID: "a",
+                                          turnID: "old", reportedAt: now.addingTimeInterval(-90_000), requirementID: previous)
+        #expect(handoff.requiresContext(worktree: "/repo", agentID: "a"))
+        try handoff.progress(worktree: "/repo", agentID: "a", runtime: .codex, sessionID: "a", startsTurn: true)
+        #expect(try stop("chat") == .queued)
+    }
+
+    @Test func acceptedSocketConfirmationSurvivesTurnReset() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try retain(age: 90_000)
+        try handoff.requireContext(worktree: "/repo", agentID: "a")
+        let previous = try #require(handoff.requirementID(worktree: "/repo", agentID: "a"))
+        try handoff.progress(worktree: "/repo", agentID: "a", runtime: .codex, sessionID: "a", startsTurn: true)
+        try handoff.acknowledgeSocketStop(worktree: "/repo", agentID: "a", sessionID: "a",
+                                          turnID: "old", reportedAt: now, requirementID: previous)
+        #expect(try stop("chat") == .queued)
+    }
+
+    @Test func emptyTranscriptEstablishesPatchBaseline() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try retain()
+        let file = root.appendingPathComponent("empty.jsonl")
+        let capture = AgentResponseCapture(handoff: handoff)
+        var writes = 0
+        for text in ["", #"{"type":"event_msg","payload":{"type":"patch_apply_end","success":true}}"# + "\n"] {
+            try Data(text.utf8).write(to: file)
+            try capture.capture(payload: ["transcript_path": file.path], runtime: .codex,
+                                worktree: "/repo", sessionID: "s", onFileChange: { writes += 1 })
+        }
+        #expect(writes == 1)
     }
 }

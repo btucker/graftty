@@ -306,16 +306,28 @@ public struct AttentionFileHandoff: Sendable {
         try ensureDirectory()
         let lease = try ExclusiveFileLock(url: rootDirectory.appendingPathComponent(".handoff.lock"))
         defer { withExtendedLifetime(lease) {} }
-        try Data("1".utf8).write(to: requirementURL(worktree, agentID), options: .atomic)
+        try Data(UUID().uuidString.utf8).write(to: requirementURL(worktree, agentID), options: .atomic)
     }
 
     public func requiresContext(worktree: String, agentID: String) -> Bool {
-        readText(requirementURL(worktree, agentID), limit: 1) == "1"
+        requirementID(worktree: worktree, agentID: agentID) != nil
+    }
+
+    public func requirementID(worktree: String, agentID: String) -> UUID? {
+        readText(requirementURL(worktree, agentID), limit: 36).flatMap(UUID.init(uuidString:))
+    }
+
+    func confirmedAt(worktree: String, agentID: String) -> Double? {
+        readText(confirmationURL(worktree, agentID), limit: 64).flatMap(Double.init)
     }
 
     private func completeCheck(worktree: String, agentID: String, reportedAt: Date?) {
         try? FileManager.default.removeItem(at: requirementURL(worktree, agentID))
-        if let reportedAt {
+        recordConfirmation(worktree: worktree, agentID: agentID, reportedAt: reportedAt)
+    }
+
+    private func recordConfirmation(worktree: String, agentID: String, reportedAt: Date?) {
+        if let reportedAt, reportedAt.timeIntervalSinceReferenceDate > (confirmedAt(worktree: worktree, agentID: agentID) ?? -.infinity) {
             try? Data(String(reportedAt.timeIntervalSinceReferenceDate).utf8)
                 .write(to: confirmationURL(worktree, agentID), options: .atomic)
         }
@@ -324,14 +336,20 @@ public struct AttentionFileHandoff: Sendable {
     /// A socket completion must also retire its matching file receipt. Never
     /// delete a newer report that arrived while the socket request was running.
     public func acknowledgeSocketStop(worktree: String, agentID: String?, sessionID: String?,
-                                      turnID: String?, reportedAt: Date?, subagentsRunning: Bool = false) throws {
+                                      turnID: String?, reportedAt: Date?, subagentsRunning: Bool = false,
+                                      requirementID: UUID? = nil) throws {
         try ensureDirectory()
         let lease = try ExclusiveFileLock(url: rootDirectory.appendingPathComponent(".handoff.lock"))
         defer { withExtendedLifetime(lease) {} }
-        if let agentID { completeCheck(worktree: worktree, agentID: agentID, reportedAt: reportedAt) }
         if let agentID, let reportedAt,
            publishedReport(worktree: worktree, agentID: agentID)?.reportedAt == reportedAt {
             try FileManager.default.removeItem(at: reportURL(worktree: worktree, agentID: agentID))
+        }
+        if let agentID {
+            recordConfirmation(worktree: worktree, agentID: agentID, reportedAt: reportedAt)
+            // A later tool or prompt may have replaced the marker during the round trip.
+            guard self.requirementID(worktree: worktree, agentID: agentID) == requirementID else { return }
+            if requirementID != nil { try? FileManager.default.removeItem(at: requirementURL(worktree, agentID)) }
         }
         if agentID != nil || sessionID != nil || turnID != nil {
             try Data(Self.completedTurn(turnID, subagentsRunning: subagentsRunning).utf8).write(
@@ -377,7 +395,7 @@ public struct AttentionFileHandoff: Sendable {
         // Raw recap files were staged by older CLIs. Keep accepting those.
         let recap = published?.recap ?? data.flatMap { try? JSONDecoder().decode(AttentionRecap.self, from: $0) }
         if recap == nil, let agentID, !agentID.isEmpty, !stopHookActive, runtime != .antigravity {
-            let confirmed = readText(confirmationURL(worktree, agentID), limit: 64).flatMap(Double.init)
+            let confirmed = confirmedAt(worktree: worktree, agentID: agentID)
             if requiresContext(worktree: worktree, agentID: agentID)
                 || ContextReporting.required(brief: try? context(worktree: worktree).brief, confirmedAt: confirmed, now: stoppedAt) {
                 return .requestRecap
