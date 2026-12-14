@@ -5,6 +5,53 @@ import GrafttyTestSupport
 
 @Suite("Codex wrapper shell template")
 struct CodexWrapperTemplateTests {
+    @Test("@spec TEAM-10.27: When starting the Codex app-server, the wrapper shall proceed immediately on socket readiness through the final poll after 300 waits of 100 ms, distinguish early exit from timeout, and preserve the server log on either failure.",
+          arguments: [0, 65, 300, 301, -1])
+    func serverStartup(readyAt: Int) throws {
+        let wrapper = try AgentHookInstaller.codexWrapperScript(
+            wrapperDirectory: "/wrapper", grafttyCLIPath: "/cli",
+            codexHomeDirectory: "/managed", codexSourceDirectory: "/source"
+        )
+        // Exercise the rendered startup block with a virtual clock and no real child or socket.
+        let start = try #require(wrapper.range(of: "_graftty_codex_app_server_pid=$!"))
+        let end = try #require(wrapper.range(of: " team codex-app-server register --socket"))
+        let block = wrapper[start.upperBound..<end.lowerBound].split(separator: "\n").dropLast()
+            .joined(separator: "\n")
+            .replacingOccurrences(of: #"[ -S "$_graftty_codex_socket" ]"#, with: #"[ "$tick" -eq "$ready" ]"#)
+        let script = """
+            tick=0
+            ready=\(readyAt)
+            _graftty_codex_app_server_log=server.log
+            sleep() { [ "$1" = 0.1 ] || exit 42; tick=$((tick+1)); [ "$tick" -le 301 ] || exit 43; }
+            kill() { [ "$ready" -ne -1 ] || [ "$tick" -lt 3 ]; }
+            cleanup_after_runtime() { echo "preserve=$_graftty_preserve_codex_app_server_log"; }
+            trap 'echo "ticks=$tick"' EXIT
+            \(block)
+            """
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", script, "wrapper", "private-task"]
+        process.environment = [:]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let result = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        let success = (0...300).contains(readyAt)
+        #expect(process.terminationStatus == (success ? 0 : 1))
+        let ticks = readyAt < 0 ? 3 : min(readyAt, 300)
+        #expect(result.hasSuffix("ticks=\(ticks)\n"))
+        #expect(!result.contains("private-task"))
+        if success {
+            #expect(result == "ticks=\(ticks)\n")
+        } else {
+            #expect(result.contains(readyAt < 0 ? "exited" : "timed out"))
+            #expect(result.contains("server.log"))
+            #expect(result.contains("preserve=1"))
+        }
+    }
+
     @Test("Native flock keeps administration exclusively locked", .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/flock")),
           arguments: [["plugin", "list"], ["app-server", "--listen", "stdio://"]])
     func nativeFlockHoldsExclusiveAdministrationLock(command: [String]) throws {
