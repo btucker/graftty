@@ -51,9 +51,11 @@ struct SessionReconnectTests {
     }
 
     final class EndedWS: WebSocketClient, @unchecked Sendable {
+        let status: Int
+        init(status: Int = 0) { self.status = status }
         func send(_ frame: WebSocketFrame) async throws {}
         func receive() async throws -> WebSocketFrame {
-            throw TerminalSessionClient.ClientError.sessionEnded(exitStatus: 0)
+            throw TerminalSessionClient.ClientError.sessionEnded(exitStatus: status)
         }
         func close() {}
     }
@@ -158,10 +160,10 @@ struct SessionReconnectTests {
         #expect(!clock.hasPendingSleep(for: 1))
     }
 
-    @Test("a terminally ended client cannot be revived by reconnect or lifecycle resume")
-    func terminallyEndedClientCannotBeRevived() async {
+    @Test("@spec IOS-7.16: When a host reports a terminal exit, mobile shall retain the status for diagnosis and prevent automatic reconnection even after a signal exit.", arguments: [0, 137])
+    func terminallyEndedClientCannotBeRevived(status: Int) async {
         let factory = FactoryRecorder()
-        factory.nextProvider = { EndedWS() }
+        factory.nextProvider = { EndedWS(status: status) }
         let client = SessionClient(
             sessionName: "s",
             webSocketFactory: { factory.make() },
@@ -174,6 +176,7 @@ struct SessionReconnectTests {
         }
         #expect(client.connectionState == .ended)
 
+        #expect(client.terminalExitStatus == status)
         client.forceReconnectNow()
         await quiesce()
         client.suspend()

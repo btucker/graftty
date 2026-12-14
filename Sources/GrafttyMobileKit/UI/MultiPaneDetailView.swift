@@ -164,7 +164,7 @@ struct MultiPaneDetailView: View {
                     VStack(spacing: 0) {
                         if let agent = hydratedWorktree.agents?.first(where: { $0.presentationSessionName == sessionName && $0.isCompleted }) {
                             if let group = currentWorkspace.group(containing: sessionName) { stagePaneHeader(group) }
-                            MobileAgentConversationView(host: host, worktreePath: worktree.path, agent: agent)
+                            MobileAgentConversationView(host: host, worktreePath: worktree.path, agent: agent, onSelect: onSelectPane)
                                 .onTapGesture { onSelectPane(sessionName) }
                                 .overlay(alignment: .top) {
                                     if currentWorkspace.group(containing: sessionName)?.id == inputRequestGroupID { inputRequestBanner }

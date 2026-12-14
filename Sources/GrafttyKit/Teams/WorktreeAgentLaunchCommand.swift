@@ -236,7 +236,11 @@ public enum WorktreeAgentLaunchCommand {
         let identity = managedAgent.map {
             "export GRAFTTY_MANAGED_AGENT_ID=\(shellLiteral($0.id)) GRAFTTY_ASSIGNMENT_ID=\(shellLiteral($0.assignmentID.uuidString)); "
         } ?? ""
-        let command = "/bin/sh -c \(shellLiteral(identity + observer + loader))"
+        // Resolve on the execution host after login PATH setup. Keep the
+        // observer armed even when the provider cannot start.
+        let cleanup = promptFile.map { "/bin/rm -f \(shellLiteral($0.path)); " } ?? ""
+        let check = "command -v \(agent.executable) >/dev/null 2>&1 || { echo 'Cannot find \(agent.executable) on PATH.' >&2; \(cleanup)exit 127; }; "
+        let command = "/bin/sh -c \(shellLiteral(identity + observer + check + loader))"
         return PreparedWorktreeAgentLaunch(command: command, promptFile: promptFile, historyPrompt: historyPrompt)
     }
 

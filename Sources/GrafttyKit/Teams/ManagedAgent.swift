@@ -380,6 +380,20 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
         status == .failed && completion?.outcome == .failed && providerSessionID?.isEmpty != false
     }
 
+    public var canResumeConversation: Bool {
+        // Imported conversations are closed without a local completion.
+        providerSessionID?.isEmpty == false && (completion != nil || status == .closed) && status != .closing
+            && processObservation != .disconnected
+    }
+
+    public var exitRecovery: AgentSessionInfo.ExitRecovery? {
+        guard completion?.assignmentID == assignmentID, processObservation == .exited,
+              status == .failed || status == .interrupted,
+              completion?.outcome == .failed || completion?.outcome == .interrupted else { return nil }
+        if canRetryLaunch { return .retryTask }
+        return providerSessionID?.isEmpty == false ? .resumeConversation : .closeOnly
+    }
+
     public mutating func retryLaunch() throws {
         guard canRetryLaunch else { throw LifecycleError.invalidState }
         let task = initialPrompt

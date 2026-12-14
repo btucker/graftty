@@ -8,6 +8,22 @@ import Testing
 @MainActor
 @Suite
 struct RemoteWorktreeCreationTests {
+    private func startupManager(root: URL, startupAccepted: Bool) throws -> TerminalManager {
+        _ = NSApplication.shared
+        let manager = TerminalManager(socketPath: root.appendingPathComponent("control.sock").path)
+        // The fake attach client models a receipt-aware shell. A runner's
+        // Bash may require a launcher that only the installed app creates.
+        manager.spawnEnvironmentForTesting = ["SHELL": "/bin/zsh", "PATH": "/usr/bin:/bin", "HOME": root.path]
+        manager.initialize()
+        let executable = root.appendingPathComponent("zmx")
+        let completion = startupAccepted ? ": > \"$GRAFTTY_STARTUP_RECEIPT\"\n/bin/sleep 1" : "exit 1"
+        try "#!/bin/sh\nif [ \"$1\" = list ]; then exit 0; fi\n/bin/sleep 0.2\n\(completion)\n"
+            .write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        manager.zmxLauncher = ZmxLauncher(executable: executable, zmxDir: root)
+        return manager
+    }
+
     @Test("@spec AGENT-5.24: If a worktree becomes stale while its terminal startup is pending, then the application shall preserve the stale state and report failed creation instead of promoting it to running.", arguments: [true, false])
     func deletionDuringStartupPreservesStaleState(startupAccepted: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -23,15 +39,7 @@ struct RemoteWorktreeCreationTests {
             WorktreeEntry(path: repo, branch: "main")
         ])])
         let binding = Binding(get: { state }, set: { state = $0 })
-        _ = NSApplication.shared
-        let manager = TerminalManager(socketPath: root.appendingPathComponent("control.sock").path)
-        manager.initialize()
-        let executable = root.appendingPathComponent("zmx")
-        let completion = startupAccepted ? ": > \"$GRAFTTY_STARTUP_RECEIPT\"\n/bin/sleep 1" : "exit 1"
-        try "#!/bin/sh\nif [ \"$1\" = list ]; then exit 0; fi\n/bin/sleep 0.2\n\(completion)\n"
-            .write(to: executable, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-        manager.zmxLauncher = ZmxLauncher(executable: executable, zmxDir: root)
+        let manager = try startupManager(root: root, startupAccepted: startupAccepted)
         let monitor = WorktreeMonitor()
         let stats = WorktreeStatsStore(compute: { _, _, _, _ in .init(defaultBranch: nil, stats: nil) }, fetch: { _ in })
         defer {
@@ -78,15 +86,7 @@ struct RemoteWorktreeCreationTests {
             WorktreeEntry(path: repo, branch: "main")
         ])])
         let binding = Binding(get: { state }, set: { state = $0 })
-        _ = NSApplication.shared
-        let manager = TerminalManager(socketPath: root.appendingPathComponent("control.sock").path)
-        manager.initialize()
-        let executable = root.appendingPathComponent("zmx")
-        let completion = startupAccepted ? ": > \"$GRAFTTY_STARTUP_RECEIPT\"\n/bin/sleep 1" : "exit 1"
-        try "#!/bin/sh\nif [ \"$1\" = list ]; then exit 0; fi\n/bin/sleep 0.2\n\(completion)\n"
-            .write(to: executable, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-        manager.zmxLauncher = ZmxLauncher(executable: executable, zmxDir: root)
+        let manager = try startupManager(root: root, startupAccepted: startupAccepted)
         let monitor = WorktreeMonitor()
         let stats = WorktreeStatsStore(compute: { _, _, _, _ in .init(defaultBranch: nil, stats: nil) }, fetch: { _ in })
         defer {

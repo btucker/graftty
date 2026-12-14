@@ -38,17 +38,39 @@ public enum AgentControl {
     /// Paired-viewer operations always resolve the exact agent within the supplied worktree.
     public static func conversation(path: String, agentID: String, action: AgentConversationAction,
                                     platform: any ControlPlatform, codexHome: URL = CodexHomeMirror.defaultSourceDirectory()) async -> WorktreeManagementResponse {
-        guard platform.state.worktree(forPath: path)?.agents.contains(where: { $0.id == agentID }) == true else {
+        guard let tree = platform.state.worktree(forPath: path), let current = tree.agents.first(where: { $0.id == agentID }) else {
             return .error(code: "agent-unavailable", message: "This agent is no longer available in this worktree.", forceAllowed: false, shortStatus: nil)
         }
-        if action == .resume {
-            let response = await handle(.init(action: .resume, callerWorktree: path, agentID: agentID), platform: platform)
+        let mutation: AgentControlRequest?
+        switch action {
+        case .recover(let completionID, let operation):
+            guard let recovery = tree.exitRecovery(for: current), current.completion?.id == completionID,
+                  operation == .close || recovery != .closeOnly else {
+                return .error(code: "stale-completion", message: "The agent changed. Refresh before trying again.", forceAllowed: false, shortStatus: nil)
+            }
+            mutation = .init(action: operation == .close ? .close : .resume, callerWorktree: path,
+                             agentID: agentID, completionID: completionID, selectTab: false)
+        case .resume:
+            guard current.canResumeConversation else {
+                return .error(code: "resume-unavailable", message: "This conversation cannot resume right now. Refresh to review recovery options.", forceAllowed: false, shortStatus: nil)
+            }
+            mutation = .init(action: .resume, callerWorktree: path, agentID: agentID)
+        case .read, .messages: mutation = nil
+        }
+        if let mutation {
+            let response = await handle(mutation, platform: platform)
             if case .error(let message) = response {
-                return .error(code: "resume-failed", message: message, forceAllowed: false, shortStatus: nil)
+                return .error(code: mutation.action == .close ? "close-failed" : "resume-failed", message: message, forceAllowed: false, shortStatus: nil)
             }
         }
         guard let agent = platform.state.worktree(forPath: path)?.agents.first(where: { $0.id == agentID }) else {
             return .error(code: "agent-unavailable", message: "This agent is no longer available.", forceAllowed: false, shortStatus: nil)
+        }
+        if case .recover(_, let operation) = action {
+            var detail = AgentConversationDetail(agentID: agent.id, assignmentID: agent.assignmentID.uuidString,
+                result: nil, transcript: nil, failure: nil, canResume: false)
+            if operation == .restart { detail.restartedSession = agent.paneSessionID.map(ZmxLauncher.sessionName(for:)) }
+            return .agentConversation(detail)
         }
         if case .messages(let offset) = action {
             guard agent.provider == .codex, let session = agent.providerSessionID,
@@ -63,11 +85,16 @@ public enum AgentControl {
         }
         let archives = platform.agentArchives
         do {
-            let transcript = try await OffMainIO.run { try archives.preview(agent) }
+            var transcript = try await OffMainIO.run { try archives.preview(agent) }
+            if transcript == nil, agent.exitRecovery != nil, let session = agent.paneSessionID,
+               let slot = agent.paneSlotID, platform.state.worktree(forPath: path)?.paneSessions[slot] == session,
+               let output = await platform.recentAgentOutput(session: session) {
+                transcript = AgentTextPreview.prefix(output, bytes: 256 * 1024)
+            }
             let result = agent.completion.map { AgentTextPreview.prefix($0.result, bytes: 128 * 1024) }
             return .agentConversation(.init(agentID: agent.id, assignmentID: agent.assignmentID.uuidString,
                 result: result, transcript: transcript, failure: agent.failure,
-                canResume: agent.providerSessionID?.isEmpty == false && agent.completion != nil && agent.status != .closing))
+                canResume: agent.canResumeConversation))
         } catch {
             return .error(code: "archive-unavailable", message: error.localizedDescription, forceAllowed: false, shortStatus: nil)
         }
@@ -291,6 +318,7 @@ public enum AgentControl {
                 defer { closingAgents.remove(agent.id) }
                 guard !hasOpenChildren(of: agent, in: repo) else { throw AgentControlError.activeChildren }
                 guard let completion = request.completionID else { throw AgentControlError.invalidRequest }
+                agent = try await validatedBinding(agent, path: path, completion: completion, platform: platform)
                 try agent.beginClose(completion: completion)
                 if agent.status != .closed {
                     try save(agent, path: path, platform: platform)
@@ -308,7 +336,7 @@ public enum AgentControl {
                 }
             case .resume:
                 if let refusal = try await restartConversation(agentID: agent.id, path: path,
-                    detachParent: request.callerAgentID == nil, hostRecovery: false, selectTab: request.selectTab,
+                    detachParent: request.callerAgentID == nil, hostRecovery: false, expectedCompletion: request.completionID, selectTab: request.selectTab,
                     platform: platform) {
                     return .error(refusal)
                 }
@@ -600,8 +628,31 @@ public enum AgentControl {
         }
     }
 
+    /// A retained slot can now belong to another terminal. Never send
+    /// teardown to that slot or reuse it for a new assignment.
+    private static func validatedBinding(_ agent: ManagedAgent, path: String, completion: UUID?,
+                                         platform: any ControlPlatform) async throws -> ManagedAgent {
+        guard platform.state.worktree(forPath: path)?.slotWasReused(for: agent) == true else { return agent }
+        guard let record = agent.completion, record.assignmentID == agent.assignmentID,
+              completion == record.id || (completion == nil && agent.canResumeConversation),
+              agent.processObservation != .disconnected,
+              agent.exitRecovery != nil || agent.status == .closed || record.outcome == .completed,
+              let session = agent.paneSessionID,
+              try await !platform.agentSessionNames().contains(ZmxLauncher.sessionName(for: session)),
+              let tree = platform.state.worktree(forPath: path),
+              tree.agents.first(where: { $0.id == agent.id }) == agent, tree.slotWasReused(for: agent),
+              let repo = platform.state.repo(forWorktreePath: path), !hasOpenChildren(of: agent, in: repo) else {
+            throw ManagedAgent.LifecycleError.staleAssignment
+        }
+        var detached = agent
+        detached.paneSlotID = nil
+        detached.retainedPaneSlotID = nil
+        detached.paneSessionID = nil
+        return detached
+    }
+
     /// Returns a refusal message, or nil once the provider launch was accepted.
-    private static func restartConversation(agentID: String, path: String, detachParent: Bool, hostRecovery: Bool,
+    private static func restartConversation(agentID: String, path: String, detachParent: Bool, hostRecovery: Bool, expectedCompletion: UUID? = nil,
                                             selectTab: Bool? = nil, platform: any ControlPlatform) async throws -> String? {
         guard closingAgents.insert(agentID).inserted else { throw ManagedAgent.LifecycleError.invalidState }
         defer { closingAgents.remove(agentID) }
@@ -610,6 +661,11 @@ public enum AgentControl {
             throw AgentControlError.unknownAgent
         }
         guard platform.controlCapabilities.contains(.paneAgent) else { throw AgentControlError.unavailable }
+        guard agent.processObservation != .disconnected else { throw ManagedAgent.LifecycleError.invalidState }
+        agent = try await validatedBinding(agent, path: path, completion: expectedCompletion, platform: platform)
+        if let expectedCompletion, agent.completion?.id != expectedCompletion || agent.exitRecovery == nil {
+            throw ManagedAgent.LifecycleError.staleCompletion
+        }
         if let session = agent.providerSessionID,
            platform.state.worktree(forPath: path)?.conversationDestinations?[agent.provider.rawValue + ":" + session.lowercased()] != nil {
             return "This conversation was handed to another worktree. Resume it on its destination."
@@ -645,7 +701,7 @@ public enum AgentControl {
         if detachParent { agent.parent = nil; agent.parentManagedAgentID = nil }
         try save(agent, path: path, platform: platform)
         let response = await platform.handlePlatformRequest(.addPane(.init(path: path, direction: .right,
-            command: nil, agentRuntime: agent.provider, agentPrompt: nil, managedAgent: agent)))
+            command: nil, agentRuntime: agent.provider, agentPrompt: nil, managedAgent: agent, selectTab: selectTab)))
         guard response != .ok else { return nil }
         let reason: String
         if case .error(let message) = response { reason = message } else { reason = "Could not resume the provider conversation." }
@@ -668,15 +724,28 @@ public enum AgentControl {
         guard failed.launchTargetWorktree == nil || failed.launchTargetWorktree == path else {
             return "This agent's worktree was never created, so its launch cannot be retried. Add the agent again."
         }
-        guard let state = platform.state.worktree(forPath: path)?.state, [.running, .closed].contains(state) else {
+        guard let tree = platform.state.worktree(forPath: path), [.running, .closed].contains(tree.state) else {
             return "This worktree is unavailable, so its agent cannot start."
         }
+        let replaced = "Another agent has taken over this worktree. Check its progress before retrying the original task."
+        guard !tree.hasReplacement(for: failed) else { return replaced }
         // A provider that failed to start can leave its shell open in the pane the retry reuses.
         if let slot = failed.paneSlotID { try await platform.closeAgentSession(worktree: path, slot: slot) }
         // Closing suspends and rewrites the record's terminal binding.
         guard let index = platform.state.indices(forWorktreePath: path),
               var agent = platform.state.repos[index.repo].worktrees[index.worktree].agents.first(where: { $0.id == failed.id }) else {
             throw AgentControlError.unknownAgent
+        }
+        guard agent.completion?.id == failed.completion?.id, agent.assignmentID == failed.assignmentID else {
+            throw ManagedAgent.LifecycleError.staleCompletion
+        }
+        guard !platform.state.repos[index.repo].worktrees[index.worktree].hasReplacement(for: agent) else { return replaced }
+        guard agent.processObservation != .disconnected else { throw ManagedAgent.LifecycleError.invalidState }
+        if failed.paneSlotID == nil {
+            // No teardown suspended. Keep any detached binding from validation.
+            agent = failed
+        } else if platform.state.repos[index.repo].worktrees[index.worktree].slotWasReused(for: agent) {
+            throw ManagedAgent.LifecycleError.staleAssignment
         }
         try agent.retryLaunch()
         platform.state.repos[index.repo].worktrees[index.worktree].ensureWorkspaceLayout()
@@ -827,7 +896,10 @@ public enum AgentControl {
            exited < replacementStarted { return true }
         // An exit that precedes a later binding returned above, so one from before this host
         // started belongs to a provider that an earlier host launched.
-        agent.sessionEnded(reason: "\(agent.provider.displayName) exited with status \(event.exitCode).",
+        var reason = "\(agent.provider.displayName) exited with status \(event.exitCode)."
+        if event.exitCode == 127 { reason += " Check that \(agent.provider.executable) is on the execution host’s PATH." }
+        if event.exitCode == 126 { reason += " Check execute permission for \(agent.provider.executable) on the execution host." }
+        agent.sessionEnded(reason: reason,
                            failedLaunch: event.exitCode == 126 || event.exitCode == 127 || agent.status == .starting,
                            hostStopped: event.recordedAt.map { $0 < platform.hostStart } ?? false)
         try save(agent, path: worktree.path, platform: platform)

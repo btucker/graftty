@@ -15,6 +15,7 @@ public final class PagedZmxAttachEngine: PagedTerminalStream, TerminalSizeReport
     public let events: AsyncStream<PagedTerminalEvent>
     private let outputBuffer: TerminalEventBuffer<PagedTerminalEvent>
     private let config: Config
+    private let reportShellSignal: Bool
     private let onReaderExit: (@Sendable () -> Void)?
     private let lock = NSLock()
     private var descriptor: Int32 = -1
@@ -43,12 +44,13 @@ public final class PagedZmxAttachEngine: PagedTerminalStream, TerminalSizeReport
         }
     }
 
-    public convenience init(config: Config) {
-        self.init(config: config, onBackpressure: nil, onReaderExit: nil)
+    public convenience init(config: Config, reportShellSignal: Bool = false) {
+        self.init(config: config, reportShellSignal: reportShellSignal, onBackpressure: nil, onReaderExit: nil)
     }
 
-    init(config: Config, onBackpressure: (@Sendable () -> Void)?, onReaderExit: (@Sendable () -> Void)?) {
+    init(config: Config, reportShellSignal: Bool = false, onBackpressure: (@Sendable () -> Void)?, onReaderExit: (@Sendable () -> Void)?) {
         self.config = config
+        self.reportShellSignal = reportShellSignal
         self.onReaderExit = onReaderExit
         let buffer = TerminalEventBuffer<PagedTerminalEvent>(size: { event in
             switch event {
@@ -114,7 +116,8 @@ public final class PagedZmxAttachEngine: PagedTerminalStream, TerminalSizeReport
             if !handedToReader { lock.withLock { descriptor = -1 } }
         }
         // Advertise paging and pixel metadata without either full-snapshot bit.
-        var capabilities = Data(); capabilities.appendLE(UInt64(9))
+        var capabilities = Data()
+        capabilities.appendLE(UInt64(9 | (reportShellSignal ? 1 << 4 : 0)))
         try sendFrame(tag: 23, payload: capabilities)
         let negotiationDeadline = Date().addingTimeInterval(2)
         var negotiated = false

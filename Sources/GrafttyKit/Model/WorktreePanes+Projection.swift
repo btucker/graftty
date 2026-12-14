@@ -81,18 +81,19 @@ extension WorktreePanes {
             }
             var info = AgentSessionInfo(id: agent.id, name: AgentTextPreview.prefix(agent.name, bytes: 256), provider: agent.provider.rawValue,
                 status: agent.status.rawValue,
-                sessionName: agent.status == .closed ? nil : agent.paneSlotID.flatMap { entry.paneSessions[$0] }.map(ZmxLauncher.sessionName(for:)),
+                sessionName: agent.status == .closed || entry.slotWasReused(for: agent) ? nil : agent.paneSlotID.flatMap { entry.paneSessions[$0] }.map(ZmxLauncher.sessionName(for:)),
                 assignmentID: agent.assignmentID.uuidString, completionID: agent.completion?.id.uuidString,
                 result: result, previousResults: previous, failure: agent.failure.map { AgentTextPreview.prefix($0, bytes: 1024) },
                 processObservation: agent.processObservation, outcome: agent.completion?.outcome?.rawValue,
                 resultCount: agent.results.count, resultsAreSummaries: true,
                 retainedSessionName: agent.paneSessionID.map(ZmxLauncher.sessionName(for:)),
                 retainedSlotID: agent.presentationSlotID?.id.uuidString,
-                canResume: agent.providerSessionID?.isEmpty == false && agent.completion != nil && agent.status != .closing,
+                canResume: agent.canResumeConversation,
                 transcriptRevision: agent.transcriptArchive?.id,
                 launched: agent.launchOperationID != nil,
                 chatAvailable: inputs.offersChat && AgentChatHost.offers(agent) ? true : nil)
             let parent = agent.parentManagedAgentID.flatMap { id in entry.agents.first { $0.id == id } }
+            info.exitRecovery = entry.exitRecovery(for: agent)
             info.parentAgentID = parent?.id
             info.role = agent.role ?? agent.launchRole
             info.previousRoles = agent.previousRoles

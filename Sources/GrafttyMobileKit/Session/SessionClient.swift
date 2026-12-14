@@ -397,6 +397,7 @@ public final class SessionClient {
 
     /// @spec IOS-7.4
     public private(set) var connectionState: ConnectionState = .live
+    public private(set) var terminalExitStatus: Int?
 
     /// @spec IOS-10.8, IOS-10.9
     public private(set) var renderPace: TerminalRenderPace = .full
@@ -807,7 +808,8 @@ public final class SessionClient {
                     if error as? PagedTerminalCoordinator.RestoreError == .timedOut {
                         self.replaceTimedOutTerminal()
                     }
-                    if Self.isTerminalSessionEnded(error) {
+                    if case TerminalSessionClient.ClientError.sessionEnded(let status) = error {
+                        self.terminalExitStatus = status
                         // Process EOF is final for this pane. Retrying an SSH
                         // `zmx attach` here can recreate the exited session
                         // before the host's pane snapshot removes it.
@@ -1001,14 +1003,6 @@ public final class SessionClient {
         }
         handleControlEnvelope(envelope)
         return true
-    }
-
-    private nonisolated static func isTerminalSessionEnded(_ error: any Error) -> Bool {
-        guard let error = error as? TerminalSessionClient.ClientError else {
-            return false
-        }
-        if case .sessionEnded = error { return true }
-        return false
     }
 
     /// Outbound writes await this open's hello. A socket that finishes

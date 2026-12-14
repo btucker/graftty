@@ -7,15 +7,20 @@ struct MobileAgentConversationView: View {
     let host: Host
     let worktreePath: String
     let agent: AgentSessionInfo
+    let onSelect: (String) -> Void
     @Environment(\.remoteConnectionCoordinator) private var coordinator
 
     var body: some View {
-        AgentConversationView(agent: agent) { action in
+        AgentConversationView(agent: agent, chooseAgent: AnyView(MobileNewAgentMenu(host: host,
+            worktree: worktreePath, onSelect: onSelect, label: AnyView(Text("Choose Another Agent"))))) { action in
             guard let coordinator else {
                 return .error(code: "unavailable", message: "The host connection is unavailable.", forceAllowed: false, shortStatus: nil)
             }
-            return try await coordinator.sendWorktreeManagement(.agentConversation(worktreeID: worktreePath,
+            let response = try await coordinator.sendWorktreeManagement(.agentConversation(worktreeID: worktreePath,
                 agentID: agent.id, action: action), to: host)
+            if case .agentConversation(let detail) = response, detail.agentID == agent.id,
+               let session = detail.restartedSession { onSelect(session) }
+            return response
         }
     }
 }
