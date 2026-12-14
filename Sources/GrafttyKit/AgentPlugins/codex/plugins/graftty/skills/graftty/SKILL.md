@@ -24,7 +24,15 @@ graftty context update --stdin <<'GRAFTTY_CONTEXT_7F3A91C2'
 GRAFTTY_CONTEXT_7F3A91C2
 ```
 
-During each turn, before your final response, publish changed groups or acknowledge no change:
+Ordinary conversation with fresh Context can end silently. Skip the command
+and acknowledgement. Volunteer meaningful changes to the plan or progress,
+and keep sending explicit asks and notices when needed.
+
+Report before your final response when Context is missing, you changed files
+this turn (including shell edits), you are completing an assignment, or
+24 hours have passed since the last update or explicit confirmation. This
+window covers a typical overnight break. Report before `graftty agent finish`.
+Existing edits and other agents' changes do not count as yours.
 
 ```sh
 graftty context update --stdin <<'GRAFTTY_CONTEXT_63A2F4B1'
@@ -32,10 +40,10 @@ graftty context update --stdin <<'GRAFTTY_CONTEXT_63A2F4B1'
 GRAFTTY_CONTEXT_63A2F4B1
 ```
 
-Use `{"unchanged":true}` by itself when nothing useful changed. It satisfies
-the turn check without changing the context timestamp. Stop checks for an
-update receipt and asks once if it is missing. Reporting failures must not
-prevent the turn from finishing.
+For a required check with current retained Context, send `{"unchanged":true}`
+alone. This renews the check without changing the Context timestamp. Silence
+renews nothing. Stop can ask once on providers that support correction.
+Reporting failures must never prevent completion.
 
 ## Retained context
 

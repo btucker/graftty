@@ -131,7 +131,7 @@ Pause the delegated scope until the child is reachable, then relinquish it until
 
 ## Finish and clean up assignments
 
-An eligible CLI-added additional agent explicitly completes its assignment with a result on stdin:
+Report Context before completing an assignment. If reporting fails, continue with completion. An eligible CLI-added additional agent explicitly completes its assignment with a result on stdin:
 
 ```sh
 graftty agent finish --result-stdin <<'GRAFTTY_RESULT_4B9D2F10'
