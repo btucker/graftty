@@ -48,6 +48,143 @@ struct ProjectSetupTransferTests {
         #expect(!fm.fileExists(atPath: checkout.appendingPathComponent("untracked").path))
     }
 
+    @Test("@spec REMOTE-13.86: When copying a shallow repository or moving a branch from a shallow repository, the application shall preserve its shallow history boundaries without contacting origin, keep non-shallow destinations non-shallow when ancestor commits already exist, and tolerate an empty shallow file.")
+    func copiesShallowRepositoryAndMovesShallowBranch() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let upstream = root.appendingPathComponent("upstream")
+        try fm.createDirectory(at: upstream, withIntermediateDirectories: true)
+        @discardableResult func git(_ args: [String], at path: URL) async throws -> String {
+            try await GitRunner.run(args: ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                           "-c", "commit.gpgsign=false"] + args, at: path.path)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        try await git(["init", "-b", "main"], at: upstream)
+        var commits: [String] = []
+        for index in 0..<4 {
+            try Data("commit-\(index)\n".utf8).write(to: upstream.appendingPathComponent("file.txt"))
+            try await git(["add", "file.txt"], at: upstream)
+            try await git(["commit", "-m", "c\(index)"], at: upstream)
+            commits.append(try await git(["rev-parse", "HEAD"], at: upstream))
+        }
+        try await git(["tag", "v1"], at: upstream)
+
+        // 1. Shallow clone with a local unpushed commit on a feature branch.
+        let shallow = root.appendingPathComponent("shallow")
+        try await git(["clone", "--depth=1", upstream.absoluteString, shallow.path], at: root)
+        let origin = "https://gitlab.example.invalid/team/shallow.git"
+        try await git(["remote", "set-url", "origin", origin], at: shallow)
+        try await git(["switch", "-c", "feature"], at: shallow)
+        try Data("local-feature\n".utf8).write(to: shallow.appendingPathComponent("file.txt"))
+        try await git(["commit", "-am", "local feature"], at: shallow)
+        let expected = try await git(["rev-parse", "HEAD"], at: shallow)
+        let originKey = try #require(GitRepositoryOrigin.parse(origin)).identityKey
+
+        let sourceSessions = ProjectSetupSessions()
+        let receiver = ProjectSetupSessions()
+        let setup = PairedProjectSetup(root: root.appendingPathComponent("copied"), executor: FakeCLIExecutor())
+        let entry = RepoEntry(path: shallow.path, displayName: "Shallow", worktrees: [])
+        let request = RemoteProjectSetup(origin: origin, agents: [], expectedOriginKey: originKey)
+        let copyReply = try await ProjectHistoryCopy.run(repositoryID: shallow.path, sourceName: "Mac", setup: request, openSource: {
+            { req in
+                guard case .projectSetup(let action) = req else { throw CancellationError() }
+                return await sourceSessions.handle(action, setup: setup, repositories: [entry]) { _ in throw CancellationError() }
+            }
+        }, destination: { action in
+            await receiver.handle(action, setup: setup, repositories: []) { path in
+                .init(id: path, displayName: "Shallow", origin: nil, defaultBranchStatus: nil, branches: [])
+            }
+        })
+        guard case .repositories(let repos) = copyReply else { Issue.record("Shallow copy failed: \(copyReply)"); return }
+        let copiedCheckout = URL(fileURLWithPath: try #require(repos.first?.id))
+        #expect(try await git(["rev-parse", "HEAD"], at: copiedCheckout) == expected)
+        #expect(try await git(["branch", "--show-current"], at: copiedCheckout) == "feature")
+        #expect(try await git(["tag", "--list"], at: copiedCheckout).contains("v1"))
+        _ = try await git(["fsck", "--full"], at: copiedCheckout)
+
+        // 2. Empty `.git/shallow` file on a full repository should not fail import or mark destination shallow.
+        let emptyShallow = root.appendingPathComponent("empty-shallow")
+        try await git(["clone", upstream.absoluteString, emptyShallow.path], at: root)
+        try await git(["remote", "set-url", "origin", origin], at: emptyShallow)
+        try Data().write(to: emptyShallow.appendingPathComponent(".git/shallow"))
+        let emptySourceSessions = ProjectSetupSessions()
+        let emptyReceiver = ProjectSetupSessions()
+        let emptySetup = PairedProjectSetup(root: root.appendingPathComponent("copied-empty"), executor: FakeCLIExecutor())
+        let emptyEntry = RepoEntry(path: emptyShallow.path, displayName: "EmptyShallow", worktrees: [])
+        let emptyReply = try await ProjectHistoryCopy.run(repositoryID: emptyShallow.path, sourceName: "Mac", setup: request, openSource: {
+            { req in
+                guard case .projectSetup(let action) = req else { throw CancellationError() }
+                return await emptySourceSessions.handle(action, setup: emptySetup, repositories: [emptyEntry]) { _ in throw CancellationError() }
+            }
+        }, destination: { action in
+            await emptyReceiver.handle(action, setup: emptySetup, repositories: []) { path in
+                .init(id: path, displayName: "EmptyShallow", origin: nil, defaultBranchStatus: nil, branches: [])
+            }
+        })
+        guard case .repositories(let emptyRepos) = emptyReply else { Issue.record("Empty shallow copy failed: \(emptyReply)"); return }
+        let emptyCheckout = URL(fileURLWithPath: try #require(emptyRepos.first?.id))
+        #expect(try await git(["rev-parse", "--is-shallow-repository"], at: emptyCheckout) == "false")
+
+        // 3. Moving a branch from a shallow linked worktree into (a) a full destination (stays non-shallow)
+        // and (b) an older destination missing the shallow boundary's parent (succeeds cleanly).
+        let linked = root.appendingPathComponent("shallow-wt")
+        try await git(["worktree", "add", "-b", "wt-branch", linked.path], at: shallow)
+        try Data("wt-edit\n".utf8).write(to: linked.appendingPathComponent("file.txt"))
+        try await git(["commit", "-am", "wt commit"], at: linked)
+        let wtHead = try await git(["rev-parse", "HEAD"], at: linked)
+
+        let fullDest = root.appendingPathComponent("full-dest")
+        try await git(["clone", upstream.absoluteString, fullDest.path], at: root)
+        let staleDest = root.appendingPathComponent("stale-dest")
+        try fm.createDirectory(at: staleDest, withIntermediateDirectories: true)
+        try await git(["init", "-b", "main"], at: staleDest)
+        try await git(["fetch", "--update-head-ok", upstream.absoluteString, "\(commits[1]):refs/heads/main"], at: staleDest)
+        try await git(["reset", "--hard", "HEAD"], at: staleDest)
+
+        for (destURL, expectShallow) in [(fullDest, "false"), (staleDest, "true")] {
+            let srcTree = WorktreeEntry(path: linked.path, branch: "wt-branch", state: .running)
+            let srcRepo = RepoEntry(path: shallow.path, displayName: "Shallow", worktrees: [srcTree])
+            let dstRepo = RepoEntry(path: destURL.path, displayName: "Dest", worktrees: [WorktreeEntry(path: destURL.path, branch: "main", state: .running)])
+            let out = ProjectSetupSessions()
+            let inc = ProjectSetupSessions()
+            let dummySetup = PairedProjectSetup(root: root)
+            let from: ProjectSetupSend = { req in
+                guard case .projectSetup(let action) = req else { throw CancellationError() }
+                return await out.handle(action, setup: dummySetup, repositories: [srcRepo]) { _ in throw CancellationError() }
+            }
+            let to: ProjectSetupSend = { req in
+                guard case .projectSetup(let action) = req else { throw CancellationError() }
+                return await inc.handle(action, setup: dummySetup, repositories: [dstRepo]) { _ in throw CancellationError() }
+            }
+            _ = try await WorktreeConversationMigration.check(from(.projectSetup(.conversations(.inventory(path: linked.path)))))
+            let exported = try await WorktreeConversationMigration.check(from(.projectSetup(.conversations(.exportBranch(path: linked.path)))))
+            guard case .projectSetup(.exported(let exportID, let info)) = exported else {
+                Issue.record("Unexpected exportBranch reply: \(exported)")
+                return
+            }
+            let began = try await WorktreeConversationMigration.check(to(.projectSetup(.conversations(.receiveBranch(repository: destURL.path, info: info)))))
+            guard case .projectSetup(.started(let receiveID)) = began else {
+                Issue.record("Unexpected receiveBranch reply: \(began)")
+                return
+            }
+            var offset = 0
+            while offset < info.size {
+                let chunkReply = try await WorktreeConversationMigration.check(from(.projectSetup(.read(exportID, offset: offset))))
+                guard case .projectSetup(.bytes(let bytes)) = chunkReply, !bytes.isEmpty else {
+                    Issue.record("Unexpected chunk reply: \(chunkReply)")
+                    return
+                }
+                _ = try await WorktreeConversationMigration.check(to(.projectSetup(.append(receiveID, offset: offset, bytes: bytes))))
+                offset += bytes.count
+            }
+            _ = try await WorktreeConversationMigration.check(to(.projectSetup(.conversations(.finishBranch(receiveID)))))
+            #expect(try await git(["rev-parse", "refs/heads/wt-branch"], at: destURL) == wtHead)
+            #expect(try await git(["rev-parse", "--is-shallow-repository"], at: destURL) == expectShallow)
+            _ = try await git(["fsck", "--full"], at: destURL)
+        }
+    }
+
     @Test
     func partialCloneWithMissingObjectsStaysOffline() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

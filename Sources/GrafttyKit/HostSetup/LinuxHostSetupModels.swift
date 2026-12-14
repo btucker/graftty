@@ -95,8 +95,9 @@ public struct LinuxHostSetupPlan: Sendable, Equatable {
     public let client: LinuxHostTrustRequest
     public let agentTools: [LinuxHostComponent]
     public let requireAgentTools: Bool
+    public let overwriteExistingSkills: Bool
 
-    public init(destination: LinuxHostDestination, destinationRoot: String, projects: [LinuxHostProject], archive: LinuxHostArchive, client: LinuxHostTrustRequest, agentTools: [LinuxHostComponent] = [], requireAgentTools: Bool = false) {
+    public init(destination: LinuxHostDestination, destinationRoot: String, projects: [LinuxHostProject], archive: LinuxHostArchive, client: LinuxHostTrustRequest, agentTools: [LinuxHostComponent] = [], requireAgentTools: Bool = false, overwriteExistingSkills: Bool = false) {
         self.destination = destination
         self.destinationRoot = destinationRoot
         self.projects = projects
@@ -104,6 +105,7 @@ public struct LinuxHostSetupPlan: Sendable, Equatable {
         self.client = client
         self.agentTools = agentTools.filter { $0 != .graftty }
         self.requireAgentTools = requireAgentTools
+        self.overwriteExistingSkills = overwriteExistingSkills
     }
 }
 

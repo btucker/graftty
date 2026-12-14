@@ -23,6 +23,7 @@ public struct RemoteProjectSetup: Codable, Sendable, Equatable {
     public let expectedOriginKey: String?
     public var copyClaudeProfile: Bool?
     public var copyProviderPlugins: Bool?
+    public var overwriteExistingSkills: Bool?
 
     public init(origin: String, agents: Set<TeamHookRuntime>, expectedOriginKey: String? = nil) {
         self.origin = origin

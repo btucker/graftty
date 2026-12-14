@@ -331,6 +331,24 @@ struct MobileAttentionPaneTests {
         #expect(!selected)
     }
 
+    @Test("@spec LAYOUT-2.320: When a mobile worktree row or pinned tile has other directly paired hosts available, touching and holding it shall offer a Move Worktree to menu alongside its existing actions.")
+    func holdOffersMoveWorktreeMenuWhenTargetsExist() {
+        let navigation = SidebarNavigationState(prefix: "mobile-move.\(UUID())")
+        let row = worktree()
+        let context = navigation.worktreeContext(row)
+        let withoutTargets = MobileWorktreeRowMenu(context: context, onReport: {}, onDismiss: {}, onRename: {})
+        #expect(withoutTargets.actions == [.dismissRequest, .showReport, .rename])
+
+        var movedTo: String?
+        let target = MobileWorktreeMoveTarget(id: "runner", label: "Linux Runner", needsProjectSetup: false) {
+            movedTo = "runner"
+        }
+        let withTargets = MobileWorktreeRowMenu(context: context, onReport: {}, onDismiss: {}, onRename: {}, moveTargets: [target])
+        #expect(withTargets.actions == [.dismissRequest, .showReport, .rename, .moveToHost])
+        target.action()
+        #expect(movedTo == "runner")
+    }
+
     @Test("@spec IOS-4.36: When a mobile worktree report is viewed, the application shall preserve its pending question until the agent resumes and retain the recap as a previous report afterward.")
     func reportSurvivesViewingAndResume() {
         let navigation = SidebarNavigationState(prefix: "mobile-retained.\(UUID())")

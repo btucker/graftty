@@ -27,10 +27,12 @@ public struct ProjectBundleInfo: Codable, Equatable, Sendable {
     public let branch: String
     public let commit: String
     public let size: Int
-    public init(branch: String, commit: String, size: Int) {
+    public let shallowCommits: [String]?
+    public init(branch: String, commit: String, size: Int, shallowCommits: [String]? = nil) {
         self.branch = branch
         self.commit = commit
         self.size = size
+        self.shallowCommits = shallowCommits
     }
 }
 
