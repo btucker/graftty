@@ -58,7 +58,7 @@ struct AttentionRecapCoordinatorTests {
         #expect(coordinator.stop(worktree: "/repo/one", agentID: "codex-1", stopHookActive: true) == .alreadyRecorded)
     }
 
-    @Test("@spec AGENT-3.10: When an agent stops without reporting a recap, the application shall request a recap as a fallback and allow completion if that correction turn also fails.")
+    @Test("@spec AGENT-3.10: When an agent stops without a required recap, the application shall request a recap as a fallback and allow completion if that correction turn also fails.")
     func missingRecapRequestsOneFallback() {
         let coordinator = AttentionRecapCoordinator()
         #expect(coordinator.stop(worktree: "/repo/one", agentID: "codex-1", stopHookActive: false) == .requestRecap)

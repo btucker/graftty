@@ -1016,12 +1016,15 @@ struct AgentPluginInstallerTests {
     }
 
     @Test("""
-    @spec AGENT-6.146: When Graftty installs the recap skill, the application shall ask agents to send their first Attention report as soon as they understand the task, before starting long work, and to send changed groups or acknowledge no change before each final response.
+    @spec AGENT-6.146: When Graftty installs the recap skill, the application shall ask agents to send their first Attention report as soon as they understand the task, before starting long work, and to report missing or stale context, their own edits and assignment completion while allowing silent conversation.
     """)
     func materializedRecapSkillRequestsAnEarlyFirstReport() throws {
         for skill in try preparedSkillTexts(named: "graftty") {
             let early = try #require(skill.range(of: "as soon as you understand the task"), "The recap skill does not ask for an early first report")
             let turnEnd = try #require(skill.range(of: "before your final response"))
+            for phrase in ["24 hours", "changed files", "completing an assignment", "silently", "missing"] {
+                #expect(skill.contains(phrase))
+            }
             #expect(early.lowerBound < turnEnd.lowerBound, "The early report must come before the turn-end instruction")
         }
     }

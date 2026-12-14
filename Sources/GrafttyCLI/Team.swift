@@ -261,8 +261,10 @@ struct TeamHook: ParsableCommand {
             ?? environment["GRAFTTY_AGENT_SESSION_ID"]
         // Capture commentary at tool boundaries as well as the final Stop. This
         // file handoff works even when the provider cannot reach the app socket.
+        var changedFiles = event == .postToolUse && ContextReporting.changedFiles(stdinPayload)
         try? AgentResponseCapture().capture(payload: stdinPayload, runtime: runtime,
-            worktree: worktreePath, sessionID: resolvedSessionID, turnCompleted: event == .stop)
+            worktree: worktreePath, sessionID: resolvedSessionID, turnCompleted: event == .stop,
+            onFileChange: { changedFiles = true })
         let antigravityRegistration: AntigravityHook.RegistrationResult
         if let antigravity, let paneSessionName, event != .stop,
            let antigravityPID = AntigravityHook.providerPID() {
@@ -316,6 +318,9 @@ struct TeamHook: ParsableCommand {
         if effectiveEvent == .sessionStart || effectiveEvent == .userPromptSubmit || attentionReason != nil {
             stageAttentionProgress()
         }
+        if changedFiles, effectiveEvent == .postToolUse || effectiveEvent == .stop, let id = attentionAgentID() {
+            try? AttentionFileHandoff().requireContext(worktree: worktreePath, agentID: id)
+        }
         let stopTurnID = effectiveEvent == .stop ? antigravity?.turnID ?? AgentStopHookFilter.turnID(stdinJSON: stdinPayload) : nil
         // AGENT-2.12: background subagents keep the worktree running past this Stop.
         let subagentsRunning = effectiveEvent == .stop && (antigravity?.fullyIdle == false
@@ -366,7 +371,10 @@ struct TeamHook: ParsableCommand {
                     providerSleepActivity: providerSleepActivity,
                     turnID: stopTurnID,
                     fallbackReport: fallbackReport,
-                    subagentsRunning: subagentsRunning
+                    subagentsRunning: subagentsRunning,
+                    contextRequired: fallbackAgentID.flatMap {
+                        changedFiles || AttentionFileHandoff().requiresContext(worktree: worktreePath, agentID: $0) ? true : nil
+                    }
                 )
             )
             switch response {

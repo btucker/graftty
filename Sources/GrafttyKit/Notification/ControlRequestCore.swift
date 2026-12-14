@@ -132,7 +132,7 @@ public enum ControlRequestCore {
                                   runtime: request.runtime, event: request.event, sessionID: request.sessionID,
                                   paneSessionName: request.paneSessionName, attentionReason: request.attentionReason,
                                   stopHookActive: request.stopHookActive, turnID: request.turnID, fallbackReport: request.fallbackReport,
-                                  subagentsRunning: request.subagentsRunning, platform: platform)
+                                  subagentsRunning: request.subagentsRunning, contextRequired: request.contextRequired == true, platform: platform)
         case .capabilities:
             // ATTN-2.27
             let supported = platform.controlCapabilities
@@ -326,7 +326,7 @@ public enum ControlRequestCore {
     private static func teamHook(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
                                  event: TeamHookEvent, sessionID: String?, paneSessionName: String?,
                                  attentionReason: AgentHookAttentionReason?, stopHookActive: Bool, turnID: String?,
-                                 fallbackReport: AttentionFileRecapEvent?, subagentsRunning: Bool,
+                                 fallbackReport: AttentionFileRecapEvent?, subagentsRunning: Bool, contextRequired: Bool,
                                  platform: any ControlPlatform) async -> ResponseMessage {
         if event != .sessionStart {
             // Identity enrichment must not block activity, attention, or inbox delivery.
@@ -338,6 +338,12 @@ public enum ControlRequestCore {
                            paneSessionName: paneSessionName, attentionReason: attentionReason,
                            subagentsRunning: subagentsRunning, platform: platform)
         let revisionBefore = platform.state.persistenceRevision
+        func checkDue() -> Bool {
+            let worktree = platform.state.worktree(forPath: callerPath)
+            let owner = AgentHookAttentionIdentity.key(runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID)
+            let confirmed = owner.flatMap { worktree?.consumedAgentReports[$0]?.reportedAt }
+            return ContextReporting.required(brief: worktree?.brief, confirmedAt: confirmed, now: Date())
+        }
         let action = AgentHookAttentionTransition.action(event: event, reason: attentionReason)
         switch action {
         case .recordStoppedTurn:
@@ -359,7 +365,8 @@ public enum ControlRequestCore {
             let reportedAt = platform.attentionRecaps.reportedAt(worktree: callerPath, agentID: callerAgentID)
                 ?? consumedFallbackReportedAt
             switch platform.attentionRecaps.stop(worktree: callerPath, agentID: callerAgentID,
-                                                 stopHookActive: stopHookActive, turnID: turnID) {
+                                                 stopHookActive: stopHookActive || runtime == .antigravity, turnID: turnID,
+                                                 reportRequired: contextRequired || checkDue()) {
             case .requestRecap:
                 return .teamHookOutput(TeamHookRenderer.requestRecap())
             case .alreadyRecorded:
@@ -427,7 +434,7 @@ public enum ControlRequestCore {
                     drawingRedraw: WorktreeDrawing.turnStartRequest(forWorktreePath: callerPath, in: platform.state.repos),
                     drawingThemeContext: platform.drawingThemeContext,
                     drawingsInUse: WorktreeDrawing.descriptionsInUse(besidesWorktreePath: callerPath,
-                                                                     in: platform.state.repos))) ?? "{}" : "{}")
+                                                                     in: platform.state.repos), checkDue: checkDue())) ?? "{}" : "{}")
         }
 
         do {

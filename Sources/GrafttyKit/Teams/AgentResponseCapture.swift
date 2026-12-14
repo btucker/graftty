@@ -23,7 +23,7 @@ public struct AgentResponseCapture {
     public init(handoff: AttentionFileHandoff = AttentionFileHandoff()) { self.handoff = handoff }
 
     public func capture(payload: [String: Any], runtime: TeamHookRuntime, worktree: String, sessionID: String?,
-                        turnCompleted: Bool = false) throws {
+                        turnCompleted: Bool = false, onFileChange: () -> Void = {}) throws {
         guard !AgentStopHookFilter.isSubagentStop(stdinJSON: payload),
               let sessionID, !sessionID.isEmpty,
               let path = payload["transcript_path"] as? String, path.hasPrefix("/") else { return }
@@ -78,6 +78,13 @@ public struct AgentResponseCapture {
                 if !cursor.discardingLine, pending.count + newline - start <= limit {
                     pending.append(contentsOf: chunk[start..<newline])
                     if let record = try? JSONSerialization.jsonObject(with: pending) as? [String: Any] {
+                        // Codex can apply patches without a PostToolUse hook.
+                        // Never infer a current edit from the initial history backfill.
+                        if !isInitialScan, runtime == .codex, record["type"] as? String == "event_msg",
+                           let event = record["payload"] as? [String: Any],
+                           event["type"] as? String == "patch_apply_end", event["success"] as? Bool == true {
+                            onFileChange()
+                        }
                         var inputState = cursor.inputState ?? HarnessTimelineTranscriptState()
                         if let input = Self.input(from: record, runtime: runtime, sessionID: sessionID,
                                                   offset: recordOffset, state: &inputState) {

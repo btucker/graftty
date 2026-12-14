@@ -292,6 +292,35 @@ public struct AttentionFileHandoff: Sendable {
         return report
     }
 
+    private func requirementURL(_ worktree: String, _ agentID: String) -> URL {
+        rootDirectory.appendingPathComponent("required-\(key(for: worktree + "\0" + agentID)).txt")
+    }
+
+    private func confirmationURL(_ worktree: String, _ agentID: String) -> URL {
+        rootDirectory.appendingPathComponent("confirmed-\(key(for: worktree + "\0" + agentID)).txt")
+    }
+
+    /// Successful edits and explicit assignment completion survive separate hook
+    /// processes. A new prompt discards evidence from an interrupted turn.
+    public func requireContext(worktree: String, agentID: String) throws {
+        try ensureDirectory()
+        let lease = try ExclusiveFileLock(url: rootDirectory.appendingPathComponent(".handoff.lock"))
+        defer { withExtendedLifetime(lease) {} }
+        try Data("1".utf8).write(to: requirementURL(worktree, agentID), options: .atomic)
+    }
+
+    public func requiresContext(worktree: String, agentID: String) -> Bool {
+        readText(requirementURL(worktree, agentID), limit: 1) == "1"
+    }
+
+    private func completeCheck(worktree: String, agentID: String, reportedAt: Date?) {
+        try? FileManager.default.removeItem(at: requirementURL(worktree, agentID))
+        if let reportedAt {
+            try? Data(String(reportedAt.timeIntervalSinceReferenceDate).utf8)
+                .write(to: confirmationURL(worktree, agentID), options: .atomic)
+        }
+    }
+
     /// A socket completion must also retire its matching file receipt. Never
     /// delete a newer report that arrived while the socket request was running.
     public func acknowledgeSocketStop(worktree: String, agentID: String?, sessionID: String?,
@@ -299,6 +328,7 @@ public struct AttentionFileHandoff: Sendable {
         try ensureDirectory()
         let lease = try ExclusiveFileLock(url: rootDirectory.appendingPathComponent(".handoff.lock"))
         defer { withExtendedLifetime(lease) {} }
+        if let agentID { completeCheck(worktree: worktree, agentID: agentID, reportedAt: reportedAt) }
         if let agentID, let reportedAt,
            publishedReport(worktree: worktree, agentID: agentID)?.reportedAt == reportedAt {
             try FileManager.default.removeItem(at: reportURL(worktree: worktree, agentID: agentID))
@@ -334,6 +364,7 @@ public struct AttentionFileHandoff: Sendable {
             if let timestamp = readText(receipt, limit: 128),
                let reportedAt = TimeInterval(timestamp),
                (0..<600).contains(Date().timeIntervalSince1970 - reportedAt) {
+                completeCheck(worktree: worktree, agentID: agentID, reportedAt: Date(timeIntervalSince1970: reportedAt))
                 if let marker { try? Data(completedTurn.utf8).write(to: marker, options: .atomic) }
                 try? FileManager.default.removeItem(at: receipt)
                 return .queued
@@ -345,7 +376,13 @@ public struct AttentionFileHandoff: Sendable {
         let published = data.flatMap { try? JSONDecoder().decode(AttentionFileRecapEvent.self, from: $0) }
         // Raw recap files were staged by older CLIs. Keep accepting those.
         let recap = published?.recap ?? data.flatMap { try? JSONDecoder().decode(AttentionRecap.self, from: $0) }
-        if recap == nil, agentID?.isEmpty == false, !stopHookActive { return .requestRecap }
+        if recap == nil, let agentID, !agentID.isEmpty, !stopHookActive, runtime != .antigravity {
+            let confirmed = readText(confirmationURL(worktree, agentID), limit: 64).flatMap(Double.init)
+            if requiresContext(worktree: worktree, agentID: agentID)
+                || ContextReporting.required(brief: try? context(worktree: worktree).brief, confirmedAt: confirmed, now: stoppedAt) {
+                return .requestRecap
+            }
+        }
         let event = AttentionFileStopEvent(
             worktree: worktree,
             agentID: agentID,
@@ -359,6 +396,7 @@ public struct AttentionFileHandoff: Sendable {
             subagentsRunning: subagentsRunning ? true : nil
         )
         try enqueueStop(event)
+        if let agentID { completeCheck(worktree: worktree, agentID: agentID, reportedAt: published?.reportedAt) }
         if let marker { try? Data(completedTurn.utf8).write(to: marker, options: .atomic) }
         if let report { try? FileManager.default.removeItem(at: report) }
         return .queued
@@ -386,7 +424,7 @@ public struct AttentionFileHandoff: Sendable {
         if startsTurn {
             var receipts = [markerURL(worktree: worktree, agentID: agentID, sessionID: sessionID)]
             if let agentID {
-                receipts += [reportURL(worktree: worktree, agentID: agentID),
+                receipts += [requirementURL(worktree, agentID), reportURL(worktree: worktree, agentID: agentID),
                              publishedURL(worktree: worktree, agentID: agentID)]
             }
             for url in receipts where FileManager.default.fileExists(atPath: url.path) {
