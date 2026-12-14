@@ -17,6 +17,12 @@ runs:
       with:
         name: native-deps
         path: ${{ runner.temp }}/native-deps
+    - name: Set up Go for the Tailcat source build
+      if: inputs.download != 'true'
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: deps/go/VERSION
+        cache: false
     - name: Prepare native dependencies
       shell: bash
       env:

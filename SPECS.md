@@ -1022,6 +1022,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-12.84** When a client pipelines two or more history page requests in flight on a paged terminal channel, `TerminalSessionHandler` shall forward them in strict FIFO order without dropping concurrent requests and deliver each page back to the client.
 
+**TERM-12.85** While a mobile follower fills spare height with scrollback, the application shall count each loaded row once in the scroll range and scrollback map and keep the oldest row at the top when the content exceeds the viewport.
+
 ### TERM-13.x — Native Windows terminal backend
 
 **TERM-13.1** When a native Windows terminal launches a process, the application shall preserve empty arguments, quotes, whitespace, and trailing backslashes in the Windows command line.
@@ -1272,6 +1274,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.48** When first-time host setup finishes, Add Worktree shall keep an explicit launch choice or select an installed agent, opening a shell when none was selected.
 
+**GIT-5.49** When a mobile worktree prompt includes files, the application shall send their names and bytes with the draft, require a host that supports files, and give the first agent turn private host paths for those files.
+
 ### GIT-6.x — Auto-tracking Pinned Agents
 
 **GIT-6.1** When the user enables auto-tracking on a pinned agent or main checkout, the application shall persist the opt-in across relaunches and default older worktrees to disabled.
@@ -1301,6 +1305,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **GIT-6.13** While the main checkout has a merge, cherry-pick, or revert waiting to be committed, Auto-Track Remote shall neither stash nor pull it.
 
 **GIT-6.14** While auto-tracking is enabled, recurring polling ticks shall check each repository on a 30-second fallback cadence using the cached origin default branch while event-driven ref changes and fetches continue triggering immediate checks.
+
+**GIT-6.15** If Auto-Track Default Branch fails to merge into a linked worktree, then the application shall leave Git’s resulting state intact, send one auto_track_handoff inbox message with the default branch and Git’s output to that worktree’s agent, and raise a sidebar notice on that worktree unless it would replace an unanswered agent prompt.
 
 ## ATTN — Attention Notification System
 
@@ -1386,7 +1392,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-2.9** When the application accepts a client connection, it shall set `SO_RCVTIMEO` to 2 seconds before reading so a silent peer releases its connection worker and fd within a bounded interval. The deadline shall remain per-client so one silent peer does not delay independent connections.
 
-**ATTN-2.10** When a socket handler exceeds its deadline, the application shall close the connection and discard late responses and remaining request lines, allowing five seconds for ordinary requests and 75 seconds for requests that may require Mac host confirmation.
+**ATTN-2.10** When a socket handler exceeds its deadline, the application shall close the connection and discard late responses and remaining request lines, allowing five seconds for ordinary requests, 35 seconds for file transfer data and completion, and 75 seconds for requests that may require Mac host confirmation.
 
 **ATTN-2.11** Each accepted client connection's read loop shall cap total accumulated bytes at `SocketServer.maxPerClientBytes` (1 MB in production) before giving up and closing the fd. Without this, a local writer that keeps the pipe continuously full (`cat /dev/urandom | nc -U graftty.sock`) never trips `SO_RCVTIMEO` (which fires only when data STOPS flowing) — the historical unbounded read loop would grow the per-connection buffer until process memory was exhausted. 1 MB is 1000× the ≤~1 KB typical JSON notify/pane message size, so well-behaved clients never hit it. Tests can shrink the cap to bound per-test runtime.
 
@@ -1426,7 +1432,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-2.29** When the control socket starts, the application shall require a private user-owned parent directory, publish the socket with mode 0600, and accept only peers with its effective user ID.
 
-**ATTN-2.30** When a local socket client changes a host MCP connection, enrolls a runner, creates a remote worktree, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.
+**ATTN-2.30** When a local socket client changes a host MCP connection, opens a remote file for copying, enrolls a runner, creates a remote worktree, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.
 
 ### ATTN-3.x — Error Handling
 
@@ -1817,6 +1823,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **DIVERGE-1.5** When the repository has no `origin` remote or the default branch name cannot be resolved, the indicator shall render no text for any worktree in that repository.
 
 **DIVERGE-1.6** While a worktree is in the stale state, the indicator shall render no text.
+
+**DIVERGE-1.7** While an iPad sidebar row has Git divergence or uncommitted changes, the application shall show the ahead, behind and dirty indicators at the trailing edge of its status line unless the row offers to remove a merged worktree.
 
 ### DIVERGE-2.x — Origin Default Branch Resolution
 
@@ -3028,6 +3036,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-9.25** When a user chooses a paired host that lacks the project in Add Worktree, the application shall preserve the draft on cancellation and use the confirmed checkout and selected agent for creation.
 
+**IOS-9.26** When a host refresh removes the chosen checkout or marks it offline in mobile Add Worktree, the application shall keep the selection and draft, disable Create while the checkout is unavailable, and use that checkout when it returns.
+
+**IOS-9.27** When the user pastes text and images into the mobile Add Worktree prompt, the application shall insert the text at the selection, preserve line breaks, and attach the images in order for the first agent turn.
+
+**IOS-9.28** When the mobile Add Worktree prompt contains images and files, the application shall show them in one horizontal row with a separate removal control for each attachment.
+
 ### IOS-10.x
 
 **IOS-10.1** While `scenePhase` is transiently `.inactive`, the application shall preserve active terminal channels so Control Center, app-switcher transitions, and system interruptions do not cause visible reconnect churn. When the scene enters `.background`, the application shall close terminal channels and suspend every paired host connection while keeping live `TerminalPaneView` instances mounted; when the scene becomes active and unlocked, it shall resume transport through the same `SessionClient` and `InMemoryTerminalSession` so foregrounding does not free and remount Ghostty renderers during a QuartzCore transaction.
@@ -3121,6 +3135,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-11.37** When an upload would exceed the host staging byte or file quota, the host shall evict the oldest complete uploads before writing the new one.
 
 **IOS-11.38** While file and image uploads are in flight, the host shall reserve their declared byte counts against one shared budget until the corresponding buffers are released.
+
+**IOS-11.39** When sending or receiving a paste chunk, the application shall use a typed JSON envelope compatible with the existing file and image upload format.
 
 ### IOS-12.x
 
@@ -3301,6 +3317,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IPAD-1.44** When a notification, recent pane, or context link resolves from a separate snapshot, the application shall open the resolved target and show the selected host's live rows by its next frame, even if that frame repeats.
 
 **IPAD-1.45** When the regular-width mobile split layout mounts cold, the application shall settle its committed split geometry within a bounded layout pass budget without detaching the root controller.
+
+**IPAD-1.46** While the iPad sidebar displays worktree rows, the application shall show the host's sidebar background through each row and its insets.
 
 ### IPAD-2.x — Multi-Pane Detail View
 
@@ -4344,6 +4362,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.80** When runner setup reports skipped configuration, the application shall show the total and each item's full name and reason. While the iPhone setup sheet awaits acknowledgment, the application shall let the user scroll through all skipped items and keep Continue and Cancel reachable at every supported text size.
 
+**REMOTE-13.81** When a user runs graftty host cp with a paired host as either or both endpoints, the CLI shall copy one regular file through the selected connections and publish the destination only after receiving the complete file.
+
 ### REMOTE-14.x — Shared project navigation
 
 **REMOTE-14.1** When a host publishes sidebar metadata, the application shall preserve the original worktree snapshot fields and decode older snapshots without navigation metadata.
@@ -4858,6 +4878,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-28.30** When applying Git author configuration to a remote checkout, the application shall reject author names and email addresses that begin with a hyphen.
 
+**REMOTE-28.31** When the user types or resizes an idle clone terminal, the application shall wake the next poll without overlapping terminal requests.
+
 ### REMOTE-29.x — AWS Spot evacuation
 
 **REMOTE-29.1** When configuring AWS compute, the application shall support Spot instances in the initial AWS provider implementation.
@@ -5270,6 +5292,24 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-36.23** When CompressedFrameCodec encodes and decodes frames on a channel, it shall reuse per-channel deflate and inflate z_stream instances across frames, operate directly on ByteBuffers, and fast-bypass deflate for payloads starting with pre-compressed binary magic headers.
 
+**REMOTE-36.24** When opening chat v2, the viewer shall send its read-only open request with subsystem selection and retain the first live update even if the snapshot arrives immediately.
+
+**REMOTE-36.25** When copying between paired file endpoints, the CLI shall overlap one next read with the pending append and commit only after the last acknowledgement.
+
+**REMOTE-36.26** When the headless runtime changes pane state, the feed shall coalesce a burst into one refresh for legacy and v3 viewers without waiting for a polling tick.
+
+**REMOTE-36.27** When adaptive terminal pacing is enabled, the viewer shall allow for the measured SSH round trip and credit batching without exceeding the negotiated window.
+
+**REMOTE-36.28** While copying project history between paired hosts, the application shall read ahead one chunk while awaiting the previous append and report progress only for acknowledged bytes.
+
+**REMOTE-36.29** While receiving chat replies, the viewer shall queue a bounded number of bytes and frames for ordered decoding off the SSH event loop and drain accepted frames before a peer close.
+
+**REMOTE-36.30** When pane state changes during the first v3 subscription, the headless runner shall publish the change after the initial snapshot without waiting for a polling tick.
+
+**REMOTE-36.31** If a destination rejects an append, then the transfer shall drain the outstanding read without cancelling the shared source channel.
+
+**REMOTE-36.32** If an SSH subsystem accepts selection but its pipelined initial frame stalls, then the client shall enforce a write deadline and close the child channel.
+
 ### REMOTE-37.x
 
 **REMOTE-37.1** When panes-state-v3 projects a worktree for the wire, it shall omit cold detail fields and strip host-internal historyReceipts, consumedLaunchInputIDs, and launchExpectations from both hot frames and on-demand WorktreeDetail payloads, while applying the fetched detail shall restore full context and timeline state.
@@ -5594,6 +5634,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-1.29** When the Mac stores a downloaded preview, it shall quarantine the file and block external launch of active content.
 
+**PREVIEW-1.30** When a tracked pane on a headless runner requests a file preview, the runner shall publish the ordered collection for paired clients to list and read in that worktree and address automatic delivery to its mobile owner.
+
 ### PREVIEW-2.x
 
 **PREVIEW-2.1** When file preview offers arrive on mobile, the application shall select the latest preview for its owning pane and device, recognize legacy image intent, and exclude both from Browser resources.
@@ -5627,6 +5669,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PREVIEW-2.15** When a mobile preview collection includes a Markdown file, the application shall render it as a selectable document using the host's Ghostty colors and font size, use the configured terminal font families for fenced code, and highlight syntax for recognized language tags.
 
 **PREVIEW-2.16** When retaining preview history, the host shall expire collections after seven days, retain at most 32 per worktree and 128 globally within 256 MiB, and remove a deleted worktree's offers and files.
+
+**PREVIEW-2.17** While an iPad preview is open, the application shall offer controls to expand the selected file to full screen, return to the sheet, and open the file in the default browser for HTML or a compatible app for other file types.
 
 ### PREVIEW-3.x
 

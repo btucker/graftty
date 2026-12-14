@@ -159,7 +159,7 @@ enum SocketClient {
     private static func sendExpectingResponseOnce(
         _ message: NotificationMessage
     ) throws -> ResponseMessage {
-        let timeout = message.hostConfirmationTimeoutSeconds.map { $0 + 1 } ?? socketTimeoutSeconds
+        let timeout = (message.hostConfirmationTimeoutSeconds ?? message.fileTransferTimeoutSeconds).map { $0 + 1 } ?? socketTimeoutSeconds
         let fd = try openConnectedSocket(receiveTimeoutSeconds: timeout)
         defer { close(fd) }
         let writeFailure: Error?

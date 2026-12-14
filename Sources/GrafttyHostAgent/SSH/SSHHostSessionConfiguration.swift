@@ -81,6 +81,7 @@ struct SSHHostSessionConfiguration: Sendable {
                     return child.eventLoop.makeFailedFuture(SSHHostSessionError.unsupportedChannelType)
                 }
                 return child.eventLoop.makeCompletedFuture {
+                    let files = HostFileSessions()
                     let projectSessions = ProjectSetupSessions(peer: peerBox.peer.map { .init(deviceID: $0.id, fingerprint: $0.fingerprint) }, signingKey: hostKey)
                     try child.pipeline.syncOperations.addHandler(SubsystemDispatcher(
                         streamFactory: streamFactory,
@@ -91,6 +92,16 @@ struct SSHHostSessionConfiguration: Sendable {
                         panesStateV3Subscribe: panesStateV3Subscribe,
                         paneControlMutator: paneControlMutator,
                         worktreeManagementMutator: { request in
+                            if case .hostFile(let action) = request {
+                                guard !Task.isCancelled, let peer = peerBox.peer, peer.kind == .mac || peer.kind == .linux,
+                                      peer.capabilities.worktreeManagement == .allowed,
+                                      peer.capabilities.terminalControl == .allowed,
+                                      SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: trustedPeerStore) else {
+                                    return .error(code: "file-copy-forbidden", message: "File copy requires current pairing, terminal control, and worktree management.", forceAllowed: false, shortStatus: nil)
+                                }
+                                do { return .hostFile(try await files.handle(action)) }
+                                catch { return .error(code: "file-copy-failed", message: error.localizedDescription, forceAllowed: false, shortStatus: nil) }
+                            }
                             if case .agentSkills(let transfer) = request {
                                 guard !Task.isCancelled, let peer = peerBox.peer,
                                       peer.capabilities.worktreeManagement == .allowed,

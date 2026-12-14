@@ -1058,7 +1058,7 @@ struct SocketIntegrationTests {
     /// `read()` sees EOF within the server's timeout window + small margin,
     /// not after the handler's full duration.
     @Test("""
-    @spec ATTN-2.10: When a socket handler exceeds its deadline, the application shall close the connection and discard late responses and remaining request lines, allowing five seconds for ordinary requests and 75 seconds for requests that may require Mac host confirmation.
+    @spec ATTN-2.10: When a socket handler exceeds its deadline, the application shall close the connection and discard late responses and remaining request lines, allowing five seconds for ordinary requests, 35 seconds for file transfer data and completion, and 75 seconds for requests that may require Mac host confirmation.
     """)
     func slowRequestHandlerClosesClientFDAtTimeout() async throws {
         let dir = URL(fileURLWithPath: "/tmp").appendingPathComponent("graftty-slow-\(UUID().uuidString.prefix(8))")

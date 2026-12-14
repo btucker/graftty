@@ -502,6 +502,10 @@ public final class TerminalInputContainerView: UIView,
         #endif
         terminalView.showsInputAccessory = false
         addSubview(snapshotScrollView)
+        snapshotScrollView.onVisibleScrollbarChange = { [weak self] value in
+            self?.scrollbackMapModel.update(viewport: ScrollbackViewport(
+                offset: Int(clamping: value.offset), length: Int(clamping: value.len), total: Int(clamping: value.total)))
+        }
         #if !targetEnvironment(macCatalyst)
         terminalView.gestureRecognizers?
             .compactMap { $0 as? UIPinchGestureRecognizer }
@@ -747,10 +751,6 @@ extension TerminalInputContainerView: TerminalSurfaceScrollbarDelegate {
         snapshotScrollView.updateScrollbar(scrollbar)
         onHistoryViewportChange?(false)
         refreshFirstLineClearance()
-        if let value = snapshotScrollView.scrollbar {
-            scrollbackMapModel.update(viewport: ScrollbackViewport(
-                offset: Int(clamping: value.offset), length: Int(clamping: value.len), total: Int(clamping: value.total)))
-        }
     }
 }
 

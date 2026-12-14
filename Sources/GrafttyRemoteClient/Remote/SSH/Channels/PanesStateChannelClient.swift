@@ -474,32 +474,11 @@ public final class PanesStateChannelClient: @unchecked Sendable {
             let subsystem = subsystemName
 
             if let waiter {
-                // Pipeline SubsystemRequest + `.hello` in the same event-loop turn (1 RTT).
-                // Await subsystem ack BEFORE inspecting writeFuture so an older host
-                // rejecting `panes-state-v3` always surfaces `ClientError.subsystemRejected`
-                // rather than a racing write error.
-                let writeFutureBox = NIOLockedValueBox<EventLoopFuture<Void>?>(nil)
-                try await waiter.wait(
+                try await requestSubsystem(
+                    subsystem, on: child, waiter: waiter,
                     timeout: .nanoseconds(subsystemReplyTimeout.nanoseconds),
-                    timeoutError: ClientError.timedOut,
-                    onAbort: { child.close(promise: nil) },
-                    start: {
-                        let writePromise = child.eventLoop.makePromise(of: Void.self)
-                        writeFutureBox.withLockedValue { $0 = writePromise.futureResult }
-                        child.eventLoop.execute {
-                            child.triggerUserOutboundEvent(
-                                SSHChannelRequestEvent.SubsystemRequest(
-                                    subsystem: subsystem,
-                                    wantReply: true
-                                )
-                            ).whenFailure { waiter.finish(.failure($0)) }
-                            child.writeAndFlush(child.allocator.buffer(bytes: helloData), promise: writePromise)
-                        }
-                    }
+                    timeoutError: ClientError.timedOut, initialFrame: helloData
                 )
-                if let writeFuture = writeFutureBox.withLockedValue({ $0 }) {
-                    try await writeFuture.get()
-                }
             } else {
                 let reqPromise = child.eventLoop.makePromise(of: Void.self)
                 let writePromise = child.eventLoop.makePromise(of: Void.self)

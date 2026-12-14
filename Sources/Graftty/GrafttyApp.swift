@@ -1127,7 +1127,7 @@ struct GrafttyApp: App {
                 binding.wrappedValue.repos[indices.repo].worktrees[indices.worktree].autoTrackLastAttempt = target
                 Self.persistAppState(binding.wrappedValue)
             },
-            handOffAutoTrackingPull: { [teamEventDispatcher = services.teamEventDispatcher] handoff in
+            onAutoTrackingHandoff: { [teamEventDispatcher = services.teamEventDispatcher] handoff in
                 GitAutoTracking.deliver(handoff, via: teamEventDispatcher, in: &binding.wrappedValue.repos, at: Date())
                 Self.persistAppState(binding.wrappedValue)
             }

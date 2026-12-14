@@ -6,12 +6,22 @@ struct TerminalOutputPacing {
     let maximumWindowBytes: Int
     private(set) var windowBytes: Int
     let adaptive: Bool
+    private static let minimumTargetNanoseconds = 62_500_000.0
+    private var targetNanoseconds = minimumTargetNanoseconds
     private var delivery: (bytes: Int, time: UInt64)?
 
     init(windowBytes: Int, adaptive: Bool) {
         maximumWindowBytes = windowBytes
         self.windowBytes = windowBytes
         self.adaptive = adaptive
+    }
+
+    mutating func recordRoundTrip(_ elapsed: Duration) {
+        let (seconds, attoseconds) = elapsed.components
+        let roundTrip = Double(seconds) * 1e9 + Double(attoseconds) / 1e9
+        // Allow one return trip plus headroom for the 1/8-window ACK
+        // quantum and scheduling jitter. Keep the existing LAN target.
+        targetNanoseconds = max(Self.minimumTargetNanoseconds, roundTrip * 1.25)
     }
 
     mutating func didDeliver(bytes: Int, atNanoseconds now: UInt64) {
@@ -24,9 +34,8 @@ struct TerminalOutputPacing {
         self.delivery = nil
         guard now > delivery.time else { return }
         // Measure only delivery -> next receive, excluding the network wait.
-        // Target roughly 1/16 second of consumer work, within the negotiated
-        // ceiling. Already granted credit cannot be retracted.
-        let desired = Double(delivery.bytes) * 62_500_000 / Double(now - delivery.time)
+        // Already granted credit cannot be retracted.
+        let desired = Double(delivery.bytes) * targetNanoseconds / Double(now - delivery.time)
         windowBytes = desired >= Double(maximumWindowBytes) ? maximumWindowBytes
             : max(min(maximumWindowBytes, 128 * 1024), Int(desired))
     }

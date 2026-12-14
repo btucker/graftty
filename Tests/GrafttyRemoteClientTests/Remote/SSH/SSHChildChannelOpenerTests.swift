@@ -1,4 +1,5 @@
 import CryptoKit
+import Foundation
 import GrafttyProtocol
 import NIOCore
 import NIOEmbedded
@@ -8,6 +9,36 @@ import Testing
 
 @Suite("SSH child channel open deadlines")
 struct SSHChildChannelOpenerTests {
+    @Test("@spec REMOTE-36.32: If an SSH subsystem accepts selection but its pipelined initial frame stalls, then the client shall enforce a write deadline and close the child channel.")
+    func stalledInitialFrameTimesOut() async throws {
+        enum Failure: Error { case timedOut }
+        final class StallWrite: ChannelOutboundHandler, @unchecked Sendable {
+            typealias OutboundIn = ByteBuffer
+            let waiter = SSHSubsystemReplyWaiter()
+            func triggerUserOutboundEvent(context: ChannelHandlerContext, event: Any, promise: EventLoopPromise<Void>?) {
+                promise?.succeed(())
+                waiter.finish(.success(()))
+            }
+            func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
+                context.channel.closeFuture.whenComplete { _ in promise?.fail(ChannelError.ioOnClosedChannel) }
+            }
+        }
+        let channel = NIOAsyncTestingChannel()
+        let handler = StallWrite()
+        try await channel.pipeline.addHandler(handler)
+        try await channel.connect(to: .init(unixDomainSocketPath: "stalled-write")).get()
+        let watchdog = Task {
+            try await Task.sleep(for: .seconds(2))
+            channel.close(promise: nil)
+        }
+        defer { watchdog.cancel() }
+        await #expect(throws: Failure.timedOut) {
+            try await requestSubsystem("test", on: channel, waiter: handler.waiter,
+                                       timeout: .milliseconds(50), timeoutError: Failure.timedOut, initialFrame: Data([1]))
+        }
+        try await channel.closeFuture.get()
+    }
+
     @Test("@spec IOS-12.6: If a browser tunnel cannot connect before its deadline, then the application shall fail that browser connection without disconnecting terminal panes sharing the host transport.")
     func browserTimeoutPreservesParent() async throws {
         let fixture = try await StalledSSHParent.make()

@@ -116,6 +116,12 @@ public extension HeadlessHostRuntime {
                 } catch let error as GitWorktreeAdd.Error {
                     return .creationFailure(message: WorktreeCreationError(gitAddFailure: error).userMessage)
                 } catch { return .creationFailure(message: String(describing: error)) }
+            case .openResource(let path, .list):
+                let worktree = try requireWorktree(path)
+                return .openResource(.offers(await previewStore.list(worktree: worktree.path)))
+            case let .openResource(path, .read(id, offset)):
+                let worktree = try requireWorktree(path)
+                return .openResource(.chunk(try await previewStore.read(id: id, worktree: worktree.path, offset: offset)))
             case .openResource(let path, .port(let port)):
                 await refreshPortBindings(waitForCurrent: true)
                 guard !Task.isCancelled, let worktree = state.worktree(forPath: path),
@@ -246,6 +252,10 @@ public extension HeadlessHostRuntime {
     internal func hostRequest(_ message: NotificationMessage) async -> ResponseMessage {
         do {
             switch message {
+            case let .previewFiles(path, targets, session):
+                return await previewFiles(path: path, targets: targets, session: session)
+            case let .previewImage(path, target, session):
+                return await previewFiles(path: path, targets: [target], session: session)
             case .listPanes(let path):
                 let worktree = try requireWorktree(path)
                 return .paneList(worktree.splitTree.allLeaves.enumerated().map { offset, slot in

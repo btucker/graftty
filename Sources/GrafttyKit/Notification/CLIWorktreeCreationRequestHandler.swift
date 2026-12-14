@@ -77,6 +77,7 @@ public enum CLIWorktreeCreationRequestHandler {
         _ request: CreateWorktreeRequest,
         creationOrigin: WorktreeHistory.Origin? = nil,
         promptImages: [Data] = [],
+        promptFiles: [WorktreePromptFile] = [],
         platform: any CLIWorktreeCreationPlatform
     ) async -> ResponseMessage {
         var request = request
@@ -130,20 +131,20 @@ public enum CLIWorktreeCreationRequestHandler {
             return .error(error)
         }
         let promptDirectory = platform.agentPromptDirectory
-        var stagedImages: WorktreePromptImageSet?
+        var stagedAttachments: WorktreePromptImageSet?
         var committed = false
         defer {
-            if !committed { stagedImages?.discard(in: promptDirectory) }
+            if !committed { stagedAttachments?.discard(in: promptDirectory) }
         }
-        if !promptImages.isEmpty {
+        if !promptImages.isEmpty || !promptFiles.isEmpty {
             guard request.managedAgent != nil, agentRuntime != nil, request.command == nil else {
-                return .error("Prompt images require a managed agent.")
+                return .error("Prompt attachments require a managed agent.")
             }
             do {
-                stagedImages = try WorktreePromptImageSet.stage(promptImages, in: promptDirectory)
-                request.managedAgent?.promptImageSet = stagedImages
+                stagedAttachments = try WorktreePromptImageSet.stage(promptImages, files: promptFiles, in: promptDirectory)
+                request.managedAgent?.promptImageSet = stagedAttachments
             } catch {
-                return .error("Could not prepare prompt images. \(error.localizedDescription)")
+                return .error("Could not prepare prompt attachments. \(error.localizedDescription)")
             }
         }
         let destination = AppState.linkedWorktreePath(repoPath: repo.path, worktreeName: request.worktreeName)
