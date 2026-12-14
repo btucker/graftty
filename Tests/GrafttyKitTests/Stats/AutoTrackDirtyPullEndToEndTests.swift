@@ -81,7 +81,7 @@ struct AutoTrackDirtyPullEndToEndTests {
             store.start(ticker: ManualTicker(), getRepos: { self.repos }, recordAutoTrackingAttempt: { path, target in
                 guard let indices = self.repos.indicesForTesting(path) else { return }
                 self.repos[indices.repo].worktrees[indices.worktree].autoTrackLastAttempt = target
-            }, handOffAutoTrackingPull: { handoff in
+            }, onAutoTrackingHandoff: { handoff in
                 GitAutoTracking.deliver(handoff, via: self.dispatcher, in: &self.repos, at: Date())
             })
             store.refreshAutoTracking(repoPath: clone.path)

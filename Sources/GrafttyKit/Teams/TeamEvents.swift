@@ -112,12 +112,28 @@ public enum TeamChannelEvents {
         )
     }
 
-    // MARK: - auto_track_handoff (GIT-6.11)
+    // MARK: - auto_track_handoff (GIT-6.11, GIT-6.15)
 
-    /// Tells the main checkout's agent how to finish an automatic pull. The
+    /// Reports a failed automatic merge or pull to the affected agent. The
     /// stash stack is shared by every worktree, so the instructions name the
     /// entry by commit ID and never use `git stash pop`.
-    public static func autoTrackHandoff(_ handoff: GitAutoTracking.PullHandoff) -> ChannelServerMessage {
+    public static func autoTrackHandoff(_ handoff: GitAutoTracking.Handoff) -> ChannelServerMessage {
+        if handoff.isMerge {
+            return .event(
+                type: EventType.autoTrackHandoff,
+                attrs: ["worktree": handoff.path, "branch": handoff.branch],
+                body: """
+                Auto-Track Default Branch could not merge \(handoff.branch) into this worktree. \
+                Run `git status` and verify which merge, if any, is in progress. \
+                If this merge has conflicts, resolve each one while preserving both sides' intended changes. \
+                If Git refused the merge, preserve local work and address the reported error before retrying.
+
+                Git reported:
+                \(handoff.detail)
+                """
+            )
+        }
+
         let drop = "then drop only that entry: find its index with `git stash list --format='%H %gs'` and run `git stash drop stash@{<index>}`. Do not use `git stash pop`; the stash stack is shared with other worktrees."
         let steps: String
         switch handoff.stash {

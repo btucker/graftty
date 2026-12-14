@@ -329,13 +329,85 @@ struct GitAutoTrackingTests {
         #expect(switched.invocations.count == 1)
     }
 
+    @Test("@spec GIT-6.15: If Auto-Track Default Branch fails to merge into a linked worktree, then the application shall leave Git’s resulting state intact, send one auto_track_handoff inbox message with the default branch and Git’s output to that worktree’s agent, and raise a sidebar notice on that worktree unless it would replace an unanswered agent prompt.",
+          arguments: [
+            CLIOutput(stdout: "CONFLICT (content): Merge conflict in file.txt\n", stderr: "warning: test\n", exitCode: 1),
+            CLIOutput(stdout: "", stderr: "error: Your local changes would be overwritten by merge\n", exitCode: 2),
+            CLIOutput(stdout: "", stderr: "", exitCode: 128)
+          ])
+    func failedMergeHandsOffToLinkedWorktree(output: CLIOutput) async throws {
+        let fixture = Fixture()
+        let executor = FakeCLIExecutor()
+        let merge = ["merge", "--no-edit", "--", "refs/heads/trunk"]
+        executor.stub(command: "git", args: ["branch", "--show-current"],
+                      output: .init(stdout: "role\n", stderr: "", exitCode: 0))
+        executor.stub(command: "git", args: merge, output: output)
+        let tracker = GitAutoTracking(readSnapshot: { _ in fixture.snapshot },
+                                      perform: { try await GitAutoTracking.perform($0, using: executor) })
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let inbox = TeamInbox(rootDirectory: root)
+        let dispatcher = TeamEventDispatcher(inbox: inbox, preferencesProvider: { TeamEventRoutingPreferences() },
+                                             templateProvider: { "" })
+        for _ in 0..<2 {
+            await tracker.refresh(repoPath: fixture.repo.path, getRepo: { fixture.repo }, onAttempt: { _ in },
+                                  onHandoff: { handoff in
+                var repos = [fixture.repo]
+                GitAutoTracking.deliver(handoff, via: dispatcher, in: &repos, at: Date())
+                fixture.repo = repos[0]
+            })
+        }
+        #expect(executor.invocations.map(\.args) == [["branch", "--show-current"], merge])
+        #expect(fixture.repo.worktrees[0].attention == nil)
+        #expect(fixture.repo.worktrees[1].attention?.text == "Auto-track merge failed")
+        let messages = try inbox.messages(teamID: TeamLookup.id(forRepoPath: fixture.repo.path))
+        #expect(messages.count == 1)
+        let message = try #require(messages.first)
+        #expect(message.kind == "auto_track_handoff")
+        #expect(message.to.worktree == "/repo/role")
+        #expect(message.to.member == "role")
+        #expect(message.body.contains("trunk"))
+        #expect(message.body.contains("git status"))
+        #expect(!message.body.contains("git pull"))
+        #expect(!message.body.contains("stash"))
+        for stream in [output.stdout, output.stderr] where !stream.isEmpty {
+            #expect(message.body.contains(stream.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+        if output.stdout.isEmpty && output.stderr.isEmpty {
+            #expect(message.body.contains("status 128"))
+        }
+    }
+
+    @Test func failedMergeDoesNotNotifyReplacementAtSamePath() async {
+        let fixture = Fixture()
+        fixture.fails = true
+        let tracker = fixture.tracker { _ in
+            fixture.repo.worktrees[1] = WorktreeEntry(path: "/repo/role", branch: "replacement")
+        }
+        var handoffs: [GitAutoTracking.Handoff] = []
+        await tracker.refresh(repoPath: fixture.repo.path, getRepo: { fixture.repo }, onAttempt: { _ in },
+                              onHandoff: { handoffs.append($0) })
+        #expect(fixture.operations.count == 1)
+        #expect(handoffs.isEmpty)
+    }
+
+    @Test func mergeNoticePreservesPendingAgentPrompt() {
+        var repos = [Fixture().repo]
+        let prompt = Attention(text: "Permission needed", timestamp: Date(), source: .agentStop)
+        repos[0].worktrees[1].setAttention(prompt, pane: nil)
+        let handoff = GitAutoTracking.Handoff(path: "/repo/role", branch: "trunk", stash: nil,
+                                               detail: "conflict", repoPath: "/repo")
+        GitAutoTracking.raiseNotice(for: handoff, in: &repos, at: Date())
+        #expect(repos[0].worktrees[1].attention == prompt)
+    }
+
     @Test func mergeUsesLocalBranchAndLeavesDetachedHeadAlone() async throws {
         let executor = FakeCLIExecutor()
         executor.stub(command: "git", args: ["branch", "--show-current"],
                       output: .init(stdout: "role\n", stderr: "", exitCode: 0))
         executor.stub(command: "git", args: ["merge", "--no-edit", "--", "refs/heads/trunk"],
                       output: .init(stdout: "", stderr: "conflict", exitCode: 1))
-        await #expect(throws: CLIError.self) {
+        await #expect(throws: GitAutoTracking.GitFailure.self) {
             try await GitAutoTracking.perform(.merge(path: "/repo/role", branch: "trunk"), using: executor)
         }
         #expect(executor.invocations.allSatisfy { $0.directory == "/repo/role" })
@@ -547,7 +619,7 @@ struct GitAutoTrackingTests {
     private struct RealTrackerRun {
         let before: GitAutoTracking.Snapshot
         let after: GitAutoTracking.Snapshot
-        let handoffs: [GitAutoTracking.PullHandoff]
+        let handoffs: [GitAutoTracking.Handoff]
     }
 
     private func runRealTracker(at clone: URL) async throws -> RealTrackerRun {
@@ -556,7 +628,7 @@ struct GitAutoTrackingTests {
         home.autoTrackEnabled = true
         let repo = RepoEntry(path: clone.path, displayName: "Repo", worktrees: [home], defaultBranchHint: "main")
         let before = try #require(await GitAutoTracking.readSnapshot(repo, using: executor))
-        var handoffs: [GitAutoTracking.PullHandoff] = []
+        var handoffs: [GitAutoTracking.Handoff] = []
         let tracker = GitAutoTracking(readSnapshot: { await GitAutoTracking.readSnapshot($0, using: executor) },
                                       perform: { try await GitAutoTracking.perform($0, using: executor) })
         await tracker.refresh(repoPath: repo.path, getRepo: { repo }, onAttempt: { _ in },
@@ -583,9 +655,10 @@ struct GitAutoTrackingTests {
         let before = await compute(clone.path, clone.path, "role", "main")
         #expect(before.stats?.behind == 1)
         #expect(before.stats?.upstreamRefs?.defaultRef == "refs/heads/main")
-        await #expect(throws: CLIError.self) {
+        let failure = await #expect(throws: GitAutoTracking.GitFailure.self) {
             try await GitAutoTracking.perform(.merge(path: clone.path, branch: "main"), using: executor)
         }
+        #expect(failure?.output.contains("CONFLICT (content): Merge conflict in file.txt") == true)
         #expect(FileManager.default.fileExists(atPath: clone.appendingPathComponent(".git/MERGE_HEAD").path))
         let after = await compute(clone.path, clone.path, "role", "main")
         #expect(after.stats?.behind == 1)
