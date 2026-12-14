@@ -44,13 +44,17 @@ the tests read:
 
 ```
 .deps/GhosttyKit.xcframework   .deps/ghostty.key
+.deps/Tailcat.xcframework      .deps/tailcat.key
+.deps/swift-nio-ssh/           .deps/ssh.key
 .deps/zmx/{zmx,VERSION,CHECKSUMS}   .deps/zmx.key
 ```
 
 `scripts/swiftpm` and `scripts/bundle.sh` call it automatically. Before
 opening the GrafttyMobile Xcode project, run
-`scripts/deps prepare --platforms macos,ios` once. Xcode Cloud does the same in
-`Apps/GrafttyMobile/ci_scripts/ci_post_clone.sh` (iOS slices only).
+`scripts/deps prepare --platforms macos,ios` once. In Xcode Cloud,
+`Apps/GrafttyMobile/ci_scripts/ci_post_clone.sh` installs Go with Homebrew
+if needed and prepares SwiftNIO SSH, libghostty, and Tailcat for iOS before
+Xcode resolves packages.
 
 Artifacts live under `~/Library/Caches/Graftty/deps/` (Linux:
 `~/.cache/graftty/deps/`), shared by every worktree and keyed by

@@ -2064,7 +2064,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIST-1.9** When the mobile terminal tests run with the committed dependency, the renderer shall support paging so native checkpoint and history tests execute.
 
-**DIST-1.10** When Xcode Cloud clones the repository for GrafttyMobile, its post-clone script shall prepare SwiftNIO SSH and libghostty for iOS before Xcode resolves the package.
+**DIST-1.10** When Xcode Cloud clones the repository for GrafttyMobile, its post-clone script shall install Go if needed and prepare SwiftNIO SSH, libghostty, and Tailcat for iOS before Xcode resolves the package.
 
 **DIST-1.11** When packaging the macOS app icon, the build shall supply PNG-backed small icon representations so macOS can display 16-point and 32-point icons without a gray frame around the artwork.
 
