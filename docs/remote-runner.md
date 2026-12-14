@@ -451,7 +451,9 @@ PowerShell as the Windows user who runs the container. Save your work first.
 
 The installer copies the script to `%LOCALAPPDATA%\Graftty` and registers a
 limited, interactive-user task in Task Scheduler. It starts in one minute and
-checks hourly while you are signed in. Run the script without `-Install` for
+checks hourly while you are signed in. Each scheduled run has a 30-minute
+limit. Windows PowerShell must allow the installed script to run under your
+account’s execution policy. Run the script without `-Install` for
 one foreground update. Disable or delete **Graftty WSLC updates (your SID)**
 in Task Scheduler to stop automatic updates.
 
@@ -469,9 +471,10 @@ and background jobs outside Graftty can be interrupted by replacement.
 After shutdown, the updater archives `state.json` and its worktree history
 together in `~/.local/share/graftty/pre-update.tar` on the home volume.
 Each update replaces this one backup. It contains private history. Keep a
-separate backup of the volume. If the replacement fails to report live status
-with the original repository count, the updater attempts to start the prior
-image with the same volume. Image rollback does not undo data migrations.
+separate backup of the volume. The replacement must report live status and
+the original repository count. If Tailcat was listening before the update,
+the updater also waits up to 30 seconds for the listener to return. If a check
+fails, the updater attempts to start the prior image with the same volume. Image rollback does not undo data migrations.
 
 ### Build and validate an image locally
 

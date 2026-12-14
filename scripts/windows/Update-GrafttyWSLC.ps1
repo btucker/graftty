@@ -17,7 +17,7 @@ if ($Install) {
     $directory = Join-Path $env:LOCALAPPDATA 'Graftty'
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
     $path = Join-Path $directory 'Update-GrafttyWSLC.ps1'
-    if ($PSCommandPath -ne $path) { Copy-Item -LiteralPath $PSCommandPath -Destination $path }
+    if ($PSCommandPath -ne $path) { Copy-Item -LiteralPath $PSCommandPath -Destination $path -Force }
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $parameters = @{
         TaskName = $task
@@ -26,7 +26,8 @@ if ($Install) {
             '-NoProfile -NonInteractive -WindowStyle Hidden -File "' + $path + '"')
         Trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Hours 1)
         Principal = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
-        Settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (
+            New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     }
     Register-ScheduledTask @parameters -Force | Out-Null
     Write-Output "Installed $task"
@@ -40,28 +41,34 @@ function Invoke-WSLC {
 }
 
 function Get-Inspection($kind, $reference) {
-    $item = (Invoke-WSLC $kind inspect $reference | ConvertFrom-Json)[0]
+    $raw = (Invoke-WSLC $kind inspect $reference) -join "`n"
+    $item = (ConvertFrom-Json -InputObject $raw)[0]
     if (!$item.Id) { throw "Missing $kind ID for $reference" }
     return $item
 }
 
 function Get-RunnerStatus {
-    $status = Invoke-WSLC exec $name graftty-runner status --json | ConvertFrom-Json
+    $raw = (Invoke-WSLC exec $name graftty-runner status --json) -join "`n"
+    $status = ConvertFrom-Json -InputObject $raw
     if ($status.running -ne $true -or $null -eq $status.paneCount -or $null -eq $status.repositoryCount) {
         throw 'Runner did not return live status'
     }
     return $status
 }
 
-function Start-Image($image, $expectedID, $expectedRepos) {
+function Start-Image($image, $expectedID, $expectedRepos, [bool]$requireTailcat = $false) {
     $launch = @('run','-d','--name',$name,'--hostname',$name,'--label',"io.graftty.update=$updateID",
         '-v',"${volume}:/home/runner",$image)
     Invoke-WSLC @launch | Out-Null
     if ((Get-Inspection container $name).Image -ne $expectedID) { throw 'Unexpected runner image' }
     for ($attempt = 0; $attempt -lt 15; $attempt++) {
         Start-Sleep -Seconds 2
-        try { $ready = Get-RunnerStatus } catch { continue }
+        try { $ready = Get-RunnerStatus } catch {
+            if (!(Get-Inspection container $name).State.Running) { throw "Runner exited on $image" }
+            continue
+        }
         if ($ready.repositoryCount -ne $expectedRepos) { throw 'Repository count changed after replacement' }
+        if ($requireTailcat -and $ready.tailcat -ne $true) { continue }
         return
     }
     throw "Runner did not become ready on $image"
@@ -73,6 +80,9 @@ if (!$container.State.Running) { Write-Output 'Runner stopped; skipping.'; retur
 $mount = $container.Mounts
 if ($mount.Count -ne 1 -or $mount[0].Type -ne 'volume' -or $mount[0].Name -cne $volume -or
     $mount[0].Destination -cne '/home/runner' -or !$mount[0].ReadWrite -or
+    ($container.Config.Hostname -and $container.Config.Hostname -cne $name) -or
+    $container.HostConfig.Privileged -or $container.HostConfig.CapAdd -or
+    $container.HostConfig.PortBindings.PSObject.Properties.Name -or
     $container.HostConfig.AutoRemove -or $container.HostConfig.Memory -or $container.HostConfig.NanoCpus -or
     $container.HostConfig.NetworkMode -notin $null,'','bridge','default' -or
     $container.Ports.PSObject.Properties.Name -or $container.Config.Image -cnotin $latest,$previous -or
@@ -84,8 +94,9 @@ if ((Get-RunnerStatus).paneCount -ne 0) { Write-Output 'Runner busy; deferring.'
 # Pin the current image before moving latest. Verify rollback works without a registry.
 $rollback = $null
 try { $rollback = Get-Inspection image $previous } catch { } # Missing before the first run.
-if ($rollback.Id -ne $container.Image -and $container.Config.Image -cne $previous) {
-    $local = Get-Inspection image $latest
+if ($rollback.Id -ne $container.Image) {
+    $local = $null
+    try { $local = Get-Inspection image $latest } catch { } # Tag may have been removed.
     $source = if ($local.Id -eq $container.Image) { $latest } else { $container.Image }
     Invoke-WSLC image tag $source $previous | Out-Null
     $rollback = Get-Inspection image $previous
@@ -94,7 +105,13 @@ if ($rollback.Id -ne $container.Image) { throw 'Cannot pin previous runner image
 # Container replacement cannot reproduce per-container overrides.
 foreach ($field in 'Entrypoint','Cmd','User','WorkingDir','Env') {
     $actual = $container.Config.$field
-    if ($actual -and ($actual -join "`n") -cne ($rollback.Config.$field -join "`n")) {
+    if ($null -eq $actual) { continue }
+    $expected = $rollback.Config.$field
+    if ($field -eq 'Env') {
+        $actual = $actual | Where-Object { $_ -cne "HOSTNAME=$name" } | Sort-Object -CaseSensitive
+        $expected = $expected | Sort-Object -CaseSensitive
+    }
+    if (($actual -join "`n") -cne ($expected -join "`n")) {
         throw "Custom runner $field requires a manual update"
     }
 }
@@ -123,11 +140,13 @@ try {
     Invoke-WSLC @backupArgs | Out-Null
     Invoke-WSLC container rm $container.Id | Out-Null
 } catch {
-    Invoke-WSLC container start $container.Id | Out-Null
-    throw
+    $failure = $_
+    try { Invoke-WSLC container start $container.Id | Out-Null }
+    catch { throw "Update failed ($failure) and the original runner could not restart: $_" }
+    throw $failure
 }
 try {
-    Start-Image $latest $candidate.Id $before.repositoryCount
+    Start-Image $latest $candidate.Id $before.repositoryCount ($before.tailcat -eq $true)
     Write-Output "Updated to $($candidate.Id)"
 } catch {
     $failure = $_
@@ -135,7 +154,9 @@ try {
     $replacement = $null
     try { $replacement = Get-Inspection container $name } catch {}
     if ($replacement) {
-        if ($replacement.Labels.'io.graftty.update' -cne $updateID) {
+        $owner = $replacement.Labels.'io.graftty.update'
+        if (!$owner) { $owner = $replacement.Config.Labels.'io.graftty.update' }
+        if ($owner -cne $updateID) {
             throw 'Container name belongs to another launch; refusing removal'
         }
         if ($replacement.State.Running) { Invoke-WSLC container stop $replacement.Id | Out-Null }

@@ -5042,7 +5042,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-32.18** When a native Windows host negotiates SSH, the application shall obtain cryptographic randomness from a verified Windows system provider and fail closed if entropy generation fails.
 
-**REMOTE-32.19** When automatic WSLC updates are enabled, the updater shall replace an idle standard runner only on a changed stable image, reuse its home volume and attempt rollback if startup verification fails.
+**REMOTE-32.19** When automatic WSLC updates are enabled, the updater shall replace an idle standard runner only on a changed stable image, reuse its home volume and attempt rollback if the replacement fails to restore the repository count or a previously available Tailcat listener.
 
 ### REMOTE-33.x
 
