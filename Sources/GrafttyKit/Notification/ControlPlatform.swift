@@ -6,6 +6,7 @@ import GrafttyProtocol
 /// control-socket response that both hosts share.
 @MainActor
 public protocol ControlPlatform: ControlTeamPlatform {
+    var contextHandoff: AttentionFileHandoff { get }
     var attentionRecaps: AttentionRecapCoordinator { get }
     var instructionsDirectory: URL { get }
     /// Resolved terminal colors for the drawing agent's contrast reference.
@@ -55,6 +56,7 @@ public protocol ControlPlatform: ControlTeamPlatform {
 }
 
 public extension ControlPlatform {
+    var contextHandoff: AttentionFileHandoff { AttentionFileHandoff() }
     func postUserAttention(worktreePath: String, pane: PaneSlotID?, timestamp: Date) {}
     func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn? { nil }
     @discardableResult func drainAttentionHandoff() async -> Bool { true }

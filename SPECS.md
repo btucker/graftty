@@ -5752,7 +5752,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.9** When an agent reports a recap with a task-specific emoji, the application shall retain it for the current turn and attach it to completion attention once without requesting another turn.
 
-**AGENT-3.10** When an agent stops without reporting a recap, the application shall request a recap as a fallback and allow completion if that correction turn also fails.
+**AGENT-3.10** When an agent stops without a required recap, the application shall request a recap as a fallback and allow completion if that correction turn also fails.
 
 **AGENT-3.11** While several agents share a worktree, the application shall accept only a recap from the agent whose stopped turn is being handled.
 
@@ -5760,7 +5760,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.13** When a sandboxed agent reports a recap and then stops, the application shall consume one durable stopped-turn file containing that recap without requiring control-socket access.
 
-**AGENT-3.14** When a sandboxed agent stops without a recap, the Stop hook shall request a recap as a fallback and allow completion if that correction turn also fails.
+**AGENT-3.14** When a sandboxed agent stops without a required recap, the Stop hook shall request a recap as a fallback and allow completion if that correction turn also fails.
 
 **AGENT-3.15** When stopped-turn files exist before or arrive after the Attention watcher starts, the application shall process both through directory events with a periodic scan as backup.
 
@@ -5780,7 +5780,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.23** When a staged recap lacks an emoji, the Stop hook shall preserve the legacy recap without requesting a correction turn.
 
-**AGENT-3.24** When a user turn starts, the application shall remind the agent to submit changed context groups or a no-change acknowledgement during that turn without requesting another final response or acknowledging routine team notifications.
+**AGENT-3.24** When a user turn starts, the application shall explain when to report and allow silent conversation with fresh context without requesting another final response or acknowledging routine team notifications.
 
 **AGENT-3.25** When an absolute GRAFTTY_ATTENTION_DIR is configured, the application shall use that directory for Attention handoff so isolated provider tests cannot publish into the user's notification queue.
 
@@ -6212,7 +6212,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.145** When a mobile conversation restarts with the same terminal name, the application shall discard the retained previous-assignment client before attaching even if its process-end event has not arrived.
 
-**AGENT-6.146** When Graftty installs the recap skill, the application shall ask agents to send their first Attention report as soon as they understand the task, before starting long work, and to send changed groups or acknowledge no change before each final response.
+**AGENT-6.146** When Graftty installs the recap skill, the application shall ask agents to send their first Attention report as soon as they understand the task, before starting long work, and to report missing or stale context, their own edits and assignment completion while allowing silent conversation.
 
 **AGENT-6.147** While an agent is the primary agent of a worktree, the application shall keep it available for ongoing work and reserve task-completion instructions and parent cleanup obligations for CLI-added additional agents in existing worktrees.
 
@@ -6875,6 +6875,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-116.x
 
 **CONTEXT-116** When initial prompts overlap in a worktree, the host shall exclude each launch task from human history and preserve later human input, including when the agents use the same provider.
+
+### CONTEXT-117.x
+
+**CONTEXT-117** When a conversational turn ends with fresh context, the application shall complete silently without a recap or a change to retained context or its timestamp.
+
+### CONTEXT-118.x
+
+**CONTEXT-118** When retained context reaches 24 hours without an update or confirmation, the application shall request one report and accept explicit confirmation without changing the brief.
+
+### CONTEXT-119.x
+
+**CONTEXT-119** When this agent changes files or completes an assignment, the application shall require a report for that turn without prompting peers or later conversations.
 
 ## MEM — MEM
 
