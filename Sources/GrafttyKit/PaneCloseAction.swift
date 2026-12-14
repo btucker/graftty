@@ -1,5 +1,12 @@
 import Foundation
 
+/// Paged zmx encodes fatal signals as 128 + signo. Ordinary nonzero
+/// statuses can simply be the last command's status when the user types exit.
+/// Never apply this to an attach client's status.
+public func requiresShellRecovery(status: Int32) -> Bool {
+    status == 126 || status == 127 || (129...159).contains(status)
+}
+
 /// What Graftty should do when libghostty's `close_surface_cb` fires for
 /// a pane — i.e., the PTY child (the `zmx attach` process) has exited.
 public enum PaneCloseAction: Equatable, Sendable {

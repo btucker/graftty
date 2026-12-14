@@ -147,6 +147,10 @@ extension SocketRequestRouter: ControlPlatform {
         return try await launcher.liveSessionNames().contains(ZmxLauncher.sessionName(for: session))
     }
 
+    func recentAgentOutput(session: PaneSessionID) async -> String? {
+        await terminalManager.recentAgentOutput(session: session)
+    }
+
     func closeAgentSession(worktree path: String, slot: PaneSlotID) async throws {
         guard let worktree = state.worktree(forPath: path),
               let session = worktree.paneSessions[slot] else { return }

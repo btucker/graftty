@@ -7,7 +7,7 @@ import os
 protocol HostManagedZmxSession: AnyObject {
     func setRendererVisible(_ visible: Bool)
     func waitForStartup() async -> Bool
-    func bindAttachmentFailure(_ handler: @escaping (String) -> Void)
+    func bindAttachmentFailure(_ handler: @escaping (TerminalFailure) -> Void)
     func bindAttachmentGrid(_ prepareGrid: @escaping (DisplayGrid?) -> Void)
     func bindSourceGrid(_ handler: @escaping (DisplayGrid?) -> Void)
     func start() throws
@@ -20,7 +20,7 @@ protocol HostManagedZmxSession: AnyObject {
 extension HostManagedZmxSession {
     func setRendererVisible(_ visible: Bool) {}
     func waitForStartup() async -> Bool { true }
-    func bindAttachmentFailure(_ handler: @escaping (String) -> Void) {}
+    func bindAttachmentFailure(_ handler: @escaping (TerminalFailure) -> Void) {}
     func bindAttachmentGrid(_ prepareGrid: @escaping (DisplayGrid?) -> Void) {}
     func bindSourceGrid(_ handler: @escaping (DisplayGrid?) -> Void) {}
     func resize(windowSize: PtyProcess.WindowSize) throws {
@@ -277,7 +277,7 @@ final class HostManagedZmxBackend {
     // Serializes PTY resize transactions. Acquire before the state lock and
     // release before calling into Ghostty or refreshing the surface.
     private let resizeLock = NSLock()
-    private var attachmentFailure: (String) -> Void = { _ in }
+    private var attachmentFailure: (TerminalFailure) -> Void = { _ in }
 
     private var lifecycle: Lifecycle = .idle
     private var rendererVisible = true
@@ -609,7 +609,7 @@ final class HostManagedZmxBackend {
         return try body()
     }
 
-    func bindAttachmentFailure(_ handler: @escaping (String) -> Void) {
+    func bindAttachmentFailure(_ handler: @escaping (TerminalFailure) -> Void) {
         lock.withLock { attachmentFailure = handler }
     }
 

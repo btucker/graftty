@@ -140,6 +140,7 @@ struct SingleSessionView: View {
     @Environment(\.mobileNotificationPaneActivation) private var notificationPaneActivation
 
     @State private var client: SessionClient?
+    @State private var exitDiagnostic: (key: String, status: Int, output: String)?
     /// IPAD-1.31: embedded panes hand their browser and preview to the toolbar.
     @Environment(\.workspacePaneControlsSink) private var paneControlsSink
     @State private var connection: ConnectionState = .connecting
@@ -544,7 +545,10 @@ struct SingleSessionView: View {
                     .padding(.top, compactContentTopInset)
             } else if let agent = completedAgent, let path = step.worktreePath {
                 VStack(spacing: 0) {
-                    MobileAgentConversationView(host: step.host, worktreePath: path, agent: agent)
+                    let generation = agentLaunchSelection.generation
+                    MobileAgentConversationView(host: step.host, worktreePath: path, agent: agent) { session in
+                        selectCreatedAgent(session, generation: generation)
+                    }
                 }
                 .padding(.top, compactContentTopInset)
             } else if showsChat, let agent = chatAgent, let path = step.worktreePath {
@@ -799,6 +803,14 @@ struct SingleSessionView: View {
                     agentCompletion.cancel(preserveLiteral: false)
                 }
                 guard state == .ended else { return }
+                if let status = client?.terminalExitStatus, status != 0, client?.sessionName == step.sessionName {
+                    let container = paneContainerBox.view
+                    let rows = container?.controlAttachmentID == paneContainerBox.controlAttachmentID
+                        ? container?.scrollbackRows(limit: 100)?.rows : nil
+                    exitDiagnostic = (exitKey, status, rows?.joined(separator: "\n") ?? "")
+                } else {
+                    exitDiagnostic = nil
+                }
                 connection = .ended
                 detachSession()
             }
@@ -1160,11 +1172,25 @@ struct SingleSessionView: View {
         Color.black.overlay(ProgressView().tint(.white))
     }
 
+    private var exitKey: String {
+        "\(step.host.id)/\(step.sessionName)/\(connectedAssignment ?? "")"
+    }
+
     private var endedBanner: some View {
         ContentUnavailableView {
             Label("Session no longer running", systemImage: "xmark.circle")
         } description: {
-            Text("This pane's process exited.")
+            if let diagnostic = exitDiagnostic, diagnostic.key == exitKey {
+                Text("Process exited with status \(diagnostic.status).")
+                if !diagnostic.output.isEmpty {
+                    ScrollView {
+                        Text(diagnostic.output).font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled).multilineTextAlignment(.leading)
+                    }.frame(maxHeight: 240)
+                }
+            } else {
+                Text("This pane's process exited.")
+            }
         } actions: {
             if !isEmbeddedPane || onBackToWorktrees != nil {
                 Button("Back to worktrees", action: popToParent)

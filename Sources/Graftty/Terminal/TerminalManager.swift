@@ -59,7 +59,7 @@ final class TerminalManager: ObservableObject {
     private var ghosttyConfig: GhosttyConfig?
     private var surfaces: [PaneSlotID: SurfaceHandle] = [:]
     nonisolated let ghosttyActions = GhosttyActionBridge()
-    @Published private(set) var attachmentFailures: [PaneSlotID: String] = [:]
+    @Published private(set) var attachmentFailures: [PaneSlotID: TerminalFailure] = [:]
     private var evictedGridSizes: [PaneSlotID: GridSize] = [:]
     private var paneSessionIDs: [PaneSlotID: PaneSessionID] = [:]
     private var paneSlotIDsBySessionName: [String: PaneSlotID] = [:]
@@ -1018,6 +1018,20 @@ final class TerminalManager: ObservableObject {
         surfaces[terminalID]
     }
 
+    /// A failed provider may have left its interactive shell running.
+    /// Read only the exact retained session, without attaching or starting it.
+    func recentAgentOutput(session: PaneSessionID) async -> String? {
+        let name = ZmxLauncher.sessionName(for: session)
+        if let decode = handle(forSessionName: name)?.captureScrollback(limit: 200),
+           let text = await OffMainIO.run({ decode()?.rows.joined(separator: "\n") }),
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
+        guard let launcher = zmxLauncher else { return nil }
+        return try? await ZmxRunner.offload {
+            let text = try ZmxHistorySubprocessReader(launcher: launcher).history(sessionName: name)
+            return ScrollbackTail.tail(text, lines: 200)
+        }
+    }
+
     func handle(forSessionName sessionName: String) -> SurfaceHandle? {
         guard let paneSlotID = paneSlotIDsBySessionName[sessionName] else { return nil }
         return surfaces[paneSlotID]
@@ -1428,8 +1442,9 @@ final class TerminalManager: ObservableObject {
         }
     }
 
-    func recordAttachmentFailure(_ message: String, for handle: SurfaceHandle) {
+    func recordAttachmentFailure(_ message: TerminalFailure, for handle: SurfaceHandle) {
         guard handle.zmxSessionName != nil, surfaces[handle.terminalID] === handle else { return }
+        if message.isShellFailure { discardInitialInput(for: handle.terminalID) }
         attachmentFailures[handle.terminalID] = message
     }
 
@@ -1448,6 +1463,9 @@ final class TerminalManager: ObservableObject {
             _ = await pending.value
             return surfaces[terminalID] != nil
         }
+        // A reconnect can race daemon disappearance. Never inject a staged
+        // command into a replacement shell on the user's behalf.
+        discardInitialInput(for: terminalID)
         evictSurface(terminalID: terminalID, forRetry: true)
         createSurfaces(for: SplitTree(root: .leaf(terminalID)), paneSessions: [terminalID: sessionID], worktreePath: path)
         if let pending = pendingSurfaceRestore(for: terminalID) {
@@ -1894,4 +1912,9 @@ final class TerminalManager: ObservableObject {
             }
         }
     }
+}
+
+struct TerminalFailure: Sendable {
+    let message: String
+    var isShellFailure = false
 }

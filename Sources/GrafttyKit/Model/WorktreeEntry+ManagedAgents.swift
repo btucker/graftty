@@ -11,6 +11,11 @@ public extension WorktreeEntry {
         return successorToEndedPrimary?.id == agent.id
     }
 
+    /// A manual replacement may already be doing the failed primary's task.
+    func hasReplacement(for agent: ManagedAgent) -> Bool {
+        agent.canRetryLaunch && isRecordedPrimaryAgent(agent) && !isLeadAgent(agent)
+    }
+
     /// The one agent a card marks as the worktree's lead: the successor once the recorded
     /// primary has ended, so a failed primary and its replacement are never both the lead.
     func isLeadAgent(_ agent: ManagedAgent) -> Bool {

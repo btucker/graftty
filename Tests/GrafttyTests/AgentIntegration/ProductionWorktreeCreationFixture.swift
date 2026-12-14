@@ -131,7 +131,7 @@ final class ProductionWorktreeCreationFixture {
         if let worktree = runtime.state.worktree(forPath: path) {
             evidence["worktreeState"] = worktree.state.rawValue
             if let pane = worktree.splitTree.allLeaves.first {
-                evidence["attachmentFailure"] = manager.attachmentFailures[pane]
+                evidence["attachmentFailure"] = manager.attachmentFailures[pane]?.message
                 if let session = worktree.paneSessions[pane].map(ZmxLauncher.sessionName(for:)) {
                     evidence["session"] = session
                     let log = runtime.launcher.logFile(forSession: session)

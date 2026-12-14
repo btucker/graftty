@@ -23,7 +23,7 @@ struct WorkspaceDrawerContinuityTests {
             size: harness.factory.size, refresh: harness.factory.refresh, setFocus: { _, _ in })
         let manager = TerminalManager(socketPath: "/tmp/workspace-test.sock")
         manager.insertSurfaceForTesting(handle, for: slot)
-        manager.recordAttachmentFailure("Fixture disconnection", for: handle)
+        manager.recordAttachmentFailure(.init(message: "Fixture disconnection"), for: handle)
         var entry = WorktreeEntry(path: "/tmp/workspace", branch: "workspace", state: .running,
             splitTree: SplitTree(root: .leaf(slot)))
         let session = PaneSessionID()

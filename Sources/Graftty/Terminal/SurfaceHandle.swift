@@ -79,7 +79,7 @@ protocol SurfaceHandleZmxBackend: AnyObject {
     @MainActor func historyViewportDidChange(requestHistory: Bool)
     func bindOwnershipLoss(_ handler: @escaping () -> Void)
     func waitForStartup() async -> Bool
-    func bindAttachmentFailure(_ handler: @escaping (String) -> Void)
+    func bindAttachmentFailure(_ handler: @escaping (TerminalFailure) -> Void)
     /// Main-thread presentation updates during snapshot import or remote following.
     func bindAttachmentGrid(_ prepareGrid: @escaping (DisplayGrid?) -> Void)
     /// Committed in-band parser dimensions, delivered on the main thread.
@@ -138,7 +138,7 @@ extension SurfaceHandleZmxBackend {
     @MainActor func historyViewportDidChange(requestHistory: Bool) {}
     func bindOwnershipLoss(_ handler: @escaping () -> Void) {}
     func waitForStartup() async -> Bool { true }
-    func bindAttachmentFailure(_ handler: @escaping (String) -> Void) {}
+    func bindAttachmentFailure(_ handler: @escaping (TerminalFailure) -> Void) {}
     func bindAttachmentGrid(_ prepareGrid: @escaping (DisplayGrid?) -> Void) {}
     func bindSourceGrid(_ handler: @escaping (DisplayGrid?) -> Void) {}
     var canTakeDisplayControl: Bool { false }
@@ -653,12 +653,12 @@ final class SurfaceHandle {
             surfaceFactory.writeBuffer(surface, base, UInt(buffer.count))
         }
         DispatchQueue.main.async { [weak self] in
-            self?.reportAttachmentFailure("Could not connect to the terminal. Retry to reconnect.")
+            self?.reportAttachmentFailure(.init(message: "Could not connect to the terminal. Retry to reconnect."))
         }
     }
 
     @MainActor
-    private func reportAttachmentFailure(_ message: String) {
+    private func reportAttachmentFailure(_ message: TerminalFailure) {
         let box = Unmanaged<SurfaceUserdataBox>.fromOpaque(userdataPointer).takeUnretainedValue()
         box.terminalManager?.recordAttachmentFailure(message, for: self)
     }

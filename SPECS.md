@@ -706,7 +706,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-5.2** When the user closes the last terminal pane in a worktree, the application shall transition the worktree entry to the closed state.
 
-**TERM-5.3** When a terminal pane's child process exits, the application shall automatically remove the pane from the split tree and free its surface without requiring user action.
+**TERM-5.3** When an interactive shell exits normally, the application shall automatically remove the pane from the split tree and free its surface without requiring user action.
 
 **TERM-5.4** When an auto-closed pane was the last pane in its worktree, the application shall transition the worktree entry to the closed state, matching the user-initiated close behavior.
 
@@ -737,6 +737,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TERM-5.17** When a Mac terminal surface retires, the application shall deny pending native clipboard requests exactly once and reject new requests for that surface.
 
 **TERM-5.18** When a Mac terminal closes during a blocked PTY write or resize, the application shall terminate the attach process without waiting for the operation and keep the master descriptor open until the operation completes.
+
+**TERM-5.19** When a new local shell is unavailable, the host shall reject the launch before spawning zmx without blocking attachment to an existing session or checking a container path locally.
+
+**TERM-5.20** When zmx reports a shell launch error or signal exit, the Mac shall retain output and offer Close and Restart without replaying startup input.
 
 ### TERM-6.x — Stopping a Worktree
 
@@ -2969,6 +2973,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-7.14** When a paired host's `RemoteHostPresentation` is fetched, `RemoteConnectionCoordinator` shall cache it persistently by `host.id` across reconnects, return the cached presentation immediately while refreshing asynchronously in the background, and wake sleeping `RemoteWorktreeUpdates` retry loops immediately when a connection registers.
 
 **IOS-7.15** When a fullscreen mobile terminal seeds a cached or estimated initial viewport before starting, `SessionClient` shall start `openTerminalSession` immediately in parallel with view mount rather than blocking on `initialViewportWaiter`, and adopt the confirmed physical viewport once layout completes.
+
+**IOS-7.16** When a host reports a terminal exit, mobile shall retain the status for diagnosis and prevent automatic reconnection even after a signal exit.
 
 ### IOS-8.x — Non-goals (recorded for future specs)
 
@@ -6405,6 +6411,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.245** When the application connects to a registered Codex app server, it shall require a user-owned Unix socket in a directory with mode 0700 and verify that the peer has the application's effective user ID.
 
 **AGENT-6.246** When a managed Codex session starts, the wrapper shall create a private app-server directory beneath a verified user runtime directory and remove it at normal exit.
+
+**AGENT-6.247** When the execution shell cannot find a provider, the application shall report the missing executable and assignment exit before reading the task.
+
+**AGENT-6.248** When a viewer chooses Restart or Close for an exited agent, the host shall act only on that failed or interrupted completion and reject duplicate or stale requests.
+
+**AGENT-6.249** While an agent is disconnected or has explicitly finished, the application shall withhold failure recovery actions.
+
+**AGENT-6.250** When a new worktree’s Codex process exits with status 1 before binding a conversation, the host shall retain the diagnostic and wait for an explicit restart before retrying the initial task.
+
+**AGENT-6.251** While another agent has taken over a failed primary’s worktree, the host shall refuse to retry the failed task and preserve both sessions.
 
 ## CLI — CLI
 

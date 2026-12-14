@@ -208,7 +208,18 @@ struct WorkspaceContentView: View {
                             if let chat = chatContent(slot) { return chat }
                             guard let agent = agent(slot), agent.completion != nil || agent.status == .closed else { return nil }
                             return AnyView(CompletedAgentContent(agent: agent, launching: launching,
-                                onResume: { perform(.init(action: .resume, callerWorktree: worktree.path, agentID: agent.id)) }))
+                                onResume: { perform(.init(action: .resume, callerWorktree: worktree.path, agentID: agent.id,
+                                    completionID: agent.exitRecovery == nil ? nil : agent.completion?.id)) },
+                                hasReplacement: worktree.hasReplacement(for: agent),
+                                onClose: { perform(.init(action: .close, callerWorktree: worktree.path, agentID: agent.id,
+                                    completionID: agent.completion?.id)) },
+                                chooseAgent: AnyView(newAgentMenu(label: AnyView(Text("Choose Another Agent")))),
+                                loadTranscript: { agent in
+                                    let preview = try await OffMainIO.run { try AgentArchiveStore().preview(agent) }
+                                    guard preview == nil, agent.exitRecovery != nil, let session = agent.paneSessionID,
+                                          worktree.paneSessions[slot] == session else { return preview }
+                                    return await terminalManager.recentAgentOutput(session: session)
+                                }))
                         },
                         paneDropTarget: { slot, content in AnyView(dropDestination(slot, content: content)) },
                         leadingContentInset: Self.leadingContentInset)
@@ -385,6 +396,7 @@ struct WorkspaceContentView: View {
         }
     }
     private func perform(_ operation: AgentControlRequest) {
+        guard !launching else { return }
         guard let request else { failure = "Agent controls are not ready."; return }
         launching = true
         Task { @MainActor in
@@ -498,6 +510,9 @@ struct CompletedAgentContent: View {
     let agent: ManagedAgent
     let launching: Bool
     let onResume: () -> Void
+    var hasReplacement = false
+    var onClose: () -> Void = {}
+    var chooseAgent: AnyView?
     var loadTranscript: @MainActor (ManagedAgent) async throws -> String? = { agent in
         try await OffMainIO.run { try AgentArchiveStore().preview(agent) }
     }
@@ -514,9 +529,15 @@ struct CompletedAgentContent: View {
                 Text(agent.status == .closed ? "Session closed" : agent.completion?.outcome == .interrupted ? "Assignment interrupted" : agent.completion?.outcome == .failed ? "Assignment failed" : "Assignment finished")
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("Resume session", action: onResume).disabled(launching || !canResume)
+                if agent.exitRecovery == nil {
+                    Button("Resume session", action: onResume).disabled(launching || !canResume)
+                }
             }.padding(12)
-            if !canResume {
+            if let recovery = agent.exitRecovery {
+                AgentRecoveryControls(recovery: hasReplacement ? .closeOnly : recovery, chooseAgent: chooseAgent) { operation in
+                    if operation == .restart { onResume() } else { onClose() }
+                }.disabled(launching)
+            } else if !canResume {
                 Text(agent.providerSessionID?.isEmpty != false ? "This session has no saved conversation ID to resume." : "Session cleanup is in progress.")
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12)
             }
@@ -525,7 +546,9 @@ struct CompletedAgentContent: View {
                 VStack(alignment: .leading, spacing: 16) {
                     if let result = agent.completion?.result { Text(result).textSelection(.enabled) }
                     if let transcript { Text(transcript).font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
-                    if let failure = failure ?? agent.failure { Text(failure).foregroundStyle(.secondary) }
+                    if let failure = failure ?? agent.failure, failure != agent.completion?.result {
+                        Text(failure).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)

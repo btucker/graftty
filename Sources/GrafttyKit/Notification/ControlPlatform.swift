@@ -44,6 +44,7 @@ public protocol ControlPlatform: ControlTeamPlatform {
     func closeAgentSession(worktree: String, slot: PaneSlotID) async throws
     func agentSessionIsAlive(worktree: String, slot: PaneSlotID) async throws -> Bool
     func agentSessionNames() async throws -> Set<String>
+    func recentAgentOutput(session: PaneSessionID) async -> String?
     func appendAgentCompletion(repo: RepoEntry, parent: TeamInboxEndpoint, completionID: UUID, body: String) async throws
     /// Latest cached worktree code churn for stamping incremental checkpoint diffs (CONTEXT-102).
     func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn?
@@ -67,6 +68,7 @@ public extension ControlPlatform {
     var agentArchives: AgentArchiveStore {
         AgentArchiveStore(directory: worktreeCreation.agentPromptDirectory.appendingPathComponent("archives", isDirectory: true))
     }
+    func recentAgentOutput(session: PaneSessionID) async -> String? { nil }
     func agentSessionNames() async throws -> Set<String> {
         Set(state.repos.flatMap(\.worktrees).flatMap { $0.paneSessions.values }.map(ZmxLauncher.sessionName(for:)))
     }

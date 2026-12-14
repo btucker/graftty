@@ -1063,7 +1063,7 @@ struct MainWindow: View {
     /// Failed creation leaves the agent that was to start there; offer to start it once the checkout exists.
     private func retryFailedAgentLaunch(in worktree: WorktreeEntry) -> (() -> Void)? {
         guard worktree.state == .closed, let request = agentWorkspaceRequest,
-              let agent = worktree.agents.first(where: \.canRetryLaunch) else { return nil }
+              let agent = worktree.agents.first(where: { $0.canRetryLaunch && !worktree.hasReplacement(for: $0) }) else { return nil }
         let path = worktree.path, agentID = agent.id
         return {
             // The button stays visible until the launch is reserved; a second click would only be refused.
@@ -1071,7 +1071,7 @@ struct MainWindow: View {
             retryingAgentLaunch = true
             Task { @MainActor in
                 defer { retryingAgentLaunch = false }
-                let response = await request(.init(action: .resume, callerWorktree: path, agentID: agentID, selectTab: true))
+                let response = await request(.init(action: .resume, callerWorktree: path, agentID: agentID, completionID: agent.completion?.id, selectTab: true))
                 guard case .error(let message) = response else { return }
                 let alert = NSAlert()
                 alert.messageText = "Could not start the agent"

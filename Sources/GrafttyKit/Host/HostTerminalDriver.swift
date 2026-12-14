@@ -70,6 +70,7 @@ public final class ZmxHostTerminalDriver: HostTerminalDriver {
                 guard let self, !entry.cancelled else { throw CancellationError() }
                 if (try? await self.sessions())?.contains(name) == true { return }
                 guard !entry.cancelled else { throw CancellationError() }
+                if let failure = configuration.shellLaunchFailure { throw HostRuntimeError.invalid(failure) }
                 try await Task.detached { try engine.start() }.value
                 // PTY spawn alone is not a successful daemon startup. Bound the
                 // check so a bad shell/zmx executable produces a useful failure.
