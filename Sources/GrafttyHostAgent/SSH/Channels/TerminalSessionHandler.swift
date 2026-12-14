@@ -61,6 +61,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
     public typealias OutboundOut = SSHChannelData
 
     private let streamFactory: @Sendable (String, DisplayGrid?) async throws -> TerminalByteStream
+    private let validateWarmTarget: WarmSessionTargetValidator?
     private let pagedFactory: PagedTerminalStreamFactory?
     /// Nil unless the client negotiated an output window before `shell`.
     private var outputCredit: TerminalOutputCreditGate?
@@ -70,6 +71,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
     private let singleRTTAttach: Bool
     private let coalesceWindow: Duration
     private let previewRefreshInterval: Duration
+    private let canPark: @Sendable () -> Bool
     private let warmSessionStore: TerminalWarmSessionStore?
     private var initialVisibility: TerminalVisibility = .visible
     private var pendingAttachHello: WebControlEnvelope?
@@ -191,6 +193,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
     public init(
         streamFactory: @escaping @Sendable (String, DisplayGrid?) async throws -> TerminalByteStream,
         pagedFactory: PagedTerminalStreamFactory? = nil,
+        validateWarmTarget: WarmSessionTargetValidator? = nil,
         ownershipStore: SessionDisplayOwnershipStore,
         ownershipBroadcaster: DisplayOwnershipBroadcaster,
         deviceID: RemoteDeviceID,
@@ -199,10 +202,12 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         singleRTTAttach: Bool = false,
         coalesceWindow: Duration = TerminalOutputCoalescer.defaultWindow,
         previewRefreshInterval: Duration = .milliseconds(600),
-        warmSessionStore: TerminalWarmSessionStore? = .shared
+        warmSessionStore: TerminalWarmSessionStore? = .shared,
+        canPark: @escaping @Sendable () -> Bool = { true }
     ) {
         self.streamFactory = streamFactory
         self.pagedFactory = pagedFactory
+        self.validateWarmTarget = validateWarmTarget
         self.ownershipStore = ownershipStore
         self.ownershipBroadcaster = ownershipBroadcaster
         self.deviceID = deviceID
@@ -212,6 +217,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         self.coalesceWindow = coalesceWindow
         self.previewRefreshInterval = previewRefreshInterval
         self.warmSessionStore = warmSessionStore
+        self.canPark = canPark
     }
 
     public func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -380,7 +386,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         // tearing down the forwarding queue so zero stream items can drop in
         // transit between channelInactive and warm-store registration.
         var parkedWarmHub: (TerminalWarmSessionStore, TerminalWarmSessionStore.Key, TerminalStreamHub)?
-        if isPausedForPark, let hub, let store = warmSessionStore, let sessionName, hub.park() {
+        if isPausedForPark, validateWarmTarget != nil, let hub, let store = warmSessionStore, let sessionName, hub.park() {
             parkedWarmHub = (store, TerminalWarmSessionStore.Key(deviceID: deviceID, sessionName: sessionName), hub)
         }
 
@@ -412,8 +418,8 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         coordinatorSnapshot?.detach()
 
         if let (store, key, warmHub) = parkedWarmHub {
-            Task {
-                await store.registerParked(key: key, hub: warmHub)
+            Task { [canPark] in
+                await store.registerParkedIfAuthorized(key: key, hub: warmHub, canPark: canPark)
             }
         } else if let hub {
             hub.close()
@@ -1450,12 +1456,18 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         wantReply: Bool,
         sendAttachAck: Bool
     ) {
+        guard ZmxAttachEngine.isValidSessionName(sessionName), canPark() else {
+            if wantReply { pipeline.triggerUserOutboundEvent(ChannelFailureEvent(), promise: nil) }
+            channel.close(promise: nil)
+            return
+        }
         let factory = streamFactory
         let pagedFactory = pagedFactory
         let ownership = ownershipStore.snapshot(sessionName: sessionName)
         let initialGrid = ownership.ownerClientID == nil ? ptyGrid : ownership.grid
         let resumeCursor = pendingResumeCursor
         pendingResumeCursor = nil
+        let validateWarmTarget = self.validateWarmTarget
         let warmStore = warmSessionStore
         let deviceID = self.deviceID
         activeSessionName = sessionName
@@ -1467,7 +1479,8 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                 var preparedForwardStream: AsyncStream<ForwardCommand>?
                 let backpressureGate = OutputBackpressureGate()
 
-                if let resumeCursor, let warmStore, pagedFactory != nil {
+                if let resumeCursor, let warmStore, let validateWarmTarget, pagedFactory != nil {
+                    try await validateWarmTarget(sessionName)
                     let (streamPipe, cont) = AsyncStream<ForwardCommand>.makeStream()
                     let key = TerminalWarmSessionStore.Key(deviceID: deviceID, sessionName: sessionName)
                     if let claimed = await warmStore.claim(key: key, cursor: resumeCursor, backpressureGate: backpressureGate, handler: { event in
@@ -1503,6 +1516,11 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                     }
                     guard case .attaching = self.attachment else {
                         if let hub { hub.close() } else { Task { await stream.close() } }
+                        return
+                    }
+                    guard self.canPark() else {
+                        if let hub { hub.close() } else { Task { await stream.close() } }
+                        channel.close(promise: nil)
                         return
                     }
                     self.attachment = .attached(stream)
@@ -1693,5 +1711,13 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
             cols: WebControlEnvelope.clampedGridDimension(cols),
             rows: WebControlEnvelope.clampedGridDimension(rows)
         )
+    }
+}
+
+private extension TerminalWarmSessionStore {
+    // Check and insert in the same actor turn as peer eviction.
+    func registerParkedIfAuthorized(key: Key, hub: TerminalStreamHub, canPark: @Sendable () -> Bool) {
+        guard canPark() else { hub.close(); return }
+        registerParked(key: key, hub: hub)
     }
 }

@@ -329,11 +329,28 @@ struct HeadlessWorktreeLifecycleTests {
         let owner = RemoteDeviceID(value: "mac-a")
         let other = RemoteDeviceID(value: "mac-b")
 
+        let store = TrustedPeerStore(directory: host.runtime.configuration.identityDirectory)
+        var identities: [RemoteDeviceID: RemoteMacConnectionSummary.ID] = [:]
+        for (index, device) in [owner, other].enumerated() {
+            let key = try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: UInt8(index), count: 32))
+            let peer = TrustedPeer(id: device, kind: .mac, publicKey: key, displayName: device.value,
+                capabilities: .defaultsAfterPairing, pairedAt: Date(), lastSeenAt: nil)
+            try store.add(peer)
+            identities[device] = .init(deviceID: device, fingerprint: peer.fingerprint)
+        }
+        func remoteTeam(_ request: RemoteTeamRequest, deviceID: RemoteDeviceID) async -> RemoteTeamResponse {
+            await PairedHostRequest.$identity.withValue(identities[deviceID]) {
+                await host.runtime.remoteTeam(request, deviceID: deviceID)
+            }
+        }
+        let denied = await host.runtime.remoteTeam(.worktree(.status(operationID: operationID)), deviceID: owner)
+        #expect(denied == .error("Worktree management requires a currently authorized computer."))
+
         func remoteCreation(_ name: String, from device: RemoteDeviceID) async throws -> WorktreeCreateStatus {
             let creation = RemoteWorktreeCreation(callerWorktree: "/elsewhere/project", project: host.repo,
                 worktreeName: name, branchName: name, existing: false, base: nil, command: "exec /bin/sh",
                 agentRuntime: nil, agentPrompt: nil, operationID: operationID)
-            let response = await host.runtime.remoteTeam(.worktree(.create(creation)), deviceID: device)
+            let response = await remoteTeam(.worktree(.create(creation)), deviceID: device)
             guard case .worktreeCreate(var status) = response else {
                 Issue.record("remote creation was rejected: \(response)")
                 throw CancellationError()
@@ -342,7 +359,7 @@ struct HeadlessWorktreeLifecycleTests {
             let deadline = ContinuousClock.now + .seconds(20)
             while status.state == .pending, ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(10))
-                let response = await host.runtime.remoteTeam(.worktree(.status(operationID: operationID)), deviceID: device)
+                let response = await remoteTeam(.worktree(.status(operationID: operationID)), deviceID: device)
                 guard case .worktreeCreate(let next) = response else {
                     Issue.record("the owning peer could not poll its operation: \(response)")
                     throw CancellationError()
@@ -359,17 +376,24 @@ struct HeadlessWorktreeLifecycleTests {
         }
 
         let first = try await remoteCreation("remote-a", from: owner)
-        #expect(await host.runtime.remoteTeam(.worktree(.status(operationID: operationID)), deviceID: other)
+        #expect(await remoteTeam(.worktree(.status(operationID: operationID)), deviceID: other)
             == .error("Unknown or expired remote worktree operation"))
         #expect(await host.runtime.handle(.worktreeCreateStatus(operationID: operationID))
             == .error("unknown or expired worktree creation operation"))
 
         let second = try await remoteCreation("remote-b", from: other)
         #expect(first.worktreePath != second.worktreePath)
-        #expect(await host.runtime.remoteTeam(.worktree(.status(operationID: operationID)), deviceID: owner)
+        #expect(await remoteTeam(.worktree(.status(operationID: operationID)), deviceID: owner)
             == .worktreeCreate(first))
-        #expect(await host.runtime.remoteTeam(.worktree(.status(operationID: operationID)), deviceID: other)
+        #expect(await remoteTeam(.worktree(.status(operationID: operationID)), deviceID: other)
             == .worktreeCreate(second))
+
+        var peer = try #require(try store.get(id: owner))
+        peer.capabilities.worktreeManagement = .disabled
+        try store.update(peer)
+        #expect(await remoteTeam(.worktree(.status(operationID: operationID)), deviceID: owner) == denied)
+        try store.remove(id: owner)
+        #expect(await remoteTeam(.worktree(.status(operationID: operationID)), deviceID: owner) == denied)
 
         let local = try await finished(host, await host.runtime.handle(.createWorktree(
             callerWorktree: host.repo, worktreeName: "local", branchName: "local", existing: false,

@@ -76,6 +76,7 @@ public final class ZmxAttachEngine: TerminalByteStream, TerminalSizeReporting, T
     }
 
     public enum Error: Swift.Error {
+        case invalidSessionName
         case notStarted
         case alreadyStarted
         case spawnFailed(Swift.Error)
@@ -209,7 +210,14 @@ public final class ZmxAttachEngine: TerminalByteStream, TerminalSizeReporting, T
         buffer.onCancel = { [weak self] in self?.closeSync() }
     }
 
+    public static func isValidSessionName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && name.utf8.first != UInt8(ascii: "-")
+            && !name.utf8.contains(0) && !name.utf8.contains(UInt8(ascii: "/"))
+            && !name.unicodeScalars.contains { $0.properties.isWhitespace }
+    }
+
     public func start() throws {
+        guard Self.isValidSessionName(config.sessionName) else { throw Error.invalidSessionName }
         guard attachmentRegistry?.prepareToAttach(sessionName: config.sessionName) != false else { throw Error.wakeFailed }
         stateLock.lock()
         defer { stateLock.unlock() }

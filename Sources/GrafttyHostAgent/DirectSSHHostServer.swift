@@ -21,6 +21,9 @@ public typealias AuthenticatedSkillMutator = @Sendable (RemoteSkillTransferReque
 
 public typealias AuthenticatedPlacementMutator = @Sendable (HostPlacementRequest, RemoteMacConnectionSummary.ID) async -> WorktreeManagementResponse
 
+/// Checks that a parked pane or relay alias still belongs to this host before resuming its stream.
+public typealias WarmSessionTargetValidator = @Sendable (String) async throws -> Void
+
 /// Accepts Graftty SSH sessions over TCP or an externally established byte stream.
 /// Both transports use the same pairing, authorization, and subsystem handlers.
 public actor DirectSSHHostServer {
@@ -43,6 +46,7 @@ public actor DirectSSHHostServer {
         activeRemotePeers: ActiveRemotePeerRegistry = ActiveRemotePeerRegistry(),
         streamFactory: @escaping @Sendable (String, DisplayGrid?) async throws -> TerminalByteStream,
         pagedFactory: PagedTerminalStreamFactory? = nil,
+        validateWarmTarget: WarmSessionTargetValidator? = nil,
         panesStateSubscribe: @escaping PanesStateChannelHandler.Subscribe,
         panesStateV2Subscribe: PanesStateChannelHandler.Subscribe? = nil,
         panesStateV2CompressedSubscribe: PanesStateChannelHandler.Subscribe? = nil,
@@ -64,7 +68,7 @@ public actor DirectSSHHostServer {
         self.activeRemotePeers = activeRemotePeers
         self.sshConnectionRegistry = sshConnectionRegistry
         configuration = SSHHostSessionConfiguration(
-            streamFactory: streamFactory, pagedFactory: pagedFactory,
+            streamFactory: streamFactory, pagedFactory: pagedFactory, validateWarmTarget: validateWarmTarget,
             panesStateSubscribe: panesStateSubscribe,
             panesStateV2Subscribe: panesStateV2Subscribe ?? panesStateSubscribe,
             panesStateV2CompressedSubscribe: panesStateV2CompressedSubscribe ?? panesStateV2Subscribe ?? panesStateSubscribe,
@@ -255,6 +259,9 @@ public actor DirectSSHHostServer {
     }
 
     public func close() async {
+        configuration.acceptsParkedSessions.withLockedValue { $0 = false }
+        // Connections admitted after a restart use a new lifetime.
+        configuration.acceptsParkedSessions = .init(true)
         generation &+= 1
         starting = false
         streamsStarted = false
@@ -269,6 +276,7 @@ public actor DirectSSHHostServer {
         try? await listener?.close().get()
         for channel in channels { try? await channel.close().get() }
         try? await group?.shutdownGracefully()
+        await TerminalWarmSessionStore.shared.evictAll()
     }
 
     public enum ServerError: Error { case alreadyStarted, invalidPort, missingBoundPort }
