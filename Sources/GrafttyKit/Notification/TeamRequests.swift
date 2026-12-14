@@ -78,6 +78,7 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
     public var sessionID: String?
     public var paneSessionName: String?
     public var attentionReason: AgentHookAttentionReason?
+    public var contextRequired: Bool?
     public var stopHookActive: Bool
     public var turnID: String?
     public var fallbackReport: AttentionFileRecapEvent?
@@ -94,7 +95,7 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
                 event: TeamHookEvent, sessionID: String?, paneSessionName: String?,
                 attentionReason: AgentHookAttentionReason? = nil, stopHookActive: Bool = false,
                 providerSleepActivity: ProviderSleepActivity? = nil, turnID: String? = nil, fallbackReport: AttentionFileRecapEvent? = nil,
-                subagentsRunning: Bool = false) {
+                subagentsRunning: Bool = false, contextRequired: Bool? = nil) {
         self.callerWorktree = callerWorktree
         self.callerAgentID = callerAgentID
         self.runtime = runtime
@@ -102,6 +103,7 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
         self.sessionID = sessionID
         self.paneSessionName = paneSessionName
         self.attentionReason = attentionReason
+        self.contextRequired = contextRequired
         self.stopHookActive = stopHookActive
         self.turnID = turnID
         self.fallbackReport = fallbackReport
@@ -116,6 +118,7 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
         case sessionID = "session_id"
         case paneSessionName = "pane_session_name"
         case attentionReason = "attention_reason"
+        case contextRequired = "context_required"
         case stopHookActive = "stop_hook_active"
         case turnID = "turn_id"
         case fallbackReport = "fallback_report"
@@ -140,7 +143,8 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
                 .flatMap(ProviderSleepActivity.init(rawValue:)),
             turnID: try container.decodeIfPresent(String.self, forKey: .turnID),
             fallbackReport: try container.decodeIfPresent(AttentionFileRecapEvent.self, forKey: .fallbackReport),
-            subagentsRunning: try container.decodeIfPresent(Bool.self, forKey: .subagentsRunningFlag) ?? false
+            subagentsRunning: try container.decodeIfPresent(Bool.self, forKey: .subagentsRunningFlag) ?? false,
+            contextRequired: try container.decodeIfPresent(Bool.self, forKey: .contextRequired)
         )
     }
 }

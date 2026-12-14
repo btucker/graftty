@@ -151,7 +151,7 @@ public final class RemoteConnectionCoordinator {
     /// Per-host waiters parked inside `worktreeUpdates`'s retry sleep, resumed
     /// immediately when a connection registers or access re-enables.
     private var worktreeRetryWakeWaiters: [UUID: [UUID: CheckedContinuation<Void, Never>]] = [:]
-    var worktreeUpdateRetryDelayForTesting: Duration?
+    var worktreeRetryClock: any Clock = SystemClock()
 
     /// One negotiation attempt, identified independently of the `Task`
     /// itself so `invalidate(host:)` can mark exactly THIS attempt as
@@ -602,11 +602,9 @@ public final class RemoteConnectionCoordinator {
         )
     }
 
-    private static let worktreeUpdateRetryDelay: Duration = .seconds(1)
-
     /// Wakes any `worktreeUpdates` retry loop currently sleeping for `hostID`
     /// so freshly registered connections subscribe immediately instead of
-    /// waiting out `worktreeUpdateRetryDelay`.
+    /// waiting for the fallback retry.
     public func wakeWorktreeUpdates(for hostID: UUID) {
         guard let waiters = worktreeRetryWakeWaiters.removeValue(forKey: hostID) else { return }
         for continuation in waiters.values {
@@ -622,10 +620,10 @@ public final class RemoteConnectionCoordinator {
 
     private func waitForWorktreeUpdateRetry(hostID: UUID) async throws {
         let waiterID = UUID()
-        let delay = worktreeUpdateRetryDelayForTesting ?? Self.worktreeUpdateRetryDelay
+        let clock = worktreeRetryClock
         let sleepTask = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(for: delay)
+                try await clock.sleep(for: 1)
             } catch {
                 return
             }

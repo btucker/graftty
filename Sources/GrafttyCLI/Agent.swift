@@ -202,7 +202,18 @@ struct AgentFinish: ParsableCommand {
             throw ValidationError("Supply the managed agent ID and --assignment from graftty agent list --json")
         }
         request.result = try resultStdin ? WorktreeAdd.readPromptFromStdin() : result
-        try AgentCLI.printRecords(AgentCLI.exchange(request), json: json)
+        let records = try Self.finish(request, handoff: AttentionFileHandoff()) { try AgentCLI.exchange($0) }
+        try AgentCLI.printRecords(records, json: json)
+    }
+
+    static func finish(_ request: AgentControlRequest, handoff: AttentionFileHandoff,
+                       exchange: (AgentControlRequest) throws -> [AgentControlRecord]) throws -> [AgentControlRecord] {
+        let records = try exchange(request)
+        // Only a successful explicit finish counts. Never hold up parent cleanup.
+        if let id = records.first?.agent.nativeAgentID ?? request.callerAgentID {
+            try? handoff.requireContext(worktree: request.callerWorktree, agentID: id)
+        }
+        return records
     }
 }
 

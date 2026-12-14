@@ -17,8 +17,11 @@ struct HostSnapshotCacheTests {
 
     @Test func cacheRoundTrips() throws {
         let cache = try cache()
+        defer { try? FileManager.default.removeItem(at: cache.directory) }
         let project = SidebarProject(id: "p", repositoryID: "/r", name: "app", originKey: "k/app")
         try cache.save(hostID: host, projects: [project], rows: [row])
+        #expect(try FileManager.default.attributesOfItem(atPath: cache.directory.path)[.posixPermissions] as? Int == 0o700)
+        #expect(try FileManager.default.attributesOfItem(atPath: cache.url(for: host).path)[.posixPermissions] as? Int == 0o600)
         let loaded = try #require(cache.load(hostID: host))
         #expect(loaded.projects == [project])
         #expect(loaded.rows == [row])

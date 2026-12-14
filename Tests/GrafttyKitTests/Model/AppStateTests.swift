@@ -7,6 +7,21 @@ import GrafttyTestSupport
 @Suite("AppState Tests")
 struct AppStateTests {
 
+    @Test("A configured state directory alias writes to its private target")
+    func savesToStateDirectoryAlias() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let target = root.appendingPathComponent("data", isDirectory: true)
+        let alias = root.appendingPathComponent("alias", isDirectory: true)
+        let fm = FileManager.default
+        try fm.createDirectory(at: target, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
+        try fm.createSymbolicLink(at: alias, withDestinationURL: target)
+        let state = AppState()
+        try state.save(to: alias)
+        #expect(try AppState.load(from: target) == state)
+        #expect(try fm.attributesOfItem(atPath: target.path)[.posixPermissions] as? Int == 0o700)
+    }
+
     @Test("@spec PERSIST-5.15: If AppState recovery encounters a non-decoding read error, then the application shall preserve the original file without a corrupt backup and reject saves of the fallback state until the original state is reloaded.")
     func transientReadFailurePreservesAppState() throws {
         let dir = try makeTempDir()

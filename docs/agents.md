@@ -86,6 +86,34 @@ suggest concise instruction files when durable team structure would help, but
 to create or modify them only when authorized. Instruction files are how you
 customize agents; Graftty has no separate session prompt setting.
 
+## When to update Context
+
+With fresh Context, a conversation can end silently. Graftty still records
+that the agent stopped. Silence leaves the brief and its timestamp alone.
+Send meaningful changes, questions that need an answer, and results worth
+reviewing whenever they arise.
+
+Use `graftty context update --stdin` before the final response when any of
+these conditions applies.
+
+- The worktree has no brief. Send `purpose` and `now` to initialize it.
+- You changed files during this turn, including through shell commands.
+- You're completing an assignment. Report before `graftty agent finish`.
+  The finish command still delivers the result and requests parent cleanup.
+- At least 24 hours have elapsed since the later of the brief's last update
+  and your last confirmed report. This covers a typical overnight break
+  and prompts a review after a longer pause.
+
+If a required review finds the brief current, send `{"unchanged":true}`
+alone. That renews the check for this agent without touching the brief.
+
+Codex and Claude can request one correction at Stop. Graftty uses successful
+edit tool events and newly captured Codex patch events to attribute edits.
+It never infers ownership from a dirty checkout, which may include older
+changes or a teammate's work. Shell scripts and tools without write events
+rely on the agent to report. Antigravity receives guidance at turn start
+and always allows Stop. A reporting failure never prevents completion.
+
 ## Agent teams
 
 Each tracked repository has a team. Agents running in its worktrees can

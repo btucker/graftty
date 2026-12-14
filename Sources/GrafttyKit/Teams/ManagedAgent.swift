@@ -236,9 +236,9 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
             """
         }
         return """
-        \(identity) You are an additional agent in this worktree. When this assignment is complete, report the result using:
+        \(identity) You are an additional agent in this worktree. When this assignment is complete, first report Context with `graftty context update --stdin`, then report the result using:
         graftty agent finish \(id) --assignment \(assignmentID.uuidString) --result-stdin
-        Supply the result on stdin. This explicitly finishes the assignment and asks your parent to clean up this terminal. Do not run it merely because a turn ends or you need input. Continue to use the graftty Attention skill for ordinary turn recaps. Harness-native subagents remain available for work inside this session.
+        Supply the result on stdin. This explicitly finishes the assignment and asks your parent to clean up this terminal. Do not run it merely because a turn ends or you need input. A failed Context update must not block completion. Harness-native subagents remain available for work inside this session.
         """
     }
 
