@@ -317,7 +317,7 @@ struct AttentionFileHandoffTests {
         #expect(try handoff.consumeStops { events.append($0) } == 0)
     }
 
-    @Test("@spec AGENT-3.14: When a sandboxed agent stops without a recap, the Stop hook shall request a recap as a fallback and allow completion if that correction turn also fails.")
+    @Test("@spec AGENT-3.14: When a sandboxed agent stops without a required recap, the Stop hook shall request a recap as a fallback and allow completion if that correction turn also fails.")
     func missingRecapRequestsOneFallback() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("graftty-attention-handoff-\(UUID().uuidString)")

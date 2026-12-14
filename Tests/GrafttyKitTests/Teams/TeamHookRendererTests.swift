@@ -61,12 +61,20 @@ struct TeamHookRendererTests {
         }
     }
 
-    @Test("@spec AGENT-3.24: When a user turn starts, the application shall remind the agent to submit changed context groups or a no-change acknowledgement during that turn without requesting another final response or acknowledging routine team notifications.")
+    @Test("@spec AGENT-3.24: When a user turn starts, the application shall explain when to report and allow silent conversation with fresh context without requesting another final response or acknowledging routine team notifications.")
     func turnReminderKeepsReportSilent() throws {
         let json = try TeamHookRenderer.userPromptSubmit()
         let context = try additionalContext(from: json)
         #expect(context.contains("graftty context update --stdin"))
         #expect(context.contains("before your final response"))
+        #expect(try TeamHookRenderer.userPromptSubmit(checkDue: true).contains("Context check is due"))
+        #expect(try TeamHookRenderer.userPromptSubmit(checkDue: false).contains("Context is fresh"))
+        for text in [context, TeamHookRenderer.skillGuidance] {
+            #expect(text.components(separatedBy: "24 hours").count == 2)
+            for phrase in ["changed files", "completing an assignment", "silently", "missing"] {
+                #expect(text.contains(phrase))
+            }
+        }
         #expect(context.contains("Do not mention the report"))
         #expect(context.contains("routine team notifications"))
         #expect(!json.contains("\"decision\""))

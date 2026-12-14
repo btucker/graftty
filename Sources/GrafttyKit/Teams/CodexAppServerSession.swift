@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -88,14 +89,12 @@ public struct CodexAppServerSessionStorage: Sendable {
     }
 
     private func writeUnlocked(_ record: CodexAppServerSessionRecord) throws {
-        let dir = appServersDirectory(teamID: record.teamID)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let data = try Self.encoder().encode(record)
-        try data.write(to: filePath(
+        try PrivateFile.write(data, to: filePath(
             teamID: record.teamID,
             worktree: record.worktree,
             paneSessionName: record.paneSessionName
-        ), options: .atomic)
+        ))
     }
 
     public func read(
@@ -189,7 +188,7 @@ public struct CodexAppServerSessionStorage: Sendable {
         Self.processLock.lock()
         defer { Self.processLock.unlock() }
 
-        try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+        try PrivateFile.ensureDirectory(at: rootDirectory)
         let path = rootDirectory.appendingPathComponent(".codex-app-server-sessions.lock").path
         let permissions = S_IRUSR | S_IWUSR
         #if canImport(Darwin)
