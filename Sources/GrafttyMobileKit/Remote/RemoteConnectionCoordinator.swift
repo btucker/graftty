@@ -194,22 +194,11 @@ public final class RemoteConnectionCoordinator {
     /// registering a connection or imposing a failure cooldown.
     private var invalidatedAttempts: Set<UUID> = []
 
-    /// How long `connection(for:)` fast-nils a host WITHOUT negotiating
-    /// after a negotiation attempt for it fails. Signaling is LAN/tailnet
-    /// and normally sub-second; a failure (unreachable host, timed-out
-    /// signaling request) is far more likely to still be true 30s later
-    /// than to have resolved itself, so this avoids hammering a host that
-    /// just told us (or timed out telling us) it can't be reached right
-    /// now. `invalidate(host:)` clears this unconditionally — see its doc
-    /// comment for why a user-driven foreground rebuild must never be
-    /// blocked by a stale cooldown from a background-era failure.
-    private static let failureCooldown: TimeInterval = 30
-
-    /// Cooldown expiry per host, populated only on a FAILED negotiation
-    /// (never on success, and never for the "invalidated mid-flight"
-    /// outcome, which is an intentional teardown rather than a failure).
+    /// Keep the expired delay until the next dial finishes. Only an actual
+    /// failed negotiation advances backoff, even when several views observe it.
     private struct FailureCooldown {
         let route: URL
+        let delay: TimeInterval
         let until: Date
     }
     private var failureCooldowns: [UUID: FailureCooldown] = [:]
@@ -306,7 +295,7 @@ public final class RemoteConnectionCoordinator {
     /// exists yet. Returns `nil` fast when `host` isn't paired
     /// (`remoteDeviceID` is `nil`, or `PinnedHostStore` has no matching
     /// entry), when `host` is within its post-failure cooldown window
-    /// (see `failureCooldown`), and when negotiation fails for any
+    /// (see `FailureCooldown`), and when negotiation fails for any
     /// reason. Callers surface authenticated-connection unavailability and
     /// never treat nil as permission to downgrade to an unpaired transport.
     /// An explicit retry clears local state and signs permission to replace
@@ -346,7 +335,7 @@ public final class RemoteConnectionCoordinator {
             if wake != .now, cooldown.route == route, now() < cooldown.until {
                 return nil
             }
-            failureCooldowns[host.id] = nil
+            if cooldown.route != route { failureCooldowns[host.id] = nil }
         }
         let attemptID = UUID()
         let task = Task<DirectSSHHostConnection?, Never> { [weak self] in
@@ -621,9 +610,11 @@ public final class RemoteConnectionCoordinator {
     private func waitForWorktreeUpdateRetry(hostID: UUID) async throws {
         let waiterID = UUID()
         let clock = worktreeRetryClock
+        // A short-lived pane channel on a healthy transport still waits one second.
+        let delay = max(1, failureCooldowns[hostID]?.until.timeIntervalSince(now()) ?? 0)
         let sleepTask = Task { @MainActor [weak self] in
             do {
-                try await clock.sleep(for: 1)
+                try await clock.sleep(for: delay)
             } catch {
                 return
             }
@@ -1106,14 +1097,17 @@ public final class RemoteConnectionCoordinator {
             }
         }
 
+        failureCooldowns[host.id] = nil
         wakeWorktreeUpdates(for: host.id)
         return connection
     }
 
     private func fail(host: Host, route: URL) -> DirectSSHHostConnection? {
+        let delay = HostReconnectBackoff.nextDelay(after: failureCooldowns[host.id]?.delay)
         failureCooldowns[host.id] = FailureCooldown(
             route: route,
-            until: now().addingTimeInterval(Self.failureCooldown)
+            delay: delay,
+            until: now().addingTimeInterval(delay)
         )
         return nil
     }

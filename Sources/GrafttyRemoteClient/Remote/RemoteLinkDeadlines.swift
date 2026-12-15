@@ -1,5 +1,13 @@
 import Foundation
 
+/// Delay between failed host dials. A new outage starts with no previous delay.
+package enum HostReconnectBackoff {
+    package static func nextDelay(after previous: TimeInterval?) -> TimeInterval {
+        guard let previous else { return 1 }
+        return min(120, previous * 2)
+    }
+}
+
 /// @spec REMOTE-11.29
 /// The client shall allow thirty seconds for a signaling request to complete,
 /// an SSH child channel to open, and a panes-state initial snapshot to arrive,

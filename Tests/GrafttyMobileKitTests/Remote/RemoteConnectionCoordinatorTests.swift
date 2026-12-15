@@ -239,6 +239,36 @@ struct RemoteConnectionCoordinatorTests {
 
     // MARK: - Failure cooldown
 
+    @Test("@spec REMOTE-2.38: While mobile observes a paired host that cannot connect, the application shall retry failed dials with a per-host cooldown that doubles from one second to two minutes, resets on success and permits immediate user retries.", .timeLimit(.minutes(1)))
+    func observedHostBacksOffUntilReachable() async throws {
+        let dir = try RemoteConnectionTestSupport.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
+        let dials = CallCounter()
+        let clock = VirtualClock()
+        let coordinator = Self.makeCoordinator(
+            directory: dir,
+            connectionFactory: { key, fp in
+                dials.increment()
+                return DirectSSHHostConnection(clientKey: key, expectedHostFingerprint: fp)
+            },
+            tailcatEndpoint: { _ in Self.dummyEndpoint },
+            dialEndpoint: { _, _ in throw Self.unreachable },
+            now: { clock.now }
+        )
+        coordinator.worktreeRetryClock = clock
+        var updates = coordinator.worktreeUpdates(for: host, wake: .never).makeAsyncIterator()
+        for (index, seconds) in [1, 2, 4, 8, 16, 32, 64, 120, 120].enumerated() {
+            try #require(await updates.next() == .unavailable)
+            try await RemoteConnectionTestSupport.pollUntil(timeout: .seconds(2)) {
+                clock.pendingSleepCount == 1
+            }
+            try #require(dials.count == index + 1)
+            try #require(clock.hasPendingSleep(for: TimeInterval(seconds)))
+            clock.advance(by: TimeInterval(seconds))
+        }
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func transientFailureReturnsNilAndRetriesAfterCooldownExpires() async throws {
         let dir = try RemoteConnectionTestSupport.makeTempDirectory()
@@ -586,7 +616,7 @@ struct RemoteConnectionCoordinatorTests {
                 tailcatEndpoint: { _ in endpoint },
                 dialEndpoint: { connection, target in
                     dialCount.increment()
-                    if dialCount.count > 1 {
+                    if dialCount.count != 2 {
                         throw Self.unreachable
                     }
                     try await connection.connect(host: target.address, port: Int(target.port))
@@ -594,16 +624,19 @@ struct RemoteConnectionCoordinatorTests {
                 now: { clock.now() }
             )
 
-            let negotiated = await coordinator.connection(for: host)
+            #expect(await coordinator.connection(for: host, wake: .never) == nil)
+            let negotiated = await coordinator.connection(for: host, wake: .now)
             let live = try #require(negotiated)
-            #expect(counter.count == 1)
+            #expect(counter.count == 2)
 
             await live.close()
             try await RemoteConnectionTestSupport.pollUntil(timeout: .seconds(5)) {
                 _ = await coordinator.connection(for: host)
-                return counter.count == 2
+                return counter.count == 3
             }
-            #expect(counter.count == 2, "a successful dial must not leave a cooldown behind for the host")
+            clock.advance(by: 1)
+            _ = await coordinator.connection(for: host)
+            #expect(counter.count == 4, "the next outage starts again at one second")
         }
     }
 
