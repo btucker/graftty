@@ -117,6 +117,7 @@ struct RemoteConnectionCoordinatorTests {
 
     @Test("Concurrent demand callers share one retry after a failed ordinary dial", .timeLimit(.minutes(1)))
     func demandCallersShareRetryAfterFailedOrdinaryDial() async throws {
+        let clock = MutableClock()
         let dir = try RemoteConnectionTestSupport.makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
@@ -129,7 +130,8 @@ struct RemoteConnectionCoordinatorTests {
                 dials.increment()
                 await gate.wait()
                 throw URLError(.cannotConnectToHost)
-            }
+            },
+            now: { clock.now() }
         )
         let ordinary = Task { await coordinator.connection(for: host, wake: .whileDialing) }
         try await gate.waitUntilEntered()
@@ -150,6 +152,12 @@ struct RemoteConnectionCoordinatorTests {
         #expect(await demand.value == nil)
         #expect(await secondDemand.value == nil)
         #expect(dials.count == 2, "one failed ordinary dial and one shared demand retry")
+        clock.advance(by: 1)
+        _ = await coordinator.connection(for: host, wake: .never)
+        #expect(dials.count == 2, "the second failed dial should keep the two-second cooldown")
+        clock.advance(by: 1)
+        _ = await coordinator.connection(for: host, wake: .never)
+        #expect(dials.count == 3)
     }
 
     // MARK: - Fast-nil for unpaired hosts
@@ -246,6 +254,7 @@ struct RemoteConnectionCoordinatorTests {
         let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
         let dials = CallCounter()
         let clock = VirtualClock()
+        let wallClock = MutableClock()
         let coordinator = Self.makeCoordinator(
             directory: dir,
             connectionFactory: { key, fp in
@@ -254,9 +263,10 @@ struct RemoteConnectionCoordinatorTests {
             },
             tailcatEndpoint: { _ in Self.dummyEndpoint },
             dialEndpoint: { _, _ in throw Self.unreachable },
-            now: { clock.now }
+            now: { wallClock.now() }
         )
         coordinator.worktreeRetryClock = clock
+        coordinator.retryTime = { clock.now.timeIntervalSinceReferenceDate }
         var updates = coordinator.worktreeUpdates(for: host, wake: .never).makeAsyncIterator()
         for (index, seconds) in [1, 2, 4, 8, 16, 32, 64, 120, 120].enumerated() {
             try #require(await updates.next() == .unavailable)
@@ -265,6 +275,8 @@ struct RemoteConnectionCoordinatorTests {
             }
             try #require(dials.count == index + 1)
             try #require(clock.hasPendingSleep(for: TimeInterval(seconds)))
+            // Correct the device clock backwards halfway through each delay.
+            wallClock.advance(by: TimeInterval(seconds) / 2)
             clock.advance(by: TimeInterval(seconds))
         }
     }
@@ -291,7 +303,7 @@ struct RemoteConnectionCoordinatorTests {
         #expect(first == nil)
         #expect(counter.count == 1)
 
-        clock.advance(by: 31)
+        clock.advance(by: 1)
 
         let second = await coordinator.connection(for: host)
         #expect(second == nil)
@@ -1154,7 +1166,7 @@ struct RemoteConnectionCoordinatorTests {
         now: @escaping @Sendable () -> Date = { Date() },
         connectionsAllowedInitially: Bool = true
     ) -> RemoteConnectionCoordinator {
-        RemoteConnectionCoordinator(
+        let coordinator = RemoteConnectionCoordinator(
             directory: directory,
             connectionFactory: connectionFactory,
             tailcatEndpoint: tailcatEndpoint,
@@ -1164,6 +1176,8 @@ struct RemoteConnectionCoordinatorTests {
             now: now,
             connectionsAllowedInitially: connectionsAllowedInitially
         )
+        coordinator.retryTime = { now().timeIntervalSinceReferenceDate }
+        return coordinator
     }
 
     @Test("""

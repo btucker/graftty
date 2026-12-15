@@ -152,6 +152,8 @@ public final class RemoteConnectionCoordinator {
     /// immediately when a connection registers or access re-enables.
     private var worktreeRetryWakeWaiters: [UUID: [UUID: CheckedContinuation<Void, Never>]] = [:]
     var worktreeRetryClock: any Clock = SystemClock()
+    // The wall clock is for pin metadata. Clock changes must not extend retries.
+    var retryTime: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     /// One negotiation attempt, identified independently of the `Task`
     /// itself so `invalidate(host:)` can mark exactly THIS attempt as
@@ -199,7 +201,7 @@ public final class RemoteConnectionCoordinator {
     private struct FailureCooldown {
         let route: URL
         let delay: TimeInterval
-        let until: Date
+        let until: TimeInterval
     }
     private var failureCooldowns: [UUID: FailureCooldown] = [:]
 
@@ -324,7 +326,6 @@ public final class RemoteConnectionCoordinator {
             guard permitsConnections(in: generation) else { return nil }
             if result != nil || wake != .now || inFlight.wake == .now { return result }
             if inFlightAttempts[host.id]?.id == inFlight.id { inFlightAttempts[host.id] = nil }
-            failureCooldowns[host.id] = nil
             return await connection(for: host, replacingExistingConnection: replacingExistingConnection, wake: .now)
         }
         if let live = liveConnections.byHost[host.id] {
@@ -332,7 +333,7 @@ public final class RemoteConnectionCoordinator {
         }
         let route = host.baseURL
         if let cooldown = failureCooldowns[host.id] {
-            if wake != .now, cooldown.route == route, now() < cooldown.until {
+            if wake != .now, cooldown.route == route, retryTime() < cooldown.until {
                 return nil
             }
             if cooldown.route != route { failureCooldowns[host.id] = nil }
@@ -611,7 +612,7 @@ public final class RemoteConnectionCoordinator {
         let waiterID = UUID()
         let clock = worktreeRetryClock
         // A short-lived pane channel on a healthy transport still waits one second.
-        let delay = max(1, failureCooldowns[hostID]?.until.timeIntervalSince(now()) ?? 0)
+        let delay = max(1, failureCooldowns[hostID].map { $0.until - retryTime() } ?? 0)
         let sleepTask = Task { @MainActor [weak self] in
             do {
                 try await clock.sleep(for: delay)
@@ -1107,7 +1108,7 @@ public final class RemoteConnectionCoordinator {
         failureCooldowns[host.id] = FailureCooldown(
             route: route,
             delay: delay,
-            until: now().addingTimeInterval(delay)
+            until: retryTime() + delay
         )
         return nil
     }

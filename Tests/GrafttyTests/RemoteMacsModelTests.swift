@@ -154,7 +154,10 @@ struct RemoteMacsModelTests {
         ])
     }
 
-    private func wakeRecordingModel(gate: AsyncStream<Void>? = nil) async throws -> (RemoteMacsModel, RemoteMac, RemoteMacsModelWakeRecorder) {
+    private func wakeRecordingModel(
+        gate: AsyncStream<Void>? = nil,
+        reconnectSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async throws -> (RemoteMacsModel, RemoteMac, RemoteMacsModelWakeRecorder) {
         let store = RemoteMacStore(storeURL: try tempStoreURL())
         let remote = try remoteMac()
         try store.add(remote)
@@ -170,7 +173,7 @@ struct RemoteMacsModelTests {
             return RemoteMacConnectionRegistry.Entry(id: UUID(), identity: identity, remoteMac: remoteMac, createdAt: Date(),
                 connection: RemoteMacsModelTestConnection(), paneEnvironment: .empty)
         })
-        let model = RemoteMacsModel(store: store, connectionRegistry: registry)
+        let model = RemoteMacsModel(store: store, connectionRegistry: registry, reconnectSleep: reconnectSleep)
         await model.loadSavedRemotes()
         return (model, remote, recorder)
     }
@@ -240,34 +243,28 @@ struct RemoteMacsModelTests {
 
     @Test("Manual connect and explicit disconnect cancel pending retries", .timeLimit(.minutes(3)), arguments: [true, false])
     func cancelsPendingReconnect(manualConnect: Bool) async throws {
-        let store = RemoteMacStore(storeURL: try tempStoreURL())
-        let remote = try remoteMac()
-        try store.add(remote)
-        let identity = RemoteMacIdentity(remote)
-        var dials = 0
-        let registry = RemoteMacConnectionRegistry(factory: { remote, identity in
-            dials += 1
-            if dials == 1 { throw URLError(.cannotConnectToHost) }
-            return .init(id: UUID(), identity: identity, remoteMac: remote, createdAt: Date(),
-                         connection: RemoteMacsModelTestConnection(), paneEnvironment: .empty)
-        })
-        let gate = RemoteMacsModelConnectGate()
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
         let cancelled = AsyncStream<Bool>.makeStream()
-        let model = RemoteMacsModel(store: store, connectionRegistry: registry, reconnectSleep: { _ in
-            await gate.wait()
+        let (model, remote, recorder) = try await wakeRecordingModel(reconnectSleep: { _ in
+            started.continuation.yield()
+            for await _ in release.stream { break }
             cancelled.continuation.yield(Task.isCancelled)
         })
+        recorder.failures = [URLError(.cannotConnectToHost)]
+        let identity = RemoteMacIdentity(remote)
         _ = try? await model.connect(to: remote)
-        await gate.waitUntilStarted()
+        var pending = started.stream.makeAsyncIterator()
+        try #require(await pending.next() != nil)
         if manualConnect {
             try await model.connectFromUserSelection(to: remote)
         } else {
             model.disconnect(identity: identity)
         }
-        await gate.release()
+        release.continuation.finish()
         var result = cancelled.stream.makeAsyncIterator()
         #expect(await result.next() == true)
-        #expect(dials == (manualConnect ? 2 : 1))
+        #expect(recorder.dials == (manualConnect ? [false, true] : [false]))
         #expect(model.connectionState(for: identity) == (manualConnect ? .connected : .offline))
     }
 
@@ -307,14 +304,17 @@ struct RemoteMacsModelTests {
         #expect(recorder.dials == [true])
     }
 
-    @Test func wakeRequestDuringQuietAttemptDialsAgainWithWake() async throws {
+    @Test(.timeLimit(.minutes(3))) func wakeRequestDuringQuietAttemptDialsAgainWithWake() async throws {
         let (gate, open) = AsyncStream<Void>.makeStream()
         let (model, remote, recorder) = try await wakeRecordingModel(gate: gate)
-        let quiet = Task { try? await model.connect(to: remote) }
-        while recorder.dials.isEmpty { await Task.yield() }
-        _ = try await model.connect(to: remote, allowsWake: true)
+        await model.connectSavedHostsAtLaunch()
+        while recorder.dials.isEmpty {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        #expect(model.connectionState(for: RemoteMacIdentity(remote)).connectionActionTitle == "Connect")
+        try await model.connectHost(remote)
         open.finish()
-        _ = await quiet.value
         #expect(recorder.dials == [false, true])
     }
 

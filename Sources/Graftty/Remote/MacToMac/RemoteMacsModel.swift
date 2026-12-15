@@ -556,7 +556,11 @@ final class RemoteMacsModel: ObservableObject {
             }
         }
         let attemptID = UUID()
-        connectionStates[identity] = .connecting
+        // Leave Connect or Retry available during quiet dials. A user action
+        // can upgrade the attempt and wake a sleeping host immediately.
+        if intent.allowsWake || connectionState(for: identity) == .connected {
+            connectionStates[identity] = .connecting
+        }
         let registry = connectionRegistry
         let attemptToSupersede = supersededAttempt
         let task = Task { @MainActor [weak self] in
