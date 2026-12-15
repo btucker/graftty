@@ -74,6 +74,8 @@ struct WorkspaceContentView: View {
             WorkspaceRightColumn(showsGallery: showsGallery) { gallery }
         }
         .background(theme.background)
+        .worktreeDecision(attentionContext)
+        .environment(\.worktreeContextActions, contextActions)
         .onAppear { synchronize(initial: true) }
         .onChange(of: worktree.path) { _, _ in synchronize(initial: true) }
         .onChange(of: worktree.splitTree.allLeaves) { _, _ in synchronize() }

@@ -1,0 +1,141 @@
+import GrafttyProtocol
+import SwiftUI
+
+/// Only entering a worktree opens its question automatically. A refresh or a
+/// new stop while the person is working must not take the keyboard away.
+@MainActor @Observable
+final class WorktreeDecisionPresentation {
+    struct Visit: Equatable {
+        let host: RemoteDeviceID?
+        let worktree: SidebarActivityItem.WorktreeIdentity
+
+        init(_ context: SidebarWorktreeContext) {
+            host = context.worktree.origin?.deviceID
+            worktree = context.item.worktreeIdentity
+        }
+    }
+
+    private var visit: Visit?
+    private var request: WorkspaceInputRequestDismissals.Request?
+    private(set) var isPresented = false
+
+    func update(_ context: SidebarWorktreeContext?) {
+        let nextVisit = context.map(Visit.init)
+        let nextRequest = context.flatMap { $0.questionIsStoppedTurn ? WorkspaceInputRequestDismissals.Request($0) : nil }
+        if visit != nextVisit || request != nextRequest {
+            isPresented = visit != nextVisit && nextRequest != nil
+        }
+        visit = nextVisit
+        request = nextRequest
+    }
+
+    func hide() { isPresented = false }
+    func show() { isPresented = request != nil }
+}
+
+/// The gallery and decision sheet share one answer per live occurrence.
+/// Only keep a bounded set of recent questions in this window, never on disk.
+@MainActor @Observable
+public final class WorktreeDecisionStore {
+    private typealias Request = WorkspaceInputRequestDismissals.Request
+    @ObservationIgnored private var recent: [(Request, WorktreeContextAskModel)] = []
+
+    public init() {}
+
+    func model(for context: SidebarWorktreeContext) -> WorktreeContextAskModel? {
+        guard context.questionIsStoppedTurn, let key = Request(context) else { return nil }
+        if let index = recent.firstIndex(where: { $0.0 == key }) {
+            let entry = recent.remove(at: index)
+            recent.append(entry)
+            return entry.1
+        }
+        let model = WorktreeContextAskModel()
+        recent.append((key, model))
+        if recent.count > 32 { recent.removeFirst() }
+        return model
+    }
+}
+
+extension View {
+    /// A sheet gives the decision its own keyboard focus while keeping every
+    /// terminal attached at its current grid size.
+    public func worktreeDecision(_ context: SidebarWorktreeContext?) -> some View {
+        modifier(WorktreeDecisionModifier(context: context))
+    }
+}
+
+private struct WorktreeDecisionModifier: ViewModifier {
+    let context: SidebarWorktreeContext?
+    @State private var presentation = WorktreeDecisionPresentation()
+
+    func body(content: Content) -> some View {
+        let request = context.flatMap(WorkspaceInputRequestDismissals.Request.init)
+        content
+            .environment(context == nil ? nil : presentation)
+            .onChange(of: context.map(WorktreeDecisionPresentation.Visit.init), initial: true) { _, _ in
+                presentation.update(context)
+            }
+            .onChange(of: request) { _, _ in presentation.update(context) }
+            .sheet(isPresented: Binding(get: { presentation.isPresented }, set: { if !$0 { presentation.hide() } })) {
+                if let context, context.questionIsStoppedTurn {
+                    WorktreeDecisionView(context: context, hide: { presentation.hide() })
+                        .id(request)
+                }
+            }
+    }
+}
+
+struct WorktreeDecisionView: View {
+    let context: SidebarWorktreeContext
+    let hide: () -> Void
+    @State private var showsContext = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(context.worktree.displayName).font(.headline).lineLimit(1)
+                Spacer(minLength: 8)
+                if context.brief != nil {
+                    Button(showsContext ? "Hide context" : "Context", systemImage: "clock.arrow.circlepath") {
+                        showsContext.toggle()
+                    }
+                    #if os(iOS)
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
+                    #endif
+                    .help("Worktree context")
+                }
+                Button(action: hide) { Label("Show terminal", systemImage: "terminal") }
+                    .fixedSize()
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("worktree.decision.hide")
+            }
+            .padding(.horizontal, 20).padding(.vertical, 12)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if showsContext, let brief = context.brief {
+                        Text(brief.title).font(.title3.bold())
+                        if let purpose = brief.context { Text(purpose) }
+                        Text(brief.completed)
+                        ForEach(brief.decisions.indices, id: \.self) { index in
+                            Label(brief.decisions[index], systemImage: "checkmark")
+                        }
+                        Divider()
+                    }
+                    WorktreeContextAsk(context: context, secondary: .secondary, files: context.questionFiles,
+                        evidence: AgentAskEvidenceView(files: [],
+                            source: AgentAskEvidence.launchSource(context: context, session: context.questionPaneID),
+                            secondary: .secondary))
+                }
+                .padding(20)
+                .frame(maxWidth: 600, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        #if os(macOS)
+        .frame(width: 592)
+        .frame(minHeight: 360, idealHeight: 620)
+        #endif
+    }
+}
