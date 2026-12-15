@@ -3124,7 +3124,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-11.19** When the user pastes an image to a capable host, the mobile application shall send image control frames, show upload progress until the host replies, and shall not inject image bytes or Ctrl+V into the PTY itself.
 
-**IOS-11.20** If a host does not advertise image paste support, then the mobile application shall explain that the host needs an update and shall not send the image or Ctrl+V.
+**IOS-11.20** If a host lacks the required paste capability (file upload on Linux or clipboard image paste on Mac), then the mobile application shall explain the requirement and shall not send the image or Ctrl+V.
 
 **IOS-11.21** When the user sends Ctrl+V with an image on the mobile clipboard, the application shall upload that image; if the clipboard has no image, then Ctrl+V shall retain its terminal control-byte behavior.
 

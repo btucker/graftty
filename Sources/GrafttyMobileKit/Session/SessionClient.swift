@@ -1325,7 +1325,9 @@ public final class SessionClient {
     private func canStartImagePaste() -> Bool {
         guard role != .preview, !stopped, imagePasteID == nil else { return false }
         guard isLinuxHost ? supportsFilePaste : supportsImagePaste else {
-            imagePasteError = "Image paste requires an updated Graftty host running this pane locally."
+            imagePasteError = isLinuxHost
+                ? "Image paste requires a Linux runner with file uploads and a pane that can read the runner’s files."
+                : "Image paste requires an updated Graftty host running this pane locally."
             return false
         }
         imagePasteError = nil

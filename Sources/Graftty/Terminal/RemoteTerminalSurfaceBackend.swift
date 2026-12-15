@@ -1,12 +1,12 @@
 import AppKit
 import Darwin
-import ImageIO
-import UniformTypeIdentifiers
 import Foundation
 import GhosttyKit
 import GrafttyKit
 import GrafttyProtocol
 import GrafttyRemoteClient
+import ImageIO
+import UniformTypeIdentifiers
 
 final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
     typealias SurfaceWriteBuffer = (ghostty_surface_t, Data) -> Void
@@ -270,6 +270,7 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         guard !data.isEmpty else { return true }
         return try lock.withLock {
             guard lifecycle != .closed else { throw Error.closed }
+            if clipboardUpload != nil, !isOwnerLocked, !claimEngagement { return false }
             if let queued = clipboardUpload?.queue(data) {
                 if !queued, let id = clipboardUpload?.id {
                     finishUploadLocked(id, error: "Too much input arrived during the upload.", cancel: true)
@@ -293,8 +294,8 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         }
     }
 
-    /// Check the clipboard only for a Linux pane and only on a physical Ctrl+V.
-    /// If ownership changes asynchronously, never upload a newer clipboard.
+    /// Snapshot the image at the key press. During takeover, editing the
+    /// clipboard must neither replace this image nor unblock a queued Return.
     @MainActor
     func pasteClipboardImage(
         from board: NSPasteboard, canPaste: @escaping @MainActor () -> Bool = { true },
@@ -304,19 +305,34 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             .png, .tiff, .init(UTType.jpeg.identifier), .init(UTType.heic.identifier),
             .init(UTType.gif.identifier), .init(UTType.webP.identifier)
         ]) else { return false }
+        guard supportsFilePaste else {
+            onError("This Linux pane must support file uploads and be able to read the runner’s files.")
+            return true
+        }
+        guard lock.withLock({ clipboardUpload == nil }) else {
+            onError("Wait for the previous image paste to finish.")
+            return true
+        }
         let version = board.changeCount
+        guard let source = board.data(forType: type), version == board.changeCount else {
+            onError("The clipboard image could not be read. Copy the image and try again.")
+            return true
+        }
+        // Direct input (e.g. a drop) can arrive while native key dispatch
+        // waits for control. Hold it behind this paste from the outset.
+        let id = UUID()
+        let timeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            self?.failUpload(id, "The host did not confirm the paste. Check the prompt before retrying.")
+        }
+        lock.withLock { clipboardUpload = ClipboardUpload(id: id, timeout: timeout, onError: onError) }
         let paste: @MainActor (Bool) -> Void = { [weak self] owned in
-            guard let self, canPaste() else { return }
-            guard owned, self.supportsFilePaste else {
-                onError("This pane must be under your control and support file uploads.")
+            guard let self else { return }
+            guard owned, canPaste() else {
+                self.failUpload(id, "Could not take control of this pane.")
                 return
             }
-            guard board.changeCount == version, let source = board.data(forType: type),
-                  board.changeCount == version else {
-                onError("The clipboard changed. Copy the image and try again.")
-                return
-            }
-            self.startUpload(source, onError: onError)
+            self.startUpload(source, id: id)
         }
         if !deferUserInputUntilOwned(reclaim: true, paste) { paste(true) }
         return true
@@ -324,18 +340,13 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
 
     /// Conversion and transfer run in the same owner-scoped FIFO as earlier
     /// keystrokes. Later input remains bounded until the host types the path.
-    private func startUpload(_ source: Data, onError: @escaping @MainActor @Sendable (String) -> Void) {
+    private func startUpload(_ source: Data, id: UUID) {
         lock.withLock {
-            guard lifecycle == .running, isOwnerLocked, clipboardUpload == nil else {
-                Task { @MainActor in onError("Check pane control and wait for any previous upload to finish.") }
+            guard clipboardUpload?.id == id else { return }
+            guard lifecycle == .running, isOwnerLocked else {
+                finishUploadLocked(id, error: "Could not take control of this pane.")
                 return
             }
-            let id = UUID()
-            let timeout = Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(30)) } catch { return }
-                self?.failUpload(id, "The host did not confirm the paste. Check the prompt before retrying.")
-            }
-            clipboardUpload = ClipboardUpload(id: id, timeout: timeout, onError: onError)
             enqueueOutboundLocked { [weak self] client in
                 guard let data = Self.clipboardPNG(source) else {
                     self?.failUpload(id, "The image could not be prepared as a PNG of 10 MB or less.")
@@ -390,10 +401,14 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             let message = upload.input.isEmpty ? error : "\(error) Queued input was discarded."
             Task { @MainActor [onError = upload.onError] in onError(message) }
         } else if !upload.input.isEmpty {
-            enqueueOutboundLocked { [input = upload.input] client in
-                for data in input {
-                    guard !Task.isCancelled else { return }
-                    try? await client.send(.binary(data))
+            enqueueOutboundLocked { [input = upload.input, onError = upload.onError] client in
+                do {
+                    for data in input {
+                        try Task.checkCancellation()
+                        try await client.send(.binary(data))
+                    }
+                } catch {
+                    await onError("The image was pasted, but typing was interrupted. Check the prompt before continuing.")
                 }
             }
         }

@@ -10,7 +10,7 @@ import Testing
 
 @Suite("RemoteTerminalSurfaceBackend — Ghostty host-managed adapter", .serialized)
 struct RemoteTerminalSurfaceBackendTests {
-    enum UploadOutcome: CaseIterable { case accepted, rejected, lostControl }
+    enum UploadOutcome: CaseIterable { case accepted, rejected, lostControl, follower, failedWrite }
 
     @MainActor
     @Test("@spec TERM-10.3: When a Mac uploads a clipboard image to a Linux pane, the application shall send a named PNG through file upload and release queued input only after the matching host confirmation.", arguments: UploadOutcome.allCases)
@@ -25,7 +25,8 @@ struct RemoteTerminalSurfaceBackendTests {
         let hello = try #require(client.hellos().first)
         client.deliver(.text(WebControlEnvelope.imagePaste(.fileAvailable).encoded()))
         client.deliver(.text(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
-            sessionName: "main", ownerClientID: hello.clientID, ownerKind: .mac,
+            sessionName: "main", ownerClientID: outcome == .follower ? DisplayClientID("other") : hello.clientID,
+            ownerKind: outcome == .follower ? .ios : .mac,
             grid: DisplayGrid(cols: 80, rows: 24), epoch: 1, revision: 1)).encoded()))
         let deadline = ContinuousClock.now + .seconds(5)
         while recorder.refreshCount() == 0 {
@@ -43,7 +44,7 @@ struct RemoteTerminalSurfaceBackendTests {
             isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 8, bitsPerPixel: 32))
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
         if outcome == .accepted {
-            board.setData(try #require(bitmap.tiffRepresentation), forType: .tiff)
+            board.setData(bitmap.tiffRepresentation, forType: .tiff)
         } else {
             board.setData(png, forType: .png)
         }
@@ -51,7 +52,22 @@ struct RemoteTerminalSurfaceBackendTests {
         #expect(!backend.pasteClipboardImage(from: board) { errors.append($0) })
         backend.isLinuxHost = true
         #expect(backend.pasteClipboardImage(from: board) { errors.append($0) })
-        try backend.write(Data([13]))
+        if outcome == .follower {
+            try await client.waitForControlCounts(takeControl: 1)
+            board.clearContents()
+            // File drops can write directly while native key dispatch waits.
+            try backend.write(Data("description".utf8))
+            let deferred = backend.deferUserInputUntilOwned(reclaim: true) { owned in
+                if owned { try? backend.write(Data([13])) }
+            }
+            #expect(deferred)
+            client.deliver(.text(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
+                sessionName: "main", ownerClientID: hello.clientID, ownerKind: .mac,
+                grid: DisplayGrid(cols: 80, rows: 24), epoch: 2, revision: 2)).encoded()))
+        } else {
+            if outcome == .failedWrite { try backend.write(Data("describe".utf8)) }
+            try backend.write(Data([13]))
+        }
         while client.sentFrames().count < 3 {
             guard ContinuousClock.now < deadline else { throw TestTimeout() }
             try await Task.sleep(for: .milliseconds(5))
@@ -74,6 +90,7 @@ struct RemoteTerminalSurfaceBackendTests {
         #expect(data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]))
         if outcome != .accepted { #expect(data == png) }
         #expect(messages[2] == .imagePaste(.commit(id: id)))
+        if outcome == .failedWrite { client.failNextSend() }
         client.deliver(.text(WebControlEnvelope.imagePaste(.result(id: UUID(), error: nil)).encoded()))
         if outcome == .lostControl {
             client.deliver(.text(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
@@ -85,8 +102,12 @@ struct RemoteTerminalSurfaceBackendTests {
             guard ContinuousClock.now < deadline else { throw TestTimeout() }
             try await Task.sleep(for: .milliseconds(5))
         }
-        #expect(errors.isEmpty == (outcome == .accepted))
-        #expect(client.sentFrames().contains(.binary(Data([13]))) == (outcome == .accepted))
+        let success = outcome == .accepted || outcome == .follower
+        #expect(errors.isEmpty == success)
+        #expect(client.sentFrames().contains(.binary(Data([13]))) == success)
+        if outcome == .follower {
+            #expect(Array(client.sentFrames().suffix(2)) == [.binary(Data("description".utf8)), .binary(Data([13]))])
+        }
     }
 
     @MainActor
@@ -1219,6 +1240,8 @@ private final class FakeRemoteTerminalWebSocketClient: WebSocketClient, @uncheck
     let didBundleHello: Bool
     private var recordedSentFrames: [WebSocketFrame] = []
     private var pauseSend = false
+    private var shouldFailSend = false
+    func failNextSend() { lock.withLock { shouldFailSend = true } }
     private var parkedSend: CheckedContinuation<Void, Never>?
     var hasPausedSend: Bool { lock.withLock { parkedSend != nil } }
 
@@ -1258,6 +1281,12 @@ private final class FakeRemoteTerminalWebSocketClient: WebSocketClient, @uncheck
     }
 
     func send(_ frame: WebSocketFrame) async throws {
+        try lock.withLock {
+            if shouldFailSend {
+                shouldFailSend = false
+                throw TestReceiveFailure()
+            }
+        }
         await withCheckedContinuation { continuation in
             let park = lock.withLock {
                 guard pauseSend else { return false }

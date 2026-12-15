@@ -1662,10 +1662,9 @@ final class SurfaceNSView: NSView {
             return
         }
         if handleAgentCompletionKey(event) { return }
-        if !isReadonly, !event.isARepeat,
-           event.modifierFlags.intersection([.control, .command, .shift, .option]) == .control,
-           event.charactersIgnoringModifiers?.lowercased() == "v",
-           remoteImagePaste?() == true {
+        if let remoteImagePaste, !isReadonly, !event.isARepeat, event.modifierFlags.contains(.control),
+           GhosttyTriggerAdapter.chord(from: event) == ShortcutChord(key: "v", modifiers: .control),
+           remoteImagePaste() {
             imagePasteKeyCode = event.keyCode
             return
         }
