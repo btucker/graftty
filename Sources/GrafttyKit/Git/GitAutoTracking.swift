@@ -310,10 +310,12 @@ public final class GitAutoTracking {
         var mayHaveAppliedStash = false
     }
 
+    private nonisolated static let pendingHeads = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]
+
     /// Quiet rev-parse uses status 1 for an absent ref. A timeout or
     /// repository error gives us no assurance that it is safe to proceed.
     private static func hasPendingOperation(_ git: GitCommand) async throws -> Bool {
-        for head in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
+        for head in pendingHeads {
             do {
                 _ = try await git(["rev-parse", "-q", "--verify", head])
                 return true
@@ -338,6 +340,12 @@ public final class GitAutoTracking {
         at path: String, step: String, deadline: GitCommandDeadline, sleep: IndexSleep
     ) async throws -> Bool {
         guard let directory = GitdirResolver.resolveGitDirectory(repoPath: path) else { return false }
+        return try await waitForIndexLock(in: directory, step: step, deadline: deadline, sleep: sleep)
+    }
+
+    private nonisolated static func waitForIndexLock(
+        in directory: String, step: String, deadline: GitCommandDeadline, sleep: IndexSleep
+    ) async throws -> Bool {
         let lock = directory + "/index.lock"
         guard FileManager.default.fileExists(atPath: lock) else { return false }
         let limit = ContinuousClock.now.advanced(by: min(.seconds(1), (try? deadline.remaining()) ?? .zero))
@@ -349,6 +357,24 @@ public final class GitAutoTracking {
             try await sleep(min(.milliseconds(50), remaining))
         }
         return true
+    }
+
+    private enum MergeReadiness { case ready, recheckBranch, verifyWithGit, pending }
+
+    private nonisolated static func mergeReadiness(
+        at path: String, deadline: GitCommandDeadline, sleep: IndexSleep
+    ) async throws -> MergeReadiness {
+        guard let directory = GitdirResolver.resolveGitDirectory(repoPath: path) else { return .ready }
+        let waited = try await waitForIndexLock(in: directory, step: "git merge", deadline: deadline, sleep: sleep)
+        // These per-worktree files can outlive the lock across several refreshes.
+        // Check them on every attempt without spawning three more Git processes.
+        if pendingHeads.contains(where: { FileManager.default.fileExists(atPath: directory + "/" + $0) }) {
+            return .pending
+        }
+        // Reftable can store CHERRY_PICK_HEAD and REVERT_HEAD without loose files.
+        guard let common = GitdirResolver.resolveCommonGitDirectory(repoPath: path),
+              !FileManager.default.fileExists(atPath: common + "/reftable") else { return .verifyWithGit }
+        return waited ? .recheckBranch : .ready
     }
 
     /// One auto-track Git command, bounded by a shared budget.
@@ -433,9 +459,14 @@ public final class GitAutoTracking {
             // checkout raced the monitor.
             let current = try await currentBranch()
             guard !current.isEmpty, current != branch else { return false }
-            if try await waitForIndex(at: path, step: "git merge", deadline: deadline, sleep: sleepForIndex) {
-                // The lock owner may have switched branches or left a merge unfinished.
-                guard try await currentBranch() == current, try await !hasPendingOperation(git) else { return false }
+            switch try await mergeReadiness(at: path, deadline: deadline, sleep: sleepForIndex) {
+            case .pending: return false
+            case .verifyWithGit:
+                if try await hasPendingOperation(git) { return false }
+                fallthrough
+            case .recheckBranch:
+                guard try await currentBranch() == current else { return false }
+            case .ready: break
             }
             _ = try await git(["merge", "--no-edit", "--", "refs/heads/\(branch)"])
         }
