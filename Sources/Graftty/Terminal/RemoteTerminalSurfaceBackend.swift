@@ -1,4 +1,7 @@
+import AppKit
 import Darwin
+import ImageIO
+import UniformTypeIdentifiers
 import Foundation
 import GhosttyKit
 import GrafttyKit
@@ -83,6 +86,24 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
     private var pendingInput: [Data] = []
     private var pendingNativeInput: [@MainActor (Bool) -> Void] = []
     private var pendingInputBytes = 0
+    @MainActor var isLinuxHost = false
+    @MainActor private var supportsFilePaste = false
+    private struct ClipboardUpload {
+        let id: UUID
+        let timeout: Task<Void, Never>
+        let onError: @MainActor @Sendable (String) -> Void
+        var input: [Data] = []
+        private(set) var inputBytes = 0
+
+        mutating func queue(_ data: Data) -> Bool {
+            guard input.count < RemoteTerminalSurfaceBackend.maxPendingInputFrames,
+                  data.count <= RemoteTerminalSurfaceBackend.maxPendingInputBytes - inputBytes else { return false }
+            input.append(data)
+            inputBytes += data.count
+            return true
+        }
+    }
+    private var clipboardUpload: ClipboardUpload?
     /// Whether this client has asked to become the display owner.
     private enum Takeover {
         case idle
@@ -249,6 +270,12 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         guard !data.isEmpty else { return true }
         return try lock.withLock {
             guard lifecycle != .closed else { throw Error.closed }
+            if let queued = clipboardUpload?.queue(data) {
+                if !queued, let id = clipboardUpload?.id {
+                    finishUploadLocked(id, error: "Too much input arrived during the upload.", cancel: true)
+                }
+                return queued
+            }
             if isOwnerLocked, applyingOwnerPresentation {
                 queuePendingInputLocked(data)
                 return true
@@ -263,6 +290,112 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             queuePendingInputLocked(data)
             requestTakeoverLocked(grid: ownershipSnapshot?.grid)
             return true
+        }
+    }
+
+    /// Check the clipboard only for a Linux pane and only on a physical Ctrl+V.
+    /// If ownership changes asynchronously, never upload a newer clipboard.
+    @MainActor
+    func pasteClipboardImage(
+        from board: NSPasteboard, canPaste: @escaping @MainActor () -> Bool = { true },
+        onError: @escaping @MainActor @Sendable (String) -> Void
+    ) -> Bool {
+        guard isLinuxHost, let type = board.availableType(from: [
+            .png, .tiff, .init(UTType.jpeg.identifier), .init(UTType.heic.identifier),
+            .init(UTType.gif.identifier), .init(UTType.webP.identifier)
+        ]) else { return false }
+        let version = board.changeCount
+        let paste: @MainActor (Bool) -> Void = { [weak self] owned in
+            guard let self, canPaste() else { return }
+            guard owned, self.supportsFilePaste else {
+                onError("This pane must be under your control and support file uploads.")
+                return
+            }
+            guard board.changeCount == version, let source = board.data(forType: type),
+                  board.changeCount == version else {
+                onError("The clipboard changed. Copy the image and try again.")
+                return
+            }
+            self.startUpload(source, onError: onError)
+        }
+        if !deferUserInputUntilOwned(reclaim: true, paste) { paste(true) }
+        return true
+    }
+
+    /// Conversion and transfer run in the same owner-scoped FIFO as earlier
+    /// keystrokes. Later input remains bounded until the host types the path.
+    private func startUpload(_ source: Data, onError: @escaping @MainActor @Sendable (String) -> Void) {
+        lock.withLock {
+            guard lifecycle == .running, isOwnerLocked, clipboardUpload == nil else {
+                Task { @MainActor in onError("Check pane control and wait for any previous upload to finish.") }
+                return
+            }
+            let id = UUID()
+            let timeout = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                self?.failUpload(id, "The host did not confirm the paste. Check the prompt before retrying.")
+            }
+            clipboardUpload = ClipboardUpload(id: id, timeout: timeout, onError: onError)
+            enqueueOutboundLocked { [weak self] client in
+                guard let data = Self.clipboardPNG(source) else {
+                    self?.failUpload(id, "The image could not be prepared as a PNG of 10 MB or less.")
+                    return
+                }
+                do {
+                    func send(_ message: ImagePasteMessage) async throws {
+                        guard !Task.isCancelled, let self, self.lock.withLock({ self.clipboardUpload?.id == id })
+                        else { throw CancellationError() }
+                        try await client.send(.text(WebControlEnvelope.imagePaste(message).encoded()))
+                    }
+                    try await send(.begin(id: id, byteCount: data.count, fileName: ImagePasteMessage.clipboardFileName))
+                    for offset in stride(from: 0, to: data.count, by: ImagePasteMessage.chunkSize) {
+                        let end = min(offset + ImagePasteMessage.chunkSize, data.count)
+                        try await send(.chunk(id: id, offset: offset, data: data.subdata(in: offset..<end)))
+                    }
+                    try await send(.commit(id: id))
+                } catch {
+                    self?.failUpload(id, "The upload was interrupted.")
+                }
+            }
+        }
+    }
+
+    private static func clipboardPNG(_ bytes: Data) -> Data? {
+        guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              (1...16_384).contains(width), (1...16_384).contains(height),
+              width * height <= 40_000_000 else { return nil }
+        let png = CGImageSourceGetType(source) as String? == UTType.png.identifier
+            ? bytes : PNGThumbnail.encode(source: source, maxPixelSize: max(width, height))
+        guard let png, !png.isEmpty, png.count <= ImagePasteMessage.maxImageBytes else { return nil }
+        return png
+    }
+
+    private func failUpload(_ id: UUID, _ error: String) {
+        lock.withLock { finishUploadLocked(id, error: error, cancel: true) }
+    }
+
+    private func finishUploadLocked(_ id: UUID, error: String?, cancel: Bool = false) {
+        guard let upload = clipboardUpload, upload.id == id else { return }
+        clipboardUpload = nil
+        upload.timeout.cancel()
+        if cancel {
+            enqueueControlLocked { client in
+                try? await client.send(.text(WebControlEnvelope.imagePaste(.cancel(id: id)).encoded()))
+            }
+        }
+        if let error {
+            let message = upload.input.isEmpty ? error : "\(error) Queued input was discarded."
+            Task { @MainActor [onError = upload.onError] in onError(message) }
+        } else if !upload.input.isEmpty {
+            enqueueOutboundLocked { [input = upload.input] client in
+                for data in input {
+                    guard !Task.isCancelled else { return }
+                    try? await client.send(.binary(data))
+                }
+            }
         }
     }
 
@@ -397,6 +530,9 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
     }
 
     private func cancelOutboundLocked() {
+        if let id = clipboardUpload?.id {
+            finishUploadLocked(id, error: "The connection or pane control changed.", cancel: true)
+        }
         sendGeneration &+= 1
         sendTask?.cancel()
         sendTask = nil
@@ -817,6 +953,10 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             return
         case .ownership(let snapshot):
             handleOwnershipSnapshot(snapshot)
+        case .imagePaste(.fileAvailable):
+            supportsFilePaste = true
+        case .imagePaste(.result(let id, let error)):
+            lock.withLock { finishUploadLocked(id, error: error) }
         case .hello, .takeControl, .ownerResize, .resize, .grid, .imagePaste, .visibility, .pause, .resume:
             return
         }

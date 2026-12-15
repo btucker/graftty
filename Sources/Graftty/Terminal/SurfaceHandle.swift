@@ -1242,6 +1242,8 @@ final class SurfaceNSView: NSView {
     /// sequences directly to the session; zmx-backed native panes need the
     /// same path.
     var hostManagedInputWriter: ((Data) -> Void)?
+    var remoteImagePaste: (() -> Bool)?
+    private var imagePasteKeyCode: UInt16?
 
     /// Wraps real key-event dispatch so the zmx backend can flag the
     /// emitted bytes as engaging user input (TERM-11.8). Nil for
@@ -1627,6 +1629,10 @@ final class SurfaceNSView: NSView {
 
     override func keyDown(with event: NSEvent) {
         userInteractionNotifier?()
+        if imagePasteKeyCode == event.keyCode {
+            if event.isARepeat { return }
+            imagePasteKeyCode = nil
+        }
         if agentCompletionShortcutKeyCode == event.keyCode {
             if event.isARepeat { return }
             agentCompletionShortcutKeyCode = nil
@@ -1656,6 +1662,13 @@ final class SurfaceNSView: NSView {
             return
         }
         if handleAgentCompletionKey(event) { return }
+        if !isReadonly, !event.isARepeat,
+           event.modifierFlags.intersection([.control, .command, .shift, .option]) == .control,
+           event.charactersIgnoringModifiers?.lowercased() == "v",
+           remoteImagePaste?() == true {
+            imagePasteKeyCode = event.keyCode
+            return
+        }
         if !isReadonly, !event.modifierFlags.contains(.command),
            deferUserInputUntilOwned?(!event.isARepeat, { [weak self] owned in
                guard owned, let self, self.surface != nil, !self.isReadonly else { return }
@@ -1729,6 +1742,10 @@ final class SurfaceNSView: NSView {
     }
 
     override func keyUp(with event: NSEvent) {
+        if imagePasteKeyCode == event.keyCode {
+            imagePasteKeyCode = nil
+            return
+        }
         if agentCompletionShortcutKeyCode == event.keyCode {
             agentCompletionShortcutKeyCode = nil
             return

@@ -2044,6 +2044,27 @@ struct SessionClientTests {
         }
     }
 
+    @Test("@spec IOS-11.40: When mobile pastes a clipboard image into a Linux pane, the application shall upload a named PNG only if the pane advertises file uploads, even when an older runner advertises a clipboard.", arguments: [false, true])
+    func linuxImageUsesFileUpload(files: Bool) async throws {
+        let ws = FakeWS()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        client.isLinuxHost = true
+        client.start()
+        defer { client.stop() }
+        try await confirmOwner(client, ws: ws)
+        client.handleTextFrame(WebControlEnvelope.imagePaste(.available).encoded())
+        if files { client.handleTextFrame(WebControlEnvelope.imagePaste(.fileAvailable).encoded()) }
+        client.sendImagePaste(Data([1, 2, 3]))
+        if files {
+            try await waitUntil("image committed as file") { imageCommitID(ws) != nil }
+            #expect(uploadBegins(ws).first?.fileName == "clipboard.png")
+        } else {
+            #expect(client.imagePasteError != nil)
+            #expect(uploadBegins(ws).isEmpty)
+        }
+        #expect(binaryFrames(ws).isEmpty)
+    }
+
     private func stagedFiles(_ contents: [String: Data]) throws -> [URL] {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("file-paste-\(UUID().uuidString)", isDirectory: true)

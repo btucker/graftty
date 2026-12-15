@@ -48,7 +48,9 @@ import Glibc
 /// SIGTERM (not SIGKILL) per WEB-4.5 so the client exits gracefully
 /// while the daemon survives.
 public final class ZmxAttachEngine: TerminalByteStream, TerminalSizeReporting, TerminalSyncResizing, @unchecked Sendable {
+    #if canImport(AppKit)
     public var usesHostClipboard: Bool { true }
+    #endif
     public var sharesHostFileSystem: Bool { config.spawnConfiguration?.sharesHostFileSystem ?? true }
 
     public struct Config {

@@ -11,6 +11,25 @@ import GrafttyTestSupport
 /// `TerminalByteStream` conformance the SSH path now relies on.
 @Suite("ZmxAttachEngine")
 struct ZmxAttachEngineTests {
+    @Test("Both terminal streams advertise a clipboard only on Mac and file uploads only for shared paths", arguments: [false, true])
+    func pasteCapabilities(shared: Bool) {
+        let root = FileManager.default.temporaryDirectory
+        var spawn = ZmxSpawnConfiguration(sessionName: "test", argv: [], env: [:],
+            workingDirectory: root, shellReadySignalAvailable: false)
+        spawn.sharesHostFileSystem = shared
+        let config = ZmxAttachEngine.Config(zmxExecutable: root.appendingPathComponent("zmx"),
+            zmxDir: root, sessionName: "test", spawnConfiguration: spawn)
+        let streams: [any TerminalIO] = [ZmxAttachEngine(config: config), PagedZmxAttachEngine(config: config)]
+        for stream in streams {
+            #if os(macOS)
+            #expect(stream.usesHostClipboard)
+            #else
+            #expect(!stream.usesHostClipboard)
+            #endif
+            #expect(stream.sharesHostFileSystem == shared)
+        }
+    }
+
     @Test("@spec REMOTE-13.82: When opening an SSH terminal, the host shall require a nonempty single-component session name without whitespace, NUL, a leading dash or a dot-directory name.")
     func sessionNameValidation() {
         for name in ["", ".", "..", "a/b", "a\0b", "-option", "a b", "a\nb", "a\u{a0}b"] {

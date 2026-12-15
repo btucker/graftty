@@ -1112,6 +1112,7 @@ struct SingleSessionView: View {
                 // re-negotiation instead of redialing the same dead actor forever.
                 remoteConnectionProvider: baseProvider
             )
+            sessionClient.isLinuxHost = coordinator?.pairedKind(for: step.host) == .linux
             let initialViewport = seededInitialViewport()
             sessionClient.seedInitialViewport(cols: initialViewport.cols, rows: initialViewport.rows)
             return sessionClient
