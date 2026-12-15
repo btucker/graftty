@@ -1324,6 +1324,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-6.19** If an index lock prevents stash restoration from starting, then Auto-Track Remote shall report the stash as unapplied and include the lock diagnostic and the command to apply that commit.
 
+**GIT-6.20** If a linked worktree’s index is locked before an Auto-Track Default Branch merge, then the application shall wait briefly within the command deadline, report a persistent lock without removing it or starting Git’s merge, and skip the attempt if the branch changed or a pending operation appeared during the wait.
+
 ## ATTN — Attention Notification System
 
 ### ATTN-1.x — CLI Tool
@@ -1901,6 +1903,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **DIVERGE-4.16** When RemoteBranchStore already holds a fresh ref snapshot captured at or after the repository's last invalidation, WorktreeStatsStore and GitAutoTracking shall reuse it without spawning a duplicate ref scan; when refs are invalidated or a shared scan fails transiently, WorktreeStatsStore shall run a fresh scan or preserve last-known stats without resurrecting a cleared repository.
 
 **DIVERGE-4.17** When determining whether a normal, linked, or bare repository is shallow, the application shall inspect its common Git directory's shallow file without spawning Git and shall immediately reflect shallow, deepen, and unshallow transitions.
+
+**DIVERGE-4.18** When polling worktree status and uncommitted line counts, the application shall leave the Git index unchanged so polling does not compete with a merge for its lock.
 
 ## TECH — Technology Constraints
 

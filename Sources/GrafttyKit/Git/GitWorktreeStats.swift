@@ -441,7 +441,10 @@ public enum GitWorktreeStats {
         }
 
         func shortStat(_ revision: String) async throws -> String {
-            try await git(["diff", "--shortstat", "--no-ext-diff", "--no-textconv", revision, "--"])
+            // Unlike status, diff HEAD can refresh the index even with
+            // --no-optional-locks. Tree-to-tree comparisons never need it.
+            let options = revision == "HEAD" ? ["-c", "diff.autoRefreshIndex=false"] : []
+            return try await git(options + ["diff", "--shortstat", "--no-ext-diff", "--no-textconv", revision, "--"])
         }
 
         func committed(head: String, refs: UpstreamRefs) async throws -> GitCommitStatsCache.Counts {
@@ -487,7 +490,9 @@ public enum GitWorktreeStats {
         // Porcelain v2 quotes filenames containing newlines. Only non-header
         // records describe changes. Skip Git's upstream graph walk: the
         // sidebar compares a different set of refs and already caches it.
-        let status = try await git(["-c", "core.quotePath=true", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"])
+        // A background index refresh can take index.lock during an auto-merge.
+        let status = try await git(["-c", "core.quotePath=true", "--no-optional-locks", "status",
+                                    "--porcelain=v2", "--branch", "--no-ahead-behind"])
         let lines = status.split(separator: "\n")
         let dirty = lines.contains { !$0.hasPrefix("# ") }
         let counts: GitCommitStatsCache.Counts

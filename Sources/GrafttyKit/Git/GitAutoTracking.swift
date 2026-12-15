@@ -362,8 +362,7 @@ public final class GitAutoTracking {
         sleepForIndex: @escaping IndexSleep = { try await Task.sleep(for: $0) },
         makeDeadline: () -> GitCommandDeadline = { GitCommandDeadline(timeout: .seconds(20)) }
     ) async throws -> Bool {
-        func budgeted(at path: String) -> GitCommand {
-            let deadline = makeDeadline()
+        func budgeted(at path: String, deadline: GitCommandDeadline) -> GitCommand {
             func stepName(_ args: [String]) -> String {
                 // Only the verb and stash subcommand are fixed literals.
                 // Never include ref names, stash messages or Git configuration.
@@ -414,20 +413,30 @@ public final class GitAutoTracking {
 
         switch operation {
         case .pull(let path, let branch):
-            let git = budgeted(at: path)
+            let git = budgeted(at: path, deadline: makeDeadline())
             // Never pull a feature branch in the main checkout.
             guard !branch.isEmpty, branch.utf8.first != 0x2D, try await git(["branch", "--show-current"])
                 .trimmingCharacters(in: .whitespacesAndNewlines) == branch else { return false }
             // Stashing would discard a merge, cherry-pick, or revert that is
             // waiting to be committed.
             if try await hasPendingOperation(git) { return false }
-            return try await pullPreservingChanges(branch: branch, tag: stashTag, git: git, restoring: { budgeted(at: path) })
+            return try await pullPreservingChanges(branch: branch, tag: stashTag, git: git, restoring: {
+                budgeted(at: path, deadline: makeDeadline())
+            })
         case .merge(let path, let branch):
-            let git = budgeted(at: path)
+            let deadline = makeDeadline()
+            let git = budgeted(at: path, deadline: deadline)
+            func currentBranch() async throws -> String {
+                try await git(["branch", "--show-current"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             // Never merge into a detached HEAD or the default branch after a
             // checkout raced the monitor.
-            let current = try await git(["branch", "--show-current"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let current = try await currentBranch()
             guard !current.isEmpty, current != branch else { return false }
+            if try await waitForIndex(at: path, step: "git merge", deadline: deadline, sleep: sleepForIndex) {
+                // The lock owner may have switched branches or left a merge unfinished.
+                guard try await currentBranch() == current, try await !hasPendingOperation(git) else { return false }
+            }
             _ = try await git(["merge", "--no-edit", "--", "refs/heads/\(branch)"])
         }
         return true
