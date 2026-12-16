@@ -107,10 +107,21 @@ struct WorktreeDecisionView: View {
                     #endif
                     .help("Worktree context")
                 }
-                Button(action: hide) { Label("Show terminal", systemImage: "terminal") }
-                    .fixedSize()
-                    .keyboardShortcut(.cancelAction)
-                    .accessibilityIdentifier("worktree.decision.hide")
+                Button(action: hide) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 24, height: 24)
+                        .background(.secondary.opacity(0.12), in: Circle())
+                        #if os(iOS)
+                        .frame(width: 44, height: 44)
+                        #endif
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel("Close decision")
+                .help("Close and show terminal")
+                .accessibilityIdentifier("worktree.decision.hide")
             }
             .padding(.horizontal, 20).padding(.vertical, 12)
             Divider()

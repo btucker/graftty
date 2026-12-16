@@ -122,7 +122,7 @@ struct WorktreeContextAskTests {
         #expect(!model.acceptsAnswer)
     }
 
-    @Test("@spec CONTEXT-121: When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision by default, allow hiding and reopening it over the terminal without clearing it, and leave new arrivals in the banner during the same visit.")
+    @Test("@spec CONTEXT-121: When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision by default, offer a Close button that returns to the terminal and a banner that reopens the pending question, and leave new arrivals in the banner during the same visit.")
     func decisionsOpenOnEntryOnly() throws {
         let pending = context(worktree(stop: stop(options)))
         let empty = context(worktree(stop: nil))
@@ -227,6 +227,7 @@ struct WorktreeContextAskTests {
             return try #require(window.attachedSheet?.contentView)
         }
         let first = try await sheetContent()
+        #expect(accessibilityContainsText("Close decision", in: first))
         model.edit("Only ship to testers")
         #expect(accessibilityPress("worktree.decision.hide", in: first))
         for _ in 0..<60 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(30)) }

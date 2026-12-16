@@ -6960,7 +6960,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-121.x
 
-**CONTEXT-121** When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision by default, allow hiding and reopening it over the terminal without clearing it, and leave new arrivals in the banner during the same visit.
+**CONTEXT-121** When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision by default, offer a Close button that returns to the terminal and a banner that reopens the pending question, and leave new arrivals in the banner during the same visit.
 
 ### CONTEXT-122.x
 
