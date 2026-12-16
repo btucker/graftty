@@ -141,7 +141,7 @@ actor ClaudeChatSession: AgentChatBackend {
 
     func answer(requestID: String, decision: AgentChatDecision) async -> Bool {
         guard !feed.isEnded,
-              feed.snapshot.requests.first(where: { $0.id == requestID })?.canAnswerInChat == true,
+              feed.snapshot.requests.first(where: { $0.id == requestID })?.allows(decision) == true,
               await registry.decide(requestID: requestID, decision: decision) else { return false }
         if feed.snapshot.requests.contains(where: { $0.id == requestID }) { feed.emit(.requestResolved(id: requestID)) }
         return true
@@ -328,6 +328,9 @@ actor ClaudeChatSession: AgentChatBackend {
     }
 
     static func request(for registered: ChatPermissionRequest) -> AgentChatPendingRequest {
+        if registered.toolName == "AskUserQuestion", let questions = registered.questions {
+            return AgentChatPendingRequest(id: registered.requestID, questions: questions)
+        }
         let (kind, summary) = describe(name: registered.toolName, input: registered.toolInput)
         return AgentChatPendingRequest(id: registered.requestID, kind: kind, summary: summary,
                                        canAnswerInChat: true, decisions: decisions)

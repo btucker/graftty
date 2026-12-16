@@ -435,7 +435,7 @@ struct TeamHook: ParsableCommand {
             return source
         }
         defer { signals.forEach { $0.cancel() } }
-        if let output = hook.run(request) { print(output) }
+        if let output = hook.run(request, toolInput: payload["tool_input"] as? [String: Any]) { print(output) }
     }
 
     /// AGENT-6.49: hook output when Graftty could not render the hook. The

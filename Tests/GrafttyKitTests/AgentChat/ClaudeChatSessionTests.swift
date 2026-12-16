@@ -136,7 +136,7 @@ struct ClaudeChatSessionTests {
         }
     }
 
-    @Test("@spec AGENT-6.230: While a Claude tab waits on a permission its hook registered, Chat shall show it as answerable with accept and decline only; without a registration, the last unanswered tool call shall show as answerable only in the terminal.")
+    @Test("@spec AGENT-6.230: While a Claude tab waits on an ordinary tool permission its hook registered, Chat shall show it as answerable with accept and decline only; without a registration, the last unanswered tool call shall show as answerable only in the terminal.")
     func waitingShowsRegisteredOrTerminalOnlyRequests() async throws {
         try append(readRow)
         let statuses = Replay<ClaudeSessionStatus?>([status(.waiting)])

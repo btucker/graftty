@@ -96,7 +96,7 @@ actor AntigravityChatSession: AgentChatBackend {
     }
 
     func answer(requestID: String, decision: AgentChatDecision) async -> Bool {
-        guard !feed.isEnded, let open = requests[requestID], open.request.canAnswerInChat else { return false }
+        guard !feed.isEnded, let open = requests[requestID], open.request.allows(decision) else { return false }
         // A second answer for the same step is refused while this one is in flight.
         requests[requestID] = nil
         do {

@@ -437,6 +437,7 @@ struct WorkspaceContentView: View {
                 worktreePath: worktree.path, agentID: agent.id, features: .terminalDraft
             ),
             theme: theme.core, isPaneFocused: layout.focusedSession == slot,
+            attentionContext: attentionContext, session: worktree.paneSessions[slot].map(ZmxLauncher.sessionName(for:)),
             showTerminal: { setView(slot, chat: false) }
         ))
     }

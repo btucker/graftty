@@ -13,10 +13,11 @@ public struct ChatPermissionRequest: Codable, Sendable, Equatable {
     public let toolName: String
     /// The tool input's top-level string values, each cut to 4 KB.
     public let toolInput: [String: String]
+    public let questions: [AgentChatQuestion]?
     public let hookPID: Int32
 
     public init(requestID: String, secret: String, sessionID: String, paneSessionName: String?,
-                toolName: String, toolInput: [String: String], hookPID: Int32) {
+                toolName: String, toolInput: [String: String], hookPID: Int32, questions: [AgentChatQuestion]? = nil) {
         self.requestID = requestID
         self.secret = secret
         self.sessionID = sessionID
@@ -24,6 +25,7 @@ public struct ChatPermissionRequest: Codable, Sendable, Equatable {
         self.toolName = toolName
         self.toolInput = toolInput
         self.hookPID = hookPID
+        self.questions = questions
     }
 }
 
@@ -33,6 +35,7 @@ public enum ChatPermissionState: Codable, Sendable, Equatable {
     case unsupported
     case pending
     case allow
+    case answers([String: String])
     case deny(message: String)
     /// Unknown, withdrawn, already collected, or a wrong secret.
     case gone
@@ -101,10 +104,19 @@ public actor ClaudeChatPermissionRegistry {
     /// Records Chat's answer. Fails when the request is gone or already decided.
     public func decide(requestID: String, decision: AgentChatDecision) -> Bool {
         prune()
-        guard entries[requestID]?.decision == nil, entries[requestID] != nil else { return false }
-        entries[requestID]?.decision = switch decision {
-        case .accept, .acceptForSession: .allow
-        case .decline, .cancel: .deny(message: Self.declineMessage)
+        guard let entry = entries[requestID], entry.decision == nil else { return false }
+        let question = entry.request.toolName == "AskUserQuestion"
+        switch decision {
+        case .answers(let answers):
+            guard question, let questions = entry.request.questions,
+                  AgentChatQuestion.accepts(answers, for: questions) else { return false }
+            entries[requestID]?.decision = .answers(answers.mapValues { $0.joined(separator: ", ") })
+        case .accept, .acceptForSession:
+            guard !question else { return false }
+            entries[requestID]?.decision = .allow
+        case .decline, .cancel:
+            guard !question else { return false }
+            entries[requestID]?.decision = .deny(message: Self.declineMessage)
         }
         return true
     }

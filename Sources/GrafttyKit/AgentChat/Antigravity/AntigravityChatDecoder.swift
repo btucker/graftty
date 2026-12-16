@@ -143,7 +143,7 @@ enum AntigravityChatDecoder {
         let permission: [String: Any] = switch decision {
         case .accept: ["allow": true, "scope": "PERMISSION_SCOPE_ONCE"]
         case .acceptForSession: ["allow": true, "scope": "PERMISSION_SCOPE_CONVERSATION"]
-        case .decline, .cancel: ["allow": false, "scope": "PERMISSION_SCOPE_ONCE"]
+        case .decline, .cancel, .answers: ["allow": false, "scope": "PERMISSION_SCOPE_ONCE"]
         }
         return ["trajectoryId": trajectoryID, "stepIndex": stepIndex, "permission": permission]
     }

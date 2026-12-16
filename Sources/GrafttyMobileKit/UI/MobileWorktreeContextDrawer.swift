@@ -103,7 +103,7 @@ struct MobileWorktreeContextDrawer: ViewModifier {
                     if let key { WorktreeDepartureStore.shared.acted(in: key) }
                     return await answer(request)
                 }
-            }, dismissNotice: actions.dismissNotice)
+            }, questionChat: actions.questionChat, dismissNotice: actions.dismissNotice)
         }
     }
 

@@ -16,7 +16,7 @@ public enum AgentHookAttentionClassifier {
         if event == .permissionRequest || event == .preToolUse,
            let toolName = stdinJSON["tool_name"] as? String {
             switch normalizedToolName(toolName) {
-            case "askuserquestion", "requestuserinput":
+            case "askuserquestion", "requestuserinput", "functionsrequestuserinput":
                 return .question
             case "exitplanmode":
                 return .planReview

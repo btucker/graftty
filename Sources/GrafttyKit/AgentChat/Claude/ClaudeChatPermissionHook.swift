@@ -16,8 +16,6 @@ public struct ClaudeChatPermissionHook {
     /// Under the 600 s timeout in the plugin's hooks.json.
     static let timeout: TimeInterval = 590
     static let inputValueLimit = 4_096
-    /// Prompts whose answer Chat cannot show: a question's choices and a plan.
-    static let terminalOnlyTools: Set<String> = ["AskUserQuestion", "ExitPlanMode"]
 
     private let send: (NotificationMessage) throws -> ResponseMessage
     private let sleep: (TimeInterval) -> Void
@@ -62,12 +60,20 @@ public struct ClaudeChatPermissionHook {
     ) -> ChatPermissionRequest? {
         guard let sessionID = payload["session_id"] as? String, !sessionID.isEmpty,
               let toolName = payload["tool_name"] as? String,
-              !terminalOnlyTools.contains(toolName) else { return nil }
-        let input = (payload["tool_input"] as? [String: Any] ?? [:])
+              toolName != "ExitPlanMode" else { return nil }
+        let toolInput = payload["tool_input"] as? [String: Any] ?? [:]
+        let questions: [AgentChatQuestion]?
+        if toolName == "AskUserQuestion" {
+            guard let prompts = AgentChatQuestions.decode(toolInput["questions"], from: .claude) else { return nil }
+            questions = prompts
+        } else {
+            questions = nil
+        }
+        let input = toolInput
             .compactMapValues { ($0 as? String).map { String($0.prefix(inputValueLimit)) } }
         return ChatPermissionRequest(requestID: requestID, secret: secret, sessionID: sessionID,
                                      paneSessionName: paneSessionName, toolName: toolName,
-                                     toolInput: input, hookPID: hookPID)
+                                     toolInput: input, hookPID: hookPID, questions: questions)
     }
 
     /// 32 random bytes as hex.
@@ -78,9 +84,13 @@ public struct ClaudeChatPermissionHook {
     }
 
     /// What the hook prints for a released decision, or nil to print nothing.
-    public static func output(for state: ChatPermissionState) -> String? {
-        var decision: [String: String]
+    public static func output(for state: ChatPermissionState, toolInput: [String: Any]? = nil) -> String? {
+        var decision: [String: Any]
         switch state {
+        case .answers(let answers):
+            guard var input = toolInput, input["questions"] != nil else { return nil }
+            input["answers"] = answers
+            decision = ["behavior": "allow", "updatedInput": input]
         case .allow: decision = ["behavior": "allow"]
         case .deny(let message): decision = ["behavior": "deny", "message": message]
         case .unsupported, .pending, .gone: return nil
@@ -97,10 +107,10 @@ public struct ClaudeChatPermissionHook {
         guard Self.isEnabled(environment: environment),
               let request = Self.request(payload: payload, paneSessionName: paneSessionName, hookPID: hookPID)
         else { return nil }
-        return run(request)
+        return run(request, toolInput: payload["tool_input"] as? [String: Any])
     }
 
-    public func run(_ request: ChatPermissionRequest) -> String? {
+    public func run(_ request: ChatPermissionRequest, toolInput: [String: Any]? = nil) -> String? {
         guard (try? send(.chatPermissionRegister(request))) == .chatPermission(.pending) else { return nil }
         let parent = parentPID()
         let deadline = now().addingTimeInterval(Self.timeout)
@@ -114,7 +124,14 @@ public struct ClaudeChatPermissionHook {
             guard case .chatPermission(let state)? = try? send(
                 .chatPermissionPoll(requestID: request.requestID, secret: request.secret)
             ) else { break }
-            if state != .pending { return Self.output(for: state) }
+            if state == .pending { continue }
+            // Only a complete answer can release a question, including when
+            // an older host mistakes its registration for a plain permission.
+            if case .answers = state {
+                guard request.questions != nil else { return nil }
+                return Self.output(for: state, toolInput: toolInput)
+            }
+            return request.questions == nil ? Self.output(for: state) : nil
         }
         withdraw(request)
         return nil

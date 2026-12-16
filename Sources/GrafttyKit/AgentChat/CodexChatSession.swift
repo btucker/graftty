@@ -138,9 +138,18 @@ actor CodexChatSession: AgentChatBackend {
     /// Answers a request that is still pending. Returns false for one that the
     /// terminal, another viewer, or the provider already settled.
     func answer(requestID: String, decision: AgentChatDecision) async -> Bool {
-        guard let providerID = answerable.removeValue(forKey: requestID) else { return false }
+        guard !feed.isEnded, let request = feed.snapshot.requests.first(where: { $0.id == requestID }),
+              request.allows(decision), let providerID = answerable.removeValue(forKey: requestID) else { return false }
+        let result: [String: Any]
+        if case .answers(let answers) = decision {
+            result = ["answers": answers.mapValues { ["answers": $0] }]
+        } else if let approval = decision.approval {
+            result = ["decision": approval]
+        } else {
+            return false
+        }
         do {
-            try await transport.send(Self.encode(["id": providerID, "result": ["decision": decision.rawValue]]))
+            try await transport.send(Self.encode(["id": providerID, "result": result]))
             return true
         } catch {
             return false
@@ -172,7 +181,7 @@ actor CodexChatSession: AgentChatBackend {
         guard let key = CodexChatDecoder.requestID(id),
               let request = CodexChatDecoder.request(id: key, method: method, params: params, threadID: threadID)
         else { return }
-        if request.canAnswerInChat { answerable[key] = id }
+        answerable[key] = request.canAnswerInChat ? id : nil
         emit(.requestOpened(request))
     }
 
@@ -182,7 +191,11 @@ actor CodexChatSession: AgentChatBackend {
             return
         }
         for event in CodexChatDecoder.events(notification: method, params: params, threadID: threadID) {
-            if case .requestResolved(let id) = event { answerable[id] = nil }
+            if case .requestResolved(let id) = event {
+                answerable[id] = nil
+                emit(event)
+                continue
+            }
             guard isLoaded else {
                 // History is newer than any state seen before it arrived.
                 // Items are kept: the reducer merges them by ID.

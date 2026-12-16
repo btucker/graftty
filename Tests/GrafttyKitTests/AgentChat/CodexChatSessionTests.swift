@@ -98,6 +98,34 @@ struct CodexChatSessionTests {
         return await session.snapshot
     }
 
+    @Test("@spec AGENT-6.252: When Codex requests user input, Chat shall present the questions and return one complete set of answers keyed by question ID to the pending request.")
+    func codexQuestions() async throws {
+        let server = FakeCodexServer()
+        let session = try await started(server)
+        server.push("""
+        {"id":42,"method":"item/tool/requestUserInput","params":{"threadId":"thread-1","questions":[
+          {"id":"color","header":"Color","question":"Which color?","isOther":false,
+           "options":[{"label":"Teal","description":"Cool"},{"label":"Gold","description":"Warm"}]},
+          {"id":"why","question":"Why?","options":null}]}}
+        """)
+        let snapshot = await eventually(session) { !$0.requests.isEmpty }
+        let request = try #require(snapshot.requests.first)
+        #expect(request.canAnswerInChat)
+        #expect(!request.allows(.accept))
+        #expect(request.questions?.first?.options.first?.description == "Cool")
+        #expect(await session.answer(requestID: "42", decision: .accept) == false)
+        #expect(await session.answer(requestID: "42", decision: .answers(["color": ["Teal"]])) == false)
+        #expect(await session.answer(requestID: "42", decision: .answers(["color": ["Blue"], "why": ["Sky"]])) == false)
+        let answers = ["color": ["Gold"], "why": ["Sunrise"]]
+        #expect(await session.answer(requestID: "42", decision: .answers(answers)))
+        #expect(await session.answer(requestID: "42", decision: .answers(answers)) == false)
+        let response = try #require(server.sent.first { $0["result"] != nil })
+        #expect(response["id"] as? Int == 42)
+        let result = try #require(response["result"] as? [String: Any])
+        #expect(result["answers"] as? [String: [String: [String]]] == answers.mapValues { ["answers": $0] })
+        await session.stop()
+    }
+
     @Test func attachingRejoinsTheRunningThreadAndLoadsItsHistory() async throws {
         let server = FakeCodexServer(history: """
         {"thread":{"id":"thread-1","status":{"type":"active","activeFlags":[]},"turns":[

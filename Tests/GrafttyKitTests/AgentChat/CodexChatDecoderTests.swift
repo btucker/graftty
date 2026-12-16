@@ -123,6 +123,24 @@ struct CodexChatDecoderTests {
         ) == nil)
     }
 
+    @Test(arguments: [
+        #"[]"#,
+        #"[{"id":"x","question":"Secret?","isSecret":true}]"#,
+        #"[{"id":"x","question":"First?"},{"id":"x","question":"Second?"}]"#,
+        #"[{"id":"x","question":"First?"},{"question":"Missing ID?"}]"#,
+        #"[{"id":"x","question":"Which?","options":[{"label":"A"},{"label":"A"}]}]"#,
+        #"[{"id":"x","question":"Which?","options":[{"label":" "}]}]"#
+    ])
+    func unsupportedQuestionsStayEntirelyInTerminal(_ batch: String) throws {
+        let request = try #require(CodexChatDecoder.request(
+            id: "99", method: "item/tool/requestUserInput",
+            params: try json(#"{"threadId":"thread-1","questions":\#(batch)}"#), threadID: thread
+        ))
+        #expect(!request.canAnswerInChat)
+        #expect(request.questions == nil)
+        #expect(!request.allows(.answers(["x": ["reply"]])))
+    }
+
     @Test func aResolvedRequestAndAClosedThreadAreReported() throws {
         let resolved = try json(#"{"threadId":"thread-1","requestId":0}"#)
         #expect(CodexChatDecoder.events(notification: "serverRequest/resolved", params: resolved, threadID: thread)

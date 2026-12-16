@@ -89,6 +89,61 @@ struct AgentChatRenderingTests {
         }
     }
 
+    @Test func liveQuestionCanBeSelectedAndSentInANarrowForm() async throws {
+        _ = NSApplication.shared
+        let model = AgentChatModel()
+        let store = WorktreeDecisionStore()
+        let question = AgentChatQuestion(id: "mode", text: "When should the digest arrive?", header: "Schedule",
+            options: [.init(label: "Morning", description: "Start the day with a summary"),
+                      .init(label: "Evening", description: "Catch up after work")])
+        let request = AgentChatPendingRequest(id: "q", questions: [question])
+        let snapshot = AgentChatSnapshot(binding: Self.snapshot.binding, turnState: .waitingOnRequest, requests: [request])
+        let (updates, continuation) = AsyncStream<AgentChatUpdate>.makeStream()
+        let connection = AgentChatConnection(open: { .attached(snapshot, updates) },
+            submit: { _ in .rejected(.busy) }, answer: { binding, id, reply in
+                binding == snapshot.binding && id == "q" && reply == .answers(["mode": ["Morning"]])
+            })
+        let feed = Task { await model.run(connection) }
+        defer { feed.cancel() }
+        let view = AgentChatQuestionsView(model: model, snapshot: snapshot, request: request)
+            .environment(store)
+            .padding(14)
+            .frame(width: 350)
+            .fixedSize(horizontal: false, vertical: true)
+            .environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: .init(origin: .init(x: -10000, y: -10000), size: host.fittingSize),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { continuation.finish(); window.close() }
+        func waitForLayout(_ stage: String, _ ready: () -> Bool) async throws {
+            // An accessibility press can update the model synchronously. Give
+            // SwiftUI a render pass to enable Send before the next press.
+            for _ in 0..<60 {
+                try await Task.sleep(for: .milliseconds(30))
+                host.layoutSubtreeIfNeeded()
+                if ready() { return }
+            }
+            try #require(ready(), "Timed out waiting for \(stage)")
+        }
+        let form = store.form(for: request, in: snapshot)
+        try await waitForLayout("the prompt") { accessibilityContainsText(question.text, in: host) }
+        #expect(!accessibilityContainsText("Approve", in: host))
+        #expect(accessibilityContainsText("Other", in: host))
+        try #require(accessibilityPress("agent.chat.mode.other", in: host))
+        form.edit("After lunch", for: question)
+        try await waitForLayout("the written reply") { accessibilityContainsText("After lunch", in: host) }
+        #expect(accessibilityPress("agent.chat.mode.option.Morning", in: host))
+        try await waitForLayout("the selection") { form.decision != nil }
+        #expect(form.state == .idle)
+        #expect(accessibilityPress("agent.chat.questions.send", in: host))
+        try await waitForLayout("the provider reply") { form.state == .sent }
+        continuation.yield(.init(sequence: 1, event: .requestResolved(id: request.id)))
+        try await waitForLayout("the host to resolve the prompt") { model.snapshot?.requests.isEmpty == true }
+    }
+
     private func bitmap(of view: NSView) throws -> NSBitmapImageRep {
         let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: bitmap)

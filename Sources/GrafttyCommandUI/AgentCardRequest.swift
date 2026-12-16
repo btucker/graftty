@@ -82,14 +82,17 @@ public struct AgentCardRequest: View {
     private var full: some View {
         let secondary = foreground.opacity(ink(0.6))
         return VStack(alignment: .leading, spacing: 10) {
-            switch Self.content(context: context, session: session) {
-            case .ask:
-                WorktreeContextAsk(context: context, secondary: secondary, files: context.questionFiles,
-                                   evidence: evidence(files: [], secondary: secondary))
-            case .question(let text):
-                Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
-                evidence(files: [], secondary: secondary)
-            case nil: EmptyView()
+            if let content = Self.content(context: context, session: session) {
+                ProviderQuestionCard(context: context, session: session) {
+                    switch content {
+                    case .ask:
+                        WorktreeContextAsk(context: context, secondary: secondary, files: context.questionFiles,
+                                           evidence: evidence(files: [], secondary: secondary))
+                    case .question(let text):
+                        Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        evidence(files: [], secondary: secondary)
+                    }
+                }
             }
             if Self.hasNotice(context: context, session: session) {
                 WorktreeContextNotices(context: context, secondary: secondary, paneID: session)
@@ -103,5 +106,45 @@ public struct AgentCardRequest: View {
         // The card's own text is small and fixed; its request stays in proportion.
         .dynamicTypeSize(.xSmall)
         #endif
+    }
+}
+
+/// Attention identifies the pane. Only a live Chat request can supply answer
+/// controls. A stopped turn continues to use the occurrence-checked reply.
+struct ProviderQuestionCard<Fallback: View>: View {
+    let context: SidebarWorktreeContext
+    let session: String?
+    @ViewBuilder let fallback: () -> Fallback
+    @Environment(\.worktreeContextActions) private var actions
+
+    var body: some View {
+        if let session, !(context.questionIsStoppedTurn && context.questionPaneID == session),
+           let agent = context.worktree.chatAgent(session: session), let connect = actions?.questionChat {
+            LiveQuestions(connect: { connect(context.worktree, agent.id) }, fallback: fallback)
+                .id("\(agent.id)/\(agent.assignmentID ?? "")")
+        } else {
+            fallback()
+        }
+    }
+
+    private struct LiveQuestions: View {
+        let connect: @MainActor () -> AgentChatConnection?
+        let fallback: () -> Fallback
+        @State private var model = AgentChatModel()
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 12) {
+                if let snapshot = model.snapshot, snapshot.requests.contains(where: { $0.questions != nil }) {
+                    ForEach(snapshot.requests.filter { $0.questions != nil }) { request in
+                        AgentChatQuestionsView(model: model, snapshot: snapshot, request: request)
+                    }
+                } else {
+                    fallback()
+                }
+            }
+            .task {
+                if let chat = connect() { await model.run(chat) }
+            }
+        }
     }
 }
