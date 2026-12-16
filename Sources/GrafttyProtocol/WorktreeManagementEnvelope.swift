@@ -204,6 +204,8 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
     case agentConversation(worktreeID: String, agentID: String, action: AgentConversationAction)
     case addAgent(worktreeID: String, provider: String?, operationID: UUID)
     case openResource(worktreeID: String, request: RemoteOpenRequest)
+    /// A nil host ID revokes the calling phone’s Watch grant.
+    case watchAccess(hostID: UUID?)
     case tailcatEndpoint
     case wakeOnLAN
     case hostPresentation
@@ -349,6 +351,9 @@ extension WorktreeManagementRequest: Codable {
             try c.encode(worktreeID, forKey: .worktreeID)
             try c.encodeIfPresent(paneID, forKey: .paneID)
             try c.encode(occurrence, forKey: .occurrence)
+        case .watchAccess(let hostID):
+            try c.encode("watch_access", forKey: .type)
+            try c.encodeIfPresent(hostID, forKey: .id)
         case .tailcatEndpoint:
             try c.encode("tailcat_endpoint", forKey: .type)
         case .wakeOnLAN:
@@ -468,6 +473,8 @@ extension WorktreeManagementRequest: Codable {
                                   paneID: try c.decode(String.self, forKey: .paneID),
                                   occurrence: try c.decode(SidebarAttentionOccurrence.self, forKey: .occurrence),
                                   text: try c.decode(String.self, forKey: .text))
+        case "watch_access":
+            self = .watchAccess(hostID: try c.decodeIfPresent(UUID.self, forKey: .id))
         case "tailcat_endpoint":
             self = .tailcatEndpoint
         case "wake_on_lan":
@@ -545,6 +552,7 @@ public enum WorktreeManagementResponse: Sendable, Equatable {
     case agentCompletions([AgentCompletionCandidate])
     case agentConversation(AgentConversationDetail)
     case openResource(RemoteOpenResponse)
+    case watchAccess(Data)
     case tailcatEndpoint(TailcatEndpoint?)
     case wakeOnLAN(WakeOnLANAdvertisement?)
     case hostPresentation(RemoteHostPresentation)
@@ -565,7 +573,7 @@ extension WorktreeManagementResponse: Codable {
     private enum CodingKeys: String, CodingKey {
         case projectSetup, agentCompletions
         case openResource, placement, hostFile, agentSkills, agentID, action, conversation
-        case type, endpoint, wakeOnLAN, presentation, repositories, remoteMacConnections,
+        case type, watchAccess, endpoint, wakeOnLAN, presentation, repositories, remoteMacConnections,
              worktreeID, paneID, dismissed, code, message, forceAllowed,
              shortStatus, imageData, text, detailResult, svg, hue
     }
@@ -597,6 +605,9 @@ extension WorktreeManagementResponse: Codable {
         case .openResource(let response):
             try c.encode("open_resource", forKey: .type)
             try c.encode(response, forKey: .openResource)
+        case .watchAccess(let grant):
+            try c.encode("watch_access", forKey: .type)
+            try c.encode(grant, forKey: .watchAccess)
         case .tailcatEndpoint(let endpoint):
             try c.encode("tailcat_endpoint", forKey: .type)
             try c.encodeIfPresent(endpoint, forKey: .endpoint)
@@ -654,6 +665,8 @@ extension WorktreeManagementResponse: Codable {
             self = .agentCompletions(try c.decode([AgentCompletionCandidate].self, forKey: .agentCompletions))
         case "open_resource":
             self = .openResource(try c.decode(RemoteOpenResponse.self, forKey: .openResource))
+        case "watch_access":
+            self = .watchAccess(try c.decode(Data.self, forKey: .watchAccess))
         case "tailcat_endpoint":
             self = .tailcatEndpoint(try c.decodeIfPresent(TailcatEndpoint.self, forKey: .endpoint))
         case "wake_on_lan":

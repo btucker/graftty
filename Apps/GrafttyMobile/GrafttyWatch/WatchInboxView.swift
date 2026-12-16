@@ -22,6 +22,10 @@ struct WatchInboxView: View {
         NavigationStack(path: $path) {
             List {
                 if inbox.snapshot.isEnabled {
+                    if connection.prefersDirect {
+                        Label("Direct access · enrolled Macs only", systemImage: "desktopcomputer")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     NavigationLink {
                         WatchTerminalListView(connection: connection)
                     } label: { Label("Terminals", systemImage: "terminal") }

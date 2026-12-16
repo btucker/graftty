@@ -3562,6 +3562,26 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WATCH-3.6** When terminal text is requested through a paired relay, the application shall translate both worktree and pane aliases to the owning host and refuse a pane from another worktree.
 
+### WATCH-5.x — Direct Mac access
+
+**WATCH-5.1** When the iPhone is unreachable, the watch shall refresh enrolled Macs over HTTPS and keep unavailable hosts’ cached questions marked as stale.
+
+**WATCH-5.2** If delivery through the phone is uncertain, then the watch shall never automatically submit the reply through a second route.
+
+**WATCH-5.3** If a direct refresh fails, then the watch shall preserve its last update, permit a manual retry and discard results after access is disabled.
+
+**WATCH-5.4** When the watch uses a direct grant, the application shall authenticate and encrypt each request and bind the response to that request and grant.
+
+**WATCH-5.5** When an enrolled watch replies directly, the Mac shall check the current host, question, occurrence and pane and deliver an accepted answer only once across retries.
+
+**WATCH-5.6** If the paired iPhone loses trust, either required capability, or its direct grant, then the Mac shall refuse watch requests before reading or changing worktree state.
+
+**WATCH-5.7** When a newer phone policy removes a Mac or disables the Watch, the watch shall discard the corresponding direct grants even if its inbox was refreshed more recently.
+
+**WATCH-5.8** When the iPhone is unreachable, the watch shall send replies and terminal reads only to the enrolled Mac for the selected target.
+
+**WATCH-5.9** When direct access is configured, the Mac shall accept sealed Watch POST requests on a dedicated loopback listener and reject other routes.
+
 ## TEAM — Agent Teams
 
 ### TEAM-1.x — Settings & Enablement

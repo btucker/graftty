@@ -814,6 +814,13 @@ public final class RemoteConnectionCoordinator {
         await presentationDiskStore.flush()
     }
 
+    // Revocation uses an existing authenticated link only. Never redial or wake
+    // a sleeping Mac as a side effect of disabling the Watch.
+    func revokeWatchAccess(hostID: UUID) async {
+        guard let connection = liveConnections.byHost[hostID] else { return }
+        _ = try? await connection.sendWorktreeManagement(.watchAccess(hostID: nil))
+    }
+
     /// Forgetting a host removes the local trust pin, any cached Tailcat
     /// endpoint in Keychain, and closes all channels. The host intentionally
     /// continues to trust this device until the user also removes it from the

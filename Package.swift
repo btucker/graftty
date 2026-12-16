@@ -213,6 +213,7 @@ let package = Package(
         .target(
             name: "GrafttyCommandUI",
             dependencies: [
+                "GrafttyWatchKit",
                 "GrafttyProtocol",
                 "GhosttyTerminal",
                 .product(name: "cmark-gfm", package: "swift-cmark"),
@@ -295,6 +296,7 @@ let package = Package(
         .executableTarget(
             name: "Graftty",
             dependencies: [
+                "GrafttyWatchKit",
                 "GrafttyKit",
                 "GrafttyHostAgent",
                 "GrafttyRemoteClient",
@@ -464,7 +466,7 @@ let package = Package(
         ),
         .testTarget(
             name: "GrafttyTests",
-            dependencies: ["Graftty", "GrafttyCLI", "GrafttyTestSupport", "GrafttyKitTestSupport", "GrafttyRemoteTestSupport"],
+            dependencies: ["Graftty", "GrafttyWatchKit", "GrafttyCLI", "GrafttyTestSupport", "GrafttyKitTestSupport", "GrafttyRemoteTestSupport"],
             swiftSettings: strictWarnings
         ),
         .testTarget(

@@ -78,7 +78,7 @@ struct WatchTerminalView: View {
                     }
                     HStack {
                         Image(systemName: paused ? "pause.circle" : "arrow.triangle.2.circlepath")
-                        Text(paused ? "Paused" : "Auto-refresh")
+                        Text(paused ? "Paused" : connection.prefersDirect ? "Snapshot" : "Auto-refresh")
                         Spacer(minLength: 2)
                         Text("Read-only")
                     }
@@ -121,7 +121,9 @@ struct WatchTerminalView: View {
         .task(id: updatesActive) {
             guard updatesActive else { model.stop(); return }
             while !Task.isCancelled {
+                let snapshotOnly = connection.prefersDirect
                 await model.refresh(using: connection.send)
+                if snapshotOnly || connection.prefersDirect { return }
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
             }
         }

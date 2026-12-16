@@ -1,0 +1,138 @@
+#if canImport(CryptoKit)
+import Foundation
+import Testing
+@testable import GrafttyWatchKit
+
+@MainActor
+struct WatchDirectTests {
+    let route = WatchGrant(hostID: UUID(), endpoint: URL(string: "https://desk.example/watch/v1")!)
+    var card: WatchAttentionCard {
+        .init(hostID: route.hostID, worktreeID: "/wt", project: "Demo", worktree: "test", host: "Desk",
+              title: "Test", question: "Go?", context: nil, options: [], target: .init(paneID: "pane", occurrence: Data([42])), timestamp: nil)
+    }
+
+    @Test("@spec WATCH-5.1: When the iPhone is unreachable, the watch shall refresh enrolled Macs over HTTPS and keep unavailable hosts’ cached questions marked as stale.")
+    func routing() async throws {
+        var offline = card
+        offline.hostID = UUID()
+        offline.host = "Laptop"
+        let previous = WatchAttentionSnapshot(cards: [offline])
+        var calls = 0
+        let router = WatchRouter(grants: [route]) { _, request in
+            calls += 1
+            #expect(request == .refresh)
+            return .snapshot(.init(cards: [card]))
+        }
+        let response = try await router.send(.refresh, previous: previous, reachable: false) { _ in
+            Issue.record("Unreachable phone"); return .failure("offline")
+        }
+        guard case .snapshot(let fresh) = response else { Issue.record("Missing snapshot"); return }
+        #expect(fresh.cards == [card, offline])
+        #expect(fresh.unavailableHosts == ["Laptop"])
+        let phone = try await router.send(.refresh, previous: fresh, reachable: true) { _ in .snapshot(previous) }
+        #expect(phone == .snapshot(previous))
+        #expect(calls == 1)
+    }
+
+    @Test("@spec WATCH-5.2: If delivery through the phone is uncertain, then the watch shall never automatically submit the reply through a second route.")
+    func uncertain() async throws {
+        let router = WatchRouter(grants: [route]) { _, _ in Issue.record("Repeated reply"); return .answered }
+        let inbox = WatchInboxModel(snapshot: .init(cards: [card]))
+        await inbox.answer(card, text: "Yes") { request in
+            try await router.send(request, previous: inbox.snapshot, reachable: true) { _ in throw URLError(.timedOut) }
+        }
+        guard case .failed = inbox.replyState(for: card) else { Issue.record("No confirmation"); return }
+    }
+
+    @Test("@spec WATCH-5.3: If a direct refresh fails, then the watch shall preserve its last update, permit a manual retry and discard results after access is disabled.")
+    func offlineRetry() async throws {
+        let cached = WatchAttentionSnapshot(cards: [card], updatedAt: .now)
+        let inbox = WatchInboxModel(snapshot: cached)
+        var attempts = 0
+        let router = WatchRouter(grants: [route]) { _, _ in
+            attempts += 1
+            if attempts == 1 { throw URLError(.notConnectedToInternet) }
+            return .snapshot(.init())
+        }
+        let send: WatchInboxModel.Send = { request in
+            try await router.send(request, previous: inbox.snapshot, reachable: false) { _ in .failure("phone") }
+        }
+        await inbox.refresh(using: send)
+        #expect(inbox.snapshot == cached)
+        #expect(inbox.error != nil)
+        await inbox.refresh(using: send)
+        #expect(inbox.snapshot.cards.isEmpty)
+        #expect(inbox.error == nil)
+        var pending: WatchRouter!
+        pending = WatchRouter(grants: [route]) { _, _ in
+            pending.replace([])
+            return .snapshot(cached)
+        }
+        let response = try await pending.send(.refresh, previous: cached, reachable: false) { _ in .failure("phone") }
+        guard case .failure = response else { Issue.record("Late response restored disabled access"); return }
+    }
+
+    @Test("@spec WATCH-5.7: When a newer phone policy removes a Mac or disables the Watch, the watch shall discard the corresponding direct grants even if its inbox was refreshed more recently.")
+    func policy() {
+        let router = WatchRouter(grants: [route])
+        router.reconcile(.init(updatedAt: route.enrolledAt.addingTimeInterval(-1)))
+        #expect(router.grants == [route])
+        var policy = WatchAttentionSnapshot(updatedAt: .now)
+        policy.directGrants = [route.hostID.uuidString: route.id]
+        router.reconcile(policy)
+        #expect(router.grants == [route])
+        policy.directGrants = [:]
+        router.reconcile(policy)
+        #expect(router.grants.isEmpty)
+        router.replace([route])
+        router.reconcile(.init(updatedAt: .now, isEnabled: false))
+        #expect(router.grants.isEmpty)
+    }
+
+    @Test("@spec WATCH-5.8: When the iPhone is unreachable, the watch shall send replies and terminal reads only to the enrolled Mac for the selected target.")
+    func directTargets() async throws {
+        let target = WatchTerminalTarget(hostID: route.hostID, worktreeID: "/wt", paneID: "pane",
+            project: "Demo", worktree: "test", host: "Desk", title: "Shell")
+        let other = WatchGrant(hostID: UUID(), endpoint: route.endpoint)
+        var requests = [WatchRequest]()
+        let router = WatchRouter(grants: [other, route]) { grant, request in
+            #expect(grant == route)
+            requests.append(request)
+            if case .terminal = request { return .terminal(.init(targetID: target.id, text: "ok")) }
+            return .answered
+        }
+        let snapshot = WatchAttentionSnapshot(cards: [card], terminals: [target])
+        let inbox = WatchInboxModel(snapshot: snapshot)
+        let send: WatchInboxModel.Send = { request in
+            try await router.send(request, previous: snapshot, reachable: false) { _ in
+                Issue.record("Unexpected phone message"); return .failure("offline")
+            }
+        }
+        await inbox.answer(card, text: "Yes", using: send)
+        #expect(inbox.replyState(for: card) == .sent)
+        let terminal = WatchTerminalModel(target: target)
+        await terminal.refresh(using: send)
+        #expect(terminal.frame?.text == "ok")
+        var unknown = target
+        unknown.hostID = UUID()
+        guard case .failure = try await send(.terminal(unknown)) else { Issue.record("Wrong route"); return }
+        #expect(requests.count == 2)
+    }
+
+    @Test("@spec WATCH-5.4: When the watch uses a direct grant, the application shall authenticate and encrypt each request and bind the response to that request and grant.")
+    func exchange() throws {
+        let first = try route.seal(.refresh)
+        let second = try route.seal(.refresh)
+        let opened = try route.open(first.body)
+        #expect(opened.request == .refresh)
+        let response = try route.reply(.snapshot(.init(cards: [card])), to: opened.id)
+        #expect(try route.response(response, for: first.id) == .snapshot(.init(cards: [card])))
+        #expect(throws: (any Error).self) { try route.response(response, for: second.id) }
+        let other = WatchGrant(hostID: route.hostID, endpoint: route.endpoint)
+        #expect(throws: (any Error).self) { try other.open(first.body) }
+        #expect(throws: (any Error).self) { try route.open(first.body, now: .now.addingTimeInterval(120)) }
+        #expect(!WatchGrant.validEndpoint(URL(string: "http://desk.example/watch/v1")!))
+        #expect(!WatchGrant.validEndpoint(URL(string: "https://user@desk.example/watch/v1")!))
+    }
+}
+#endif

@@ -1384,6 +1384,11 @@ struct GrafttyApp: App {
 
         let makeTailcatStreamServer: (@Sendable () async -> DirectSSHHostServer)?
         if let hostKey = services.hostKey() {
+            if let address = ProcessInfo.processInfo.environment["GRAFTTY_WATCH_URL"] {
+                let platform = SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services)
+                services.watchService = await WatchService.configured(address: address, peers: services.trustedPeerStore,
+                    rows: buildWorktreePanesSnapshot, platform: platform)
+            }
             makeTailcatStreamServer = Self.makeHostStreamServerFactory(
                 hostKey: hostKey,
                 appState: appStateBinding,

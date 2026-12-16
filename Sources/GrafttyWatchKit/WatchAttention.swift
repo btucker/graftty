@@ -56,6 +56,8 @@ public struct WatchAttentionSnapshot: Codable, Sendable, Equatable {
     /// Optional for snapshots saved by an earlier phone companion.
     public var terminals: [WatchTerminalTarget]?
     public var omittedTerminalCount: Int?
+    /// Non-secret IDs allow the phone to withdraw a grant even if the Mac is offline.
+    public var directGrants: [String: UUID]?
 
     public init(cards: [WatchAttentionCard] = [], updatedAt: Date = .distantPast, isEnabled: Bool = true,
                 unavailableHosts: [String] = [], omittedCount: Int = 0, terminals: [WatchTerminalTarget] = [], omittedTerminalCount: Int = 0) {
