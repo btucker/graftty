@@ -1133,6 +1133,7 @@ private final class FakePaneControl {
 
 @MainActor
 private final class FakeViewerModel: RemoteWorktreeViewerModel {
+    func pairedKind(for remote: RemoteMac) -> RemoteDeviceKind? { nil }
     @Published var savedRemoteMacs: [RemoteMac]
     var savedRemoteMacsChanges: AnyPublisher<[RemoteMac], Never> { $savedRemoteMacs.eraseToAnyPublisher() }
     var worktreePanesByRemote: [RemoteMacIdentity: [WorktreePanes]] = [:]

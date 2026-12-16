@@ -8,6 +8,7 @@ import GrafttyRemoteClient
 /// Remote-host operations needed by the viewer.
 @MainActor
 protocol RemoteWorktreeViewerModel: AnyObject {
+    func pairedKind(for remote: RemoteMac) -> RemoteDeviceKind?
     var savedRemoteMacs: [RemoteMac] { get }
     /// Emits the current list on subscription and the new list on every change.
     var savedRemoteMacsChanges: AnyPublisher<[RemoteMac], Never> { get }
@@ -926,6 +927,7 @@ final class RemoteWorktreeViewerController: ObservableObject {
                         displayClientID: displayClientID,
                         initialVisibility: initialVisibility,
                         onBackendCreated: { [weak controller = self] backend in
+                            backend.isLinuxHost = controller?.model.pairedKind(for: remoteMac) == .linux
                             controller?.remoteBackends[terminalID] = WeakRemoteBackend(backend)
                         },
                         onUnexpectedClose: { [weak controller = self] in
@@ -1590,6 +1592,17 @@ extension TerminalManager: RemoteWorktreeViewerSurfaces {
         }
         onBackendCreated(backend)
         if let view = handle(for: terminalID)?.view as? SurfaceNSView {
+            view.remoteImagePaste = { [weak backend, weak view] in
+                backend?.pasteClipboardImage(from: .general, canPaste: { [weak view] in
+                    view?.surface != nil && view?.isReadonly == false
+                }) { [weak view] message in
+                    guard let window = view?.window else { return }
+                    let alert = NSAlert()
+                    alert.messageText = "Image paste failed"
+                    alert.informativeText = message
+                    alert.beginSheetModal(for: window)
+                } ?? false
+            }
             view.configureAgentCompletion(currentWorktreePath: worktreePath, loader: agentCompletions)
         }
         return true

@@ -2044,6 +2044,32 @@ struct SessionClientTests {
         }
     }
 
+    @Test("@spec IOS-11.40: When mobile pastes a clipboard image into a Linux pane, the application shall upload a named PNG only if the pane advertises file uploads, even when an older runner advertises a clipboard.", arguments: [false, true], [false, true])
+    func linuxImageUsesFileUpload(files: Bool, clipboard: Bool) async throws {
+        let ws = FakeWS()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        client.isLinuxHost = true
+        client.start()
+        defer { client.stop() }
+        try await confirmOwner(client, ws: ws)
+        if clipboard { client.handleTextFrame(WebControlEnvelope.imagePaste(.available).encoded()) }
+        if files { client.handleTextFrame(WebControlEnvelope.imagePaste(.fileAvailable).encoded()) }
+        let board = try #require(UIPasteboard(name: .init(UUID().uuidString), create: true))
+        defer { UIPasteboard.remove(withName: board.name) }
+        board.image = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { context in
+            context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        client.sendControlByte(0x16, pasteboard: board)
+        if files {
+            try await waitUntil("image committed as file") { imageCommitID(ws) != nil }
+            #expect(uploadBegins(ws).first?.fileName == "clipboard.png")
+        } else {
+            #expect(client.imagePasteError != nil)
+            #expect(uploadBegins(ws).isEmpty)
+        }
+        #expect(binaryFrames(ws).isEmpty)
+    }
+
     private func stagedFiles(_ contents: [String: Data]) throws -> [URL] {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("file-paste-\(UUID().uuidString)", isDirectory: true)
@@ -2301,7 +2327,7 @@ struct SessionClientTests {
     }
 
     @Test("""
-    @spec IOS-11.20: If a host does not advertise image paste support, then the mobile application shall explain that the host needs an update and shall not send the image or Ctrl+V.
+    @spec IOS-11.20: If a host lacks the required paste capability (file upload on Linux or clipboard image paste on Mac), then the mobile application shall explain the requirement and shall not send the image or Ctrl+V.
     """)
     func imagePasteRequiresHostSupport() async throws {
         let ws = FakeWS()

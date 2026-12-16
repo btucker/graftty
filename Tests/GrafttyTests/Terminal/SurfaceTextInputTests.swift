@@ -7,6 +7,21 @@ import GrafttyProtocol
 
 @MainActor
 struct SurfaceTextInputTests {
+    @Test("@spec TERM-10.2: When the user presses Ctrl+V in a remote Linux terminal on Mac, the application shall consume the press, repeats and release for a clipboard image and preserve normal key handling otherwise.", arguments: [false, true])
+    func remoteImageShortcut(hasImage: Bool) throws {
+        let fixture = TextInputFixture()
+        var attempts = 0
+        fixture.view.remoteImagePaste = { attempts += 1; return hasImage }
+        fixture.view.keyDown(with: try fixture.keyEvent(9, text: "v", modifiers: .control))
+        fixture.view.keyDown(with: try fixture.keyEvent(9, text: "v", modifiers: .control, repeatKey: true))
+        fixture.view.keyUp(with: try fixture.keyEvent(9, text: "v", type: .keyUp))
+        #expect(attempts == 1)
+        #expect(fixture.keyCodes == (hasImage ? [] : [9, 9, 9]))
+        fixture.view.keyDown(with: try fixture.keyEvent(9, text: "v", modifiers: [.shift, .control]))
+        #expect(attempts == 1)
+        #expect(fixture.keyCodes.last == 9)
+    }
+
     @Test("@spec KEY-1.6: When macOS supplies provisional text to a terminal, the application shall expose an AppKit text input client that retains composition separately from terminal input.")
     func nativeTextInputClient() throws {
         _ = NSApplication.shared

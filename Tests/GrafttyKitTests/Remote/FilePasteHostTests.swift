@@ -4,6 +4,25 @@ import GrafttyProtocol
 @testable import GrafttyKit
 
 struct FilePasteHostTests {
+    @Test("Both terminal streams advertise a clipboard only on Mac and file uploads only for shared paths", arguments: [false, true])
+    func pasteCapabilities(shared: Bool) {
+        let root = FileManager.default.temporaryDirectory
+        var spawn = ZmxSpawnConfiguration(sessionName: "test", argv: [], env: [:],
+            workingDirectory: root, shellReadySignalAvailable: false)
+        spawn.sharesHostFileSystem = shared
+        let config = ZmxAttachEngine.Config(zmxExecutable: root.appendingPathComponent("zmx"),
+            zmxDir: root, sessionName: "test", spawnConfiguration: spawn)
+        let streams: [any TerminalIO] = [ZmxAttachEngine(config: config), PagedZmxAttachEngine(config: config)]
+        for stream in streams {
+            #if os(macOS)
+            #expect(stream.usesHostClipboard)
+            #else
+            #expect(!stream.usesHostClipboard)
+            #endif
+            #expect(stream.sharesHostFileSystem == shared)
+        }
+    }
+
     final class Recorder: @unchecked Sendable {
         private let lock = NSLock()
         private var events: [String] = []
