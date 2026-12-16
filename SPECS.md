@@ -3532,6 +3532,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WATCH-1.12** While the watch is inactive, dimmed, disconnected or within 15 seconds of a successful inbox refresh, the application shall suppress automatic refreshes without delaying manual requests.
 
+**WATCH-1.13** When the phone reconnects while an inbox refresh is pending, the watch shall wait for that request and retry once if it fails and the view is still active.
+
 ### WATCH-2.x — iPhone relay
 
 **WATCH-2.1** When a paired iPhone projects a worktree's stopped question for Apple Watch, the application shall include its context and choices and preserve the host-validated occurrence and asking pane for replies.

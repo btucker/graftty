@@ -9,6 +9,7 @@ final class WatchPhoneConnection: NSObject, WCSessionDelegate {
     private var session: WCSession?
     private(set) var isReachable = false
     private var activationFinished = false
+    @ObservationIgnored private var lastContext: Data?
     @ObservationIgnored private var backgroundWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
 
     override init() {
@@ -70,12 +71,19 @@ final class WatchPhoneConnection: NSObject, WCSessionDelegate {
             }
         }
         guard !Task.isCancelled, session.activationState == .activated, !session.hasContentPending else { return }
-        if let bytes = session.receivedApplicationContext["snapshot"] as? Data,
-           let snapshot = try? JSONDecoder().decode(WatchAttentionSnapshot.self, from: bytes) { receive(snapshot) }
+        receiveContext(session.receivedApplicationContext["snapshot"] as? Data)
     }
 
     func answer(_ card: WatchAttentionCard, text: String) async {
         await inbox.answer(card, text: text, using: send)
+    }
+
+    // Activation, the delegate and background completion may all deliver the same bytes.
+    private func receiveContext(_ bytes: Data?) {
+        guard let bytes, bytes != lastContext,
+              let snapshot = try? JSONDecoder().decode(WatchAttentionSnapshot.self, from: bytes) else { return }
+        lastContext = bytes
+        receive(snapshot)
     }
 
     private func receive(_ snapshot: WatchAttentionSnapshot) {
@@ -115,9 +123,7 @@ final class WatchPhoneConnection: NSObject, WCSessionDelegate {
             self.activationFinished = true
             self.isReachable = activationState == .activated && session.isReachable
             for waiter in self.backgroundWaiters.values { waiter.yield() }
-            if let bytes, let snapshot = try? JSONDecoder().decode(WatchAttentionSnapshot.self, from: bytes) {
-                self.receive(snapshot)
-            }
+            self.receiveContext(bytes)
         }
     }
 
@@ -128,9 +134,8 @@ final class WatchPhoneConnection: NSObject, WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
-        guard let bytes = applicationContext["snapshot"] as? Data,
-              let snapshot = try? JSONDecoder().decode(WatchAttentionSnapshot.self, from: bytes) else { return }
-        Task { @MainActor in self.receive(snapshot) }
+        let bytes = applicationContext["snapshot"] as? Data
+        Task { @MainActor in self.receiveContext(bytes) }
     }
 }
 

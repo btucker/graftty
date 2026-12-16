@@ -115,7 +115,8 @@ struct WatchTerminalView: View {
                 }
                 Button("Refresh now") {
                     showsOptions = false
-                    Task { await model.refresh(using: connection.send) }
+                    // Dismissing options restarts the loop with an immediate read.
+                    if !updatesActive { Task { await model.refresh(using: connection.send) } }
                 }
                 Button("Done") { showsOptions = false }
             }

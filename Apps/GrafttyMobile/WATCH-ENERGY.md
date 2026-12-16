@@ -56,7 +56,7 @@ excluding, 60 seconds. Immediate responses remove network latency. The
 reduced-luminance case deliberately holds the scene active to isolate the
 display check. A wrist drop that also makes the scene inactive already
 stopped the old loop. Background cancellation and two simultaneous waiters
-also completed. Run `scripts/swiftpm test -j 1 --filter GrafttyWatchKitTests`
+also completed. Run `scripts/swiftpm test -j 1 --test-product GrafttyWatchKitTests --filter GrafttyWatchKitTests`
 for the model regressions, including the refresh boundary, failure recovery,
 in-flight guards, unchanged frames and response validation.
 

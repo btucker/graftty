@@ -60,6 +60,30 @@ struct WatchActivityTests {
         #expect(inbox.error == nil)
     }
 
+    @Test("@spec WATCH-1.13: When the phone reconnects while an inbox refresh is pending, the watch shall wait for that request and retry once if it fails and the view is still active.", arguments: [true, false])
+    func reconnectDuringRefresh(succeeds: Bool) async throws {
+        let inbox = WatchInboxModel()
+        let active = WatchActivity(active: true, dimmed: false, reachable: true)
+        var pending: CheckedContinuation<WatchResponse, Never>?
+        let first = Task {
+            await inbox.refreshIfNeeded(activity: active) { _ in
+                await withCheckedContinuation { pending = $0 }
+            }
+        }
+        while pending == nil { await Task.yield() }
+        let reply = try #require(pending)
+        first.cancel() // The underlying WatchConnectivity exchange still completes.
+        Task { reply.resume(returning: succeeds ? .snapshot(.init(updatedAt: .now)) : .failure("Offline")) }
+        var retries = 0
+        await inbox.refreshIfNeeded(activity: active) { _ in
+            retries += 1
+            return .snapshot(.init(updatedAt: .now))
+        }
+        await first.value
+        #expect(retries == (succeeds ? 0 : 1))
+        #expect(inbox.error == nil)
+    }
+
     @Test("@spec WATCH-2.10: When the iPhone session activates, the application shall publish a missing or changed watch snapshot and skip an equivalent application context.")
     func activation() throws {
         let previous = WatchAttentionSnapshot(updatedAt: .now)
@@ -71,6 +95,20 @@ struct WatchActivityTests {
         snapshot.isEnabled = false
         #expect(snapshot.needsPush(over: context))
         #expect(!snapshot.needsPush(over: try snapshot.encodedForTransfer()))
+    }
+
+    @Test("Activation compares oversized snapshots against the data that fits on the watch")
+    func boundedActivation() throws {
+        let pane = WatchTerminalTarget(hostID: UUID(), worktreeID: "/watch", paneID: "agent",
+                                       project: "Graftty", worktree: "watch", host: "Mac", title: "Shell")
+        var large = pane
+        large.paneID = "large"
+        large.title = String(repeating: "x", count: 50_000)
+        var snapshot = WatchAttentionSnapshot(updatedAt: .now, terminals: [pane, large])
+        let context = try snapshot.encodedForTransfer()
+        #expect(!snapshot.needsPush(over: context))
+        snapshot.unavailableHosts = ["Mac"]
+        #expect(snapshot.needsPush(over: context))
     }
 
     @Test("@spec WATCH-3.7: While an interactive watch terminal is visible and connected, the application shall poll changing output every three seconds after completion, slow down on repeated output or failures and resume normal polling when output changes.")
