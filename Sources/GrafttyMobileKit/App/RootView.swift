@@ -20,6 +20,7 @@ public struct RootView: View {
     @State private var contextWorktreeError: String?
     @Environment(\.scenePhase) private var scenePhase
     @State private var iPadAppState = MobileAppModel()
+    @State private var decisionStore = WorktreeDecisionStore()
     @State private var inputRequestDismissals = WorkspaceInputRequestDismissals()
     @State private var retainedPanes = RetainedPaneClientPool<RetainedMobilePane>()
     @State private var notificationPaneActivation = MobileNotificationPaneActivation()
@@ -114,6 +115,7 @@ public struct RootView: View {
         }
         .environment(\.biometricGate, gate)
         .environment(inputRequestDismissals)
+        .environment(decisionStore)
         .environment(\.retainedMobilePanes, retainedPanes)
         .environment(\.remoteConnectionCoordinator, coordinator)
         .environment(\.projectIconCache, projectIconCache)
@@ -820,6 +822,8 @@ struct SessionStep: Hashable {
     /// Retain the originating picker even when a search opens another project.
     let worktreeProject: SidebarProject?
     let takesControl: Bool
+    /// Switching agents replaces the destination but continues the current worktree visit.
+    let continuesWorktreeVisit: Bool
 
     // Replacing a NavigationPath destination can reuse its SwiftUI state.
     // Keep the mounted client scoped to the same identity as retained panes.
@@ -831,7 +835,8 @@ struct SessionStep: Hashable {
         sessionName: String,
         title: String,
         worktreeProject: SidebarProject? = nil,
-        takesControl: Bool = false
+        takesControl: Bool = false,
+        continuesWorktreeVisit: Bool = false
     ) {
         self.host = host
         self.worktreePath = worktreePath
@@ -839,6 +844,7 @@ struct SessionStep: Hashable {
         self.title = title
         self.worktreeProject = worktreeProject
         self.takesControl = takesControl
+        self.continuesWorktreeVisit = continuesWorktreeVisit
     }
 
     func worktreePickerPath(showsProjectRail: Bool) -> NavigationPath {

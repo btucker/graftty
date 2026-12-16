@@ -69,12 +69,14 @@ public struct WorktreeContextUpdate: Codable, Sendable, Hashable {
         public var options: [AttentionRecap.Option]?
         /// Files the question is about, shown beside it (CONTEXT-109).
         public var files: [String]?
+        public var illustration: AttentionRecap.Illustration?
 
         public init(kind: Kind, question: String? = nil, message: String? = nil,
                     background: String? = nil, options: [AttentionRecap.Option]? = nil,
-                    files: [String]? = nil) {
+                    files: [String]? = nil, illustration: AttentionRecap.Illustration? = nil) {
             self.kind = kind; self.question = question; self.message = message
             self.background = background; self.options = options; self.files = files
+            self.illustration = illustration
         }
     }
 
@@ -119,7 +121,7 @@ public struct WorktreeContextUpdate: Codable, Sendable, Hashable {
                 guard request.question != nil, request.message == nil else { return false }
             case .notice:
                 guard let message = request.message, request.question == nil,
-                      request.options == nil, request.background == nil, request.files == nil,
+                      request.options == nil, request.background == nil, request.files == nil, request.illustration == nil,
                       !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                       message.count <= 300,
                       !message.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return false }
@@ -139,6 +141,7 @@ public struct WorktreeContextUpdate: Codable, Sendable, Hashable {
         validation.catchUp = attention?.background
         validation.options = attention?.options
         validation.files = attention?.files
+        validation.illustration = attention?.illustration
         validation.icon = icon
         validation.iconDescription = iconDescription
         return validation.isValid
@@ -159,6 +162,7 @@ public extension AttentionRecap {
         catchUp = update.attention?.background
         options = update.attention?.options
         files = update.attention?.files
+        illustration = update.attention?.illustration
         icon = update.icon
         iconDescription = update.iconDescription
     }

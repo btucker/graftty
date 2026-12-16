@@ -225,6 +225,7 @@ public struct WorkspaceInputRequest: View {
     @Environment(WorkspaceInputRequestDismissals.self) private var workspaceDismissals: WorkspaceInputRequestDismissals?
     @State private var locallyDismissedRequest: WorkspaceInputRequestDismissals.Request?
     @State private var reservedHeight: CGFloat = 0
+    @Environment(WorktreeDecisionPresentation.self) private var decision: WorktreeDecisionPresentation?
     @State private var showsQuestion = false
 
     #if os(macOS)
@@ -279,11 +280,15 @@ public struct WorkspaceInputRequest: View {
                         dismiss: @escaping () -> Void) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "hand.raised").foregroundStyle(.orange).accessibilityHidden(true)
-            Button(question) { showsQuestion = true }
+            Button(question) {
+                if context.questionIsStoppedTurn, let decision { decision.show() }
+                else { showsQuestion = true }
+            }
                 .font(.callout).lineLimit(1)
                 .buttonStyle(.plain)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(question)
+                .accessibilityIdentifier("worktree.decision.open")
                 .popover(isPresented: $showsQuestion) {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {

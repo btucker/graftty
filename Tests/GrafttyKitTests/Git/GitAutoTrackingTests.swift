@@ -154,7 +154,7 @@ struct GitAutoTrackingTests {
                 executor.stub(command: "git", args: ["diff", "--shortstat", "--no-ext-diff", "--no-textconv", "\(base)...\(head)", "--"],
                               output: .init(stdout: "2 files changed, 20 insertions(+), 5 deletions(-)\n", stderr: "", exitCode: 0))
             }
-            executor.stub(command: "git", args: ["-c", "core.quotePath=true", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"], output: .init(stdout: "# branch.oid \(head)\n", stderr: "", exitCode: 0))
+            executor.stub(command: "git", args: expectedWorktreeStatusArguments, output: .init(stdout: "# branch.oid \(head)\n", stderr: "", exitCode: 0))
             let compute = WorktreeStatsStore.makeDefaultCompute(executor: executor, useLocalDefault: local,
                                                                fallbackDefaultBranch: "feature-at-add-time")
             let result = await compute("/repo/role", "/repo", branch, nil)
@@ -187,7 +187,7 @@ struct GitAutoTrackingTests {
                       output: .init(stdout: "1\t1\n", stderr: "", exitCode: 0))
         executor.stub(command: "git", args: ["diff", "--shortstat", "--no-ext-diff", "--no-textconv", "\(base)...\(head)", "--"],
                       output: .init(stdout: "", stderr: "", exitCode: 0))
-        executor.stub(command: "git", args: ["-c", "core.quotePath=true", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"], output: .init(stdout: "# branch.oid \(head)\n", stderr: "", exitCode: 0))
+        executor.stub(command: "git", args: expectedWorktreeStatusArguments, output: .init(stdout: "# branch.oid \(head)\n", stderr: "", exitCode: 0))
         let compute = WorktreeStatsStore.makeDefaultCompute(executor: executor, useLocalDefault: true,
                                                            fallbackDefaultBranch: "feature")
         let beforeOrigin = await compute("/repo/role", "/repo", "role", nil)
@@ -333,7 +333,8 @@ struct GitAutoTrackingTests {
           arguments: [
             CLIOutput(stdout: "CONFLICT (content): Merge conflict in file.txt\n", stderr: "warning: test\n", exitCode: 1),
             CLIOutput(stdout: "", stderr: "error: Your local changes would be overwritten by merge\n", exitCode: 2),
-            CLIOutput(stdout: "", stderr: "", exitCode: 128)
+            CLIOutput(stdout: "", stderr: "", exitCode: 128),
+            CLIOutput(stdout: "", stderr: "error: Unable to create '/repo/.git/worktrees/role/index.lock': File exists.\nfatal: Unable to write index.", exitCode: 128)
           ])
     func failedMergeHandsOffToLinkedWorktree(output: CLIOutput) async throws {
         let fixture = Fixture()
@@ -604,9 +605,7 @@ struct GitAutoTrackingTests {
         #expect(!executor.invocations.contains { $0.args.first == "pull" })
     }
 
-    @Test func linkedCheckoutUsesItsOwnIndexLock() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
+    private func lockedLinkedCheckout(in root: URL) throws -> (checkout: URL, lock: URL) {
         let checkout = root.appendingPathComponent("checkout")
         let metadata = root.appendingPathComponent("common/worktrees/checkout")
         try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true)
@@ -615,6 +614,13 @@ struct GitAutoTrackingTests {
         try Data("../..\n".utf8).write(to: metadata.appendingPathComponent("commondir"))
         let lock = metadata.appendingPathComponent("index.lock")
         try Data("owner".utf8).write(to: lock)
+        return (checkout, lock)
+    }
+
+    @Test func linkedCheckoutUsesItsOwnIndexLock() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (checkout, lock) = try lockedLinkedCheckout(in: root)
         let fake = FakeCLIExecutor()
         stubNoPendingOperation(fake)
         fake.stub(command: "git", args: ["branch", "--show-current"], output: .init(stdout: "main", stderr: "", exitCode: 0))
@@ -625,6 +631,91 @@ struct GitAutoTrackingTests {
         #expect(failure?.detail.contains("index.lock") == true)
         #expect(!fake.invocations.contains { $0.args.starts(with: ["stash", "push"]) || $0.args.first == "pull" })
         #expect(try Data(contentsOf: lock) == Data("owner".utf8))
+    }
+
+    enum MergeLockOutcome: CaseIterable, Sendable { case released, locked, branchSwitch, pendingMerge }
+
+    @Test("@spec GIT-6.20: If a linked worktree’s index is locked before an Auto-Track Default Branch merge, then the application shall wait briefly within the command deadline, report a persistent lock without removing it or starting a merge, skip the attempt if the branch changed during the wait, and defer merging while a merge, cherry-pick, or revert remains pending.",
+          arguments: MergeLockOutcome.allCases)
+    func linkedMergeWaitsForIndex(outcome: MergeLockOutcome) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (checkout, lock) = try lockedLinkedCheckout(in: root)
+        let pending = lock.deletingLastPathComponent().appendingPathComponent("MERGE_HEAD")
+        let fake = FakeCLIExecutor()
+        let branch = ["branch", "--show-current"]
+        let merge = ["merge", "--no-edit", "--", "refs/heads/main"]
+        fake.stub(command: "git", args: branch, output: .init(stdout: "role", stderr: "", exitCode: 0))
+        fake.stub(command: "git", args: merge, output: .init(stdout: "", stderr: "", exitCode: 0))
+        var role = WorktreeEntry(path: checkout.path, branch: "role")
+        role.isPinned = true
+        role.autoTrackEnabled = true
+        let repo = RepoEntry(path: root.path, displayName: "Repo", worktrees: [role])
+        let tracker = GitAutoTracking(readSnapshot: { _ in
+            .init(branch: "main", localCommit: "local", remoteCommit: nil)
+        }, perform: { operation in
+            try await GitAutoTracking.perform(operation, using: fake, sleepForIndex: { duration in
+                switch outcome {
+                case .locked: return try await Task.sleep(for: duration)
+                case .branchSwitch:
+                    fake.stub(command: "git", args: branch, output: .init(stdout: "other", stderr: "", exitCode: 0))
+                case .pendingMerge:
+                    try Data("pending".utf8).write(to: pending)
+                case .released: break
+                }
+                try FileManager.default.removeItem(at: lock)
+            })
+        })
+        var recorded: [String] = []
+        var handoffs: [GitAutoTracking.Handoff] = []
+        func refresh() async {
+            await tracker.refresh(repoPath: root.path, getRepo: { repo },
+                                  recordAttempt: { _, target in recorded.append(target.commit) },
+                                  onAttempt: { _ in }, onHandoff: { handoffs.append($0) })
+        }
+        await refresh()
+        #expect(fake.invocations.filter { $0.args == merge }.count == (outcome == .released ? 1 : 0))
+        if outcome == .locked {
+            await refresh()
+            #expect(try Data(contentsOf: lock) == Data("owner".utf8))
+            #expect(handoffs.count == 1)
+            #expect(handoffs.first?.detail.contains("git merge did not start because index.lock") == true)
+        } else {
+            #expect(!FileManager.default.fileExists(atPath: lock.path))
+            if outcome != .released {
+                if outcome == .pendingMerge {
+                    await refresh()
+                    #expect(!fake.invocations.contains { $0.args == merge })
+                    try FileManager.default.removeItem(at: pending)
+                }
+                #expect(recorded.isEmpty)
+                fake.stub(command: "git", args: branch, output: .init(stdout: "role", stderr: "", exitCode: 0))
+                await refresh()
+                #expect(fake.invocations.filter { $0.args == merge }.count == 1)
+            }
+            #expect(handoffs.isEmpty)
+        }
+        #expect(recorded == ["local"])
+    }
+
+    @Test(arguments: ["CHERRY_PICK_HEAD", "REVERT_HEAD"])
+    func linkedMergeDefersForReftableOperation(head: String) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (checkout, lock) = try lockedLinkedCheckout(in: root)
+        try FileManager.default.removeItem(at: lock)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("common/reftable"),
+                                                withIntermediateDirectories: true)
+        let fake = FakeCLIExecutor()
+        stubNoPendingOperation(fake)
+        fake.stub(command: "git", args: ["branch", "--show-current"], output: .init(stdout: "role", stderr: "", exitCode: 0))
+        fake.stub(command: "git", args: ["rev-parse", "-q", "--verify", head],
+                  output: .init(stdout: "pending", stderr: "", exitCode: 0))
+        fake.stub(command: "git", args: ["merge", "--no-edit", "--", "refs/heads/main"],
+                  output: .init(stdout: "", stderr: "", exitCode: 0))
+        let attempted = try await GitAutoTracking.perform(.merge(path: checkout.path, branch: "main"), using: fake)
+        #expect(!attempted)
+        #expect(!fake.invocations.contains { $0.args.first == "merge" })
     }
 
     /// Simulate another Git command taking the lock between two steps.

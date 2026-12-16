@@ -810,6 +810,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-10.1** When the user drops one or more file URLs onto a terminal pane, the application shall insert each file's POSIX path at the cursor position. Paths that contain shell-special characters shall be POSIX-single-quoted (internal `'` rendered as `'\''`) so the inserted text can be passed unchanged to bash/zsh; paths made entirely of shell-safe characters shall be inserted verbatim. Multiple paths shall be joined with a single space, matching how Ghostty.app, Terminal.app, and iTerm2 render multi-file drops.
 
+**TERM-10.2** When the user presses Ctrl+V in a remote Linux terminal on Mac, the application shall consume the press, repeats and release for a clipboard image and preserve normal key handling otherwise.
+
+**TERM-10.3** When a Mac uploads a clipboard image to a Linux pane, the application shall send a named PNG through file upload and release queued input only after the matching host confirmation.
+
 ### TERM-11.x
 
 **TERM-11.1** When pane layout settles and no remote client is attached to the zmx session, the application shall resize the zmx PTY to the current libghostty grid size without waiting for user input.
@@ -1323,6 +1327,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **GIT-6.18** If the checkout changes branch or starts a pending Git operation during an index lock wait before a pull and no changes were stashed, then Auto-Track Remote shall skip the checkout without a handoff, notice or recorded attempt and retry the same target when eligible.
 
 **GIT-6.19** If an index lock prevents stash restoration from starting, then Auto-Track Remote shall report the stash as unapplied and include the lock diagnostic and the command to apply that commit.
+
+**GIT-6.20** If a linked worktree’s index is locked before an Auto-Track Default Branch merge, then the application shall wait briefly within the command deadline, report a persistent lock without removing it or starting a merge, skip the attempt if the branch changed during the wait, and defer merging while a merge, cherry-pick, or revert remains pending.
 
 ## ATTN — Attention Notification System
 
@@ -1901,6 +1907,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **DIVERGE-4.16** When RemoteBranchStore already holds a fresh ref snapshot captured at or after the repository's last invalidation, WorktreeStatsStore and GitAutoTracking shall reuse it without spawning a duplicate ref scan; when refs are invalidated or a shared scan fails transiently, WorktreeStatsStore shall run a fresh scan or preserve last-known stats without resurrecting a cleared repository.
 
 **DIVERGE-4.17** When determining whether a normal, linked, or bare repository is shallow, the application shall inspect its common Git directory's shallow file without spawning Git and shall immediately reflect shallow, deepen, and unshallow transitions.
+
+**DIVERGE-4.18** When polling worktree status and uncommitted line counts, the application shall leave the Git index unchanged so polling does not compete with a merge for its lock.
 
 ## TECH — Technology Constraints
 
@@ -3122,7 +3130,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-11.19** When the user pastes an image to a capable host, the mobile application shall send image control frames, show upload progress until the host replies, and shall not inject image bytes or Ctrl+V into the PTY itself.
 
-**IOS-11.20** If a host does not advertise image paste support, then the mobile application shall explain that the host needs an update and shall not send the image or Ctrl+V.
+**IOS-11.20** If a host lacks the required paste capability (file upload on Linux or clipboard image paste on Mac), then the mobile application shall explain the requirement and shall not send the image or Ctrl+V.
 
 **IOS-11.21** When the user sends Ctrl+V with an image on the mobile clipboard, the application shall upload that image; if the clipboard has no image, then Ctrl+V shall retain its terminal control-byte behavior.
 
@@ -3161,6 +3169,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-11.38** While file and image uploads are in flight, the host shall reserve their declared byte counts against one shared budget until the corresponding buffers are released.
 
 **IOS-11.39** When sending or receiving a paste chunk, the application shall use a typed JSON envelope compatible with the existing file and image upload format.
+
+**IOS-11.40** When mobile pastes a clipboard image into a Linux pane, the application shall upload a named PNG only if the pane advertises file uploads, even when an older runner advertises a clipboard.
 
 ### IOS-12.x
 
@@ -4028,6 +4038,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-2.37** While a paired host has saved wake details but no live report, the application shall label its cached projects and worktrees as not connected without inferring that the host is asleep, and retain their reconnect actions.
 
+**REMOTE-2.38** While mobile observes a paired host that cannot connect, the application shall retry failed dials with a per-host cooldown that doubles from one second to two minutes, resets on success and permits immediate user retries.
+
 ### REMOTE-3.x — Revocation
 
 **REMOTE-3.1** If a trusted peer is revoked on the host, then all active secure channels from that peer shall close and future attach requests from that peer shall be rejected.
@@ -4261,6 +4273,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-12.21** If a saved Mac's fingerprint differs from its current pin, then the application shall report a host-key mismatch that requires pairing before any Tailcat or direct SSH connect.
 
 **REMOTE-12.22** When a cached Mac connection's pane feed is replaced while its transport state is being read, the registry shall use the current pane environment when returning the connection or tearing it down.
+
+**REMOTE-12.23** When the Mac launches, a saved remote host disconnects unexpectedly or a connection attempt fails, the application shall connect to each affected host independently without waking it, doubling the delay from one second up to two minutes until connected, explicitly disconnected, removed or needing pairing.
 
 ### REMOTE-13.x
 
@@ -5844,7 +5858,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.34** When a valid recap newer than the worktree's brief carries a drawing for a linked worktree, the application shall adopt it if the worktree has none, replace it only for a purpose change or a one-time redraw, keep its assigned hue across redraws, and ignore drawings for the home checkout.
 
-**AGENT-3.35** When the application records a recap that carried a drawing, it shall store and broadcast that recap without the drawing.
+**AGENT-3.35** When the application records a recap that carried a worktree icon, it shall store and broadcast that recap without the icon SVG.
 
 **AGENT-3.36** When the application renders agent recap guidance, it shall explain the optional worktree drawing, varied compositions, its palette tokens and the redraw rule while retaining assigned identity between updates.
 
@@ -6782,11 +6796,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-61.x
 
-**CONTEXT-61** While an agent has stopped with a question, Context on Mac and mobile shall end with the question under a Waiting for you label, one row per reported option showing its cost and marking the suggested one, a Why this is being asked disclosure for the catch-up, and a reply field, and shall offer only Answer in the agent's terminal for a prompt the harness owns or when the host cannot be answered from here.
+**CONTEXT-61** While an agent has stopped with a question, Context on Mac and mobile shall end with the question under a Waiting for you label, one row per reported option showing its cost and marking the suggested one, the reason inline before the choices, and an editable reply below them, and shall offer only Answer in the agent's terminal for a prompt the harness owns or when the host cannot be answered from here.
 
 ### CONTEXT-62.x
 
-**CONTEXT-62** When the user picks an option or sends a reply in Context, the application shall send it to the asking agent, disable the question while sending, show Sent until the question changes, and show the host's message and re-enable on failure.
+**CONTEXT-62** When the user confirms a selected option or a typed reply with Send in Context, the application shall send it to the asking agent, disable the question while sending, show Sent until the question changes, and show the host's message and re-enable on failure.
 
 ### CONTEXT-64.x
 
@@ -6995,6 +7009,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-119.x
 
 **CONTEXT-119** When this agent changes files or completes an assignment, the application shall require a report for that turn without prompting peers or later conversations.
+
+### CONTEXT-120.x
+
+**CONTEXT-120** When an agent illustrates a question, the application shall carry its validated drawing and text alternative with the live ask only.
+
+### CONTEXT-121.x
+
+**CONTEXT-121** When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision by default, allow hiding and reopening it over the terminal without clearing it, and leave new arrivals in the banner during the same visit.
+
+### CONTEXT-122.x
+
+**CONTEXT-122** While a question is pending, the application shall preserve the user's draft across option changes and visits to the terminal, share it with the agent card, and keep it separate from other questions.
 
 ## MEM — MEM
 

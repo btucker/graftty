@@ -1,6 +1,11 @@
 import Foundation
 import GrafttyTestSupport
 
+/// Expected argv for the background worktree status poll.
+let expectedWorktreeStatusArguments = [
+    "-c", "core.quotePath=true", "--no-optional-locks", "status", "--porcelain=v2", "--branch", "--no-ahead-behind",
+]
+
 /// Shared fixture helpers for integration tests that need a real git
 /// worktree + a bare "origin" remote on disk. Test files that reference
 /// these get them for free at file scope — no @Suite-local reimpls.

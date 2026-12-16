@@ -62,6 +62,8 @@ public final class SessionClient {
     /// What the upload in progress is, for the messages about it.
     private var imagePasteNoun: String { imagePasteIsFile ? "File" : "Image" }
     public var imagePasteError: String?
+    // Older Linux runners advertised a clipboard they could not write.
+    var isLinuxHost = false
     private var supportsImagePaste = false
     private var supportsFilePaste = false
     /// Files waiting their turn after the upload in progress (IOS-11.34).
@@ -1322,8 +1324,10 @@ public final class SessionClient {
 
     private func canStartImagePaste() -> Bool {
         guard role != .preview, !stopped, imagePasteID == nil else { return false }
-        guard supportsImagePaste else {
-            imagePasteError = "Image paste requires an updated Graftty host running this pane locally."
+        guard isLinuxHost ? supportsFilePaste : supportsImagePaste else {
+            imagePasteError = isLinuxHost
+                ? "Image paste requires a Linux runner with file uploads and a pane that can read the runner’s files."
+                : "Image paste requires an updated Graftty host running this pane locally."
             return false
         }
         imagePasteError = nil
@@ -1336,6 +1340,7 @@ public final class SessionClient {
         let generation = transportGeneration
         let writeGeneration = terminalWriteGeneration
         let noun = fileName == nil ? "Image" : "File"
+        let uploadName = fileName ?? (isLinuxHost ? ImagePasteMessage.clipboardFileName : nil)
         imagePasteID = id
         imagePasteIsFile = fileName != nil
         imagePasteProgress = 0
@@ -1399,7 +1404,7 @@ public final class SessionClient {
                           self?.ownershipSnapshot?.epoch == epoch else { throw CancellationError() }
                     try await ws.send(.text(WebControlEnvelope.imagePaste(message).encoded()))
                 }
-                try await send(.begin(id: id, byteCount: data.count, fileName: fileName))
+                try await send(.begin(id: id, byteCount: data.count, fileName: uploadName))
                 for offset in stride(from: 0, to: data.count, by: ImagePasteMessage.chunkSize) {
                     let end = min(offset + ImagePasteMessage.chunkSize, data.count)
                     try await send(.chunk(id: id, offset: offset, data: data.subdata(in: offset..<end)))

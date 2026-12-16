@@ -154,7 +154,10 @@ struct RemoteMacsModelTests {
         ])
     }
 
-    private func wakeRecordingModel(gate: AsyncStream<Void>? = nil) async throws -> (RemoteMacsModel, RemoteMac, RemoteMacsModelWakeRecorder) {
+    private func wakeRecordingModel(
+        gate: AsyncStream<Void>? = nil,
+        reconnectSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async throws -> (RemoteMacsModel, RemoteMac, RemoteMacsModelWakeRecorder) {
         let store = RemoteMacStore(storeURL: try tempStoreURL())
         let remote = try remoteMac()
         try store.add(remote)
@@ -170,9 +173,109 @@ struct RemoteMacsModelTests {
             return RemoteMacConnectionRegistry.Entry(id: UUID(), identity: identity, remoteMac: remoteMac, createdAt: Date(),
                 connection: RemoteMacsModelTestConnection(), paneEnvironment: .empty)
         })
-        let model = RemoteMacsModel(store: store, connectionRegistry: registry)
+        let model = RemoteMacsModel(store: store, connectionRegistry: registry, reconnectSleep: reconnectSleep)
         await model.loadSavedRemotes()
         return (model, remote, recorder)
+    }
+
+    @Test("@spec REMOTE-12.23: When the Mac launches, a saved remote host disconnects unexpectedly or a connection attempt fails, the application shall connect to each affected host independently without waking it, doubling the delay from one second up to two minutes until connected, explicitly disconnected, removed or needing pairing.", .timeLimit(.minutes(3)))
+    func retriesDroppedHostsIndependently() async throws {
+        let store = RemoteMacStore(storeURL: try tempStoreURL())
+        let first = try remoteMac()
+        let second = try remoteMac(id: .init(value: "runner"), fingerprintByte: 0x44)
+        for host in [first, second] { try store.add(host) }
+        var dials: [RemoteMacIdentity: Int] = [:]
+        let registry = RemoteMacConnectionRegistry(wakeAwareFactory: { remote, identity, replaces, allowsWake in
+            #expect(!replaces && !allowsWake)
+            dials[identity, default: 0] += 1
+            return .init(id: UUID(), identity: identity, remoteMac: remote, createdAt: Date(),
+                         connection: RemoteMacsModelTestConnection(), paneEnvironment: .empty)
+        })
+        let model = RemoteMacsModel(store: store, connectionRegistry: registry, reconnectSleep: { _ in })
+        let a = RemoteMacIdentity(first)
+        let b = RemoteMacIdentity(second)
+        await model.connectSavedHostsAtLaunch()
+        try await waitForConnection(model, to: [a, b])
+        registry.disconnect(identity: a)
+        registry.disconnect(identity: b)
+        registry.onConnectionStateChange(a, .closed)
+        registry.onConnectionStateChange(b, .failed(reason: "lost network"))
+        try await waitForConnection(model, to: [a, b])
+        #expect(dials == [a: 2, b: 2])
+    }
+
+    @Test("Failed attempts back off to two minutes and recovery resets the next delay", .timeLimit(.minutes(3)))
+    func reconnectBackoffAndReset() async throws {
+        let store = RemoteMacStore(storeURL: try tempStoreURL())
+        let remote = try remoteMac()
+        try store.add(remote)
+        let identity = RemoteMacIdentity(remote)
+        let delays = AsyncStream<Duration>.makeStream()
+        let retries = AsyncStream<Void>.makeStream()
+        var waits = delays.stream.makeAsyncIterator()
+        var failures = 9
+        let registry = RemoteMacConnectionRegistry(wakeAwareFactory: { remote, identity, replaces, allowsWake in
+            #expect(!replaces && !allowsWake)
+            if failures > 0 {
+                failures -= 1
+                throw URLError(.cannotConnectToHost)
+            }
+            return .init(id: UUID(), identity: identity, remoteMac: remote, createdAt: Date(),
+                         connection: RemoteMacsModelTestConnection(), paneEnvironment: .empty)
+        })
+        let model = RemoteMacsModel(store: store, connectionRegistry: registry, reconnectSleep: { delay in
+            delays.continuation.yield(delay)
+            for await _ in retries.stream { break }
+        })
+        await model.loadSavedRemotes()
+        _ = try? await model.connect(to: remote)
+        for seconds in [1, 2, 4, 8, 16, 32, 64, 120, 120] {
+            try #require(await waits.next() == .seconds(seconds))
+            retries.continuation.yield()
+        }
+        try await waitForConnection(model, to: [identity])
+        registry.disconnect(identity: identity)
+        registry.onConnectionStateChange(identity, .closed)
+        try #require(await waits.next() == .seconds(1))
+        model.disconnect(identity: identity)
+        #expect(model.connectionState(for: identity) == .offline)
+    }
+
+    @Test("Manual connect and explicit disconnect cancel pending retries", .timeLimit(.minutes(3)), arguments: [true, false])
+    func cancelsPendingReconnect(manualConnect: Bool) async throws {
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        let cancelled = AsyncStream<Bool>.makeStream()
+        let (model, remote, recorder) = try await wakeRecordingModel(reconnectSleep: { _ in
+            started.continuation.yield()
+            for await _ in release.stream { break }
+            cancelled.continuation.yield(Task.isCancelled)
+        })
+        recorder.failures = [URLError(.cannotConnectToHost)]
+        let identity = RemoteMacIdentity(remote)
+        _ = try? await model.connect(to: remote)
+        var pending = started.stream.makeAsyncIterator()
+        try #require(await pending.next() != nil)
+        if manualConnect {
+            try await model.connectFromUserSelection(to: remote)
+        } else {
+            model.disconnect(identity: identity)
+        }
+        release.continuation.finish()
+        var result = cancelled.stream.makeAsyncIterator()
+        #expect(await result.next() == true)
+        #expect(recorder.dials == (manualConnect ? [false, true] : [false]))
+        #expect(model.connectionState(for: identity) == (manualConnect ? .connected : .offline))
+    }
+
+    private func waitForConnection(_ model: RemoteMacsModel, to hosts: [RemoteMacIdentity]) async throws {
+        let changes = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let subscription = model.objectWillChange.sink { changes.continuation.yield() }
+        defer { subscription.cancel() }
+        var events = changes.stream.makeAsyncIterator()
+        while hosts.contains(where: { model.connectionState(for: $0) != .connected }) {
+            try #require(await events.next() != nil)
+        }
     }
 
     @Test func launchReconnectDoesNotWake() async throws {
@@ -201,14 +304,17 @@ struct RemoteMacsModelTests {
         #expect(recorder.dials == [true])
     }
 
-    @Test func wakeRequestDuringQuietAttemptDialsAgainWithWake() async throws {
+    @Test(.timeLimit(.minutes(3))) func wakeRequestDuringQuietAttemptDialsAgainWithWake() async throws {
         let (gate, open) = AsyncStream<Void>.makeStream()
         let (model, remote, recorder) = try await wakeRecordingModel(gate: gate)
-        let quiet = Task { try? await model.connect(to: remote) }
-        while recorder.dials.isEmpty { await Task.yield() }
-        _ = try await model.connect(to: remote, allowsWake: true)
+        await model.connectSavedHostsAtLaunch()
+        while recorder.dials.isEmpty {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        #expect(model.connectionState(for: RemoteMacIdentity(remote)).connectionActionTitle == "Connect")
+        try await model.connectHost(remote)
         open.finish()
-        _ = await quiet.value
         #expect(recorder.dials == [false, true])
     }
 

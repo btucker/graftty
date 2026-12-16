@@ -37,6 +37,7 @@ struct MainWindow: View {
     @AppStorage("workspaceSidebar.visible") private var showsWorktreeContext = true
     @State private var requestedRemoteAgent: String?
     @State private var sidebarNavigation: SidebarNavigationState
+    @State private var decisionStore = WorktreeDecisionStore()
     @State private var inputRequestDismissals = WorkspaceInputRequestDismissals()
 
     /// Column visibility state — must be a real `@State` rather than a
@@ -324,6 +325,7 @@ struct MainWindow: View {
             }
             .ignoresSafeArea(.container, edges: .top)
             .environment(inputRequestDismissals)
+            .environment(decisionStore)
         }
         // Tint the NSWindow to match the terminal theme: background color,
         // transparent titlebar + full-size content view, and NSAppearance

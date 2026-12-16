@@ -17,6 +17,8 @@ public enum ImagePasteMessage: Codable, Equatable, Sendable {
     // fits when every base64 slash is JSON-escaped.
     public static let chunkSize = 4 * 1024
     public static let maxImageBytes = 10 * 1024 * 1024
+    /// Each upload gets its own directory on the host.
+    public static let clipboardFileName = "clipboard.png"
 
     /// The host accepts image uploads.
     case available

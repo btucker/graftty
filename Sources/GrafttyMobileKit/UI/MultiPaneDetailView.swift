@@ -62,6 +62,7 @@ struct MultiPaneDetailView: View {
             }
         }
         .clipped()
+        .worktreeDecision(context)
         .task(id: "\(host.id.uuidString)\u{0}\(worktree.path)\u{0}\(worktree.sidebar?.detailRevision ?? "")\u{0}\(feed?.isLive(host.id) == true)") {
             guard feed?.isLive(host.id) == true else { return }
             await feed?.ensureDetailLoaded(for: worktree, on: host)

@@ -365,6 +365,10 @@ struct SingleSessionView: View {
             }
         }
         .sheet(item: $whyRequest) { TerminalWhyView(request: $0) }
+        // Embedded panes share the iPad workspace decision. An explicit shell
+        // sheet already represents a request to see the terminal.
+        .worktreeDecision(isTerminalSheet || isCompactShellRoute ? nil : worktreeContext,
+                          automaticallyPresent: !step.continuesWorktreeVisit)
         .alert("Could not open link", isPresented: Binding(
             get: { terminalBrowserError != nil }, set: { if !$0 { terminalBrowserError = nil } }
         )) { Button("OK") { terminalBrowserError = nil } } message: { Text(terminalBrowserError ?? "") }
@@ -488,7 +492,7 @@ struct SingleSessionView: View {
         }
         let destination = SessionStep(host: step.host, worktreePath: step.worktreePath, sessionName: target,
             title: workspace.agents?.first { $0.presentationSessionName == target }?.name ?? workspace.layout?.title(for: target) ?? "Terminal",
-            worktreeProject: step.worktreeProject)
+            worktreeProject: step.worktreeProject, continuesWorktreeVisit: true)
         agentLaunchSelection.invalidate()
         if !navigationPath.isEmpty { navigationPath.removeLast() }
         navigationPath.append(destination)
@@ -1144,6 +1148,7 @@ struct SingleSessionView: View {
                 // re-negotiation instead of redialing the same dead actor forever.
                 remoteConnectionProvider: baseProvider
             )
+            sessionClient.isLinuxHost = coordinator?.pairedKind(for: step.host) == .linux
             let initialViewport = seededInitialViewport()
             sessionClient.seedInitialViewport(cols: initialViewport.cols, rows: initialViewport.rows)
             return sessionClient

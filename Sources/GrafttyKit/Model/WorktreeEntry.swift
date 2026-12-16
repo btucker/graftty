@@ -125,7 +125,17 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     /// specific pane. Rendered on the worktree's own sidebar row
     /// (STATE-2.3), independent of the pane rows beneath it.
     public var attention: Attention?
-    public var unseenAgentStop: SidebarAgentStop?
+    public var unseenAgentStop: SidebarAgentStop? {
+        didSet {
+            // Keep identical stops while the ask is live for hotColdSplit.
+            // The retained stop outlives the question on acknowledgement or progress.
+            if lastAgentStop?.recap?.illustration != nil,
+               lastAgentStop?.occurrence != unseenAgentStop?.occurrence {
+                lastAgentStop?.recap?.illustration = nil
+                lastAgentStop?.recap?.contextUpdate?.attention?.illustration = nil
+            }
+        }
+    }
     /// Notices survive provider progress and subsequent stopped turns.
     public var unreadAgentNotices: [SidebarAgentStop] = []
     /// Last stop remains available after the user views its card, so its

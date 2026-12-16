@@ -681,7 +681,7 @@ struct GrafttyApp: App {
         let zmxLauncher = ZmxLauncher(executable: zmxBinary, zmxDir: zmxDir)
         terminalManager.zmxLauncher = zmxLauncher
         Task { @MainActor in
-            await services.remoteMacsModel.loadSavedRemotes()
+            await services.remoteMacsModel.connectSavedHostsAtLaunch()
         }
 
         // TERM-11.5: pane backends consult the registry to decide whether

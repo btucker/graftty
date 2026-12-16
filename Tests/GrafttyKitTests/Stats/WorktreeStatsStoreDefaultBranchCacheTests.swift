@@ -366,7 +366,7 @@ struct WorktreeStatsStoreDefaultBranchCacheTests {
         )
         executor.stub(
             command: "git",
-            args: ["-c", "core.quotePath=true", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"],
+            args: expectedWorktreeStatusArguments,
             output: CLIOutput(stdout: "# branch.oid \(head)\n", stderr: "", exitCode: 0)
         )
         executor.stub(
@@ -420,7 +420,7 @@ struct WorktreeStatsStoreDefaultBranchCacheTests {
         )
         executor.stub(
             command: "git",
-            args: ["-c", "core.quotePath=true", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"],
+            args: expectedWorktreeStatusArguments,
             output: CLIOutput(stdout: "# branch.oid \(head)\n", stderr: "", exitCode: 0)
         )
         executor.stub(
