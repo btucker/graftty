@@ -355,7 +355,8 @@ struct SingleSessionView: View {
         }
         // Embedded panes share the iPad workspace decision. An explicit shell
         // sheet already represents a request to see the terminal.
-        .worktreeDecision(isTerminalSheet || isCompactShellRoute ? nil : worktreeContext)
+        .worktreeDecision(isTerminalSheet || isCompactShellRoute ? nil : worktreeContext,
+                          automaticallyPresent: !step.continuesWorktreeVisit)
         .alert("Could not open link", isPresented: Binding(
             get: { terminalBrowserError != nil }, set: { if !$0 { terminalBrowserError = nil } }
         )) { Button("OK") { terminalBrowserError = nil } } message: { Text(terminalBrowserError ?? "") }
@@ -467,7 +468,7 @@ struct SingleSessionView: View {
         }
         let destination = SessionStep(host: step.host, worktreePath: step.worktreePath, sessionName: target,
             title: workspace.agents?.first { $0.presentationSessionName == target }?.name ?? workspace.layout?.title(for: target) ?? "Terminal",
-            worktreeProject: step.worktreeProject)
+            worktreeProject: step.worktreeProject, continuesWorktreeVisit: true)
         agentLaunchSelection.invalidate()
         if !navigationPath.isEmpty { navigationPath.removeLast() }
         navigationPath.append(destination)

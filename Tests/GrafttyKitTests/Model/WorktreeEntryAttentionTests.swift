@@ -172,6 +172,26 @@ struct WorktreeEntryAttentionTests {
         #expect(e.attention != nil)
     }
 
+    @Test func expiredQuestionsReleaseTheirIllustration() throws {
+        var entry = WorktreeEntry(path: "/wt", branch: "task")
+        var recap = AttentionRecap(title: "Pins", completed: "Compared drops.", next: "Decide.", need: "Split?")
+        recap.illustration = .init(svg: "<svg viewBox='0 0 96 64'><circle cx='8' cy='8' r='5' fill='ink'/></svg>",
+                                   description: "The drop is on the left.")
+        entry.recordAgentStop(.init(agentName: "Codex", stoppedAt: Date(timeIntervalSince1970: 100),
+                                    recap: recap, providerSessionKey: "agent"))
+        #expect(entry.unseenAgentStop?.recap?.illustration == recap.illustration)
+        #expect(entry.lastAgentStop == entry.unseenAgentStop)
+        var acknowledged = entry
+        acknowledged.acknowledgeAttention()
+        entry.clearAgentStopAttention(providerSessionKey: "agent")
+        for expired in [entry, acknowledged] {
+            let restored = try JSONDecoder().decode(WorktreeEntry.self, from: JSONEncoder().encode(expired))
+            #expect(restored.unseenAgentStop == nil)
+            #expect(restored.lastAgentStop?.question == "Split?")
+            #expect(restored.lastAgentStop?.recap?.illustration == nil)
+        }
+    }
+
     @Test func providerProgressClearsLegacyUnownedStop() {
         var e = WorktreeEntry(path: "/wt", branch: "f")
         e.unseenAgentStop = SidebarAgentStop(agentName: "Codex", stoppedAt: Date())

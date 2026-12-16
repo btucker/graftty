@@ -5842,7 +5842,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.34** When a valid recap newer than the worktree's brief carries a drawing for a linked worktree, the application shall adopt it if the worktree has none, replace it only for a purpose change or a one-time redraw, keep its assigned hue across redraws, and ignore drawings for the home checkout.
 
-**AGENT-3.35** When the application records a recap that carried a drawing, it shall store and broadcast that recap without the drawing.
+**AGENT-3.35** When the application records a recap that carried a worktree icon, it shall store and broadcast that recap without the icon SVG.
 
 **AGENT-3.36** When the application renders agent recap guidance, it shall explain the optional worktree drawing, varied compositions, its palette tokens and the redraw rule while retaining assigned identity between updates.
 

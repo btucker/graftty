@@ -289,8 +289,7 @@ public extension AppState {
 
 private extension AttentionRecap {
     /// @spec AGENT-3.35
-    /// Stored stops, briefs and broadcasts never carry agent SVG; the drawing
-    /// lives only on the worktree that adopted it.
+    /// When the application records a recap that carried a worktree icon, it shall store and broadcast that recap without the icon SVG.
     var withoutDrawing: AttentionRecap {
         var stripped = contextUpdate.map(AttentionRecap.init(update:)) ?? self
         stripped.icon = nil

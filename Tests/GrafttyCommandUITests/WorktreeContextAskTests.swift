@@ -144,6 +144,11 @@ struct WorktreeContextAskTests {
         presentation.update(pending)
         #expect(presentation.isPresented)
         presentation.update(nil)
+        let switchedPane = WorktreeDecisionPresentation()
+        switchedPane.update(pending, automaticallyPresent: false)
+        #expect(!switchedPane.isPresented)
+        switchedPane.show()
+        #expect(switchedPane.isPresented)
         presentation.update(provider)
         presentation.show()
         #expect(!presentation.isPresented)
@@ -199,6 +204,7 @@ struct WorktreeContextAskTests {
         let host = NSHostingView(rootView:
             WorkspaceInputRequest(context: pending, selectedSession: "pane-1", onSelect: { _ in })
                 .frame(width: 720, height: 780)
+                .worktreeDecision(nil) // An embedded iPad pane inherits its workspace presenter.
                 .worktreeDecision(pending)
                 .environment(store)
                 .environment(\.worktreeContextActions, actions)

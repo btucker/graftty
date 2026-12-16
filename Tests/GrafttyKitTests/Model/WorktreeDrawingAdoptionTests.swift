@@ -150,7 +150,7 @@ struct WorktreeDrawingAdvertisingTests {
     }
 }
 
-@Suite("@spec AGENT-3.35: When the application records a recap that carried a drawing, it shall store and broadcast that recap without the drawing.")
+@Suite("@spec AGENT-3.35: When the application records a recap that carried a worktree icon, it shall store and broadcast that recap without the icon SVG.")
 struct WorktreeDrawingRecapStrippingTests {
     @Test func stoppedTurnStripsIcon() {
         var state = AppState(repos: repos())

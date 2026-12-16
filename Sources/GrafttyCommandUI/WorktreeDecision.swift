@@ -19,11 +19,11 @@ final class WorktreeDecisionPresentation {
     private var request: WorkspaceInputRequestDismissals.Request?
     private(set) var isPresented = false
 
-    func update(_ context: SidebarWorktreeContext?) {
+    func update(_ context: SidebarWorktreeContext?, automaticallyPresent: Bool = true) {
         let nextVisit = context.map(Visit.init)
         let nextRequest = context.flatMap { $0.questionIsStoppedTurn ? WorkspaceInputRequestDismissals.Request($0) : nil }
         if visit != nextVisit || request != nextRequest {
-            isPresented = visit != nextVisit && nextRequest != nil
+            isPresented = automaticallyPresent && visit != nextVisit && nextRequest != nil
         }
         visit = nextVisit
         request = nextRequest
@@ -59,23 +59,25 @@ public final class WorktreeDecisionStore {
 extension View {
     /// A sheet gives the decision its own keyboard focus while keeping every
     /// terminal attached at its current grid size.
-    public func worktreeDecision(_ context: SidebarWorktreeContext?) -> some View {
-        modifier(WorktreeDecisionModifier(context: context))
+    public func worktreeDecision(_ context: SidebarWorktreeContext?, automaticallyPresent: Bool = true) -> some View {
+        modifier(WorktreeDecisionModifier(context: context, automaticallyPresent: automaticallyPresent))
     }
 }
 
 private struct WorktreeDecisionModifier: ViewModifier {
     let context: SidebarWorktreeContext?
+    let automaticallyPresent: Bool
+    @Environment(WorktreeDecisionPresentation.self) private var inherited: WorktreeDecisionPresentation?
     @State private var presentation = WorktreeDecisionPresentation()
 
     func body(content: Content) -> some View {
         let request = context.flatMap(WorkspaceInputRequestDismissals.Request.init)
         content
-            .environment(context == nil ? nil : presentation)
+            .environment(context == nil ? inherited : presentation)
             .onChange(of: context.map(WorktreeDecisionPresentation.Visit.init), initial: true) { _, _ in
-                presentation.update(context)
+                presentation.update(context, automaticallyPresent: automaticallyPresent)
             }
-            .onChange(of: request) { _, _ in presentation.update(context) }
+            .onChange(of: request) { _, _ in presentation.update(context, automaticallyPresent: automaticallyPresent) }
             .sheet(isPresented: Binding(get: { presentation.isPresented }, set: { if !$0 { presentation.hide() } })) {
                 if let context, context.questionIsStoppedTurn {
                     WorktreeDecisionView(context: context, hide: { presentation.hide() })
