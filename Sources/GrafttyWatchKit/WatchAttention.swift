@@ -70,6 +70,13 @@ public struct WatchAttentionSnapshot: Codable, Sendable, Equatable {
         pushIdentity != previous.pushIdentity
     }
 
+    /// WCSession retains the last context across launches. A missing context
+    /// (including on a newly paired watch) still needs its initial snapshot.
+    public func needsPush(over context: Data?) -> Bool {
+        guard let context, let previous = try? JSONDecoder().decode(Self.self, from: context) else { return true }
+        return needsPush(after: previous)
+    }
+
     private var pushIdentity: Self {
         func untitled(_ target: WatchTerminalTarget) -> WatchTerminalTarget {
             var target = target

@@ -35,6 +35,8 @@ public final class WatchTerminalModel {
     public private(set) var isLoading = false
     public private(set) var error: String?
     private var generation = 0
+    @ObservationIgnored private var unchangedReads = 0
+    @ObservationIgnored public private(set) var refreshDelay: Duration = .seconds(3)
 
     public init(target: WatchTerminalTarget) { self.target = target }
     public func refresh(using send: WatchInboxModel.Send) async {
@@ -49,8 +51,12 @@ public final class WatchTerminalModel {
             guard generation == self.generation, !Task.isCancelled else { return }
             switch response {
             case .terminal(let frame) where frame.targetID == target.id:
-                self.frame = frame
+                let unchanged = self.frame?.text == frame.text
+                unchangedReads = unchanged && error == nil ? unchangedReads + 1 : 0
+                refreshDelay = unchangedReads >= 2 ? .seconds(6) : .seconds(3)
+                if !unchanged { self.frame = frame }
                 error = nil
+                return
             case .failure(let message): error = message
             case .snapshot(let snapshot) where !snapshot.isEnabled:
                 frame = nil
@@ -61,8 +67,12 @@ public final class WatchTerminalModel {
             guard generation == self.generation, !Task.isCancelled else { return }
             self.error = "Couldn't reach your iPhone. Last terminal output is still shown."
         }
+        unchangedReads = 0
+        refreshDelay = .seconds(12)
     }
     public func stop() {
         generation += 1
+        unchangedReads = 0
+        refreshDelay = .seconds(3)
     }
 }

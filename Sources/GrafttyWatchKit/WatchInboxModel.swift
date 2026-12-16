@@ -1,6 +1,14 @@
 import Foundation
 import Observation
 
+public struct WatchActivity: Equatable, Sendable {
+    public let allowsUpdates: Bool
+
+    public init(active: Bool, dimmed: Bool, reachable: Bool) {
+        allowsUpdates = active && !dimmed && reachable
+    }
+}
+
 @Observable @MainActor
 public final class WatchInboxModel {
     public enum ReplyState: Equatable { case idle, sending, sent, failed(String) }
@@ -10,16 +18,29 @@ public final class WatchInboxModel {
     public private(set) var isRefreshing = false
     public private(set) var error: String?
     private var replies: [String: ReplyState] = [:]
+    private let now: () -> ContinuousClock.Instant
+    @ObservationIgnored private var lastRefresh: ContinuousClock.Instant?
 
-    public init(snapshot: WatchAttentionSnapshot = .init()) { self.snapshot = snapshot }
+    public init(snapshot: WatchAttentionSnapshot = .init(), now: @escaping () -> ContinuousClock.Instant = { .now }) {
+        self.snapshot = snapshot
+        self.now = now
+    }
 
-    public func receive(_ snapshot: WatchAttentionSnapshot) {
-        guard snapshot.updatedAt >= self.snapshot.updatedAt else { return }
+    @discardableResult
+    public func receive(_ snapshot: WatchAttentionSnapshot) -> Bool {
+        guard snapshot.updatedAt >= self.snapshot.updatedAt, snapshot != self.snapshot else { return false }
         self.snapshot = snapshot
         // Omitted questions may return before their WCSession replies finish.
         // Keep their in-flight guard until acknowledgement arrives.
         let current = Set(snapshot.cards.map(\.questionID))
         replies = replies.filter { current.contains($0.key) || $0.value == .sending }
+        return true
+    }
+
+    public func refreshIfNeeded(activity: WatchActivity, using send: Send) async {
+        guard activity.allowsUpdates, !Task.isCancelled else { return }
+        if let lastRefresh, now() - lastRefresh < .seconds(15) { return }
+        await refresh(using: send)
     }
 
     public func refresh(using send: Send) async {
@@ -29,7 +50,9 @@ public final class WatchInboxModel {
         defer { isRefreshing = false }
         do {
             switch try await send(.refresh) {
-            case .snapshot(let snapshot): receive(snapshot)
+            case .snapshot(let snapshot):
+                lastRefresh = now()
+                receive(snapshot)
             case .failure(let message): error = message
             case .answered, .terminal: error = "The iPhone returned an unexpected response."
             }

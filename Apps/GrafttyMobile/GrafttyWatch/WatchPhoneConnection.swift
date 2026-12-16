@@ -7,14 +7,16 @@ import Observation
 final class WatchPhoneConnection: NSObject, WCSessionDelegate {
     let inbox: WatchInboxModel
     private var session: WCSession?
-    private var isActive = false
+    private(set) var isReachable = false
     private var activationFinished = false
+    @ObservationIgnored private var backgroundWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
 
     override init() {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--watch-preview") {
             inbox = WatchInboxModel(snapshot: .preview)
             super.init()
+            isReachable = true
             return
         }
         #endif
@@ -38,23 +40,36 @@ final class WatchPhoneConnection: NSObject, WCSessionDelegate {
 
     func refresh() async { await inbox.refresh(using: send) }
 
-    func setActive(_ active: Bool) {
-        isActive = active
-        if active, session?.activationState == .activated { Task { await refresh() } }
-    }
-
     /// Keep the background task alive until WatchConnectivity has delivered its
     /// pending context. Background reception never asks the phone to dial a host.
     func receiveBackgroundUpdate() async {
         activate()
         guard let session else { return }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
-        while !activationFinished || session.hasContentPending {
-            if activationFinished, session.activationState != .activated { return }
-            guard ContinuousClock.now < deadline else { return }
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        if !activationFinished || session.hasContentPending {
+            // Register before rechecking pending content, so a delivery between
+            // the initial check and observation cannot strand a background task.
+            let id = UUID()
+            let (events, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            backgroundWaiters[id] = signal
+            let observation = session.observe(\.hasContentPending, options: [.initial, .new]) { _, _ in
+                signal.yield()
+            }
+            let timeout = Task {
+                try await Task.sleep(for: .seconds(15))
+                signal.finish()
+            }
+            defer {
+                observation.invalidate()
+                backgroundWaiters[id] = nil
+                timeout.cancel()
+            }
+            for await _ in events {
+                guard activationFinished else { continue }
+                guard session.activationState == .activated else { return }
+                if !session.hasContentPending { break }
+            }
         }
-        guard session.activationState == .activated else { return }
+        guard !Task.isCancelled, session.activationState == .activated, !session.hasContentPending else { return }
         if let bytes = session.receivedApplicationContext["snapshot"] as? Data,
            let snapshot = try? JSONDecoder().decode(WatchAttentionSnapshot.self, from: bytes) { receive(snapshot) }
     }
@@ -64,7 +79,7 @@ final class WatchPhoneConnection: NSObject, WCSessionDelegate {
     }
 
     private func receive(_ snapshot: WatchAttentionSnapshot) {
-        inbox.receive(snapshot)
+        guard inbox.receive(snapshot) else { return }
         if let bytes = try? inbox.snapshot.encodedForTransfer() {
             UserDefaults.standard.set(bytes, forKey: WatchCompanionSettings.snapshotKey)
         }
@@ -95,13 +110,20 @@ final class WatchPhoneConnection: NSObject, WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
-        let bytes = session.receivedApplicationContext["snapshot"] as? Data
+        let bytes = activationState == .activated ? session.receivedApplicationContext["snapshot"] as? Data : nil
         Task { @MainActor in
             self.activationFinished = true
+            self.isReachable = activationState == .activated && session.isReachable
+            for waiter in self.backgroundWaiters.values { waiter.yield() }
             if let bytes, let snapshot = try? JSONDecoder().decode(WatchAttentionSnapshot.self, from: bytes) {
                 self.receive(snapshot)
             }
-            if activationState == .activated, self.isActive { await self.refresh() }
+        }
+    }
+
+    nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
+        Task { @MainActor in
+            self.isReachable = session.activationState == .activated && session.isReachable
         }
     }
 
