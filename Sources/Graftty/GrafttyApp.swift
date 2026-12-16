@@ -727,6 +727,7 @@ struct GrafttyApp: App {
         changes.publish(on: terminalManager.paneTitleInvalidations.$generation.dropFirst())
         changes.publish(on: portBindingsModel.objectWillChange)
         changes.publish(on: services.remoteMacsModel.objectWillChange)
+        changes.publish(on: CloudLibrary.shared.objectWillChange)
         // Host reconciliation publishes its own completion for window navigation.
         // Only its source data should trigger another snapshot.
         let host = SidebarHostController.shared
@@ -1307,7 +1308,7 @@ struct GrafttyApp: App {
                 )
                 for wt in SidebarHostNavigation.displayedWorktrees(in: repo) {
                     let running = wt.state == .running
-                    out.append(WorktreePanes(entry: wt, repo: repo, inputs: WorktreeRowInputs(
+                    var row = WorktreePanes(entry: wt, repo: repo, inputs: WorktreeRowInputs(
                         origin: origin,
                         projectID: projectID,
                         displayName: labels[wt.id] ?? "",
@@ -1322,7 +1323,9 @@ struct GrafttyApp: App {
                             return (ZmxLauncher.sessionName(for: session), bindings)
                         }) : nil,
                         offersChat: true
-                    )))
+                    ))
+                    row.cloudSessions = CloudLibrary.shared.sharedSessions(path: wt.path)
+                    out.append(row)
                 }
             }
             return out

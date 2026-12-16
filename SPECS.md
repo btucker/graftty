@@ -6512,6 +6512,24 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.258** While a Needs Attention card follows provider requests, the host shall send request changes and the end of the session without sending transcript rows or terminal drafts.
 
+**AGENT-6.259** When cloud setup or launch needs Anthropic’s ant CLI, the application shall reuse a compatible installation or install and verify it through Homebrew.
+
+**AGENT-6.260** When testing a cloud connection, the application shall use the selected Claude API or regional Claude Platform on AWS workspace without persisting keys in settings.
+
+**AGENT-6.261** When launching a cloud agent, the application shall send only explicitly selected local excerpts and attach each selected workspace memory store with its chosen access.
+
+**AGENT-6.262** When the selected cloud connection changes, the application shall reject stale memory selections and keep the GitHub checkout on the requested branch.
+
+**AGENT-6.263** When a cloud session reports events, the application shall present messages and outstanding approvals once and resolve them by event ID.
+
+**AGENT-6.264** While a cloud session is shared, the application shall offer paired Chat only for its originating worktree and withdraw it when sharing is disabled.
+
+**AGENT-6.265** When an AWS session approaches six hours without a user event, the application shall request a reply without sending one automatically.
+
+**AGENT-6.266** When the user selects Add Cloud Connection from Remote Hosts, Agents settings or New Agent, the application shall offer the same connection setup.
+
+**AGENT-6.267** When a cloud chat message is retried, the host shall reuse the previous submission result without sending the message twice.
+
 ## CLI — CLI
 
 ### CLI-1.x

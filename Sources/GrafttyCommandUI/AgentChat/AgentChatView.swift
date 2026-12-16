@@ -12,7 +12,7 @@ public struct AgentChatView: View {
     private let isPaneFocused: Bool
     private let attentionContext: SidebarWorktreeContext?
     private let session: String?
-    private let showTerminal: () -> Void
+    private let showTerminal: (() -> Void)?
     @FocusState private var composerFocused: Bool
     @State private var highlighted = 0
     /// The draft for which the user dismissed the menu with Escape.
@@ -29,7 +29,7 @@ public struct AgentChatView: View {
     public init(
         model: AgentChatModel, tabID: String, agentName: String, connection: AgentChatConnection,
         theme: GhosttyThemeColors, isPaneFocused: Bool = true,
-        attentionContext: SidebarWorktreeContext? = nil, session: String? = nil, showTerminal: @escaping () -> Void
+        attentionContext: SidebarWorktreeContext? = nil, session: String? = nil, showTerminal: (() -> Void)?
     ) {
         self.model = model
         self.tabID = tabID
@@ -122,7 +122,7 @@ public struct AgentChatView: View {
             Text(reason).multilineTextAlignment(.center).foregroundStyle(.secondary)
             HStack {
                 Button("Try Again") { attempt += 1 }
-                Button("Show Terminal", action: showTerminal)
+                if let showTerminal { Button("Show Terminal", action: showTerminal) }
             }
         }
         .padding(24)
@@ -200,7 +200,7 @@ public struct AgentChatView: View {
             if decisions.contains(.decline) { declineButton(request) }
         } else {
             // Switching views leaves the decision pending in the terminal.
-            primaryActionButton("Answer in Terminal", action: showTerminal)
+            if let showTerminal { primaryActionButton("Answer in Terminal", action: showTerminal) }
         }
     }
 
@@ -280,7 +280,7 @@ public struct AgentChatView: View {
             if let notice = model.notice {
                 Label(notice, systemImage: "exclamationmark.circle")
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
-            } else if model.snapshot?.turnState == .active, hasNonEmptyDraft {
+            } else if !model.allowsSteering, model.snapshot?.turnState == .active, hasNonEmptyDraft {
                 Text("Working — you can send once this turn finishes.")
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
             } else if model.terminalDraftDiverged {

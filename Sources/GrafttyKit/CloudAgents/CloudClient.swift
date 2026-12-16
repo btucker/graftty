@@ -1,0 +1,169 @@
+#if os(macOS)
+import Foundation
+import Security
+
+public struct CloudResource: Identifiable, Sendable, Hashable {
+    public let id: String
+    public let name: String
+    public var label: String { name + " · " + id.suffix(6) }
+}
+
+enum CloudKeychain {
+    private static func query(_ id: UUID) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "com.quotably.graftty.claude-platform",
+         kSecAttrAccount as String: id.uuidString]
+    }
+
+    static func add(_ key: String, id: UUID) throws {
+        var item = query(id)
+        item[kSecValueData as String] = Data(key.utf8)
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else {
+            throw ProviderError("Couldn’t save the Claude Platform key in Keychain.")
+        }
+    }
+
+    static func read(_ id: UUID) throws -> String {
+        var item = query(id)
+        item[kSecReturnData as String] = true
+        var value: CFTypeRef?
+        guard SecItemCopyMatching(item as CFDictionary, &value) == errSecSuccess,
+              let data = value as? Data, let key = String(data: data, encoding: .utf8) else {
+            throw ProviderError("The saved Claude Platform key is unavailable. Unlock Keychain or add a new connection.")
+        }
+        return key
+    }
+
+    static func delete(_ id: UUID) throws {
+        let status = SecItemDelete(query(id) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw ProviderError("Couldn’t remove the key from Keychain.")
+        }
+    }
+}
+
+private final class CloudTransport: NSObject, URLSessionTaskDelegate {
+    static let session = URLSession(configuration: .ephemeral, delegate: CloudTransport(), delegateQueue: nil)
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+/// The HTTP client and AWS profile cache are scoped to one immutable destination.
+public struct CloudClient: Sendable {
+    let config: CloudConnection
+    private let unsavedKey: String?
+    private let signer: CloudAWSSigner
+    private let transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
+
+    public init(_ config: CloudConnection, unsavedKey: String? = nil) {
+        self.init(config, unsavedKey: unsavedKey) { try await CloudTransport.session.data(for: $0) }
+    }
+
+    init(_ config: CloudConnection, unsavedKey: String?,
+         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse)) {
+        self.config = config
+        self.unsavedKey = unsavedKey
+        self.signer = CloudAWSSigner(profile: config.profile)
+        self.transport = transport
+    }
+
+    private func data(_ path: String, query: [String:String] = [:], body: [String:Any]? = nil) async throws -> Data {
+        let key = try config.auth == .profile ? "" : (unsavedKey ?? CloudKeychain.read(config.id))
+        var request = try config.request(path, key: key, query: query)
+        if let body {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        if config.auth == .profile { request = try await signer.signed(request, region: config.region) }
+        try Task.checkCancellation()
+        let (data, response) = try await transport(request)
+        guard let http = response as? HTTPURLResponse else { throw ProviderError("Invalid Claude response.") }
+        switch http.statusCode {
+        case 200...299: return data
+        case 401, 403: throw ProviderError("Access denied. Check credentials, workspace and permissions for \(path.components(separatedBy: "/")[0]).")
+        case 429: throw ProviderError("Claude rate limit reached. Try again later.")
+        default: throw ProviderError("Claude returned HTTP \(http.statusCode). Check your workspace, agent, environment and resource choices.")
+        }
+    }
+
+    private func object(_ path: String, query: [String:String] = [:], body: [String:Any]? = nil) async throws -> [String: Any] {
+        let response = try await data(path, query: query, body: body)
+        guard let value = try JSONSerialization.jsonObject(with: response) as? [String: Any] else {
+            throw ProviderError("Unexpected Claude response.")
+        }
+        return value
+    }
+
+    /// Event history is newest first. Stop at the last folded event rather than
+    /// repeatedly downloading the entire session. Replay pages in chronological order.
+    private func list(_ path: String, query: [String:String] = [:], until: String? = nil) async throws -> [[String:Any]] {
+        var params = query
+        var cursors = Set<String>()
+        var rows: [[String:Any]] = []
+        repeat {
+            let result = try await object(path, query: params)
+            guard let page = result["data"] as? [[String:Any]] else { throw ProviderError("Claude returned an invalid list.") }
+            for row in page {
+                if let until, row["id"] as? String == until { return rows }
+                rows.append(row)
+            }
+            guard let next = result["next_page"] as? String, !next.isEmpty else { break }
+            guard cursors.insert(next).inserted else { throw ProviderError("Claude repeated a page of results.") }
+            params["page"] = next
+        } while true
+        return rows
+    }
+
+    public enum Resource: String, Sendable { case agents, environments, memoryStores = "memory_stores" }
+
+    public func resources(_ resource: Resource) async throws -> [CloudResource] {
+        try await list(resource.rawValue).compactMap {
+            guard let id = $0["id"] as? String, CloudConnection.validID(id), $0["archived_at"] as? String == nil else { return nil }
+            if resource == .environments, let settings = $0["config"] as? [String:Any], settings["type"] as? String != "cloud" { return nil }
+            return CloudResource(id: id, name: $0["name"] as? String ?? id)
+        }
+    }
+
+    public func createStore(_ name: String) async throws -> CloudResource {
+        let result = try await object("memory_stores", body: ["name": name])
+        guard let id = result["id"] as? String, CloudConnection.validID(id) else { throw ProviderError("Missing memory store ID.") }
+        return CloudResource(id: id, name: name)
+    }
+
+    func launch(_ input: CloudLaunch) async throws -> String {
+        guard !config.agent.isEmpty, !config.environment.isEmpty else { throw ProviderError("Select an agent and a cloud environment.") }
+        let result = try await object("sessions", body: input.payload(for: config))
+        guard let id = result["id"] as? String, CloudConnection.validID(id) else { throw ProviderError("Missing session ID. Check the Claude Console before retrying.") }
+        return id
+    }
+
+    func events(_ session: String, after: String?) async throws -> [[String:Any]] {
+        try await list("sessions/\(session)/events", query: ["order":"desc", "limit":"100"], until: after).reversed()
+    }
+
+    func send(_ event: [String:Any], to session: String) async throws {
+        _ = try await data("sessions/\(session)/events", body: ["events":[event]])
+    }
+
+    public func interrupt(_ session: String) async throws {
+        try await send(["type": "user.interrupt"], to: session)
+    }
+
+    public func files(session: String) async throws -> [CloudResource] {
+        try await list("files", query: ["scope_id":session]).compactMap {
+            guard let id = $0["id"] as? String, let name = $0["filename"] as? String,
+                  CloudConnection.validID(id), $0["downloadable"] as? Bool != false else { return nil }
+            return CloudResource(id: id, name: (name as NSString).lastPathComponent)
+        }
+    }
+
+    public func download(_ file: CloudResource) async throws -> Data {
+        try await data("files/\(file.id)/content")
+    }
+}
+#endif

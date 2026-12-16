@@ -1,0 +1,211 @@
+#if os(macOS)
+import Foundation
+import Testing
+import GrafttyProtocol
+@testable import GrafttyKit
+
+struct CloudAgentTests {
+    @Test func signsRegionalRequestsWithEncodedCursor() throws {
+        var config = CloudConnection()
+        config.workspace = "wrkspc_team"
+        let request = try config.request("agents", key: "", query: ["page": "a+b="])
+        let credentials = CloudAWSSigner.Credentials(AccessKeyId: "test", SecretAccessKey: "testing",
+                                                     SessionToken: "temporary", Expiration: nil)
+        let signed = try CloudAWSSigner.sign(request, credentials: credentials, region: config.region,
+                                             date: Date(timeIntervalSince1970: 0))
+        let header = try #require(signed.value(forHTTPHeaderField: "Authorization"))
+        #expect(header.hasSuffix("Signature=0cd885b44b19723b8fd0b00d24e72b804ff228a40a16004f8560d77587755b2d"))
+    }
+
+    @Test("@spec AGENT-6.259: When cloud setup or launch needs Anthropic’s ant CLI, the application shall reuse a compatible installation or install and verify it through Homebrew.")
+    func antInstallation() async throws {
+        let cli = MockCLI()
+        let installer = AnthropicCLI(executor: cli)
+        async let first: Void = installer.ensureInstalled()
+        async let second: Void = installer.ensureInstalled()
+        _ = try await (first, second)
+        try await installer.ensureInstalled()
+        #expect(await cli.installs == 1)
+    }
+
+    @Test("@spec AGENT-6.260: When testing a cloud connection, the application shall use the selected Claude API or regional Claude Platform on AWS workspace without persisting keys in settings.")
+    func endpoints() throws {
+        var config = CloudConnection()
+        config.workspace = "wrkspc_team"
+        config.auth = .awsKey
+        let request = try config.request("agents", key: "example")
+        #expect(request.url?.host == "aws-external-anthropic.us-west-2.api.aws")
+        #expect(request.value(forHTTPHeaderField: "anthropic-workspace-id") == config.workspace)
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer example")
+        #expect(!String(decoding: try JSONEncoder().encode(config), as: UTF8.self).contains("example"))
+        config.region = "us-west-2.example/path"
+        #expect(throws: ProviderError.self) { try config.request("agents", key: "test") }
+        config.auth = .direct
+        let direct = try config.request("agents", key: "example")
+        #expect(direct.url?.host == "api.anthropic.com")
+        #expect(direct.value(forHTTPHeaderField: "anthropic-workspace-id") == nil)
+        #expect(direct.value(forHTTPHeaderField: "x-api-key") == "example")
+    }
+
+    @Test func missingHomebrewAllowsRetry() async throws {
+        let cli = MockCLI()
+        await cli.failNextInstall()
+        let installer = AnthropicCLI(executor: cli)
+        await #expect(throws: ProviderError.self) { try await installer.ensureInstalled() }
+        try await installer.ensureInstalled()
+        #expect(await cli.installs == 1)
+    }
+
+    @Test func paginatedEventsStopAtCursorAndReplayInOrder() async throws {
+        var config = CloudConnection()
+        config.auth = .direct
+        let client = CloudClient(config, unsavedKey: "example") { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/v1/sessions/sesn_one/events")
+            #expect(url.query?.contains("order=desc") == true)
+            let page = url.query?.contains("page=") == true
+            if page { #expect(url.query?.contains("page=a%2Bb%3D") == true) }
+            let json = page
+                ? #"{"data":[{"id":"b"},{"id":"a"}],"next_page":"unreachable"}"#
+                : #"{"data":[{"id":"d"},{"id":"c"}],"next_page":"a+b="}"#
+            return (Data(json.utf8), try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+        }
+        let events = try await client.events("sesn_one", after: "a")
+        #expect(events.compactMap { $0["id"] as? String } == ["b","c","d"])
+    }
+
+    @Test func approvalRequiresAnOpenRequestAndLiveConnection() async throws {
+        let item = CloudSession(connectionID: UUID(), sessionID: "sesn_one", path: "/repo", name: "Demo")
+        let chat = CloudChat(session: item, aws: false, read: { _ in
+            [["id":"req", "type":"agent.tool_use", "name":"edit", "evaluated_permission":"ask"]]
+        }, send: { event in
+            #expect(event["type"] as? String == "user.tool_confirmation")
+            #expect(event["tool_use_id"] as? String == "req")
+            #expect(event["result"] as? String == "allow")
+        })
+        let connection = chat.connection
+        guard case .attached(_, let updates) = await connection.open() else {
+            Issue.record("Failed to attach to cloud Chat")
+            return
+        }
+        for await update in updates {
+            if case .requestOpened = update.event { break }
+        }
+        #expect(await connection.answer(item.binding, "req", .accept))
+        #expect(await !connection.answer(item.binding, "req", .accept))
+        await chat.stop()
+        let turn = AgentChatSubmission(binding: item.binding, submissionID: "turn", text: "Continue")
+        #expect(await connection.submit(turn) == .rejected(.staleBinding))
+    }
+
+    @Test("@spec AGENT-6.261: When launching a cloud agent, the application shall send only explicitly selected local excerpts and attach each selected workspace memory store with its chosen access.")
+    func launch() throws {
+        let config = CloudConnection()
+        var input = CloudLaunch(connectionID: config.id, task: "Inspect")
+        input.stores = ["mem_a": .read, "mem_b": .write, "mem_c": .off]
+        let request = try input.payload(for: config)
+        let resources = try #require(request["resources"] as? [[String:Any]])
+        #expect(resources.compactMap { $0["access"] as? String } == ["read_only","read_write"])
+        #expect(!input.prompt.contains("local"))
+        input.excerpts = ["local"]
+        #expect(input.prompt.contains("local"))
+        #expect(input.sharesWithWritableStore)
+        let summary = input.memorySummary(stores: [.init(id: "mem_a", name: "Team"), .init(id: "mem_b", name: "Notes")])
+        #expect(summary == ["Local excerpts included", "Team · Read only", "Notes · Read & write"])
+    }
+
+    @Test("@spec AGENT-6.262: When the selected cloud connection changes, the application shall reject stale memory selections and keep the GitHub checkout on the requested branch.")
+    func scope() throws {
+        let config = CloudConnection()
+        var input = CloudLaunch(connectionID: config.id, task: "Check")
+        input.repository = "git@github.com:demo/sample.git"
+        input.branch = "work/topic"
+        #expect(throws: ProviderError.self) { try input.payload(for: CloudConnection()) }
+        let body = try input.payload(for: config)
+        let git = try #require((body["resources"] as? [[String:Any]])?.first)
+        #expect(git["url"] as? String == "https://github.com/demo/sample")
+        #expect((git["checkout"] as? [String:String])?["name"] == input.branch)
+        input.repository = "https://github.com.evil/demo/sample"
+        #expect(throws: ProviderError.self) { try input.payload(for: config) }
+    }
+
+    @Test("@spec AGENT-6.263: When a cloud session reports events, the application shall present messages and outstanding approvals once and resolve them by event ID.")
+    func history() {
+        var log = CloudHistory()
+        let message: [String:Any] = ["type":"agent.message","id":"e1","content":[["type":"text","text":"Hi"]]]
+        #expect(log.apply(message).count == 1)
+        #expect(log.apply(message).isEmpty)
+        let ask: [String:Any] = ["id":"e2","type":"agent.tool_use","name":"bash","evaluated_permission":"ask"]
+        _ = log.apply(ask)
+        #expect(log.pending.contains("e2"))
+        _ = log.apply(["id":"e3","type":"user.tool_confirmation","tool_use_id":"e2"])
+        #expect(log.pending.isEmpty)
+    }
+
+    @Test func idleReconcilesOutstandingRequests() {
+        var log = CloudHistory()
+        for id in ["old", "current"] {
+            _ = log.apply(["id":id, "type":"agent.tool_use", "name":"edit", "evaluated_permission":"ask"])
+        }
+        _ = log.apply(["id":"paused", "type":"session.status_idle",
+                       "stop_reason":["type":"requires_action", "event_ids":["current"]]])
+        #expect(log.pending == ["current"])
+    }
+
+    @Test("@spec AGENT-6.264: While a cloud session is shared, the application shall offer paired Chat only for its originating worktree and withdraw it when sharing is disabled.")
+    func pairedAccess() {
+        var config = CloudConnection()
+        let item = CloudSession(connectionID: config.id, sessionID: "sesn_one", path: "/repo", name: "Test")
+        config.allowPaired = true
+        #expect(item.isShared(on: config, path: "/repo"))
+        #expect(!item.isShared(on: config, path: "/other"))
+        #expect(!item.isShared(on: CloudConnection(), path: "/repo"))
+        config.allowPaired = false
+        #expect(!item.isShared(on: config, path: "/repo"))
+    }
+
+    @Test("@spec AGENT-6.265: When an AWS session approaches six hours without a user event, the application shall request a reply without sending one automatically.")
+    func deadline() {
+        let now = Date()
+        #expect(!CloudHistory.needsReply(lastInput: now, now: now.addingTimeInterval(20000)))
+        #expect(CloudHistory.needsReply(lastInput: now, now: now.addingTimeInterval(20700)))
+    }
+
+    @Test("@spec AGENT-6.266: When the user selects Add Cloud Connection from Remote Hosts, Agents settings or New Agent, the application shall offer the same connection setup.")
+    func setupRoute() {
+        for path in [nil, "/repo"] as [String?] {
+            let route = CloudRoute(connection: nil, path: path)
+            #expect(route.step == .connect)
+            #expect(route.path == path)
+        }
+    }
+
+    @Test("@spec AGENT-6.267: When a cloud chat message is retried, the host shall reuse the previous submission result without sending the message twice.")
+    func retry() async {
+        let count = MockCLI()
+        let item = CloudSession(connectionID: UUID(), sessionID: "sesn_one", path: "/repo", name: "Test")
+        let chat = CloudChat(session: item, aws: false, read: { _ in [] }, send: { _ in await count.record() })
+        let turn = AgentChatSubmission(binding: item.binding, submissionID: "a", text: "Test")
+        #expect(await chat.submit(turn) == .accepted)
+        #expect(await chat.submit(turn) == .accepted)
+        #expect(await count.installs == 1)
+    }
+
+    private actor MockCLI: CLIExecutor {
+        var installs = 0
+        private var fail = false
+        func failNextInstall() { fail = true }
+        func record() { installs += 1 }
+        func run(command: String, args: [String], at directory: String) async throws -> CLIOutput {
+            try await capture(command: command, args: args, at: directory)
+        }
+        func capture(command: String, args: [String], at directory: String) async throws -> CLIOutput {
+            if command == "brew", args == ["install","anthropics/tap/ant"] {
+                if fail { fail = false; throw CLIError.notFound(command: command) }
+                record()
+            }
+            return CLIOutput(stdout: installs == 0 ? "Apache Ant" : "ant beta:sessions connect <session-id>", stderr: "", exitCode: 0)
+        }
+    }
+}
+#endif

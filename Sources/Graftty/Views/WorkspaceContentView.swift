@@ -61,6 +61,7 @@ struct WorkspaceContentView: View {
     @Environment(\.agentChatService) private var chatService
     @State private var chatModels = AgentChatModelStore<PaneSlotID>()
     @State private var failure: String?
+    @State private var cloud: CloudPresentation?
     @State private var launching = false
     @State private var resizeStart: Double?
 
@@ -74,6 +75,7 @@ struct WorkspaceContentView: View {
             WorkspaceRightColumn(showsGallery: showsGallery) { gallery }
         }
         .background(theme.background)
+        .sheet(item: $cloud) { CloudAgentSheet($0) }
         .worktreeDecision(attentionContext)
         .environment(\.worktreeContextActions, contextActions)
         .onAppear { synchronize(initial: true) }
@@ -388,7 +390,8 @@ struct WorkspaceContentView: View {
         if fitsLabel { menu.fixedSize().padding(.horizontal, 8) } else { menu }
     }
     private func newAgentMenuContent(label: AnyView?) -> some View {
-        NewAgentMenu(label: label) { provider, operationID in
+        NewAgentMenu(menuContent: AnyView(CloudAgentMenuItems(worktree: worktree) { cloud = $0 }),
+                     label: label) { provider, operationID in
             guard let request else { throw AgentLaunchError("Agent controls are not ready.") }
             let response = await request(.init(action: .add, callerWorktree: worktree.path,
                 name: "Agent \(worktree.agents.count + 1)", worktree: worktree.path,

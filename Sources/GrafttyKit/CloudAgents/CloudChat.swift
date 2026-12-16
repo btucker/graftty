@@ -1,0 +1,212 @@
+#if os(macOS)
+import Foundation
+import GrafttyProtocol
+
+struct CloudHistory {
+    private var seen = Set<String>()
+    private(set) var pending = Set<String>()
+    private(set) var cursor: String?
+    private(set) var lastInput: Date?
+    private(set) var running = false
+    private(set) var ended = false
+
+    static func needsReply(lastInput: Date, now: Date) -> Bool {
+        now.timeIntervalSince(lastInput) >= (6 * 60 - 15) * 60
+    }
+
+    mutating func resolve(_ id: String) -> [AgentChatEvent] {
+        guard pending.remove(id) != nil else { return [] }
+        return [.requestResolved(id: id)]
+    }
+
+    mutating func apply(_ event: [String:Any]) -> [AgentChatEvent] {
+        guard let id = event["id"] as? String, let type = event["type"] as? String,
+              seen.insert(id).inserted else { return [] }
+        cursor = id
+        if type.hasPrefix("user."), let timestamp = (event["processed_at"] ?? event["created_at"]) as? String {
+            let format = ISO8601DateFormatter()
+            format.formatOptions.insert(.withFractionalSeconds)
+            lastInput = format.date(from: timestamp) ?? ISO8601DateFormatter().date(from: timestamp) ?? lastInput
+        }
+        func item(_ kind: AgentChatItem.Kind, _ text: String, detail: String? = nil) -> AgentChatEvent {
+            .item(.init(id: id, turnID: nil, kind: kind, text: String(text.prefix(32000)),
+                        detail: detail.map { String($0.prefix(8000)) }, isComplete: true))
+        }
+        switch type {
+        case "user.message", "agent.message":
+            let parts = event["content"] as? [[String:Any]] ?? []
+            let text = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
+            return [item(type == "user.message" ? .user : .agent, text.isEmpty ? "Non-text message" : text)]
+        case "agent.tool_use", "agent.mcp_tool_use":
+            let name = event["name"] as? String ?? "Tool"
+            let input = event["input"] ?? [:]
+            let encoded = try? JSONSerialization.data(withJSONObject: input, options: [.fragmentsAllowed, .sortedKeys])
+            let detail = encoded.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            var events = [item(.tool, name, detail: detail)]
+            if event["evaluated_permission"] as? String == "ask" {
+                pending.insert(id)
+                events.append(.requestOpened(.init(id: id, kind: .other, summary: name,
+                    detail: String(detail.prefix(16000)), canAnswerInChat: true,
+                    decisions: detail.count > 16000 ? [.decline] : [.accept,.decline])))
+            }
+            return events
+        case "user.tool_confirmation", "agent.tool_result", "agent.mcp_tool_result":
+            return resolve(event["tool_use_id"] as? String ?? event["mcp_tool_use_id"] as? String ?? "")
+        case "agent.custom_tool_use":
+            return [item(.notice, "This custom tool needs an external handler. Open Claude Console to review it.")]
+        case "session.status_running", "session.status_rescheduled":
+            running = true
+            return [.turnState(.active)]
+        case "session.status_idle":
+            running = false
+            let reason = event["stop_reason"] as? [String:Any]
+            var events: [AgentChatEvent] = [.turnState(.idle)]
+            let stop = reason?["type"] as? String
+            if stop == "budget_reached" {
+                events.append(item(.notice, "Session budget reached. Review it in Claude Console."))
+            }
+            if stop == "requires_action" {
+                // On reconnect a historical tool use can still say "ask" after
+                // its thread has ended. Never offer an obsolete approval.
+                if let ids = reason?["event_ids"] as? [String] {
+                    for request in pending.subtracting(ids) { events.append(contentsOf: resolve(request)) }
+                }
+            } else {
+                for request in pending { events.append(contentsOf: resolve(request)) }
+            }
+            return events
+        case "user.interrupt":
+            var events = [item(.notice, "Interrupt requested.")]
+            for request in pending { events.append(contentsOf: resolve(request)) }
+            return events
+        case "session.status_terminated":
+            ended = true
+            running = false
+            var events: [AgentChatEvent] = []
+            for request in pending { events.append(contentsOf: resolve(request)) }
+            return events + [.ended(reason: "This cloud session has ended.")]
+        case "session.error":
+            return [item(.notice, "Claude reported a session error. Check the session in Claude Console.")]
+        default: return []
+        }
+    }
+}
+
+/// One feed for all viewers. Poll only while attached. A new viewer catches up
+/// from the persisted provider history, even after a Mac restart.
+actor CloudChat {
+    private var log = CloudHistory()
+    private var broadcaster: AgentChatBroadcaster
+    private let read: @Sendable (String?) async throws -> [[String:Any]]
+    private let send: @Sendable ([String:Any]) async throws -> Void
+    private let aws: Bool
+    private var warnedAt: Date?
+    private var polling: Task<Void,Never>?
+    private var sending = false
+    private var answering = Set<String>()
+    private var stopped = false
+
+    init(session: CloudSession, aws: Bool,
+         read: @escaping @Sendable (String?) async throws -> [[String:Any]],
+         send: @escaping @Sendable ([String:Any]) async throws -> Void) {
+        self.aws = aws
+        self.read = read
+        self.send = send
+        broadcaster = AgentChatBroadcaster(binding: session.binding)
+    }
+
+    nonisolated var connection: AgentChatConnection {
+        AgentChatConnection(openResuming: { await self.open($0) },
+            submit: { await self.submit($0) },
+            answer: { await self.answer(binding: $0, id: $1, decision: $2) })
+    }
+
+    private func open(_ cursor: AgentChatResumeCursor?) async -> AgentChatFeed {
+        guard !stopped else { return .unavailable("This cloud connection has changed.") }
+        if polling == nil, !log.ended {
+            polling = Task { await self.poll() }
+        }
+        return broadcaster.subscribe(features: [], resume: cursor) { [weak self] id in
+            Task { await self?.detach(id) }
+        }
+    }
+
+    private func detach(_ id: UUID) {
+        broadcaster.removeSubscriber(id)
+        if !broadcaster.hasSubscribers {
+            polling?.cancel()
+            polling = nil
+        }
+    }
+
+    func stop() {
+        stopped = true
+        polling?.cancel()
+        broadcaster.finish(reason: "The host changed this cloud connection. Reopen Chat.")
+    }
+
+    private func poll() async {
+        var offline = false
+        while !Task.isCancelled, !log.ended {
+            do {
+                let events = try await read(log.cursor)
+                try Task.checkCancellation()
+                for event in events {
+                    for update in log.apply(event) { broadcaster.emit(update) }
+                }
+                if !log.ended {
+                    let state: AgentChatTurnState = log.running ? .active : .idle
+                    if state != broadcaster.snapshot.turnState { broadcaster.emit(.turnState(state)) }
+                }
+                if offline { notice("Cloud session reconnected.") }
+                offline = false
+                if aws, log.running, let last = log.lastInput, warnedAt != last,
+                   CloudHistory.needsReply(lastInput: last, now: Date()) {
+                    warnedAt = last
+                    notice("AWS requires a reply after six hours without input. Send a message to continue.")
+                }
+            } catch {
+                if Task.isCancelled { return }
+                if !offline { notice("Couldn’t refresh the session. Retrying. " + error.localizedDescription) }
+                offline = true
+            }
+            if !log.ended { try? await Task.sleep(for: .seconds(offline ? 15 : log.running ? 2 : 6)) }
+        }
+        // A cancelled task may wake after a new viewer has started another poll.
+        if !Task.isCancelled { polling = nil }
+    }
+
+    private func notice(_ text: String) {
+        broadcaster.emit(.item(.init(id: UUID().uuidString, turnID: nil, kind: .notice, text: text, isComplete: true)))
+    }
+
+    func submit(_ turn: AgentChatSubmission) async -> AgentChatSubmissionResult {
+        guard !stopped, !log.ended, turn.binding == broadcaster.snapshot.binding else { return .rejected(.staleBinding) }
+        if let result = broadcaster.rememberedResult(for: turn.submissionID) { return result }
+        guard !sending else { return .rejected(.busy) }
+        sending = true
+        defer { sending = false }
+        broadcaster.remember(.uncertain, for: turn.submissionID)
+        do {
+            try await send(CloudLaunch.message(turn.text))
+            broadcaster.remember(.accepted, for: turn.submissionID)
+            return .accepted
+        } catch {
+            notice(error.localizedDescription)
+            return .uncertain
+        }
+    }
+
+    private func answer(binding: AgentChatBinding, id: String, decision: AgentChatDecision) async -> Bool {
+        guard !stopped, !log.ended, binding == broadcaster.snapshot.binding,
+              broadcaster.snapshot.requests.contains(where: { $0.id == id && $0.allows(decision) }),
+              answering.insert(id).inserted else { return false }
+        defer { answering.remove(id) }
+        do {
+            try await send(["type":"user.tool_confirmation", "tool_use_id":id, "result":decision == .accept ? "allow" : "deny"])
+            for event in log.resolve(id) { broadcaster.emit(event) }
+            return true
+        } catch { notice(error.localizedDescription); return false }
+    }
+}
+#endif

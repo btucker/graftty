@@ -1,0 +1,282 @@
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+import GrafttyKit
+import GrafttyCommandUI
+import GrafttyProtocol
+
+struct CloudLaunchForm: View {
+    let config: CloudConnection
+    let worktree: WorktreeEntry
+    let started: (CloudSession) -> Void
+    @State private var draft: CloudLaunch
+    @State private var name = "Claude"
+    @State private var checkout = false
+    @State private var local = ""
+    @State private var stores: [CloudResource] = []
+    @State private var storeName = ""
+    @State private var memoryError: String?
+    @State private var problem: String?
+    @Binding private var busy: Bool
+    @State private var reviewing = false
+    @State private var creating = false
+
+    init(config: CloudConnection, worktree: WorktreeEntry, busy: Binding<Bool>, started: @escaping (CloudSession) -> Void) {
+        self.config = config
+        self.worktree = worktree
+        _busy = busy
+        self.started = started
+        var input = CloudLaunch(connectionID: config.id)
+        input.branch = worktree.branch
+        _draft = State(initialValue: input)
+    }
+
+    private var launch: CloudLaunch {
+        var input = draft
+        if !checkout { input.repository = ""; input.githubToken = "" }
+        if !local.isEmpty { input.excerpts = [local] }
+        return input
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section(config.name) {
+                    LabeledContent(config.platform, value: worktree.branch)
+                    if reviewing {
+                        LabeledContent("Session", value: name)
+                        LabeledContent("Agent", value: config.agent)
+                        LabeledContent("Environment", value: config.environment)
+                        Text(draft.task).textSelection(.enabled)
+                    } else {
+                        TextField("Session name", text: $name)
+                        TextField("Task", text: $draft.task, axis: .vertical).lineLimit(3...8)
+                        Toggle("Check out a GitHub branch", isOn: $checkout)
+                    }
+                    if checkout {
+                        if reviewing {
+                            LabeledContent("GitHub", value: draft.repository)
+                            LabeledContent("Branch", value: draft.branch)
+                            if !draft.githubToken.isEmpty { Text("A GitHub token will be sent for this repository.") }
+                        } else {
+                            TextField("GitHub repository", text: $draft.repository, prompt: Text("https://github.com/owner/repo"))
+                            TextField("Pushed branch", text: $draft.branch)
+                            SecureField("GitHub token (optional)", text: $draft.githubToken)
+                            Text("The cloud checkout excludes local edits and unpushed commits. For a private repository, provide a scoped token for this launch only.").font(.caption)
+                        }
+                    } else if reviewing {
+                        Text("No repository will be attached.")
+                    }
+                }
+                Section {
+                    if !reviewing {
+                        HStack {
+                            if let brief = worktree.brief {
+                                Button("Add Graftty Context") {
+                                    append(([brief.title, brief.context ?? "", brief.completed, brief.next] + brief.decisions)
+                                        .filter { !$0.isEmpty }.joined(separator: "\n"))
+                                }
+                            }
+                            Button("Choose MEMORY.md…", action: importNotes)
+                            Spacer()
+                            Button("Clear") { local = "" }.disabled(local.isEmpty)
+                        }
+                        TextField("Optional excerpts to send", text: $local, axis: .vertical).lineLimit(2...8)
+                    } else {
+                        Text(local.isEmpty ? "No local excerpts" : local).textSelection(.enabled)
+                    }
+                } header: { Text("Local memory") }
+                  footer: { Text("Only the text shown here is copied to the session. Local memory files stay unchanged.") }
+                Section("Managed memory stores") {
+                    ForEach(stores) { store in
+                        if reviewing {
+                            if let access = draft.stores[store.id], access != .off {
+                                LabeledContent(store.label, value: access == .read ? "Read only" : "Read & write")
+                            }
+                        } else {
+                            Picker(store.label, selection: Binding(get: { draft.stores[store.id] ?? .off },
+                                set: { draft.stores[store.id] = $0 })) {
+                                Text("Off").tag(CloudLaunch.Access.off)
+                                Text("Read only").tag(CloudLaunch.Access.read)
+                                Text("Read & write").tag(CloudLaunch.Access.write)
+                            }
+                        }
+                    }
+                    if reviewing {
+                        if draft.stores.values.allSatisfy({ $0 == .off }) { Text("No stores attached") }
+                    } else {
+                        if let memoryError { Text(memoryError).foregroundStyle(.secondary) }
+                        HStack {
+                            TextField("New store name", text: $storeName)
+                            Button("Create Store", action: createStore).disabled(creating || storeName.isEmpty)
+                        }
+                    }
+                    if draft.stores.values.contains(.write) {
+                        Label(launch.sharesWithWritableStore
+                              ? "Claude can copy local excerpts into writable stores for other sessions to read."
+                              : "Changes to writable stores persist across sessions.", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                    }
+                }
+                if reviewing {
+                    Text("This session uses billable tokens and runtime. Closing Chat leaves the session running.")
+                    if config.allowPaired { Text("Paired devices with Chat access can see this task and the included excerpts.") }
+                }
+                if let problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
+            }.formStyle(.grouped).disabled(busy)
+            Divider()
+            HStack {
+                if busy { ProgressView().controlSize(.small); Text("Checking ant and starting session…") }
+                Spacer()
+                if reviewing {
+                    Button("Back") { reviewing = false; problem = nil }
+                    Button("Start Agent", action: start).keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Review Launch") { reviewing = true }
+                        .disabled(creating || draft.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                  name.isEmpty || (checkout && (CloudLaunch.githubURL(draft.repository) == nil || draft.branch.isEmpty)))
+                }
+            }.padding().disabled(busy)
+        }
+        .task {
+            if let output = try? await CLIRunner().run(command: "git", args: ["remote","get-url","origin"],
+                                                        at: worktree.path, timeout: .seconds(5)),
+               let url = CloudLaunch.githubURL(output.stdout.trimmingCharacters(in: .whitespacesAndNewlines)),
+               !reviewing, draft.repository.isEmpty {
+                draft.repository = url
+            }
+            do {
+                let fetched = try await CloudClient(config).resources(.memoryStores)
+                stores = fetched + stores.filter { store in !fetched.contains { $0.id == store.id } }
+            }
+            catch { memoryError = error.localizedDescription }
+        }
+    }
+
+    private func append(_ text: String) {
+        local += (local.isEmpty ? "" : "\n\n") + text
+    }
+
+    private func importNotes() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose local memory to review"
+        panel.showsHiddenFiles = true
+        panel.allowedContentTypes = [.plainText, .text]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            let data = try file.read(upToCount: 65537) ?? Data()
+            guard data.count <= 65536, let text = String(data: data, encoding: .utf8) else {
+                throw ProviderError("Choose a UTF-8 text file up to 64 KB, or paste a shorter excerpt.")
+            }
+            append(text)
+        } catch { problem = error.localizedDescription }
+    }
+
+    private func createStore() {
+        creating = true
+        let requested = storeName
+        Task {
+            defer { creating = false }
+            do {
+                let store = try await CloudClient(config).createStore(requested)
+                if !stores.contains(where: { $0.id == store.id }) { stores.append(store) }
+                storeName = ""
+                memoryError = nil
+            } catch { memoryError = error.localizedDescription }
+        }
+    }
+
+    private func start() {
+        busy = true
+        problem = nil
+        Task {
+            defer { busy = false }
+            do {
+                started(try await CloudLibrary.shared.launch(launch, config: config, path: worktree.path,
+                                                             name: name, stores: stores))
+            } catch { problem = error.localizedDescription }
+        }
+    }
+}
+
+struct CloudChatPanel: View {
+    let config: CloudConnection
+    let session: CloudSession
+    let back: () -> Void
+    @State private var files: [CloudResource] = []
+    @State private var showingFiles = false
+    @State private var problem: String?
+    @State private var model = AgentChatModel(allowsSteering: true)
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button("Back", action: back)
+                Label(config.name, systemImage: "cloud")
+                Spacer()
+                Menu("Session") {
+                    if let lines = session.memory {
+                        Section("Memory at launch") {
+                            ForEach(lines.indices, id: \.self) { Text(lines[$0]) }
+                        }
+                    }
+                    Button("Copy Session ID") { copy(session.sessionID) }
+                    if config.auth == .direct {
+                        Button("Copy ant Connect Command") { copy("ant beta:sessions connect \(session.sessionID)") }
+                    }
+                }.fixedSize()
+                Button("Session Files…") {
+                    Task {
+                        do {
+                            files = try await CloudClient(config).files(session: session.sessionID)
+                            showingFiles = true
+                        } catch { problem = error.localizedDescription }
+                    }
+                }
+                Button("Interrupt") {
+                    Task {
+                        do { try await CloudClient(config).interrupt(session.sessionID) }
+                        catch { problem = error.localizedDescription }
+                    }
+                }
+            }.padding(10)
+            if let problem { Text(problem).foregroundStyle(.red) }
+            AgentChatView(model: model, tabID: session.id, agentName: session.name,
+                          connection: CloudLibrary.shared.chat(path: session.path, id: session.id, paired: false),
+                          theme: .fallback, showTerminal: nil)
+        }
+        .sheet(isPresented: $showingFiles) {
+            VStack {
+                Text("Session files").font(.headline)
+                if files.isEmpty { Text("No outputs yet. Ask Claude to save a patch in /mnt/session/outputs/.") }
+                List(files) { file in
+                    HStack {
+                        Text(file.name)
+                        Spacer()
+                        Button("Save…") { save(file) }
+                    }
+                }
+                Button("Done") { showingFiles = false }
+            }.padding().frame(width: 460, height: 320)
+        }
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    private func save(_ file: CloudResource) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = file.name
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            do {
+                let bytes = try await CloudClient(config).download(file)
+                try bytes.write(to: url, options: .atomic)
+            } catch { showingFiles = false; problem = error.localizedDescription }
+        }
+    }
+}
