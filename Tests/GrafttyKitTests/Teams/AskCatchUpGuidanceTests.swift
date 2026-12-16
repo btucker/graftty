@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import GrafttyProtocol
 @testable import GrafttyKit
 
 private func skill(_ provider: String) throws -> String {
@@ -23,6 +24,19 @@ struct AskCatchUpGuidanceTests {
         #expect(!guidance.contains("Explain more"))
         // The per-turn text must not grow (1269 characters before options existed).
         #expect(guidance.count <= 1269)
+    }
+
+    @Test func skillsIllustrateWhyTheAgentNeedsInput() throws {
+        for provider in ["claude", "codex"] {
+            let text = try skill(provider)
+            let line = try #require(text.components(separatedBy: "\n").first { $0.contains("\"illustration\":") })
+            let example = try JSONDecoder().decode(WorktreeContextUpdate.self, from: Data(line.utf8))
+            #expect(example.isValid)
+            #expect(example.attention?.options?.count == 2)
+            #expect(example.attention?.illustration != nil)
+            #expect(text.contains("why you need a decision"))
+            #expect(text.contains("own words"))
+        }
     }
 
     @Test func skillsTeachOptionsAndBrevity() throws {

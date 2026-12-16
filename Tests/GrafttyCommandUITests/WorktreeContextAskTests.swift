@@ -32,7 +32,7 @@ struct WorktreeContextAskTests {
     private let options: [AttentionRecap.Option] = [.init(label: "Hold", cost: "Sidebar fix waits", suggested: true),
                                                      .init(label: "Ship", cost: "Older macOS may crash")]
 
-    @Test("@spec CONTEXT-61: While an agent has stopped with a question, Context on Mac and mobile shall end with the question under a Waiting for you label, one row per reported option showing its cost and marking the suggested one, a Why this is being asked disclosure for the catch-up, and a reply field, and shall offer only Answer in the agent's terminal for a prompt the harness owns or when the host cannot be answered from here.")
+    @Test("@spec CONTEXT-61: While an agent has stopped with a question, Context on Mac and mobile shall end with the question under a Waiting for you label, one row per reported option showing its cost and marking the suggested one, the reason inline before the choices, and an editable reply below them, and shall offer only Answer in the agent's terminal for a prompt the harness owns or when the host cannot be answered from here.")
     func affordancesFollowTheKindOfQuestion() throws {
         let stopped = WorktreeContextAsk.Affordances(context(worktree(stop: stop(options))), canSend: true)
         #expect(stopped.question == "Hold or ship?")
@@ -62,12 +62,12 @@ struct WorktreeContextAskTests {
         #expect(readOnly.answerInTerminal)
     }
 
-    @Test("@spec CONTEXT-62: When the user picks an option or sends a reply in Context, the application shall send it to the asking agent, disable the question while sending, show Sent until the question changes, and show the host's message and re-enable on failure.")
+    @Test("@spec CONTEXT-62: When the user confirms a selected option or a typed reply with Send in Context, the application shall send it to the asking agent, disable the question while sending, show Sent until the question changes, and show the host's message and re-enable on failure.")
     func sendingMovesThroughSentAndFailed() async throws {
         let affordances = WorktreeContextAsk.Affordances(context(worktree(stop: stop(options))), canSend: true)
         let target = try #require(affordances.target)
-        let model = WorktreeContextAskModel()
-        model.sync(target)
+        let store = WorktreeDecisionStore()
+        var model = try #require(store.model(for: context(target.worktree)))
         var sent: [AttentionAnswer] = []
         var reply: String? = nil
         let send: @MainActor (AttentionAnswer) async -> String? = { answer in
@@ -76,27 +76,29 @@ struct WorktreeContextAskTests {
             return reply
         }
 
-        await model.send("Hold", using: send)
+        await model.send("Hold", to: target, using: send)
         #expect(sent.map(\.text) == ["Hold"])
         #expect(sent.first?.paneID == "pane-1")
         #expect(model.state == .sent)
-        await model.send("Ship", using: send)
+        await model.send("Ship", to: target, using: send)
         #expect(sent.count == 1, "A sent question takes no second answer")
 
-        var later = target
-        later.occurrence.text = "A newer question?"
-        model.sync(later)
+        var newer = stop(options)
+        newer.timestamp += 1
+        let pending = context(worktree(stop: newer))
+        let later = try #require(WorktreeContextAsk.Affordances(pending, canSend: true).target)
+        model = try #require(store.model(for: pending))
         #expect(model.state == .idle, "A new question can be answered again")
 
         reply = "This request has changed or already cleared."
-        await model.send("Ship", using: send)
+        await model.send("Ship", to: later, using: send)
         #expect(model.state == .failed("This request has changed or already cleared."))
         reply = nil
-        await model.send("Ship", using: send)
+        await model.send("Ship", to: later, using: send)
         #expect(model.state == .sent, "A failure re-enables the question")
 
-        model.sync(target)
-        await model.send("   ", using: send)
+        model = WorktreeContextAskModel()
+        await model.send("   ", to: target, using: send)
         #expect(model.state == .idle, "An empty reply is not sent")
     }
 
@@ -104,21 +106,77 @@ struct WorktreeContextAskTests {
     /// answer that was sent, or is in flight, must not reopen it for a second answer.
     @Test func reResolvedPaneKeepsTheAnswerState() async throws {
         let target = try #require(WorktreeContextAsk.Affordances(context(worktree(stop: stop(options))), canSend: true).target)
-        let moved = WorktreeContextAsk.Target(worktree: target.worktree, paneID: "pane-2", occurrence: target.occurrence)
-        let model = WorktreeContextAskModel()
-        model.sync(target)
-        await model.send("Hold") { _ in nil }
-        model.sync(moved)
-        #expect(model.state == .sent, "The same question stays answered when its pane re-resolves")
-        #expect(!model.acceptsAnswer)
-
-        let inFlight = WorktreeContextAskModel()
-        inFlight.sync(target)
-        await inFlight.send("Hold") { _ in
-            inFlight.sync(moved)
+        let moved = WorktreePanes(path: "/wt", displayName: "task", repoDisplayName: "app", displayBranch: "task",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+            layout: .leaf(sessionName: "pane-2", title: "claude", attentionText: nil, isBusy: false, attentionSource: nil),
+            sidebar: .init(id: "/wt", projectID: "p", paneIDs: ["pane-2": "slot"], unseenAgentStop: stop(options)))
+        let store = WorktreeDecisionStore()
+        let model = try #require(store.model(for: context(target.worktree)))
+        let rerouted = context(moved)
+        #expect(rerouted.questionPaneID == "pane-2")
+        await model.send("Hold", to: target) { _ in
+            #expect(store.model(for: rerouted)?.state == .sending)
             return nil
         }
-        #expect(inFlight.state == .sent, "An answer in flight settles when its pane re-resolves")
+        #expect(store.model(for: rerouted)?.state == .sent)
+        #expect(!model.acceptsAnswer)
+    }
+
+    @Test("@spec CONTEXT-121: When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision by default, allow hiding and reopening it over the terminal without clearing it, and leave new arrivals in the banner during the same visit.")
+    func decisionsOpenOnEntryOnly() throws {
+        let pending = context(worktree(stop: stop(options)))
+        let empty = context(worktree(stop: nil))
+        let provider = context(worktree(stop: nil, layout: .leaf(sessionName: "pane-1", title: "claude",
+            attentionText: "Permission?", isBusy: false, attentionSource: .agentStop)))
+        let presentation = WorktreeDecisionPresentation()
+        presentation.update(pending)
+        #expect(presentation.isPresented)
+        presentation.hide()
+        presentation.update(pending)
+        #expect(!presentation.isPresented)
+        presentation.show()
+        #expect(presentation.isPresented)
+        presentation.update(empty)
+        #expect(!presentation.isPresented)
+        presentation.update(pending)
+        #expect(!presentation.isPresented)
+        presentation.update(nil)
+        presentation.update(pending)
+        #expect(presentation.isPresented)
+        presentation.update(nil)
+        let switchedPane = WorktreeDecisionPresentation()
+        switchedPane.update(pending, automaticallyPresent: false)
+        #expect(!switchedPane.isPresented)
+        switchedPane.show()
+        #expect(switchedPane.isPresented)
+        presentation.update(provider)
+        presentation.show()
+        #expect(!presentation.isPresented)
+    }
+
+    @Test("@spec CONTEXT-122: While a question is pending, the application shall preserve the user's draft across option changes and visits to the terminal, share it with the agent card, and keep it separate from other questions.")
+    func draftSurvivesHidingAndChangingChoices() throws {
+        let pending = context(worktree(stop: stop(options)))
+        let store = WorktreeDecisionStore()
+        let model = try #require(store.model(for: pending))
+        #expect(model.answer.isEmpty)
+        model.edit("  Slide the icons as I drag.  ")
+        model.select("Hold")
+        #expect(model.answer == "Hold")
+        #expect(model.draft == "  Slide the icons as I drag.  ")
+        let reopened = try #require(store.model(for: pending))
+        #expect(model === reopened)
+        reopened.select(nil)
+        #expect(reopened.answer == "Slide the icons as I drag.")
+        reopened.select("Ship")
+        reopened.edit("Different idea")
+        #expect(reopened.answer == "Different idea")
+        var later = stop(options)
+        later.timestamp = 200
+        let another = try #require(store.model(for: context(worktree(stop: later))))
+        #expect(another.draft.isEmpty)
+        #expect(another.answer.isEmpty)
+        #expect(store.model(for: context(worktree(stop: nil))) == nil)
     }
 
     @Test func hostResponsesBecomeMessages() {
@@ -137,6 +195,51 @@ struct WorktreeContextAskTests {
     }
 
     #if os(macOS)
+    @Test func openingHidingAndReopeningTheDecision() async throws {
+        _ = NSApplication.shared
+        let pending = context(worktree(stop: stop(options)))
+        let store = WorktreeDecisionStore()
+        let model = try #require(store.model(for: pending))
+        let actions = WorktreeContextActions(openWorktree: { _, _ in false }, answerQuestion: { _ in nil })
+        let host = NSHostingView(rootView:
+            WorkspaceInputRequest(context: pending, selectedSession: "pane-1", onSelect: { _ in })
+                .frame(width: 720, height: 780)
+                .worktreeDecision(nil) // An embedded iPad pane inherits its workspace presenter.
+                .worktreeDecision(pending)
+                .environment(store)
+                .environment(\.worktreeContextActions, actions)
+                .environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 720, height: 780),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer {
+            if let sheet = window.attachedSheet { window.endSheet(sheet) }
+            window.close()
+        }
+        func sheetContent() async throws -> NSView {
+            for _ in 0..<60 {
+                if let root = window.attachedSheet?.contentView,
+                   accessibilityFrame("worktree.decision.hide", in: root) != nil { return root }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            return try #require(window.attachedSheet?.contentView)
+        }
+        let first = try await sheetContent()
+        model.edit("Only ship to testers")
+        #expect(accessibilityPress("worktree.decision.hide", in: first))
+        for _ in 0..<60 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(30)) }
+        try #require(window.attachedSheet == nil)
+        #expect(accessibilityPress("worktree.decision.open", in: host))
+        let reopened = try await sheetContent()
+        for _ in 0..<30 where !accessibilityContainsText("Only ship to testers", in: reopened) {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        #expect(accessibilityContainsText("Only ship to testers", in: reopened))
+        #expect(model.state == .idle)
+    }
+
     /// Snapshots refresh while a question waits; an answer goes to the pane the latest one names.
     @Test func answersFollowTheAskingPaneAcrossSnapshots() async throws {
         let asked = stop(options)
@@ -170,8 +273,16 @@ struct WorktreeContextAskTests {
         try await settle()
         host.rootView = view(moved)
         try await settle()
+        #expect(accessibilityContainsText("0.8.0 carries the sidebar fix.", in: host))
+        #expect(accessibilityContainsText("Hold or ship?", in: host))
+        #expect(accessibilityFrame("worktree.context.ask.option.Hold", in: host) != nil)
+        #expect(accessibilityFrame("worktree.context.ask.option.Ship", in: host) != nil)
         #expect(accessibilityPress("worktree.context.ask.option.Hold", in: host))
         try await settle()
+        #expect(sent.isEmpty)
+        #expect(accessibilityPress("worktree.context.ask.send", in: host))
+        try await settle()
+        #expect(sent.map(\.text) == ["Hold"])
         #expect(sent.map(\.paneID) == ["pane-2"])
     }
     #endif

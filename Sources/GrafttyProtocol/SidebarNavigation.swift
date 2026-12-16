@@ -148,6 +148,25 @@ public struct AttentionRecap: Codable, Sendable, Hashable {
     public var options: [Option]?
     /// Files `need` is about; only valid with it (CONTEXT-109).
     public var files: [String]?
+    /// @spec CONTEXT-120
+    /// When an agent illustrates a question, the application shall carry its validated drawing and text alternative with the live ask only.
+    public struct Illustration: Codable, Hashable, Sendable {
+        public let svg: String
+        public let description: String
+
+        public init(svg: String, description: String) {
+            self.svg = svg
+            self.description = description
+        }
+
+        public var isValid: Bool {
+            AttentionRecap.validText(description, limit: 300)
+                && (try? WorktreeDrawingSVG.validate(svg)) != nil
+                && WorktreeDrawingSVG.canvas(of: svg) == .wide
+        }
+    }
+
+    public var illustration: Illustration?
     public static let maxFileCount = 4
     public static let maxFilePathLength = 200
     /// Present only on sparse authoring receipts, never on composed UI snapshots.
@@ -229,6 +248,7 @@ public struct AttentionRecap: Codable, Sendable, Hashable {
     }
 
     public var isValid: Bool {
+        if let illustration, need == nil || !illustration.isValid { return false }
         let updateValid = contextUpdate?.isValid ?? true
         let requiredValid = [(title, 100), (completed, 300)].allSatisfy { text, limit in Self.validText(text, limit: limit) }
             && (next.isEmpty || Self.validText(next, limit: 300))

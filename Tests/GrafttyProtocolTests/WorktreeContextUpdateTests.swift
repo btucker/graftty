@@ -12,6 +12,28 @@ struct WorktreeContextUpdateTests {
             decisions: ["Keep the save format."]), at: start)
     }
 
+    @Test("@spec CONTEXT-120: When an agent illustrates a question, the application shall carry its validated drawing and text alternative with the live ask only.")
+    func illustrationBelongsToTheAsk() throws {
+        let json = #"{"attention":{"kind":"ask","question":"Where should this land?","illustration":{"description":"Both slots are full.","svg":"<svg viewBox='0 0 96 64'><rect x='2' y='4' width='40' height='36' fill='primary'/></svg>"}}}"#
+        let update = try JSONDecoder().decode(WorktreeContextUpdate.self, from: Data(json.utf8))
+        #expect(update.isValid)
+        let snapshot = brief().snapshot(attentionFrom: AttentionRecap(update: update))
+        let encoded = try JSONEncoder().encode(snapshot)
+        let object = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let drawing = try #require(object["illustration"] as? [String: String])
+        #expect(drawing["description"] == "Both slots are full.")
+        #expect(drawing["svg"]?.contains("<rect") == true)
+        var retained = brief()
+        retained.update(AttentionRecap(update: update), at: start.addingTimeInterval(1))
+        #expect(retained == brief())
+        for invalid in [json.replacingOccurrences(of: "Both slots are full.", with: " "),
+                        json.replacingOccurrences(of: "<rect ", with: "<image "),
+                        json.replacingOccurrences(of: #""ask","question""#, with: #""notice","message""#)] {
+            let bad = try JSONDecoder().decode(WorktreeContextUpdate.self, from: Data(invalid.utf8))
+            #expect(!bad.isValid)
+        }
+    }
+
     @Test("@spec CONTEXT-64: When an agent submits a current-state update, the application shall replace its summary and optional next step while retaining omitted purpose, identity, decisions, and history.")
     func replacesNowWithoutRepeatingContext() {
         var value = brief()

@@ -88,6 +88,8 @@ struct RemoteWorkspaceContentView: View {
                 .worktreeHeaderWatermarkOverflow()
             WorkspaceRightColumn(showsGallery: showsGallery) { gallery }
         }
+        .worktreeDecision(attentionContext)
+        .environment(\.worktreeContextActions, contextActions)
         .onAppear {
             workspace = viewer.workspaceLayout(identity: identity, worktree: worktree)
             reconcile()

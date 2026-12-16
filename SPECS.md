@@ -5856,7 +5856,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.34** When a valid recap newer than the worktree's brief carries a drawing for a linked worktree, the application shall adopt it if the worktree has none, replace it only for a purpose change or a one-time redraw, keep its assigned hue across redraws, and ignore drawings for the home checkout.
 
-**AGENT-3.35** When the application records a recap that carried a drawing, it shall store and broadcast that recap without the drawing.
+**AGENT-3.35** When the application records a recap that carried a worktree icon, it shall store and broadcast that recap without the icon SVG.
 
 **AGENT-3.36** When the application renders agent recap guidance, it shall explain the optional worktree drawing, varied compositions, its palette tokens and the redraw rule while retaining assigned identity between updates.
 
@@ -6740,11 +6740,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-61.x
 
-**CONTEXT-61** While an agent has stopped with a question, Context on Mac and mobile shall end with the question under a Waiting for you label, one row per reported option showing its cost and marking the suggested one, a Why this is being asked disclosure for the catch-up, and a reply field, and shall offer only Answer in the agent's terminal for a prompt the harness owns or when the host cannot be answered from here.
+**CONTEXT-61** While an agent has stopped with a question, Context on Mac and mobile shall end with the question under a Waiting for you label, one row per reported option showing its cost and marking the suggested one, the reason inline before the choices, and an editable reply below them, and shall offer only Answer in the agent's terminal for a prompt the harness owns or when the host cannot be answered from here.
 
 ### CONTEXT-62.x
 
-**CONTEXT-62** When the user picks an option or sends a reply in Context, the application shall send it to the asking agent, disable the question while sending, show Sent until the question changes, and show the host's message and re-enable on failure.
+**CONTEXT-62** When the user confirms a selected option or a typed reply with Send in Context, the application shall send it to the asking agent, disable the question while sending, show Sent until the question changes, and show the host's message and re-enable on failure.
 
 ### CONTEXT-64.x
 
@@ -6953,6 +6953,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-119.x
 
 **CONTEXT-119** When this agent changes files or completes an assignment, the application shall require a report for that turn without prompting peers or later conversations.
+
+### CONTEXT-120.x
+
+**CONTEXT-120** When an agent illustrates a question, the application shall carry its validated drawing and text alternative with the live ask only.
+
+### CONTEXT-121.x
+
+**CONTEXT-121** When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision by default, allow hiding and reopening it over the terminal without clearing it, and leave new arrivals in the banner during the same visit.
+
+### CONTEXT-122.x
+
+**CONTEXT-122** While a question is pending, the application shall preserve the user's draft across option changes and visits to the terminal, share it with the agent card, and keep it separate from other questions.
 
 ## MEM — MEM
 

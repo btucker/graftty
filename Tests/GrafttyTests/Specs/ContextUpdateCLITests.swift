@@ -70,6 +70,7 @@ struct ContextUpdateCLITests {
         #expect(revised.contextUpdate?.revisions?.first?.was == "Leave as they are")
         for json in [#"{}"#, #"{"now":{"summary":"Done."},"typo":true}"#,
                      #"{"unchanged":true,"attention":{"kind":"ask","question":"Ship?"}}"#,
+                     #"{"attention":{"kind":"ask","question":"Ship?","illustration":{"description":"Unsafe","svg":"<svg viewBox='0 0 96 64'><script>x()</script></svg>"}}}"#,
                      #"{"icon":"<svg viewBox='0 0 96 64'><script>x()</script></svg>"}"#] {
             #expect(throws: (any Error).self) { try ContextUpdate.decodeUpdate(Data(json.utf8)) }
         }

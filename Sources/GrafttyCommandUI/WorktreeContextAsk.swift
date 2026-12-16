@@ -31,20 +31,10 @@ public struct AttentionAnswer: Sendable {
 /// The question waiting for the user, at the end of the Context scroll (CONTEXT-61).
 struct WorktreeContextAsk: View {
     /// The pane and question an answer goes to.
-    struct Target: Equatable {
+    struct Target {
         let worktree: WorktreePanes
         let paneID: String
-        var occurrence: SidebarAttentionOccurrence
-
-        // Snapshots refresh constantly; only a different pane or question changes the target.
-        static func == (lhs: Target, rhs: Target) -> Bool {
-            lhs.paneID == rhs.paneID && lhs.asksSameQuestion(as: rhs)
-        }
-
-        /// The same question, though a later snapshot may have re-resolved its pane.
-        func asksSameQuestion(as other: Target?) -> Bool {
-            other.map { worktree.path == $0.worktree.path && occurrence == $0.occurrence } ?? false
-        }
+        let occurrence: SidebarAttentionOccurrence
     }
 
     /// What the ask block offers for this kind of question.
@@ -77,94 +67,115 @@ struct WorktreeContextAsk: View {
     /// What started the agent, after the answer controls: supporting context (CONTEXT-112).
     var evidence: AgentAskEvidenceView?
     @Environment(\.worktreeContextActions) private var actions
-    @State private var model = WorktreeContextAskModel()
-    @State private var reply = ""
-    @State private var showsCatchUp = false
+    @Environment(WorktreeDecisionStore.self) private var store: WorktreeDecisionStore?
+    @State private var localStore = WorktreeDecisionStore()
+    @FocusState private var editing: Bool
+    @State private var wide = false
 
     var body: some View {
         let ask = Affordances(context, canSend: actions?.answerQuestion != nil)
+        let model = (store ?? localStore).model(for: context) ?? WorktreeContextAskModel()
         if let question = ask.question {
             VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Waiting for you").font(.caption).fontWeight(.semibold).foregroundStyle(.orange)
-                    Text(question).font(.title3).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
-                    if !files.isEmpty { AgentAskFilesLine(files: files, secondary: secondary) }
-                }
-                if !ask.options.isEmpty {
-                    VStack(spacing: 8) {
-                        ForEach(ask.options, id: \.label) { option in optionRow(option, enabled: ask.target != nil) }
+                Text("Waiting for you").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                if let illustration = context.questionItem?.agentStop?.recap?.illustration {
+                    let sideBySide = wide && ask.catchUp != nil
+                    let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 18)) : AnyLayout(VStackLayout(spacing: 12))
+                    layout {
+                        DecisionIllustration(illustration: illustration)
+                            .id(illustration)
+                            .frame(maxWidth: sideBySide ? 288 : .infinity)
+                        reason(ask.catchUp)
                     }
+                } else {
+                    reason(ask.catchUp)
                 }
-                if let catchUp = ask.catchUp {
-                    Button {
-                        showsCatchUp.toggle()
-                    } label: {
-                        HStack {
-                            Text("Why this is being asked")
-                            Spacer(minLength: 8)
-                            Image(systemName: showsCatchUp ? "chevron.up" : "chevron.down").font(.caption2)
+                Text(question).font(.title3.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                if !files.isEmpty { AgentAskFilesLine(files: files, secondary: secondary) }
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(ask.options, id: \.label) { option in
+                        choice(option.label, cost: option.cost, suggested: option.suggested == true,
+                               selected: model.selection == option.label) {
+                            editing = false
+                            model.select(option.label)
                         }
-                        .font(.callout).foregroundStyle(secondary)
-                        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-                        .contentShape(Rectangle())
+                        .accessibilityIdentifier("worktree.context.ask.option.\(option.label)")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("worktree.context.ask.why")
-                    if showsCatchUp {
-                        Text(catchUp).font(.callout).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                if ask.showsReply {
-                    HStack(spacing: 8) {
-                        TextField(ask.options.isEmpty ? "Reply" : "Or reply", text: $reply)
+                    if ask.showsReply {
+                        if !ask.options.isEmpty {
+                            choice("Answer in your own words", selected: model.selection == nil && !model.answer.isEmpty) {
+                                model.select(nil)
+                                editing = true
+                            }
+                        }
+                        TextField("Answer in your own words", text: Binding(get: { model.draft }, set: { model.edit($0) }),
+                                  axis: .vertical)
+                            .lineLimit(2...6)
                             .textFieldStyle(.roundedBorder)
-                            .onSubmit { send(reply, clearsReply: true) }
+                            .focused($editing)
+                            .simultaneousGesture(TapGesture().onEnded { model.select(nil) })
                             .accessibilityIdentifier("worktree.context.ask.reply")
-                        Button("Send") { send(reply, clearsReply: true) }
-                            .disabled(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    .disabled(!model.acceptsAnswer)
                 }
-                status(ask)
-                if let evidence {
-                    evidence.padding(.top, 2)
+                .disabled(!ask.showsReply || !model.acceptsAnswer)
+                HStack {
+                    status(ask, model: model)
+                    if let target = ask.target, let answer = actions?.answerQuestion {
+                        Spacer()
+                        Button("Send") {
+                            let text = model.answer
+                            Task { await model.send(text, to: target, using: answer) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!model.acceptsAnswer || model.answer.isEmpty)
+                        .accessibilityIdentifier("worktree.context.ask.send")
+                    }
                 }
+                if let evidence { evidence.padding(.top, 2) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("worktree.context.ask")
-            // Keyed by the whole target, so a re-resolved pane for the same question is used.
-            .task(id: ask.target) { model.sync(ask.target) }
+            .onGeometryChange(for: Bool.self) { $0.size.width >= 500 } action: { wide = $0 }
         }
     }
 
-    private func optionRow(_ option: AttentionRecap.Option, enabled: Bool) -> some View {
-        Button {
-            send(option.label, clearsReply: false)
-        } label: {
-            HStack(alignment: .center, spacing: 10) {
+    @ViewBuilder private func reason(_ text: String?) -> some View {
+        if let text {
+            Text(text).font(.body).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("worktree.context.ask.why")
+        }
+    }
+
+    private func choice(_ label: String, cost: String? = nil, suggested: Bool = false,
+                        selected: Bool, choose: @escaping () -> Void) -> some View {
+        Button(action: choose) {
+            HStack(spacing: 10) {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(selected ? Color.accentColor : secondary)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(option.label).font(.callout).fontWeight(.semibold)
-                    if let cost = option.cost {
+                    Text(label).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                    if let cost {
                         Text(cost).font(.caption).foregroundStyle(secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Spacer(minLength: 8)
-                if option.suggested == true { Text("Suggested").font(.caption).foregroundStyle(secondary) }
+                Spacer(minLength: 4)
+                if suggested { Text("Suggested").font(.caption).foregroundStyle(secondary) }
             }
             .padding(.horizontal, 12).padding(.vertical, 9)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(Color.accentColor.opacity(selected ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(secondary.opacity(option.suggested == true ? 0.6 : 0.3), lineWidth: 1))
+                .strokeBorder(selected ? Color.accentColor : secondary.opacity(0.3), lineWidth: 1))
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
-        .disabled(!enabled || !model.acceptsAnswer)
-        .accessibilityHint(enabled ? "Sends this answer to the agent" : "")
-        .accessibilityIdentifier("worktree.context.ask.option.\(option.label)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    @ViewBuilder private func status(_ ask: Affordances) -> some View {
+    @ViewBuilder private func status(_ ask: Affordances, model: WorktreeContextAskModel) -> some View {
         Group {
             if ask.answerInTerminal {
                 Text("Answer in the agent's terminal.")
@@ -179,12 +190,31 @@ struct WorktreeContextAsk: View {
         }
         .font(.caption).foregroundStyle(secondary).fixedSize(horizontal: false, vertical: true)
     }
+}
 
-    private func send(_ text: String, clearsReply: Bool) {
-        guard let answer = actions?.answerQuestion else { return }
-        Task {
-            await model.send(text, using: answer)
-            if clearsReply, model.state == .sent { reply = "" }
+private struct DecisionIllustration: View {
+    let illustration: AttentionRecap.Illustration
+    @State private var image: Image?
+
+    var body: some View {
+        Group {
+            if let image {
+                image.resizable().scaledToFit()
+                    .frame(maxWidth: 384)
+                    .padding(8)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 10))
+                    .accessibilityLabel(illustration.description)
+            } else {
+                Text(illustration.description).font(.callout)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .task {
+            let png = await Task.detached(priority: .userInitiated) { [illustration] in
+                WorktreeDrawingLocalRenderer.renderPNG(svg: illustration.svg, hue: 235, pixels: 384)
+            }.value
+            guard !Task.isCancelled else { return }
+            image = png.flatMap(DrawingImage.decode)
         }
     }
 }
@@ -196,28 +226,33 @@ final class WorktreeContextAskModel {
     enum State: Equatable { case idle, sending, sent, failed(String) }
 
     private(set) var state: State = .idle
-    private var target: WorktreeContextAsk.Target?
+
+    private(set) var draft = ""
+    private(set) var selection: String?
+    var answer: String { selection ?? draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    func edit(_ value: String) {
+        draft = value
+        select(nil)
+    }
+
+    func select(_ label: String?) {
+        selection = label
+        if case .failed = state { state = .idle }
+    }
 
     var acceptsAnswer: Bool { state != .sending && state != .sent }
 
-    /// A re-resolved pane for the same question keeps its state, so an answer
-    /// sent or in flight cannot be sent twice.
-    func sync(_ target: WorktreeContextAsk.Target?) {
-        guard target != self.target else { return }
-        let sameQuestion = target?.asksSameQuestion(as: self.target) == true
-        self.target = target
-        if !sameQuestion { state = .idle }
-    }
-
-    func send(_ text: String, using send: @MainActor (AttentionAnswer) async -> String?) async {
+    // The store scopes state to the occurrence. Take the latest route only
+    // at Send so drafts never retain a workspace or its terminal history.
+    func send(_ text: String, to target: WorktreeContextAsk.Target,
+              using send: @MainActor (AttentionAnswer) async -> String?) async {
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let target, acceptsAnswer, !line.isEmpty else { return }
+        guard acceptsAnswer, !line.isEmpty else { return }
         state = .sending
         let failure = await send(AttentionAnswer(worktree: target.worktree, paneID: target.paneID,
                                                  occurrence: target.occurrence, text: line))
-        // A newer question arrived while this answer was in flight.
-        guard self.target?.asksSameQuestion(as: target) == true else { return }
         state = failure.map(State.failed) ?? .sent
+        if failure == nil { draft = "" }
     }
-
 }
