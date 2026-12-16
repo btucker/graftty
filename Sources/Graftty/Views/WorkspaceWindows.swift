@@ -1,5 +1,6 @@
 import AppKit
 import GrafttyKit
+import GrafttyCommandUI
 import Observation
 
 @MainActor
@@ -7,6 +8,7 @@ import Observation
 final class WorkspaceWindowSelection {
     fileprivate(set) var worktreeID: UUID?
     var remotePaneID: PaneSlotID?
+    let decisionStore = WorktreeDecisionStore()
     @ObservationIgnored fileprivate(set) weak var window: NSWindow?
     @ObservationIgnored var isReady = false
 

@@ -196,7 +196,7 @@ struct SidebarView: View {
     }
 
     private func openReport(_ context: SidebarWorktreeContext) async -> Bool {
-        let item = context.pending.first ?? context.item
+        let item = context.questionItem ?? context.pending.first ?? context.item
         guard projects.first(where: { $0.id == item.projectID })?.isAvailable == true else { return false }
         onNavigationIntent()
         let visit = navigation.beginOpening(item)

@@ -40,6 +40,10 @@ struct WorktreeContextAskTests {
         #expect(stopped.options.first?.suggested == true)
         #expect(stopped.catchUp == "0.8.0 carries the sidebar fix.")
         #expect(stopped.showsReply)
+        #expect(stopped.replyLabel == "Other")
+        let suppliedOther = stop([options[0], .init(label: " OTHER ")])
+        let colliding = WorktreeContextAsk.Affordances(context(worktree(stop: suppliedOther)), canSend: true)
+        #expect(colliding.replyLabel == "Other reply")
         #expect(!stopped.answerInTerminal)
         let target = try #require(stopped.target)
         #expect(target.paneID == "pane-1")
@@ -122,7 +126,7 @@ struct WorktreeContextAskTests {
         #expect(!model.acceptsAnswer)
     }
 
-    @Test("@spec CONTEXT-121: When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision by default, allow hiding and reopening it over the terminal without clearing it, and leave new arrivals in the banner during the same visit.")
+    @Test("@spec CONTEXT-121: When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision by default unless closed for that question in this window, allow reopening from the sidebar question or terminal banner, and leave new arrivals in the banner during the same visit.")
     func decisionsOpenOnEntryOnly() throws {
         let pending = context(worktree(stop: stop(options)))
         let empty = context(worktree(stop: nil))
@@ -142,6 +146,11 @@ struct WorktreeContextAskTests {
         #expect(!presentation.isPresented)
         presentation.update(nil)
         presentation.update(pending)
+        #expect(!presentation.isPresented)
+        var newer = stop(options)
+        newer.timestamp = 200
+        presentation.update(nil)
+        presentation.update(context(worktree(stop: newer)))
         #expect(presentation.isPresented)
         presentation.update(nil)
         let switchedPane = WorktreeDecisionPresentation()
@@ -195,6 +204,57 @@ struct WorktreeContextAskTests {
     }
 
     #if os(macOS)
+    @Test("@spec CONTEXT-123: When a question accepts a typed answer, Mac and mobile shall show a three-line reply field that grows with the text, inside an Other option if the agent supplied choices and on its own otherwise.")
+    func otherKeepsAnExpandableReplyVisible() async throws {
+        _ = NSApplication.shared
+        let store = WorktreeDecisionStore()
+        let actions = WorktreeContextActions(openWorktree: { _, _ in false }, answerQuestion: { _ in nil })
+        func view(_ pending: SidebarWorktreeContext) -> some View {
+            WorktreeContextAsk(context: pending, secondary: .secondary)
+                .environment(store)
+                .environment(\.worktreeContextActions, actions)
+                .frame(width: 320).fixedSize(horizontal: false, vertical: true)
+                .environment(\.accessibilityEnabled, true)
+        }
+        let pending = context(worktree(stop: stop(options)))
+        let model = try #require(store.model(for: pending))
+        let host = NSHostingView(rootView: view(pending))
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 320, height: 600),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        func height() -> CGFloat {
+            host.layoutSubtreeIfNeeded()
+            return host.fittingSize.height
+        }
+        func waitForLayout(_ ready: () -> Bool) async throws {
+            for _ in 0..<60 {
+                host.layoutSubtreeIfNeeded()
+                if ready() { return }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            try #require(ready())
+        }
+        try await waitForLayout { accessibilityContainsText("Other", in: host) }
+        let initial = height()
+        model.edit("One\nTwo\nThree")
+        try await waitForLayout { accessibilityContainsText("Three", in: host) }
+        #expect(height() == initial)
+        let draft = "One\nTwo\nThree\nFour"
+        model.edit(draft)
+        try await waitForLayout { height() > initial }
+        #expect(accessibilityPress("worktree.context.ask.option.Hold", in: host))
+        #expect(model.answer == "Hold")
+        #expect(accessibilityPress("worktree.context.ask.other", in: host))
+        #expect(model.answer == draft)
+        host.rootView = view(context(worktree(stop: stop(nil))))
+        try await waitForLayout {
+            !accessibilityContainsText("Other", in: host) && accessibilityContainsText("Four", in: host)
+        }
+    }
+
     @Test func openingHidingAndReopeningTheDecision() async throws {
         _ = NSApplication.shared
         let pending = context(worktree(stop: stop(options)))
@@ -227,11 +287,24 @@ struct WorktreeContextAskTests {
             return try #require(window.attachedSheet?.contentView)
         }
         let first = try await sheetContent()
+        #expect(accessibilityContainsText("Close decision", in: first))
         model.edit("Only ship to testers")
         #expect(accessibilityPress("worktree.decision.hide", in: first))
         for _ in 0..<60 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(30)) }
         try #require(window.attachedSheet == nil)
-        #expect(accessibilityPress("worktree.decision.open", in: host))
+        let replacement = NSHostingView(rootView: host.rootView)
+        window.contentView = replacement
+        for _ in 0..<60 where accessibilityFrame("worktree.decision.open", in: replacement) == nil {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        try #require(accessibilityFrame("worktree.decision.open", in: replacement) != nil)
+        #expect(window.attachedSheet == nil)
+        store.openFromSidebar(try #require(pending.questionItem))
+        let fromSidebar = try await sheetContent()
+        #expect(accessibilityPress("worktree.decision.hide", in: fromSidebar))
+        for _ in 0..<60 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(30)) }
+        try #require(window.attachedSheet == nil)
+        #expect(accessibilityPress("worktree.decision.open", in: replacement))
         let reopened = try await sheetContent()
         for _ in 0..<30 where !accessibilityContainsText("Only ship to testers", in: reopened) {
             try await Task.sleep(for: .milliseconds(30))
