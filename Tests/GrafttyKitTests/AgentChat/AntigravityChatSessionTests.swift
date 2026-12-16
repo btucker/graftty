@@ -152,6 +152,43 @@ struct AntigravityChatSessionTests {
         #expect(snapshot.items.first { $0.submissionID != nil }?.submissionID == "fixture-submission-1")
     }
 
+    @Test("@spec AGENT-6.256: When a viewer answers Antigravity questions in Chat, the application shall send the selected option IDs and write-ins to the waiting step in question order.")
+    func answersQuestionsInOrder() async throws {
+        let rpc = FakeAntigravityRPC(history: try history(first: 0))
+        let session = try await started(rpc)
+        rpc.push(Data("""
+        {"update":{"trajectoryId":"story","status":"CASCADE_RUN_STATUS_RUNNING","mainTrajectoryUpdate":{
+          "stepsUpdate":{"indices":[3],"steps":[{"type":"CORTEX_STEP_TYPE_ASK_QUESTION",
+            "status":"CORTEX_STEP_STATUS_WAITING","requestedInteraction":{"askQuestion":{"questions":[
+              {"question":"Where?","isMultiSelect":true,"options":[{"id":"a","text":"Mac"},{"id":"b","text":"Phone"}]},
+              {"question":"Other notes?"}
+            ]}}}]}}}}
+        """.utf8))
+        let snapshot = await eventually(session) { !$0.requests.isEmpty }
+        let request = try #require(snapshot.requests.first)
+        let questions = try #require(request.questions)
+        #expect(request.id == "story:3")
+        #expect(questions.map(\.text) == ["Where?", "Other notes?"])
+        #expect(questions.first?.multiSelect == true)
+        #expect(questions.first?.options.map(\.label) == ["Mac", "Phone"])
+        #expect(await session.answer(requestID: request.id, decision: .accept) == false)
+        let decision = AgentChatDecision.answers([questions[0].id: ["Phone", "Mac"], questions[1].id: ["Ship it"]])
+        #expect(await session.answer(requestID: request.id, decision: decision))
+        #expect(await session.answer(requestID: request.id, decision: decision) == false)
+        let calls = rpc.calls("HandleCascadeUserInteraction")
+        #expect(calls.count == 1)
+        let interaction = try #require(calls.first?["interaction"] as? [String: Any])
+        #expect(interaction["trajectoryId"] as? String == "story")
+        #expect(interaction["stepIndex"] as? Int == 3)
+        #expect(interaction["permission"] == nil)
+        let ask = try #require(interaction["askQuestion"] as? [String: Any])
+        let responses = try #require(ask["responses"] as? [[String: Any]])
+        #expect(responses.compactMap { $0["question"] as? String } == ["Where?", "Other notes?"])
+        #expect(responses.first?["selectedOptionIds"] as? [String] == ["b", "a"])
+        #expect(responses.last?["writeInResponse"] as? String == "Ship it")
+        #expect(await session.snapshot.requests.isEmpty)
+    }
+
     @Test func aRefusedSendIsRejectedAndALostReplyIsUncertain() async throws {
         let rpc = FakeAntigravityRPC(history: try history(first: 2))
         let session = try await started(rpc)

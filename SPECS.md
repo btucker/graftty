@@ -6396,7 +6396,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.209** While an Antigravity planner step is generating, the application shall show its text as an incomplete agent row and complete it when the step is done.
 
-**AGENT-6.210** When an Antigravity step waits on a permission, the application shall open a request that Chat can answer; other interaction kinds open requests that only the terminal can answer.
+**AGENT-6.210** When an Antigravity step waits on a permission or supported question, the application shall let Chat answer it and direct other interaction kinds to the terminal.
 
 **AGENT-6.211** When an Antigravity update carries step types or fields the application does not know, the application shall ignore them and keep the rows it knows.
 
@@ -6487,6 +6487,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.254** While a stopped turn asks for input, Chat shall show the Needs Attention question and shared draft only in the asking pane and defer to any live provider prompt.
 
 **AGENT-6.255** While Chat and the Needs Attention agent card show the same provider request, they shall share choices and typed replies, require every answer before sending, and keep subsequent requests separate.
+
+**AGENT-6.256** When a viewer answers Antigravity questions in Chat, the application shall send the selected option IDs and write-ins to the waiting step in question order.
+
+**AGENT-6.257** When Antigravity invokes ask_question, the application shall raise Needs Attention for the conversation and clear it when the tool finishes.
 
 ## CLI — CLI
 

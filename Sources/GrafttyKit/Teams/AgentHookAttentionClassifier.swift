@@ -8,11 +8,18 @@ public enum AgentHookAttentionReason: String, Codable, Sendable, Equatable {
 }
 
 public enum AgentHookAttentionClassifier {
+    public static func isAntigravityQuestion(_ payload: [String: Any]) -> Bool {
+        (payload["toolCall"] as? [String: Any])?["name"] as? String == "ask_question"
+    }
+
     public static func reason(
         runtime: TeamHookRuntime,
         event: TeamHookEvent,
         stdinJSON: [String: Any]
     ) -> AgentHookAttentionReason? {
+        if runtime == .antigravity, event == .preToolUse, isAntigravityQuestion(stdinJSON) {
+            return .question
+        }
         if event == .permissionRequest || event == .preToolUse,
            let toolName = stdinJSON["tool_name"] as? String {
             switch normalizedToolName(toolName) {
