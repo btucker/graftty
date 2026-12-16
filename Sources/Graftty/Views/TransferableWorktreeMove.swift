@@ -12,12 +12,18 @@ import GrafttyKit
 /// and worktree moves cannot share a decoded payload.
 struct TransferableWorktreeMove: Codable, Equatable, Transferable {
     static let contentType = UTType(exportedAs: "com.graftty.sidebar-worktree-move", conformingTo: .data)
+    /// Self-describing dynamic UTType fallback so AppKit pasteboard drags decode
+    /// through SwiftUI's `DropInfo` even in unbundled builds (`swift run`, CI `xctest`)
+    /// where LaunchServices has not registered `com.graftty.sidebar-worktree-move`.
+    static let unbundledContentType = UTType(tag: "graftty-sidebar-worktree-move", tagClass: .filenameExtension, conformingTo: .data) ?? contentType
+    static let contentTypes = [contentType, unbundledContentType]
 
     let repoID: RepoEntry.ID
     let worktreeID: WorktreeEntry.ID
 
     static var transferRepresentation: some TransferRepresentation {
         CodableRepresentation(contentType: contentType)
+        CodableRepresentation(contentType: unbundledContentType)
     }
 }
 
@@ -78,7 +84,7 @@ enum WorktreeRowDrop: Transferable {
     /// A remote row, dropped here to reorder pinned agents across hosts.
     case remote(RemoteWorktreeDragPayload)
 
-    static let contentTypes = [TransferableWorktreeMove.contentType, RemoteWorktreeDragPayload.contentType]
+    static let contentTypes = TransferableWorktreeMove.contentTypes + RemoteWorktreeDragPayload.contentTypes
     static var transferRepresentation: some TransferRepresentation {
         ProxyRepresentation(importing: { WorktreeRowDrop.worktree($0 as TransferableWorktreeMove) })
         ProxyRepresentation(importing: { WorktreeRowDrop.remote($0 as RemoteWorktreeDragPayload) })

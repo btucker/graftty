@@ -8,6 +8,9 @@ import UniformTypeIdentifiers
 
 struct RemoteWorktreeDragPayload: Codable, Equatable, Transferable {
     static let contentType = UTType(exportedAs: "com.graftty.remote-worktree-move", conformingTo: .data)
+    /// Self-describing dynamic UTType fallback for unbundled runs without LaunchServices registration.
+    static let unbundledContentType = UTType(tag: "graftty-remote-worktree-move", tagClass: .filenameExtension, conformingTo: .data) ?? contentType
+    static let contentTypes = [contentType, unbundledContentType]
     let deviceID: RemoteDeviceID
     let fingerprint: RemoteIdentityFingerprint
     let path: String
@@ -20,6 +23,7 @@ struct RemoteWorktreeDragPayload: Codable, Equatable, Transferable {
 
     static var transferRepresentation: some TransferRepresentation {
         CodableRepresentation(contentType: contentType)
+        CodableRepresentation(contentType: unbundledContentType)
     }
 
     func resolve(on identity: RemoteMacIdentity, in worktrees: [WorktreePanes]) -> WorktreePanes? {

@@ -174,7 +174,8 @@ final class SidebarScrollLayoutTests: XCTestCase {
             try await hoverAndDropOnOpenedPlaceholder(
                 payload: TransferableWorktreeMove(repoID: repo.id, worktreeID: task0.id),
                 hoverAt: tileLeadingPoint,
-                in: hosted
+                in: hosted,
+                until: { hosted.harness.state.worktree(forPath: task0.path)?.isPinned == true }
             )
             XCTAssertEqual(hosted.harness.state.worktree(forPath: task0.path)?.isPinned, true, "rail=\(rail) placeholder drop should pin task-0")
             let pinnedOrder = SidebarHostNavigation.displayedWorktrees(in: try XCTUnwrap(hosted.harness.state.repos.first))
@@ -188,7 +189,8 @@ final class SidebarScrollLayoutTests: XCTestCase {
             try await performAppKitMoveDrop(
                 payload: TransferableWorktreeMove(repoID: repo.id, worktreeID: task1.id),
                 at: shelfInsetPoint,
-                in: hosted
+                in: hosted,
+                until: { hosted.harness.state.worktree(forPath: task1.path)?.isPinned == true }
             )
             XCTAssertEqual(hosted.harness.state.worktree(forPath: task1.path)?.isPinned, true, "rail=\(rail) shelf drop should pin task-1")
 
@@ -198,7 +200,8 @@ final class SidebarScrollLayoutTests: XCTestCase {
             try await performAppKitMoveDrop(
                 payload: TransferableWorktreeMove(repoID: repo.id, worktreeID: pinned0.id),
                 at: taskPoint,
-                in: hosted
+                in: hosted,
+                until: { hosted.harness.state.worktree(forPath: pinned0.path)?.isPinned == false }
             )
             XCTAssertEqual(hosted.harness.state.worktree(forPath: pinned0.path)?.isPinned, false, "rail=\(rail) task list drop should unpin pinned-0")
         }
@@ -213,15 +216,30 @@ final class SidebarScrollLayoutTests: XCTestCase {
         try await performAppKitMoveDrop(
             payload: TransferableWorktreeMove(repoID: repo.id, worktreeID: pinned0.id),
             at: emptyColumnPoint,
-            in: emptyTasksHosted
+            in: emptyTasksHosted,
+            until: { emptyTasksHosted.harness.state.worktree(forPath: pinned0.path)?.isPinned == false }
         )
         XCTAssertEqual(emptyTasksHosted.harness.state.worktree(forPath: pinned0.path)?.isPinned, false, "empty task column drop should unpin pinned-0")
+    }
+
+    private func waitUntil(
+        in hosted: Hosted,
+        timeout: Duration = .seconds(4),
+        condition: () -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !condition() && ContinuousClock.now < deadline {
+            hosted.hosting.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        hosted.hosting.layoutSubtreeIfNeeded()
     }
 
     private func hoverAndDropOnOpenedPlaceholder(
         payload: TransferableWorktreeMove,
         hoverAt windowPoint: CGPoint,
-        in hosted: Hosted
+        in hosted: Hosted,
+        until condition: () -> Bool
     ) async throws {
         let pasteboard = NSPasteboard.withUniqueName()
         let writer = try XCTUnwrap(WorktreeDragPasteboardWriter(payload))
@@ -239,8 +257,9 @@ final class SidebarScrollLayoutTests: XCTestCase {
         XCTAssertTrue(tileTarget.draggingEntered(info).contains(.move))
         XCTAssertTrue(tileTarget.draggingUpdated(info).contains(.move))
         // Let the live placeholder open and shift the hovered tile aside.
-        for _ in 0..<4 {
-            try await hosted.settle()
+        try await waitUntil(in: hosted) {
+            guard let view = try? hosted.dragView(named: "pinned-0") else { return false }
+            return !view.convert(view.bounds, to: nil).contains(windowPoint)
         }
         let shiftedPinnedView = try hosted.dragView(named: "pinned-0")
         let shiftedPinnedFrame = shiftedPinnedView.convert(shiftedPinnedView.bounds, to: nil)
@@ -252,15 +271,15 @@ final class SidebarScrollLayoutTests: XCTestCase {
         )
         XCTAssertTrue(placeholderTarget.draggingUpdated(info).contains(.move))
         XCTAssertTrue(placeholderTarget.performDragOperation(info))
-        for _ in 0..<8 {
-            try await hosted.settle()
-        }
+        try await waitUntil(in: hosted, condition: condition)
+        try await hosted.settle()
     }
 
     private func performAppKitMoveDrop(
         payload: TransferableWorktreeMove,
         at windowPoint: CGPoint,
-        in hosted: Hosted
+        in hosted: Hosted,
+        until condition: () -> Bool
     ) async throws {
         let pasteboard = NSPasteboard.withUniqueName()
         let writer = try XCTUnwrap(WorktreeDragPasteboardWriter(payload))
@@ -284,9 +303,8 @@ final class SidebarScrollLayoutTests: XCTestCase {
         XCTAssertTrue(updated.contains(.move), "Expected .move drag operation on update, got \(updated)")
         XCTAssertTrue(target.performDragOperation(info), "Expected performDragOperation to succeed")
         // Give async loadTransferable + MainActor Task time to mutate state.
-        for _ in 0..<8 {
-            try await hosted.settle()
-        }
+        try await waitUntil(in: hosted, condition: condition)
+        try await hosted.settle()
     }
 
     private static func innermostDropView(

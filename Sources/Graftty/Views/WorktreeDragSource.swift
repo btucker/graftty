@@ -32,6 +32,7 @@ final class ActiveWorktreeDrag: ObservableObject {
 /// produces, so the row drop destination decodes it unchanged.
 final class WorktreeDragPasteboardWriter: NSObject, NSPasteboardWriting {
     static let pasteboardType = NSPasteboard.PasteboardType(TransferableWorktreeMove.contentType.identifier)
+    static let pasteboardTypes = TransferableWorktreeMove.contentTypes.map { NSPasteboard.PasteboardType($0.identifier) }
     let data: Data
 
     init?(_ payload: TransferableWorktreeMove) {
@@ -39,16 +40,17 @@ final class WorktreeDragPasteboardWriter: NSObject, NSPasteboardWriting {
         self.data = data
     }
 
-    func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] { [Self.pasteboardType] }
+    func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] { Self.pasteboardTypes }
 
     func pasteboardPropertyList(forType type: NSPasteboard.PasteboardType) -> Any? {
-        type == Self.pasteboardType ? data : nil
+        Self.pasteboardTypes.contains(type) ? data : nil
     }
 }
 
 /// Pasteboard payload for an AppKit-initiated remote worktree drag.
 final class RemoteWorktreeDragPasteboardWriter: NSObject, NSPasteboardWriting {
     static let pasteboardType = NSPasteboard.PasteboardType(RemoteWorktreeDragPayload.contentType.identifier)
+    static let pasteboardTypes = RemoteWorktreeDragPayload.contentTypes.map { NSPasteboard.PasteboardType($0.identifier) }
     let data: Data
 
     init?(_ payload: RemoteWorktreeDragPayload) {
@@ -56,10 +58,10 @@ final class RemoteWorktreeDragPasteboardWriter: NSObject, NSPasteboardWriting {
         self.data = data
     }
 
-    func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] { [Self.pasteboardType] }
+    func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] { Self.pasteboardTypes }
 
     func pasteboardPropertyList(forType type: NSPasteboard.PasteboardType) -> Any? {
-        type == Self.pasteboardType ? data : nil
+        Self.pasteboardTypes.contains(type) ? data : nil
     }
 }
 
