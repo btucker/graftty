@@ -222,6 +222,35 @@ public enum SidebarHostNavigation {
         return false
     }
 
+    /// Sets a linked worktree's pin state and optional rank. Rejects the
+    /// default-branch checkout, in-flight worktrees, invalid ranks, and pinning
+    /// worktrees that are not on disk; stale pinned worktrees can be unpinned.
+    @discardableResult
+    public static func setWorktreePinned(
+        _ pinned: Bool,
+        repositoryID: String,
+        worktreeID: String,
+        rank: String? = nil,
+        in state: inout AppState
+    ) -> Bool {
+        if pinned, let rank {
+            guard FractionalRank.isValid(rank) else { return false }
+        }
+        guard let ri = state.repos.firstIndex(where: { $0.path == repositoryID }),
+              let wi = state.repos[ri].worktrees.firstIndex(where: { $0.path == worktreeID }) else { return false }
+        let worktree = state.repos[ri].worktrees[wi]
+        guard setPinned(pinned, worktreeID: worktree.id, in: &state.repos) else { return false }
+        if pinned, let rank {
+            state.repos[ri].worktrees[wi].pinnedRank = rank
+        }
+        return true
+    }
+
+    @discardableResult
+    public static func unpinWorktree(in state: inout AppState, repositoryID: String, worktreeID: String) -> Bool {
+        setWorktreePinned(false, repositoryID: repositoryID, worktreeID: worktreeID, in: &state)
+    }
+
     /// A pin drop crosses section membership rather than reordering temporary
     /// rows. Existing peers keep their order, and the new role lands beside the
     /// row where it was dropped.

@@ -8,6 +8,7 @@ open class SidebarRowDragSourceView: NSView, NSDraggingSource {
     /// Controls that must receive their own clicks, in this view's coordinates.
     public var excludedRects: [CGRect] = []
     public var onClick: (() -> Void)?
+    public var onDragStateChange: ((Bool) -> Void)?
     private var press: (event: NSEvent, origin: NSPoint)?
 
     /// Movement before a press becomes a drag instead of a click.
@@ -69,6 +70,14 @@ open class SidebarRowDragSourceView: NSView, NSDraggingSource {
     }
 
     // MARK: NSDraggingSource
+
+    public func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
+        onDragStateChange?(true)
+    }
+
+    public func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        onDragStateChange?(false)
+    }
 
     public func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         context == .withinApplication ? .move : []

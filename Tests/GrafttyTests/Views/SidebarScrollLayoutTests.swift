@@ -21,7 +21,7 @@ private final class SidebarScrollHarness: ObservableObject {
     let branches = RemoteBranchStore()
     let web: WebServerController
 
-    init(pinnedCount: Int) throws {
+    init(pinnedCount: Int, taskCount: Int = 30) throws {
         let settings = WebAccessSettings()
         web = WebServerController(settings: settings, zmxExecutable: URL(fileURLWithPath: "/unused"), zmxDir: .temporaryDirectory)
         var rows = [WorktreeEntry(path: "/sidebar-test", branch: "main")]
@@ -30,7 +30,7 @@ private final class SidebarScrollHarness: ObservableObject {
             row.isPinned = true
             rows.append(row)
         }
-        rows += (0..<30).map { WorktreeEntry(path: "/sidebar-test/.worktrees/task-\($0)", branch: "task-\($0)") }
+        rows += (0..<taskCount).map { WorktreeEntry(path: "/sidebar-test/.worktrees/task-\($0)", branch: "task-\($0)") }
         state = AppState(repos: [RepoEntry(path: "/sidebar-test", displayName: "Sidebar test", worktrees: rows)])
     }
 }
@@ -156,6 +156,161 @@ final class SidebarScrollLayoutTests: XCTestCase {
         XCTAssertTrue(selected.convert(selected.bounds, to: hosted.hosting) == originalFrame)
     }
 
+    /// @spec LAYOUT-2.322: When a user drags a worktree on macOS into the pinned tile shelf, onto a pinned tile, or out of Pinned Agents into the temporary worktree area, the drop target shall accept AppKit move drag operations and pin or unpin the worktree.
+    func testDragToPinAndUnpinAcceptsAppKitMoveOperations() async throws {
+        for rail in [false, true] {
+            let hosted = try await Hosted.make(pinnedCount: 1, rail: rail)
+            defer { hosted.tearDown() }
+            let repo = try XCTUnwrap(hosted.harness.state.repos.first)
+            let task0 = try XCTUnwrap(repo.worktrees.first { $0.branch == "task-0" })
+            let task1 = try XCTUnwrap(repo.worktrees.first { $0.branch == "task-1" })
+            let pinned0 = try XCTUnwrap(repo.worktrees.first { $0.branch == "pinned-0" })
+
+            // 1. Hover leading half of pinned-0 tile -> live placeholder opens and shifts pinned-0 right;
+            // dropping onto the opened placeholder lands task-0 directly before pinned-0.
+            let pinnedTileView = try hosted.dragView(named: "pinned-0")
+            let initialPinnedFrame = pinnedTileView.convert(pinnedTileView.bounds, to: nil)
+            let tileLeadingPoint = CGPoint(x: initialPinnedFrame.minX + 8, y: initialPinnedFrame.midY)
+            try await hoverAndDropOnOpenedPlaceholder(
+                payload: TransferableWorktreeMove(repoID: repo.id, worktreeID: task0.id),
+                hoverAt: tileLeadingPoint,
+                in: hosted
+            )
+            XCTAssertEqual(hosted.harness.state.worktree(forPath: task0.path)?.isPinned, true, "rail=\(rail) placeholder drop should pin task-0")
+            let pinnedOrder = SidebarHostNavigation.displayedWorktrees(in: try XCTUnwrap(hosted.harness.state.repos.first))
+                .prefix(3).map(\.branch)
+            XCTAssertEqual(Array(pinnedOrder), ["main", "task-0", "pinned-0"], "rail=\(rail) placeholder drop should place task-0 before pinned-0")
+
+            // 2. Drag temporary task-1 onto the pinned shelf inset (outside individual tiles) -> pins it.
+            let mainTileView = try hosted.dragView(named: "main")
+            let mainTileFrame = mainTileView.convert(mainTileView.bounds, to: nil)
+            let shelfInsetPoint = CGPoint(x: mainTileFrame.minX - 3, y: mainTileFrame.midY)
+            try await performAppKitMoveDrop(
+                payload: TransferableWorktreeMove(repoID: repo.id, worktreeID: task1.id),
+                at: shelfInsetPoint,
+                in: hosted
+            )
+            XCTAssertEqual(hosted.harness.state.worktree(forPath: task1.path)?.isPinned, true, "rail=\(rail) shelf drop should pin task-1")
+
+            // 3. Drag pinned-0 out onto the temporary worktree list -> unpins it.
+            let taskView = try hosted.dragView(named: "task-2")
+            let taskPoint = taskView.convert(CGPoint(x: taskView.bounds.midX, y: taskView.bounds.midY), to: nil)
+            try await performAppKitMoveDrop(
+                payload: TransferableWorktreeMove(repoID: repo.id, worktreeID: pinned0.id),
+                at: taskPoint,
+                in: hosted
+            )
+            XCTAssertEqual(hosted.harness.state.worktree(forPath: pinned0.path)?.isPinned, false, "rail=\(rail) task list drop should unpin pinned-0")
+        }
+
+        // 4. With project rail and zero temporary worktrees, dragging a pinned tile into the empty list area still unpins it.
+        let emptyTasksHosted = try await Hosted.make(pinnedCount: 1, taskCount: 0, rail: true)
+        defer { emptyTasksHosted.tearDown() }
+        let repo = try XCTUnwrap(emptyTasksHosted.harness.state.repos.first)
+        let pinned0 = try XCTUnwrap(repo.worktrees.first { $0.branch == "pinned-0" })
+        let pinnedFrame = try emptyTasksHosted.dragView(named: "pinned-0").convert(emptyTasksHosted.dragView(named: "pinned-0").bounds, to: nil)
+        let emptyColumnPoint = CGPoint(x: pinnedFrame.midX, y: pinnedFrame.minY - 80)
+        try await performAppKitMoveDrop(
+            payload: TransferableWorktreeMove(repoID: repo.id, worktreeID: pinned0.id),
+            at: emptyColumnPoint,
+            in: emptyTasksHosted
+        )
+        XCTAssertEqual(emptyTasksHosted.harness.state.worktree(forPath: pinned0.path)?.isPinned, false, "empty task column drop should unpin pinned-0")
+    }
+
+    private func hoverAndDropOnOpenedPlaceholder(
+        payload: TransferableWorktreeMove,
+        hoverAt windowPoint: CGPoint,
+        in hosted: Hosted
+    ) async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        let writer = try XCTUnwrap(WorktreeDragPasteboardWriter(payload))
+        XCTAssertTrue(pasteboard.writeObjects([writer]))
+        let info = SyntheticWorktreeDraggingInfo(
+            window: hosted.window,
+            location: windowPoint,
+            pasteboard: pasteboard,
+            sourceOperationMask: .move
+        )
+        let tileTarget = try XCTUnwrap(
+            Self.innermostDropView(at: windowPoint, in: hosted.hosting),
+            "Expected a tile drop destination view at \(windowPoint)"
+        )
+        XCTAssertTrue(tileTarget.draggingEntered(info).contains(.move))
+        XCTAssertTrue(tileTarget.draggingUpdated(info).contains(.move))
+        // Let the live placeholder open and shift the hovered tile aside.
+        for _ in 0..<4 {
+            try await hosted.settle()
+        }
+        let shiftedPinnedView = try hosted.dragView(named: "pinned-0")
+        let shiftedPinnedFrame = shiftedPinnedView.convert(shiftedPinnedView.bounds, to: nil)
+        XCTAssertFalse(shiftedPinnedFrame.contains(windowPoint), "Hovering leading half of pinned-0 should open room and shift pinned-0 away from \(windowPoint), still at \(shiftedPinnedFrame)")
+        // Now the placeholder sits at `windowPoint` — drop directly onto it.
+        let placeholderTarget = try XCTUnwrap(
+            Self.innermostDropView(at: windowPoint, in: hosted.hosting),
+            "Expected the opened placeholder drop view at \(windowPoint)"
+        )
+        XCTAssertTrue(placeholderTarget.draggingUpdated(info).contains(.move))
+        XCTAssertTrue(placeholderTarget.performDragOperation(info))
+        for _ in 0..<8 {
+            try await hosted.settle()
+        }
+    }
+
+    private func performAppKitMoveDrop(
+        payload: TransferableWorktreeMove,
+        at windowPoint: CGPoint,
+        in hosted: Hosted
+    ) async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        let writer = try XCTUnwrap(WorktreeDragPasteboardWriter(payload))
+        XCTAssertTrue(pasteboard.writeObjects([writer]))
+        let info = SyntheticWorktreeDraggingInfo(
+            window: hosted.window,
+            location: windowPoint,
+            pasteboard: pasteboard,
+            sourceOperationMask: .move
+        )
+        let target = try XCTUnwrap(
+            Self.innermostDropView(
+                at: windowPoint,
+                in: hosted.hosting
+            ),
+            "Expected a drop destination view at \(windowPoint)"
+        )
+        let entered = target.draggingEntered(info)
+        XCTAssertTrue(entered.contains(.move), "Expected .move drag operation on enter, got \(entered)")
+        let updated = target.draggingUpdated(info)
+        XCTAssertTrue(updated.contains(.move), "Expected .move drag operation on update, got \(updated)")
+        XCTAssertTrue(target.performDragOperation(info), "Expected performDragOperation to succeed")
+        // Give async loadTransferable + MainActor Task time to mutate state.
+        for _ in 0..<8 {
+            try await hosted.settle()
+        }
+    }
+
+    private static func innermostDropView(
+        at windowPoint: CGPoint,
+        in root: NSView
+    ) -> NSView? {
+        var best: (view: NSView, area: CGFloat)?
+        func visit(_ view: NSView) {
+            guard !view.isHidden else { return }
+            let frame = view.convert(view.bounds, to: nil)
+            // SwiftUI `.onDrop` registers broad types (e.g. `public.data`, `public.item`) on
+            // `_PlatformDraggingDestinationView` and filters UTType conformance in its DropDelegate.
+            if !view.registeredDraggedTypes.isEmpty, frame.contains(windowPoint) {
+                let area = frame.width * frame.height
+                if best.map({ area <= $0.area }) ?? true {
+                    best = (view, area)
+                }
+            }
+            for subview in view.subviews { visit(subview) }
+        }
+        visit(root)
+        return best?.view
+    }
+
     /// @spec LAYOUT-2.89: While the ordinary worktree list scrolls with the project rail shown, the application shall keep the pinned tiles and the New worktree line fixed above its viewport; without the rail, each project's tiles shall scroll with its list.
     func testOrdinaryScrollKeepsPinnedRowsFixed() async throws {
         for rail in [false, true] {
@@ -272,15 +427,15 @@ final class SidebarScrollLayoutTests: XCTestCase {
         let window: NSWindow
         let oldRail: Any?
 
-        static func make(pinnedCount: Int, rail: Bool) async throws -> Hosted {
-            let hosted = try Hosted(pinnedCount: pinnedCount, rail: rail)
+        static func make(pinnedCount: Int, taskCount: Int = 30, rail: Bool) async throws -> Hosted {
+            let hosted = try Hosted(pinnedCount: pinnedCount, taskCount: taskCount, rail: rail)
             try await hosted.settle()
             return hosted
         }
-        init(pinnedCount: Int, rail: Bool) throws {
+        init(pinnedCount: Int, taskCount: Int = 30, rail: Bool) throws {
             oldRail = UserDefaults.standard.object(forKey: SidebarLayoutPolicy.projectRailSettingKey)
             UserDefaults.standard.set(rail, forKey: SidebarLayoutPolicy.projectRailSettingKey)
-            harness = try SidebarScrollHarness(pinnedCount: pinnedCount)
+            harness = try SidebarScrollHarness(pinnedCount: pinnedCount, taskCount: taskCount)
             hosting = NSHostingView(rootView: HostedSidebarScrollView(harness: harness))
             window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 900, height: 540),
                 styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
@@ -423,4 +578,40 @@ final class SidebarDeleteMenuNativeTests: XCTestCase {
             XCTAssertTrue(hosted.harness.selections.isEmpty)
         }
     }
+}
+
+private final class SyntheticWorktreeDraggingInfo: NSObject, NSDraggingInfo {
+    let draggingDestinationWindow: NSWindow?
+    let draggingSourceOperationMask: NSDragOperation
+    let draggingLocation: NSPoint
+    let draggedImageLocation: NSPoint
+    let draggedImage: NSImage? = nil
+    let draggingPasteboard: NSPasteboard
+    let draggingSequenceNumber: Int = 1
+    let draggingSource: Any? = nil
+    var draggingFormation: NSDraggingFormation = .default
+    var animatesToDestination: Bool = false
+    var numberOfValidItemsForDrop: Int = 1
+    let springLoadingHighlight: NSSpringLoadingHighlight = .none
+
+    init(window: NSWindow, location: NSPoint, pasteboard: NSPasteboard, sourceOperationMask: NSDragOperation) {
+        self.draggingDestinationWindow = window
+        self.draggingLocation = location
+        self.draggedImageLocation = location
+        self.draggingPasteboard = pasteboard
+        self.draggingSourceOperationMask = sourceOperationMask
+        super.init()
+    }
+
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+
+    func enumerateDraggingItems(
+        options enumOpts: NSDraggingItemEnumerationOptions,
+        for view: NSView?,
+        classes classArray: [AnyClass],
+        searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+        using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+    ) {}
+
+    func resetSpringLoading() {}
 }

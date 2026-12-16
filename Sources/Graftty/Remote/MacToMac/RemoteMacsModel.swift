@@ -1040,6 +1040,12 @@ final class RemoteMacsModel: ObservableObject {
             request: .setPinnedRank(repositoryID: repositoryID, worktreeID: worktree.path, rank: rank)))
     }
 
+    func setWorktreePinned(_ isPinned: Bool, rank: String?, worktree: WorktreePanes, on remoteMac: RemoteMac) async throws {
+        guard let repositoryID = worktree.repositoryID else { throw ProjectControlError.unavailable }
+        try expectOK(await sendWorktreeManagement(identity: RemoteMacIdentity(remoteMac),
+            request: .setWorktreePinned(repositoryID: repositoryID, worktreeID: worktree.path, isPinned: isPinned, rank: rank)))
+    }
+
     /// A row on an older host, which has no rank to write.
     func moveWorktree(_ source: WorktreePanes, relativeTo target: WorktreePanes, after: Bool, on remoteMac: RemoteMac) async throws {
         guard let repositoryID = source.repositoryID else { throw ProjectControlError.unavailable }
@@ -1600,6 +1606,12 @@ final class RemoteMacsModel: ObservableObject {
                   let worktree = router.resolveWorktree(worktreeID),
                   repo.identity == worktree.identity else { return nil }
             return await forwardManagement(identity: repo.identity, request: .setPinnedRank(repositoryID: repo.repositoryID, worktreeID: worktree.path, rank: rank))
+
+        case let .setWorktreePinned(repositoryID, worktreeID, isPinned, rank):
+            guard let repo = router.resolveRepository(repositoryID),
+                  let worktree = router.resolveWorktree(worktreeID),
+                  repo.identity == worktree.identity else { return nil }
+            return await forwardManagement(identity: repo.identity, request: .setWorktreePinned(repositoryID: repo.repositoryID, worktreeID: worktree.path, isPinned: isPinned, rank: rank))
 
         case let .setProjectRank(repositoryID, rank, changedAt):
             guard let repo = router.resolveRepository(repositoryID) else { return nil }

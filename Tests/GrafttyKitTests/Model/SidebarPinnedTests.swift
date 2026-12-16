@@ -162,4 +162,45 @@ struct SidebarPinnedTests {
         // merely because its sibling in the other section shares a prefix.
         #expect(SidebarHostNavigation.folderAncestry(in: repo).values.allSatisfy { $0.isEmpty })
     }
+
+    @Test func setWorktreePinnedSetsRankAndUnpinsSafely() throws {
+        let main = WorktreeEntry(path: "/repo", branch: "main")
+        var task = WorktreeEntry(path: "/repo/.worktrees/task", branch: "task", state: .running,
+            splitTree: SplitTree(root: .leaf(PaneSlotID())))
+        _ = task.ensurePaneSession(for: task.splitTree.allLeaves[0])
+        var stalePinned = try member("stale-role", state: .stale)
+        stalePinned.pinnedRank = "b"
+        let staleTask = WorktreeEntry(path: "/repo/.worktrees/stale-task", branch: "stale-task", state: .stale)
+        let creating = WorktreeEntry(path: "/repo/.worktrees/creating", branch: "creating", state: .creating)
+        var state = AppState(repos: [RepoEntry(path: "/repo", displayName: "repo",
+            worktrees: [main, task, stalePinned, staleTask, creating])])
+
+        // Invalid rank or ineligible sources fail without mutating state.
+        let before = state
+        #expect(!SidebarHostNavigation.setWorktreePinned(true, repositoryID: "/repo", worktreeID: task.path, rank: "bad rank", in: &state))
+        #expect(!SidebarHostNavigation.setWorktreePinned(true, repositoryID: "/repo", worktreeID: staleTask.path, rank: "a", in: &state))
+        #expect(!SidebarHostNavigation.setWorktreePinned(true, repositoryID: "/repo", worktreeID: creating.path, rank: "a", in: &state))
+        #expect(!SidebarHostNavigation.setWorktreePinned(false, repositoryID: "/repo", worktreeID: main.path, in: &state))
+        #expect(state == before)
+
+        // Pinning with an explicit rank preserves workspace and places the worktree by rank.
+        #expect(SidebarHostNavigation.setWorktreePinned(true, repositoryID: "/repo", worktreeID: task.path, rank: "a", in: &state))
+        let pinnedTask = try #require(state.worktree(forPath: task.path))
+        #expect(pinnedTask.isPinned)
+        #expect(pinnedTask.pinnedRank == "a")
+        #expect(pinnedTask.splitTree == task.splitTree)
+        #expect(SidebarHostNavigation.displayedWorktrees(in: state.repos[0]).prefix(3).map(\.id)
+            == [main.id, task.id, stalePinned.id])
+
+        // Unpinning clears pin state and rank while preserving workspace, including for stale pinned worktrees.
+        #expect(SidebarHostNavigation.unpinWorktree(in: &state, repositoryID: "/repo", worktreeID: task.path))
+        let unpinnedTask = try #require(state.worktree(forPath: task.path))
+        #expect(!unpinnedTask.isPinned)
+        #expect(unpinnedTask.pinnedRank == nil)
+        #expect(unpinnedTask.splitTree == task.splitTree)
+        #expect(!SidebarHostNavigation.unpinWorktree(in: &state, repositoryID: "/repo", worktreeID: task.path))
+        #expect(SidebarHostNavigation.unpinWorktree(in: &state, repositoryID: "/repo", worktreeID: stalePinned.path))
+        #expect(state.worktree(forPath: stalePinned.path)?.isPinned == false)
+        #expect(state.worktree(forPath: stalePinned.path)?.pinnedRank == nil)
+    }
 }
