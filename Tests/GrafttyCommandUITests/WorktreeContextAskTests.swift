@@ -40,6 +40,10 @@ struct WorktreeContextAskTests {
         #expect(stopped.options.first?.suggested == true)
         #expect(stopped.catchUp == "0.8.0 carries the sidebar fix.")
         #expect(stopped.showsReply)
+        #expect(stopped.replyLabel == "Other")
+        let suppliedOther = stop([options[0], .init(label: " OTHER ")])
+        let colliding = WorktreeContextAsk.Affordances(context(worktree(stop: suppliedOther)), canSend: true)
+        #expect(colliding.replyLabel == "Other reply")
         #expect(!stopped.answerInTerminal)
         let target = try #require(stopped.target)
         #expect(target.paneID == "pane-1")
@@ -225,24 +229,30 @@ struct WorktreeContextAskTests {
             host.layoutSubtreeIfNeeded()
             return host.fittingSize.height
         }
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(accessibilityContainsText("Other", in: host))
+        func waitForLayout(_ ready: () -> Bool) async throws {
+            for _ in 0..<60 {
+                host.layoutSubtreeIfNeeded()
+                if ready() { return }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            try #require(ready())
+        }
+        try await waitForLayout { accessibilityContainsText("Other", in: host) }
         let initial = height()
         model.edit("One\nTwo\nThree")
-        try await Task.sleep(for: .milliseconds(150))
+        try await waitForLayout { accessibilityContainsText("Three", in: host) }
         #expect(height() == initial)
         let draft = "One\nTwo\nThree\nFour"
         model.edit(draft)
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(height() > initial)
+        try await waitForLayout { height() > initial }
         #expect(accessibilityPress("worktree.context.ask.option.Hold", in: host))
         #expect(model.answer == "Hold")
         #expect(accessibilityPress("worktree.context.ask.other", in: host))
         #expect(model.answer == draft)
         host.rootView = view(context(worktree(stop: stop(nil))))
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(!accessibilityContainsText("Other", in: host))
-        #expect(accessibilityContainsText("Four", in: host))
+        try await waitForLayout {
+            !accessibilityContainsText("Other", in: host) && accessibilityContainsText("Four", in: host)
+        }
     }
 
     @Test func openingHidingAndReopeningTheDecision() async throws {
@@ -284,7 +294,10 @@ struct WorktreeContextAskTests {
         try #require(window.attachedSheet == nil)
         let replacement = NSHostingView(rootView: host.rootView)
         window.contentView = replacement
-        try await Task.sleep(for: .milliseconds(250))
+        for _ in 0..<60 where accessibilityFrame("worktree.decision.open", in: replacement) == nil {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        try #require(accessibilityFrame("worktree.decision.open", in: replacement) != nil)
         #expect(window.attachedSheet == nil)
         store.openFromSidebar(try #require(pending.questionItem))
         let fromSidebar = try await sheetContent()

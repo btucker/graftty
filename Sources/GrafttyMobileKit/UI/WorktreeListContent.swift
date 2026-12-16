@@ -37,11 +37,11 @@ public struct WorktreeListContent: View {
     }
 
     @Bindable private var navigation: SidebarNavigationState
+    @Environment(WorktreeDecisionStore.self) private var decisionStore: WorktreeDecisionStore?
     /// The project New worktree was tapped in, so the sheet starts there.
     @State private var newWorktreeProjectID: String?
     /// Shared with the screens pushed above the list, so their headers draw
     /// the same images; a local cache stands in when none is provided.
-    @Environment(WorktreeDecisionStore.self) private var decisionStore: WorktreeDecisionStore?
     @Environment(\.projectIconCache) private var sharedProjectIconCache
     @Environment(\.worktreeDrawingCache) private var sharedWorktreeDrawingCache
     @State private var localProjectIconCache = ProjectIconCache(diskCacheDirectory: DiskRevisionCache.defaultIconsDirectory)
@@ -262,10 +262,19 @@ public struct WorktreeListContent: View {
         }
     }
 
-    private func openAsk(_ entry: MobileAskDeck.Entry, takesControl: Bool = false) {
+    private func openQuestion(_ item: SidebarActivityItem) {
         Task {
-            await openReportTarget(entry.card.openTarget, worktrees: feed.state.rows,
-                                   takesControl: isPhone && takesControl)
+            if await openReportTarget(item, worktrees: feed.state.rows) {
+                decisionStore?.openFromSidebar(item)
+            }
+        }
+    }
+
+    private func openAsk(_ entry: MobileAskDeck.Entry, takesControl: Bool) {
+        if isPhone && takesControl {
+            Task { await openReportTarget(entry.card.openTarget, worktrees: feed.state.rows, takesControl: true) }
+        } else {
+            openQuestion(entry.card.openTarget)
         }
     }
 
@@ -288,7 +297,7 @@ public struct WorktreeListContent: View {
                 }
             }
         }
-        openAsk(entry)
+        Task { await openReportTarget(entry.card.openTarget, worktrees: feed.state.rows) }
     }
 
     private func isSelected(_ worktree: WorktreePanes) -> Bool {
@@ -1325,13 +1334,7 @@ public struct WorktreeListContent: View {
             projectColumn: true,
             context: context,
             onSelect: { beginSelectingWorktree(wt) },
-            onOpenQuestion: { item in
-                Task {
-                    if await openReportTarget(item, worktrees: feed.state.rows) {
-                        decisionStore?.openFromSidebar(item)
-                    }
-                }
-            },
+            onOpenQuestion: openQuestion,
             isCached: row.availability == .wakeable,
             hostText: namesProject ? nil : SidebarMergedRows.hostText(row, isLocal: false),
             eyebrow: namesProject

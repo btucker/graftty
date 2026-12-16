@@ -46,6 +46,10 @@ struct WorktreeContextAsk: View {
         let target: Target?
         var showsReply: Bool { target != nil }
         var answerInTerminal: Bool { target == nil }
+        var replyLabel: String {
+            let hasOther = options.contains { $0.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "other" }
+            return hasOther ? "Other reply" : "Other"
+        }
 
         init(_ context: SidebarWorktreeContext, canSend: Bool) {
             question = context.question
@@ -105,7 +109,7 @@ struct WorktreeContextAsk: View {
                         if ask.options.isEmpty {
                             replyField(model)
                         } else {
-                            choice("Other", selected: model.selection == nil && (editing || !model.answer.isEmpty),
+                            choice(ask.replyLabel, selected: model.selection == nil && (editing || !model.answer.isEmpty),
                                    identifier: "worktree.context.ask.other") {
                                 model.select(nil)
                                 editing = true
