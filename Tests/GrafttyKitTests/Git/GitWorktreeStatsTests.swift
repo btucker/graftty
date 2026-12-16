@@ -87,6 +87,25 @@ struct GitWorktreeStatsParserTests {
 @Suite("GitWorktreeStats — compute (integration)", .serialized)
 struct GitWorktreeStatsComputeTests {
 
+    @Test("@spec DIVERGE-4.18: When polling worktree status and uncommitted line counts, the application shall leave the Git index unchanged so polling does not compete with a merge for its lock.")
+    func pollingLeavesIndexUnchanged() async throws {
+        let (root, clone, _) = try await makeClonedRepoOffMain()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let index = clone.appendingPathComponent(".git/index")
+        let original = try Data(contentsOf: index)
+        // A stale timestamp with identical content invites both status and
+        // diff HEAD to refresh the index. An untracked file forces the diff.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1000)],
+                                             ofItemAtPath: clone.appendingPathComponent("file.txt").path)
+        try Data().write(to: clone.appendingPathComponent("untracked"))
+        let stats = try await GitWorktreeStats.compute(worktreePath: clone.path,
+                                                      upstreamRefs: UpstreamRefs(defaultRef: "origin/main"))
+        #expect(stats.hasUncommittedChanges)
+        #expect(stats.uncommittedInsertions == 0)
+        #expect(stats.uncommittedDeletions == 0)
+        #expect(try Data(contentsOf: index) == original)
+    }
+
     @MainActor
     @Test func cachedPollRefreshesDirtyLinesAndEachComparedTip() async throws {
         let (root, clone, _) = try makeClonedRepo()
@@ -558,7 +577,7 @@ struct GitWorktreeStatsRevListTests {
     private static func stubDiffAndStatus(_ executor: FakeCLIExecutor, diffBase: String) {
         executor.stub(command: "git", args: ["diff", "--shortstat", "--no-ext-diff", "--no-textconv", "\(diffBase)...HEAD", "--"],
                       output: .init(stdout: "", stderr: "", exitCode: 0))
-        executor.stub(command: "git", args: ["-c", "core.quotePath=true", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"],
+        executor.stub(command: "git", args: expectedWorktreeStatusArguments,
                       output: .init(stdout: "", stderr: "", exitCode: 0))
     }
 

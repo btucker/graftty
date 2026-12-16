@@ -62,7 +62,7 @@ struct WorktreeStatsStoreLocalGitTimeoutTests {
         let failed = await compute("/worktree", "/repo", "main", "main")
         #expect(failed.stats == nil)
         stub(args, "true\n\(base)\n")
-        stub(["-c", "core.quotePath=true", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"], "# branch.oid \(head)\n")
+        stub(expectedWorktreeStatusArguments, "# branch.oid \(head)\n")
         stub(["diff", "--shortstat", "--no-ext-diff", "--no-textconv", "\(base)...\(head)", "--"], "")
         let countArgs = ["rev-list", "--left-right", "--count", "\(head)...\(base)"]
         stub(countArgs, "0\t1")
