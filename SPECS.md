@@ -562,6 +562,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.320** When a mobile worktree row or pinned tile has other directly paired hosts available, touching and holding it shall offer a Move Worktree to menu alongside its existing actions.
 
+**LAYOUT-2.321** When a user drags a pinned linked worktree out of Pinned Agents onto its project's temporary worktree area or a temporary worktree row, the application shall unpin it, preserve its workspace and peer order, and keep the default-branch checkout always pinned.
+
+**LAYOUT-2.322** When a user drags a worktree on macOS into the pinned tile shelf, onto a pinned tile, or out of Pinned Agents into the temporary worktree area, the drop target shall accept AppKit move drag operations and pin or unpin the worktree.
+
+**LAYOUT-2.323** When a user drags an eligible temporary worktree into the pinned section or drags a pinned linked worktree out on Mac or mobile, the application shall plan a set-worktree-pinned change with any target rank for the owning host and keep the default-branch checkout always pinned.
+
+**LAYOUT-2.324** While the user drags a worktree across the pinned tile shelf or into the temporary worktree list on Mac or mobile, the application shall open a live placeholder slot at the pointer's insertion position, lift a dragged pinned tile out of its original slot while keeping default-branch checkouts first, and land the worktree in that slot on drop.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Repository", the application shall present a standard macOS open panel for selecting a directory.
@@ -6970,11 +6978,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-121.x
 
-**CONTEXT-121** When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision by default, allow hiding and reopening it over the terminal without clearing it, and leave new arrivals in the banner during the same visit.
+**CONTEXT-121** When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision by default unless closed for that question in this window, allow reopening from the sidebar question or terminal banner, and leave new arrivals in the banner during the same visit.
 
 ### CONTEXT-122.x
 
 **CONTEXT-122** While a question is pending, the application shall preserve the user's draft across option changes and visits to the terminal, share it with the agent card, and keep it separate from other questions.
+
+### CONTEXT-123.x
+
+**CONTEXT-123** When a question accepts a typed answer, Mac and mobile shall show a three-line reply field that grows with the text, inside an Other option if the agent supplied choices and on its own otherwise.
 
 ## MEM — MEM
 

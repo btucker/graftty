@@ -234,6 +234,55 @@ struct SidebarMergedMoveTests {
         #expect(tracker.due([(member: member, rank: "d", changedAt: 5)]).isEmpty)
         #expect(tracker.due([(member: member, rank: "e", changedAt: 9)]).count == 1)
     }
+
+    @Test("@spec LAYOUT-2.323: When a user drags an eligible temporary worktree into the pinned section or drags a pinned linked worktree out on Mac or mobile, the application shall plan a set-worktree-pinned change with any target rank for the owning host and keep the default-branch checkout always pinned.")
+    func pinnedPinAndUnpinPlanAcrossHosts() throws {
+        let home = WorktreePanes(path: "/mac", displayName: "main", repoDisplayName: "app", repositoryID: "/mac", displayBranch: "main", state: .running,
+            isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil, layout: nil, origin: local,
+            sidebar: .init(id: "mac:repo:main", projectID: "mac:repo", isPinned: false))
+        let a = pin("a", local, rank: "a")
+        let b = pin("b", box, rank: "b")
+        let task = WorktreePanes(path: "/box/task", displayName: "task", repoDisplayName: "app", repositoryID: "/box", displayBranch: "task", state: .running,
+            isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil, origin: box,
+            sidebar: .init(id: "box:repo:task", projectID: "box:repo", isPinned: false))
+        let staleTask = WorktreePanes(path: "/box/stale-task", displayName: "stale-task", repoDisplayName: "app", repositoryID: "/box", displayBranch: "stale-task", state: .stale,
+            isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil, origin: box,
+            sidebar: .init(id: "box:repo:stale-task", projectID: "box:repo", isPinned: false))
+        let stalePin = pin("stale-pin", box, rank: "c", state: .stale)
+        let creating = WorktreePanes(path: "/box/creating", displayName: "creating", repoDisplayName: "app", repositoryID: "/box", displayBranch: "creating", state: .creating,
+            isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil, origin: box,
+            sidebar: .init(id: "box:repo:creating", projectID: "box:repo", isPinned: false))
+        let rows = merged([home, a, b, stalePin, task, staleTask, creating])
+
+        // Dropping onto the pinned shelf (target == nil) appends after all existing pins.
+        let appendPlan = try #require(rows.pinnedPin(source: id(task), target: nil, after: true, projectID: "origin:k/app", isWritable: { _ in true }))
+        #expect(appendPlan.source.id == id(task))
+        #expect((appendPlan.rank ?? "") > "c")
+        #expect(appendPlan.rebalanced.isEmpty)
+
+        // Dropping onto a pinned tile places before or after that tile across hosts.
+        let betweenPlan = try #require(rows.pinnedPin(source: id(task), target: id(b), after: false, projectID: "origin:k/app", isWritable: { _ in true }))
+        let betweenRank = try #require(betweenPlan.rank)
+        #expect(betweenRank > "a" && betweenRank < "b")
+
+        // Dropping onto the default-branch tile places directly after main, before "a".
+        let afterHomePlan = try #require(rows.pinnedPin(source: id(task), target: id(home), after: false, projectID: "origin:k/app", isWritable: { _ in true }))
+        let afterHomeRank = try #require(afterHomePlan.rank)
+        #expect(afterHomeRank < "a")
+
+        // Already-pinned, stale, and in-flight sources cannot be pinned.
+        #expect(rows.pinnedPin(source: id(a), target: nil, after: true, projectID: "origin:k/app", isWritable: { _ in true }) == nil)
+        #expect(rows.pinnedPin(source: id(staleTask), target: nil, after: true, projectID: "origin:k/app", isWritable: { _ in true }) == nil)
+        #expect(rows.pinnedPin(source: id(creating), target: nil, after: true, projectID: "origin:k/app", isWritable: { _ in true }) == nil)
+        #expect(rows.pinnedPin(source: id(task), target: nil, after: true, projectID: "other-project", isWritable: { _ in true }) == nil)
+
+        // Unpinning accepts linked pinned worktrees (including stale ones), and rejects main, temporary, or wrong-project rows.
+        #expect(rows.pinnedUnpin(source: id(b), projectID: "origin:k/app")?.id == id(b))
+        #expect(rows.pinnedUnpin(source: id(stalePin), projectID: "origin:k/app")?.id == id(stalePin))
+        #expect(rows.pinnedUnpin(source: id(home), projectID: "origin:k/app") == nil)
+        #expect(rows.pinnedUnpin(source: id(task), projectID: "origin:k/app") == nil)
+        #expect(rows.pinnedUnpin(source: id(b), projectID: "other-project") == nil)
+    }
 }
 
 @Suite("@spec REMOTE-13.48: While a host has no live report but has saved wake details, the application shall keep its cached rows visible and dim, label them not connected, and list other unreachable hosts on one offline line.")

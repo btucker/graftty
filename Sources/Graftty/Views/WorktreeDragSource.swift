@@ -3,11 +3,36 @@ import SwiftUI
 import UniformTypeIdentifiers
 import GrafttyCommandUI
 
+/// Tracks the worktree currently being dragged on macOS so drop targets can
+/// show live room-making previews and accurate hover feedback without decoding
+/// item providers synchronously during `dropUpdated`.
+@MainActor
+final class ActiveWorktreeDrag: ObservableObject {
+    static let shared = ActiveWorktreeDrag()
+
+    struct Info: Equatable {
+        let projectID: String
+        let rowID: String
+        let isPinned: Bool
+    }
+
+    @Published var current: Info?
+
+    func setActive(_ active: Bool, info: Info?) {
+        if active {
+            current = info
+        } else if current == info {
+            current = nil
+        }
+    }
+}
+
 /// Pasteboard payload for an AppKit-initiated worktree drag. The data is
 /// the JSON that `TransferableWorktreeMove`'s `CodableRepresentation`
 /// produces, so the row drop destination decodes it unchanged.
 final class WorktreeDragPasteboardWriter: NSObject, NSPasteboardWriting {
     static let pasteboardType = NSPasteboard.PasteboardType(TransferableWorktreeMove.contentType.identifier)
+    static let pasteboardTypes = TransferableWorktreeMove.contentTypes.map { NSPasteboard.PasteboardType($0.identifier) }
     let data: Data
 
     init?(_ payload: TransferableWorktreeMove) {
@@ -15,10 +40,28 @@ final class WorktreeDragPasteboardWriter: NSObject, NSPasteboardWriting {
         self.data = data
     }
 
-    func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] { [Self.pasteboardType] }
+    func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] { Self.pasteboardTypes }
 
     func pasteboardPropertyList(forType type: NSPasteboard.PasteboardType) -> Any? {
-        type == Self.pasteboardType ? data : nil
+        Self.pasteboardTypes.contains(type) ? data : nil
+    }
+}
+
+/// Pasteboard payload for an AppKit-initiated remote worktree drag.
+final class RemoteWorktreeDragPasteboardWriter: NSObject, NSPasteboardWriting {
+    static let pasteboardType = NSPasteboard.PasteboardType(RemoteWorktreeDragPayload.contentType.identifier)
+    static let pasteboardTypes = RemoteWorktreeDragPayload.contentTypes.map { NSPasteboard.PasteboardType($0.identifier) }
+    let data: Data
+
+    init?(_ payload: RemoteWorktreeDragPayload) {
+        guard let data = try? JSONEncoder().encode(payload) else { return nil }
+        self.data = data
+    }
+
+    func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] { Self.pasteboardTypes }
+
+    func pasteboardPropertyList(forType type: NSPasteboard.PasteboardType) -> Any? {
+        Self.pasteboardTypes.contains(type) ? data : nil
     }
 }
 
@@ -32,6 +75,7 @@ final class WorktreeDragPasteboardWriter: NSObject, NSPasteboardWriting {
 /// Its bounds cover the whole worktree block and form the drag image.
 struct WorktreeDragSourceOverlay: NSViewRepresentable {
     let payload: TransferableWorktreeMove?
+    var dragInfo: ActiveWorktreeDrag.Info? = nil
     var excludedRects: [CGRect] = []
     let onClick: () -> Void
 
@@ -47,6 +91,35 @@ struct WorktreeDragSourceOverlay: NSViewRepresentable {
         view.payload = payload
         view.excludedRects = excludedRects
         view.onClick = onClick
+        let info = payload != nil ? dragInfo : nil
+        view.onDragStateChange = { active in
+            ActiveWorktreeDrag.shared.setActive(active, info: info)
+        }
+    }
+}
+
+struct RemoteWorktreeDragSourceOverlay: NSViewRepresentable {
+    let payload: RemoteWorktreeDragPayload?
+    var dragInfo: ActiveWorktreeDrag.Info? = nil
+    var excludedRects: [CGRect] = []
+    let onClick: () -> Void
+
+    func makeNSView(context: Context) -> RemoteWorktreeDragSourceView {
+        let view = RemoteWorktreeDragSourceView()
+        update(view)
+        return view
+    }
+
+    func updateNSView(_ view: RemoteWorktreeDragSourceView, context: Context) { update(view) }
+
+    private func update(_ view: RemoteWorktreeDragSourceView) {
+        view.payload = payload
+        view.excludedRects = excludedRects
+        view.onClick = onClick
+        let info = payload != nil ? dragInfo : nil
+        view.onDragStateChange = { active in
+            ActiveWorktreeDrag.shared.setActive(active, info: info)
+        }
     }
 }
 
@@ -57,6 +130,15 @@ final class WorktreeDragSourceView: SidebarRowDragSourceView {
         didSet {
             guard payload != oldValue else { return }
             pasteboardWriter = payload.flatMap(WorktreeDragPasteboardWriter.init)
+        }
+    }
+}
+
+final class RemoteWorktreeDragSourceView: SidebarRowDragSourceView {
+    var payload: RemoteWorktreeDragPayload? {
+        didSet {
+            guard payload != oldValue else { return }
+            pasteboardWriter = payload.flatMap(RemoteWorktreeDragPasteboardWriter.init)
         }
     }
 }
