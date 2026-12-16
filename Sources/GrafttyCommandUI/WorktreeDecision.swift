@@ -16,20 +16,28 @@ final class WorktreeDecisionPresentation {
     }
 
     private var visit: Visit?
+    private var store = WorktreeDecisionStore()
     private var request: WorkspaceInputRequestDismissals.Request?
     private(set) var isPresented = false
 
-    func update(_ context: SidebarWorktreeContext?, automaticallyPresent: Bool = true) {
+    func update(_ context: SidebarWorktreeContext?, automaticallyPresent: Bool = true,
+                store: WorktreeDecisionStore? = nil) {
+        if let store { self.store = store }
         let nextVisit = context.map(Visit.init)
         let nextRequest = context.flatMap { $0.questionIsStoppedTurn ? WorkspaceInputRequestDismissals.Request($0) : nil }
-        if visit != nextVisit || request != nextRequest {
-            isPresented = automaticallyPresent && visit != nextVisit && nextRequest != nil
+        if let nextRequest, self.store.consumeSidebarOpen(for: nextRequest) {
+            isPresented = true
+        } else if visit != nextVisit || request != nextRequest {
+            isPresented = automaticallyPresent && visit != nextVisit && nextRequest.map { !self.store.isClosed($0) } == true
         }
         visit = nextVisit
         request = nextRequest
     }
 
-    func hide() { isPresented = false }
+    func hide() {
+        if isPresented, let request { store.close(request) }
+        isPresented = false
+    }
     func show() { isPresented = request != nil }
 }
 
@@ -37,10 +45,29 @@ final class WorktreeDecisionPresentation {
 /// Only keep a bounded set of recent questions in this window, never on disk.
 @MainActor @Observable
 public final class WorktreeDecisionStore {
-    private typealias Request = WorkspaceInputRequestDismissals.Request
+    fileprivate typealias Request = WorkspaceInputRequestDismissals.Request
     @ObservationIgnored private var recent: [(Request, WorktreeContextAskModel)] = []
 
+    @ObservationIgnored private var closed: [SidebarActivityItem.WorktreeIdentity: Request] = [:]
+    fileprivate private(set) var sidebarOpen: SidebarActivityItem?
+
     public init() {}
+
+    fileprivate func close(_ request: Request) { closed[request.worktree] = request }
+    fileprivate func isClosed(_ request: Request) -> Bool { closed[request.worktree] == request }
+
+    /// A sidebar click can precede the destination mounting or target the current worktree.
+    public func openFromSidebar(_ item: SidebarActivityItem) {
+        guard item.agentStop?.question != nil else { return }
+        sidebarOpen = item
+    }
+
+    fileprivate func consumeSidebarOpen(for request: Request) -> Bool {
+        guard let item = sidebarOpen, item.worktreeIdentity == request.worktree,
+              item.occurrence == request.occurrence else { return false }
+        sidebarOpen = nil
+        return true
+    }
 
     func model(for context: SidebarWorktreeContext) -> WorktreeContextAskModel? {
         guard context.questionIsStoppedTurn, let key = Request(context) else { return nil }
@@ -67,17 +94,18 @@ extension View {
 private struct WorktreeDecisionModifier: ViewModifier {
     let context: SidebarWorktreeContext?
     let automaticallyPresent: Bool
+    @Environment(WorktreeDecisionStore.self) private var store: WorktreeDecisionStore?
     @Environment(WorktreeDecisionPresentation.self) private var inherited: WorktreeDecisionPresentation?
     @State private var presentation = WorktreeDecisionPresentation()
 
     func body(content: Content) -> some View {
         let request = context.flatMap(WorkspaceInputRequestDismissals.Request.init)
+        let update = { presentation.update(context, automaticallyPresent: automaticallyPresent, store: store) }
         content
             .environment(context == nil ? inherited : presentation)
-            .onChange(of: context.map(WorktreeDecisionPresentation.Visit.init), initial: true) { _, _ in
-                presentation.update(context, automaticallyPresent: automaticallyPresent)
-            }
-            .onChange(of: request) { _, _ in presentation.update(context, automaticallyPresent: automaticallyPresent) }
+            .onChange(of: context.map(WorktreeDecisionPresentation.Visit.init), initial: true) { update() }
+            .onChange(of: request) { update() }
+            .onChange(of: store?.sidebarOpen) { update() }
             .sheet(isPresented: Binding(get: { presentation.isPresented }, set: { if !$0 { presentation.hide() } })) {
                 if let context, context.questionIsStoppedTurn {
                     WorktreeDecisionView(context: context, hide: { presentation.hide() })

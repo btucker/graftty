@@ -41,6 +41,7 @@ public struct WorktreeListContent: View {
     @State private var newWorktreeProjectID: String?
     /// Shared with the screens pushed above the list, so their headers draw
     /// the same images; a local cache stands in when none is provided.
+    @Environment(WorktreeDecisionStore.self) private var decisionStore: WorktreeDecisionStore?
     @Environment(\.projectIconCache) private var sharedProjectIconCache
     @Environment(\.worktreeDrawingCache) private var sharedWorktreeDrawingCache
     @State private var localProjectIconCache = ProjectIconCache(diskCacheDirectory: DiskRevisionCache.defaultIconsDirectory)
@@ -1324,6 +1325,13 @@ public struct WorktreeListContent: View {
             projectColumn: true,
             context: context,
             onSelect: { beginSelectingWorktree(wt) },
+            onOpenQuestion: { item in
+                Task {
+                    if await openReportTarget(item, worktrees: feed.state.rows) {
+                        decisionStore?.openFromSidebar(item)
+                    }
+                }
+            },
             isCached: row.availability == .wakeable,
             hostText: namesProject ? nil : SidebarMergedRows.hostText(row, isLocal: false),
             eyebrow: namesProject

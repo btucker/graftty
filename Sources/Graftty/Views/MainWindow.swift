@@ -37,7 +37,6 @@ struct MainWindow: View {
     @AppStorage("workspaceSidebar.visible") private var showsWorktreeContext = true
     @State private var requestedRemoteAgent: String?
     @State private var sidebarNavigation: SidebarNavigationState
-    @State private var decisionStore = WorktreeDecisionStore()
     @State private var inputRequestDismissals = WorkspaceInputRequestDismissals()
 
     /// Column visibility state — must be a real `@State` rather than a
@@ -325,7 +324,7 @@ struct MainWindow: View {
             }
             .ignoresSafeArea(.container, edges: .top)
             .environment(inputRequestDismissals)
-            .environment(decisionStore)
+            .environment(workspaceWindow.decisionStore)
         }
         // Tint the NSWindow to match the terminal theme: background color,
         // transparent titlebar + full-size content view, and NSAppearance
@@ -983,6 +982,10 @@ struct MainWindow: View {
                 guard item.paneID == nil else { return false }
                 applyRemoteWorktreeSelection(mac, path: path, acknowledging: false)
             }
+            // The destination uses the host's path, while the sidebar routes through a relay alias.
+            var destination = item
+            destination.worktreeID = path
+            workspaceWindow.decisionStore.openFromSidebar(destination)
             let supportsExact = await remoteMacsModel.sidebarSnapshot(for: mac)?.projects
                 .first(where: { $0.id == item.projectID })?.supportsWorktreeEditing == true
             if let request = SidebarInteractionPolicy.acknowledgementOnOpen(for: resolvedItem, supportsExactAcknowledgement: supportsExact) {
@@ -1007,8 +1010,9 @@ struct MainWindow: View {
         let opened = if let selectedSlot { selectPane(worktree.path, selectedSlot, acknowledging: false) }
         else { selectWorktree(worktree.path, acknowledging: false) }
         guard opened, let active = appState.worktree(forPath: item.worktreeID),
-              workspaceWindows.windowShowing(active.id) != nil, active.state == .running,
+              let owner = workspaceWindows.windowShowing(active.id), active.state == .running,
               !active.splitTree.allLeaves.isEmpty else { return false }
+        owner.decisionStore.openFromSidebar(item)
         if let occurrence = item.occurrence, occurrence.source != .agentStop {
             let paneID = item.paneID == nil ? nil : selectedSlot.flatMap { active.paneSessions[$0] }.map { ZmxLauncher.sessionName(for: $0) }
             SidebarHostNavigation.acknowledge(in: &appState, worktreeID: item.worktreeID, paneID: paneID, occurrence: occurrence)

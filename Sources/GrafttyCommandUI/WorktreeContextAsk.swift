@@ -95,26 +95,25 @@ struct WorktreeContextAsk: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(ask.options, id: \.label) { option in
                         choice(option.label, cost: option.cost, suggested: option.suggested == true,
-                               selected: model.selection == option.label) {
+                               selected: model.selection == option.label,
+                               identifier: "worktree.context.ask.option.\(option.label)") {
                             editing = false
                             model.select(option.label)
                         }
-                        .accessibilityIdentifier("worktree.context.ask.option.\(option.label)")
                     }
                     if ask.showsReply {
-                        if !ask.options.isEmpty {
-                            choice("Answer in your own words", selected: model.selection == nil && !model.answer.isEmpty) {
+                        if ask.options.isEmpty {
+                            replyField(model)
+                        } else {
+                            choice("Other", selected: model.selection == nil && (editing || !model.answer.isEmpty),
+                                   identifier: "worktree.context.ask.other") {
                                 model.select(nil)
                                 editing = true
+                            } detail: {
+                                replyField(model)
+                                    .padding([.horizontal, .bottom], 12)
                             }
                         }
-                        TextField("Answer in your own words", text: Binding(get: { model.draft }, set: { model.edit($0) }),
-                                  axis: .vertical)
-                            .lineLimit(2...6)
-                            .textFieldStyle(.roundedBorder)
-                            .focused($editing)
-                            .simultaneousGesture(TapGesture().onEnded { model.select(nil) })
-                            .accessibilityIdentifier("worktree.context.ask.reply")
                     }
                 }
                 .disabled(!ask.showsReply || !model.acceptsAnswer)
@@ -148,31 +147,55 @@ struct WorktreeContextAsk: View {
         }
     }
 
-    private func choice(_ label: String, cost: String? = nil, suggested: Bool = false,
-                        selected: Bool, choose: @escaping () -> Void) -> some View {
-        Button(action: choose) {
-            HStack(spacing: 10) {
-                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(selected ? Color.accentColor : secondary)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(label).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-                    if let cost {
-                        Text(cost).font(.caption).foregroundStyle(secondary).fixedSize(horizontal: false, vertical: true)
+    private func replyField(_ model: WorktreeContextAskModel) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        return TextField("Type a reply…", text: Binding(get: { model.draft }, set: { model.edit($0) }), axis: .vertical)
+            .textFieldStyle(.plain)
+            .lineLimit(3...)
+            .focused($editing)
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(.background, in: shape)
+            .overlay(shape.strokeBorder(editing ? Color.accentColor.opacity(0.65) : secondary.opacity(0.35))
+                .allowsHitTesting(false))
+            .contentShape(shape)
+            .simultaneousGesture(TapGesture().onEnded {
+                model.select(nil)
+                editing = true
+            })
+            .accessibilityIdentifier("worktree.context.ask.reply")
+    }
+
+    private func choice<Detail: View>(_ label: String, cost: String? = nil, suggested: Bool = false,
+                                      selected: Bool, identifier: String, choose: @escaping () -> Void,
+                                      @ViewBuilder detail: () -> Detail = { EmptyView() }) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: choose) {
+                HStack(spacing: 10) {
+                    Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                        .foregroundStyle(selected ? Color.accentColor : secondary)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(label).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                        if let cost {
+                            Text(cost).font(.caption).foregroundStyle(secondary).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
+                    Spacer(minLength: 4)
+                    if suggested { Text("Suggested").font(.caption).foregroundStyle(secondary) }
                 }
-                Spacer(minLength: 4)
-                if suggested { Text("Suggested").font(.caption).foregroundStyle(secondary) }
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(RoundedRectangle(cornerRadius: 8))
             }
-            .padding(.horizontal, 12).padding(.vertical, 9)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .background(Color.accentColor.opacity(selected ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(selected ? Color.accentColor : secondary.opacity(0.3), lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 8))
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier(identifier)
+            detail()
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .background(Color.accentColor.opacity(selected ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8)
+            .strokeBorder(selected ? Color.accentColor : secondary.opacity(0.3), lineWidth: 1)
+            .allowsHitTesting(false))
     }
 
     @ViewBuilder private func status(_ ask: Affordances, model: WorktreeContextAskModel) -> some View {
