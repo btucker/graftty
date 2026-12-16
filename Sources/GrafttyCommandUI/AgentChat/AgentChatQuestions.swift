@@ -55,9 +55,14 @@ final class AgentQuestionForm {
     func draft(for question: AgentChatQuestion) -> String { drafts[question.id] ?? "" }
 
     func edit(_ text: String, for question: AgentChatQuestion) {
+        guard editable, text != draft(for: question) else { return }
+        drafts[question.id] = text
+        chooseReply(for: question)
+    }
+
+    func chooseReply(for question: AgentChatQuestion) {
         guard editable else { return }
         state = .idle
-        drafts[question.id] = text
         if !question.multiSelect { choices[question.id] = nil }
     }
 
@@ -141,7 +146,7 @@ struct AgentChatQuestionsView: View {
                 if let label {
                     form.toggle(label, for: question)
                 } else {
-                    form.edit(form.draft(for: question), for: question)
+                    form.chooseReply(for: question)
                 }
             }
         }

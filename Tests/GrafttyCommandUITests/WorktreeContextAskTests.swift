@@ -73,7 +73,12 @@ struct WorktreeContextAskTests {
         form.edit(" Tomorrow ", for: questions[1])
         #expect(form.decision == .answers(["platform": ["Mac", "iOS"], "date": ["Tomorrow"]]))
         form.toggle("Today", for: questions[1])
+        // A field ending editing may write its last value back after
+        // the user has already selected a preset.
+        form.edit(" Tomorrow ", for: questions[1])
         #expect(form.decision == .answers(["platform": ["Mac", "iOS"], "date": ["Today"]]))
+        form.chooseReply(for: questions[1])
+        #expect(form.decision == .answers(["platform": ["Mac", "iOS"], "date": ["Tomorrow"]]))
         #expect(store.form(for: request, in: snapshot) === form)
         #expect(store.form(for: request, in: .init(binding: binding, sessionToken: "two")).decision == nil)
     }

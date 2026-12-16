@@ -142,10 +142,11 @@ struct AgentChatRenderingTests {
         try await waitForLayout("the prompt") { accessibilityContainsText(question.text, in: host) }
         #expect(!accessibilityContainsText("Approve", in: host))
         #expect(accessibilityContainsText("Other", in: host))
-        try #require(accessibilityPress("agent.chat.mode.other", in: host))
+        // Seed the shared draft as if it were typed in the agent card.
+        // Avoid mutating the model underneath an active AppKit field editor.
         form.edit("After lunch", for: question)
         try await waitForLayout("the written reply") { accessibilityContainsText("After lunch", in: host) }
-        #expect(accessibilityPress("agent.chat.mode.option.Morning", in: host))
+        try #require(accessibilityPress("agent.chat.mode.option.Morning", in: host))
         try await waitForLayout("the selection") { form.decision == .answers(["mode": ["Morning"]]) }
         #expect(form.state == .idle)
         #expect(accessibilityPress("agent.chat.questions.send", in: host))
