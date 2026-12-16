@@ -115,8 +115,9 @@ final class RemoteMacsModel: ObservableObject {
         let id: UUID
         let task: Task<PaneControlResponse, Never>
     }
-    private var connectAttemptIDs: [RemoteMacIdentity: UUID] = [:]
     private var connectAttempts: [RemoteMacIdentity: ConnectAttempt] = [:]
+    private var pendingReconnects: [RemoteMacIdentity: Task<Void, Never>] = [:]
+    private let reconnectSleep: @Sendable (Duration) async throws -> Void
     private var paneControlOperations:
         [RemoteMacIdentity: PaneControlOperation] = [:]
     private var paneControlEpochs: [RemoteMacIdentity: UInt64] = [:]
@@ -138,6 +139,7 @@ final class RemoteMacsModel: ObservableObject {
         conversationBackup: DelegatedConversationBackup? = nil,
         relayRouter: RemoteWorktreeRelayRouter? = nil,
         paneFeedRetryDelay: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(1)) },
+        reconnectSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         maintenancePins: PinnedHostStore = PinnedHostStore(directory: PinnedHostStore.defaultDirectory),
         hostSnapshotCache: HostSnapshotCache = HostSnapshotCache(),
         wakeableHostIDs: (@Sendable () -> Set<RemoteDeviceID>)? = nil,
@@ -154,6 +156,7 @@ final class RemoteMacsModel: ObservableObject {
             Set(((try? maintenancePins.list()) ?? []).filter { $0.wakeOnLAN != nil }.map(\.id))
         }
         self.paneFeedRetryDelay = paneFeedRetryDelay
+        self.reconnectSleep = reconnectSleep
         let registry = connectionRegistry ?? RemoteMacConnectionRegistry(snapshotCache: hostSnapshotCache)
         self.connectionRegistry = registry
         self.relayRouter = relayRouter ?? RemoteWorktreeRelayRouter()
@@ -202,6 +205,7 @@ final class RemoteMacsModel: ObservableObject {
                 self.clearRemoteState(for: identity)
                 return
             }
+            let wasConnected = self.connectionStates[identity] == .connected
             switch state {
             case .failed:
                 self.connectionStates[identity] = .failed
@@ -214,6 +218,30 @@ final class RemoteMacsModel: ObservableObject {
             self.stopPaneFeedRecovery(identity: identity)
             self.invalidatePaneControlQueue(for: identity)
             self.clearRemoteState(for: identity)
+            // During setup the dial owns retry and can still report a trust error.
+            if wasConnected { self.scheduleReconnect(identity: identity) }
+        }
+    }
+
+    func connectSavedHostsAtLaunch() async {
+        await loadSavedRemotes()
+        for remote in savedRemoteMacs where connectionState(for: RemoteMacIdentity(remote)) == .offline {
+            _ = connectionTask(to: remote)
+        }
+    }
+
+    private func scheduleReconnect(identity: RemoteMacIdentity, after previousDelay: TimeInterval? = nil) {
+        guard pendingReconnects[identity] == nil, connectAttempts[identity] == nil else { return }
+        let delay = HostReconnectBackoff.nextDelay(after: previousDelay)
+        pendingReconnects[identity] = Task { @MainActor [weak self, reconnectSleep] in
+            do { try await reconnectSleep(.seconds(delay)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.pendingReconnects[identity] = nil
+            // Re-read the exact saved pairing. Its transport may have changed
+            // while we waited, or the user may have forgotten the host.
+            guard let remote = try? self.store.get(id: identity.id, fingerprint: identity.fingerprint),
+                  self.connectionState(for: identity) != .needsPairing else { return }
+            _ = self.connectionTask(to: remote, retryDelay: delay)
         }
     }
 
@@ -509,7 +537,8 @@ final class RemoteMacsModel: ObservableObject {
 
     private func connectionTask(
         to remoteMac: RemoteMac,
-        intent: ConnectionIntent = .ordinary
+        intent: ConnectionIntent = .ordinary,
+        retryDelay: TimeInterval? = nil
     ) -> Task<RemoteMacConnectionRegistry.Entry, Error> {
         let identity = RemoteMacIdentity(remoteMac)
         // A removed host must not get a connection back, even from a connect
@@ -517,6 +546,7 @@ final class RemoteMacsModel: ObservableObject {
         guard (try? store.get(id: remoteMac.id, fingerprint: remoteMac.fingerprint)) != nil else {
             return Task { throw LinuxHostSetupError.invalidPlan("This host is no longer saved.") }
         }
+        pendingReconnects.removeValue(forKey: identity)?.cancel()
         var supersededAttempt: ConnectAttempt?
         if let pending = connectAttempts[identity] {
             if intent.rawValue > pending.intent.rawValue {
@@ -526,8 +556,11 @@ final class RemoteMacsModel: ObservableObject {
             }
         }
         let attemptID = UUID()
-        connectAttemptIDs[identity] = attemptID
-        connectionStates[identity] = .connecting
+        // Leave Connect or Retry available during quiet dials. A user action
+        // can upgrade the attempt and wake a sleeping host immediately.
+        if intent.allowsWake || connectionState(for: identity) == .connected {
+            connectionStates[identity] = .connecting
+        }
         let registry = connectionRegistry
         let attemptToSupersede = supersededAttempt
         let task = Task { @MainActor [weak self] in
@@ -540,24 +573,37 @@ final class RemoteMacsModel: ObservableObject {
                     await registry.disconnectAndWait(identity: identity)
                 }
                 try Task.checkCancellation()
-                guard self.connectAttemptIDs[identity] == attemptID else {
+                guard self.connectAttempts[identity]?.id == attemptID else {
                     throw CancellationError()
                 }
-                return try await self.performConnect(
+                let entry = try await registry.connect(
                     to: remoteMac,
-                    identity: identity,
-                    attemptID: attemptID,
-                    replacingExistingHostConnection:
-                        intent.replacesExistingHostConnection,
+                    replacingExistingHostConnection: intent.replacesExistingHostConnection,
                     allowsWake: intent.allowsWake
                 )
+                try Task.checkCancellation()
+                guard self.connectAttempts[identity]?.id == attemptID, registry.isCurrentConnection(entry) else {
+                    throw CancellationError()
+                }
+                self.connectAttempts[identity] = nil
+                self.connectionStates[identity] = .connected
+                self.startConversationBackup(identity)
+                // Only onPaneSnapshot can prime notifications. The store may
+                // still be empty while its first frame is on the way.
+                await self.refreshWakeableHostIDs()
+                return entry
             } catch {
-                // Teardown can suspend and be cancelled before performConnect
-                // owns cleanup. Clear only this attempt, never its successor.
-                if self.connectAttemptIDs[identity] == attemptID {
-                    self.connectAttemptIDs[identity] = nil
-                    if self.connectAttempts[identity]?.id == attemptID { self.connectAttempts[identity] = nil }
-                    self.connectionStates[identity] = error is CancellationError ? .offline : .failed
+                // A disconnect or a stronger attempt owns all subsequent state.
+                if self.connectAttempts[identity]?.id == attemptID {
+                    self.connectAttempts[identity] = nil
+                    let needsPairing = Self.requiresPairing(after: error)
+                    self.connectionStates[identity] = needsPairing ? .needsPairing : (Task.isCancelled ? .offline : .failed)
+                    self.clearRemoteState(for: identity)
+                    // The registry can throw CancellationError when its transport
+                    // drops during setup, even though this request is still live.
+                    if !needsPairing && !Task.isCancelled {
+                        self.scheduleReconnect(identity: identity, after: retryDelay)
+                    }
                 }
                 throw error
             }
@@ -582,56 +628,6 @@ final class RemoteMacsModel: ObservableObject {
         clearRemoteState(for: identity)
     }
 
-    private func performConnect(
-        to remoteMac: RemoteMac,
-        identity: RemoteMacIdentity,
-        attemptID: UUID,
-        replacingExistingHostConnection: Bool,
-        allowsWake: Bool
-    ) async throws -> RemoteMacConnectionRegistry.Entry {
-        do {
-            let entry = try await connectionRegistry.connect(
-                to: remoteMac,
-                replacingExistingHostConnection: replacingExistingHostConnection,
-                allowsWake: allowsWake
-            )
-            try Task.checkCancellation()
-            guard connectAttemptIDs[identity] == attemptID else {
-                throw CancellationError()
-            }
-            connectAttemptIDs[identity] = nil
-            if connectAttempts[identity]?.id == attemptID {
-                connectAttempts[identity] = nil
-            }
-            connectionStates[identity] = .connected
-            startConversationBackup(identity)
-            // The panes channel publishes an initial snapshot through
-            // `onPaneSnapshot`. Reading `store.current` here races that first
-            // frame: an empty default can incorrectly prime notification
-            // state, then replay durable attention when the real first frame
-            // arrives.
-            // A host signs its wake details during the dial, so a host paired
-            // moments ago can already sleep and keep its rows.
-            await refreshWakeableHostIDs()
-            return entry
-        } catch {
-            let requiresPairing = Self.requiresPairing(after: error)
-            let attemptIsCurrent = connectAttemptIDs[identity] == attemptID
-            let terminalCallbackFinishedAttempt = requiresPairing
-                && connectAttemptIDs[identity] == nil
-                && connectionStates[identity] == .failed
-            if attemptIsCurrent || terminalCallbackFinishedAttempt {
-                connectAttemptIDs[identity] = nil
-                connectionStates[identity] = requiresPairing ? .needsPairing : .failed
-                clearRemoteState(for: identity)
-            }
-            if connectAttempts[identity]?.id == attemptID {
-                connectAttempts[identity] = nil
-            }
-            throw error
-        }
-    }
-
     private func startConversationBackup(_ identity: RemoteMacIdentity) {
         conversationBackups.removeValue(forKey: identity)?.cancel()
         guard let backup = conversationBackup else { return }
@@ -651,9 +647,9 @@ final class RemoteMacsModel: ObservableObject {
     }
 
     func disconnect(identity: RemoteMacIdentity) {
+        pendingReconnects.removeValue(forKey: identity)?.cancel()
         conversationBackups.removeValue(forKey: identity)?.cancel()
         stopPaneFeedRecovery(identity: identity)
-        connectAttemptIDs[identity] = nil
         connectAttempts.removeValue(forKey: identity)?.task.cancel()
         invalidatePaneControlQueue(for: identity)
         connectionRegistry.disconnect(identity: identity)

@@ -4030,6 +4030,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-2.37** While a paired host has saved wake details but no live report, the application shall label its cached projects and worktrees as not connected without inferring that the host is asleep, and retain their reconnect actions.
 
+**REMOTE-2.38** While mobile observes a paired host that cannot connect, the application shall retry failed dials with a per-host cooldown that doubles from one second to two minutes, resets on success and permits immediate user retries.
+
 ### REMOTE-3.x — Revocation
 
 **REMOTE-3.1** If a trusted peer is revoked on the host, then all active secure channels from that peer shall close and future attach requests from that peer shall be rejected.
@@ -4263,6 +4265,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-12.21** If a saved Mac's fingerprint differs from its current pin, then the application shall report a host-key mismatch that requires pairing before any Tailcat or direct SSH connect.
 
 **REMOTE-12.22** When a cached Mac connection's pane feed is replaced while its transport state is being read, the registry shall use the current pane environment when returning the connection or tearing it down.
+
+**REMOTE-12.23** When the Mac launches, a saved remote host disconnects unexpectedly or a connection attempt fails, the application shall connect to each affected host independently without waking it, doubling the delay from one second up to two minutes until connected, explicitly disconnected, removed or needing pairing.
 
 ### REMOTE-13.x
 
