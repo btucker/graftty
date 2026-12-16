@@ -99,6 +99,7 @@ struct SidebarView: View {
     @State private var rememberedRowIDs: [String: String] = [:]
     @State private var collapsedMergedFolders: Set<String> = []
     @State private var expandedPinnedPile: PinnedPileSelection?
+    @StateObject private var dragPreview = SidebarDragPreviewState()
     @ObservedObject private var iconStore = SidebarHostController.shared
     private var projects: [SidebarProject] { iconStore.projects }
     @State private var navigationError: String?
@@ -474,15 +475,55 @@ struct SidebarView: View {
                         } controls: {
                             if navigation.query.isEmpty && showsProjectRail {
                                 selectedProjectAddWorktreeHeader(merged: merged)
+                                    .modifier(UnpinWorktreeDropTarget(
+                                        projectID: selectedMergedID,
+                                        isEnabled: navigation.query.isEmpty && selectedMergedID != nil,
+                                        showsHighlight: false,
+                                        onHover: { _, _ in
+                                            guard let selectedMergedID else { return }
+                                            openUnpinPreviewAtTop(for: selectedMergedID, projection: projection)
+                                        },
+                                        onExit: {
+                                            guard let selectedMergedID else { return }
+                                            dragPreview.scheduleClearUnpin(for: selectedMergedID)
+                                        }
+                                    ) { drop in
+                                        dragPreview.clearAll()
+                                        guard let selectedMergedID else { return false }
+                                        return handleUnpinDrop(drop, projectID: selectedMergedID)
+                                    })
                             }
                         } content: {
                             if showsProjectRail {
                                 ProjectWorktreeColumn(onDoubleClickEmptySpace: addWorktreeToSelectedProject) {
                                     worktreeRows(section: .tasks, projection: projection, merged: merged)
                                 }
+                                .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: dragPreview.unpin)
+                                .modifier(UnpinWorktreeDropTarget(
+                                    projectID: selectedMergedID,
+                                    isEnabled: navigation.query.isEmpty && selectedMergedID != nil,
+                                    showsHighlight: false,
+                                    onHover: { _, _ in
+                                        guard let selectedMergedID else { return }
+                                        openUnpinPreviewAtEndIfNeeded(for: selectedMergedID, projection: projection)
+                                    },
+                                    onExit: {
+                                        guard let selectedMergedID else { return }
+                                        dragPreview.scheduleClearUnpin(for: selectedMergedID)
+                                    }
+                                ) { drop in
+                                    dragPreview.clearAll()
+                                    guard let selectedMergedID else { return false }
+                                    return handleUnpinDrop(drop, projectID: selectedMergedID)
+                                })
                             } else {
-                                List { worktreeRows(section: .all, projection: projection, merged: merged) }.listStyle(.sidebar)
+                                List { worktreeRows(section: .all, projection: projection, merged: merged) }
+                                    .listStyle(.sidebar)
+                                    .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: dragPreview.unpin)
                             }
+                        }
+                        .onReceive(ActiveWorktreeDrag.shared.$current) { current in
+                            if current == nil { dragPreview.clearAll() }
                         }
                         .onChange(of: navigation.selectedProjectID) { _, _ in
                             expandedPinnedPile = nil
@@ -724,6 +765,118 @@ struct SidebarView: View {
         }
     }
 
+    private func activeLiftedPinnedRowID(for projectID: String) -> String? {
+        guard let active = ActiveWorktreeDrag.shared.current,
+              active.projectID == projectID, active.isPinned else { return nil }
+        return active.rowID
+    }
+
+    private func openUnpinPreviewAtTop(for projectID: String, projection: Projection) {
+        let activity = projection.list.sections(projectID: projectID)
+        let section: UnpinListDragPreview.Section = if !activity.needsYou.isEmpty {
+            .needsYou
+        } else if !activity.working.isEmpty {
+            .working
+        } else if !activity.recent.isEmpty {
+            .recent
+        } else {
+            .empty
+        }
+        dragPreview.updateUnpin(
+            .init(projectID: projectID, section: section, insertionIndex: 0),
+            liftedRowID: activeLiftedPinnedRowID(for: projectID)
+        )
+    }
+
+    private func openUnpinPreviewAtEndIfNeeded(for projectID: String, projection: Projection) {
+        if let existing = dragPreview.unpin, existing.projectID == projectID {
+            dragPreview.updateUnpin(existing, liftedRowID: activeLiftedPinnedRowID(for: projectID))
+            return
+        }
+        let activity = projection.list.sections(projectID: projectID)
+        let preview: UnpinListDragPreview = if !activity.recent.isEmpty {
+            .init(projectID: projectID, section: .recent, insertionIndex: activity.recent.count)
+        } else if !activity.working.isEmpty {
+            .init(projectID: projectID, section: .working, insertionIndex: activity.working.count)
+        } else if !activity.needsYou.isEmpty {
+            .init(projectID: projectID, section: .needsYou, insertionIndex: activity.needsYou.count)
+        } else {
+            .init(projectID: projectID, section: .empty, insertionIndex: 0)
+        }
+        dragPreview.updateUnpin(preview, liftedRowID: activeLiftedPinnedRowID(for: projectID))
+    }
+
+    private func unpinPlaceholder(projectID: String, section: UnpinListDragPreview.Section, insertionIndex: Int) -> some View {
+        WorktreeUnpinDropPlaceholder()
+            .modifier(UnpinWorktreeDropTarget(
+                projectID: projectID,
+                isEnabled: navigation.query.isEmpty,
+                showsHighlight: false,
+                onHover: { _, _ in
+                    dragPreview.updateUnpin(
+                        .init(projectID: projectID, section: section, insertionIndex: insertionIndex),
+                        liftedRowID: activeLiftedPinnedRowID(for: projectID)
+                    )
+                },
+                onExit: { dragPreview.scheduleClearUnpin(for: projectID) },
+                onDrop: { drop in
+                    dragPreview.clearAll()
+                    return handleUnpinDrop(drop, projectID: projectID)
+                }
+            ))
+            .modifier(MergedRowInsets(projectColumn: showsProjectRail))
+    }
+
+    @ViewBuilder
+    private func temporarySectionRows(
+        _ rows: [MergedWorktreeRow],
+        section: UnpinListDragPreview.Section,
+        projectID: String,
+        projection: Projection
+    ) -> some View {
+        let previewIndex = (dragPreview.unpin?.projectID == projectID && dragPreview.unpin?.section == section)
+            ? dragPreview.unpin?.insertionIndex : nil
+        ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+            if previewIndex == index {
+                unpinPlaceholder(projectID: projectID, section: section, insertionIndex: index)
+            }
+            mergedRow(
+                row,
+                projectID: projectID,
+                section: section,
+                rowIndex: index,
+                sectionCount: rows.count,
+                projection: projection
+            )
+        }
+        if previewIndex == rows.count {
+            unpinPlaceholder(projectID: projectID, section: section, insertionIndex: rows.count)
+        }
+    }
+
+    private func sectionHeaderUnpinTarget<Content: View>(
+        _ content: Content,
+        projectID: String,
+        section: UnpinListDragPreview.Section
+    ) -> some View {
+        content.modifier(UnpinWorktreeDropTarget(
+            projectID: projectID,
+            isEnabled: navigation.query.isEmpty,
+            showsHighlight: false,
+            onHover: { _, _ in
+                dragPreview.updateUnpin(
+                    .init(projectID: projectID, section: section, insertionIndex: 0),
+                    liftedRowID: activeLiftedPinnedRowID(for: projectID)
+                )
+            },
+            onExit: { dragPreview.scheduleClearUnpin(for: projectID) },
+            onDrop: { drop in
+                dragPreview.clearAll()
+                return handleUnpinDrop(drop, projectID: projectID)
+            }
+        ))
+    }
+
     @ViewBuilder
     private func mergedProjectRows(_ project: MergedProject, merged: SidebarMergedRows, section: SidebarWorktreeSection,
                                    projection: Projection) -> some View {
@@ -735,27 +888,47 @@ struct SidebarView: View {
                canAddWorktree(to: member, merged: merged) {
                 newWorktreeLine(project.name) { presentAddWorktree(member: member, project: project) }
                     .disabled(localRepo(in: project) == nil && remoteProjectOperationInProgress)
+                    .modifier(UnpinWorktreeDropTarget(
+                        projectID: project.id,
+                        isEnabled: navigation.query.isEmpty,
+                        showsHighlight: false,
+                        onHover: { _, _ in openUnpinPreviewAtTop(for: project.id, projection: projection) },
+                        onExit: { dragPreview.scheduleClearUnpin(for: project.id) },
+                        onDrop: { drop in
+                            dragPreview.clearAll()
+                            return handleUnpinDrop(drop, projectID: project.id)
+                        }
+                    ))
                     .listRowInsets(EdgeInsets(top: 0, leading: -20, bottom: 0, trailing: 0))
             }
         }
         if section != .pinned {
+            if dragPreview.unpin?.projectID == project.id && dragPreview.unpin?.section == .empty {
+                unpinPlaceholder(projectID: project.id, section: .empty, insertionIndex: 0)
+            }
             if !activity.needsYou.isEmpty {
-                WorktreeListSectionTitle("Needs you", count: activity.needsYou.count, tone: .attention)
-                ForEach(activity.needsYou) { row in
-                    mergedRow(row, projection: projection)
-                }
+                sectionHeaderUnpinTarget(
+                    WorktreeListSectionTitle("Needs you", count: activity.needsYou.count, tone: .attention),
+                    projectID: project.id,
+                    section: .needsYou
+                )
+                temporarySectionRows(activity.needsYou, section: .needsYou, projectID: project.id, projection: projection)
             }
             if !activity.working.isEmpty {
-                WorktreeListSectionTitle("Working", count: activity.working.count, tone: .standard(theme.sidebarDimIcon))
-                ForEach(activity.working) { row in
-                    mergedRow(row, projection: projection)
-                }
+                sectionHeaderUnpinTarget(
+                    WorktreeListSectionTitle("Working", count: activity.working.count, tone: .standard(theme.sidebarDimIcon)),
+                    projectID: project.id,
+                    section: .working
+                )
+                temporarySectionRows(activity.working, section: .working, projectID: project.id, projection: projection)
             }
             if !activity.recent.isEmpty {
-                WorktreeListSectionTitle("Recent", tone: .standard(theme.sidebarDimIcon))
-                ForEach(activity.recent) { row in
-                    mergedRow(row, projection: projection)
-                }
+                sectionHeaderUnpinTarget(
+                    WorktreeListSectionTitle("Recent", tone: .standard(theme.sidebarDimIcon)),
+                    projectID: project.id,
+                    section: .recent
+                )
+                temporarySectionRows(activity.recent, section: .recent, projectID: project.id, projection: projection)
             }
             ForEach(merged.offlineHosts(for: project.id), id: \.self) { host in
                 Text("\(host) is offline")
@@ -770,6 +943,7 @@ struct SidebarView: View {
     /// LAYOUT-2.113: a temporary row dropped on the grid's empty space pins it.
     /// LAYOUT-2.318: matching pinned worktrees across hosts stack into a pile that
     /// fans out inline inside the shelf when clicked.
+    /// LAYOUT-2.324: dragging a worktree over the shelf opens a live placeholder slot.
     @ViewBuilder
     private func pinnedTiles(_ rows: [MergedWorktreeRow], project: MergedProject,
                              projection: Projection) -> some View {
@@ -784,21 +958,32 @@ struct SidebarView: View {
         let items = shelf.items
         let labels = shelf.labels
         let repo = localRepo(in: project)
-        let grid = PinnedTileShelfContent(
+        let activePreview = dragPreview.pinned?.projectID == project.id ? dragPreview.pinned : nil
+        PinnedTileShelfContent(
             items: items,
             expandedPileID: expandedPinnedPile?.expandedPileID(for: project.id),
+            dragPreview: activePreview,
             columns: PinnedTile.macColumns,
             spacing: 6,
             onCollapse: { expandedPinnedPile = nil },
             single: { row in
-                pinnedTile(row, word: labels.words[row.id] ?? row.relativeName, badge: labels.badges[row.id] ?? nil, projection: projection)
+                pinnedTile(
+                    row,
+                    projectID: project.id,
+                    shelfItems: items,
+                    word: labels.words[row.id] ?? row.relativeName,
+                    badge: labels.badges[row.id] ?? nil,
+                    projection: projection
+                )
             },
             pile: { pile in
-                pinnedTilePile(pile, project: project, localRepo: repo, selectedRowID: selectedRowID, projection: projection)
+                pinnedTilePile(pile, project: project, shelfItems: items, localRepo: repo, selectedRowID: selectedRowID, projection: projection)
             },
             fanned: { pile, row in
                 pinnedTile(
                     row,
+                    projectID: project.id,
+                    shelfItems: items,
                     word: pile.hostDisplayName(for: row, localDeviceID: owner.deviceID),
                     badge: pile.fannedSubtitle(for: row),
                     hostForLabel: row.hostID == owner.deviceID ? "This Mac" : nil,
@@ -808,19 +993,84 @@ struct SidebarView: View {
                     },
                     projection: projection
                 )
+            },
+            placeholder: {
+                pinnedPlaceholderTile(projectID: project.id, items: items, preview: activePreview)
             }
         )
         .pinnedTileShelf()
+        .modifier(PinnedWorktreeDropTarget(
+            projectID: project.id,
+            isEnabled: navigation.query.isEmpty,
+            onHover: {
+                let lifted = activeLiftedPinnedRowID(for: project.id)
+                if let existing = dragPreview.pinned, existing.projectID == project.id, existing.insertionIndex != nil {
+                    dragPreview.updatePinned(existing)
+                } else {
+                    let remaining = PinnedShelfDragPreview.remainingItems(from: items, liftedRowID: lifted)
+                    dragPreview.updatePinned(.init(projectID: project.id, liftedRowID: lifted, insertionIndex: remaining.count))
+                }
+            },
+            onExit: {
+                dragPreview.scheduleClearPinned(for: project.id, liftedRowID: activeLiftedPinnedRowID(for: project.id))
+            },
+            onDrop: { drop in
+                commitPinnedPreviewDrop(drop, projectID: project.id, items: items)
+            }
+        ))
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .listRowInsets(EdgeInsets(top: 0, leading: showsProjectRail ? 0 : -12, bottom: 0, trailing: 0))
         .listRowSeparator(.hidden)
-        if let repo {
-            grid.modifier(PinnedWorktreeDropTarget(repoID: repo.id, appState: $appState, isEnabled: navigation.query.isEmpty))
-        } else {
-            grid
+    }
+
+    private func pinnedPlaceholderTile(
+        projectID: String,
+        items: [PinnedTileItem],
+        preview: PinnedShelfDragPreview?
+    ) -> some View {
+        PinnedTileDropPlaceholder(showsPinGlyph: preview?.liftedRowID == nil)
+            .modifier(PinnedTileDropTarget(
+                projectID: projectID,
+                isEnabled: navigation.query.isEmpty,
+                onHover: { _ in
+                    if let current = dragPreview.pinned, current.projectID == projectID {
+                        dragPreview.updatePinned(current)
+                    }
+                },
+                onExit: {
+                    dragPreview.scheduleClearPinned(for: projectID, liftedRowID: activeLiftedPinnedRowID(for: projectID))
+                },
+                onDrop: { drop, _ in
+                    commitPinnedPreviewDrop(drop, projectID: projectID, items: items)
+                }
+            ))
+    }
+
+    private func updatePinnedPreview(projectID: String, targetItemID: String, after: Bool, in items: [PinnedTileItem]) {
+        let lifted = activeLiftedPinnedRowID(for: projectID)
+        let index = PinnedShelfDragPreview.insertionIndex(
+            forTargetItemID: targetItemID,
+            after: after,
+            in: items,
+            liftedRowID: lifted
+        )
+        dragPreview.updatePinned(.init(projectID: projectID, liftedRowID: lifted, insertionIndex: index))
+    }
+
+    private func commitPinnedPreviewDrop(_ drop: WorktreeRowDrop, projectID: String, items: [PinnedTileItem]) -> Bool {
+        let preview = dragPreview.pinned?.projectID == projectID ? dragPreview.pinned : nil
+        dragPreview.clearAll()
+        if let preview, let insertionIndex = preview.insertionIndex {
+            let destination = PinnedShelfDragPreview.dropDestination(
+                forInsertionIndex: insertionIndex,
+                in: items,
+                liftedRowID: preview.liftedRowID
+            )
+            return handlePinnedDrop(drop, targetRowID: destination.targetRowID, after: destination.after, projectID: projectID)
         }
+        return handlePinnedDrop(drop, targetRowID: nil, after: true, projectID: projectID)
     }
 
     private func isSelectedPinnedRow(_ row: MergedWorktreeRow) -> Bool {
@@ -832,7 +1082,8 @@ struct SidebarView: View {
         return selectedRemoteIdentity == RemoteMacIdentity(mac)
     }
 
-    private func pinnedTilePile(_ pile: PinnedTilePile, project: MergedProject, localRepo: RepoEntry?,
+    private func pinnedTilePile(_ pile: PinnedTilePile, project: MergedProject, shelfItems: [PinnedTileItem],
+                                localRepo: RepoEntry?,
                                 selectedRowID: String?, projection: Projection) -> some View {
         let rep = pile.representative(selectedRowID: selectedRowID)
         let isSelected = selectedRowID != nil && rep.id == selectedRowID
@@ -897,9 +1148,18 @@ struct SidebarView: View {
         .overlay {
             WorktreeDragSourceOverlay(payload: nil, onClick: expand)
         }
-        .modifier(PinnedTileDropTarget(isEnabled: navigation.query.isEmpty && !anchor.row.state.isInFlight) { drop, after in
-            if let anchorHost = anchor.hostID,
-               handleRowDrop(drop, target: anchor.row.path, targetHost: anchorHost, after: after) {
+        .modifier(PinnedTileDropTarget(
+            projectID: project.id,
+            isEnabled: navigation.query.isEmpty && !anchor.row.state.isInFlight,
+            onHover: { after in
+                updatePinnedPreview(projectID: project.id, targetItemID: pile.id, after: after, in: shelfItems)
+            },
+            onExit: {
+                dragPreview.scheduleClearPinned(for: project.id, liftedRowID: activeLiftedPinnedRowID(for: project.id))
+            }
+        ) { drop, after in
+            dragPreview.clearAll()
+            if handlePinnedDrop(drop, targetRowID: anchor.id, after: after, projectID: project.id) {
                 return true
             }
             if case .worktree(let payload) = drop, let repo = localRepo {
@@ -923,21 +1183,30 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func pinnedTile(_ row: MergedWorktreeRow, word: String, badge: String?,
+    private func pinnedTile(_ row: MergedWorktreeRow, projectID: String, shelfItems: [PinnedTileItem],
+                            word: String, badge: String?,
                             hostForLabel: String? = nil, onSelectOverride: (() -> Void)? = nil,
                             projection: Projection) -> some View {
         if row.hostID == owner.deviceID,
            let repo = appState.repos.first(where: { $0.worktrees.contains { $0.path == row.row.path } }),
            let worktree = repo.worktrees.first(where: { $0.path == row.row.path }) {
-            localPinnedTile(worktree, repo: repo, row: row, word: word, badge: badge, hostForLabel: hostForLabel,
+            localPinnedTile(worktree, repo: repo, row: row, mergedProjectID: projectID, shelfItems: shelfItems,
+                            word: word, badge: badge, hostForLabel: hostForLabel,
                             onSelectOverride: onSelectOverride, context: projection.list.context(for: row.row))
         } else if let mac = remoteMacsModel.remoteMac(delivering: row.row) {
             remoteSection(projection: projection, projectFilter: nil, singleRow: .init(worktree: row.row, remoteMac: mac, displayName: row.relativeName,
-                          hostLabel: badge, isCached: row.availability == .wakeable, isTile: true, tileWord: word,
+                          hostLabel: badge, isCached: row.availability == .wakeable, isTile: true, tileWord: word, projectID: projectID, rowID: row.id,
                           onOpen: onSelectOverride ?? { openMergedRow(row) },
                           onOpenPane: { context in Task { _ = await openReport(context) } },
+                          onHover: { after in
+                              updatePinnedPreview(projectID: projectID, targetItemID: row.id, after: after, in: shelfItems)
+                          },
+                          onExit: {
+                              dragPreview.scheduleClearPinned(for: projectID, liftedRowID: activeLiftedPinnedRowID(for: projectID))
+                          },
                           onDrop: { drop, after in
-                              handleRowDrop(drop, target: row.row.path, targetHost: mac.id, after: after)
+                              dragPreview.clearAll()
+                              return handlePinnedDrop(drop, targetRowID: row.id, after: after, projectID: projectID)
                           }))
         } else {
             unreachablePinnedTile(row, word: word, badge: badge)
@@ -957,7 +1226,9 @@ struct SidebarView: View {
             .pinnedTileAccessibility(name: row.relativeName, host: host, state: .asleep, isSelected: false) {}
     }
 
-    private func localPinnedTile(_ worktree: WorktreeEntry, repo: RepoEntry, row: MergedWorktreeRow, word: String, badge: String?,
+    private func localPinnedTile(_ worktree: WorktreeEntry, repo: RepoEntry, row: MergedWorktreeRow,
+                                 mergedProjectID: String, shelfItems: [PinnedTileItem],
+                                 word: String, badge: String?,
                                  hostForLabel: String? = nil, onSelectOverride: (() -> Void)? = nil,
                                  context: SidebarWorktreeContext) -> some View {
         let isActive = selectedLocalWorktreePath == worktree.path && selectedRemoteIdentity == nil
@@ -977,10 +1248,21 @@ struct SidebarView: View {
                 WorktreeDragSourceOverlay(
                     payload: WorktreeReorderTarget.canDrag(worktree, in: repo, isEnabled: navigation.query.isEmpty)
                         ? TransferableWorktreeMove(repoID: repo.id, worktreeID: worktree.id) : nil,
+                    dragInfo: .init(projectID: mergedProjectID, rowID: row.id, isPinned: true),
                     onClick: select)
             }
-            .modifier(PinnedTileDropTarget(isEnabled: navigation.query.isEmpty && !worktree.state.isInFlight) { drop, after in
-                if handleRowDrop(drop, target: worktree.path, targetHost: owner.deviceID, after: after) { return true }
+            .modifier(PinnedTileDropTarget(
+                projectID: mergedProjectID,
+                isEnabled: navigation.query.isEmpty && !worktree.state.isInFlight,
+                onHover: { after in
+                    updatePinnedPreview(projectID: mergedProjectID, targetItemID: row.id, after: after, in: shelfItems)
+                },
+                onExit: {
+                    dragPreview.scheduleClearPinned(for: mergedProjectID, liftedRowID: activeLiftedPinnedRowID(for: mergedProjectID))
+                }
+            ) { drop, after in
+                dragPreview.clearAll()
+                if handlePinnedDrop(drop, targetRowID: row.id, after: after, projectID: mergedProjectID) { return true }
                 return drop.apply(repoID: repo.id, targetWorktreeID: worktree.id, placement: after ? .after : .before,
                                   allowsReordering: true, to: &appState) != .rejected
             })
@@ -1009,50 +1291,141 @@ struct SidebarView: View {
     /// terminal state, remote rows read their host's report.
     @ViewBuilder
     private func mergedRow(_ row: MergedWorktreeRow,
+                           projectID: String,
+                           section: UnpinListDragPreview.Section,
+                           rowIndex: Int,
+                           sectionCount: Int,
                            projection: Projection) -> some View {
+        let onUnpinHover: @MainActor (Bool) -> Void = { after in
+            let index = UnpinListDragPreview.insertionIndex(forRowAt: rowIndex, after: after, count: sectionCount)
+            dragPreview.updateUnpin(
+                .init(projectID: projectID, section: section, insertionIndex: index),
+                liftedRowID: activeLiftedPinnedRowID(for: projectID)
+            )
+        }
+        let onUnpinExit: @MainActor () -> Void = {
+            dragPreview.scheduleClearUnpin(for: projectID)
+        }
+        let onUnpinDrop: @MainActor (WorktreeRowDrop) -> Bool = { drop in
+            dragPreview.clearAll()
+            return handleUnpinDrop(drop, projectID: projectID)
+        }
         if row.hostID == owner.deviceID,
            let repo = appState.repos.first(where: { $0.worktrees.contains { $0.path == row.row.path } }),
            let worktree = repo.worktrees.first(where: { $0.path == row.row.path }) {
             worktreeBlock(worktree, repo: repo, displayName: row.relativeName,
                           hostLabel: SidebarMergedRows.hostText(row, isLocal: true), scrollID: row.id,
+                          dragProjectID: projectID,
+                          dragRowID: row.id,
+                          onUnpinHover: onUnpinHover,
+                          onUnpinExit: onUnpinExit,
+                          onUnpinDrop: onUnpinDrop,
                           context: projection.list.context(for: row.row))
                 .modifier(MergedRowInsets(projectColumn: showsProjectRail))
         } else if let mac = remoteMacsModel.remoteMac(delivering: row.row) {
             remoteSection(projection: projection, projectFilter: nil, singleRow: .init(worktree: row.row, remoteMac: mac, displayName: row.relativeName,
                           hostLabel: SidebarMergedRows.hostText(row, isLocal: false), isCached: row.availability == .wakeable,
+                          projectID: projectID, rowID: row.id,
                           onOpen: { openMergedRow(row) },
                           onOpenPane: { context in Task { _ = await openReport(context) } },
                           onDrop: { drop, after in
-                              handleRowDrop(drop, target: row.row.path, targetHost: mac.id, after: after)
-                          }))
+                              dragPreview.clearAll()
+                              return handlePinnedDrop(drop, targetRowID: row.id, after: after, projectID: projectID)
+                          },
+                          onUnpinHover: onUnpinHover,
+                          onUnpinExit: onUnpinExit,
+                          onUnpinDrop: onUnpinDrop))
                 .modifier(MergedRowInsets(projectColumn: showsProjectRail))
         }
     }
 
-    /// Pinned rows take their order from ranks. Returns false for a drop this
-    /// doesn't own, such as pinning a temporary row.
-    private func handleRowDrop(_ drop: WorktreeRowDrop, target: String, targetHost: RemoteDeviceID, after: Bool) -> Bool {
-        let merged = mergedSidebar
-        // Not the selected project: without the rail, every project is on screen.
-        guard let projectID = merged.projectID(holdingRowAt: target, on: targetHost) else { return false }
-        let rows = merged.flattenedRows(for: projectID)
-        guard let targetRow = rows.first(where: { $0.hostID == targetHost && $0.row.path == target }) else { return false }
-        let sourceRow: MergedWorktreeRow?
+    private func resolveDroppedRow(_ drop: WorktreeRowDrop, in rows: [MergedWorktreeRow]) -> MergedWorktreeRow? {
         switch drop {
         case .worktree(let payload):
             let path = appState.repos.first { $0.id == payload.repoID }?.worktrees.first { $0.id == payload.worktreeID }?.path
-            sourceRow = rows.first { $0.hostID == owner.deviceID && $0.row.path == path }
+            return rows.first { $0.hostID == owner.deviceID && $0.row.path == path }
         case .remote(let payload):
-            sourceRow = rows.first { $0.hostID == payload.deviceID && $0.row.path == payload.path }
+            return rows.first {
+                $0.row.path == payload.path
+                    && ($0.hostID == payload.deviceID || remoteMacsModel.remoteMac(delivering: $0.row)?.id == payload.deviceID)
+            }
         }
-        // A temporary row dropped here pins it: the local path owns that.
-        guard let sourceRow, sourceRow.row.sidebar?.isPinned == true else { return false }
-        guard let move = merged.pinnedMove(source: sourceRow.id, target: targetRow.id, after: after, projectID: projectID,
-                                           isWritable: { row in
-                                               row.row.sidebar?.pinnedRank != nil && (isReachable(host: row.hostID) || row.id == sourceRow.id)
-                                           }) else { return true }
-        apply(move)
+    }
+
+    /// Handles drops onto the pinned shelf (`targetRowID == nil`) or a pinned tile
+    /// (`targetRowID != nil`): reorders pinned rows and pins eligible temporary rows
+    /// across local and remote hosts (LAYOUT-2.113, LAYOUT-2.206, LAYOUT-2.323, LAYOUT-2.324).
+    private func handlePinnedDrop(_ drop: WorktreeRowDrop, targetRowID: String?,
+                                  after: Bool, projectID: String) -> Bool {
+        let merged = mergedSidebar
+        let rows = merged.flattenedRows(for: projectID)
+        guard let sourceRow = resolveDroppedRow(drop, in: rows) else { return false }
+        let targetRow = targetRowID.flatMap { id in rows.first { $0.id == id } }
+        if targetRowID != nil, targetRow == nil { return false }
+
+        if sourceRow.row.isMainCheckout || sourceRow.row.sidebar?.isPinned == true {
+            guard let targetRow else { return false }
+            guard let move = merged.pinnedMove(source: sourceRow.id, target: targetRow.id, after: after, projectID: projectID,
+                                               isWritable: { row in
+                                                   row.row.sidebar?.pinnedRank != nil && (isReachable(host: row.hostID) || row.id == sourceRow.id)
+                                               }) else { return true }
+            apply(move)
+            return true
+        }
+
+        guard let pinAction = merged.pinnedPin(source: sourceRow.id, target: targetRow?.id, after: after, projectID: projectID,
+                                               isWritable: { row in
+                                                   row.row.sidebar?.pinnedRank != nil && isReachable(host: row.hostID)
+                                               }) else { return false }
+        apply(pinAction)
         return true
+    }
+
+    /// Handles dropping a pinned linked worktree out of Pinned Agents into its
+    /// project's temporary worktree area to unpin it (LAYOUT-2.321, LAYOUT-2.323).
+    private func handleUnpinDrop(_ drop: WorktreeRowDrop, projectID: String) -> Bool {
+        let merged = mergedSidebar
+        let rows = merged.flattenedRows(for: projectID)
+        guard let sourceRow = resolveDroppedRow(drop, in: rows),
+              let moving = merged.pinnedUnpin(source: sourceRow.id, projectID: projectID) else { return false }
+        expandedPinnedPile = nil
+        if moving.hostID == owner.deviceID, let repositoryID = moving.row.repositoryID {
+            return SidebarHostNavigation.unpinWorktree(in: &appState, repositoryID: repositoryID, worktreeID: moving.row.path)
+        }
+        if let mac = remoteMacsModel.remoteMac(delivering: moving.row) {
+            Task { @MainActor in
+                do {
+                    if moving.availability == .wakeable { try await remoteMacsModel.wake(mac) }
+                    try await remoteMacsModel.setWorktreePinned(false, rank: nil, worktree: moving.row, on: mac)
+                } catch { navigationError = error.localizedDescription }
+            }
+            return true
+        }
+        return false
+    }
+
+    private func apply(_ pin: SidebarMergedRows.PinnedPinAction) {
+        if pin.source.hostID == owner.deviceID, let repositoryID = pin.source.row.repositoryID {
+            SidebarHostNavigation.setWorktreePinned(true, repositoryID: repositoryID, worktreeID: pin.source.row.path, rank: pin.rank, in: &appState)
+        } else if let mac = remoteMacsModel.remoteMac(delivering: pin.source.row) {
+            Task { @MainActor in
+                do {
+                    if pin.source.availability == .wakeable { try await remoteMacsModel.wake(mac) }
+                    try await remoteMacsModel.setWorktreePinned(true, rank: pin.rank, worktree: pin.source.row, on: mac)
+                } catch { navigationError = error.localizedDescription }
+            }
+        }
+        if !pin.rebalanced.isEmpty {
+            apply(.ranks(pin.rebalanced))
+        }
+    }
+
+    private func handleRowDrop(_ drop: WorktreeRowDrop, target: String, targetHost: RemoteDeviceID, after: Bool) -> Bool {
+        let merged = mergedSidebar
+        // Not the selected project: without the rail, every project is on screen.
+        guard let projectID = merged.projectID(holdingRowAt: target, on: targetHost),
+              let targetRow = merged.flattenedRows(for: projectID).first(where: { $0.hostID == targetHost && $0.row.path == target }) else { return false }
+        return handlePinnedDrop(drop, targetRowID: targetRow.id, after: after, projectID: projectID)
     }
 
     private func isReachable(host: RemoteDeviceID?) -> Bool {
@@ -1475,6 +1848,11 @@ struct SidebarView: View {
         displayName: String,
         hostLabel: String? = nil,
         scrollID: String? = nil,
+        dragProjectID: String? = nil,
+        dragRowID: String? = nil,
+        onUnpinHover: (@MainActor (Bool) -> Void)? = nil,
+        onUnpinExit: (@MainActor () -> Void)? = nil,
+        onUnpinDrop: (@MainActor (WorktreeRowDrop) -> Bool)? = nil,
         context: SidebarWorktreeContext,
         reportContext: (() -> SidebarWorktreeContext)? = nil
     ) -> some View {
@@ -1514,9 +1892,14 @@ struct SidebarView: View {
             reorderingEnabled: navigation.query.isEmpty,
             onSelect: { onSelect(worktree.path) },
             menu: { anchor in buildWorktreeMenu(worktree, repo: repo, context: reportContext?() ?? context, window: anchor.window) },
+            dragProjectID: dragProjectID,
+            dragRowID: dragRowID,
             onDrop: { drop, placement in
                 handleRowDrop(drop, target: worktree.path, targetHost: owner.deviceID, after: placement == .after)
             },
+            onUnpinHover: onUnpinHover,
+            onUnpinExit: onUnpinExit,
+            onUnpinDrop: onUnpinDrop,
             scrollID: scrollID,
             logos: AgentLogo.logos(in: context, isCached: false),
             agentPreview: { logo in

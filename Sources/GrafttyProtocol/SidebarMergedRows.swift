@@ -139,6 +139,51 @@ public struct SidebarMergedRows: Sendable {
         public let rank: String
     }
 
+    public struct PinnedPinAction: Equatable, Sendable {
+        public let source: MergedWorktreeRow
+        public let rank: String?
+        public let rebalanced: [PinnedRankWrite]
+    }
+
+    /// Pinning a temporary worktree onto the pinned shelf (target == nil) appends
+    /// it; dropping onto a pinned tile places it beside that tile while keeping
+    /// default-branch checkouts first.
+    public func pinnedPin(source: String, target: String?, after: Bool, projectID: String,
+                          isWritable: (MergedWorktreeRow) -> Bool) -> PinnedPinAction? {
+        let section = sections(for: projectID)
+        guard let moving = section.temporary.first(where: { $0.id == source }),
+              !moving.row.isMainCheckout, !moving.row.state.isInFlight,
+              moving.row.state.hasOnDiskWorktree else { return nil }
+        let ranked = section.pinned.filter { !$0.row.isMainCheckout }
+        let toIndex: Int
+        if let target {
+            guard let destination = section.pinned.first(where: { $0.id == target }),
+                  !destination.row.state.isInFlight else { return nil }
+            toIndex = destination.row.isMainCheckout ? 0
+                : (ranked.firstIndex { $0.id == destination.id } ?? ranked.count) + (after ? 1 : 0)
+        } else {
+            toIndex = ranked.count
+        }
+        let writes = RankPlacement.insert(moving.id, atIndex: toIndex, in: ranked.map {
+            RankPlacement.Row(id: $0.id, rank: $0.row.sidebar?.pinnedRank, isWritable: isWritable($0))
+        })
+        let sourceRank = writes.first(where: { $0.id == moving.id })?.rank
+        let byID = Dictionary(uniqueKeysWithValues: ranked.map { ($0.id, $0) })
+        let rebalanced = writes.filter { $0.id != moving.id }.compactMap { write in
+            byID[write.id].map { PinnedRankWrite(row: $0, rank: write.rank) }
+        }
+        return PinnedPinAction(source: moving, rank: sourceRank, rebalanced: rebalanced)
+    }
+
+    /// Unpins a linked pinned worktree in `projectID` when dragged out of the
+    /// pinned section. Rejects default-branch checkouts and in-flight worktrees;
+    /// stale pinned worktrees can still be unpinned (LAYOUT-2.105).
+    public func pinnedUnpin(source: String, projectID: String) -> MergedWorktreeRow? {
+        guard let moving = sections(for: projectID).pinned.first(where: { $0.id == source }),
+              !moving.row.isMainCheckout, !moving.row.state.isInFlight else { return nil }
+        return moving
+    }
+
     /// Pinned agents are one flat grid, so any tile can move next to any other,
     /// except one being created or deleted.
     public func pinnedMove(source: String, target: String, after: Bool, projectID: String,

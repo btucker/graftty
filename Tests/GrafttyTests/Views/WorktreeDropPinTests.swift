@@ -4,6 +4,7 @@ import Foundation
 import Testing
 @testable import Graftty
 import GrafttyKit
+import GrafttyProtocol
 
 @Suite("Drag worktrees into Pinned Agents")
 struct WorktreeDropPinTests {
@@ -106,13 +107,91 @@ struct WorktreeDropPinTests {
         #expect(state.repos[0].worktrees.filter { $0.id != task.id } == [home, neighbor, target])
     }
 
-    @Test func droppingBackOnTemporaryRowsDoesNotUnpin() {
-        let fixture = makeFixture()
+    @Test("@spec LAYOUT-2.321: When a user drags a pinned linked worktree out of Pinned Agents onto its project's temporary worktree area or a temporary worktree row, the application shall unpin it, preserve its workspace and peer order, and keep the default-branch checkout always pinned.")
+    func droppingPinnedWorktreeOnTemporarySectionUnpinsIt() throws {
+        let fixture = makeFixture(mode: .recentActivity)
         var state = AppState(repos: [fixture.repo])
+        // Dropping a pinned linked worktree onto a temporary worktree row unpins it.
         #expect(WorktreeRowDrop.worktree(.init(repoID: fixture.repo.id, worktreeID: fixture.role.id))
             .apply(repoID: fixture.repo.id, targetWorktreeID: fixture.task.id, placement: .before,
-                   allowsReordering: true, to: &state) == .rejected)
-        #expect(state.repos[0] == fixture.repo)
+                   allowsReordering: false, to: &state) == .unpinned)
+        let unpinned = try #require(state.worktree(forPath: fixture.role.path))
+        #expect(!unpinned.isPinned)
+        #expect(unpinned.pinnedRank == nil)
+        #expect(unpinned.splitTree == fixture.role.splitTree)
+        #expect(state.worktree(forPath: fixture.task.path) == fixture.task)
+        #expect(state.worktree(forPath: fixture.other.path) == fixture.other)
+
+        // Dropping a temporary worktree onto another temporary worktree still rejects reordering.
+        let afterUnpin = state
+        #expect(WorktreeRowDrop.worktree(.init(repoID: fixture.repo.id, worktreeID: fixture.task.id))
+            .apply(repoID: fixture.repo.id, targetWorktreeID: fixture.other.id, placement: .before,
+                   allowsReordering: false, to: &state) == .rejected)
+        #expect(state == afterUnpin)
+
+        // Direct section-level unpin works for pinned linked worktrees (including stale ones),
+        // and rejects the default-branch checkout, temporary rows, in-flight rows, and cross-repo drops.
+        var staleRole = WorktreeEntry(path: "/repo/.worktrees/stale-role", branch: "stale-role", state: .stale)
+        staleRole.isPinned = true
+        var creatingRole = WorktreeEntry(path: "/repo/.worktrees/creating-role", branch: "creating-role", state: .creating)
+        creatingRole.isPinned = true
+        var repo = fixture.repo
+        repo.worktrees.append(contentsOf: [staleRole, creatingRole])
+        state = AppState(repos: [repo])
+
+        #expect(WorktreeDropReorder.unpin(.init(repoID: repo.id, worktreeID: fixture.role.id), repoID: repo.id, to: &state))
+        #expect(state.worktree(forPath: fixture.role.path)?.isPinned == false)
+        #expect(WorktreeDropReorder.unpin(.init(repoID: repo.id, worktreeID: staleRole.id), repoID: repo.id, to: &state))
+        #expect(state.worktree(forPath: staleRole.path)?.isPinned == false)
+
+        let immutable = state
+        #expect(!WorktreeDropReorder.unpin(.init(repoID: repo.id, worktreeID: fixture.home.id), repoID: repo.id, to: &state))
+        #expect(!WorktreeDropReorder.unpin(.init(repoID: repo.id, worktreeID: fixture.task.id), repoID: repo.id, to: &state))
+        #expect(!WorktreeDropReorder.unpin(.init(repoID: repo.id, worktreeID: creatingRole.id), repoID: repo.id, to: &state))
+        #expect(!WorktreeDropReorder.unpin(.init(repoID: UUID(), worktreeID: fixture.role.id), repoID: repo.id, to: &state))
+        #expect(!WorktreeDropReorder.unpin(.init(repoID: repo.id, worktreeID: fixture.role.id), repoID: UUID(), to: &state))
+        #expect(state == immutable)
+    }
+
+    @Test func remoteWorktreeDragPayloadRoundTripsThroughAppKitWriter() async throws {
+        let identity = RemoteMacIdentity(
+            id: .init(value: "remote-mac"),
+            fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 0x11, count: 32))
+        )
+        let payload = RemoteWorktreeDragPayload(identity: identity, path: "/repo/.worktrees/feature")
+        let writer = try #require(RemoteWorktreeDragPasteboardWriter(payload))
+        let data = writer.data
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: RemoteWorktreeDragPayload.contentType.identifier, visibility: .all) { completion in
+            completion(data, nil)
+            return nil
+        }
+        let drop: WorktreeRowDrop = try await withCheckedThrowingContinuation { continuation in
+            _ = provider.loadTransferable(type: WorktreeRowDrop.self) { continuation.resume(with: $0) }
+        }
+        guard case .remote(let decoded) = drop else { Issue.record("expected remote worktree drop"); return }
+        #expect(decoded == payload)
+    }
+
+    @Test func remoteDragPolicyAllowsTemporaryWorktreesForPinningWhileKeepingReorderDisabled() {
+        let task = WorktreePanes(path: "/repo/.worktrees/task", displayName: "task", repoDisplayName: "Repo", repositoryID: "/repo",
+            displayBranch: "task", state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil,
+            sidebar: .init(id: "task", projectID: "project", isPinned: false))
+        let staleTask = WorktreePanes(path: "/repo/.worktrees/stale", displayName: "stale", repoDisplayName: "Repo", repositoryID: "/repo",
+            displayBranch: "stale", state: .stale, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil,
+            sidebar: .init(id: "stale", projectID: "project", isPinned: false))
+        let stalePinned = WorktreePanes(path: "/repo/.worktrees/stale-pin", displayName: "stale-pin", repoDisplayName: "Repo", repositoryID: "/repo",
+            displayBranch: "stale-pin", state: .stale, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil,
+            sidebar: .init(id: "stale-pin", projectID: "project", isPinned: true))
+        let main = WorktreePanes(path: "/repo", displayName: "main", repoDisplayName: "Repo", repositoryID: "/repo",
+            displayBranch: "main", state: .running, isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil, layout: nil,
+            sidebar: .init(id: "main", projectID: "project", isPinned: false))
+        #expect(RemoteWorktreeReorderPolicy.allowsDrag(task, editableProjectIDs: ["project"], query: ""))
+        #expect(!RemoteWorktreeReorderPolicy.allowsDrag(task, editableProjectIDs: [], query: ""))
+        #expect(!RemoteWorktreeReorderPolicy.allowsDrag(task, editableProjectIDs: ["project"], query: "q"))
+        #expect(!RemoteWorktreeReorderPolicy.allowsDrag(staleTask, editableProjectIDs: ["project"], query: ""))
+        #expect(RemoteWorktreeReorderPolicy.allowsDrag(stalePinned, editableProjectIDs: ["project"], query: ""))
+        #expect(!RemoteWorktreeReorderPolicy.allowsDrag(main, editableProjectIDs: ["project"], query: ""))
     }
 
     private func makeFixture(mode: WorktreeOrderMode = .manual) -> (repo: RepoEntry, home: WorktreeEntry, task: WorktreeEntry, role: WorktreeEntry, other: WorktreeEntry) {

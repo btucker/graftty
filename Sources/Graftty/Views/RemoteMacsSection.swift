@@ -6,8 +6,11 @@ import GrafttyCommandUI
 import CoreTransferable
 import UniformTypeIdentifiers
 
-struct RemoteWorktreeDragPayload: Codable, Transferable {
+struct RemoteWorktreeDragPayload: Codable, Equatable, Transferable {
     static let contentType = UTType(exportedAs: "com.graftty.remote-worktree-move", conformingTo: .data)
+    /// Self-describing dynamic UTType fallback for unbundled runs without LaunchServices registration.
+    static let unbundledContentType = UTType(tag: "graftty-remote-worktree-move", tagClass: .filenameExtension, conformingTo: .data) ?? contentType
+    static let contentTypes = [contentType, unbundledContentType]
     let deviceID: RemoteDeviceID
     let fingerprint: RemoteIdentityFingerprint
     let path: String
@@ -20,6 +23,7 @@ struct RemoteWorktreeDragPayload: Codable, Transferable {
 
     static var transferRepresentation: some TransferRepresentation {
         CodableRepresentation(contentType: contentType)
+        CodableRepresentation(contentType: unbundledContentType)
     }
 
     func resolve(on identity: RemoteMacIdentity, in worktrees: [WorktreePanes]) -> WorktreePanes? {
@@ -40,6 +44,19 @@ enum RemoteWorktreeReorderPolicy {
         query.isEmpty && !worktree.isMainCheckout && !worktree.state.isInFlight && isPinned(worktree)
     }
 
+    /// Pin changes allow dragging eligible temporary worktrees into Pinned Agents
+    /// as well as dragging pinned worktrees to reorder or unpin them.
+    static func allowsDrag(_ worktree: WorktreePanes, editableProjectIDs: Set<String>, query: String) -> Bool {
+        query.isEmpty && !worktree.isMainCheckout && !worktree.state.isInFlight
+            && editableProjectIDs.contains(SidebarProjection.projectID(worktree))
+            && (isPinned(worktree) || worktree.state.hasOnDiskWorktree)
+    }
+
+    static func allowsDragWhileAsleep(_ worktree: WorktreePanes, query: String) -> Bool {
+        query.isEmpty && !worktree.isMainCheckout && !worktree.state.isInFlight
+            && (isPinned(worktree) || worktree.state.hasOnDiskWorktree)
+    }
+
     static func areSiblings(_ source: WorktreePanes, _ target: WorktreePanes) -> Bool {
         source.repositoryID == target.repositoryID && isPinned(source) == isPinned(target)
     }
@@ -50,17 +67,25 @@ enum RemoteWorktreeReorderPolicy {
     }
 }
 
-private struct RemoteWorktreeDragSource: ViewModifier {
-    let payload: RemoteWorktreeDragPayload
+private struct RemoteLegacyRowDropTarget: ViewModifier {
     let isEnabled: Bool
-    let preview: AnyView
-    @State private var rowWidth: CGFloat = 280
-    @ViewBuilder func body(content: Content) -> some View {
-        if isEnabled {
-            content.draggable(payload) { preview.frame(width: rowWidth).fixedSize(horizontal: false, vertical: true) }
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowWidth = $0 }
-        }
-        else { content }
+    let onDrop: @MainActor (WorktreeRowDrop, Bool) -> Bool
+    @State private var rowHeight: CGFloat = 28
+    @State private var isTargeted = false
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowHeight = $0 }
+            .onDrop(of: WorktreeRowDrop.contentTypes, delegate: WorktreeMoveDropDelegate(
+                isEnabled: isEnabled,
+                acceptsActiveDrag: { _ in true },
+                isTargeted: $isTargeted,
+                onHover: nil,
+                onExit: nil,
+                onDrop: { value, location in
+                    _ = onDrop(value, location.y > rowHeight / 2)
+                }
+            ))
     }
 }
 
@@ -315,10 +340,20 @@ struct RemoteMacsSection: View {
         var isTile = false
         /// The tile's word, chosen with its neighbours so no two clash.
         var tileWord: String? = nil
+        /// Merged project ID for active drag hover filtering.
+        var projectID: String? = nil
+        /// Merged row ID (`MergedWorktreeRow.id`) for live shelf lifting.
+        var rowID: String? = nil
         let onOpen: () -> Void
         /// Clicking a status line that names a pane.
         let onOpenPane: (SidebarWorktreeContext) -> Void
-        let onDrop: (WorktreeRowDrop, Bool) -> Bool
+        var onHover: (@MainActor (Bool) -> Void)? = nil
+        var onExit: (@MainActor () -> Void)? = nil
+        let onDrop: @MainActor (WorktreeRowDrop, Bool) -> Bool
+        /// Live hover and drop when a pinned worktree is dragged over this temporary row.
+        var onUnpinHover: (@MainActor (Bool) -> Void)? = nil
+        var onUnpinExit: (@MainActor () -> Void)? = nil
+        var onUnpinDrop: (@MainActor (WorktreeRowDrop) -> Bool)? = nil
     }
     /// Renders one row for the merged sidebar instead of whole sections.
     var singleRow: SingleRow? = nil
@@ -554,19 +589,17 @@ struct RemoteMacsSection: View {
             isMainCheckout: worktree.isMainCheckout, theme: theme, prBadge: worktree.prBadge, status: status,
             project: project, projectIconData: projectIcons[.init(worktree)],
             drawingData: drawingData(for: worktree), identity: worktree.iconIdentity)
-        let preview = AnyView(
-            SidebarWorktreeRowLayout { identityView } content: {
-                heading
-                statusLine
-            }
-            .padding(.leading, 6)
-            .background((isActive ? theme.highlightedWorktreeBackground : .clear), in: RoundedRectangle(cornerRadius: 6))
-            .background(theme.background, in: RoundedRectangle(cornerRadius: 6))
-        )
-        SidebarWorktreeRowLayout {
-            Button {
-                if let singleRow { singleRow.onOpen() } else { onSelectRemoteWorktree(remoteMac, worktree.path) }
-            } label: {
+        let openRow = {
+            if let singleRow { singleRow.onOpen() } else { onSelectRemoteWorktree(remoteMac, worktree.path) }
+        }
+        let dragPayload: RemoteWorktreeDragPayload? = canDrag(worktree, on: remoteMac)
+            ? .init(identity: identity, path: worktree.path) : nil
+        let isPinnedRow = worktree.isMainCheckout || worktree.sidebar?.isPinned == true
+        let dragInfo = singleRow?.projectID.map {
+            ActiveWorktreeDrag.Info(projectID: $0, rowID: singleRow?.rowID ?? MergedWorktreeList.identity(worktree), isPinned: isPinnedRow)
+        }
+        let block = SidebarWorktreeRowLayout {
+            Button(action: openRow) {
                 identityView.contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -587,31 +620,15 @@ struct RemoteMacsSection: View {
             }) { agentID in
                 onSelectRemoteAgent(remoteMac, worktree.path, agentID)
             }
+            .anchorPreference(key: WorktreeControlAnchors.self, value: .bounds) { [.agentLogos: $0] }
         } content: {
-            Button {
-                if let singleRow { singleRow.onOpen() } else { onSelectRemoteWorktree(remoteMac, worktree.path) }
-            } label: {
+            Button(action: openRow) {
                 heading
             }
             .buttonStyle(.plain)
             .id(SidebarRowIdentity.id(for: worktree))
             .rightClickMenu {
                 remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac)
-            }
-            .modifier(RemoteWorktreeDragSource(payload: .init(identity: identity, path: worktree.path), isEnabled: canReorder(worktree, on: remoteMac), preview: preview))
-            .dropDestination(for: WorktreeRowDrop.self) { values, location in
-                if let singleRow, let value = values.first, query.isEmpty, !worktree.state.isInFlight {
-                    return singleRow.onDrop(value, location.y > 14)
-                }
-                guard query.isEmpty, !worktree.state.isInFlight,
-                      editableProjectIDs.contains(SidebarProjection.projectID(worktree)),
-                      case .remote(let value)? = values.first,
-                      let source = value.resolve(on: identity, in: worktreePanesByRemote[identity] ?? []),
-                      canReorder(source, on: remoteMac), source.path != worktree.path,
-                      RemoteWorktreeReorderPolicy.areSiblings(source, worktree),
-                      !worktree.isMainCheckout || location.y > 14 else { return false }
-                moveRemoteWorktree(source, relativeTo: worktree, after: location.y > 14, remoteMac: remoteMac)
-                return true
             }
 
             if status != .none || divergence != nil {
@@ -628,6 +645,9 @@ struct RemoteMacsSection: View {
                 .rightClickMenu {
                     remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac)
                 }
+                .anchorPreference(key: WorktreeControlAnchors.self, value: .bounds) {
+                    status.opensPane ? [.question: $0] : [:]
+                }
             }
         }
         .padding(.leading, 6)
@@ -636,6 +656,49 @@ struct RemoteMacsSection: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(isActive ? theme.highlightedWorktreeBackground : .clear)
         )
+        .overlayPreferenceValue(WorktreeControlAnchors.self) { anchors in
+            GeometryReader { proxy in
+                RemoteWorktreeDragSourceOverlay(
+                    payload: dragPayload,
+                    dragInfo: dragInfo,
+                    excludedRects: anchors.values.map { proxy[$0] },
+                    onClick: openRow
+                )
+            }
+        }
+
+        Group {
+            if let singleRow {
+                if let onUnpinDrop = singleRow.onUnpinDrop {
+                    block.modifier(UnpinWorktreeDropTarget(
+                        projectID: singleRow.projectID,
+                        isEnabled: query.isEmpty && !worktree.state.isInFlight,
+                        showsHighlight: singleRow.onUnpinHover == nil,
+                        onHover: singleRow.onUnpinHover.map { handler in
+                            { location, height in handler(location.y >= height / 2) }
+                        },
+                        onExit: singleRow.onUnpinExit,
+                        onDrop: onUnpinDrop
+                    ))
+                } else {
+                    block
+                }
+            } else {
+                block.modifier(RemoteLegacyRowDropTarget(
+                    isEnabled: query.isEmpty && !worktree.state.isInFlight
+                        && editableProjectIDs.contains(SidebarProjection.projectID(worktree)),
+                    onDrop: { value, after in
+                        guard case .remote(let payload) = value,
+                              let source = payload.resolve(on: identity, in: worktreePanesByRemote[identity] ?? []),
+                              canReorder(source, on: remoteMac), source.path != worktree.path,
+                              RemoteWorktreeReorderPolicy.areSiblings(source, worktree),
+                              !worktree.isMainCheckout || after else { return false }
+                        moveRemoteWorktree(source, relativeTo: worktree, after: after, remoteMac: remoteMac)
+                        return true
+                    }
+                ))
+            }
+        }
         .padding(.vertical, SidebarWorktreeListStyle.macRowOuterInset)
     }
 
@@ -660,12 +723,26 @@ struct RemoteMacsSection: View {
                                   imageData: worktree.isMainCheckout ? projectIcons[.init(worktree)] : drawingData(for: worktree),
                                   word: tile.tileWord ?? PinnedTile.word(for: worktree, displayName: tile.displayName),
                                   hostBadge: badge, state: state, isSelected: isActive)
-        return Button(action: tile.onOpen) { face }
-            .buttonStyle(.plain)
+        let payload: RemoteWorktreeDragPayload? = canDrag(worktree, on: tile.remoteMac)
+            ? .init(identity: identity, path: worktree.path) : nil
+        return face
             .rightClickMenu { remoteWorktreeMenu(worktree, context: context, remoteMac: tile.remoteMac) }
-            .modifier(RemoteWorktreeDragSource(payload: .init(identity: identity, path: worktree.path),
-                                               isEnabled: canReorder(worktree, on: tile.remoteMac), preview: AnyView(face.frame(width: 60))))
-            .modifier(PinnedTileDropTarget(isEnabled: query.isEmpty && !worktree.state.isInFlight, onDrop: tile.onDrop))
+            .overlay {
+                RemoteWorktreeDragSourceOverlay(
+                    payload: payload,
+                    dragInfo: tile.projectID.map {
+                        ActiveWorktreeDrag.Info(projectID: $0, rowID: tile.rowID ?? MergedWorktreeList.identity(worktree), isPinned: true)
+                    },
+                    onClick: tile.onOpen
+                )
+            }
+            .modifier(PinnedTileDropTarget(
+                projectID: tile.projectID,
+                isEnabled: query.isEmpty && !worktree.state.isInFlight,
+                onHover: tile.onHover,
+                onExit: tile.onExit,
+                onDrop: tile.onDrop
+            ))
             .modifier(PinnedTileHoverCard(name: tile.displayName, host: host, status: status))
             .pinnedTileAccessibility(name: tile.displayName, host: host, state: state, isSelected: isActive, open: tile.onOpen)
     }
@@ -736,6 +813,12 @@ struct RemoteMacsSection: View {
         if singleRow?.isCached == true { return RemoteWorktreeReorderPolicy.allowsWhileAsleep(worktree, query: query) }
         return model.connectionState(for: RemoteMacIdentity(remoteMac)) == .connected
             && RemoteWorktreeReorderPolicy.allows(worktree, editableProjectIDs: editableProjectIDs, query: query)
+    }
+
+    private func canDrag(_ worktree: WorktreePanes, on remoteMac: RemoteMac) -> Bool {
+        if singleRow?.isCached == true { return RemoteWorktreeReorderPolicy.allowsDragWhileAsleep(worktree, query: query) }
+        return model.connectionState(for: RemoteMacIdentity(remoteMac)) == .connected
+            && RemoteWorktreeReorderPolicy.allowsDrag(worktree, editableProjectIDs: editableProjectIDs, query: query)
     }
 
     private func moveRemoteWorktree(_ source: WorktreePanes, relativeTo target: WorktreePanes, after: Bool, remoteMac: RemoteMac) {
