@@ -38,6 +38,7 @@ final class FakeCodexServer: CodexChatTransport, @unchecked Sendable {
     /// Leaves requests for `method` unanswered until `release`.
     func hold(_ method: String) { lock.withLock { _ = held.insert(method) } }
     func failSends(of method: String) { lock.withLock { _ = failing.insert(method) } }
+    func allowSends(of method: String) { lock.withLock { _ = failing.remove(method) } }
 
     func release(_ method: String) {
         let pending = lock.withLock { () -> [[String: Any]] in
@@ -102,27 +103,39 @@ struct CodexChatSessionTests {
     func codexQuestions() async throws {
         let server = FakeCodexServer()
         let session = try await started(server)
-        server.push("""
+        let message = """
         {"id":42,"method":"item/tool/requestUserInput","params":{"threadId":"thread-1","questions":[
           {"id":"color","header":"Color","question":"Which color?","isOther":false,
            "options":[{"label":"Teal","description":"Cool"},{"label":"Gold","description":"Warm"}]},
           {"id":"why","question":"Why?","options":null}]}}
-        """)
+        """
+        server.push(message)
         let snapshot = await eventually(session) { !$0.requests.isEmpty }
         let request = try #require(snapshot.requests.first)
         #expect(request.canAnswerInChat)
         #expect(!request.allows(.accept))
         #expect(request.questions?.first?.options.first?.description == "Cool")
-        #expect(await session.answer(requestID: "42", decision: .accept) == false)
-        #expect(await session.answer(requestID: "42", decision: .answers(["color": ["Teal"]])) == false)
-        #expect(await session.answer(requestID: "42", decision: .answers(["color": ["Blue"], "why": ["Sky"]])) == false)
+        let draft = AgentChatSubmission(binding: binding, submissionID: "draft", text: "Wait")
+        #expect(await session.submit(draft, features: []) == .rejected(.busy))
+        #expect(await session.answer(requestID: request.id, decision: .accept) == false)
+        #expect(await session.answer(requestID: request.id, decision: .answers(["color": ["Teal"]])) == false)
+        #expect(await session.answer(requestID: request.id, decision: .answers(["color": ["Blue"], "why": ["Sky"]])) == false)
         let answers = ["color": ["Gold"], "why": ["Sunrise"]]
-        #expect(await session.answer(requestID: "42", decision: .answers(answers)))
-        #expect(await session.answer(requestID: "42", decision: .answers(answers)) == false)
-        let response = try #require(server.sent.first { $0["result"] != nil })
+        server.failSends(of: "")
+        #expect(await session.answer(requestID: request.id, decision: .answers(answers)) == false)
+        server.allowSends(of: "")
+        #expect(await session.answer(requestID: request.id, decision: .answers(answers)))
+        #expect(await session.answer(requestID: request.id, decision: .answers(answers)) == false)
+        let response = try #require(server.sent.last { $0["result"] != nil })
         #expect(response["id"] as? Int == 42)
         let result = try #require(response["result"] as? [String: Any])
         #expect(result["answers"] as? [String: [String: [String]]] == answers.mapValues { ["answers": $0] })
+        server.push(#"{"method":"serverRequest/resolved","params":{"threadId":"thread-1","requestId":42}}"#)
+        server.push(message)
+        let next = await eventually(session) { $0.requests.first?.id != request.id && !$0.requests.isEmpty }
+        #expect(next.requests.count == 1)
+        #expect(next.requests.first?.id != request.id)
+        #expect(await session.answer(requestID: request.id, decision: .answers(answers)) == false)
         await session.stop()
     }
 

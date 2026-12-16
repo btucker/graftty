@@ -89,6 +89,17 @@ struct AgentChatRenderingTests {
         }
     }
 
+    private struct QuestionList: View {
+        let model: AgentChatModel
+        var body: some View {
+            if let snapshot = model.snapshot {
+                ForEach(snapshot.requests) { request in
+                    AgentChatQuestionsView(model: model, snapshot: snapshot, request: request)
+                }
+            }
+        }
+    }
+
     @Test func liveQuestionCanBeSelectedAndSentInANarrowForm() async throws {
         _ = NSApplication.shared
         let model = AgentChatModel()
@@ -105,11 +116,10 @@ struct AgentChatRenderingTests {
             })
         let feed = Task { await model.run(connection) }
         defer { feed.cancel() }
-        let view = AgentChatQuestionsView(model: model, snapshot: snapshot, request: request)
+        let view = QuestionList(model: model)
             .environment(store)
             .padding(14)
-            .frame(width: 350)
-            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: 350, height: 600)
             .environment(\.accessibilityEnabled, true)
         let host = NSHostingView(rootView: view)
         let window = NSWindow(contentRect: .init(origin: .init(x: -10000, y: -10000), size: host.fittingSize),
@@ -121,7 +131,7 @@ struct AgentChatRenderingTests {
         func waitForLayout(_ stage: String, _ ready: () -> Bool) async throws {
             // An accessibility press can update the model synchronously. Give
             // SwiftUI a render pass to enable Send before the next press.
-            for _ in 0..<60 {
+            for _ in 0..<120 {
                 try await Task.sleep(for: .milliseconds(30))
                 host.layoutSubtreeIfNeeded()
                 if ready() { return }
@@ -136,12 +146,14 @@ struct AgentChatRenderingTests {
         form.edit("After lunch", for: question)
         try await waitForLayout("the written reply") { accessibilityContainsText("After lunch", in: host) }
         #expect(accessibilityPress("agent.chat.mode.option.Morning", in: host))
-        try await waitForLayout("the selection") { form.decision != nil }
+        try await waitForLayout("the selection") { form.decision == .answers(["mode": ["Morning"]]) }
         #expect(form.state == .idle)
         #expect(accessibilityPress("agent.chat.questions.send", in: host))
         try await waitForLayout("the provider reply") { form.state == .sent }
         continuation.yield(.init(sequence: 1, event: .requestResolved(id: request.id)))
-        try await waitForLayout("the host to resolve the prompt") { model.snapshot?.requests.isEmpty == true }
+        try await waitForLayout("the host to resolve the prompt") {
+            model.snapshot?.requests.isEmpty == true && !accessibilityContainsText(question.text, in: host)
+        }
     }
 
     private func bitmap(of view: NSView) throws -> NSBitmapImageRep {

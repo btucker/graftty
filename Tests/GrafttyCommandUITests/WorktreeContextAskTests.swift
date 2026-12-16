@@ -11,10 +11,12 @@ import SwiftUI
 struct WorktreeContextAskTests {
     private let pane = PaneLayoutNode.leaf(sessionName: "pane-1", title: "claude", attentionText: nil, isBusy: false, attentionSource: nil)
 
-    private func worktree(stop: SidebarAgentStop?, layout: PaneLayoutNode? = nil) -> WorktreePanes {
+    private func worktree(stop: SidebarAgentStop?, layout: PaneLayoutNode? = nil,
+                          agents: [AgentSessionInfo]? = nil) -> WorktreePanes {
         .init(path: "/wt", displayName: "task", repoDisplayName: "app", displayBranch: "task", state: .running,
               isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: layout ?? pane,
-              sidebar: .init(id: "/wt", projectID: "p", paneIDs: ["pane-1": "slot"], unseenAgentStop: stop, lastAgentStop: stop))
+              sidebar: .init(id: "/wt", projectID: "p", paneIDs: ["pane-1": "slot"], unseenAgentStop: stop, lastAgentStop: stop),
+              agents: agents)
     }
 
     private func stop(_ options: [AttentionRecap.Option]?, catchUp: String? = "0.8.0 carries the sidebar fix.") -> SidebarAgentStop {
@@ -40,6 +42,12 @@ struct WorktreeContextAskTests {
         store.model(for: ask)?.edit("Ship tomorrow")
         #expect(store.model(for: chat)?.answer == "Ship tomorrow")
         #expect(ask.chatAsk(session: "pane-2", snapshot: .init(binding: binding)) == nil)
+        #expect(ask.chatAsk(session: "pane-1", snapshot: .init(binding: binding, terminalDraft: "draft in progress")) == nil)
+        let claude = context(worktree(stop: stop(options), agents: [
+            .init(id: "a", name: "Claude", provider: "claude", status: "running", sessionName: "pane-1", chatAvailable: true)
+        ]))
+        #expect(claude.chatAsk(session: "pane-1", snapshot: .init(binding: binding)) == nil)
+        #expect(claude.chatAsk(session: "pane-1", snapshot: .init(binding: binding, terminalDraft: "")) != nil)
         #expect(ask.chatAsk(session: "pane-1", snapshot: .init(binding: binding, turnState: .waitingOnRequest)) == nil)
         #expect(ask.chatAsk(session: "pane-1", snapshot: .init(binding: binding, requests: [
             .init(id: "r", kind: .other, summary: "Review", canAnswerInChat: false)

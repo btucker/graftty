@@ -73,7 +73,7 @@ actor AntigravityChatSession: AgentChatBackend {
     func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult {
         if let earlier = feed.rememberedResult(for: submission.submissionID) { return earlier }
         guard !feed.isEnded else { return .rejected(.ended) }
-        guard !isAdmitting, feed.snapshot.turnState == .idle else { return .rejected(.busy) }
+        guard !isAdmitting, feed.snapshot.canStartTurn else { return .rejected(.busy) }
         isAdmitting = true
         defer { isAdmitting = false }
         let result: AgentChatSubmissionResult
@@ -135,7 +135,23 @@ actor AntigravityChatSession: AgentChatBackend {
 
     private func apply(_ message: Data) {
         let update = Decoder.streamUpdate(message)
-        if let id = update.trajectoryID { trajectoryID = id }
+        if let id = update.trajectoryID, id != trajectoryID {
+            // Step indices are local to a trajectory. Never apply an answer
+            // from the previous one to a new step at the same index.
+            let firstID = trajectoryID == nil
+            trajectoryID = id
+            for request in feed.snapshot.requests { feed.emit(.requestResolved(id: request.id)) }
+            requests.removeAll()
+            answering.removeAll()
+            if firstID {
+                // A history reply can omit the trajectory ID. Rebind its
+                // pending steps when the stream supplies the real ID.
+                apply(steps.filter { Decoder.isWaiting($0.value) }.map { ($0.key, $0.value) })
+            } else {
+                steps.removeAll()
+                rows.removeAll()
+            }
+        }
         if let status = update.runStatus { runStatus = status }
         apply(update.steps)
     }

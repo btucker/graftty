@@ -49,7 +49,7 @@ public struct AgentChatView: View {
             } else if let snapshot = model.snapshot {
                 let ask = attentionContext?.chatAsk(session: session, snapshot: snapshot)
                 let hasQuestions = ask != nil || snapshot.requests.contains { $0.questions != nil }
-                let expanded = !hasQuestions && model.isDraftExpanded && snapshot.endedReason == nil
+                let expanded = model.isDraftExpanded && snapshot.endedReason == nil
                 if expanded { lastReply(snapshot) } else { transcript(snapshot) }
                 if hasQuestions {
                     ScrollView {
@@ -87,7 +87,7 @@ public struct AgentChatView: View {
                     Text(ended).font(.callout).foregroundStyle(.secondary).padding(12)
                 } else if expanded {
                     draftCard
-                } else if !hasQuestions {
+                } else {
                     composer
                 }
             } else {

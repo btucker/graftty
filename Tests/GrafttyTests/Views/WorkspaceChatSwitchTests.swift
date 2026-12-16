@@ -22,6 +22,15 @@ struct WorkspaceChatSwitchTests {
         return (entry, slot)
     }
 
+    @Test func localNeedsAttentionCanAttachToTheAskingAgent() throws {
+        let (entry, slot) = worktree(provider: .antigravity)
+        let session = ZmxLauncher.sessionName(for: try #require(entry.paneSessions[slot]))
+        let row = sidebarLocalWorktree(entry, repo: .init(path: "/repo", displayName: "Repo"),
+            owner: .init(deviceID: .init(value: "local"), deviceLabel: "Mac", relayDepth: 0),
+            displayName: "Chat", titles: [:], liveness: [:], prBadge: nil)
+        #expect(row.chatAgent(session: session)?.id == entry.agents.first?.id)
+    }
+
     @Test("@spec AGENT-6.183: When a user switches a supported running agent tab between Chat and Terminal on Mac or GrafttyMobile, the application shall keep the same tab, terminal session, provider process, assignment, and conversation in both directions.")
     func switchingViewsKeepsTheTabItsSessionAndItsAgent() {
         let (original, slot) = worktree()

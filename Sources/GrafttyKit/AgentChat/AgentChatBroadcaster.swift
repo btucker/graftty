@@ -55,7 +55,11 @@ struct AgentChatBroadcaster {
         let stream = makeSubscriberStream(features: features, onTermination: onTermination)
         var snapshot = transcript.snapshot
         snapshot.sessionToken = sessionToken
-        if snapshot.items.count > Self.snapshotItemLimit {
+        if features.contains(.requestsOnly) {
+            snapshot.items = []
+            snapshot.commands = []
+            snapshot.terminalDraft = nil
+        } else if snapshot.items.count > Self.snapshotItemLimit {
             snapshot.items.removeFirst(snapshot.items.count - Self.snapshotItemLimit)
         }
         if !features.contains(.terminalDraft) { snapshot.terminalDraft = nil }
@@ -142,6 +146,12 @@ struct AgentChatBroadcaster {
     }
 
     private static func delivers(_ event: AgentChatEvent, to features: AgentChatFeatures) -> Bool {
+        if features.contains(.requestsOnly) {
+            switch event {
+            case .requestOpened, .requestResolved, .ended: return true
+            default: return false
+            }
+        }
         if case .terminalDraft = event { return features.contains(.terminalDraft) }
         return true
     }

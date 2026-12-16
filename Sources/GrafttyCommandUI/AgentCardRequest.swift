@@ -86,13 +86,12 @@ public struct AgentCardRequest: View {
                 ProviderQuestionCard(context: context, session: session) {
                     switch content {
                     case .ask:
-                        WorktreeContextAsk(context: context, secondary: secondary, files: context.questionFiles,
-                                           evidence: evidence(files: [], secondary: secondary))
+                        WorktreeContextAsk(context: context, secondary: secondary, files: context.questionFiles)
                     case .question(let text):
                         Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
-                        evidence(files: [], secondary: secondary)
                     }
                 }
+                evidence(files: [], secondary: secondary)
             }
             if Self.hasNotice(context: context, session: session) {
                 WorktreeContextNotices(context: context, secondary: secondary, paneID: session)
@@ -131,6 +130,7 @@ struct ProviderQuestionCard<Fallback: View>: View {
         let connect: @MainActor () -> AgentChatConnection?
         let fallback: () -> Fallback
         @State private var model = AgentChatModel()
+        @State private var attempt = 0
 
         var body: some View {
             VStack(alignment: .leading, spacing: 12) {
@@ -140,10 +140,13 @@ struct ProviderQuestionCard<Fallback: View>: View {
                     }
                 } else {
                     fallback()
+                    if model.unavailable != nil {
+                        Button("Retry Chat") { attempt += 1 }
+                    }
                 }
             }
-            .task {
-                if let chat = connect() { await model.run(chat) }
+            .task(id: attempt) {
+                await model.run(connect() ?? .unavailable("This host isn't connected."))
             }
         }
     }

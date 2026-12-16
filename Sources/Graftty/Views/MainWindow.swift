@@ -594,10 +594,11 @@ struct MainWindow: View {
             }
         }, questionChat: { [identity = selectedRemoteIdentity, remoteMacsModel, chatService] worktree, agentID in
             if let identity {
-                return remoteMacsModel.agentChatConnection(identity: identity, worktreePath: worktree.path, agentID: agentID)
+                return remoteMacsModel.agentChatConnection(identity: identity, worktreePath: worktree.path,
+                                                           agentID: agentID, features: .requestsOnly)
             }
-            return chatService?.connection(worktreePath: worktree.path, agentID: agentID, features: [])
-        }, dismissNotice: contextNoticeDismissal)
+            return chatService?.connection(worktreePath: worktree.path, agentID: agentID, features: .requestsOnly)
+        }, departureKey: currentNavigationTarget?.departureKey, dismissNotice: contextNoticeDismissal)
     }
 
     /// Answers go to this Mac's own pane, or through the selected remote Mac.

@@ -63,7 +63,7 @@ public final class AgentChatModel {
     }
 
     public var canSend: Bool {
-        guard let snapshot, snapshot.endedReason == nil, snapshot.turnState == .idle, !isSending else { return false }
+        guard snapshot?.canStartTurn == true, !isSending else { return false }
         return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 

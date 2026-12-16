@@ -141,7 +141,7 @@ actor ClaudeChatSession: AgentChatBackend {
 
     func answer(requestID: String, decision: AgentChatDecision) async -> Bool {
         guard !feed.isEnded,
-              feed.snapshot.requests.first(where: { $0.id == requestID })?.allows(decision) == true,
+              feed.snapshot.requests.first(where: { $0.id == requestID })?.canAnswerInChat == true,
               await registry.decide(requestID: requestID, decision: decision) else { return false }
         if feed.snapshot.requests.contains(where: { $0.id == requestID }) { feed.emit(.requestResolved(id: requestID)) }
         return true

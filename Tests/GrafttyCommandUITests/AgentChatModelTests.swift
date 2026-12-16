@@ -53,10 +53,12 @@ struct AgentChatModelTests {
     @Test func providerAnswersRemainSeparateFromMessagesAndIgnoreResolvedRequests() async throws {
         let question = AgentChatQuestion(id: "goal", text: "What should change?")
         let request = AgentChatPendingRequest(id: "7", questions: [question])
-        let host = Host(AgentChatSnapshot(binding: binding, turnState: .waitingOnRequest, requests: [request]))
+        // The request can beat the provider's turn status update.
+        let host = Host(AgentChatSnapshot(binding: binding, requests: [request]))
         let (model, task) = await attached(host)
         defer { task.cancel() }
         model.draft = "Keep this draft"
+        #expect(!model.canSend)
         let form = AgentQuestionForm(request: request, snapshot: host.snapshot)
         form.edit("More contrast", for: question)
         host.answerAccepted = false
@@ -75,6 +77,7 @@ struct AgentChatModelTests {
         other.edit("Too late", for: question)
         host.push.yield(.init(sequence: 1, event: .requestResolved(id: request.id)))
         while model.snapshot?.requests.isEmpty == false { await Task.yield() }
+        #expect(model.canSend)
         await model.answer(other)
         #expect(host.answers.count == 2)
     }

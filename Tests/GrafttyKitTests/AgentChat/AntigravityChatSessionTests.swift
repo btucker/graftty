@@ -168,6 +168,7 @@ struct AntigravityChatSessionTests {
         let request = try #require(snapshot.requests.first)
         let questions = try #require(request.questions)
         #expect(request.id == "story:3")
+        try #require(questions.count == 2)
         #expect(questions.map(\.text) == ["Where?", "Other notes?"])
         #expect(questions.first?.multiSelect == true)
         #expect(questions.first?.options.map(\.label) == ["Mac", "Phone"])
@@ -187,6 +188,28 @@ struct AntigravityChatSessionTests {
         #expect(responses.first?["selectedOptionIds"] as? [String] == ["b", "a"])
         #expect(responses.last?["writeInResponse"] as? String == "Ship it")
         #expect(await session.snapshot.requests.isEmpty)
+    }
+
+    @Test func trajectoryChangeRetiresPendingQuestions() async throws {
+        let rpc = FakeAntigravityRPC(history: try history(first: 0))
+        let session = try await started(rpc)
+        func ask(_ trajectory: String) -> Data {
+            Data("""
+            {"update":{"trajectoryId":"\(trajectory)","mainTrajectoryUpdate":{"stepsUpdate":{
+              "indices":[0],"steps":[{"status":"CORTEX_STEP_STATUS_WAITING",
+              "requestedInteraction":{"askQuestion":{"questions":[{"question":"When?"}]}}}]}}}}
+            """.utf8)
+        }
+        rpc.push(ask("one"))
+        let first = await eventually(session) { !$0.requests.isEmpty }
+        let old = try #require(first.requests.first)
+        let draft = AgentChatSubmission(binding: binding, submissionID: "draft", text: "Wait")
+        #expect(await session.submit(draft, features: []) == .rejected(.busy))
+        rpc.push(ask("two"))
+        let next = await eventually(session) { $0.requests.last?.id == "two:0" }
+        #expect(next.requests.map(\.id) == ["two:0"])
+        #expect(await session.answer(requestID: old.id, decision: .answers(["0": ["Now"]])) == false)
+        #expect(rpc.calls("HandleCascadeUserInteraction").isEmpty)
     }
 
     @Test func aRefusedSendIsRejectedAndALostReplyIsUncertain() async throws {

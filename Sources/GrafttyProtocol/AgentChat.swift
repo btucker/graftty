@@ -237,6 +237,11 @@ public struct AgentChatSnapshot: Codable, Sendable, Equatable {
     public var items: [AgentChatItem]
     public var turnState: AgentChatTurnState
     public var requests: [AgentChatPendingRequest]
+    /// Requests and run status arrive independently. A question can arrive
+    /// before the provider indicates that a turn has started.
+    public var canStartTurn: Bool {
+        endedReason == nil && turnState == .idle && requests.isEmpty
+    }
     public var commands: [AgentChatCommand]
     /// The last update folded into this snapshot.
     public var sequence: Int
@@ -276,7 +281,12 @@ public struct AgentChatFeatures: OptionSet, Sendable, Hashable {
     /// The terminal's unsent input, and the `draftChanged` rejection.
     public static let terminalDraft = AgentChatFeatures(rawValue: 1 << 0)
 
-    private static let named: [(String, AgentChatFeatures)] = [("terminalDraft", .terminalDraft)]
+    /// Needs Attention follows pending requests without loading the transcript.
+    public static let requestsOnly = AgentChatFeatures(rawValue: 1 << 1)
+
+    private static let named: [(String, AgentChatFeatures)] = [
+        ("terminalDraft", .terminalDraft), ("requestsOnly", .requestsOnly),
+    ]
 
     /// The features a viewer listed. Names this build does not know are ignored.
     public init(names: [String]?) {

@@ -3,8 +3,11 @@ import SwiftUI
 
 extension SidebarWorktreeContext {
     func chatAsk(session: String?, snapshot: AgentChatSnapshot) -> Self? {
-        guard let session, questionIsStoppedTurn, questionPaneID == session,
-              snapshot.endedReason == nil, snapshot.turnState == .idle, snapshot.requests.isEmpty else { return nil }
+        guard let session, questionIsStoppedTurn, questionPaneID == session, snapshot.canStartTurn,
+              snapshot.terminalDraft?.isEmpty != false else { return nil }
+        // Claude can mirror the input box. Wait for a confirmed empty draft
+        // before offering a stopped-turn reply that types into that box.
+        if worktree.chatAgent(session: session)?.provider == "claude", snapshot.terminalDraft == nil { return nil }
         return self
     }
 }
@@ -79,7 +82,7 @@ final class AgentQuestionForm {
             state = .sent
             drafts = [:]
         } else {
-            state = .failed("Couldn’t send. Check whether the question is still open and you have control.")
+            state = .failed("Couldn’t send. Check that the question is still open and the host is connected.")
         }
     }
 }
@@ -89,6 +92,7 @@ struct AgentChatQuestionsView: View {
     let snapshot: AgentChatSnapshot
     let request: AgentChatPendingRequest
     @Environment(WorktreeDecisionStore.self) private var store: WorktreeDecisionStore?
+    @Environment(\.worktreeContextActions) private var actions
     @State private var localStore = WorktreeDecisionStore()
 
     var body: some View {
@@ -110,7 +114,10 @@ struct AgentChatQuestionsView: View {
                 }
                 .font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Send") { Task { await model.answer(form) } }
+                Button("Send") {
+                    if let key = actions?.departureKey { WorktreeDepartureStore.shared.acted(in: key) }
+                    Task { await model.answer(form) }
+                }
                     .buttonStyle(.borderedProminent)
                     .disabled(!form.editable || form.decision == nil)
                     .accessibilityIdentifier("agent.chat.questions.send")

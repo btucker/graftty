@@ -135,7 +135,7 @@ public struct RootView: View {
             }
         }, questionChat: { [feed, coordinator] worktree, agentID in
             guard let host = feed.host(for: worktree) else { return nil }
-            return coordinator.agentChatConnection(worktreePath: worktree.path, agentID: agentID, on: host)
+            return coordinator.agentChatConnection(worktreePath: worktree.path, agentID: agentID, on: host, features: .requestsOnly)
         }, dismissNotice: { [feed] worktree, occurrence in
             guard let host = feed.host(for: worktree) else { return "This host isn't connected." }
             do {

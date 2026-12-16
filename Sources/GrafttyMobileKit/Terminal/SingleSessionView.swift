@@ -327,6 +327,9 @@ struct SingleSessionView: View {
         .modifier(MobileWorktreeContextDrawer(theme: terminalTheme, sidebar: compactWorkspace.map { workspace in
             { close in AnyView(compactSidebar(workspace, close: close)) }
         }, departureKey: phoneDepartureKey))
+        .transformEnvironment(\.worktreeContextActions) { [key = phoneDepartureKey] actions in
+            if let key { actions?.departureKey = key }
+        }
         // A visit begun by the sidebar or the request banner ends when the phone leaves the worktree
         // or the app leaves the foreground (CONTEXT-113).
         .onChange(of: scenePhase) { _, phase in

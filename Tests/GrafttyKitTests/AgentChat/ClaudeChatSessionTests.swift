@@ -167,6 +167,21 @@ struct ClaudeChatSessionTests {
         #expect(await session.answer(requestID: "toolu-read", decision: .accept) == false)
     }
 
+    @Test(arguments: [AgentChatDecision.acceptForSession, .cancel])
+    func legacyApprovalAliasesAreStillAccepted(_ decision: AgentChatDecision) async throws {
+        try append(readRow)
+        let session = try await started(pane: FakePane([try screen("permission-dialog")]),
+                                        statuses: Replay([status(.waiting)]))
+        _ = await registry.register(ChatPermissionRequest(
+            requestID: "legacy", secret: "s", sessionID: "session-1", paneSessionName: "graftty-abc",
+            toolName: "Read", toolInput: ["file_path": "/repo/a.swift"], hookPID: 9
+        ))
+        await session.tick()
+        #expect(await session.answer(requestID: "legacy", decision: decision))
+        let result = await registry.poll(requestID: "legacy", secret: "s")
+        #expect(result == (decision == .cancel ? .deny(message: ClaudeChatPermissionRegistry.declineMessage) : .allow))
+    }
+
     @Test func aChatAnswerDoesNotReopenAsATerminalRequestBeforeClaudeCollectsIt() async throws {
         try append(readRow)
         let statuses = Replay<ClaudeSessionStatus?>([status(.waiting)])

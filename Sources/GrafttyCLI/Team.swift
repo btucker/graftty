@@ -392,7 +392,7 @@ struct TeamHook: ParsableCommand {
                 emit(output)
             case .error, .serverBusy:
                 if effectiveEvent == .postToolUse || effectiveEvent == .postToolUseFailure
-                    || (runtime == .antigravity && effectiveEvent == .preToolUse) {
+                    || (runtime == .antigravity && effectiveEvent == .preToolUse && attentionReason == nil) {
                     stageAttentionProgress()
                 }
                 emit(Self.unrenderedHookOutput(runtime: runtime, event: effectiveEvent))
@@ -401,7 +401,7 @@ struct TeamHook: ParsableCommand {
             }
         } catch {
             if effectiveEvent == .postToolUse || effectiveEvent == .postToolUseFailure
-                || (runtime == .antigravity && effectiveEvent == .preToolUse) {
+                || (runtime == .antigravity && effectiveEvent == .preToolUse && attentionReason == nil) {
                 stageAttentionProgress()
             }
             emit(Self.unrenderedHookOutput(runtime: runtime, event: effectiveEvent))
