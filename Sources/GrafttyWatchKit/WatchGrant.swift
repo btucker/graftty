@@ -11,12 +11,17 @@ public struct WatchGrant: Codable, Equatable, Sendable {
     public var enrolledAt: Date = .now
     public let endpoint: URL
     public let expires: Date
+    /// Random gateway lookup token, generated independently of the payload key.
+    public let route: String?
     private let secret: Data
 
-    public init(hostID: UUID, endpoint: URL) {
+    public init(hostID: UUID, endpoint: URL, relayed: Bool = false) {
         self.hostID = hostID
         self.id = UUID()
         self.endpoint = endpoint
+        route = relayed ? SymmetricKey(size: .bits256).withUnsafeBytes {
+            $0.map { String(format: "%02x", $0) }.joined()
+        } : nil
         label = endpoint.host ?? "Mac"
         expires = Date.now.addingTimeInterval(24 * 3600)
         secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
@@ -36,7 +41,7 @@ public struct WatchGrant: Codable, Equatable, Sendable {
     }
 
     private var key: SymmetricKey { SymmetricKey(data: secret) }
-    private var context: String { "graftty.watch.v1.\(id).\(hostID)" }
+    private var context: String { "graftty.watch.v1.\(id).\(hostID)" + (route.map { ".\($0)" } ?? "") }
 
     public func seal(_ request: WatchRequest) throws -> (id: UUID, body: Data) {
         guard usable else { throw URLError(.userAuthenticationRequired) }
@@ -75,13 +80,19 @@ private final class NoWatchRedirects: NSObject, URLSessionTaskDelegate {
 }
 
 extension WatchGrant {
-    public func send(_ request: WatchRequest) async throws -> WatchResponse {
+    func post(_ request: WatchRequest) throws -> (id: UUID, request: URLRequest) {
         let call = try seal(request)
         var post = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
         post.httpMethod = "POST"
         post.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         post.setValue(id.uuidString, forHTTPHeaderField: "X-Graftty-Grant")
+        post.setValue(route, forHTTPHeaderField: "X-Graftty-Route")
         post.httpBody = call.body
+        return (call.id, post)
+    }
+
+    public func send(_ request: WatchRequest) async throws -> WatchResponse {
+        let call = try post(request)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForResource = 15
         configuration.urlCache = nil
@@ -89,7 +100,7 @@ extension WatchGrant {
         configuration.urlCredentialStorage = nil
         let session = URLSession(configuration: configuration, delegate: NoWatchRedirects(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let (bytes, response) = try await session.bytes(for: post)
+        let (bytes, response) = try await session.bytes(for: call.request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         if http.statusCode == 403 { throw URLError(.userAuthenticationRequired) }
         guard http.statusCode == 200 else { throw URLError(.badServerResponse) }

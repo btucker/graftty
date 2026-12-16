@@ -11,6 +11,26 @@ struct WatchDirectTests {
               title: "Test", question: "Go?", context: nil, options: [], target: .init(paneID: "pane", occurrence: Data([42])), timestamp: nil)
     }
 
+    @Test("@spec WATCH-5.10: When using a gateway, the Watch shall send only opaque route and grant identifiers with an encrypted request and accept only the matching encrypted response.")
+    func gateway() throws {
+        let relay = WatchGrant(hostID: route.hostID, endpoint: route.endpoint, relayed: true)
+        let token = try #require(relay.route)
+        #expect(token.count == 64 && token.allSatisfy { $0.isHexDigit && !$0.isUppercase })
+        let answer = WatchRequest.answer(id: UUID(), card: card, text: "Sensitive answer")
+        let (id, post) = try relay.post(answer)
+        #expect(post.httpMethod == "POST")
+        #expect(post.url == relay.endpoint)
+        #expect(post.allHTTPHeaderFields == ["X-Graftty-Grant": relay.id.uuidString,
+            "X-Graftty-Route": token, "Content-Type": "application/octet-stream"])
+        let bytes = try #require(post.httpBody)
+        #expect(bytes.range(of: Data("Sensitive answer".utf8)) == nil)
+        #expect(try relay.open(bytes).request == answer)
+        let result = try relay.reply(.answered, to: id)
+        #expect(try relay.response(result, for: id) == .answered)
+        #expect(throws: (any Error).self) { try relay.response(result, for: UUID()) }
+        #expect(try route.post(.refresh).request.value(forHTTPHeaderField: "X-Graftty-Route") == nil)
+    }
+
     @Test("@spec WATCH-5.1: When the iPhone is unreachable, the watch shall refresh enrolled Macs over HTTPS and keep unavailable hosts’ cached questions marked as stale.")
     func routing() async throws {
         var offline = card

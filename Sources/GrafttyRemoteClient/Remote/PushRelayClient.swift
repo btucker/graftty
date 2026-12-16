@@ -118,6 +118,21 @@ public struct PushRelayClient: Sendable {
         _ = try await execute(method: "PATCH", path: devicePath(deviceID), token: deviceToken, body: data)
     }
 
+    /// The address belongs exclusively to the temporary Watch listener.
+    public func registerWatchRoute(address: String, route: String, grant: UUID, expires: Date,
+                                   deviceToken: String) async throws {
+        struct Body: Encodable {
+            let address: String
+            let route: String
+            let grant: UUID
+            let expires: Int64
+        }
+        let data = try JSONEncoder().encode(Body(address: address, route: route, grant: grant,
+                                                expires: Int64(expires.timeIntervalSince1970)))
+        _ = try await execute(method: "POST", path: "v1/watch/routes", token: deviceToken,
+                              body: data, expectedStatus: 204)
+    }
+
     public func status(deviceToken: String) async throws -> AccountStatus {
         try await decode(method: "GET", path: "v1/status", token: deviceToken)
     }
@@ -130,7 +145,7 @@ public struct PushRelayClient: Sendable {
         try await JSONDecoder().decode(T.self, from: execute(method: method, path: path, token: token, body: body))
     }
 
-    private func execute(method: String, path: String, token: String, body: Data?) async throws -> Data {
+    private func execute(method: String, path: String, token: String, body: Data?, expectedStatus: Int? = nil) async throws -> Data {
         guard !token.isEmpty, !token.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.union(.controlCharacters).contains($0) })
         else { throw Failure.invalidCredential }
         var request = URLRequest(url: baseURL.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
@@ -141,6 +156,7 @@ public struct PushRelayClient: Sendable {
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         let (data, response) = try await transport(request)
         guard (200..<300).contains(response.statusCode) else { throw Failure.httpStatus(response.statusCode) }
+        if let expectedStatus, response.statusCode != expectedStatus { throw Failure.httpStatus(response.statusCode) }
         return data
     }
 

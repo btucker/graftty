@@ -101,7 +101,7 @@ public struct HostPickerView: View {
                     }
                 } header: { Text("Apple Watch") } footer: {
                     if watchEnabled {
-                        Text("Optional Wi-Fi or cellular access requires a configured Mac HTTPS endpoint. Open Graftty on your Watch during setup. If a device is offline when you disable access, revoke the iPhone on the Mac or restart Graftty there.")
+                        Text("For Wi-Fi or cellular access away from iPhone, sign in to a Watch-enabled relay on your Mac or configure a private HTTPS endpoint. Open Graftty on your Watch during setup. If a device is offline when you disable access, revoke the iPhone on the Mac or restart Graftty there.")
                     }
                     Text("View worktree requests and send replies from your paired watch, including while Graftty is in the background.")
                 }

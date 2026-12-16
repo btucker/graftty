@@ -2,6 +2,7 @@
 import Foundation
 import NIO
 import NIOHTTP1
+import os
 
 /// A separate reverse-proxy upstream. It has no web UI, WebSocket upgrades,
 /// pairing, or management routes. Both directions carry sealed data only.
@@ -22,14 +23,46 @@ public final class WatchLoopbackServer: Sendable {
                     return channel.eventLoop.makeFailedFuture(URLError(.resourceUnavailable))
                 }
                 channel.closeFuture.whenComplete { _ in limit.release(id) }
-                return channel.eventLoop.makeCompletedFuture {
-                    let pipeline = channel.pipeline.syncOperations
-                    try pipeline.addHandler(WebServer.PreAuthTimeout(deadline: .seconds(15)))
-                    try pipeline.configureHTTPServerPipeline()
-                    try pipeline.addHandler(Handler(respond: respond))
-                }
+                return configure(channel, respond: respond)
             }.bind(host: "127.0.0.1", port: port).get()
         return WatchLoopbackServer(channel: listener)
+    }
+
+    private static func configure(_ channel: Channel, respond: @escaping Respond) -> EventLoopFuture<Void> {
+        channel.eventLoop.makeCompletedFuture {
+            let pipeline = channel.pipeline.syncOperations
+            try pipeline.addHandler(WebServer.PreAuthTimeout(deadline: .seconds(15)))
+            try pipeline.configureHTTPServerPipeline()
+            try pipeline.addHandler(Handler(respond: respond))
+        }
+    }
+
+    /// Tailcat owns the original socket. Hand separate duplicates to NIO,
+    /// matching the ownership rules of DirectSSHHostServer.accept.
+    public static func accept(_ socket: FileHandle, respond: @escaping Respond) async throws
+        -> @Sendable () async -> Void {
+        let reader = fcntl(socket.fileDescriptor, F_DUPFD_CLOEXEC, 0)
+        guard reader >= 0 else { throw POSIXError(.EBADF) }
+        let writer = fcntl(socket.fileDescriptor, F_DUPFD_CLOEXEC, 0)
+        guard writer >= 0 else {
+            Darwin.close(reader)
+            throw POSIXError(.EBADF)
+        }
+        let initialized = OSAllocatedUnfairLock(initialState: false)
+        do {
+            let channel = try await NIOPipeBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                .channelInitializer { channel in
+                    initialized.withLock { $0 = true }
+                    return configure(channel, respond: respond)
+                }.takingOwnershipOfDescriptors(input: reader, output: writer).get()
+            return { _ = try? await channel.closeFuture.get() }
+        } catch {
+            if !initialized.withLock({ $0 }) {
+                Darwin.close(reader)
+                Darwin.close(writer)
+            }
+            throw error
+        }
     }
 
     private final class Handler: ChannelInboundHandler {

@@ -74,38 +74,112 @@ struct WatchHostTests {
         let host = WatchHost(rows: { reads += 1; return [] }, perform: { _ in .ok })
         let service = WatchService(endpoint: endpoint, peers: peers, host: host)
         let id = UUID()
-        guard case .error = service.access(hostID: id, identity: nil) else { Issue.record("Missing identity"); return }
-        func enroll() throws -> WatchGrant {
-            guard case .watchAccess(let data) = service.access(hostID: id, identity: identity) else {
+        guard case .error = await service.access(hostID: id, identity: nil) else { Issue.record("Missing identity"); return }
+        func enroll() async throws -> WatchGrant {
+            guard case .watchAccess(let data) = await service.access(hostID: id, identity: identity) else {
                 throw CocoaError(.coderInvalidValue)
             }
             return try JSONDecoder().decode(WatchGrant.self, from: data)
         }
         let encoded = try JSONEncoder().encode(WorktreeManagementRequest.watchAccess(hostID: id))
         #expect(try JSONDecoder().decode(WorktreeManagementRequest.self, from: encoded) == .watchAccess(hostID: id))
-        var grant = try enroll()
+        var grant = try await enroll()
         let call = try grant.seal(.refresh)
         let result = await service.respond(grant.id, body: call.body)
         #expect(result != nil)
         #expect(await service.respond(grant.id, body: call.body) == nil)
-        #expect(service.access(hostID: nil, identity: identity) == .ok)
+        #expect(await service.access(hostID: nil, identity: identity) == .ok)
         #expect(await service.respond(grant.id, body: try grant.seal(.refresh).body) == nil)
-        grant = try enroll()
+        grant = try await enroll()
         phone.capabilities.worktreeManagement = .disabled
         try peers.update(phone)
         #expect(await service.respond(grant.id, body: try grant.seal(.refresh).body) == nil)
         phone.capabilities = .defaultsAfterPairing
         try peers.update(phone)
-        grant = try enroll()
+        grant = try await enroll()
         phone.capabilities.terminalControl = .disabled
         try peers.update(phone)
         #expect(await service.respond(grant.id, body: try grant.seal(.refresh).body) == nil)
         phone.capabilities = .defaultsAfterPairing
         try peers.update(phone)
-        grant = try enroll()
+        grant = try await enroll()
         try peers.remove(id: phone.id)
         #expect(await service.respond(grant.id, body: try grant.seal(.refresh).body) == nil)
         #expect(reads == 1)
+    }
+
+    @Test("@spec WATCH-5.12: When a trusted phone requests a gateway grant, the Mac shall activate it only after registration and discard pending and active access on revocation.")
+    func gatewayEnrollment() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let peers = TrustedPeerStore(directory: directory)
+        let phone = TrustedPeer(id: .generate(), kind: .iphone, publicKey: try .init(rawRepresentation: Data(repeating: 5, count: 32)),
+            displayName: "Test phone", capabilities: .defaultsAfterPairing, pairedAt: .now, lastSeenAt: nil)
+        try peers.add(phone)
+        let identity = RemoteMacConnectionSummary.ID(deviceID: phone.id, fingerprint: phone.fingerprint)
+        let host = WatchHost(rows: { [] }, perform: { _ in .ok })
+        let endpoint = URL(string: "https://relay.example/watch/v1")!
+        var registrations = 0
+        var registered: (UUID, String)?
+        var running: Task<Void, Never>?
+        var revoke: (() async -> Void)?
+        let relay = WatchRelay(endpoint: endpoint) { id, token, expires, _ in
+            registrations += 1
+            if registrations == 1 { throw URLError(.notConnectedToInternet) }
+            await revoke?()
+            registered = (id, token)
+            #expect(expires.timeIntervalSinceNow > 0 && expires.timeIntervalSinceNow <= 86400)
+            let task = Task<Void, Never> { try? await Task.sleep(for: .seconds(60)) }
+            running = task
+            return task
+        }
+        let service = WatchService(peers: peers, host: host, relay: { relay })
+        let id = UUID()
+        guard case .error = await service.access(hostID: id, identity: nil) else { Issue.record("No identity"); return }
+        #expect(registrations == 0)
+        guard case .error = await service.access(hostID: id, identity: identity) else { Issue.record("Offline"); return }
+        guard case .watchAccess(let data) = await service.access(hostID: id, identity: identity) else {
+            Issue.record("Missing grant"); return
+        }
+        let grant = try JSONDecoder().decode(WatchGrant.self, from: data)
+        #expect(grant.id == registered?.0 && grant.route == registered?.1)
+        #expect(grant.endpoint == endpoint)
+        let call = try grant.seal(.refresh)
+        let result = await service.respond(grant.id, body: call.body)
+        let bytes = try #require(result)
+        guard case .snapshot = try grant.response(bytes, for: call.id) else { Issue.record("No inbox"); return }
+        service.revokeAll()
+        #expect(running?.isCancelled == true)
+        #expect(await service.respond(grant.id, body: try grant.seal(.refresh).body) == nil)
+        revoke = { [weak service] in _ = await service?.access(hostID: nil, identity: identity) }
+        guard case .error = await service.access(hostID: id, identity: identity) else {
+            Issue.record("Late registration restored access"); return
+        }
+        #expect(running?.isCancelled == true)
+    }
+
+    @Test("@spec WATCH-5.13: When the gateway opens a stream, the Mac shall handle one encrypted Watch request on the stream and close after sending the response.")
+    func gatewayStream() async throws {
+        let grant = WatchGrant(hostID: UUID(), endpoint: URL(string: "https://relay.example/watch/v1")!, relayed: true)
+        let call = try grant.seal(.refresh)
+        var sockets: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0)
+        let server = FileHandle(fileDescriptor: sockets[0], closeOnDealloc: true)
+        let client = FileHandle(fileDescriptor: sockets[1], closeOnDealloc: true)
+        let closed = try await WatchLoopbackServer.accept(server) { id, bytes in
+            guard id == grant.id, let opened = try? grant.open(bytes) else { return nil }
+            return try? grant.reply(.snapshot(.init()), to: opened.id)
+        }
+        try server.close()
+        let header = ["POST /watch/v1 HTTP/1.1", "Host: watch", "Content-Type: application/octet-stream",
+                      "X-Graftty-Grant: " + grant.id.uuidString, "Content-Length: " + String(call.body.count),
+                      "", ""].joined(separator: "\r\n")
+        try client.write(contentsOf: Data(header.utf8) + call.body)
+        let response = try await Task.detached { try client.readToEnd() ?? Data() }.value
+        await closed()
+        #expect(response.starts(with: Data("HTTP/1.1 200".utf8)))
+        let end = try #require(response.range(of: Data("\r\n\r\n".utf8)))
+        #expect(try grant.response(Data(response[end.upperBound...]), for: call.id) == .snapshot(.init()))
     }
 
     @Test("@spec WATCH-5.9: When direct access is configured, the Mac shall accept sealed Watch POST requests on a dedicated loopback listener and reject other routes.")

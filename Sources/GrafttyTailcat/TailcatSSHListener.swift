@@ -81,32 +81,40 @@ public struct TailcatSSHListener: Sendable {
             try Task.checkCancellation()
             try store.save(TailcatListenerState(identity: identity, address: address))
             await onReady(TailcatEndpoint(address: address, port: port))
-            // accept() constructs a pipe and starts two OS threads. Take a permit
-            // before calling it and return it only after both pumps have joined.
-            let maximumPipes = 32
-            let permits = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(maximumPipes))
-            for _ in 0..<maximumPipes { permits.continuation.yield(()) }
-            defer { permits.continuation.finish() }
-            for await _ in permits.stream {
-                try Task.checkCancellation()
-                let pipe = try await listener.accept()
-                do {
-                    let closed = try await accept(pipe.file)
-                    try pipe.file.close()
-                    Task {
-                        await closed()
-                        await pipe.close()
-                        permits.continuation.yield(())
-                    }
-                } catch {
-                    await pipe.close()
-                    permits.continuation.yield(())
-                }
-            }
+            try await listener.serve(accept: accept)
         } catch {
             await peer.close()
             throw error
         }
         await peer.close()
+    }
+}
+
+extension TailcatListener {
+    /// Each accepted stream owns two pump threads until the connection drains.
+    public func serve(maximumPipes: Int = 32, drainWrites: Bool = false,
+                      accept: @escaping TailcatSSHListener.Accept) async throws {
+        // accept() constructs a pipe and starts two OS threads. Take a permit
+        // before calling it and return it only after both pumps have joined.
+        let permits = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(maximumPipes))
+        for _ in 0..<maximumPipes { permits.continuation.yield(()) }
+        defer { permits.continuation.finish() }
+        for await _ in permits.stream {
+            try Task.checkCancellation()
+            let pipe = try await self.accept()
+            do {
+                let closed = try await accept(pipe.file)
+                try pipe.file.close()
+                Task {
+                    await closed()
+                    if drainWrites { await pipe.drain() }
+                    await pipe.close()
+                    permits.continuation.yield(())
+                }
+            } catch {
+                await pipe.close()
+                permits.continuation.yield(())
+            }
+        }
     }
 }

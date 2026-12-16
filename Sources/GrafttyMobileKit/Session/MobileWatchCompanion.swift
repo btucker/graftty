@@ -252,7 +252,7 @@ extension MobileWatchCompanion {
               case .watchAccess(let data) = try? await coordinator.sendWorktreeManagement(.watchAccess(hostID: host.id), to: host, wake: .never),
               var grant = try? JSONDecoder().decode(WatchGrant.self, from: data),
               grant.usable, grant.hostID == host.id else {
-            return "Check the Mac’s direct Watch endpoint and pairing."
+            return "Check the Mac’s pairing and Watch relay sign-in or HTTPS endpoint."
         }
         grant.label = host.label
         grant.enrolledAt = .now

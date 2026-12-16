@@ -3582,6 +3582,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WATCH-5.9** When direct access is configured, the Mac shall accept sealed Watch POST requests on a dedicated loopback listener and reject other routes.
 
+**WATCH-5.10** When using a gateway, the Watch shall send only opaque route and grant identifiers with an encrypted request and accept only the matching encrypted response.
+
+**WATCH-5.11** When registering Watch access, the Mac shall send only a dedicated address, route, grant ID and expiry to the authenticated relay and require a 204 response.
+
+**WATCH-5.12** When a trusted phone requests a gateway grant, the Mac shall activate it only after registration and discard pending and active access on revocation.
+
+**WATCH-5.13** When the gateway opens a stream, the Mac shall handle one encrypted Watch request on the stream and close after sending the response.
+
 ## TEAM — Agent Teams
 
 ### TEAM-1.x — Settings & Enablement

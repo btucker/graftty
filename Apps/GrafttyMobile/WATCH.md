@@ -73,7 +73,41 @@ refresh questions, send answers and read terminal snapshots for that Mac's
 local worktrees. Enroll each Mac separately. Downstream hosts and Linux runners
 still need the phone.
 
-### Configure the Mac
+### Configure the Mac with graftty-server
+
+Sign in under **Devices** on the Mac using a graftty-server notification relay
+that supports Watch routes. Leave `GRAFTTY_WATCH_URL` unset. No Watch endpoint
+starts until a paired iPhone explicitly requests setup. The phone and Watch
+do not need a relay account or a VPN for this route.
+
+This feature needs the Watch-enabled Worker and a separate Go gateway running
+behind an authenticated HTTPS origin. See `docs/watch-relay.md` in
+graftty-server for configuration, including `WATCH_GATEWAY_ORIGIN` and the
+shared service secret `WATCH_GATEWAY_SECRET`. The app does not deploy either
+service. Use one gateway instance or route both calls to the same instance.
+The gateway needs access to Tailscale's public DERP map and relays. Disable
+logging of request bodies, credentials and routing headers on both services.
+
+- At setup, the Mac creates a temporary Watch-only Tailcat identity and sends
+  `POST /v1/watch/routes` using its existing Mac device credential. Registration
+  contains that address, a random route, grant ID and expiry. The address
+  contains a transport key. It grants no SSH access. The Mac requires HTTP 204.
+- On demand the Watch sends `POST /watch/v1` over HTTPS with the grant ID in
+  `X-Graftty-Grant`, a 64-character random hex token in `X-Graftty-Route` and a
+  sealed binary body. The gateway opens a fresh Tailcat TCP stream to the
+  dedicated listener on virtual port 8769 for one HTTP/1.1 request. The Mac
+  keeps a Tailcat listener and underlying DERP connection available while
+  enrolled so it can receive calls behind NAT. No application stream stays
+  open and neither app polls the gateway.
+- The services can see routing and registration metadata, timing and sizes.
+  They cannot decrypt inboxes, replies or terminal snapshots. The trusted
+  iPhone handles the payload key during setup. The Mac holds the grant in
+  memory. Signing out on the Mac cancels relayed access. A gateway restart
+  loses the in-memory route and requires setup again. Revocation takes
+  effect on the Mac independently of the gateway. Old routes count toward
+  the eight-route limit per Mac until expiry, even after revocation.
+
+### Alternative self-hosted HTTPS endpoint
 
 1. Provide a reverse proxy on the Mac with a DNS name and TLS certificate
    trusted by watchOS. For cellular, the name and proxy must be reachable from
@@ -87,12 +121,14 @@ still need the phone.
 3. Launch the updated Mac app with `GRAFTTY_WATCH_URL` set to the full address,
    for example `https://watch.example.org/watch/v1`. To change the loopback
    port set `GRAFTTY_WATCH_PORT` to the same port used by your proxy.
-   Graftty opens no Watch listener by default. It does not provision DNS,
-   certificates, a tunnel or a hosted relay.
-4. Enable Apple Watch on the iPhone. Open Graftty on the Watch and keep it
-   open while you tap **Set up direct access** for this Mac in **Hosts**.
-   Check the confirmation and expiry. Repeat setup after 24 hours, after
-   restarting the Mac app or to replace a previous Watch grant.
+   This setting overrides the hosted relay and enables the loopback listener.
+
+### Enroll with either configuration
+
+Enable Apple Watch on the iPhone. Open Graftty on the Watch and keep it
+open while you tap **Set up direct access** for this Mac in **Hosts**.
+Check the confirmation and expiry. Repeat setup after 24 hours, after
+restarting the Mac app or to replace a previous Watch grant.
 
 The Mac issues a random key over the paired iPhone's authenticated management
 channel. Only an interactive WatchConnectivity message carries it to the
@@ -122,6 +158,7 @@ old answer must fail. After a lost acknowledgement, refresh before retrying.
 Restore the phone radios and confirm the phone route resumes.
 
 For an isolated check without a proxy or devices, run
-`scripts/swiftpm test -j 1 --filter 'WatchDirectTests|WatchHostTests'`. The
-loopback test uses an ephemeral port and synthetic data. It does not verify
-external TLS, cellular reachability or WatchConnectivity delivery.
+`scripts/swiftpm test -j 1 --filter 'WatchDirectTests|WatchHostTests|PushRelayClientTests'`. The
+tests use a synthetic relay registration, a local socket pair and an ephemeral
+loopback port. They do not verify external TLS, public DERP connectivity,
+cellular reachability or WatchConnectivity delivery.

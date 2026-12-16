@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import GrafttyCommandUI
 import GrafttyKit
@@ -82,20 +83,41 @@ final class WatchHost {
 
 @MainActor
 final class WatchService {
+    private final class Lease {
+        let listener: Task<Void, Never>?
+        let expiry: Task<Void, Never>
+
+        init(listener: Task<Void, Never>?, expiry: Task<Void, Never>) {
+            self.listener = listener
+            self.expiry = expiry
+        }
+
+        deinit {
+            listener?.cancel()
+            expiry.cancel()
+        }
+    }
+
     private struct Enrollment {
         let grant: WatchGrant
         let phone: RemoteMacConnectionSummary.ID
         let pairedAt: Date
+        let lease: Lease
         var calls: [UUID: Date] = [:]
     }
 
-    private let endpoint: URL
+    private let endpoint: URL?
+    private let relay: () -> WatchRelay?
+    private var signIn: AnyCancellable?
+    private var pending: [RemoteMacConnectionSummary.ID: UUID] = [:]
     private let peers: TrustedPeerStore
     let host: WatchHost
     private var active: [UUID: Enrollment] = [:]
     private var listener: WatchLoopbackServer?
 
-    init(endpoint: URL, peers: TrustedPeerStore, host: WatchHost) {
+    init(endpoint: URL? = nil, peers: TrustedPeerStore, host: WatchHost,
+         relay: @escaping () -> WatchRelay? = { nil }) {
+        self.relay = relay
         self.endpoint = endpoint
         self.peers = peers
         self.host = host
@@ -114,18 +136,49 @@ final class WatchService {
         return phone
     }
 
-    func access(hostID: UUID?, identity: RemoteMacConnectionSummary.ID?) -> WorktreeManagementResponse {
+    func revokeAll() {
+        pending.removeAll()
+        active.removeAll()
+    }
+
+    func access(hostID: UUID?, identity: RemoteMacConnectionSummary.ID?) async -> WorktreeManagementResponse {
         guard let identity, let phone = authorized(identity) else {
             return .error(code: "forbidden", message: "A trusted iPhone is required.", forceAllowed: false, shortStatus: nil)
         }
+        pending[identity] = nil
         active = active.filter { $0.value.phone != identity && $0.value.grant.usable }
         guard let hostID else { return .ok }
-        let grant = WatchGrant(hostID: hostID, endpoint: endpoint)
-        guard grant.usable, let bytes = try? JSONEncoder().encode(grant) else {
-            return .error(code: "unavailable", message: "Check the Watch endpoint.", forceAllowed: false, shortStatus: nil)
+        let gateway = endpoint == nil ? relay() : nil
+        guard let url = endpoint ?? gateway?.endpoint, WatchGrant.validEndpoint(url) else {
+            return .error(code: "unavailable", message: "Sign in to a Watch-enabled relay on the Mac or configure an HTTPS endpoint.", forceAllowed: false, shortStatus: nil)
         }
-        active[grant.id] = Enrollment(grant: grant, phone: identity, pairedAt: phone.pairedAt)
-        return .watchAccess(bytes)
+        let grant = WatchGrant(hostID: hostID, endpoint: url, relayed: gateway != nil)
+        pending[identity] = grant.id
+        defer { if pending[identity] == grant.id { pending[identity] = nil } }
+        var task: Task<Void, Never>?
+        do {
+            if let gateway, let route = grant.route {
+                let expected = grant.id
+                task = try await gateway.connect(expected, route, grant.expires) { [weak self] id, body in
+                    guard id == expected else { return nil }
+                    return await self?.respond(id, body: body)
+                }
+            }
+            try Task.checkCancellation()
+            guard pending[identity] == grant.id, authorized(identity)?.pairedAt == phone.pairedAt,
+                  grant.usable else { throw CancellationError() }
+            let bytes = try JSONEncoder().encode(grant)
+            let expiry = Task { [weak self, id = grant.id, expires = grant.expires] in
+                do { try await Task.sleep(for: .seconds(expires.timeIntervalSinceNow)) } catch { return }
+                self?.active[id] = nil
+            }
+            active[grant.id] = Enrollment(grant: grant, phone: identity, pairedAt: phone.pairedAt,
+                                          lease: Lease(listener: task, expiry: expiry))
+            return .watchAccess(bytes)
+        } catch {
+            task?.cancel()
+            return .error(code: "unavailable", message: "Watch registration failed. Check pairing and relay availability.", forceAllowed: false, shortStatus: nil)
+        }
     }
 
     private func current(_ id: UUID) -> Enrollment? {
@@ -149,14 +202,8 @@ final class WatchService {
 }
 
 extension WatchService {
-    static func configured(address: String, peers: TrustedPeerStore, rows: @escaping () -> [WorktreePanes],
+    static func configured(address: String?, peers: TrustedPeerStore, rows: @escaping () -> [WorktreePanes],
                            platform: any ControlPlatform) async -> WatchService? {
-        guard let endpoint = URL(string: address), WatchGrant.validEndpoint(endpoint),
-              let port = Int(ProcessInfo.processInfo.environment["GRAFTTY_WATCH_PORT"] ?? "8769"),
-              (1024...65535).contains(port) else {
-            NSLog("[Graftty] Invalid Watch HTTPS endpoint or loopback port")
-            return nil
-        }
         let host = WatchHost(rows: rows) { request in
             switch request {
             case let .answerRequest(path, pane, occurrence, text):
@@ -167,6 +214,19 @@ extension WatchService {
             default:
                 return .error(code: "unsupported", message: "Unsupported Watch operation.", forceAllowed: false, shortStatus: nil)
             }
+        }
+        guard let address else {
+            let service = WatchService(peers: peers, host: host, relay: { WatchRelay.signedIn() })
+            service.signIn = MacPushNotifications.service.$isSignedIn.sink { [weak service] signedIn in
+                if !signedIn { service?.revokeAll() }
+            }
+            return service
+        }
+        guard let endpoint = URL(string: address), WatchGrant.validEndpoint(endpoint),
+              let port = Int(ProcessInfo.processInfo.environment["GRAFTTY_WATCH_PORT"] ?? "8769"),
+              (1024...65535).contains(port) else {
+            NSLog("[Graftty] Invalid Watch HTTPS endpoint or loopback port")
+            return nil
         }
         let service = WatchService(endpoint: endpoint, peers: peers, host: host)
         do {
