@@ -21,10 +21,29 @@ mkdir -p "$RESULTS_DIRECTORY"
 SHARD_RESULTS_DIRECTORY="$(mktemp -d "$RESULTS_DIRECTORY/run.XXXXXX")"
 SIMULATOR_UDIDS=("$SIMULATOR_UDID")
 
+run_bounded() {
+  local seconds="$1"
+  shift
+  python3 -c 'import os, signal, subprocess, sys
+try:
+    process = subprocess.Popen(sys.argv[2:], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+except OSError:
+    sys.exit(0)
+try:
+    process.wait(timeout=float(sys.argv[1]))
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait()' "$seconds" "$@" || true
+}
+
 delete_simulator() {
   local udid="$1"
-  xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
-  xcrun simctl delete "$udid" >/dev/null 2>&1 || true
+  local timeout="${IOS_SIMCTL_CLEANUP_TIMEOUT_SECONDS:-30}"
+  run_bounded "$timeout" xcrun simctl shutdown "$udid"
+  run_bounded "$timeout" xcrun simctl delete "$udid"
 }
 
 cleanup() {
@@ -40,7 +59,25 @@ trap cleanup EXIT
 FIRST_ATTEMPT_LOG="$(mktemp "${TMPDIR:-/tmp}/graftty-ios-test-shard.XXXXXX")"
 
 simulator_is_available() {
-  xcrun simctl list devices available | grep -F "($SIMULATOR_UDID)" >/dev/null
+  local timeout="${IOS_SIMCTL_CLEANUP_TIMEOUT_SECONDS:-30}"
+  python3 -c 'import os, signal, subprocess, sys
+timeout, udid = float(sys.argv[1]), "(" + sys.argv[2] + ")"
+try:
+    process = subprocess.Popen(["xcrun", "simctl", "list", "devices", "available"],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               text=True, start_new_session=True)
+except OSError:
+    sys.exit(1)
+try:
+    output, _ = process.communicate(timeout=timeout)
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.communicate()
+    sys.exit(1)
+sys.exit(0 if process.returncode == 0 and udid in output else 1)' "$timeout" "$SIMULATOR_UDID"
 }
 
 destination_resolution_failed() {
@@ -67,6 +104,9 @@ run_test_shard() {
     -xctestrun "${XCTESTRUN_PATHS[0]}" \
     -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
     -destination-timeout 60 \
+    -test-timeouts-enabled YES \
+    -default-test-execution-time-allowance "${IOS_TEST_DEFAULT_TIMEOUT_SECONDS:-90}" \
+    -maximum-test-execution-time-allowance "${IOS_TEST_MAX_TIMEOUT_SECONDS:-180}" \
     -resultBundlePath "$SHARD_RESULTS_DIRECTORY/batch-$TEST_BATCH-attempt-$1.xcresult" \
     "${TEST_ARGUMENTS_ARRAY[@]}" \
     test-without-building
@@ -89,7 +129,7 @@ run_with_recovery() {
   fi
   if [[ "$TEST_STATUS" -eq 124 ]] && grep -Fq '::warning::xcodebuild produced no startup output' "$FIRST_ATTEMPT_LOG"; then
     echo "::warning::Recreating simulator $SIMULATOR_UDID after silent xcodebuild startup; retrying shard once"
-  elif [[ "$TEST_STATUS" -eq 70 ]] && { ! simulator_is_available || destination_resolution_failed; }; then
+  elif [[ "$TEST_STATUS" -eq 70 ]] && { destination_resolution_failed || ! simulator_is_available; }; then
     echo "::warning::iOS simulator $SIMULATOR_UDID became unavailable to xcodebuild; recreating it and retrying shard once"
   else
     return "$TEST_STATUS"
