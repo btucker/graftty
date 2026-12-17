@@ -14,7 +14,7 @@ import GrafttyProtocol
 @MainActor
 @Suite("Socket router characterization")
 struct SocketRouterCharacterizationTests {
-    private static let worktreePath = "/repo/feature"
+    nonisolated private static let worktreePath = "/repo/feature"
 
     @MainActor
     private final class StateBox {
@@ -199,7 +199,8 @@ struct SocketRouterCharacterizationTests {
                 templateProvider: { "" }
             )
             remoteMacsModel = RemoteMacsModel(
-                store: RemoteMacStore(storeURL: directory.appendingPathComponent("remotes.json"))
+                store: RemoteMacStore(storeURL: directory.appendingPathComponent("remotes.json")),
+                socketApprovals: .init(defaults: nil)
             )
         }
 
@@ -237,7 +238,7 @@ struct SocketRouterCharacterizationTests {
         }
     }
 
-    @Test("@spec ATTN-2.30: When a local socket client changes a host MCP connection, opens a remote file for copying, enrolls a runner, creates a remote worktree, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.")
+    @Test("@spec ATTN-2.30: While no matching remote approval is active, when a local socket client changes a host MCP connection, opens a remote file for copying, enrolls a runner, creates a remote worktree, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.")
     func socketMutationsRequireAuthority() async throws {
         let fixture = try RequestRouter()
         let (box, _, sessions) = Self.fixture()
@@ -245,6 +246,10 @@ struct SocketRouterCharacterizationTests {
         var confirmations = 0
         router.confirmSocketAction = { _ in confirmations += 1; return false }
         let target = Self.worktreePath
+        fixture.remoteTeamRouter.register(deviceID: .init(value: "remote"), connectionID: UUID(), label: "Remote") { _ in
+            Issue.record("Dispatched without approval")
+            throw URLError(.cancelled)
+        }
         let fileHost = RemoteMacConnectionSummary.ID(deviceID: .init(value: "worker"),
             fingerprint: try .init(rawBytes: Data(repeating: 9, count: 32)))
         let enrolled = LinuxHostIdentity(deviceID: "runner", displayName: "Runner", publicKey: "key", port: 8801)
@@ -254,9 +259,9 @@ struct SocketRouterCharacterizationTests {
             .createWorktree(.init(callerWorktree: target, worktreeName: "new", branchName: "new", existing: false, base: nil,
                                   command: "fixture", agentRuntime: nil, agentPrompt: nil, operationID: nil)),
             .agent(.init(action: .add, callerWorktree: target, name: "new", provider: .codex)),
-            .remoteWorktree(target: "remote", request: .create(.init(callerWorktree: target, project: nil, worktreeName: "new",
+            .remoteWorktree(target: "remote", request: .create(.init(callerWorktree: target, project: "app", worktreeName: "new",
                 branchName: "new", existing: false, base: nil, command: "fixture", agentRuntime: nil, agentPrompt: nil, operationID: "op"))),
-            .remoteWorktree(target: "remote", request: .createDefaultAgent(.init(callerWorktree: target, project: nil, worktreeName: "new",
+            .remoteWorktree(target: "remote", request: .createDefaultAgent(.init(callerWorktree: target, project: "app", worktreeName: "new",
                 branchName: "new", existing: false, base: nil, command: nil, agentRuntime: nil, agentPrompt: nil, operationID: "op"))),
             .hostFile(host: fileHost, request: .openSource(path: "/source")),
             .hostFile(host: fileHost, request: .openDestination(path: "/target", filename: "source", size: 64)),
@@ -274,6 +279,162 @@ struct SocketRouterCharacterizationTests {
             _ = await router.handleRequest(.listPanes(path: target))
         }
         #expect(confirmations == requests.count)
+    }
+
+    @Test("@spec ATTN-2.31: While session approvals are enabled, the Mac shall reuse an approved file copy across paths only for the same verified source worktree, paired host identity and transfer direction.")
+    func remoteCopyApprovals() async throws {
+        let fixture = try RequestRouter()
+        fixture.remoteMacsModel.socketApprovals.enabled = true
+        let (box, slots, _) = Self.fixture()
+        let listing = try ZmxListFixture()
+        defer { listing.remove() }
+        let session = try #require(box.worktree.paneSessions[slots[0]])
+        try listing.setListing([session: getppid()])
+        fixture.terminalManager.zmxLauncher = listing.launcher
+        let router = fixture.router(for: box)
+        var reasons = [String]()
+        router.confirmSocketAction = { reasons.append($0); return true }
+        let host = RemoteMacConnectionSummary.ID(deviceID: .init(value: "worker"),
+            fingerprint: try .init(rawBytes: Data(repeating: 9, count: 32)))
+        let replacement = RemoteMacConnectionSummary.ID(deviceID: host.deviceID,
+            fingerprint: try .init(rawBytes: Data(repeating: 8, count: 32)))
+        let start = try #require(ProcessIdentityReader.startTimeMicroseconds(ofPID: getpid()))
+        try await SocketServer.$requestPeer.withValue(.init(pid: getpid(), startTime: start)) {
+            // An offline fixture still exercises the wire gate without transferring data.
+            _ = await router.handleRequest(.hostFile(host: host, request: .openSource(path: "/one")))
+            _ = await router.handleRequest(.hostFile(host: host, request: .openSource(path: "/two")))
+            #expect(reasons.count == 1)
+            #expect(reasons.first?.contains(Self.worktreePath) == true)
+            _ = await router.handleRequest(.hostFile(host: host, request: .openDestination(path: "/out", filename: "a", size: 1)))
+            _ = await router.handleRequest(.hostFile(host: host, request: .openDestination(path: "/other", filename: "b", size: 2)))
+            _ = await router.handleRequest(.hostFile(host: replacement, request: .openSource(path: "/one")))
+            #expect(reasons.count == 3)
+            try listing.setListing([PaneSessionID(): getppid()])
+            _ = await router.handleRequest(.hostFile(host: host, request: .openSource(path: "/one")))
+            #expect(reasons.count == 4)
+        }
+    }
+
+    @Test("@spec ATTN-2.32: When a verified worktree repeats an approved remote launch during the session, the Mac shall require fresh approval if the connection, project, launch mode, command, runtime or prompt changes.")
+    func remoteLaunchApprovals() async throws {
+        let fixture = try RequestRouter()
+        fixture.remoteMacsModel.socketApprovals.enabled = true
+        let (box, slots, _) = Self.fixture()
+        let listing = try ZmxListFixture()
+        defer { listing.remove() }
+        let session = try #require(box.worktree.paneSessions[slots[0]])
+        try listing.setListing([session: getppid()])
+        fixture.terminalManager.zmxLauncher = listing.launcher
+        let router = fixture.router(for: box)
+        let device = RemoteDeviceID(value: "remote")
+        fixture.remoteTeamRouter.register(deviceID: device, connectionID: UUID(), label: "Studio") { _ in
+            try JSONEncoder().encode(RemoteTeamResponse.error("dispatched"))
+        }
+        var confirmations = 0
+        router.confirmSocketAction = { _ in confirmations += 1; return true }
+        func launch(_ command: String = "codex", prompt: String = "build", project: String = "app",
+                    caller: String = Self.worktreePath, runtime: TeamHookRuntime = .codex,
+                    defaultAgent: Bool = false) async {
+            let name = UUID().uuidString
+            let request = RemoteWorktreeCreation(callerWorktree: caller, project: project, worktreeName: name,
+                branchName: name, existing: false, base: nil, command: command, agentRuntime: runtime,
+                agentPrompt: prompt, operationID: name)
+            let action: RemoteWorktreeRequest = defaultAgent ? .createDefaultAgent(request) : .create(request)
+            let response = await router.handleRequest(.remoteWorktree(target: "Studio", request: action))
+            #expect(response == .error("dispatched"))
+        }
+        let start = try #require(ProcessIdentityReader.startTimeMicroseconds(ofPID: getpid()))
+        await SocketServer.$requestPeer.withValue(.init(pid: getpid(), startTime: start)) {
+            await launch()
+            await launch()
+            #expect(confirmations == 1)
+            await launch("other")
+            await launch(prompt: "deploy")
+            await launch(project: "other")
+            await launch(caller: "/other")
+            await launch(caller: "/other")
+            #expect(confirmations == 6)
+            await launch(runtime: .claude)
+            await launch(defaultAgent: true)
+            let prefix = String(repeating: "x", count: 250)
+            await launch(prompt: prefix + "a")
+            await launch(prompt: prefix + "b")
+            #expect(confirmations == 10)
+            fixture.remoteTeamRouter.register(deviceID: device, connectionID: UUID(), label: "Studio") { _ in
+                try JSONEncoder().encode(RemoteTeamResponse.error("dispatched"))
+            }
+            await launch()
+            await launch()
+            #expect(confirmations == 11)
+
+            router.confirmSocketAction = { _ in
+                fixture.remoteTeamRouter.register(deviceID: device, connectionID: UUID(), label: "Studio") { _ in
+                    Issue.record("Dispatched on a replacement connection")
+                    return Data()
+                }
+                return true
+            }
+            let request = RemoteWorktreeCreation(callerWorktree: Self.worktreePath, project: "test", worktreeName: "new",
+                branchName: "new", existing: false, base: nil, command: "other", agentRuntime: nil, agentPrompt: nil,
+                operationID: "replaced")
+            let result = await router.handleRequest(.remoteWorktree(target: "Studio", request: .create(request)))
+            #expect(result == .error("The destination connection changed. Retry the request."))
+        }
+    }
+
+    @Test("@spec ATTN-2.33: When a user declines a remote request, forgets approvals, disables reuse or quits the Mac app, the application shall require fresh approval for the affected operation.")
+    func remoteApprovalLifetime() async throws {
+        let fixture = try RequestRouter()
+        let (box, slots, _) = Self.fixture()
+        let listing = try ZmxListFixture()
+        defer { listing.remove() }
+        let session = try #require(box.worktree.paneSessions[slots[0]])
+        try listing.setListing([session: getppid()])
+        fixture.terminalManager.zmxLauncher = listing.launcher
+        let router = fixture.router(for: box)
+        let approvals = fixture.remoteMacsModel.socketApprovals
+        let host = RemoteMacConnectionSummary.ID(deviceID: .init(value: "worker"),
+            fingerprint: try .init(rawBytes: Data(repeating: 9, count: 32)))
+        let read = NotificationMessage.hostFile(host: host, request: .openSource(path: "/one"))
+        var count = 0
+        var allow = true
+        router.confirmSocketAction = { _ in count += 1; return allow }
+        let start = try #require(ProcessIdentityReader.startTimeMicroseconds(ofPID: getpid()))
+        await SocketServer.$requestPeer.withValue(.init(pid: getpid(), startTime: start)) {
+            _ = await router.handleRequest(read)
+            _ = await router.handleRequest(read)
+            #expect(count == 2)
+            approvals.enabled = true
+            allow = false
+            #expect(await router.handleRequest(read) == .error("Host approval required."))
+            allow = true
+            _ = await router.handleRequest(read)
+            _ = await router.handleRequest(read)
+            #expect(count == 4)
+            approvals.forgetAll()
+            _ = await router.handleRequest(read)
+            #expect(count == 5)
+            approvals.enabled = false
+            approvals.enabled = true
+            _ = await router.handleRequest(read)
+            #expect(count == 6)
+
+            // Even an identical path and shell in a replacement worktree cannot inherit a grant.
+            var replacement = WorktreeEntry(path: Self.worktreePath, branch: "feature", state: .running)
+            replacement.paneSessions = box.worktree.paneSessions
+            box.state.repos[0].worktrees[0] = replacement
+            _ = await router.handleRequest(read)
+            #expect(count == 7)
+            approvals.forgetAll()
+            router.confirmSocketAction = { _ in approvals.forgetAll(); return true }
+            _ = await router.handleRequest(read)
+            #expect(approvals.grants.isEmpty)
+            router.confirmSocketAction = { _ in Issue.record("Prompted for an expired request"); return true }
+            await SocketServer.$requestIsActive.withValue({ false }) {
+                #expect(await router.handleRequest(read) == .error("Host approval required."))
+            }
+            #expect(approvals.grants.isEmpty)
+        }
     }
 
     @Test func onlyLiveShellAncestryGrantsWorktreeScope() async throws {

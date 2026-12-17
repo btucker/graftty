@@ -1,0 +1,59 @@
+import CryptoKit
+import Foundation
+import GrafttyKit
+import GrafttyProtocol
+import Observation
+
+/// Only the preference survives a restart. Never retain command or prompt text.
+@MainActor @Observable
+final class RemoteSocketApprovals {
+    enum Operation: Hashable {
+        case read(RemoteMacConnectionSummary.ID)
+        case write(RemoteMacConnectionSummary.ID)
+        case launch(RemoteDeviceID, connection: UUID, parameters: [SHA256.Digest?])
+
+        /// Hash the full UTF-8 request fields, never the truncated dialog preview.
+        /// Each new worktree has its own name, branch and operation ID.
+        static func launch(device: RemoteDeviceID, connection: UUID, creation: RemoteWorktreeCreation,
+                           defaultAgent: Bool) -> Self {
+            let fields: [String?] = [
+                creation.project, creation.project == nil ? creation.origin?.identityKey : nil,
+                creation.command, creation.agentRuntime?.rawValue, creation.agentPrompt,
+                String(defaultAgent), creation.base, String(creation.existing),
+                creation.existing ? creation.branchName : nil
+            ]
+            let digests = fields.map { field in field.map { SHA256.hash(data: Data($0.utf8)) } }
+            return .launch(device, connection: connection, parameters: digests)
+        }
+    }
+
+    struct Grant: Hashable {
+        let worktree: UUID
+        let operation: Operation
+    }
+
+    private let defaults: UserDefaults?
+    private(set) var generation = 0
+    private(set) var grants = Set<Grant>()
+    var enabled: Bool {
+        didSet {
+            defaults?.set(enabled, forKey: SettingsKeys.rememberRemoteApprovals)
+            if !enabled { forgetAll() }
+        }
+    }
+
+    init(defaults: UserDefaults? = .standard) {
+        self.defaults = defaults
+        enabled = defaults?.bool(forKey: SettingsKeys.rememberRemoteApprovals) ?? false
+    }
+
+    func remember(_ grant: Grant, generation: Int) {
+        guard enabled, generation == self.generation else { return }
+        grants.insert(grant)
+    }
+
+    func forgetAll() {
+        generation += 1
+        grants.removeAll()
+    }
+}

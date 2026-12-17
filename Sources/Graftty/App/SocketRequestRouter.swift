@@ -165,25 +165,38 @@ final class SocketRequestRouter {
 
     /// Match the kernel peer's ancestry to a live zmx shell in the requested
     /// worktree. Neither cwd nor the caller's claimed pane session grants access.
-    private func ownsPane(in path: String, peer: SocketServer.RequestPeer) async -> Bool {
+    private func callerWorktree(peer: SocketServer.RequestPeer, in path: String? = nil) async -> WorktreeEntry? {
         guard let pid = peer.pid, let start = peer.startTime,
-              let tree = state.worktree(forPath: path), let launcher = terminalManager.zmxLauncher else { return false }
-        let sessions = Set(tree.paneSessions.values.map { ZmxLauncher.sessionName(for: $0) })
+              let launcher = terminalManager.zmxLauncher else { return nil }
+        let requested = path.flatMap { state.worktree(forPath: $0) }
+        if path != nil && requested == nil { return nil }
+        let sessions = requested.map { Set($0.paneSessions.values.map { ZmxLauncher.sessionName(for: $0) }) }
         let matched = await Task.detached(priority: .userInitiated) { () -> String? in
             guard ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) == start,
                   let live = try? launcher.listSessionShellPIDs() else { return nil }
             var ancestor = pid
             for _ in 0..<128 {
                 guard ancestor > 1 else { break }
-                if let session = live.first(where: { $0.value == ancestor && sessions.contains($0.key) })?.key,
+                if let session = live.first(where: { $0.value == ancestor && (sessions?.contains($0.key) ?? true) })?.key,
                    ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) == start { return session }
                 guard let parent = ProcessAncestryReader.entry(forPID: ancestor)?.parentPID else { break }
                 ancestor = parent
             }
             return nil
         }.value
-        guard let matched else { return false }
-        return state.worktree(forPath: path)?.paneSlot(forSessionName: matched) != nil
+        guard let matched else { return nil }
+        if let path {
+            guard let tree = state.worktree(forPath: path), tree.paneSlot(forSessionName: matched) != nil else { return nil }
+            return tree
+        }
+        var owner: WorktreeEntry?
+        for repo in state.repos {
+            for tree in repo.worktrees where tree.paneSlot(forSessionName: matched) != nil {
+                guard owner == nil else { return nil }
+                owner = tree
+            }
+        }
+        return owner
     }
 
     /// Keep action descriptions readable in the system dialog and escape embedded control characters.
@@ -205,8 +218,27 @@ final class SocketRequestRouter {
     }
 
     private func authorizeSocketWorktree(_ path: String, peer: SocketServer.RequestPeer, reason: String) async -> Bool {
-        if await ownsPane(in: path, peer: peer) { return SocketServer.requestIsActive() }
+        if await callerWorktree(peer: peer, in: path) != nil { return SocketServer.requestIsActive() }
         return await requestHostConfirmation(reason)
+    }
+
+    private func authorizeRemote(
+        peer: SocketServer.RequestPeer, caller: String? = nil, operation: RemoteSocketApprovals.Operation,
+        scope: String, reason: String
+    ) async -> Bool {
+        let approvals = remoteMacsModel.socketApprovals
+        let source = approvals.enabled ? await callerWorktree(peer: peer) : nil
+        guard let tree = source, caller == nil || caller == tree.path, approvals.enabled else {
+            return await requestHostConfirmation(reason)
+        }
+        let grant = RemoteSocketApprovals.Grant(worktree: tree.id, operation: operation)
+        if approvals.grants.contains(grant) { return SocketServer.requestIsActive() }
+        let generation = approvals.generation
+        let prompt = "Until Graftty quits, allow all panes in \(Self.quoted(tree.path)) to \(scope)? \(reason)"
+        guard await requestHostConfirmation(prompt),
+              state.worktree(forPath: tree.path)?.id == tree.id else { return false }
+        approvals.remember(grant, generation: generation)
+        return true
     }
 
     private func requestHostConfirmation(_ reason: String) async -> Bool {
@@ -227,13 +259,29 @@ final class SocketRequestRouter {
         }
     }
 
+    private static func hostDescription(_ device: RemoteDeviceID, label: String?) -> String {
+        guard let label, label != device.value else { return quoted(device.value) }
+        return "\(quoted(label)) (\(quoted(device.value)))"
+    }
+
+    private func fileHostDescription(_ host: RemoteMacConnectionSummary.ID) -> String {
+        let saved = remoteMacsModel.savedRemoteMacs.first { $0.id == host.deviceID && $0.fingerprint == host.fingerprint }
+        return Self.hostDescription(host.deviceID, label: saved?.label)
+    }
+
     private func authorizeSocketAction(_ message: NotificationMessage, peer: SocketServer.RequestPeer) async -> Bool {
         let reason: String
         switch message {
         case let .hostFile(host, .openSource(path)):
-            reason = "Read \(Self.quoted(path)) on paired host \(Self.quoted(host.deviceID.value)) for a file copy."
+            let destination = fileHostDescription(host)
+            return await authorizeRemote(peer: peer, operation: .read(host),
+                scope: "read any file on \(destination)",
+                reason: "Read \(Self.quoted(path)) on paired host \(destination) for a file copy.")
         case let .hostFile(host, .openDestination(path, filename, _)):
-            reason = "Copy \(Self.quoted(filename)) to \(Self.quoted(path)) on paired host \(Self.quoted(host.deviceID.value)), replacing an existing destination file."
+            let destination = fileHostDescription(host)
+            return await authorizeRemote(peer: peer, operation: .write(host),
+                scope: "write or replace any file on \(destination)",
+                reason: "Copy \(Self.quoted(filename)) to \(Self.quoted(path)) on paired host \(destination), replacing an existing destination file.")
         case .mcpConnection(.start(let config)):
             reason = "Start a parent MCP connection for \(Self.quoted(config.provider)), enrollment \(config.operationID), using policy \(Self.quoted(config.policyPath))."
         case .mcpConnection(.stop(let provider, let id)):
@@ -242,11 +290,6 @@ final class SocketRequestRouter {
             reason = "Register Linux host \(Self.quoted(result.openSSH.hostname)) as \(Self.quoted(result.identity.deviceID)) with public key \(Self.quoted(result.identity.publicKey))."
         case .addInvitedRunner(let identity, _, let kind):
             reason = "Enroll \(kind?.rawValue ?? "linux") runner \(Self.quoted(identity.deviceID)) with public key \(Self.quoted(identity.publicKey))."
-        case .remoteWorktree(let host, .create(let request)), .remoteWorktree(let host, .createDefaultAgent(let request)):
-            let detail = Self.launchDetail(command: request.command, runtime: request.agentRuntime?.rawValue ?? "the configured agent",
-                                           prompt: request.agentPrompt)
-            let project = request.project.map(Self.quoted) ?? "the project matching \(Self.quoted(request.callerWorktree))"
-            reason = "Create worktree \(Self.quoted(request.worktreeName)) in \(project) on host \(Self.quoted(host)) and launch \(detail)."
         case .addPane(let request):
             // Only AgentControl supplies reservations, after targeted add/resume passed the wire gate.
             if request.managedAgent != nil { return SocketServer.requestIsActive() }
@@ -260,10 +303,40 @@ final class SocketRequestRouter {
         return await requestHostConfirmation(reason)
     }
 
+    private func authorizeLaunch(
+        _ request: RemoteWorktreeRequest, device: RemoteDeviceID, connection: UUID, label: String,
+        peer: SocketServer.RequestPeer
+    ) async -> ResponseMessage? {
+        let creation: RemoteWorktreeCreation
+        let defaultAgent: Bool
+        switch request {
+        case .create(let options): creation = options; defaultAgent = false
+        case .createDefaultAgent(let options): creation = options; defaultAgent = true
+        case .status: return nil
+        }
+        let project = creation.project ?? creation.origin?.identityKey ?? creation.callerWorktree
+        let destination = "\(Self.quoted(project)) on \(Self.hostDescription(device, label: label))"
+        var detail = creation.command.map { "command \(Self.quoted($0))" } ?? "the configured agent"
+        if let runtime = creation.agentRuntime { detail += " (\(runtime.rawValue))" }
+        if let prompt = creation.agentPrompt { detail += " with prompt \(Self.quoted(prompt))" }
+        let operation = RemoteSocketApprovals.Operation.launch(device: device, connection: connection,
+            creation: creation, defaultAgent: defaultAgent)
+        let approved = await authorizeRemote(peer: peer, caller: creation.callerWorktree, operation: operation,
+            scope: "create worktrees in \(destination) with this launch",
+            reason: "Create worktree \(Self.quoted(creation.worktreeName)) in \(destination) and launch \(detail).")
+        return approved ? nil : approvalRefusal
+    }
+
     /// Mac-specific dispatch for requests the shared core does not own.
     func handlePaneRequest(_ message: NotificationMessage) async -> ResponseMessage? {
         var targetBinding: PaneBinding?
         if let peer = SocketServer.requestPeer {
+            if case .remoteWorktree(let target, let request) = message {
+                return await remoteTeamRouter.worktree(target: target, request: request, repos: state.repos, authorize: {
+                    device, connection, label, outgoing in
+                    await self.authorizeLaunch(outgoing, device: device, connection: connection, label: label, peer: peer)
+                })
+            }
             if case .sendPane(let path, let index, _, _) = message {
                 guard let target = PaneBinding(tree: state.worktree(forPath: path), index: index) else {
                     return .error("No such pane in this worktree.")

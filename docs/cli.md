@@ -57,9 +57,19 @@ The command does not initialize Git. For a directory without Git, use **Add Repo
 
 Agent-authored messages carry an exact canonical `agent` address and a provider-scoped `fallback-agent` address. Reply to the exact address while `graftty team list --json` reports that session as reachable; otherwise send to the fallback address (for example, `/path/to/worktree#codex`) so the reply waits durably for that provider's next agent. Native provider sender labels are display-only and may be truncated.
 
+## Remember remote approvals on Mac
+
+By default, the Mac asks for approval each time you open a remote file for copying or create a remote worktree. To approve repeated operations once, turn on **Settings → Devices → Remote commands → Remember approvals until Graftty quits**.
+
+Each approval applies to all panes and agents in the verified local worktree for one host. Approving a read lets them read other files on that host. Writes need separate approval and can replace existing files. Copying between hosts needs a read on the source and a write on the destination.
+
+Remote worktree launches can use a new worktree name with the same project, launch mode, command, agent runtime, prompt and base. Changing an existing branch selection or reconnecting the destination requires fresh approval. Commands outside a verified Graftty pane still ask every time.
+
+Choose **Forget All Approvals**, turn off the setting, or quit Graftty to clear the approvals.
+
 ## Copy a file between hosts
 
-Run `graftty host cp SOURCE DESTINATION` on a Mac running Graftty. Use an exact paired host name or device ID from `graftty remote hosts`. Use the device ID for names containing a slash or colon. Each remote endpoint must be connected and running a version that supports file copy. The Mac asks you to approve opening each remote endpoint.
+Run `graftty host cp SOURCE DESTINATION` on a Mac running Graftty. Use an exact paired host name or device ID from `graftty remote hosts`. Use the device ID for names containing a slash or colon. Each remote endpoint must be connected and running a version that supports file copy.
 
 ```sh
 graftty host cp ./report.pdf "Studio Mac:Downloads/"

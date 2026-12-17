@@ -131,7 +131,8 @@ final class RemoteTeamRouter {
 
     func worktree(
         target: String, request: RemoteWorktreeRequest, repos: [RepoEntry],
-        readOrigin: GitRepositoryOrigin.Loader? = nil
+        readOrigin: GitRepositoryOrigin.Loader? = nil,
+        authorize: (@MainActor (RemoteDeviceID, UUID, String, RemoteWorktreeRequest) async -> ResponseMessage?)? = nil
     ) async -> ResponseMessage {
         let cutoff = Date().addingTimeInterval(-60 * 60)
         worktreeTargets = worktreeTargets.filter { $0.value.lastUsed > cutoff }
@@ -163,6 +164,13 @@ final class RemoteTeamRouter {
         } catch { return .error(String(describing: error)) }
         guard let route = preferredRoute(for: device) else {
             return .error("Destination Mac \(device.value) is disconnected; operation \(request.operationID) may still finish. Check that Mac before creating another worktree")
+        }
+        // Authorize the pinned device and resolved project, never a mutable nickname.
+        if let authorize {
+            if let refusal = await authorize(device, route.id, savedHostName(device) ?? route.label, outgoing) { return refusal }
+            guard preferredRoute(for: device)?.id == route.id else {
+                return .error("The destination connection changed. Retry the request.")
+            }
         }
         do {
             let data = try await route.send(JSONEncoder().encode(RemoteTeamRequest.worktree(outgoing)))
