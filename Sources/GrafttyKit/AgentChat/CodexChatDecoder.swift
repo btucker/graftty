@@ -42,6 +42,10 @@ enum CodexChatDecoder {
         id: String, method: String, params: [String: Any], threadID: String
     ) -> AgentChatPendingRequest? {
         guard params["threadId"] as? String == threadID else { return nil }
+        if method == "item/tool/requestUserInput",
+           let questions = AgentChatQuestions.decode(params["questions"], from: .codex) {
+            return AgentChatPendingRequest(id: id, questions: questions)
+        }
         let reason = params["reason"] as? String
         switch method {
         case "item/commandExecution/requestApproval":

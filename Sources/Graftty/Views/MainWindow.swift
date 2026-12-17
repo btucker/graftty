@@ -31,13 +31,13 @@ struct MainWindow: View {
 
     @EnvironmentObject private var updaterController: UpdaterController
     @Environment(\.agentWorkspaceRequest) private var agentWorkspaceRequest
+    @Environment(\.agentChatService) private var chatService
     @Environment(\.localAttentionAnswer) private var localAttentionAnswer
 
     /// One right-hand column, the worktree's panel above its agents, for every worktree (LAYOUT-2.266).
     @AppStorage("workspaceSidebar.visible") private var showsWorktreeContext = true
     @State private var requestedRemoteAgent: String?
     @State private var sidebarNavigation: SidebarNavigationState
-    @State private var decisionStore = WorktreeDecisionStore()
     @State private var inputRequestDismissals = WorkspaceInputRequestDismissals()
 
     /// Column visibility state — must be a real `@State` rather than a
@@ -325,7 +325,7 @@ struct MainWindow: View {
             }
             .ignoresSafeArea(.container, edges: .top)
             .environment(inputRequestDismissals)
-            .environment(decisionStore)
+            .environment(workspaceWindow.decisionStore)
         }
         // Tint the NSWindow to match the terminal theme: background color,
         // transparent titlebar + full-size content view, and NSAppearance
@@ -592,7 +592,13 @@ struct MainWindow: View {
                 if let key { WorktreeDepartureStore.shared.acted(in: key) }
                 return await answer(request)
             }
-        }, dismissNotice: contextNoticeDismissal)
+        }, questionChat: { [identity = selectedRemoteIdentity, remoteMacsModel, chatService] worktree, agentID in
+            if let identity {
+                return remoteMacsModel.agentChatConnection(identity: identity, worktreePath: worktree.path,
+                                                           agentID: agentID, features: .requestsOnly)
+            }
+            return chatService?.connection(worktreePath: worktree.path, agentID: agentID, features: .requestsOnly)
+        }, departureKey: currentNavigationTarget?.departureKey, dismissNotice: contextNoticeDismissal)
     }
 
     /// Answers go to this Mac's own pane, or through the selected remote Mac.
@@ -983,6 +989,10 @@ struct MainWindow: View {
                 guard item.paneID == nil else { return false }
                 applyRemoteWorktreeSelection(mac, path: path, acknowledging: false)
             }
+            // The destination uses the host's path, while the sidebar routes through a relay alias.
+            var destination = item
+            destination.worktreeID = path
+            workspaceWindow.decisionStore.openFromSidebar(destination)
             let supportsExact = await remoteMacsModel.sidebarSnapshot(for: mac)?.projects
                 .first(where: { $0.id == item.projectID })?.supportsWorktreeEditing == true
             if let request = SidebarInteractionPolicy.acknowledgementOnOpen(for: resolvedItem, supportsExactAcknowledgement: supportsExact) {
@@ -1007,8 +1017,9 @@ struct MainWindow: View {
         let opened = if let selectedSlot { selectPane(worktree.path, selectedSlot, acknowledging: false) }
         else { selectWorktree(worktree.path, acknowledging: false) }
         guard opened, let active = appState.worktree(forPath: item.worktreeID),
-              workspaceWindows.windowShowing(active.id) != nil, active.state == .running,
+              let owner = workspaceWindows.windowShowing(active.id), active.state == .running,
               !active.splitTree.allLeaves.isEmpty else { return false }
+        owner.decisionStore.openFromSidebar(item)
         if let occurrence = item.occurrence, occurrence.source != .agentStop {
             let paneID = item.paneID == nil ? nil : selectedSlot.flatMap { active.paneSessions[$0] }.map { ZmxLauncher.sessionName(for: $0) }
             SidebarHostNavigation.acknowledge(in: &appState, worktreeID: item.worktreeID, paneID: paneID, occurrence: occurrence)

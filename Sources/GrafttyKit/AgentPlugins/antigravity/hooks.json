@@ -12,6 +12,28 @@
         "command": "graftty team hook antigravity user-prompt-submit"
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "^ask_question$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graftty team hook antigravity pre-tool-use"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^ask_question$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graftty team hook antigravity post-tool-use"
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "type": "command",

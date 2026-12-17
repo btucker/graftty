@@ -179,41 +179,52 @@ public struct PinnedTilePileTray<Content: View>: View {
 /// Lays out pinned tiles and piles inside a `PinnedTileShelf`, splitting the
 /// adaptive grid into fixed leading/expanded/trailing slots so an expanded pile
 /// fans out full-width while surrounding grids keep stable SwiftUI identity
-/// (LAYOUT-2.318).
-public struct PinnedTileShelfContent<SingleTile: View, PileTile: View, FannedTile: View>: View {
+/// (LAYOUT-2.318). Also supports a live `dragPreview` that opens a placeholder
+/// slot wherever a dragged worktree hovers (LAYOUT-2.324).
+public struct PinnedTileShelfContent<SingleTile: View, PileTile: View, FannedTile: View, Placeholder: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let items: [PinnedTileItem]
     let expandedPileID: String?
+    let dragPreview: PinnedShelfDragPreview?
     let columns: [GridItem]
     let spacing: CGFloat
     let onCollapse: () -> Void
     @ViewBuilder let single: (MergedWorktreeRow) -> SingleTile
     @ViewBuilder let pile: (PinnedTilePile) -> PileTile
     @ViewBuilder let fanned: (PinnedTilePile, MergedWorktreeRow) -> FannedTile
+    @ViewBuilder let placeholder: () -> Placeholder
 
     public init(
         items: [PinnedTileItem],
         expandedPileID: String?,
+        dragPreview: PinnedShelfDragPreview? = nil,
         columns: [GridItem],
         spacing: CGFloat,
         onCollapse: @escaping () -> Void,
         @ViewBuilder single: @escaping (MergedWorktreeRow) -> SingleTile,
         @ViewBuilder pile: @escaping (PinnedTilePile) -> PileTile,
-        @ViewBuilder fanned: @escaping (PinnedTilePile, MergedWorktreeRow) -> FannedTile
+        @ViewBuilder fanned: @escaping (PinnedTilePile, MergedWorktreeRow) -> FannedTile,
+        @ViewBuilder placeholder: @escaping () -> Placeholder
     ) {
         self.items = items
         self.expandedPileID = expandedPileID
+        self.dragPreview = dragPreview
         self.columns = columns
         self.spacing = spacing
         self.onCollapse = onCollapse
         self.single = single
         self.pile = pile
         self.fanned = fanned
+        self.placeholder = placeholder
     }
 
     public var body: some View {
-        let split = PinnedTilePile.shelfSplit(items: items, expandedPileID: expandedPileID)
+        let split = PinnedShelfDragPreview.slotSplit(
+            items: items,
+            expandedPileID: expandedPileID,
+            preview: dragPreview
+        )
         let missingExpandedPile = expandedPileID != nil && split.expanded == nil
         VStack(alignment: .leading, spacing: spacing) {
             if !split.before.isEmpty {
@@ -239,21 +250,49 @@ public struct PinnedTileShelfContent<SingleTile: View, PileTile: View, FannedTil
             }
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: expandedPileID)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: dragPreview)
         .onChange(of: missingExpandedPile, initial: true) { _, isMissing in
             if isMissing { onCollapse() }
         }
     }
 
-    private func grid(_ slice: [PinnedTileItem]) -> some View {
+    private func grid(_ slice: [PinnedTileShelfSlot]) -> some View {
         LazyVGrid(columns: columns, spacing: spacing) {
             // LAYOUT-2.232: items are keyed by host+worktree identity, never path alone.
-            ForEach(slice) { item in
-                switch item {
-                case .single(let row): single(row)
-                case .pile(let grouped): pile(grouped)
+            ForEach(slice) { slot in
+                switch slot {
+                case .item(.single(let row)): single(row)
+                case .item(.pile(let grouped)): pile(grouped)
+                case .placeholder: placeholder()
                 }
             }
         }
+    }
+}
+
+extension PinnedTileShelfContent where Placeholder == EmptyView {
+    public init(
+        items: [PinnedTileItem],
+        expandedPileID: String?,
+        columns: [GridItem],
+        spacing: CGFloat,
+        onCollapse: @escaping () -> Void,
+        @ViewBuilder single: @escaping (MergedWorktreeRow) -> SingleTile,
+        @ViewBuilder pile: @escaping (PinnedTilePile) -> PileTile,
+        @ViewBuilder fanned: @escaping (PinnedTilePile, MergedWorktreeRow) -> FannedTile
+    ) {
+        self.init(
+            items: items,
+            expandedPileID: expandedPileID,
+            dragPreview: nil,
+            columns: columns,
+            spacing: spacing,
+            onCollapse: onCollapse,
+            single: single,
+            pile: pile,
+            fanned: fanned,
+            placeholder: { EmptyView() }
+        )
     }
 }
 

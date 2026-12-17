@@ -4,6 +4,8 @@ import SwiftUI
 struct WatchInboxView: View {
     let connection: WatchPhoneConnection
     @State private var path: [String] = []
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isLuminanceReduced) private var dimmed
     private var inbox: WatchInboxModel { connection.inbox }
 
     init(connection: WatchPhoneConnection) {
@@ -19,6 +21,8 @@ struct WatchInboxView: View {
     }
 
     var body: some View {
+        let activity = WatchActivity(active: scenePhase == .active, dimmed: dimmed, reachable: connection.isReachable,
+                                     direct: connection.hasDirectAccess)
         NavigationStack(path: $path) {
             List {
                 if inbox.snapshot.isEnabled {
@@ -64,6 +68,9 @@ struct WatchInboxView: View {
                         .font(.footnote).foregroundStyle(.orange)
                 }
                 if let error = inbox.error { Text(error).font(.footnote).foregroundStyle(.orange) }
+                if !connection.isReachable && !connection.hasDirectAccess {
+                    Text("Waiting for iPhone").font(.footnote).foregroundStyle(.secondary)
+                }
                 Button { Task { await connection.refresh() } } label: {
                     if inbox.isRefreshing { ProgressView("Updating…") }
                     else { Label("Refresh", systemImage: "arrow.clockwise") }
@@ -87,6 +94,9 @@ struct WatchInboxView: View {
                 WatchQuestionView(connection: connection, cardID: cardID)
                 #endif
             }
+        }
+        .task(id: activity) {
+            await inbox.refreshIfNeeded(activity: activity, using: connection.send)
         }
     }
 

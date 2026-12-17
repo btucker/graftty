@@ -10,6 +10,8 @@ public struct AgentChatView: View {
     private let agentName: String
     private let connection: AgentChatConnection
     private let isPaneFocused: Bool
+    private let attentionContext: SidebarWorktreeContext?
+    private let session: String?
     private let showTerminal: () -> Void
     @FocusState private var composerFocused: Bool
     @State private var highlighted = 0
@@ -26,7 +28,8 @@ public struct AgentChatView: View {
 
     public init(
         model: AgentChatModel, tabID: String, agentName: String, connection: AgentChatConnection,
-        theme: GhosttyThemeColors, isPaneFocused: Bool = true, showTerminal: @escaping () -> Void
+        theme: GhosttyThemeColors, isPaneFocused: Bool = true,
+        attentionContext: SidebarWorktreeContext? = nil, session: String? = nil, showTerminal: @escaping () -> Void
     ) {
         self.model = model
         self.tabID = tabID
@@ -35,6 +38,8 @@ public struct AgentChatView: View {
         self.connection = connection
         self.isPaneFocused = isPaneFocused
         self.showTerminal = showTerminal
+        self.attentionContext = attentionContext
+        self.session = session
     }
 
     public var body: some View {
@@ -42,14 +47,41 @@ public struct AgentChatView: View {
             if let reason = model.unavailable {
                 unavailable(reason)
             } else if let snapshot = model.snapshot {
+                let ask = attentionContext?.chatAsk(session: session, snapshot: snapshot)
+                let hasQuestions = ask != nil || snapshot.requests.contains { $0.questions != nil }
                 let expanded = model.isDraftExpanded && snapshot.endedReason == nil
                 if expanded { lastReply(snapshot) } else { transcript(snapshot) }
-                ForEach(snapshot.requests) { request in requestCard(request) }
-                if snapshot.requests.isEmpty, snapshot.turnState == .waitingOnRequest, snapshot.endedReason == nil {
-                    // Asked before Chat attached, so only the terminal has it.
-                    requestCard(AgentChatPendingRequest(
-                        id: "unlisted", kind: .other, summary: title(for: .other), canAnswerInChat: false
-                    ))
+                if hasQuestions {
+                    ScrollView {
+                        VStack(spacing: 12) {
+                            if let ask {
+                                WorktreeContextAsk(context: ask, secondary: theme.chatDisclosureForeground,
+                                                   files: ask.questionFiles)
+                                    .padding(14)
+                            }
+                            ForEach(snapshot.requests) { request in
+                                if request.questions != nil {
+                                    AgentChatQuestionsView(model: model, snapshot: snapshot, request: request)
+                                        .padding(14)
+                                } else {
+                                    requestCard(request)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: 760)
+                        .background(AgentStatusDot.asking.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                        .padding(.horizontal, Self.composerHorizontalPadding).padding(.bottom, 8)
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                    .frame(maxHeight: 440)
+                } else {
+                    ForEach(snapshot.requests) { request in requestCard(request) }
+                    if snapshot.requests.isEmpty, snapshot.turnState == .waitingOnRequest, snapshot.endedReason == nil {
+                        // Asked before Chat attached, so only the terminal has it.
+                        requestCard(AgentChatPendingRequest(
+                            id: "unlisted", kind: .other, summary: title(for: .other), canAnswerInChat: false
+                        ))
+                    }
                 }
                 if let ended = snapshot.endedReason {
                     Text(ended).font(.callout).foregroundStyle(.secondary).padding(12)

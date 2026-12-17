@@ -1013,5 +1013,5 @@ func sidebarLocalWorktree(_ wt: WorktreeEntry, repo: RepoEntry, owner: WorktreeO
     WorktreePanes(entry: wt, repo: repo, inputs: WorktreeRowInputs(
         origin: owner, projectID: "\(owner.deviceID.value):\(repo.id.uuidString)", displayName: displayName,
         folders: folders, prBadge: prBadge, paneTitles: titles, liveness: liveness,
-        includeLayoutWhenStopped: true))
+        includeLayoutWhenStopped: true, offersChat: true))
 }

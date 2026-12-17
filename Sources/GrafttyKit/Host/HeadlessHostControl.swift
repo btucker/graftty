@@ -204,6 +204,11 @@ public extension HeadlessHostRuntime {
                     return .error(code: "invalid-rank", message: "This pinned agent is no longer available.", forceAllowed: false, shortStatus: nil)
                 }
                 try save()
+            case .setWorktreePinned(let repo, let path, let isPinned, let rank):
+                guard SidebarHostNavigation.setWorktreePinned(isPinned, repositoryID: repo, worktreeID: path, rank: rank, in: &state) else {
+                    return .error(code: "invalid-pin", message: "This worktree's pin state could not be changed.", forceAllowed: false, shortStatus: nil)
+                }
+                try save()
             case .setProjectRank(let repo, let rank, let changedAt):
                 guard SidebarHostNavigation.setProjectRank(rank, changedAt: changedAt, repositoryID: repo, in: &state) else {
                     return .error(code: "invalid-rank", message: "This project is no longer available.", forceAllowed: false, shortStatus: nil)

@@ -4,6 +4,7 @@ import Foundation
 import os
 import SwiftUI
 import UniformTypeIdentifiers
+import GrafttyCommandUI
 import GrafttyKit
 
 /// Drag-payload for reordering worktree rows inside one sidebar repo
@@ -11,12 +12,18 @@ import GrafttyKit
 /// and worktree moves cannot share a decoded payload.
 struct TransferableWorktreeMove: Codable, Equatable, Transferable {
     static let contentType = UTType(exportedAs: "com.graftty.sidebar-worktree-move", conformingTo: .data)
+    /// Self-describing dynamic UTType fallback so AppKit pasteboard drags decode
+    /// through SwiftUI's `DropInfo` even in unbundled builds (`swift run`, CI `xctest`)
+    /// where LaunchServices has not registered `com.graftty.sidebar-worktree-move`.
+    static let unbundledContentType = UTType(tag: "graftty-sidebar-worktree-move", tagClass: .filenameExtension, conformingTo: .data) ?? contentType
+    static let contentTypes = [contentType, unbundledContentType]
 
     let repoID: RepoEntry.ID
     let worktreeID: WorktreeEntry.ID
 
     static var transferRepresentation: some TransferRepresentation {
         CodableRepresentation(contentType: contentType)
+        CodableRepresentation(contentType: unbundledContentType)
     }
 }
 
@@ -47,6 +54,15 @@ enum WorktreeDropReorder {
     }
 
     @discardableResult
+    static func unpin(_ payload: TransferableWorktreeMove, repoID: UUID,
+                      to state: inout AppState) -> Bool {
+        guard payload.repoID == repoID,
+              let repo = state.repos.first(where: { $0.id == repoID }),
+              let source = repo.worktrees.first(where: { $0.id == payload.worktreeID }) else { return false }
+        return SidebarHostNavigation.unpinWorktree(in: &state, repositoryID: repo.path, worktreeID: source.path)
+    }
+
+    @discardableResult
     static func apply(
         _ payload: TransferableWorktreeMove,
         targetWorktreeID: WorktreeEntry.ID,
@@ -68,7 +84,7 @@ enum WorktreeRowDrop: Transferable {
     /// A remote row, dropped here to reorder pinned agents across hosts.
     case remote(RemoteWorktreeDragPayload)
 
-    static let contentTypes = [TransferableWorktreeMove.contentType, RemoteWorktreeDragPayload.contentType]
+    static let contentTypes = TransferableWorktreeMove.contentTypes + RemoteWorktreeDragPayload.contentTypes
     static var transferRepresentation: some TransferRepresentation {
         ProxyRepresentation(importing: { WorktreeRowDrop.worktree($0 as TransferableWorktreeMove) })
         ProxyRepresentation(importing: { WorktreeRowDrop.remote($0 as RemoteWorktreeDragPayload) })
@@ -78,6 +94,7 @@ enum WorktreeRowDrop: Transferable {
         case rejected
         case reordered
         case pinned
+        case unpinned
     }
 
     func apply(repoID: RepoEntry.ID, targetWorktreeID: WorktreeEntry.ID,
@@ -90,12 +107,18 @@ enum WorktreeRowDrop: Transferable {
         case .remote:
             return .rejected
         case .worktree(let payload):
-            guard allowsReordering, payload.repoID == repoID else { return .rejected }
-            if SidebarHostNavigation.isPinned(target, in: repo),
-               let source = repo.worktrees.first(where: { $0.id == payload.worktreeID }), !source.isPinned {
+            guard payload.repoID == repoID,
+                  let source = repo.worktrees.first(where: { $0.id == payload.worktreeID }) else { return .rejected }
+            let targetPinned = SidebarHostNavigation.isPinned(target, in: repo)
+            if targetPinned, !source.isPinned {
+                guard allowsReordering else { return .rejected }
                 return WorktreeDropReorder.pin(payload, repoID: repoID, targetWorktreeID: targetWorktreeID,
                     placement: placement, to: &state) ? .pinned : .rejected
             }
+            if !targetPinned, source.isPinned {
+                return WorktreeDropReorder.unpin(payload, repoID: repoID, to: &state) ? .unpinned : .rejected
+            }
+            guard allowsReordering else { return .rejected }
             return WorktreeDropReorder.apply(payload, targetWorktreeID: targetWorktreeID,
                                              placement: placement, to: &state) ? .reordered : .rejected
         }
@@ -178,10 +201,17 @@ struct WorktreeReorderTarget: ViewModifier {
     let worktreeID: WorktreeEntry.ID
     @Binding var appState: AppState
     var isEnabled: Bool = true
+    var dragProjectID: String? = nil
+    var dragRowID: String? = nil
     let onSelect: () -> Void
     /// Handles the drop when pinned rows span hosts. Returning false leaves it
     /// to the local path, which pins a temporary row.
     var onDrop: ((WorktreeRowDrop, WorktreeDropPlacement) -> Bool)? = nil
+    /// Handles live hover and drop when a pinned worktree is dragged over this
+    /// temporary row to unpin it.
+    var onUnpinHover: (@MainActor (Bool) -> Void)? = nil
+    var onUnpinExit: (@MainActor () -> Void)? = nil
+    var onUnpinDrop: (@MainActor (WorktreeRowDrop) -> Bool)? = nil
     @State private var rowHeight: CGFloat = 28
     @State private var placement: WorktreeDropPlacement?
 
@@ -203,49 +233,190 @@ struct WorktreeReorderTarget: ViewModifier {
         // Resolved once per body, not in the geometry closure that every
         // scroll and layout commit re-runs.
         let payload = canDrag ? TransferableWorktreeMove(repoID: repoID, worktreeID: worktreeID) : nil
+        let dragInfo = dragProjectID.map {
+            ActiveWorktreeDrag.Info(projectID: $0, rowID: dragRowID ?? worktreeID.uuidString, isPinned: allowsReordering)
+        }
         return content.overlayPreferenceValue(WorktreeControlAnchors.self) { anchors in
             GeometryReader { proxy in
                 WorktreeDragSourceOverlay(
                     payload: payload,
+                    dragInfo: dragInfo,
                     excludedRects: anchors.values.map { proxy[$0] },
                     onClick: onSelect)
             }
         }
     }
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        dragSource(content)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowHeight = $0 }
-            .onDrop(of: WorktreeRowDrop.contentTypes, delegate: WorktreeRowDropDelegate(
-                rowHeight: rowHeight, allowsReordering: allowsReordering,
-                isInFlight: worktree?.state.isInFlight ?? true,
-                placement: $placement,
-                onDrop: { payload, destination in
-                    if onDrop?(payload, destination) == true { return }
-                    _ = payload.apply(repoID: repoID, targetWorktreeID: worktreeID, placement: destination,
-                                  allowsReordering: allowsReordering, to: &appState)
-                }))
-            .overlay(alignment: placement == .after ? .bottom : .top) {
-                if placement != nil { Rectangle().fill(Color.accentColor).frame(height: 2).allowsHitTesting(false) }
-            }
+        if allowsReordering {
+            dragSource(content)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowHeight = $0 }
+                .onDrop(of: WorktreeRowDrop.contentTypes, delegate: WorktreeRowDropDelegate(
+                    rowHeight: rowHeight, allowsReordering: allowsReordering,
+                    isInFlight: worktree?.state.isInFlight ?? true,
+                    placement: $placement,
+                    onDrop: { payload, destination in
+                        if onDrop?(payload, destination) == true { return }
+                        _ = payload.apply(repoID: repoID, targetWorktreeID: worktreeID, placement: destination,
+                                      allowsReordering: allowsReordering, to: &appState)
+                    }))
+                .overlay(alignment: placement == .after ? .bottom : .top) {
+                    if placement != nil { Rectangle().fill(Color.accentColor).frame(height: 2).allowsHitTesting(false) }
+                }
+        } else if let onUnpinDrop {
+            dragSource(content)
+                .modifier(UnpinWorktreeDropTarget(
+                    projectID: dragProjectID,
+                    isEnabled: isEnabled,
+                    showsHighlight: onUnpinHover == nil,
+                    onHover: onUnpinHover.map { handler in
+                        { location, height in handler(location.y >= height / 2) }
+                    },
+                    onExit: onUnpinExit,
+                    onDrop: onUnpinDrop
+                ))
+        } else {
+            dragSource(content)
+        }
     }
 }
 
-/// The header remains a destination while the pinned section is collapsed.
+/// Drop delegate shared by the pinned shelf, pinned tiles, placeholders, and unpin zones.
+/// Uses `.onDrop` with `DropProposal(operation: .move)` because AppKit drag
+/// sessions started by `SidebarRowDragSourceView` advertise `.move` only,
+/// which SwiftUI's `.dropDestination` (`.copy`) rejects on macOS (LAYOUT-2.322).
+struct WorktreeMoveDropDelegate: DropDelegate {
+    private static let log = Logger(subsystem: "com.graftty.app", category: "sidebar-drag")
+    let isEnabled: Bool
+    let acceptsActiveDrag: @MainActor (ActiveWorktreeDrag.Info?) -> Bool
+    @Binding var isTargeted: Bool
+    let onHover: (@MainActor (CGPoint) -> Void)?
+    let onExit: (@MainActor () -> Void)?
+    let onDrop: @MainActor (WorktreeRowDrop, CGPoint) -> Void
+
+    private func isValid(_ info: DropInfo) -> Bool {
+        guard isEnabled, info.hasItemsConforming(to: WorktreeRowDrop.contentTypes) else { return false }
+        return MainActor.assumeIsolated { acceptsActiveDrag(ActiveWorktreeDrag.shared.current) }
+    }
+
+    func validateDrop(info: DropInfo) -> Bool { isValid(info) }
+
+    func dropEntered(info: DropInfo) {
+        let valid = isValid(info)
+        isTargeted = valid
+        if valid {
+            MainActor.assumeIsolated { onHover?(info.location) }
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard isValid(info) else {
+            isTargeted = false
+            MainActor.assumeIsolated { onExit?() }
+            return DropProposal(operation: .forbidden)
+        }
+        isTargeted = true
+        MainActor.assumeIsolated { onHover?(info.location) }
+        return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        isTargeted = false
+        MainActor.assumeIsolated { onExit?() }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        isTargeted = false
+        guard isValid(info),
+              let provider = info.itemProviders(for: WorktreeRowDrop.contentTypes).first else { return false }
+        let location = info.location
+        _ = provider.loadTransferable(type: WorktreeRowDrop.self) { result in
+            Task { @MainActor in
+                switch result {
+                case .success(let payload):
+                    onDrop(payload, location)
+                case .failure(let error):
+                    Self.log.error("loadTransferable failed: \(String(describing: error), privacy: .public)")
+                }
+            }
+        }
+        return true
+    }
+}
+
+/// Drop target for the pinned tile shelf itself: accepts both temporary worktrees
+/// (to pin) and pinned tiles (to keep the live shelf preview steady across gaps)
+/// (LAYOUT-2.113, LAYOUT-2.322, LAYOUT-2.324).
 struct PinnedWorktreeDropTarget: ViewModifier {
-    let repoID: UUID
-    @Binding var appState: AppState
+    let projectID: String?
     var isEnabled: Bool
+    var onHover: (@MainActor () -> Void)? = nil
+    var onExit: (@MainActor () -> Void)? = nil
+    let onDrop: @MainActor (WorktreeRowDrop) -> Bool
     @State private var isTargeted = false
 
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: PinnedTileShelf.cornerRadius, style: .continuous)
         content
-            .background(isTargeted && isEnabled ? Color.accentColor.opacity(0.15) : .clear,
-                        in: RoundedRectangle(cornerRadius: 4))
-            .dropDestination(for: TransferableWorktreeMove.self) { payloads, _ in
-                guard isEnabled, payloads.count == 1, let payload = payloads.first else { return false }
-                return WorktreeDropReorder.pin(payload, repoID: repoID, to: &appState)
-            } isTargeted: { isTargeted = $0 }
+            .overlay {
+                if isEnabled && isTargeted {
+                    shape
+                        .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onDrop(of: WorktreeRowDrop.contentTypes, delegate: WorktreeMoveDropDelegate(
+                isEnabled: isEnabled,
+                acceptsActiveDrag: { active in
+                    guard let active else { return true }
+                    return projectID == nil || active.projectID == projectID
+                },
+                isTargeted: $isTargeted,
+                onHover: onHover.map { handler in { _ in handler() } },
+                onExit: onExit,
+                onDrop: { drop, _ in _ = onDrop(drop) }
+            ))
+    }
+}
+
+/// Drop target for the temporary worktree section and its rows: opens room for
+/// a dragged pinned linked worktree and unpins it on drop (LAYOUT-2.321, LAYOUT-2.324).
+struct UnpinWorktreeDropTarget: ViewModifier {
+    let projectID: String?
+    var isEnabled: Bool
+    var showsHighlight: Bool = false
+    var cornerRadius: CGFloat = 8
+    var onHover: (@MainActor (CGPoint, CGFloat) -> Void)? = nil
+    var onExit: (@MainActor () -> Void)? = nil
+    let onDrop: @MainActor (WorktreeRowDrop) -> Bool
+    @State private var height: CGFloat = 42
+    @State private var isTargeted = false
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            .overlay {
+                if isEnabled && isTargeted && showsHighlight {
+                    shape
+                        .fill(Color.accentColor.opacity(0.08))
+                        .overlay { shape.strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1.5) }
+                        .padding(2)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onDrop(of: WorktreeRowDrop.contentTypes, delegate: WorktreeMoveDropDelegate(
+                isEnabled: isEnabled,
+                acceptsActiveDrag: { active in
+                    guard let active else { return true }
+                    return active.isPinned && (projectID == nil || active.projectID == projectID)
+                },
+                isTargeted: $isTargeted,
+                onHover: onHover.map { handler in { location in handler(location, height) } },
+                onExit: onExit,
+                onDrop: { drop, _ in _ = onDrop(drop) }
+            ))
     }
 }
 
@@ -255,12 +426,20 @@ extension View {
         worktreeID: WorktreeEntry.ID,
         appState: Binding<AppState>,
         isEnabled: Bool = true,
+        dragProjectID: String? = nil,
+        dragRowID: String? = nil,
         onSelect: @escaping () -> Void,
-        onDrop: ((WorktreeRowDrop, WorktreeDropPlacement) -> Bool)? = nil
+        onDrop: ((WorktreeRowDrop, WorktreeDropPlacement) -> Bool)? = nil,
+        onUnpinHover: (@MainActor (Bool) -> Void)? = nil,
+        onUnpinExit: (@MainActor () -> Void)? = nil,
+        onUnpinDrop: (@MainActor (WorktreeRowDrop) -> Bool)? = nil
     ) -> some View {
         modifier(WorktreeReorderTarget(
             repoID: repoID, worktreeID: worktreeID,
-            appState: appState, isEnabled: isEnabled, onSelect: onSelect, onDrop: onDrop
+            appState: appState, isEnabled: isEnabled,
+            dragProjectID: dragProjectID, dragRowID: dragRowID,
+            onSelect: onSelect, onDrop: onDrop,
+            onUnpinHover: onUnpinHover, onUnpinExit: onUnpinExit, onUnpinDrop: onUnpinDrop
         ))
     }
 }

@@ -11,8 +11,12 @@
    browse all running panes, including worktrees without pending questions.
 
 The terminal shows actual rendered text and the last 200 lines of history,
-up to 24 KB. Output refreshes every three seconds after the previous request
-finishes while the terminal page is active. Scroll with the Digital Crown.
+up to 24 KB. Changing output refreshes three seconds after each request
+finishes. After two unchanged reads the delay grows to six seconds. A failed
+read waits twelve seconds before retrying. Automatic reads stop when the page
+is inactive, the display dims, or the phone is unreachable. Direct access
+loads one snapshot when the terminal opens. Use **Refresh now** to read it
+again. Scroll with the Digital Crown.
 Open the terminal's options to change the font size, turn line wrapping or
 follow-output mode off, pause updates, or refresh once. Pausing and turning off
 follow-output mode lets you read earlier output without jumping to the bottom.
@@ -22,7 +26,11 @@ It does not send keystrokes or take display control. Terminal colors and cursor
 animation are not carried in the text view. Update Graftty on the host Mac as
 well as the iPhone and watch to use the terminal-reading API.
 
-Use **Refresh** to fetch current requests. The Watch prefers the iPhone when reachable. Pane title changes alone are not pushed to the watch; a refresh brings current titles. If a Mac is
+Use **Refresh** to fetch current requests. The Watch prefers a reachable
+iPhone. A quick wrist raise within 15 seconds of a successful inbox refresh
+reuses that result. Incoming questions, manual refreshes and replies bypass
+this delay. Pane title changes alone are not pushed to the Watch. A refresh
+brings current titles. If a Mac is
 unavailable, its last known requests stay visible and the watch names the
 unavailable Mac. Answers are checked against a fresh host snapshot and the
 original question. A changed or cleared question cannot receive the old reply.
@@ -31,6 +39,9 @@ Permission prompts and their terminal context are visible, but answering a
 harness permission prompt requires the terminal on iPhone or Mac. Phone mode requires a reachable paired iPhone. For Wi-Fi or cellular without the phone, set up direct access below.
 Background updates depend on iOS and WatchConnectivity delivery, so they are
 not a continuous feed while the iPhone app is suspended.
+
+See [Watch activity and battery checks](WATCH-ENERGY.md) for the measured
+request counts and a comparison plan for a physical Watch.
 
 ## Build and inspect the watch app
 

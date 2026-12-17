@@ -11,6 +11,18 @@ struct WatchDirectTests {
               title: "Test", question: "Go?", context: nil, options: [], target: .init(paneID: "pane", occurrence: Data([42])), timestamp: nil)
     }
 
+    @Test("@spec WATCH-5.14: While the iPhone is unreachable and direct access is available, the active undimmed Watch shall allow inbox updates and one terminal snapshot without automatic terminal polling.")
+    func directActivity() {
+        let direct = WatchActivity(active: true, dimmed: false, reachable: false, direct: true)
+        #expect(direct.allowsUpdates && !direct.pollsTerminal)
+        let phone = WatchActivity(active: true, dimmed: false, reachable: true, direct: true)
+        #expect(phone != direct && phone.pollsTerminal)
+        for (active, dimmed) in [(true, true), (false, false)] {
+            let idle = WatchActivity(active: active, dimmed: dimmed, reachable: false, direct: true)
+            #expect(!idle.allowsUpdates && !idle.pollsTerminal)
+        }
+    }
+
     @Test("@spec WATCH-5.10: When using a gateway, the Watch shall send only opaque route and grant identifiers with an encrypted request and accept only the matching encrypted response.")
     func gateway() throws {
         let relay = WatchGrant(hostID: route.hostID, endpoint: route.endpoint, relayed: true)

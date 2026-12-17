@@ -195,7 +195,8 @@ struct WorktreeDragSourceTests {
         ])
         let payload = TransferableWorktreeMove(repoID: repo.id, worktreeID: repo.worktrees[1].id)
         let writer = try #require(WorktreeDragPasteboardWriter(payload))
-        #expect(writer.writableTypes(for: .general) == [NSPasteboard.PasteboardType(TransferableWorktreeMove.contentType.identifier)])
+        #expect(writer.writableTypes(for: .general) == WorktreeDragPasteboardWriter.pasteboardTypes)
+        #expect(writer.writableTypes(for: .general).contains(NSPasteboard.PasteboardType(TransferableWorktreeMove.contentType.identifier)))
         let data = try #require(writer.pasteboardPropertyList(forType: WorktreeDragPasteboardWriter.pasteboardType) as? Data)
         #expect(writer.pasteboardPropertyList(forType: .string) == nil)
 
