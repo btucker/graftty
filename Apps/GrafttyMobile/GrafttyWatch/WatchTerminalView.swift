@@ -53,9 +53,10 @@ struct WatchTerminalView: View {
         _model = State(initialValue: WatchTerminalModel(target: target))
     }
 
-    private var updatesActive: Bool {
-        let activity = WatchActivity(active: scenePhase == .active, dimmed: dimmed, reachable: connection.isReachable)
-        return activity.allowsUpdates && connection.inbox.snapshot.isEnabled && !paused && !showsOptions
+    private var activity: WatchActivity {
+        let active = scenePhase == .active && connection.inbox.snapshot.isEnabled && !paused
+        return WatchActivity(active: active && (!showsOptions || connection.prefersDirect),
+                             dimmed: dimmed, reachable: connection.isReachable, direct: connection.hasDirectAccess)
     }
     private var displayFontSize: Double { fontSize.isFinite ? min(14, max(6, fontSize)) : 9 }
 
@@ -80,7 +81,8 @@ struct WatchTerminalView: View {
                     }
                     HStack {
                         Image(systemName: paused ? "pause.circle" : "arrow.triangle.2.circlepath")
-                        Text(paused ? "Paused" : connection.isReachable ? "Auto-refresh" : "Waiting for iPhone")
+                        Text(paused ? "Paused" : connection.isReachable ? "Auto-refresh" :
+                                connection.prefersDirect ? "Snapshot" : "Waiting for iPhone")
                         Spacer(minLength: 2)
                         Text("Read-only")
                     }
@@ -116,15 +118,16 @@ struct WatchTerminalView: View {
                 Button("Refresh now") {
                     showsOptions = false
                     // Dismissing options restarts the loop with an immediate read.
-                    if !updatesActive { Task { await model.refresh(using: connection.send) } }
+                    if !activity.pollsTerminal { Task { await model.refresh(using: connection.send) } }
                 }
                 Button("Done") { showsOptions = false }
             }
         }
-        .task(id: updatesActive) {
-            guard updatesActive else { model.stop(); return }
+        .task(id: activity) {
+            guard activity.allowsUpdates else { model.stop(); return }
             while !Task.isCancelled {
-                await model.refresh(using: connection.send)
+                await model.refreshWhenIdle(using: connection.send)
+                guard activity.pollsTerminal, connection.isReachable else { return }
                 do { try await Task.sleep(for: model.refreshDelay) } catch { return }
             }
         }

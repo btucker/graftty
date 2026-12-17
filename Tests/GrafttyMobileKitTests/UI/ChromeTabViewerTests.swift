@@ -111,34 +111,21 @@ struct ChromeTabViewerRenderingTests {
         let fixture = try makeFixture(viewer)
         defer { close(fixture) }
 
-        func picker() -> UISegmentedControl? {
-            descendants(of: fixture.host.view).compactMap { $0 as? UISegmentedControl }.first
-        }
-        func waitForRender(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-            let deadline = ContinuousClock.now + .seconds(5)
-            fixture.host.view.layoutIfNeeded()
-            while !condition(), ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(20))
-                fixture.host.view.layoutIfNeeded()
-            }
-            try #require(condition(), "Browser view did not reach the expected state", sourceLocation: sourceLocation)
-        }
-
         // The inactive viewer suspends on mount and discards its cached frame.
-        try await waitForRender { model.image == nil && picker() == nil }
+        try await waitForRender(in: fixture) { model.image == nil && modePicker(in: fixture) == nil }
         model.initialLaunchError = "Earlier launch was ambiguous. Select an existing tab."
         model.image = frame
-        try await waitForRender { picker() != nil }
-        let modes = try #require(picker())
+        try await waitForRender(in: fixture) { modePicker(in: fixture) != nil }
+        let modes = try #require(modePicker(in: fixture))
         #expect(modes.numberOfSegments == 2 && modes.selectedSegmentIndex == 1)
         #expect(modes.titleForSegment(at: 0) == "Local" && modes.titleForSegment(at: 1) == "Remote")
         #expect(!descendants(of: fixture.host.view).contains { $0.accessibilityLabel == "Try Local" })
         model.error = "Remote browser failed."
-        try await waitForRender { picker() == nil }
+        try await waitForRender(in: fixture) { modePicker(in: fixture) == nil }
         model.error = nil
-        try await waitForRender { picker() != nil }
+        try await waitForRender(in: fixture) { modePicker(in: fixture) != nil }
         model.state.tabs[0].url = "about:blank"
-        try await waitForRender { picker() == nil }
+        try await waitForRender(in: fixture) { modePicker(in: fixture) == nil }
     }
 
     @Test("@spec CHROME-2.10: When the user explicitly chooses Local in the remote browser, the application shall request local presentation once without choosing Local automatically when the remote view appears.")
@@ -152,15 +139,17 @@ struct ChromeTabViewerRenderingTests {
         let viewer = ChromeTabViewer(target: "pane", connectionProvider: { nil }, initialLaunch: launch,
                                      onChooseLocal: { requests.append($0) }, model: model, driverProvider: { driver })
         let fixture = try makeFixture(viewer, scenePhase: .active)
-        defer { close(fixture) }
-        let frameDeadline = ContinuousClock.now + .seconds(3)
-        while model.image == nil, ContinuousClock.now < frameDeadline { try await Task.sleep(for: .milliseconds(20)) }
-        try #require(model.image != nil)
-        fixture.host.view.layoutIfNeeded()
+        defer { model.close(); close(fixture) }
+        // Listing, launching and resizing can each replace the frame. Wait for
+        // the acknowledged launch and its enabled control in the mounted view.
+        try await waitForRender(in: fixture) {
+            launch.action == .select(tabID: "page") && model.image != nil
+                && !model.busy && modePicker(in: fixture)?.isEnabled == true
+        }
         let current = URL(string: "https://example.com/sign-in")!
         #expect(requests.isEmpty)
-        let modes = try #require(descendants(of: fixture.host.view).compactMap { $0 as? UISegmentedControl }.first)
-        #expect(modes.isEnabled)
+        let modes = try #require(modePicker(in: fixture))
+        #expect(modes.selectedSegmentIndex == 1)
         modes.selectedSegmentIndex = 0
         modes.sendActions(for: .valueChanged)
         let deadline = ContinuousClock.now + .seconds(2)
@@ -267,6 +256,21 @@ struct ChromeTabViewerRenderingTests {
     }
 
     private typealias Fixture = (window: UIWindow, host: UIHostingController<AnyView>, previous: UIWindow?)
+
+    private func modePicker(in fixture: Fixture) -> UISegmentedControl? {
+        descendants(of: fixture.host.view).compactMap { $0 as? UISegmentedControl }.first
+    }
+
+    private func waitForRender(in fixture: Fixture, sourceLocation: SourceLocation = #_sourceLocation,
+                               _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        fixture.host.view.layoutIfNeeded()
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+            fixture.host.view.layoutIfNeeded()
+        }
+        try #require(condition(), "Browser view did not reach the expected state", sourceLocation: sourceLocation)
+    }
 
     private func makeFixture(_ viewer: ChromeTabViewer, width: Double? = nil,
                              scenePhase: ScenePhase = .inactive) throws -> Fixture {

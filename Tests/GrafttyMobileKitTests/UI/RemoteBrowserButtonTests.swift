@@ -509,19 +509,25 @@ struct RemoteBrowserButtonTests {
         try await waitUntil { !sheet.isBeingPresented && sheet.view.window != nil }
         let controller = try #require(quickLook(in: sheet))
         let url = try #require(controller.dataSource?.previewController(controller, previewItemAt: 0).previewItemURL)
-        let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        // Exercise the real share sheet without asking the simulator's file
+        // provider extensions to resolve a temporary sandbox URL.
+        let image = try #require(UIImage(contentsOfFile: url.path))
+        let share = UIActivityViewController(activityItems: [image], applicationActivities: nil)
         share.modalPresentationStyle = .fullScreen
         share.popoverPresentationController?.sourceView = sheet.view
         sheet.present(share, animated: false)
-        try await waitUntil { share.view.window != nil }
+        try await waitUntil("mounted share sheet") {
+            !share.isBeingPresented && share.viewIfLoaded?.window != nil
+        }
         fixture.state.active = false
         try await Task.sleep(for: .milliseconds(500))
         #expect(Bool(fixture.host.presentedViewController === sheet))
         #expect(FileManager.default.fileExists(atPath: url.path))
         #expect(Bool(sheet.presentedViewController === share))
         share.dismiss(animated: false)
-        try await waitUntil { sheet.presentedViewController == nil }
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitUntil("uncovered preview") {
+            sheet.presentedViewController == nil && controller.viewIfLoaded?.window != nil
+        }
         #expect(Bool(fixture.host.presentedViewController === sheet), "Uncovering an already mounted image must not require an active scene")
         fixture.state.active = true
         try await Task.sleep(for: .milliseconds(500))

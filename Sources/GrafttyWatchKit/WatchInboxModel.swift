@@ -4,8 +4,13 @@ import Observation
 public struct WatchActivity: Equatable, Sendable {
     public let allowsUpdates: Bool
 
-    public init(active: Bool, dimmed: Bool, reachable: Bool) {
-        allowsUpdates = active && !dimmed && reachable
+    /// Include the transport in SwiftUI task identity so reconnecting the
+    /// phone restarts its adaptive loop after a one-shot direct read.
+    public let pollsTerminal: Bool
+
+    public init(active: Bool, dimmed: Bool, reachable: Bool, direct: Bool = false) {
+        allowsUpdates = active && !dimmed && (reachable || direct)
+        pollsTerminal = allowsUpdates && reachable
     }
 }
 
