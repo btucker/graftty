@@ -6404,7 +6404,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.209** While an Antigravity planner step is generating, the application shall show its text as an incomplete agent row and complete it when the step is done.
 
-**AGENT-6.210** When an Antigravity step waits on a permission, the application shall open a request that Chat can answer; other interaction kinds open requests that only the terminal can answer.
+**AGENT-6.210** When an Antigravity step waits on a permission or supported question, the application shall let Chat answer it and direct other interaction kinds to the terminal.
 
 **AGENT-6.211** When an Antigravity update carries step types or fields the application does not know, the application shall ignore them and keep the rows it knows.
 
@@ -6444,7 +6444,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.229** When the Claude process exits, the application shall end Chat with The agent exited; when its session file names another conversation, the application shall end Chat as switched conversations.
 
-**AGENT-6.230** While a Claude tab waits on a permission its hook registered, Chat shall show it as answerable with accept and decline only; without a registration, the last unanswered tool call shall show as answerable only in the terminal.
+**AGENT-6.230** While a Claude tab waits on an ordinary tool permission its hook registered, Chat shall show it as answerable with accept and decline only; without a registration, the last unanswered tool call shall show as answerable only in the terminal.
 
 **AGENT-6.231** While a Claude tab is idle and a viewer that mirrors drafts is open, Chat shall mirror the terminal's draft, and an unreadable or pasted-content box shall mirror as no draft.
 
@@ -6456,7 +6456,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.235** When Claude's session leaves its permission dialog, or goes idle, before Chat decides, the Chat permission hook shall withdraw the request and exit with no output.
 
-**AGENT-6.236** When Claude asks permission for AskUserQuestion or ExitPlanMode, the Chat permission hook shall leave the prompt to the terminal.
+**AGENT-6.236** When Claude requests a plan review or supplies malformed questions, the Chat permission hook shall leave the prompt to the terminal.
 
 **AGENT-6.237** When the user runs a slash command or shell-mode command in a Claude terminal, Chat shall show it as a notice and skip its output rows.
 
@@ -6487,6 +6487,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.250** When a new worktree’s Codex process exits with status 1 before binding a conversation, the host shall retain the diagnostic and wait for an explicit restart before retrying the initial task.
 
 **AGENT-6.251** While another agent has taken over a failed primary’s worktree, the host shall refuse to retry the failed task and preserve both sessions.
+
+**AGENT-6.252** When Codex requests user input, Chat shall present the questions and return one complete set of answers keyed by question ID to the pending request.
+
+**AGENT-6.253** When Claude registers AskUserQuestion, Chat shall return selected labels and written answers with the original tool input through the requesting hook only.
+
+**AGENT-6.254** While a stopped turn asks for input, Chat shall show the Needs Attention question and shared draft only in the asking pane and defer to any live provider prompt.
+
+**AGENT-6.255** While Chat and the Needs Attention agent card show the same provider request, they shall share choices and typed replies, require every answer before sending, and keep subsequent requests separate.
+
+**AGENT-6.256** When a viewer answers Antigravity questions in Chat, the application shall send the selected option IDs and write-ins to the waiting step in question order.
+
+**AGENT-6.257** When Antigravity invokes ask_question, the application shall raise Needs Attention for the conversation and clear it when the tool finishes.
+
+**AGENT-6.258** While a Needs Attention card follows provider requests, the host shall send request changes and the end of the session without sending transcript rows or terminal drafts.
 
 ## CLI — CLI
 
@@ -6748,7 +6762,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-61.x
 
-**CONTEXT-61** While an agent has stopped with a question, Context on Mac and mobile shall end with the question under a Waiting for you label, one row per reported option showing its cost and marking the suggested one, the reason inline before the choices, and an editable reply below them, and shall offer only Answer in the agent's terminal for a prompt the harness owns or when the host cannot be answered from here.
+**CONTEXT-61** While an agent has stopped with a question, Context on Mac and mobile shall end with the question under a Waiting for you label, one row per reported option showing its cost and marking the suggested one, the reason inline before the choices, and an editable reply below them, and shall offer only Answer in the agent's terminal for a harness prompt without a live Chat question or when the host cannot be answered from here.
 
 ### CONTEXT-62.x
 

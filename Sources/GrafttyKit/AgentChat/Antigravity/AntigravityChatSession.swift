@@ -18,6 +18,8 @@ actor AntigravityChatSession: AgentChatBackend {
     private var rows: [Int: AgentChatItem] = [:]
     /// Open requests by ID, with the step that answers them.
     private var requests: [String: (request: AgentChatPendingRequest, stepIndex: Int, trajectoryID: String)] = [:]
+    /// A repeated WAITING update can arrive before the server publishes the settled step.
+    private var answering = Set<String>()
     /// Stream messages that arrived before the history loaded.
     private var early: [Data]? = []
     private var streamTask: Task<Void, Never>?
@@ -71,7 +73,7 @@ actor AntigravityChatSession: AgentChatBackend {
     func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult {
         if let earlier = feed.rememberedResult(for: submission.submissionID) { return earlier }
         guard !feed.isEnded else { return .rejected(.ended) }
-        guard !isAdmitting, feed.snapshot.turnState == .idle else { return .rejected(.busy) }
+        guard !isAdmitting, feed.snapshot.canStartTurn else { return .rejected(.busy) }
         isAdmitting = true
         defer { isAdmitting = false }
         let result: AgentChatSubmissionResult
@@ -96,21 +98,21 @@ actor AntigravityChatSession: AgentChatBackend {
     }
 
     func answer(requestID: String, decision: AgentChatDecision) async -> Bool {
-        guard !feed.isEnded, let open = requests[requestID], open.request.canAnswerInChat else { return false }
-        // A second answer for the same step is refused while this one is in flight.
-        requests[requestID] = nil
+        guard !feed.isEnded, let open = requests[requestID], open.request.allows(decision),
+              let step = steps[open.stepIndex],
+              let interaction = Decoder.interaction(stepIndex: open.stepIndex, trajectoryID: open.trajectoryID,
+                                                    decision: decision, step: step),
+              answering.insert(requestID).inserted else { return false }
         do {
             _ = try await rpc.call("HandleCascadeUserInteraction", [
                 "cascadeId": conversationID,
-                "interaction": Decoder.interaction(
-                    stepIndex: open.stepIndex, trajectoryID: open.trajectoryID, decision: decision
-                ),
+                "interaction": interaction,
             ])
         } catch {
-            if !feed.isEnded, steps[open.stepIndex].map(Decoder.isWaiting) == true { requests[requestID] = open }
+            answering.remove(requestID)
             return false
         }
-        feed.emit(.requestResolved(id: requestID))
+        if requests[requestID] != nil { feed.emit(.requestResolved(id: requestID)) }
         return true
     }
 
@@ -133,7 +135,23 @@ actor AntigravityChatSession: AgentChatBackend {
 
     private func apply(_ message: Data) {
         let update = Decoder.streamUpdate(message)
-        if let id = update.trajectoryID { trajectoryID = id }
+        if let id = update.trajectoryID, id != trajectoryID {
+            // Step indices are local to a trajectory. Never apply an answer
+            // from the previous one to a new step at the same index.
+            let firstID = trajectoryID == nil
+            trajectoryID = id
+            for request in feed.snapshot.requests { feed.emit(.requestResolved(id: request.id)) }
+            requests.removeAll()
+            answering.removeAll()
+            if firstID {
+                // A history reply can omit the trajectory ID. Rebind its
+                // pending steps when the stream supplies the real ID.
+                apply(steps.filter { Decoder.isWaiting($0.value) }.map { ($0.key, $0.value) })
+            } else {
+                steps.removeAll()
+                rows.removeAll()
+            }
+        }
         if let status = update.runStatus { runStatus = status }
         apply(update.steps)
     }
@@ -160,13 +178,16 @@ actor AntigravityChatSession: AgentChatBackend {
             }
             let id = Decoder.itemID(trajectoryID: trajectory, index: index)
             if let request = Decoder.request(step: step, index: index, trajectoryID: trajectory) {
+                if answering.contains(id) { continue }
                 if requests[id]?.request != request, !feed.snapshot.requests.contains(request) {
                     feed.emit(.requestOpened(request))
                 }
                 requests[id] = (request, index, trajectory)
-            } else if feed.snapshot.requests.contains(where: { $0.id == id }) {
-                requests[id] = nil
-                feed.emit(.requestResolved(id: id))
+            } else if requests.removeValue(forKey: id) != nil {
+                answering.remove(id)
+                if feed.snapshot.requests.contains(where: { $0.id == id }) {
+                    feed.emit(.requestResolved(id: id))
+                }
             }
         }
     }

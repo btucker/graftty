@@ -96,11 +96,62 @@ enum AntigravityChatDecoder {
         }
     }
 
-    /// The decision a `WAITING` step asks for. Only `permission` has been
-    /// answered over RPC; other kinds stay with the terminal.
+    /// Antigravity addresses questions by position and choices by opaque ID.
+    /// Keep the original entries on the host so the reply can echo each one.
+    struct QuestionBatch {
+        let questions: [AgentChatQuestion]
+        private let entries: [[String: Any]]
+        private let optionIDs: [[String: String]]
+
+        init?(_ step: Step) {
+            guard let interaction = step["requestedInteraction"] as? Step,
+                  let ask = interaction["askQuestion"] as? Step,
+                  let entries = ask["questions"] as? [Step], !entries.isEmpty else { return nil }
+            var questions: [AgentChatQuestion] = []
+            var optionIDs: [[String: String]] = []
+            for (index, entry) in entries.enumerated() {
+                guard let text = entry["question"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      entry["isSecret"] as? Bool != true,
+                      entry["isMultiSelect"] == nil || entry["isMultiSelect"] is Bool,
+                      let options = (entry["options"] ?? [Step]()) as? [Step] else { return nil }
+                var ids: [String: String] = [:]
+                var choices: [AgentChatQuestion.Option] = []
+                for option in options {
+                    guard let id = option["id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          let label = option["text"] as? String, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          ids[label] == nil, !ids.values.contains(id) else { return nil }
+                    ids[label] = id
+                    choices.append(.init(label: label))
+                }
+                questions.append(.init(id: String(index), text: text, options: choices,
+                                       multiSelect: entry["isMultiSelect"] as? Bool == true))
+                optionIDs.append(ids)
+            }
+            self.entries = entries
+            self.questions = questions
+            self.optionIDs = optionIDs
+        }
+
+        func responses(_ answers: [String: [String]]) -> [Step] {
+            questions.enumerated().map { index, question in
+                let values = answers[question.id] ?? []
+                let ids = optionIDs[index]
+                var response = entries[index]
+                response["selectedOptionIds"] = values.compactMap { ids[$0] }
+                response["writeInResponse"] = values.first { ids[$0] == nil }
+                response["skipped"] = nil
+                return response
+            }
+        }
+    }
+
+    /// The decision a `WAITING` step asks for.
     static func request(step: Step, index: Int, trajectoryID: String) -> AgentChatPendingRequest? {
         guard isWaiting(step), let interaction = step["requestedInteraction"] as? [String: Any] else { return nil }
         let id = itemID(trajectoryID: trajectoryID, index: index)
+        if let batch = QuestionBatch(step) {
+            return AgentChatPendingRequest(id: id, questions: batch.questions)
+        }
         if let permission = interaction["permission"] as? [String: Any] {
             let resource = permission["resource"] as? [String: Any] ?? [:]
             let target = resource["target"] as? String
@@ -139,13 +190,20 @@ enum AntigravityChatDecoder {
     }
 
     /// The `interaction` of a `HandleCascadeUserInteraction` request.
-    static func interaction(stepIndex: Int, trajectoryID: String, decision: AgentChatDecision) -> [String: Any] {
-        let permission: [String: Any] = switch decision {
-        case .accept: ["allow": true, "scope": "PERMISSION_SCOPE_ONCE"]
-        case .acceptForSession: ["allow": true, "scope": "PERMISSION_SCOPE_CONVERSATION"]
-        case .decline, .cancel: ["allow": false, "scope": "PERMISSION_SCOPE_ONCE"]
+    static func interaction(stepIndex: Int, trajectoryID: String, decision: AgentChatDecision,
+                            step: Step) -> [String: Any]? {
+        var interaction: Step = ["trajectoryId": trajectoryID, "stepIndex": stepIndex]
+        switch decision {
+        case .accept, .acceptForSession, .decline, .cancel:
+            interaction["permission"] = [
+                "allow": decision == .accept || decision == .acceptForSession,
+                "scope": decision == .acceptForSession ? "PERMISSION_SCOPE_CONVERSATION" : "PERMISSION_SCOPE_ONCE",
+            ] as Step
+        case .answers(let answers):
+            guard let batch = QuestionBatch(step), AgentChatQuestion.accepts(answers, for: batch.questions) else { return nil }
+            interaction["askQuestion"] = ["responses": batch.responses(answers)]
         }
-        return ["trajectoryId": trajectoryID, "stepIndex": stepIndex, "permission": permission]
+        return interaction
     }
 
     static func isWaiting(_ step: Step) -> Bool {

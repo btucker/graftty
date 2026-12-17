@@ -139,7 +139,9 @@ A notice needs review or acknowledgement, with no answer controls:
 Reserve notices for reviewable outcomes, important failures, and handoffs.
 They stay unread until acknowledged, even if you continue working. Routine
 progress and test results belong in `now`. A finished turn alone does not
-request attention. Provider-owned prompts stay in the terminal.
+request attention. Do not repeat a live provider question as an attention ask.
+Graftty shows supported questions in Chat and Needs Attention and leaves
+other prompts in the terminal.
 
 Context updates, reads, and legacy reports use a private file handoff and need
 no control-socket permission. Both Context and Needs attention use retained

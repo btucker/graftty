@@ -63,7 +63,7 @@ public final class AgentChatModel {
     }
 
     public var canSend: Bool {
-        guard let snapshot, snapshot.endedReason == nil, snapshot.turnState == .idle, !isSending else { return false }
+        guard snapshot?.canStartTurn == true, !isSending else { return false }
         return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -249,6 +249,14 @@ public final class AgentChatModel {
         // The terminal's box was emptied to send. The mirror may not show
         // that yet, so rebase without following it.
         mirroredBase = nil
+    }
+
+    func answer(_ form: AgentQuestionForm) async {
+        guard let snapshot, let connection, snapshot.endedReason == nil,
+              snapshot.requests.contains(form.request), form.matches(form.request, in: snapshot) else { return }
+        await form.send { decision in
+            await connection.answer(snapshot.binding, form.request.id, decision)
+        }
     }
 
     public func answer(_ request: AgentChatPendingRequest, _ decision: AgentChatDecision) async {

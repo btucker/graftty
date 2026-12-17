@@ -27,6 +27,11 @@ struct AntigravityHook {
             } else {
                 firstInvocation = true
             }
+        case .preToolUse, .postToolUse:
+            guard AgentHookAttentionClassifier.isAntigravityQuestion(payload),
+                  (payload["rootConversationId"] as? String ?? sessionID) == sessionID,
+                  (payload["parentConversationId"] as? String ?? "").isEmpty else { return nil }
+            firstInvocation = false
         case .stop:
             // Protojson omits `fullyIdle: false`; require at least one Stop-specific field.
             guard payload["fullyIdle"] is Bool
