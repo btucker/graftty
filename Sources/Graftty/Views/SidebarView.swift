@@ -176,7 +176,7 @@ struct SidebarView: View {
             let routes = SidebarPromotedRows(promoted: promoted, sources: sources)
             let live = inputs.local + promoted
             let list = SidebarListProjection(merged: makeMerged(local: inputs.local), live: live,
-                activityItems: SidebarProjection.activity(live).filter(\.isBusy), placementRow: routes.placementRow,
+                activityItems: SidebarProjection.activity(live, activeOnly: true).filter(\.isBusy), placementRow: routes.placementRow,
                 context: navigation.contextBuilder())
             return Projection(list: list, localByProject: Dictionary(grouping: inputs.local, by: SidebarProjection.projectID),
                 routes: routes)
@@ -1496,7 +1496,13 @@ struct SidebarView: View {
 
     private func unmountedBranches(on parent: MergedWorktreeRow) async -> [String]? {
         guard let id = parent.row.repositoryID else { return nil }
-        if parent.hostID == owner.deviceID, let repo = appState.repos.first(where: { $0.path == id }) {
+        if parent.hostID == owner.deviceID {
+            if remoteBranchStore.branchesByRepo[id] == nil {
+                await withCheckedContinuation { continuation in
+                    remoteBranchStore.refresh(repoPath: id) { continuation.resume() }
+                }
+            }
+            guard let repo = appState.repos.first(where: { $0.path == id }) else { return nil }
             return currentBranchEntries(forRepo: repo).filter { $0.source == .local && $0.mountedWorktreePath == nil }.map(\.name)
         }
         guard let mac = remoteMacsModel.remoteMac(delivering: parent.row),
@@ -2017,8 +2023,7 @@ struct SidebarView: View {
             for action in WorktreeQueueAction.menu(for: worktree.queue) {
                 menu.addItem(ClosureMenuItem(title: action.title) {
                     do {
-                        guard appState.worktree(forPath: worktree.path)?.id == worktree.id else { throw QueueChangeError.stale }
-                        try appState.applyMenuAction(action, path: worktree.path, repository: repo.path)
+                        try appState.applyMenuAction(action, path: worktree.path, repository: repo.path, entryID: worktree.id)
                         GrafttyApp.persistAppState(appState)
                     } catch { navigationError = error.localizedDescription }
                 })

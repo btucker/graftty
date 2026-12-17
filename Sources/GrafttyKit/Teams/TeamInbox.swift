@@ -269,6 +269,22 @@ public final class TeamInbox {
         return message
     }
 
+    /// A recurring check can be sent again once read. A manual resume is
+    /// one-shot even if the host exits between appending and saving its state.
+    func appendWorktreeCheck(teamID: String, teamName: String, repoPath: String,
+                             to: TeamInboxEndpoint, blocker: UUID, resume: Bool, body: String) throws {
+        try withWorktreeWatermarkLock(teamID: teamID, worktree: to.worktree) {
+            let kind = resume ? "worktree_resume" : "worktree_check"
+            let key = blocker.uuidString
+            let candidates = try resume ? messages(teamID: teamID)
+                : worktreePendingMessages(teamID: teamID, recipientWorktree: to.worktree)
+            guard !candidates.contains(where: { $0.kind == kind && $0.batchID == key && $0.to.agentID == to.agentID }) else { return }
+            try append(TeamInboxMessage(id: idGenerator(), batchID: key, createdAt: now(),
+                team: teamName, repoPath: repoPath, from: .system(repoPath: repoPath), to: to,
+                priority: .normal, kind: kind, body: body), teamID: teamID)
+        }
+    }
+
     @discardableResult
     public func appendAgentCompletion(teamID: String, teamName: String, to: TeamInboxEndpoint,
                                       completionID: UUID, body: String) throws -> TeamInboxMessage {

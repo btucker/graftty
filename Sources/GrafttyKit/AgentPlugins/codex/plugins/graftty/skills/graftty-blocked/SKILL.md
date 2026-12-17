@@ -26,9 +26,9 @@ Read retained Context and run `graftty worktree blocked . --status`. Compare the
 Use the scheduled UUID in place of `$id`. If the host rejects the ID, stop without restarting the assignment.
 
 - Still blocked. Run `graftty worktree blocked . --id "$id" --checked "PR #482 is still open"`. The host records the check time. Stay quiet.
-- Verification failed. Run `graftty worktree blocked . --id "$id" --check-failed "Could not reach the forge"`. Preserve the last verified time. Retry transient failures on schedule. For a persistent access problem, end monitoring and ask for the decision needed to proceed.
+- Verification failed. Run `graftty worktree blocked . --id "$id" --check-failed "Could not reach the forge"`. Preserve the last verified time. Retry transient failures on schedule. For a persistent access problem, end monitoring with `graftty worktree unblocked . --id "$id"` and ask for the decision needed to proceed.
 - Condition met. Run `graftty worktree unblocked . --id "$id" --reason "PR #482 merged"`. On success, resume the saved step immediately in this session within the existing authorization. Skip routine approval and unblock notices.
-- Condition impossible, such as a PR closed without merging. End monitoring with `unblocked . --id "$id"`, explain the outcome, and ask how to proceed. Skip steps that require successful completion.
+- Condition impossible, such as a PR closed without merging. End monitoring with `graftty worktree unblocked . --id "$id"`, explain the outcome, and ask how to proceed. Skip steps that require successful completion.
 
 ## Manual changes
 

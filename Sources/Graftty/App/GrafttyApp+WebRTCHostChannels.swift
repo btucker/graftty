@@ -29,7 +29,7 @@ import GrafttyRemoteClient
         case .create(let repositoryID, _, _, _, _, _),
              .pullDefaultBranch(let repositoryID), .projectIcon(let repositoryID, _),
              .moveWorktree(let repositoryID, _, _, _), .setWorktreeOrder(let repositoryID, _),
-             .setWorktreeQueue(let repositoryID, _, _),
+             .setWorktreeQueue(let repositoryID, _, _, _),
              .setPinnedRank(let repositoryID, _, _), .setWorktreePinned(let repositoryID, _, _, _), .setProjectRank(let repositoryID, _, _):
             return repositoryID.hasPrefix("relay-repository-")
         case .addAgent(let worktreeID, _, _), .agentConversation(let worktreeID, _, _), .worktreeAgentCompletions(let worktreeID), .openResource(let worktreeID, _), .open(let worktreeID),
@@ -373,10 +373,10 @@ extension GrafttyApp {
                             ? .ok : .error(code: "invalid-rank", message: "This pinned agent is no longer available.", forceAllowed: false, shortStatus: nil)
                     }
                 }
-            case let .setWorktreeQueue(repositoryID, worktreeID, action):
+            case let .setWorktreeQueue(repositoryID, worktreeID, entryID, action):
                 return await MainActor.run {
                     do {
-                        try appStateBinding.wrappedValue.applyMenuAction(action, path: worktreeID, repository: repositoryID)
+                        try appStateBinding.wrappedValue.applyMenuAction(action, path: worktreeID, repository: repositoryID, entryID: entryID)
                         GrafttyApp.persistAppState(appStateBinding.wrappedValue)
                         return .ok
                     } catch {

@@ -84,7 +84,7 @@ struct WorktreeBlock: View {
         )
         .contextMenu {
             if !worktree.state.isInFlight {
-                if let onQueueChange, !worktree.isMainCheckout, worktree.state.hasOnDiskWorktree {
+                if let onQueueChange, !worktree.isMainCheckout, worktree.state.hasOnDiskWorktree, worktree.sidebar?.entryID != nil {
                     ForEach(WorktreeQueueAction.menu(for: worktree.sidebar?.queue), id: \.self) { action in
                         Button(action.title) { onQueueChange(action) }
                     }

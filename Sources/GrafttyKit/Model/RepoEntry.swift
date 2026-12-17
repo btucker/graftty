@@ -87,7 +87,15 @@ extension RepoEntry {
     public var unmountedDeletions: [DeletedWorktree]? {
         guard let deletedWorktrees else { return nil }
         let mounted = Set(worktrees.filter { $0.state.hasOnDiskWorktree || $0.state == .creating }.map(\.branch))
-        return deletedWorktrees.filter { !mounted.contains($0.branch) }
+        let occupied = Set(worktrees.compactMap {
+            SidebarWorktreeLabel.managedRelativeName(forPath: $0.path, inRepoAtPath: path)
+        })
+        return deletedWorktrees.compactMap { item in
+            guard !mounted.contains(item.branch) else { return nil }
+            let name = WorktreeNameSanitizer.restoreName(item.name, occupied: occupied)
+            if name == item.name { return item }
+            return DeletedWorktree(id: item.id, branch: item.branch, name: name, pr: item.pr, deletedAt: item.deletedAt)
+        }
     }
 
     /// Path of the on-disk worktree currently checked out at `branch`,

@@ -18,10 +18,26 @@ public struct WorktreeActivitySections: Sendable, Equatable {
     public var working: [MergedWorktreeRow] = []
     public var recent: [MergedWorktreeRow] = []
 
+    struct Mounts: Equatable {
+        var names: Set<String> = []
+        var branches: Set<String> = []
+    }
+
+    func mounts(for parent: MergedWorktreeRow) -> Mounts {
+        let groups = [pinned, needsYou, working, recent, blocked, archived]
+        var mounts = Mounts()
+        for item in groups.joined() where item.hostID == parent.hostID && item.row.repositoryID == parent.row.repositoryID {
+            guard !item.row.isMainCheckout, item.row.state != .stale else { continue }
+            mounts.names.insert(item.row.displayName)
+            if item.row.state.hasOnDiskWorktree { mounts.branches.insert(item.row.displayBranch) }
+        }
+        return mounts
+    }
+
     /// The part of these sections a pane of the sidebar shows.
     public func placed(in section: SidebarWorktreeSection) -> WorktreeActivitySections {
         var result = self
-        if section == .pinned { result.needsYou = []; result.working = []; result.recent = []; result.archived = []; result.blocked = []; result.deleted = [] }
+        if section == .pinned { return WorktreeActivitySections(pinned: pinned) }
         if section == .tasks { result.pinned = [] }
         return result
     }

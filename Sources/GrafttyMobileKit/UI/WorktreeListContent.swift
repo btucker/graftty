@@ -748,7 +748,7 @@ public struct WorktreeListContent: View {
 
     private static func workingAgents(in projection: SidebarListProjection) -> [WorkingAgent] {
         projection.live.filter { $0.state == .running }.flatMap { worktree -> [WorkingAgent] in
-            let items = SidebarProjection.activity([worktree]).filter(\.isBusy)
+            let items = SidebarProjection.activity([worktree], activeOnly: true).filter(\.isBusy)
             guard !items.isEmpty else { return [] }
             // A stop can arrive before pane liveness catches up. Other panes can still be busy.
             let stoppedPane = worktree.sidebar?.unseenAgentStop.flatMap { _ in
@@ -1497,7 +1497,7 @@ public struct WorktreeListContent: View {
             .onTapGesture(perform: open)
             .contextMenu {
                 if !wt.state.isInFlight {
-                    if row.availability == .reachable, !wt.isMainCheckout, wt.state.hasOnDiskWorktree {
+                    if row.availability == .reachable, !wt.isMainCheckout, wt.state.hasOnDiskWorktree, wt.sidebar?.entryID != nil {
                         ForEach(WorktreeQueueAction.menu(for: wt.sidebar?.queue), id: \.self) { action in
                             Button(action.title) { changeQueue(action, for: wt) }
                         }
@@ -1681,8 +1681,8 @@ public struct WorktreeListContent: View {
     }
 
     private func changeQueue(_ action: WorktreeQueueAction, for worktree: WorktreePanes) {
-        guard let repositoryID = worktree.repositoryID else { return }
-        sendQueueRequest(.setWorktreeQueue(repositoryID: repositoryID, worktreeID: worktree.path, action: action), for: worktree)
+        guard let repositoryID = worktree.repositoryID, let entryID = worktree.sidebar?.entryID else { return }
+        sendQueueRequest(.setWorktreeQueue(repositoryID: repositoryID, worktreeID: worktree.path, entryID: entryID, action: action), for: worktree)
     }
 
     private func sendQueueRequest(_ request: WorktreeManagementRequest, for worktree: WorktreePanes) {

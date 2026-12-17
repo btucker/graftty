@@ -19,6 +19,9 @@ struct WorktreeQueueSectionTests {
         #expect(result.needsYou.isEmpty && result.recent.isEmpty && result.working.isEmpty)
         #expect(result.archived.map(\.row.path) == ["/w/0"])
         #expect(result.blocked.map(\.row.path) == ["/w/1"])
+        #expect(SidebarProjection.activity(rows, activeOnly: true).isEmpty)
+        #expect(SidebarProjection.activity(rows).map(\.title) == ["Ask", "Ask"])
+        #expect(SidebarWaitingCounts.byProject(rows, context: { SidebarWorktreeContext(worktree: $0) }).isEmpty)
     }
 
     @Test("@spec GIT-4.25: When the user expands Archive below Blocked, the application shall offer overlapping filters for merged requests, open requests, local edits and deleted worktrees.")

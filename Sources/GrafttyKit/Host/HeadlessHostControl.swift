@@ -204,9 +204,9 @@ public extension HeadlessHostRuntime {
                     return .error(code: "invalid-rank", message: "This pinned agent is no longer available.", forceAllowed: false, shortStatus: nil)
                 }
                 try save()
-            case let .setWorktreeQueue(repo, path, action):
+            case let .setWorktreeQueue(repo, path, entryID, action):
                 var candidate = state
-                try candidate.applyMenuAction(action, path: path, repository: repo)
+                try candidate.applyMenuAction(action, path: path, repository: repo, entryID: entryID)
                 try candidate.save(to: configuration.stateDirectory)
                 state = candidate
             case .setWorktreePinned(let repo, let path, let isPinned, let rank):

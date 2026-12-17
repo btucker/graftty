@@ -20,8 +20,9 @@ extension WorktreeEntry {
 }
 
 public extension AppState {
-    mutating func applyMenuAction(_ action: WorktreeQueueAction, path: String, repository: String) throws {
-        guard let row = worktree(forPath: path), WorktreeQueueAction.menu(for: row.queue).contains(action) else {
+    mutating func applyMenuAction(_ action: WorktreeQueueAction, path: String, repository: String, entryID: UUID) throws {
+        guard let row = worktree(forPath: path), row.id == entryID,
+              WorktreeQueueAction.menu(for: row.queue).contains(action) else {
             throw QueueChangeError.stale
         }
         // The menu carries the observed ID for the check above. A manual
@@ -46,7 +47,8 @@ public extension AppState {
             return value
         }
         switch action {
-        case .archive:
+        case .archive(let expected):
+            guard row.queue != .archived, row.queue?.blocker?.id == expected else { throw QueueChangeError.stale }
             row.queue = .archived
             row.queueDelivery = nil
         case .restore:
@@ -59,7 +61,10 @@ public extension AppState {
             blocker.result = try clean(checked)
             if checked != nil { blocker.lastChecked = now }
             row.queue = .blocked(blocker)
-            row.queueDelivery = WorktreeCheckOwner(agent: row.queueLead, nativeID: agentID)
+            let owner = agentID.flatMap { id in
+                row.agents.first { $0.nativeAgentID == id && [.running, .waiting, .starting].contains($0.status) }
+            } ?? row.queueLead
+            row.queueDelivery = WorktreeCheckOwner(agent: owner, nativeID: agentID)
         case let .checked(id, result, failed):
             guard var blocker = row.queue?.blocker, blocker.id == id else { throw QueueChangeError.stale }
             if failed {
@@ -88,7 +93,11 @@ public extension AppState {
 
     mutating func recordDeletion(_ entry: WorktreeEntry, repository: String, pr: PRInfo.State?) {
         guard let ri = repos.firstIndex(where: { $0.path == repository }),
-              entry.path != repository, !entry.branch.isEmpty, !entry.branch.hasPrefix("(") else { return }
+              entry.path != repository, !entry.branch.isEmpty, !["(bare)", "(detached)", "(unknown)"].contains(entry.branch) else { return }
+        // A Git failure with no checkout marks the placeholder stale at the
+        // same instant the creation ends. Later losses of real checkouts count.
+        if entry.state == .stale, let progress = entry.creationProgress,
+           progress.phase == .failed, progress.finishedAt == entry.staleSince { return }
         let name = SidebarWorktreeLabel.managedRelativeName(forPath: entry.path, inRepoAtPath: repository)
             ?? URL(fileURLWithPath: entry.path).lastPathComponent
         let item = DeletedWorktree(id: entry.id, branch: entry.branch, name: name, pr: pr, deletedAt: Date())

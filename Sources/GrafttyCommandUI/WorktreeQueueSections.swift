@@ -85,6 +85,9 @@ public struct WorktreeQueueSections<Row: View>: View {
                         Image(systemName: "trash").foregroundStyle(color)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(record.item.name).lineLimit(1).truncationMode(.middle)
+                            if let state = record.item.pr {
+                                Text("PR \(state.rawValue) at deletion").font(.caption).foregroundStyle(color)
+                            }
                             Text([record.parent.showsHostLabel ? record.parent.hostLabel : nil,
                                   "Deleted", record.item.branch].compactMap { $0 }.joined(separator: " · "))
                                 .font(.caption).foregroundStyle(color).lineLimit(1)
@@ -97,7 +100,7 @@ public struct WorktreeQueueSections<Row: View>: View {
                 }
                 if filter == .all {
                     ForEach(sections.repositories) { parent in
-                        OtherLocalBranches(parent: parent, load: branches, restore: restore)
+                        OtherLocalBranches(parent: parent, mounts: sections.mounts(for: parent), load: branches, restore: restore)
                     }
                 }
             }
@@ -109,6 +112,7 @@ public struct WorktreeQueueSections<Row: View>: View {
 /// could not establish whether a worktree ever existed.
 private struct OtherLocalBranches: View {
     let parent: MergedWorktreeRow
+    let mounts: WorktreeActivitySections.Mounts
     let load: (MergedWorktreeRow) async -> [String]?
     let restore: (MergedWorktreeRow, String, String) -> Void
     @State private var expanded = false
@@ -135,7 +139,7 @@ private struct OtherLocalBranches: View {
                     if matches.isEmpty { Text("No other matching branches").font(.caption) }
                     ForEach(matches.prefix(20), id: \.self) { branch in
                         Button {
-                            restore(parent, WorktreeNameSanitizer.sanitizeForPrefill(branch), branch)
+                            restore(parent, WorktreeNameSanitizer.restoreName(branch, occupied: mounts.names), branch)
                         } label: {
                             Label(branch, systemImage: "plus").lineLimit(1).truncationMode(.middle)
                         }.buttonStyle(.borderless)
@@ -146,9 +150,11 @@ private struct OtherLocalBranches: View {
                 }
             }
             .padding(.horizontal, 8)
-            .task(id: parent.row.sidebar?.deletedWorktrees) {
+            .task(id: mounts) {
                 loading = true
-                names = await load(parent)
+                let result = await load(parent)
+                guard !Task.isCancelled else { return }
+                names = result
                 loading = false
             }
         }

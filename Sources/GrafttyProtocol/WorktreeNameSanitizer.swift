@@ -63,6 +63,22 @@ public enum WorktreeNameSanitizer {
         return truncated.trimmingCharacters(in: prefillEdgeTrimSet)
     }
 
+    /// Restore the exact Git ref even when its old checkout name is
+    /// unsupported, contains only non-ASCII characters, or has been reused.
+    public static func restoreName(_ preferred: String, occupied: Set<String> = []) -> String {
+        let components = preferred.split(separator: "/").map {
+            trimForSubmit(sanitize(String($0)))
+        }.filter { !$0.isEmpty }
+        let base = components.isEmpty ? "restored" : components.joined(separator: "/")
+        var name = base
+        var suffix = 2
+        while occupied.contains(name) {
+            name = "\(base)-\(suffix)"
+            suffix += 1
+        }
+        return name
+    }
+
     private static let prefillEdgeTrimSet = CharacterSet(charactersIn: "-._")
 
     private static func isAllowed(_ s: Unicode.Scalar) -> Bool {

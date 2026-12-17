@@ -11,8 +11,6 @@ public enum WorktreeQueue: Codable, Sendable, Hashable {
         if case .blocked(let blocker) = self { return blocker }
         return nil
     }
-
-    public var isArchived: Bool { self == .archived }
 }
 
 public struct WorktreeBlocker: Codable, Sendable, Hashable, Identifiable {
@@ -49,7 +47,7 @@ public struct DeletedWorktree: Codable, Hashable, Sendable, Identifiable {
 }
 
 public enum WorktreeQueueAction: Codable, Sendable, Hashable {
-    case archive
+    case archive(blockerID: UUID?)
     case restore
     case block(reason: String?, interval: Int?, checked: String?)
     case checked(id: UUID, result: String, failed: Bool)
@@ -57,8 +55,8 @@ public enum WorktreeQueueAction: Codable, Sendable, Hashable {
 
     public static func menu(for queue: WorktreeQueue?) -> [Self] {
         switch queue {
-        case nil: [.block(reason: nil, interval: nil, checked: nil), .archive]
-        case .blocked(let blocker): [.unblock(id: blocker.id, reason: nil), .archive]
+        case nil: [.block(reason: nil, interval: nil, checked: nil), .archive(blockerID: nil)]
+        case .blocked(let blocker): [.unblock(id: blocker.id, reason: nil), .archive(blockerID: blocker.id)]
         case .archived: [.restore]
         }
     }

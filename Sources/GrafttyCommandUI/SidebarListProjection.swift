@@ -40,7 +40,7 @@ public final class SidebarListProjection {
                 context: @escaping (WorktreePanes) -> SidebarWorktreeContext) {
         self.merged = merged
         self.live = live
-        working = merged.rekeyed(SidebarActivityCounts(items: activityItems ?? SidebarProjection.activity(live)).workingByProject)
+        working = merged.rekeyed(SidebarActivityCounts(items: activityItems ?? SidebarProjection.activity(live, activeOnly: true)).workingByProject)
         self.placementRow = placementRow
         buildContext = context
     }

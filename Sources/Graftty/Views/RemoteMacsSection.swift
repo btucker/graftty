@@ -859,7 +859,7 @@ struct RemoteMacsSection: View {
         }
         guard !worktree.state.isInFlight else { return menu.droppingTrailingSeparator() }
         if model.connectionState(for: RemoteMacIdentity(remoteMac)) == .connected {
-            if worktree.state.hasOnDiskWorktree && !worktree.isMainCheckout {
+            if worktree.state.hasOnDiskWorktree && !worktree.isMainCheckout && worktree.sidebar?.entryID != nil {
                 for action in WorktreeQueueAction.menu(for: worktree.sidebar?.queue) {
                     menu.addItem(ClosureMenuItem(title: action.title) {
                         Task { @MainActor in
