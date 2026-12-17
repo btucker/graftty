@@ -70,7 +70,7 @@ run_with_recovery() {
   # xcodebuild occasionally loses a freshly booted simulator when CoreSimulator
   # restarts after first-boot data migration. Preserve every ordinary build/test
   # failure, but recover once when exit 70 coincides with a missing or rejected
-  # destination, or the launcher detects that xcodebuild never emitted output.
+  # destination, or the launcher times out before any tests start.
   # Stream diagnostics even if xcodebuild never finishes its result bundle.
   local first_log="$SHARD_RESULTS_DIRECTORY/batch-$TEST_BATCH-attempt-1.log"
   run_test_shard 1 2>&1 | tee "$first_log"
@@ -83,8 +83,8 @@ run_with_recovery() {
   if [[ "$TEST_STATUS" -eq 0 ]]; then
     return 0
   fi
-  if [[ "$TEST_STATUS" -eq 124 ]] && grep -Fq '::warning::xcodebuild produced no startup output' "$first_log"; then
-    echo "::warning::Recreating simulator $SIMULATOR_UDID after silent xcodebuild startup; retrying shard once"
+  if [[ "$TEST_STATUS" -eq 124 ]] && grep -Fq '::warning::xcodebuild startup timed out:' "$first_log"; then
+    echo "::warning::Recreating simulator $SIMULATOR_UDID after stalled xcodebuild startup; retrying shard once"
   elif [[ "$TEST_STATUS" -eq 70 ]] && { ! simulator_is_available || destination_resolution_failed "$first_log"; }; then
     echo "::warning::iOS simulator $SIMULATOR_UDID became unavailable to xcodebuild; recreating it and retrying shard once"
   else

@@ -131,6 +131,25 @@ struct IOSTestShardRunnerTests {
         #expect(result.resultBundles == ["batch-1-attempt-1.xcresult", "batch-1-attempt-2.xcresult"])
     }
 
+    @Test("@spec TECH-6.14: If xcodebuild prints its launch banner but no tests start within ten more minutes, the iOS runner shall retry once on a fresh simulator and shall never apply that deadline to running tests.")
+    func retriesStalledLaunchAfterBanner() throws {
+        let result = try runFixture(firstExitCode: 0, removeSimulator: false,
+            launchOutput: "Command line invocation:\nWriting result bundle at path:\n")
+        #expect(result.exitCode == 0)
+        #expect(result.xcodebuildAttempts == 2)
+        #expect(result.simulatorsCreated == 2)
+        #expect(result.simulatorsRemaining == 0)
+    }
+
+    @Test("Preserves a slow failure after tests start or Xcode reports an error",
+          arguments: ["Test Suite 'Selected tests' started at", "◇ Test run started.", "xcodebuild: error: invalid bundle"])
+    func preservesSlowFailures(marker: String) throws {
+        let result = try runFixture(firstExitCode: 65, removeSimulator: false,
+            launchOutput: "Writing result bundle at path:\n\(marker)\n")
+        #expect(result.exitCode == 65)
+        #expect(result.xcodebuildAttempts == 1)
+    }
+
     @Test("@spec TECH-6.12: If simulator shutdown or deletion stalls during iOS CI cleanup, the runner shall bound each operation, attempt deletion even after a shutdown timeout, and preserve the test result.",
           arguments: ["shutdown", "delete"])
     func limitsStalledSimulatorCleanup(operation: String) throws {
@@ -157,6 +176,7 @@ struct IOSTestShardRunnerTests {
         minimumDestinationTimeout: Int = 0,
         secondExitCode: Int32 = 0,
         silentAttempts: Int = 0,
+        launchOutput: String = "",
         stalledCleanup: String = "",
         existingResults: Bool = false,
         testArguments: String = "-only-testing:FixtureTests"
@@ -216,6 +236,10 @@ struct IOSTestShardRunnerTests {
         environment["FAKE_AVAILABLE_TRAILING_LINES"] = String(availableTrailingLines)
         environment["FAKE_MINIMUM_DESTINATION_TIMEOUT"] = String(minimumDestinationTimeout)
         environment["FAKE_SILENT_ATTEMPTS"] = String(silentAttempts)
+        environment["FAKE_LAUNCH_OUTPUT"] = launchOutput
+        if !launchOutput.isEmpty {
+            environment["IOS_XCODEBUILD_TEST_START_TIMEOUT_SECONDS"] = "1"
+        }
         environment["FAKE_STALLED_CLEANUP"] = stalledCleanup
         if !stalledCleanup.isEmpty {
             environment["IOS_SIMCTL_CLEANUP_TIMEOUT_SECONDS"] = "1"
@@ -374,6 +398,10 @@ struct IOSTestShardRunnerTests {
     if [[ "$count" -le "$FAKE_SILENT_ATTEMPTS" ]]; then
       sleep 3
       exit 0
+    fi
+    if [[ "$count" -eq 1 && -n "$FAKE_LAUNCH_OUTPUT" ]]; then
+      printf '%s' "$FAKE_LAUNCH_OUTPUT"
+      sleep 3
     fi
     echo "attempt $count"
     if [[ "$count" -eq 1 ]]; then
