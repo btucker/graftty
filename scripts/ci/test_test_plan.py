@@ -29,7 +29,7 @@ class MacRunnerTests(unittest.TestCase):
         self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, previous_mask)
 
     def run_fixture(self, outcome="complete", layout="legacy", split_suites=False):
-        run_process = subprocess.run
+        popen = subprocess.Popen
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             products = root / ".build/debug"
@@ -73,7 +73,6 @@ class MacRunnerTests(unittest.TestCase):
 
             def execute(command, **kwargs):
                 commands.append(command)
-                transcript = Path(command[2])
                 if str(helper) in command:
                     binary = Path(command[command.index("--test-bundle-path") + 1])
                     self.assertEqual(binary, binaries[binary.name])
@@ -89,9 +88,8 @@ class MacRunnerTests(unittest.TestCase):
                     attachments = Path(command[command.index("--attachments-path") + 1])
                     self.assertTrue(attachments.is_relative_to(Path(".ci-results/macos")))
                     (attachments / "native-child.log").write_text("Native child diagnostics\n")
-                    if outcome == "pty":
-                        # Cross the real macOS PTY boundary: SIP strips DYLD_*
-                        # passed only in the environment of /usr/bin/script.
+                    if outcome == "streams":
+                        # Exercise the actual launcher and its redirected log.
                         probe = root / "runtime-environment.json"
                         code = ("import json,os,pathlib,select; "
                                 "poll=select.poll(); poll.register(0,select.POLLIN); "
@@ -100,13 +98,13 @@ class MacRunnerTests(unittest.TestCase):
                                 "result['tty']=[os.isatty(fd) for fd in range(3)]; "
                                 "result['stdinHangup']=bool(poll.poll(10000)[0][1] & select.POLLHUP); "
                                 "pathlib.Path(" + repr(str(probe)) + ").write_text(json.dumps(result))")
-                        run_process([*command[:command.index(str(helper))], sys.executable, "-c", code],
-                                    stdin=subprocess.DEVNULL,
-                                    capture_output=True, check=True)
+                        process = popen([*command[:command.index(str(helper))], sys.executable, "-c", code],
+                                        **kwargs)
+                        self.assertEqual(process.wait(timeout=15), 0)
                         self.assertEqual(json.loads(probe.read_text()), {
                             **expected_environment, "tty": [False, False, False], "stdinHangup": True})
                     if outcome == "failed":
-                        raise subprocess.CalledProcessError(1, command)
+                        return mock.Mock(poll=mock.Mock(return_value=1))
                     xml = Path(command[command.index("--xunit-output") + 1])
                     cases = []
                     if binary.name in ("GrafttyPackageTests", "KitTests"):
@@ -116,9 +114,10 @@ class MacRunnerTests(unittest.TestCase):
                         cases.append(f'<testcase classname="OtherTests.{other_suite}" name="second()"/>')
                     xml.write_text('<testsuites>' if outcome == "truncated" else
                                    '<testsuites><testsuite>' + ''.join(cases) + '</testsuite></testsuites>')
+                    return mock.Mock(poll=mock.Mock(return_value=0))
                 else:
                     self.assertIn("--disable-swift-testing", command)
-                    transcript.write_text("Test Case '-[MacTests.Native testPass]' passed (0.001 seconds).\n")
+                    Path(command[2]).write_text("Test Case '-[MacTests.Native testPass]' passed (0.001 seconds).\n")
 
             previous = Path.cwd()
             try:
@@ -127,6 +126,7 @@ class MacRunnerTests(unittest.TestCase):
                                                   "DYLD_FRAMEWORK_PATH": "caller-frameworks",
                                                   "DYLD_LIBRARY_PATH": "caller-libraries"}), \
                      mock.patch.object(mac_runner.subprocess, "check_output", side_effect=discover), \
+                     mock.patch.object(mac_runner.subprocess, "Popen", side_effect=execute), \
                      mock.patch.object(mac_runner.subprocess, "run", side_effect=execute):
                     mac_runner.main()
                 evidence = root / ".ci-results/macos"
@@ -135,7 +135,90 @@ class MacRunnerTests(unittest.TestCase):
             finally:
                 os.chdir(previous)
 
-    def test_runs_serial_swift_batches_without_reloading_the_package_graph(self):
+    def test_pool_overlaps_regular_jobs_but_drains_before_isolation(self):
+        running = set()
+        peak = 0
+        completed = []
+
+        def start(command, **kwargs):
+            nonlocal peak
+            name, = command
+            if name.startswith("isolated"):
+                self.assertFalse(running)
+            self.assertFalse(any(other.startswith("isolated") for other in running))
+            running.add(name)
+            peak = max(peak, len(running))
+            kwargs["stdout"].write((name + "\n").encode())
+
+            def poll():
+                running.remove(name)
+                completed.append(name)
+                return 0
+
+            return mock.Mock(poll=poll)
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(mac_runner.subprocess, "Popen", start):
+            names = ["a", "b", "c", "isolated1", "isolated2"]
+            jobs = [mac_runner.SwiftBatch(name, [name], name.startswith("isolated")) for name in names]
+            mac_runner.run_batches(jobs, Path(directory), max_workers=2)
+            for name in names:
+                self.assertEqual((Path(directory) / f"{name}.log").read_text(), name + "\n")
+        self.assertEqual(peak, 2)
+        self.assertCountEqual(completed, names)
+
+    def test_batch_failure_stops_queue_and_reaps_running_siblings(self):
+        failed = mock.Mock(poll=mock.Mock(return_value=7))
+        sibling = mock.Mock(poll=mock.Mock(return_value=None))
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+                mac_runner.subprocess, "Popen", side_effect=[failed, sibling]) as launch:
+            jobs = [mac_runner.SwiftBatch(name, [name], False) for name in ("bad", "slow", "pending")]
+            with self.assertRaises(subprocess.CalledProcessError) as caught:
+                mac_runner.run_batches(jobs, Path(directory), max_workers=2)
+        self.assertEqual(caught.exception.returncode, 7)
+        self.assertEqual(launch.call_count, 2)
+        sibling.terminate.assert_called_once()
+        sibling.wait.assert_called_once()
+
+    def test_success_does_not_refill_pool_ahead_of_ready_failure(self):
+        ready = [mock.Mock(poll=mock.Mock(return_value=status)) for status in (0, 7)]
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+                mac_runner.subprocess, "Popen", side_effect=ready) as launch:
+            jobs = [mac_runner.SwiftBatch(name, [name], False) for name in ("done", "bad", "pending")]
+            with self.assertRaises(subprocess.CalledProcessError):
+                mac_runner.run_batches(jobs, Path(directory), max_workers=2)
+        self.assertEqual(launch.call_count, 2)
+
+    def test_signal_during_helper_spawn_still_reaps_process_group(self):
+        child = mock.Mock(pid=123)
+
+        def spawn(*args, **kwargs):
+            signal.raise_signal(signal.SIGTERM)
+            return child
+
+        with mock.patch.object(mac_runner.subprocess, "Popen", spawn), mock.patch.object(
+                os, "killpg") as kill, self.assertRaises(SystemExit) as exit_status:
+            mac_runner.run_swift_testing_batch(["helper"], {})
+        self.assertEqual(exit_status.exception.code, 143)
+        kill.assert_called_once_with(child.pid, signal.SIGKILL)
+        child.wait.assert_called_once()
+
+    def test_sigterm_interrupts_log_replay_and_stops_sibling(self):
+        done = mock.Mock(poll=mock.Mock(return_value=0))
+        slow = mock.Mock(poll=mock.Mock(return_value=None))
+        jobs = [mac_runner.SwiftBatch(name, [name], False) for name in ("done", "slow")]
+
+        def interrupted_write(*args):
+            signal.raise_signal(signal.SIGTERM)
+            self.fail("Signal did not interrupt the write")
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+                mac_runner.subprocess, "Popen", side_effect=[done, slow]), mock.patch.object(
+                mac_runner.shutil, "copyfileobj", interrupted_write), self.assertRaises(SystemExit):
+            mac_runner.run_batches(jobs, Path(directory))
+        slow.terminate.assert_called_once()
+        slow.wait.assert_called_once()
+
+    def test_runs_swift_batches_without_reloading_the_package_graph(self):
         commands, swift_results, xctest_results = self.run_fixture()
         self.assertEqual(len(commands), 2)
         self.assertIn("KitTests.Parent/disabled()", swift_results)
@@ -158,7 +241,7 @@ class MacRunnerTests(unittest.TestCase):
         self.assertEqual([Path(bundle).name for bundle in bundles], ["KitTests", "OtherTests"])
 
     def test_batches_skip_irrelevant_bundles_and_verify_all_modules(self):
-        with mock.patch.object(mac_runner, "mac_filters", side_effect=lambda inventory: test_plan.mac_filters(inventory, batch_size=1)):
+        with mock.patch.object(mac_runner, "mac_batches", side_effect=lambda inventory: test_plan.mac_batches(inventory, batch_size=1)):
             commands, swift_results, _ = self.run_fixture(layout="per-target", split_suites=True)
         self.assertEqual(len(commands), 3)
         reports = [Path(command[command.index("--xunit-output") + 1]).name
@@ -185,9 +268,9 @@ class MacRunnerTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             self.run_fixture("missing-helper")
 
-    @unittest.skipUnless(sys.platform == "darwin", "Requires macOS PTY and SIP behavior")
-    def test_runtime_paths_and_swiftpm_streams_survive_the_real_pty_boundary(self):
-        self.run_fixture("pty")
+    @unittest.skipUnless(sys.platform == "darwin", "Requires macOS runtime paths")
+    def test_runtime_paths_and_swiftpm_streams_survive_log_redirection(self):
+        self.run_fixture("streams")
 
     def test_batch_streams_raw_output_and_preserves_failure_and_signal_status(self):
         runner = str(Path(mac_runner.__file__).resolve())
@@ -269,6 +352,23 @@ class MacRunnerTests(unittest.TestCase):
 
 
 class MacPlanTests(unittest.TestCase):
+    def test_shared_mac_resources_get_exclusive_processes(self):
+        names = ["FilePreviewWindowTests", "DedicatedChromeBackendTests",
+                 "ZmxNativeHostManagedIntegrationTests", "WebServerAsyncLifecycleTests"]
+        ids = [f"MacTests.{name}/test()" for name in names] + ["MacTests.Ordinary/test()"]
+        batches = test_plan.mac_batches(ids)
+        self.assertEqual([batch.isolated for batch in batches], [False] + [True] * len(names))
+        for batch in batches:
+            self.assertEqual(sum(bool(re.search(batch.pattern, test)) for test in ids), 1)
+
+    def test_batches_pack_suites_from_the_same_bundle_together(self):
+        tests = ["KitTests.A/test()", "OtherTests.B/test()", "KitTests.C/test()", "OtherTests.D/test()"]
+        batches = test_plan.mac_batches(tests, batch_size=2)
+        self.assertEqual([batch.modules for batch in batches], [("KitTests",), ("OtherTests",)])
+        for batch in batches:
+            self.assertEqual([test for test in tests if re.search(batch.pattern, test)],
+                             [test for test in tests if test.startswith(batch.modules[0] + ".")])
+
     def test_isolated_suites_run_without_unrelated_suites(self):
         tests = ["MacTests.VoiceDictationTests/test()", "MacTests.WebAccessSettingsTests/test()",
                  "MacTests.IsolatedSuiteTests/first()",
@@ -476,6 +576,24 @@ class IOSPlanTests(unittest.TestCase):
                          ["-only-testing:" + suite for suite in test_plan.IOS_INTEGRATION_SUITES])
         with self.assertRaises(ValueError):
             test_plan.ios_arguments("typo")
+
+
+class SimulatorSourceTests(unittest.TestCase):
+    def test_remote_client_simulator_sources_keep_all_ios_and_loopback_tests(self):
+        root = Path(__file__).resolve().parents[2]
+        project = (root / "Apps/GrafttyMobile/project.yml").read_text()
+        match = re.search(r'  GrafttyRemoteClientTests:\n.*?    sources:\n'
+                          r'(?:      #[^\n]*\n)*      - path: \.\./\.\./Tests/GrafttyRemoteClientTests\n'
+                          r'        includes:\n          - "([^"]+)"\n    settings:', project, re.DOTALL)
+        self.assertIsNotNone(match)
+        client = root / "Tests/GrafttyRemoteClientTests"
+        selected = set(client.glob(match.group(1)))
+        self.assertEqual({path.stem for path in selected},
+                         {suite.split("/")[1] for suite in test_plan.IOS_INTEGRATION_SUITES
+                          if suite.startswith("GrafttyRemoteClientTests/")})
+        for path in client.rglob("*.swift"):
+            if re.search(r"UIKit|WebKit|WKWebView|os\(iOS\)|targetEnvironment\(simulator\)", path.read_text()):
+                self.assertIn(path, selected)
 
 
 if __name__ == "__main__":
