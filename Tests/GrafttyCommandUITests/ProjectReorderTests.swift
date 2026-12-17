@@ -196,7 +196,7 @@ struct ProjectReorderTests {
         #expect(!replacedTabWriter.hasEncodedPayload)
     }
 
-    @MainActor @Test("@spec PERF-1.82: On macOS, ProjectNavigationRail shall construct each project's context menu lazily at right-click time rather than evaluating it during SwiftUI view rendering, while preserving Move Up, Move Down, and project actions.")
+    @MainActor @Test("@spec PERF-1.85: On macOS, ProjectNavigationRail shall construct each project's context menu lazily at right-click time rather than evaluating it during SwiftUI view rendering, while preserving Move Up, Move Down, and project actions.")
     func railContextMenuBuildsLazilyOnRightClick() async throws {
         let projects = (0..<12).map { index in
             SidebarProject(id: "proj-\(index)", repositoryID: "repo-\(index)", name: "Project \(index)")

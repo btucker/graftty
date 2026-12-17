@@ -2,6 +2,7 @@
 import CryptoKit
 import Foundation
 import Testing
+import GrafttyCommandUI
 import GrafttyProtocol
 import GrafttyRemoteClient
 import GrafttyWatchKit

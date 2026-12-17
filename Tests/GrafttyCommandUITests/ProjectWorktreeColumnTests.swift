@@ -134,7 +134,7 @@ struct ProjectWorktreeColumnTests {
         #expect((blank?.frame.height ?? 0) < 1, "Expected empty space height to be 0 when rows overflow, got \(blank?.frame.height ?? -1)")
     }
 
-    @Test("@spec PERF-1.81: While ProjectWorktreeColumn displays more rows than fit in its scroll viewport, the application shall virtualize off-screen rows via LazyVStack rather than materializing every row, while preserving empty-space double-click and right-click behavior below short lists.")
+    @Test("@spec PERF-1.84: While ProjectWorktreeColumn displays more rows than fit in its scroll viewport, the application shall virtualize off-screen rows via LazyVStack rather than materializing every row, while preserving empty-space double-click and right-click behavior below short lists.")
     func overflowingRowsVirtualizeOffscreenViews() async throws {
         final class Counter {
             var evaluatedIndices: Set<Int> = []

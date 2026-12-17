@@ -69,6 +69,20 @@ public final class WorktreeDecisionStore {
         return true
     }
 
+    @ObservationIgnored private var forms: [AgentQuestionForm] = []
+
+    func form(for request: AgentChatPendingRequest, in snapshot: AgentChatSnapshot) -> AgentQuestionForm {
+        if let index = forms.firstIndex(where: { $0.matches(request, in: snapshot) }) {
+            let form = forms.remove(at: index)
+            forms.append(form)
+            return form
+        }
+        let form = AgentQuestionForm(request: request, snapshot: snapshot)
+        forms.append(form)
+        if forms.count > 32 { forms.removeFirst() }
+        return form
+    }
+
     func model(for context: SidebarWorktreeContext) -> WorktreeContextAskModel? {
         guard context.questionIsStoppedTurn, let key = Request(context) else { return nil }
         if let index = recent.firstIndex(where: { $0.0 == key }) {

@@ -2,6 +2,45 @@
 
 How Graftty pins agents, gives them per-worktree instructions, and lets them coordinate as a team.
 
+## Claude Managed Agents
+
+On the Mac, choose **Remote Hosts → Add Cloud Connection…** or go to
+**Settings → Agents → Cloud connections**. You can also start from a worktree’s
+**New Agent → Claude Managed Agent** menu.
+
+1. Choose the direct Claude API and enter a Claude Console API key, or choose
+   [Claude Platform on AWS](https://docs.aws.amazon.com/claude-platform/latest/userguide/authentication.html)
+   and enter the region, workspace ID and either an AWS CLI v2 profile or an
+   AWS-issued Claude Platform key. Graftty stores API keys in this Mac’s Keychain.
+2. Choose **Test Connection**. Graftty checks for Anthropic’s
+   [`ant` CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)
+   and runs `brew install anthropics/tap/ant` if needed. If Homebrew is missing,
+   install Homebrew or the CLI and retry. Apache Ant uses the same executable name.
+3. Select an existing agent and cloud environment in that workspace. Save the
+   connection, then launch from a local worktree. Testing the connection does
+   not start a session.
+4. Review the task, optional GitHub checkout and memory before choosing
+   **Start Agent**. The checkout uses a pushed branch. Local edits and unpushed
+   commits stay on the Mac. A private repository needs a GitHub token for that
+   launch. Grant write access only if Claude should push changes.
+
+Local memory starts empty. Review and edit the text copied from Graftty Context
+or a local memory file. Included text becomes part of the cloud conversation.
+[Managed memory stores](https://platform.claude.com/docs/en/managed-agents/memory)
+start detached. Choose read-only access for reference material. Claude can copy
+excerpts into a writable store where other sessions can read them.
+
+Resume a conversation from the same **Claude Managed Agent** menu or **Manage…**
+on the connection. Use **Session Files…** on the Mac to save outputs for review.
+For a patch, ask Claude to save it under `/mnt/session/outputs/`. With paired access
+enabled, open **Cloud chats** from the worktree’s new-agent menu on iPhone or iPad.
+Paired devices can read the transcript and respond to approval requests while the
+Mac is connected. The AWS reply reminder appears in an open chat.
+
+Cloud sessions use billable tokens and runtime. Closing Chat, forgetting a link,
+or removing a connection leaves the provider session intact. **Interrupt** asks
+Claude to stop the current work. Manage the session lifecycle in Claude Console.
+
 ## Pinned agents
 
 The sidebar lists temporary worktrees below a collapsible **Pinned Agents**

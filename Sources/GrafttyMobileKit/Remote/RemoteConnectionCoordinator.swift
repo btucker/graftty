@@ -673,8 +673,9 @@ public final class RemoteConnectionCoordinator {
     }
 
     /// Chat for one agent tab, through the connection in use when the view opens.
-    public func agentChatConnection(worktreePath: String, agentID: String, on host: Host) -> AgentChatConnection {
-        .following(worktreePath: worktreePath, agentID: agentID) { [weak self] in
+    public func agentChatConnection(worktreePath: String, agentID: String, on host: Host,
+                                    features: AgentChatFeatures = .terminalDraft) -> AgentChatConnection {
+        .following(worktreePath: worktreePath, agentID: agentID, features: features) { [weak self] in
             guard let self, await self.isPaired(host) else { return nil }
             return await self.connection(for: host, wake: .now)
         }
@@ -812,6 +813,13 @@ public final class RemoteConnectionCoordinator {
 
     func flushPresentationPersistenceForTesting() async {
         await presentationDiskStore.flush()
+    }
+
+    // Revocation uses an existing authenticated link only. Never redial or wake
+    // a sleeping Mac as a side effect of disabling the Watch.
+    func revokeWatchAccess(hostID: UUID) async {
+        guard let connection = liveConnections.byHost[hostID] else { return }
+        _ = try? await connection.sendWorktreeManagement(.watchAccess(hostID: nil))
     }
 
     /// Forgetting a host removes the local trust pin, any cached Tailcat

@@ -33,6 +33,8 @@ actor CodexChatSession: AgentChatBackend {
     private var earlyItems: [AgentChatEvent] = []
     /// The provider's own ID for each request that Chat may still answer.
     private var answerable: [String: Any] = [:]
+    /// A restarted app-server can reuse a JSON-RPC ID for a different question.
+    private var questionIDs: [String: String] = [:]
     private var isAdmitting = false
     private var skills: [CodexChatDecoder.Skill] = []
 
@@ -110,7 +112,7 @@ actor CodexChatSession: AgentChatBackend {
     func submit(submissionID: String, text: String) async -> AgentChatSubmissionResult {
         if let earlier = feed.rememberedResult(for: submissionID) { return earlier }
         guard !feed.isEnded else { return .rejected(.ended) }
-        guard !isAdmitting, feed.snapshot.turnState == .idle else { return .rejected(.busy) }
+        guard !isAdmitting, feed.snapshot.canStartTurn else { return .rejected(.busy) }
         isAdmitting = true
         defer { isAdmitting = false }
 
@@ -138,11 +140,23 @@ actor CodexChatSession: AgentChatBackend {
     /// Answers a request that is still pending. Returns false for one that the
     /// terminal, another viewer, or the provider already settled.
     func answer(requestID: String, decision: AgentChatDecision) async -> Bool {
-        guard let providerID = answerable.removeValue(forKey: requestID) else { return false }
+        guard !feed.isEnded, let request = feed.snapshot.requests.first(where: { $0.id == requestID }),
+              request.allows(decision), let providerID = answerable.removeValue(forKey: requestID) else { return false }
+        let result: [String: Any]
+        if case .answers(let answers) = decision {
+            result = ["answers": answers.mapValues { ["answers": $0] }]
+        } else if let approval = decision.approval {
+            result = ["decision": approval]
+        } else {
+            return false
+        }
         do {
-            try await transport.send(Self.encode(["id": providerID, "result": ["decision": decision.rawValue]]))
+            try await transport.send(Self.encode(["id": providerID, "result": result]))
             return true
         } catch {
+            if !feed.isEnded, feed.snapshot.requests.contains(request) {
+                answerable[requestID] = providerID
+            }
             return false
         }
     }
@@ -172,8 +186,16 @@ actor CodexChatSession: AgentChatBackend {
         guard let key = CodexChatDecoder.requestID(id),
               let request = CodexChatDecoder.request(id: key, method: method, params: params, threadID: threadID)
         else { return }
-        if request.canAnswerInChat { answerable[key] = id }
-        emit(.requestOpened(request))
+        guard questionIDs[key] == nil else { return }
+        if let questions = request.questions {
+            let occurrence = UUID().uuidString
+            questionIDs[key] = occurrence
+            answerable[occurrence] = id
+            emit(.requestOpened(.init(id: occurrence, questions: questions)))
+        } else {
+            answerable[key] = request.canAnswerInChat ? id : nil
+            emit(.requestOpened(request))
+        }
     }
 
     private func receiveNotification(_ method: String, _ params: [String: Any]) {
@@ -182,7 +204,12 @@ actor CodexChatSession: AgentChatBackend {
             return
         }
         for event in CodexChatDecoder.events(notification: method, params: params, threadID: threadID) {
-            if case .requestResolved(let id) = event { answerable[id] = nil }
+            if case .requestResolved(let id) = event {
+                let occurrence = questionIDs.removeValue(forKey: id) ?? id
+                answerable[occurrence] = nil
+                emit(.requestResolved(id: occurrence))
+                continue
+            }
             guard isLoaded else {
                 // History is newer than any state seen before it arrived.
                 // Items are kept: the reducer merges them by ID.
@@ -220,6 +247,7 @@ actor CodexChatSession: AgentChatBackend {
         pending = [:]
         handlers.forEach { $0(.failure(.closed)) }
         answerable = [:]
+        questionIDs = [:]
         feed.finish(reason: reason)
     }
 

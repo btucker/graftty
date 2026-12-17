@@ -22,6 +22,7 @@ struct AgentsSettingsPane: View {
     @State private var providerStates: [AgentPluginProvider: ProviderRowState] = Dictionary(
         uniqueKeysWithValues: TeamHookRuntime.allCases.map { ($0, .checking) }
     )
+    @State private var cloud: CloudPresentation?
     @State private var isRefreshingStatuses = false
     @State private var isInstallingBulk = false
     @State private var pluginSetupStatus: String?
@@ -101,6 +102,11 @@ struct AgentsSettingsPane: View {
                 Text("Used for new agents on this host unless you choose a provider when launching. Existing agents keep their provider.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+
+            Section("Cloud connections") {
+                CloudConnectionRows(worktree: nil) { cloud = $0 }
+            }
+            .sheet(item: $cloud) { CloudAgentSheet($0) }
 
             Section {
                 if let pluginsWarning, !isRefreshingStatuses {

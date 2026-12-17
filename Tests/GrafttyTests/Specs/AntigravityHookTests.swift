@@ -4,6 +4,21 @@ import Testing
 @testable import GrafttyCLI
 
 struct AntigravityHookTests {
+    @Test("@spec AGENT-6.257: When Antigravity invokes ask_question, the application shall raise Needs Attention for the conversation and clear it when the tool finishes.")
+    func questionHooks() throws {
+        let sessionID = UUID().uuidString
+        var payload: [String: Any] = ["conversationId": sessionID, "toolCall": ["name": "ask_question"]]
+        for event in [TeamHookEvent.preToolUse, .postToolUse] {
+            let hook = try #require(AntigravityHook(event: event, payload: payload))
+            #expect(hook.sessionID == sessionID)
+            let reason = AgentHookAttentionClassifier.reason(runtime: .antigravity, event: event, stdinJSON: payload)
+            let action = AgentHookAttentionTransition.action(event: event, reason: reason)
+            #expect(action == (event == .preToolUse ? .record(.question) : .clear))
+        }
+        payload["toolCall"] = ["name": "run_command"]
+        #expect(AntigravityHook(event: .postToolUse, payload: payload) == nil)
+    }
+
     @Test("@spec AGENT-6.167: When Antigravity sends a lifecycle hook, the application shall use its conversation ID, treat the first model invocation (or the first hook observed for an unregistered process) as a turn start, keep later invocations reporting busy activity without re-injecting turn-start context, survive binary replacement by matching process name, and keep the worktree busy until Antigravity reports that its background work has finished.")
     func readsNativeLifecycle() throws {
         let sessionID = UUID().uuidString

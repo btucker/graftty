@@ -19,11 +19,12 @@ final class MobileWatchCompanion: NSObject, WCSessionDelegate {
         coordinator.setConnectionsAllowed(allowed)
     }
     private var session: WCSession?
+    private var accessGeneration = UUID()
     private var cached = WatchAttentionSnapshot(isEnabled: false)
     private var cacheRevision: UInt64 = 0
     private var active: [UUID: WatchBackgroundOperation] = [:]
-    private var answers: [String: Task<WatchResponse, Never>] = [:]
-    private var completed: [String: WatchResponse] = [:]
+    private var answers: [String: (text: String, task: Task<WatchResponse, Never>)] = [:]
+    private var completed: [String: String] = [:]
     private var completionOrder: [String] = []
 
     init(coordinator: RemoteConnectionCoordinator, defaults: UserDefaults = .standard) {
@@ -49,11 +50,15 @@ final class MobileWatchCompanion: NSObject, WCSessionDelegate {
     }
 
     func setEnabled(_ enabled: Bool) {
+        accessGeneration = UUID()
         defaults.set(enabled, forKey: WatchCompanionSettings.enabledKey)
         access.setWatchEnabled(enabled)
         if !enabled {
+            for id in cached.directGrants?.keys.compactMap(UUID.init(uuidString:)) ?? [] {
+                Task { await coordinator.revokeWatchAccess(hostID: id) }
+            }
             for operation in active.values { operation.finish() }
-            answers.values.forEach { $0.cancel() }
+            answers.values.forEach { $0.task.cancel() }
             publish(.init(updatedAt: .now, isEnabled: false))
         } else {
             publish(.init(updatedAt: .now))
@@ -89,17 +94,18 @@ final class MobileWatchCompanion: NSObject, WCSessionDelegate {
 
     private func handle(_ request: WatchRequest) async -> WatchResponse {
         guard isEnabled else { return .snapshot(.init(updatedAt: .now, isEnabled: false)) }
-        if case .answer(_, let card, _) = request {
+        if case .answer(_, let card, let text) = request {
             let key = card.questionID
-            if let response = completed[key] { return response }
-            if let task = answers[key] { return await task.value }
+            let duplicate = WatchResponse.failure("A different answer was already submitted. Refresh the inbox.")
+            if let accepted = completed[key] { return accepted == text ? .answered : duplicate }
+            if let pending = answers[key] { return pending.text == text ? await pending.task.value : duplicate }
             let task = Task { await perform(request) }
-            answers[key] = task
+            answers[key] = (text, task)
             let response = await task.value
             answers[key] = nil
             // Remember accepted answers even if the watch missed the acknowledgement.
             if response == .answered {
-                completed[key] = response
+                completed[key] = text
                 completionOrder.append(key)
                 if completionOrder.count > 100 { completed[completionOrder.removeFirst()] = nil }
             }
@@ -186,8 +192,10 @@ final class MobileWatchCompanion: NSObject, WCSessionDelegate {
 
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
         Task { @MainActor in
-            if !self.isEnabled { self.publish(.init(updatedAt: .now, isEnabled: false)) }
-            else { self.publish(self.cached) }
+            guard activationState == .activated, session.activationState == .activated else { return }
+            let snapshot = self.isEnabled ? self.cached : WatchAttentionSnapshot(updatedAt: .now, isEnabled: false)
+            guard snapshot.needsPush(over: session.applicationContext["snapshot"] as? Data) else { return }
+            self.publish(snapshot)
         }
     }
 
@@ -224,6 +232,56 @@ private final class WatchBackgroundOperation {
             UIApplication.shared.endBackgroundTask(identifier)
             identifier = .invalid
         }
+    }
+}
+
+extension MobileWatchCompanion {
+    func removeDirectAccess(_ hostID: UUID) -> Bool {
+        guard cached.directGrants?.removeValue(forKey: hostID.uuidString) != nil else { return false }
+        cached.updatedAt = .now
+        cached.cards.removeAll { $0.hostID == hostID }
+        cached.terminals?.removeAll { $0.hostID == hostID }
+        publish(cached)
+        return true
+    }
+
+    func enroll(_ host: Host) async -> String {
+        let generation = accessGeneration
+        guard isEnabled, let session, session.activationState == .activated, session.isReachable else {
+            return "Open Graftty on your paired Watch and try again."
+        }
+        guard let identity = coordinator.pairedPeerIdentity(for: host),
+              case .watchAccess(let data) = try? await coordinator.sendWorktreeManagement(.watchAccess(hostID: host.id), to: host, wake: .never),
+              var grant = try? JSONDecoder().decode(WatchGrant.self, from: data),
+              grant.usable, grant.hostID == host.id else {
+            return "Check the Mac’s pairing and Watch relay sign-in or HTTPS endpoint."
+        }
+        grant.label = host.label
+        grant.enrolledAt = .now
+        guard generation == accessGeneration, isEnabled, identity == coordinator.pairedPeerIdentity(for: host),
+              session.isReachable, let bytes = try? JSONEncoder().encode(grant) else {
+            await coordinator.revokeWatchAccess(hostID: host.id)
+            return "Watch setup was interrupted."
+        }
+        // Publish the ID even if the interactive acknowledgement gets lost.
+        cached.directGrants = (cached.directGrants ?? [:]).merging([host.id.uuidString: grant.id]) { _, new in new }
+        cached.updatedAt = .now
+        publish(cached)
+        let saved: Bool? = await withCheckedContinuation { continuation in
+            session.sendMessageData(bytes, replyHandler: { continuation.resume(returning: $0 == Data([1])) },
+                                    errorHandler: { _ in continuation.resume(returning: nil) })
+        }
+        // A definite refusal is different from losing the acknowledgement.
+        if saved == false, cached.directGrants?[host.id.uuidString] == grant.id {
+            cached.directGrants?[host.id.uuidString] = nil
+            cached.updatedAt = .now
+            publish(cached)
+            await coordinator.revokeWatchAccess(hostID: host.id)
+        }
+        guard saved == true, cached.directGrants?[host.id.uuidString] == grant.id else {
+            return "Open Graftty on your paired Watch and try setup again."
+        }
+        return "Direct access to \(host.label) lasts until \(grant.expires.formatted()) or the Mac app restarts."
     }
 }
 #endif

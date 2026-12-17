@@ -75,7 +75,7 @@ struct AntigravityChatDecoderTests {
         #expect(reply.text.hasPrefix("A lighthouse is a tall coastal tower"))
     }
 
-    @Test("@spec AGENT-6.210: When an Antigravity step waits on a permission, the application shall open a request that Chat can answer; other interaction kinds open requests that only the terminal can answer.")
+    @Test("@spec AGENT-6.210: When an Antigravity step waits on a permission or supported question, the application shall let Chat answer it and direct other interaction kinds to the terminal.")
     func waitingPermissionOpensAnswerableRequest() throws {
         var requests: [AgentChatPendingRequest] = []
         var states: [AgentChatTurnState] = []
@@ -116,6 +116,14 @@ struct AntigravityChatDecoderTests {
         let commandRequest = try #require(AntigravityChatDecoder.request(step: runCommand, index: 5, trajectoryID: trajectory))
         #expect(commandRequest.kind == .commandApproval)
         #expect(!commandRequest.canAnswerInChat)
+
+        let ambiguous = AntigravityFixtures.json("""
+        {"status":"CORTEX_STEP_STATUS_WAITING","requestedInteraction":{"askQuestion":{"questions":[
+          {"question":"Where?","options":[{"id":"a","text":"Here"},{"id":"a","text":"There"}]}
+        ]}}}
+        """)
+        let fallback = try #require(AntigravityChatDecoder.request(step: ambiguous, index: 6, trajectoryID: trajectory))
+        #expect(!fallback.canAnswerInChat)
 
         // A step that is not waiting has no request, even with an interaction left on it.
         var answered = other
@@ -185,10 +193,11 @@ struct AntigravityChatDecoderTests {
 
     @Test func decisionsMapToPermissionAnswers() throws {
         func permission(_ decision: AgentChatDecision) -> [String: Any]? {
-            AntigravityChatDecoder.interaction(stepIndex: 12, trajectoryID: trajectory, decision: decision)["permission"]
+            AntigravityChatDecoder.interaction(stepIndex: 12, trajectoryID: trajectory, decision: decision, step: [:])?["permission"]
                 as? [String: Any]
         }
-        let interaction = AntigravityChatDecoder.interaction(stepIndex: 12, trajectoryID: trajectory, decision: .accept)
+        let interaction = try #require(AntigravityChatDecoder.interaction(
+            stepIndex: 12, trajectoryID: trajectory, decision: .accept, step: [:]))
         #expect(interaction["trajectoryId"] as? String == trajectory)
         #expect(interaction["stepIndex"] as? Int == 12)
         #expect(permission(.accept)?["allow"] as? Bool == true)

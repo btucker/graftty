@@ -205,7 +205,7 @@ struct AgentStatusPulseTests {
         #expect(abs(updated.duration - 1.2) < 0.001)
     }
 
-    @Test("@spec PERF-1.84: While an AgentStatusPulse view's content and environment are unchanged, the application shall reuse its hosted root for Equatable content and cache measured sizes across repeated identical layout proposals.")
+    @Test("@spec PERF-1.87: While an AgentStatusPulse view's content and environment are unchanged, the application shall reuse its hosted root for Equatable content and cache measured sizes across repeated identical layout proposals.")
     func pulseViewCachesSizeMeasurementsAndReusesEquatableRoot() {
         struct LabelBox: View, Equatable {
             let text: String

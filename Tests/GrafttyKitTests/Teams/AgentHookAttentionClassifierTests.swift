@@ -29,6 +29,7 @@ struct AgentHookAttentionClassifierTests {
         (.claude, .permissionRequest, ["tool_name": "ExitPlanMode"], .planReview),
         (.claude, .preToolUse, ["tool_name": "AskUserQuestion"], .question),
         (.codex, .preToolUse, ["tool_name": "request_user_input"], .question),
+        (.codex, .preToolUse, ["tool_name": "functions.request_user_input"], .question),
         (.claude, .preToolUse, ["tool_name": "ExitPlanMode"], .planReview),
         (.codex, .preToolUse, ["tool_name": "exit_plan_mode"], .planReview),
     ])

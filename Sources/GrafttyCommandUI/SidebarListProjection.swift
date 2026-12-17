@@ -106,7 +106,7 @@ public final class SidebarListProjection {
     /// True only when a row has a live signal that can resolve to a waiting
     /// status (`question` or `notification`). Rows without unseen stops, unread
     /// notices, worktree attention, or pane attention cannot wait for the user,
-    /// so `waiting` skips building their `SidebarWorktreeContext` (PERF-1.83).
+    /// so `waiting` skips building their `SidebarWorktreeContext` (PERF-1.86).
     static func canWaitForUser(_ row: WorktreePanes) -> Bool {
         if row.sidebar?.unseenAgentStop != nil { return true }
         if let notices = row.sidebar?.unreadAgentNotices, !notices.isEmpty { return true }
@@ -125,7 +125,7 @@ public final class SidebarListProjection {
     }
 
     /// Computes busy-pane counts directly from pane layouts without allocating
-    /// full `SidebarActivityItem` arrays across all worktrees (PERF-1.83).
+    /// full `SidebarActivityItem` arrays across all worktrees (PERF-1.86).
     private static func workingByProject(in rows: [WorktreePanes]) -> [String: Int] {
         var counts: [String: Int] = [:]
         var seen: Set<String> = []

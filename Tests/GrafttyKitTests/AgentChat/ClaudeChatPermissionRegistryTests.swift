@@ -46,6 +46,33 @@ struct ClaudeChatPermissionRegistryTests {
         #expect(await registry.decide(requestID: "missing", decision: .accept) == false)
     }
 
+    @Test("@spec AGENT-6.253: When Claude registers AskUserQuestion, Chat shall return selected labels and written answers with the original tool input through the requesting hook only.")
+    func claudeQuestions() async throws {
+        let input = FakeCodexServer.object("""
+        {"questions":[{"question":"Which?","header":"Pick","multiSelect":true,
+        "options":[{"label":"A"},{"label":"B"}]},{"question":"Why?"}],"metadata":{"source":"example"}}
+        """)
+        let payload: [String: Any] = ["session_id": "session-1", "tool_name": "AskUserQuestion", "tool_input": input]
+        let registration = try #require(ClaudeChatPermissionHook.request(payload: payload, paneSessionName: "pane", hookPID: 9))
+        let registry = registry
+        #expect(await registry.register(registration) == .pending)
+        let request = ClaudeChatSession.request(for: registration)
+        #expect(request.questions?.first?.multiSelect == true)
+        #expect(!request.allows(.accept))
+        #expect(await registry.decide(requestID: request.id, decision: .accept) == false)
+        #expect(await registry.decide(requestID: request.id, decision: .answers(["Which?": ["A", "B"], "Why?": ["Both work"]])))
+        #expect(await registry.poll(requestID: request.id, secret: "wrong") == .gone)
+        let state = await registry.poll(requestID: request.id, secret: registration.secret)
+        let output = try #require(ClaudeChatPermissionHook.output(for: state, toolInput: input))
+        let hook = try #require(FakeCodexServer.object(output)["hookSpecificOutput"] as? [String: Any])
+        let decision = try #require(hook["decision"] as? [String: Any])
+        #expect(decision["behavior"] as? String == "allow")
+        let updated = try #require(decision["updatedInput"] as? [String: Any])
+        #expect(updated["answers"] as? [String: String] == ["Which?": "A, B", "Why?": "Both work"])
+        #expect(updated["questions"] as? NSArray == input["questions"] as? NSArray)
+        #expect(updated["metadata"] as? [String: String] == ["source": "example"])
+    }
+
     @Test func decisionsMapToAllowOrDeny() async {
         let registry = registry
         for (index, (decision, state)) in [
@@ -109,7 +136,7 @@ struct ClaudeChatPermissionRegistryTests {
             let decoded = try JSONDecoder().decode(NotificationMessage.self, from: JSONEncoder().encode(message))
             #expect(decoded == message)
         }
-        for state in [ChatPermissionState.unsupported, .pending, .allow, .deny(message: "no"), .gone] {
+        for state in [ChatPermissionState.unsupported, .pending, .allow, .deny(message: "no"), .answers(["Color?": "Gold"]), .gone] {
             let response = ResponseMessage.chatPermission(state)
             #expect(try JSONDecoder().decode(ResponseMessage.self, from: JSONEncoder().encode(response)) == response)
         }
@@ -300,8 +327,8 @@ struct ClaudeChatPermissionHookTests {
         #expect(idle.polls == 0)
     }
 
-    @Test("@spec AGENT-6.236: When Claude asks permission for AskUserQuestion or ExitPlanMode, the Chat permission hook shall leave the prompt to the terminal.")
-    func questionsAndPlansStayInTheTerminal() {
+    @Test("@spec AGENT-6.236: When Claude requests a plan review or supplies malformed questions, the Chat permission hook shall leave the prompt to the terminal.")
+    func malformedQuestionsAndPlansStayInTheTerminal() {
         for tool in ["AskUserQuestion", "ExitPlanMode"] {
             let socket = FakeSocket { _ in .chatPermission(.pending) }
             var payload = payload

@@ -49,7 +49,9 @@ public final class AgentChatModel {
     private var resumeSnapshot: AgentChatSnapshot?
     private var isFollowingTerminal = false
 
-    public init() {}
+    /// Cloud sessions accept user events while the agent runs.
+    let allowsSteering: Bool
+    public init(allowsSteering: Bool = false) { self.allowsSteering = allowsSteering }
 
     /// AGENT-6.233: the user edited the composer and the terminal's draft
     /// has since moved away from the text the edit started from.
@@ -63,7 +65,10 @@ public final class AgentChatModel {
     }
 
     public var canSend: Bool {
-        guard let snapshot, snapshot.endedReason == nil, snapshot.turnState == .idle, !isSending else { return false }
+        guard let snapshot, !isSending else { return false }
+        let canSteer = allowsSteering && snapshot.turnState == .active &&
+            snapshot.endedReason == nil && snapshot.requests.isEmpty
+        guard snapshot.canStartTurn || canSteer else { return false }
         return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -249,6 +254,14 @@ public final class AgentChatModel {
         // The terminal's box was emptied to send. The mirror may not show
         // that yet, so rebase without following it.
         mirroredBase = nil
+    }
+
+    func answer(_ form: AgentQuestionForm) async {
+        guard let snapshot, let connection, snapshot.endedReason == nil,
+              snapshot.requests.contains(form.request), form.matches(form.request, in: snapshot) else { return }
+        await form.send { decision in
+            await connection.answer(snapshot.binding, form.request.id, decision)
+        }
     }
 
     public func answer(_ request: AgentChatPendingRequest, _ decision: AgentChatDecision) async {

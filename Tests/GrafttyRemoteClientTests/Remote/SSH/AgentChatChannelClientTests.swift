@@ -112,9 +112,9 @@ struct AgentChatChannelClientTests {
         }
     }
 
-    private func connect(_ host: Host) async throws -> (InMemorySSHLink, AgentChatConnection) {
+    private func connect(_ host: Host, features: AgentChatFeatures = .terminalDraft) async throws -> (InMemorySSHLink, AgentChatConnection) {
         let link = try await InMemorySSHLink.make(serverChild: { try host.install($0) })
-        let connection = AgentChatConnection.remote(worktreePath: "/repo/wt", agentID: "codex-1") {
+        let connection = AgentChatConnection.remote(worktreePath: "/repo/wt", agentID: "codex-1", features: features) {
             AgentChatChannelClient(parentChannel: link.client, parentHandler: link.clientHandler)
         }
         return (link, connection)
@@ -122,6 +122,14 @@ struct AgentChatChannelClientTests {
 
     private func submission(_ text: String, id: String = "s1") -> AgentChatSubmission {
         AgentChatSubmission(binding: Self.binding, submissionID: id, text: text)
+    }
+
+    @Test func remoteQuestionCardRequestsOnlyPendingRequests() async throws {
+        let host = Host()
+        let (link, connection) = try await connect(host, features: .requestsOnly)
+        _ = await connection.open()
+        #expect(host.received == [.open(worktreePath: "/repo/wt", agentID: "codex-1", features: ["requestsOnly"])])
+        await link.close()
     }
 
     @Test func aRemoteViewerReceivesTheSnapshotAndUpdates() async throws {

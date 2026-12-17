@@ -219,7 +219,7 @@ final class AgentStatusPulseView<Content: View>: NSView {
     }
 
     /// Caches measured sizes across repeated layout passes until the hosted
-    /// content actually changes (PERF-1.84).
+    /// content actually changes (PERF-1.87).
     func measureSize(for proposal: ProposedViewSize) -> CGSize {
         if let dot = content.dot { return CGSize(width: dot.size, height: dot.size) }
         if proposal.width == nil && proposal.height == nil, let cachedIdealSize {

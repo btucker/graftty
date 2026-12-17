@@ -978,9 +978,9 @@ final class RemoteMacsModel: ObservableObject {
     }
 
     func agentChatConnection(
-        identity: RemoteMacIdentity, worktreePath: String, agentID: String
+        identity: RemoteMacIdentity, worktreePath: String, agentID: String, features: AgentChatFeatures = .terminalDraft
     ) -> AgentChatConnection {
-        connectionRegistry.agentChatConnection(identity: identity, worktreePath: worktreePath, agentID: agentID)
+        connectionRegistry.agentChatConnection(identity: identity, worktreePath: worktreePath, agentID: agentID, features: features)
     }
 
     func repositories(on remoteMac: RemoteMac, includeRelayed: Bool = false) async throws
@@ -1478,7 +1478,7 @@ final class RemoteMacsModel: ObservableObject {
             }
             return response
 
-        case .runnerUpdate, .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRemoteMacConnections, .moveProject,
+        case .runnerUpdate, .agentCompletions, .watchAccess, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRemoteMacConnections, .moveProject,
              .connectRemoteMac:
             return nil
 

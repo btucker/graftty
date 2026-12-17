@@ -31,6 +31,7 @@ struct MainWindow: View {
 
     @EnvironmentObject private var updaterController: UpdaterController
     @Environment(\.agentWorkspaceRequest) private var agentWorkspaceRequest
+    @Environment(\.agentChatService) private var chatService
     @Environment(\.localAttentionAnswer) private var localAttentionAnswer
 
     /// One right-hand column, the worktree's panel above its agents, for every worktree (LAYOUT-2.266).
@@ -591,7 +592,13 @@ struct MainWindow: View {
                 if let key { WorktreeDepartureStore.shared.acted(in: key) }
                 return await answer(request)
             }
-        }, dismissNotice: contextNoticeDismissal)
+        }, questionChat: { [identity = selectedRemoteIdentity, remoteMacsModel, chatService] worktree, agentID in
+            if let identity {
+                return remoteMacsModel.agentChatConnection(identity: identity, worktreePath: worktree.path,
+                                                           agentID: agentID, features: .requestsOnly)
+            }
+            return chatService?.connection(worktreePath: worktree.path, agentID: agentID, features: .requestsOnly)
+        }, departureKey: currentNavigationTarget?.departureKey, dismissNotice: contextNoticeDismissal)
     }
 
     /// Answers go to this Mac's own pane, or through the selected remote Mac.

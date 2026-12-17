@@ -327,6 +327,9 @@ struct SingleSessionView: View {
         .modifier(MobileWorktreeContextDrawer(theme: terminalTheme, sidebar: compactWorkspace.map { workspace in
             { close in AnyView(compactSidebar(workspace, close: close)) }
         }, departureKey: phoneDepartureKey))
+        .transformEnvironment(\.worktreeContextActions) { [key = phoneDepartureKey] actions in
+            if let key { actions?.departureKey = key }
+        }
         // A visit begun by the sidebar or the request banner ends when the phone leaves the worktree
         // or the app leaves the foreground (CONTEXT-113).
         .onChange(of: scenePhase) { _, phase in
@@ -558,7 +561,7 @@ struct SingleSessionView: View {
             } else if showsChat, let agent = chatAgent, let path = step.worktreePath {
                 // The terminal session stays attached underneath; only this view changes.
                 MobileAgentChatView(host: step.host, worktreePath: path, agent: agent, model: embeddedChatModel ?? chatModel,
-                    theme: terminalTheme, isPaneFocused: isPaneFocused,
+                    theme: terminalTheme, isPaneFocused: isPaneFocused, attentionContext: paneWorktreeContext,
                     showTerminal: { if isEmbeddedPane { onEmbeddedShowTerminal() } else { setCompactShowsChat(false) } })
                     .padding(.top, compactContentTopInset)
                     // The terminal reports its own touches. Chat selects its pane here.

@@ -129,7 +129,7 @@ struct WorktreeActivitySectionsTests {
         #expect(builds == 2)
     }
 
-    @Test("@spec PERF-1.83: While computing sidebar waiting and working counts or projecting incremental row updates with unchanged attention state, SidebarListProjection shall skip context construction for non-waiting rows, compute working counts directly without full activity-item allocations, and reuse unchanged row contexts from the previous projection.")
+    @Test("@spec PERF-1.86: While computing sidebar waiting and working counts or projecting incremental row updates with unchanged attention state, SidebarListProjection shall skip context construction for non-waiting rows, compute working counts directly without full activity-item allocations, and reuse unchanged row contexts from the previous projection.")
     func waitingCountsSkipNonWaitingRowsAndIncrementalProjectionReusesUnchangedContexts() {
         func projectRow(project: String, index: Int, asked: Double? = nil, busy: Bool = false, title: String = "shell") -> WorktreePanes {
             .init(

@@ -328,6 +328,9 @@ actor ClaudeChatSession: AgentChatBackend {
     }
 
     static func request(for registered: ChatPermissionRequest) -> AgentChatPendingRequest {
+        if registered.toolName == "AskUserQuestion", let questions = registered.questions {
+            return AgentChatPendingRequest(id: registered.requestID, questions: questions)
+        }
         let (kind, summary) = describe(name: registered.toolName, input: registered.toolInput)
         return AgentChatPendingRequest(id: registered.requestID, kind: kind, summary: summary,
                                        canAnswerInChat: true, decisions: decisions)

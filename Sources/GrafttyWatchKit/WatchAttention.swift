@@ -56,6 +56,8 @@ public struct WatchAttentionSnapshot: Codable, Sendable, Equatable {
     /// Optional for snapshots saved by an earlier phone companion.
     public var terminals: [WatchTerminalTarget]?
     public var omittedTerminalCount: Int?
+    /// Non-secret IDs allow the phone to withdraw a grant even if the Mac is offline.
+    public var directGrants: [String: UUID]?
 
     public init(cards: [WatchAttentionCard] = [], updatedAt: Date = .distantPast, isEnabled: Bool = true,
                 unavailableHosts: [String] = [], omittedCount: Int = 0, terminals: [WatchTerminalTarget] = [], omittedTerminalCount: Int = 0) {
@@ -64,10 +66,42 @@ public struct WatchAttentionSnapshot: Codable, Sendable, Equatable {
         self.terminals = terminals; self.omittedTerminalCount = omittedTerminalCount
     }
 
+    /// A policy withdrawal can arrive after a newer direct read. Keep the
+    /// fresh rows from other Macs without retaining the forgotten host.
+    public func applyingPolicy(after previous: Self?, to inbox: Self) -> Self {
+        guard updatedAt < inbox.updatedAt else { return self }
+        if !isEnabled {
+            var disabled = self
+            disabled.updatedAt = inbox.updatedAt
+            return disabled
+        }
+        let removed = Set((previous?.directGrants ?? [:]).keys).subtracting((directGrants ?? [:]).keys)
+        guard !removed.isEmpty else { return self }
+        var filtered = inbox
+        filtered.cards.removeAll { removed.contains($0.hostID.uuidString) }
+        filtered.terminals?.removeAll { removed.contains($0.hostID.uuidString) }
+        filtered.directGrants = directGrants
+        return filtered
+    }
+
     /// @spec WATCH-1.10
     /// When only pane titles or the update time change, the iPhone shall not push a new watch snapshot, so animated agent titles cannot repeatedly wake Apple Watch.
     public func needsPush(after previous: WatchAttentionSnapshot) -> Bool {
         pushIdentity != previous.pushIdentity
+    }
+
+    /// WCSession retains the last context across launches. A missing context
+    /// (including on a newly paired watch) still needs its initial snapshot.
+    public func needsPush(over context: Data?) -> Bool {
+        guard let context, let previous = try? JSONDecoder().decode(Self.self, from: context) else { return true }
+        // The phone keeps the full feed. Compare what actually fits when the
+        // previous transfer dropped items to stay within the byte budget.
+        if previous.omittedCount > omittedCount || (previous.omittedTerminalCount ?? 0) > (omittedTerminalCount ?? 0),
+           let bytes = try? encodedForTransfer(),
+           let bounded = try? JSONDecoder().decode(Self.self, from: bytes) {
+            return bounded.needsPush(after: previous)
+        }
+        return needsPush(after: previous)
     }
 
     private var pushIdentity: Self {
@@ -130,7 +164,14 @@ public enum WatchRequest: Codable, Sendable, Equatable {
         public var errorDescription: String? { "This reply is too long for Apple Watch. Shorten it and try again." }
     }
     public static let maximumBytes = 60_000
+
+    /// Match AttentionAnswerDelivery.maxLength before the Mac can truncate.
+    public static func validateAnswer(_ text: String) throws {
+        guard text.utf8.count <= 8_000, text.count <= 2_000 else { throw TransferError.tooLarge }
+    }
+
     public func encodedForTransfer() throws -> Data {
+        if case .answer(_, _, let text) = self { try Self.validateAnswer(text) }
         let data = try JSONEncoder().encode(self)
         guard data.count <= Self.maximumBytes else { throw TransferError.tooLarge }
         return data

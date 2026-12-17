@@ -220,7 +220,7 @@ public struct ProjectNavigationRail: View {
     }
 
     #if os(macOS)
-    /// Lazy macOS right-click menu builder for project rows (PERF-1.82).
+    /// Lazy macOS right-click menu builder for project rows (PERF-1.85).
     public func projectMenu(_ build: @escaping (SidebarProject) -> NSMenu) -> Self {
         var copy = self
         copy.nativeMenu = build

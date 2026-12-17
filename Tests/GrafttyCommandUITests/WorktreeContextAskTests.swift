@@ -11,10 +11,12 @@ import SwiftUI
 struct WorktreeContextAskTests {
     private let pane = PaneLayoutNode.leaf(sessionName: "pane-1", title: "claude", attentionText: nil, isBusy: false, attentionSource: nil)
 
-    private func worktree(stop: SidebarAgentStop?, layout: PaneLayoutNode? = nil) -> WorktreePanes {
+    private func worktree(stop: SidebarAgentStop?, layout: PaneLayoutNode? = nil,
+                          agents: [AgentSessionInfo]? = nil) -> WorktreePanes {
         .init(path: "/wt", displayName: "task", repoDisplayName: "app", displayBranch: "task", state: .running,
               isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: layout ?? pane,
-              sidebar: .init(id: "/wt", projectID: "p", paneIDs: ["pane-1": "slot"], unseenAgentStop: stop, lastAgentStop: stop))
+              sidebar: .init(id: "/wt", projectID: "p", paneIDs: ["pane-1": "slot"], unseenAgentStop: stop, lastAgentStop: stop),
+              agents: agents)
     }
 
     private func stop(_ options: [AttentionRecap.Option]?, catchUp: String? = "0.8.0 carries the sidebar fix.") -> SidebarAgentStop {
@@ -32,7 +34,56 @@ struct WorktreeContextAskTests {
     private let options: [AttentionRecap.Option] = [.init(label: "Hold", cost: "Sidebar fix waits", suggested: true),
                                                      .init(label: "Ship", cost: "Older macOS may crash")]
 
-    @Test("@spec CONTEXT-61: While an agent has stopped with a question, Context on Mac and mobile shall end with the question under a Waiting for you label, one row per reported option showing its cost and marking the suggested one, the reason inline before the choices, and an editable reply below them, and shall offer only Answer in the agent's terminal for a prompt the harness owns or when the host cannot be answered from here.")
+    @Test("@spec AGENT-6.254: While a stopped turn asks for input, Chat shall show the Needs Attention question and shared draft only in the asking pane and defer to any live provider prompt.")
+    func chatQuestionRouting() throws {
+        let ask = context(worktree(stop: stop(options)))
+        let store = WorktreeDecisionStore()
+        let chat = try #require(ask.chatAsk(session: "pane-1", snapshot: .init(binding: binding)))
+        store.model(for: ask)?.edit("Ship tomorrow")
+        #expect(store.model(for: chat)?.answer == "Ship tomorrow")
+        #expect(ask.chatAsk(session: "pane-2", snapshot: .init(binding: binding)) == nil)
+        #expect(ask.chatAsk(session: "pane-1", snapshot: .init(binding: binding, terminalDraft: "draft in progress")) == nil)
+        let claude = context(worktree(stop: stop(options), agents: [
+            .init(id: "a", name: "Claude", provider: "claude", status: "running", sessionName: "pane-1", chatAvailable: true)
+        ]))
+        #expect(claude.chatAsk(session: "pane-1", snapshot: .init(binding: binding)) == nil)
+        #expect(claude.chatAsk(session: "pane-1", snapshot: .init(binding: binding, terminalDraft: "")) != nil)
+        #expect(ask.chatAsk(session: "pane-1", snapshot: .init(binding: binding, turnState: .waitingOnRequest)) == nil)
+        #expect(ask.chatAsk(session: "pane-1", snapshot: .init(binding: binding, requests: [
+            .init(id: "r", kind: .other, summary: "Review", canAnswerInChat: false)
+        ])) == nil)
+    }
+
+    private let binding = AgentChatBinding(agentID: "a", assignmentID: "b", conversationID: "c")
+
+    @Test("@spec AGENT-6.255: While Chat and the Needs Attention agent card show the same provider request, they shall share choices and typed replies, require every answer before sending, and keep subsequent requests separate.")
+    func providerQuestionDrafts() throws {
+        let questions = [
+            AgentChatQuestion(id: "platform", text: "Targets?", options: [.init(label: "Mac"), .init(label: "iOS")], multiSelect: true),
+            AgentChatQuestion(id: "date", text: "When?", options: [.init(label: "Today")])
+        ]
+        let request = AgentChatPendingRequest(id: "r", questions: questions)
+        let store = WorktreeDecisionStore()
+        let snapshot = AgentChatSnapshot(binding: binding, requests: [request], sessionToken: "one")
+        let form = store.form(for: request, in: snapshot)
+        #expect(AgentChatView.approvalDecisions(for: request).isEmpty)
+        form.toggle("iOS", for: questions[0])
+        form.toggle("Mac", for: questions[0])
+        #expect(form.decision == nil)
+        form.edit(" Tomorrow ", for: questions[1])
+        #expect(form.decision == .answers(["platform": ["Mac", "iOS"], "date": ["Tomorrow"]]))
+        form.toggle("Today", for: questions[1])
+        // A field ending editing may write its last value back after
+        // the user has already selected a preset.
+        form.edit(" Tomorrow ", for: questions[1])
+        #expect(form.decision == .answers(["platform": ["Mac", "iOS"], "date": ["Today"]]))
+        form.chooseReply(for: questions[1])
+        #expect(form.decision == .answers(["platform": ["Mac", "iOS"], "date": ["Tomorrow"]]))
+        #expect(store.form(for: request, in: snapshot) === form)
+        #expect(store.form(for: request, in: .init(binding: binding, sessionToken: "two")).decision == nil)
+    }
+
+    @Test("@spec CONTEXT-61: While an agent has stopped with a question, Context on Mac and mobile shall end with the question under a Waiting for you label, one row per reported option showing its cost and marking the suggested one, the reason inline before the choices, and an editable reply below them, and shall offer only Answer in the agent's terminal for a harness prompt without a live Chat question or when the host cannot be answered from here.")
     func affordancesFollowTheKindOfQuestion() throws {
         let stopped = WorktreeContextAsk.Affordances(context(worktree(stop: stop(options))), canSend: true)
         #expect(stopped.question == "Hold or ship?")
@@ -40,10 +91,10 @@ struct WorktreeContextAskTests {
         #expect(stopped.options.first?.suggested == true)
         #expect(stopped.catchUp == "0.8.0 carries the sidebar fix.")
         #expect(stopped.showsReply)
-        #expect(stopped.replyLabel == "Other")
+        #expect(QuestionChoices.replyLabel(for: stopped.options) == "Other")
         let suppliedOther = stop([options[0], .init(label: " OTHER ")])
         let colliding = WorktreeContextAsk.Affordances(context(worktree(stop: suppliedOther)), canSend: true)
-        #expect(colliding.replyLabel == "Other reply")
+        #expect(QuestionChoices.replyLabel(for: colliding.options) == "Other reply")
         #expect(!stopped.answerInTerminal)
         let target = try #require(stopped.target)
         #expect(target.paneID == "pane-1")

@@ -26,7 +26,7 @@ public struct ProjectWorktreeColumn<Content: View, Header: View>: View {
             header
             ScrollView {
                 #if os(macOS)
-                // PERF-1.81: Keep LazyVStack inside a built-in VStack (not a custom
+                // PERF-1.84: Keep LazyVStack inside a built-in VStack (not a custom
                 // Layout measuring height: nil) so SwiftUI virtualizes off-screen rows.
                 // Empty-space height lives in an isolated @Observable leaf so scrolling
                 // an overflowing list (where emptyHeight stays 0) never invalidates
@@ -81,7 +81,7 @@ extension ProjectWorktreeColumn where Header == EmptyView {
 #if os(macOS)
 /// Tracks only the clamped empty-space height below the row stack so height
 /// estimate refinements while scrolling an overflowing list never publish an
-/// observable change (PERF-1.81).
+/// observable change (PERF-1.84).
 @Observable
 @MainActor
 private final class ColumnEmptySpaceMetrics {

@@ -3536,6 +3536,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WATCH-1.10** When only pane titles or the update time change, the iPhone shall not push a new watch snapshot, so animated agent titles cannot repeatedly wake Apple Watch.
 
+**WATCH-1.11** When the watch receives a duplicate or older snapshot, the application shall skip replacing and persisting the inbox while accepting changed content at the same timestamp.
+
+**WATCH-1.12** While the watch is inactive, dimmed, disconnected or within 15 seconds of a successful inbox refresh, the application shall suppress automatic refreshes without delaying manual requests.
+
+**WATCH-1.13** When the phone reconnects while an inbox refresh is pending, the watch shall wait for that request and retry once if it fails and the view is still active.
+
 ### WATCH-2.x — iPhone relay
 
 **WATCH-2.1** When a paired iPhone projects a worktree's stopped question for Apple Watch, the application shall include its context and choices and preserve the host-validated occurrence and asking pane for replies.
@@ -3556,6 +3562,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WATCH-2.9** While pane title changes are withheld from Apple Watch, the iPhone shall keep the latest pane titles for its next watch snapshot, including the retained terminals of a host that becomes unavailable.
 
+**WATCH-2.10** When the iPhone session activates, the application shall publish a missing or changed watch snapshot and skip an equivalent application context.
+
 ### WATCH-3.x — Terminal viewing
 
 **WATCH-3.1** When a paired client reads terminal output, the host shall resolve the pane within the requested running worktree and read at most 200 recent lines without sending input, resizing the terminal, or acknowledging attention.
@@ -3569,6 +3577,46 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WATCH-3.5** When the watch browses terminals, the iPhone shall include running panes even without a question, link attention cards to their asking pane, and refuse terminal reads whose host, worktree, or pane is no longer present.
 
 **WATCH-3.6** When terminal text is requested through a paired relay, the application shall translate both worktree and pane aliases to the owning host and refuse a pane from another worktree.
+
+**WATCH-3.7** While an interactive watch terminal is visible and connected, the application shall poll changing output every three seconds after completion, slow down on repeated output or failures and resume normal polling when output changes.
+
+### WATCH-5.x — Direct Mac access
+
+**WATCH-5.1** When the iPhone is unreachable, the watch shall refresh enrolled Macs over HTTPS and keep unavailable hosts’ cached questions marked as stale.
+
+**WATCH-5.2** If delivery through the phone is uncertain, then the watch shall never automatically submit the reply through a second route.
+
+**WATCH-5.3** If a direct refresh fails, then the watch shall preserve its last update, permit a manual retry and discard results after access is disabled.
+
+**WATCH-5.4** When the watch uses a direct grant, the application shall authenticate and encrypt each request and bind the response to that request and grant.
+
+**WATCH-5.5** When an enrolled watch replies directly, the Mac shall check the current host, question, occurrence and pane and deliver an accepted answer only once across retries.
+
+**WATCH-5.6** If the paired iPhone loses trust, either required capability, or its direct grant, then the Mac shall refuse watch requests before reading or changing worktree state.
+
+**WATCH-5.7** When a newer phone policy removes a Mac or disables the Watch, the watch shall discard the corresponding direct grants even if its inbox was refreshed more recently.
+
+**WATCH-5.8** When the iPhone is unreachable, the watch shall send replies and terminal reads only to the enrolled Mac for the selected target.
+
+**WATCH-5.9** When direct access is configured, the Mac shall accept sealed Watch POST requests on a dedicated loopback listener and reject other routes.
+
+**WATCH-5.10** When using a gateway, the Watch shall send only opaque route and grant identifiers with an encrypted request and accept only the matching encrypted response.
+
+**WATCH-5.11** When registering Watch access, the Mac shall send only a dedicated address, route, grant ID and expiry to the authenticated relay and require a 204 response.
+
+**WATCH-5.12** When a trusted phone requests a gateway grant, the Mac shall preserve an existing grant until successful registration and discard pending and active access on revocation.
+
+**WATCH-5.13** When the gateway opens a stream, the Mac shall handle one encrypted Watch request on the stream and close after sending the response.
+
+**WATCH-5.14** While the iPhone is unreachable and direct access is available, the active undimmed Watch shall allow inbox updates and one terminal snapshot without automatic terminal polling.
+
+**WATCH-5.15** When the transport switches during a pending terminal read, the Watch shall wait for it to finish before requesting a direct snapshot.
+
+**WATCH-5.16** If a phone withdrawal predates a direct inbox, then the Watch shall discard withdrawn hosts’ cached questions and terminals while preserving newer data for remaining hosts.
+
+**WATCH-5.17** When a newer phone snapshot arrives during a direct refresh, the Watch shall preserve it after the direct request finishes.
+
+**WATCH-5.18** If a reply exceeds the Mac’s 2000-character limit, then the Watch shall reject the reply before transmission.
 
 ## TEAM — Agent Teams
 
@@ -6404,7 +6452,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.209** While an Antigravity planner step is generating, the application shall show its text as an incomplete agent row and complete it when the step is done.
 
-**AGENT-6.210** When an Antigravity step waits on a permission, the application shall open a request that Chat can answer; other interaction kinds open requests that only the terminal can answer.
+**AGENT-6.210** When an Antigravity step waits on a permission or supported question, the application shall let Chat answer it and direct other interaction kinds to the terminal.
 
 **AGENT-6.211** When an Antigravity update carries step types or fields the application does not know, the application shall ignore them and keep the rows it knows.
 
@@ -6444,7 +6492,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.229** When the Claude process exits, the application shall end Chat with The agent exited; when its session file names another conversation, the application shall end Chat as switched conversations.
 
-**AGENT-6.230** While a Claude tab waits on a permission its hook registered, Chat shall show it as answerable with accept and decline only; without a registration, the last unanswered tool call shall show as answerable only in the terminal.
+**AGENT-6.230** While a Claude tab waits on an ordinary tool permission its hook registered, Chat shall show it as answerable with accept and decline only; without a registration, the last unanswered tool call shall show as answerable only in the terminal.
 
 **AGENT-6.231** While a Claude tab is idle and a viewer that mirrors drafts is open, Chat shall mirror the terminal's draft, and an unreadable or pasted-content box shall mirror as no draft.
 
@@ -6456,7 +6504,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.235** When Claude's session leaves its permission dialog, or goes idle, before Chat decides, the Chat permission hook shall withdraw the request and exit with no output.
 
-**AGENT-6.236** When Claude asks permission for AskUserQuestion or ExitPlanMode, the Chat permission hook shall leave the prompt to the terminal.
+**AGENT-6.236** When Claude requests a plan review or supplies malformed questions, the Chat permission hook shall leave the prompt to the terminal.
 
 **AGENT-6.237** When the user runs a slash command or shell-mode command in a Claude terminal, Chat shall show it as a notice and skip its output rows.
 
@@ -6487,6 +6535,38 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.250** When a new worktree’s Codex process exits with status 1 before binding a conversation, the host shall retain the diagnostic and wait for an explicit restart before retrying the initial task.
 
 **AGENT-6.251** While another agent has taken over a failed primary’s worktree, the host shall refuse to retry the failed task and preserve both sessions.
+
+**AGENT-6.252** When Codex requests user input, Chat shall present the questions and return one complete set of answers keyed by question ID to the pending request.
+
+**AGENT-6.253** When Claude registers AskUserQuestion, Chat shall return selected labels and written answers with the original tool input through the requesting hook only.
+
+**AGENT-6.254** While a stopped turn asks for input, Chat shall show the Needs Attention question and shared draft only in the asking pane and defer to any live provider prompt.
+
+**AGENT-6.255** While Chat and the Needs Attention agent card show the same provider request, they shall share choices and typed replies, require every answer before sending, and keep subsequent requests separate.
+
+**AGENT-6.256** When a viewer answers Antigravity questions in Chat, the application shall send the selected option IDs and write-ins to the waiting step in question order.
+
+**AGENT-6.257** When Antigravity invokes ask_question, the application shall raise Needs Attention for the conversation and clear it when the tool finishes.
+
+**AGENT-6.258** While a Needs Attention card follows provider requests, the host shall send request changes and the end of the session without sending transcript rows or terminal drafts.
+
+**AGENT-6.259** When cloud setup or launch needs Anthropic’s ant CLI, the application shall reuse a compatible installation or install and verify it through Homebrew.
+
+**AGENT-6.260** When testing a cloud connection, the application shall use the selected Claude API or regional Claude Platform on AWS workspace without persisting keys in settings.
+
+**AGENT-6.261** When launching a cloud agent, the application shall send only explicitly selected local excerpts and attach each selected workspace memory store with its chosen access.
+
+**AGENT-6.262** When the selected cloud connection changes, the application shall reject stale memory selections and keep the GitHub checkout on the requested branch.
+
+**AGENT-6.263** When a cloud session reports events, the application shall present messages and outstanding approvals once and resolve them by event ID.
+
+**AGENT-6.264** While a cloud session is shared, the application shall offer paired Chat only for its originating worktree and withdraw it when sharing is disabled.
+
+**AGENT-6.265** When an AWS session approaches six hours without a user event, the application shall request a reply without sending one automatically.
+
+**AGENT-6.266** When the user selects Add Cloud Connection from Remote Hosts, Agents settings or New Agent, the application shall offer the same connection setup.
+
+**AGENT-6.267** When a cloud chat message is retried, the host shall reuse the previous submission result without sending the message twice.
 
 ## CLI — CLI
 
@@ -6748,7 +6828,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-61.x
 
-**CONTEXT-61** While an agent has stopped with a question, Context on Mac and mobile shall end with the question under a Waiting for you label, one row per reported option showing its cost and marking the suggested one, the reason inline before the choices, and an editable reply below them, and shall offer only Answer in the agent's terminal for a prompt the harness owns or when the host cannot be answered from here.
+**CONTEXT-61** While an agent has stopped with a question, Context on Mac and mobile shall end with the question under a Waiting for you label, one row per reported option showing its cost and marking the suggested one, the reason inline before the choices, and an editable reply below them, and shall offer only Answer in the agent's terminal for a harness prompt without a live Chat question or when the host cannot be answered from here.
 
 ### CONTEXT-62.x
 
@@ -7152,13 +7232,19 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.80** When TrustedPeerStore reads an unchanged store file, the application shall serve lookups from a stat(2)-validated in-memory cache without re-reading disk and shall immediately reload when the file changes externally.
 
-**PERF-1.81** While ProjectWorktreeColumn displays more rows than fit in its scroll viewport, the application shall virtualize off-screen rows via LazyVStack rather than materializing every row, while preserving empty-space double-click and right-click behavior below short lists.
+**PERF-1.81** When CodexAppServerClient queries sleep activity for an active thread, the application shall query thread/read with includeTurns set to false first and return busy without downloading full turns, falling back to includeTurns set to true only when lightweight checks do not establish activity.
 
-**PERF-1.82** On macOS, ProjectNavigationRail shall construct each project's context menu lazily at right-click time rather than evaluating it during SwiftUI view rendering, while preserving Move Up, Move Down, and project actions.
+**PERF-1.82** When concurrent Codex activity queries target the same socket path, expected cwd, thread ID, and turn scope, the application shall coalesce them into a single in-flight RPC exchange while keeping distinct targets and scopes isolated.
 
-**PERF-1.83** While computing sidebar waiting and working counts or projecting incremental row updates with unchanged attention state, SidebarListProjection shall skip context construction for non-waiting rows, compute working counts directly without full activity-item allocations, and reuse unchanged row contexts from the previous projection.
+**PERF-1.83** When sequential Codex activity queries target the same verified Unix socket, the Mac shall reuse the initialized WebSocket connection after re-verifying socket identity and permissions, and shall reconnect transparently if the pooled connection closes.
 
-**PERF-1.84** While an AgentStatusPulse view's content and environment are unchanged, the application shall reuse its hosted root for Equatable content and cache measured sizes across repeated identical layout proposals.
+**PERF-1.84** While ProjectWorktreeColumn displays more rows than fit in its scroll viewport, the application shall virtualize off-screen rows via LazyVStack rather than materializing every row, while preserving empty-space double-click and right-click behavior below short lists.
+
+**PERF-1.85** On macOS, ProjectNavigationRail shall construct each project's context menu lazily at right-click time rather than evaluating it during SwiftUI view rendering, while preserving Move Up, Move Down, and project actions.
+
+**PERF-1.86** While computing sidebar waiting and working counts or projecting incremental row updates with unchanged attention state, SidebarListProjection shall skip context construction for non-waiting rows, compute working counts directly without full activity-item allocations, and reuse unchanged row contexts from the previous projection.
+
+**PERF-1.87** While an AgentStatusPulse view's content and environment are unchanged, the application shall reuse its hosted root for Equatable content and cache measured sizes across repeated identical layout proposals.
 
 ## PORTS — PORTS
 
