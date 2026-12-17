@@ -7176,6 +7176,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.80** When TrustedPeerStore reads an unchanged store file, the application shall serve lookups from a stat(2)-validated in-memory cache without re-reading disk and shall immediately reload when the file changes externally.
 
+**PERF-1.81** When Graftty configures a macOS window (main workspace, file preview, Settings, Team Activity Log, or dictation hint panel), the application shall disable AppKit persistent UI restoration (`isRestorable == false`) and register `NSQuitAlwaysKeepsWindows` as `false` without affecting saved `WindowFrameTracker` frame restoration or frame-change tracking.
+
 ## PORTS — PORTS
 
 ### PORTS-1.x

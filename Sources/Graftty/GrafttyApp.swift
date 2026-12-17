@@ -240,6 +240,7 @@ struct GrafttyApp: App {
         // relaunches.
         Self.terminateIfAnotherInstanceIsRunning()
         NSWindow.allowsAutomaticWindowTabbing = false
+        WindowRestorationPolicy.registerDefaults()
 
         // ZMX-7.4: If Graftty.app was launched from a terminal that
         // was itself inside a zmx session, `ZMX_SESSION=<parent-name>`
@@ -500,6 +501,7 @@ struct GrafttyApp: App {
                         .tag(tab)
                 }
             }
+            .disableWindowRestoration()
         }
 
         // TEAM-7.1: Team Activity Log window. Opened via the *Window*
@@ -525,6 +527,7 @@ struct GrafttyApp: App {
                     .foregroundStyle(.secondary)
                     .padding()
                     .frame(minWidth: 480, minHeight: 360)
+                    .disableWindowRestoration()
             }
         }
     }

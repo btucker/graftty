@@ -165,6 +165,7 @@ final class DictationHintPanel: NSPanel {
     init() {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         isReleasedWhenClosed = false
+        WindowRestorationPolicy.disableRestoration(on: self)
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
