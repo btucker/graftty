@@ -6,7 +6,10 @@ import re
 import xml.etree.ElementTree as ET
 
 
-# Keep the existing integration process boundaries when sharing one runner.
+# Keep the hosted WKWebView browser target and integration process boundaries
+# isolated so browser/WebKit stalls never starve unit tests or simulator teardown.
+IOS_BROWSER_TARGET = "GrafttyMobileBrowserTests"
+
 IOS_INTEGRATION_GROUPS = (
     ("GrafttyMobileKitTests/RemoteConnectionCoordinatorTests",),
     ("GrafttyRemoteClientTests/SSHAuthLoopbackTests",
@@ -91,25 +94,35 @@ def verify_inventory(test_ids, actual, *, include_ownership=False):
 
 
 def ios_selects(group, identifier):
+    browser = identifier == IOS_BROWSER_TARGET or identifier.startswith(IOS_BROWSER_TARGET + "/")
     integration = any(identifier == suite or identifier.startswith(suite + "/")
                       for suite in IOS_INTEGRATION_SUITES)
-    if group not in ("unit", "integration"):
-        raise ValueError(f"Unknown iOS test group: {group}")
-    return integration if group == "integration" else not integration
+    if group == "browser":
+        return browser
+    if group == "integration":
+        return integration
+    if group == "unit":
+        return not browser and not integration
+    raise ValueError(f"Unknown iOS test group: {group}")
 
 
 def ios_arguments(group):
     ios_selects(group, "")  # Validate before constructing xcodebuild arguments.
-    prefix = "-only-testing:" if group == "integration" else "-skip-testing:"
-    return [prefix + suite for suite in IOS_INTEGRATION_SUITES]
+    if group == "browser":
+        return ["-only-testing:" + IOS_BROWSER_TARGET]
+    if group == "integration":
+        return ["-only-testing:" + suite for suite in IOS_INTEGRATION_SUITES]
+    return ["-skip-testing:" + IOS_BROWSER_TARGET] + ["-skip-testing:" + suite for suite in IOS_INTEGRATION_SUITES]
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("group", choices=("unit", "integration", "all"))
+    parser.add_argument("group", choices=("unit", "browser", "integration", "all"))
     args = parser.parse_args()
     if args.group in ("unit", "all"):
         print(" ".join(ios_arguments("unit")))
+    if args.group in ("browser", "all"):
+        print(" ".join(ios_arguments("browser")))
     if args.group in ("integration", "all"):
         for group in IOS_INTEGRATION_GROUPS:
             print(" ".join("-only-testing:" + suite for suite in group))

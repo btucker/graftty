@@ -21,10 +21,29 @@ mkdir -p "$RESULTS_DIRECTORY"
 SHARD_RESULTS_DIRECTORY="$(mktemp -d "$RESULTS_DIRECTORY/run.XXXXXX")"
 SIMULATOR_UDIDS=("$SIMULATOR_UDID")
 
+run_bounded() {
+  local seconds="$1"
+  shift
+  python3 -c 'import os, signal, subprocess, sys
+try:
+    process = subprocess.Popen(sys.argv[2:], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+except OSError:
+    sys.exit(0)
+try:
+    process.wait(timeout=float(sys.argv[1]))
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait()' "$seconds" "$@" || true
+}
+
 delete_simulator() {
   local udid="$1"
-  xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
-  xcrun simctl delete "$udid" >/dev/null 2>&1 || true
+  local timeout="${IOS_SIMCTL_CLEANUP_TIMEOUT_SECONDS:-30}"
+  run_bounded "$timeout" xcrun simctl shutdown "$udid"
+  run_bounded "$timeout" xcrun simctl delete "$udid"
 }
 
 cleanup() {
@@ -67,6 +86,9 @@ run_test_shard() {
     -xctestrun "${XCTESTRUN_PATHS[0]}" \
     -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
     -destination-timeout 60 \
+    -test-timeouts-enabled YES \
+    -default-test-execution-time-allowance "${IOS_TEST_DEFAULT_TIMEOUT_SECONDS:-90}" \
+    -maximum-test-execution-time-allowance "${IOS_TEST_MAX_TIMEOUT_SECONDS:-180}" \
     -resultBundlePath "$SHARD_RESULTS_DIRECTORY/batch-$TEST_BATCH-attempt-$1.xcresult" \
     "${TEST_ARGUMENTS_ARRAY[@]}" \
     test-without-building

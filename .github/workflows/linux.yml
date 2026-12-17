@@ -73,11 +73,16 @@ jobs:
           test "$(uname -m)" = '${{ matrix.arch }}'
           swift --version
           zig version
-      - uses: actions/cache@v4
+      - name: Restore Linux SwiftPM build
+        id: linux-build-cache
+        uses: actions/cache/restore@v4
         with:
           path: .build
-          key: linux-${{ matrix.arch }}-swift642-${{ hashFiles('Package.resolved', 'Package.swift', 'deps/ssh/**') }}
-          restore-keys: linux-${{ matrix.arch }}-swift642-
+          key: linux-build-v2-${{ matrix.arch }}-swift642-${{ hashFiles('Package.resolved', 'deps/ssh/**') }}-${{ hashFiles('Package.swift') }}-${{ github.sha }}
+          restore-keys: |
+            linux-build-v2-${{ matrix.arch }}-swift642-${{ hashFiles('Package.resolved', 'deps/ssh/**') }}-${{ hashFiles('Package.swift') }}-
+            linux-build-v2-${{ matrix.arch }}-swift642-${{ hashFiles('Package.resolved', 'deps/ssh/**') }}-
+            linux-build-v2-${{ matrix.arch }}-swift642-
       - name: Cache zmx compilation
         uses: actions/cache@v4
         with:
@@ -101,6 +106,14 @@ jobs:
           python3 scripts/linux/test-packaging.py
           python3 scripts/linux/test-install-runner.py
           swift test --no-parallel
+      - name: Save Linux SwiftPM build
+        # Save on main before Build archive compiles release binaries so debug
+        # test caches stay small and PRs do not evict macOS/iOS build caches.
+        if: github.ref == 'refs/heads/main' && steps.linux-build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .build
+          key: ${{ steps.linux-build-cache.outputs.cache-primary-key }}
       - name: Carry Tailcat over a forced relay
         env:
           TS_DEBUG_ALWAYS_USE_DERP: 'true'

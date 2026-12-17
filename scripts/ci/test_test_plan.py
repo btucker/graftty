@@ -368,27 +368,93 @@ class IOSRunnerTests(unittest.TestCase):
         self.assertEqual(wait_for_output.call_args.args[-1], 300)
         self.assertEqual(status.exception.code, 65)
 
+    def test_shard_script_passes_test_timeouts_and_bounds_stuck_simctl_cleanup(self):
+        script = Path(__file__).resolve().parents[1] / "run-ios-test-shard.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".derivedData/Build/Products").mkdir(parents=True)
+            (root / ".derivedData/Build/Products/GrafttyMobile.xctestrun").write_text("")
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            recorded = root / "xcodebuild-args.txt"
+            (fake_bin / "xcodebuild").write_text(
+                "#!/usr/bin/env bash\n"
+                f"printf '%s\\n' \"$@\" > {str(recorded)!r}\n"
+                "echo 'Test Suite passed'\n"
+            )
+            (fake_bin / "xcodebuild").chmod(0o755)
+            (fake_bin / "xcrun").write_text(
+                "#!/usr/bin/env bash\n"
+                "sleep 30\n"
+            )
+            (fake_bin / "xcrun").chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{fake_bin}:{os.environ['PATH']}",
+                "SHARD_NAME": "browser",
+                "SIMULATOR_UDID": "SIM-123",
+                "TEST_ARGUMENTS": "-only-testing:GrafttyMobileBrowserTests",
+                "IOS_SIMCTL_CLEANUP_TIMEOUT_SECONDS": "0.2",
+                "RESULTS_DIRECTORY": str(root / "results"),
+            }
+            env.pop("IOS_TEST_DEFAULT_TIMEOUT_SECONDS", None)
+            env.pop("IOS_TEST_MAX_TIMEOUT_SECONDS", None)
+            result = subprocess.run(["bash", str(script)], cwd=root, env=env,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            args = recorded.read_text().splitlines()
+            self.assertIn("-test-timeouts-enabled", args)
+            self.assertEqual(args[args.index("-test-timeouts-enabled") + 1], "YES")
+            self.assertEqual(args[args.index("-default-test-execution-time-allowance") + 1], "90")
+            self.assertEqual(args[args.index("-maximum-test-execution-time-allowance") + 1], "180")
+            self.assertIn("-only-testing:GrafttyMobileBrowserTests", args)
+
 
 class IOSPlanTests(unittest.TestCase):
-    def test_combined_cli_preserves_all_four_processes_and_selects_each_test_once(self):
+    def assertBatchesSelectEachTestOnce(self, batches, tests):
+        for test in tests:
+            selections = []
+            for batch in batches:
+                matches = any(test == argument.split(":", 1)[1]
+                              or test.startswith(argument.split(":", 1)[1] + "/")
+                              for argument in batch)
+                selections.append(not matches if batch[0].startswith("-skip-testing:") else matches)
+            self.assertEqual(sum(selections), 1, test)
+
+    def test_combined_cli_preserves_all_five_processes_and_selects_each_test_once(self):
         result = subprocess.run([sys.executable, "-B", str(Path(test_plan.__file__)), "all"],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         batches = [line.split() for line in result.stdout.splitlines()]
-        self.assertEqual(batches, [test_plan.ios_arguments("unit")] + [
+        self.assertEqual(batches, [
+            test_plan.ios_arguments("unit"),
+            test_plan.ios_arguments("browser"),
+        ] + [
             ["-only-testing:" + suite for suite in group]
             for group in test_plan.IOS_INTEGRATION_GROUPS
         ])
         tests = [suite + "/fixture()" for suite in test_plan.IOS_INTEGRATION_SUITES]
         tests += ["GrafttyMobileKitTests/NewSuite/test()",
                   "GrafttyMobileBrowserTests/RootViewTests/test()",
-                  "GrafttyRemoteClientTests/SSHAuthLoopbackTestsExtra/test()"]
-        for test in tests:
-            selections = []
-            for batch in batches:
-                matches = any(test.startswith(argument.split(":", 1)[1] + "/") for argument in batch)
-                selections.append(not matches if batch[0].startswith("-skip-testing:") else matches)
-            self.assertEqual(sum(selections), 1, test)
+                  "GrafttyMobileBrowserTests/NewBrowserSuite/test()",
+                  "GrafttyRemoteClientTests/SSHAuthLoopbackTestsExtra/test()",
+                  "GrafttyFutureTests/SomeSuite/test()"]
+        self.assertBatchesSelectEachTestOnce(batches, tests)
+
+    def test_shard_clis_partition_every_existing_and_new_suite_once(self):
+        batches = []
+        for shard in ("unit", "browser", "integration"):
+            result = subprocess.run([sys.executable, "-B", str(Path(test_plan.__file__)), shard],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            batches.extend(line.split() for line in result.stdout.splitlines())
+        self.assertEqual(len(batches), 5)
+        tests = [suite + "/fixture()" for suite in test_plan.IOS_INTEGRATION_SUITES]
+        tests += ["GrafttyMobileKitTests/NewSuite/newTest()",
+                  "GrafttyMobileBrowserTests/RemoteBrowserButtonTests/nativePreview()",
+                  "GrafttyRemoteClientTests/SSHAuthLoopbackTestsExtra/newTest()",
+                  "GrafttyFutureTests/SomeSuite/test()"]
+        self.assertBatchesSelectEachTestOnce(batches, tests)
 
     def test_complement_covers_existing_and_new_suites_once(self):
         tests = [suite + "/fixture()" for suite in test_plan.IOS_INTEGRATION_SUITES]
@@ -396,12 +462,16 @@ class IOSPlanTests(unittest.TestCase):
                   "GrafttyMobileBrowserTests/RemoteBrowserButtonTests/nativePreview()",
                   "GrafttyRemoteClientTests/SSHAuthLoopbackTestsExtra/newTest()"]
         for test in tests:
-            self.assertEqual(sum(test_plan.ios_selects(group, test) for group in ("unit", "integration")), 1)
+            self.assertEqual(sum(test_plan.ios_selects(group, test) for group in ("unit", "browser", "integration")), 1)
+        self.assertTrue(test_plan.ios_selects("browser", "GrafttyMobileBrowserTests/RemoteBrowserButtonTests/nativePreview()"))
         self.assertTrue(test_plan.ios_selects("unit", tests[-1]))
 
     def test_arguments_share_the_same_partition(self):
         self.assertEqual(test_plan.ios_arguments("unit"),
-                         ["-skip-testing:" + suite for suite in test_plan.IOS_INTEGRATION_SUITES])
+                         ["-skip-testing:" + test_plan.IOS_BROWSER_TARGET]
+                         + ["-skip-testing:" + suite for suite in test_plan.IOS_INTEGRATION_SUITES])
+        self.assertEqual(test_plan.ios_arguments("browser"),
+                         ["-only-testing:" + test_plan.IOS_BROWSER_TARGET])
         self.assertEqual(test_plan.ios_arguments("integration"),
                          ["-only-testing:" + suite for suite in test_plan.IOS_INTEGRATION_SUITES])
         with self.assertRaises(ValueError):
