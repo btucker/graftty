@@ -73,7 +73,6 @@ class MacRunnerTests(unittest.TestCase):
 
             def execute(command, **kwargs):
                 commands.append(command)
-                transcript = Path(command[2]) if command[0] == "/usr/bin/script" else Path(kwargs["stdout"].name)
                 if str(helper) in command:
                     binary = Path(command[command.index("--test-bundle-path") + 1])
                     self.assertEqual(binary, binaries[binary.name])
@@ -118,7 +117,7 @@ class MacRunnerTests(unittest.TestCase):
                     return mock.Mock(poll=mock.Mock(return_value=0))
                 else:
                     self.assertIn("--disable-swift-testing", command)
-                    transcript.write_text("Test Case '-[MacTests.Native testPass]' passed (0.001 seconds).\n")
+                    Path(command[2]).write_text("Test Case '-[MacTests.Native testPass]' passed (0.001 seconds).\n")
 
             previous = Path.cwd()
             try:
@@ -179,6 +178,45 @@ class MacRunnerTests(unittest.TestCase):
         self.assertEqual(launch.call_count, 2)
         sibling.terminate.assert_called_once()
         sibling.wait.assert_called_once()
+
+    def test_success_does_not_refill_pool_ahead_of_ready_failure(self):
+        ready = [mock.Mock(poll=mock.Mock(return_value=status)) for status in (0, 7)]
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+                mac_runner.subprocess, "Popen", side_effect=ready) as launch:
+            jobs = [mac_runner.SwiftBatch(name, [name], False) for name in ("done", "bad", "pending")]
+            with self.assertRaises(subprocess.CalledProcessError):
+                mac_runner.run_batches(jobs, Path(directory), max_workers=2)
+        self.assertEqual(launch.call_count, 2)
+
+    def test_signal_during_helper_spawn_still_reaps_process_group(self):
+        child = mock.Mock(pid=123)
+
+        def spawn(*args, **kwargs):
+            signal.raise_signal(signal.SIGTERM)
+            return child
+
+        with mock.patch.object(mac_runner.subprocess, "Popen", spawn), mock.patch.object(
+                os, "killpg") as kill, self.assertRaises(SystemExit) as exit_status:
+            mac_runner.run_swift_testing_batch(["helper"], {})
+        self.assertEqual(exit_status.exception.code, 143)
+        kill.assert_called_once_with(child.pid, signal.SIGKILL)
+        child.wait.assert_called_once()
+
+    def test_sigterm_interrupts_log_replay_and_stops_sibling(self):
+        done = mock.Mock(poll=mock.Mock(return_value=0))
+        slow = mock.Mock(poll=mock.Mock(return_value=None))
+        jobs = [mac_runner.SwiftBatch(name, [name], False) for name in ("done", "slow")]
+
+        def interrupted_write(*args):
+            signal.raise_signal(signal.SIGTERM)
+            self.fail("Signal did not interrupt the write")
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+                mac_runner.subprocess, "Popen", side_effect=[done, slow]), mock.patch.object(
+                mac_runner.shutil, "copyfileobj", interrupted_write), self.assertRaises(SystemExit):
+            mac_runner.run_batches(jobs, Path(directory))
+        slow.terminate.assert_called_once()
+        slow.wait.assert_called_once()
 
     def test_runs_swift_batches_without_reloading_the_package_graph(self):
         commands, swift_results, xctest_results = self.run_fixture()
@@ -432,20 +470,6 @@ class IOSRunnerTests(unittest.TestCase):
 
 
 class IOSPlanTests(unittest.TestCase):
-    def test_remote_client_simulator_sources_keep_all_ios_and_loopback_tests(self):
-        root = Path(__file__).resolve().parents[2]
-        project = (root / "Apps/GrafttyMobile/project.yml").read_text()
-        sources = project.split("  GrafttyRemoteClientTests:\n", 1)[1].split("    settings:", 1)[0]
-        pattern = re.search(r'          - "([^"]+)"', sources).group(1)
-        client = root / "Tests/GrafttyRemoteClientTests"
-        selected = {path.stem for path in client.glob(pattern)}
-        self.assertEqual(selected, {suite.split("/")[1] for suite in test_plan.IOS_INTEGRATION_SUITES
-                                    if suite.startswith("GrafttyRemoteClientTests/")})
-        for path in client.rglob("*.swift"):
-            if re.search(r"UIKit|WebKit|WKWebView|os\(iOS\)|targetEnvironment\(simulator\)", path.read_text()):
-                self.assertIn(path.stem, selected)
-
-
     def test_combined_cli_preserves_all_four_processes_and_selects_each_test_once(self):
         result = subprocess.run([sys.executable, "-B", str(Path(test_plan.__file__)), "all"],
                                 capture_output=True, text=True)
@@ -482,6 +506,24 @@ class IOSPlanTests(unittest.TestCase):
                          ["-only-testing:" + suite for suite in test_plan.IOS_INTEGRATION_SUITES])
         with self.assertRaises(ValueError):
             test_plan.ios_arguments("typo")
+
+
+class SimulatorSourceTests(unittest.TestCase):
+    def test_remote_client_simulator_sources_keep_all_ios_and_loopback_tests(self):
+        root = Path(__file__).resolve().parents[2]
+        project = (root / "Apps/GrafttyMobile/project.yml").read_text()
+        match = re.search(r'  GrafttyRemoteClientTests:\n.*?    sources:\n'
+                          r'(?:      #[^\n]*\n)*      - path: \.\./\.\./Tests/GrafttyRemoteClientTests\n'
+                          r'        includes:\n          - "([^"]+)"\n    settings:', project, re.DOTALL)
+        self.assertIsNotNone(match)
+        client = root / "Tests/GrafttyRemoteClientTests"
+        selected = set(client.glob(match.group(1)))
+        self.assertEqual({path.stem for path in selected},
+                         {suite.split("/")[1] for suite in test_plan.IOS_INTEGRATION_SUITES
+                          if suite.startswith("GrafttyRemoteClientTests/")})
+        for path in client.rglob("*.swift"):
+            if re.search(r"UIKit|WebKit|WKWebView|os\(iOS\)|targetEnvironment\(simulator\)", path.read_text()):
+                self.assertIn(path, selected)
 
 
 if __name__ == "__main__":

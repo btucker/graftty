@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Run disjoint Swift Testing batches and target-qualified XCTest processes."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import re
 import select
-import signal
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -65,21 +66,47 @@ def capture_timeout_sample(pid, command):
             path.write_text(f"Could not sample timed-out helper: {error}\n")
 
 
+def terminate(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+@contextmanager
+def termination_handler(handler):
+    previous = {sig: signal.signal(sig, handler) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        yield
+    finally:
+        for sig, original in previous.items():
+            signal.signal(sig, original)
+
+
+@contextmanager
+def registering_child():
+    """Defer cancellation until Popen's result is available to the reaper."""
+    pending = []
+
+    def defer(signum, _frame):
+        pending.append(signum)
+
+    with termination_handler(defer):
+        yield
+    if pending:
+        raise SystemExit(128 + pending[0])
+
+
+@termination_handler(terminate)
 def run_swift_testing_batch(command, environment, *, timeout_seconds=180):
     """Bound native hangs independently of Swift's cooperative test deadlines."""
-    def terminate(signum, _frame):
-        raise SystemExit(128 + signum)
-
     process = None
     completed = False
     output_fd = sys.stdout.fileno()
     output_was_blocking = os.get_blocking(output_fd)
-    previous_sigterm = signal.signal(signal.SIGTERM, terminate)
     try:
-        process = subprocess.Popen(command, env={**os.environ, **environment},
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   start_new_session=True)
-        process.stdin.close()
+        with registering_child():
+            process = subprocess.Popen(command, env={**os.environ, **environment},
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                       start_new_session=True)
+            process.stdin.close()
         os.set_blocking(output_fd, False)
         deadline = time.monotonic() + timeout_seconds
         pending = b""
@@ -100,10 +127,10 @@ def run_swift_testing_batch(command, environment, *, timeout_seconds=180):
                 pending = os.read(process.stdout.fileno(), 65536)
                 ended = not pending
         status = process.wait(timeout=max(0, deadline - time.monotonic()))
-        completed = True
+        completed = status == 0
         return status if status >= 0 else 128 - status
     except subprocess.TimeoutExpired:
-        # stderr may share the same full PTY as stdout. Diagnostics must not
+        # stderr may share the same full pipe as stdout. Diagnostics must not
         # wait behind a blocked logger before sampling and killing the helper.
         error_fd = sys.stderr.fileno()
         error_was_blocking = os.get_blocking(error_fd)
@@ -117,18 +144,17 @@ def run_swift_testing_batch(command, environment, *, timeout_seconds=180):
         capture_timeout_sample(process.pid, command)
         return 124
     finally:
-        if process is not None:
-            # A helper may leave children holding stdout open after it exits.
-            # Only this helper's fresh process group belongs to this launcher.
-            if not completed:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            process.wait()
-            process.stdout.close()
-        signal.signal(signal.SIGTERM, previous_sigterm)
-        os.set_blocking(output_fd, output_was_blocking)
+        with termination_handler(signal.SIG_IGN):
+            if process is not None:
+                # A failed helper may leave children even after closing stdout.
+                if not completed:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                process.wait()
+                process.stdout.close()
+            os.set_blocking(output_fd, output_was_blocking)
 
 
 class SwiftBatch(NamedTuple):
@@ -137,56 +163,49 @@ class SwiftBatch(NamedTuple):
     isolated: bool
 
 
+def stop_batches(running):
+    # Each launcher's SIGTERM handler kills its own helper process group.
+    with termination_handler(signal.SIG_IGN):
+        for process in running:
+            process.terminate()
+        for process in running:
+            process.wait()
+        running.clear()
+
+
+@termination_handler(terminate)
 def run_batches(jobs, evidence, max_workers=4):
     """Supervise launchers directly so cancellation reaches every helper."""
     running = {}
     index = 0
-    stopping = 0
-
-    def stop(signum, _frame):
-        # Do not interrupt Popen before its child is registered for cleanup.
-        nonlocal stopping
-        stopping = signum
-
-    previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
         while index < len(jobs) or running:
-            if stopping:
-                raise SystemExit(128 + stopping)
-            while index < len(jobs) and len(running) < max_workers and not stopping:
+            while index < len(jobs) and len(running) < max_workers:
                 job = jobs[index]
                 if running and (job.isolated or any(active.isolated for active in running.values())):
                     break
                 print(f"Starting {job.name} ({index + 1}/{len(jobs)})", flush=True)
-                with (evidence / f"{job.name}.log").open("wb") as log:
+                with (evidence / f"{job.name}.log").open("wb") as log, registering_child():
                     process = subprocess.Popen(job.command, stdin=subprocess.DEVNULL,
                                                stdout=log, stderr=subprocess.STDOUT)
-                running[process] = job
+                    running[process] = job
                 index += 1
-            for process, job in list(running.items()):
-                status = process.poll()
-                if status is None:
-                    continue
-                del running[process]
+
+            finished = [(process, status) for process in running if (status := process.poll()) is not None]
+            if not finished:
+                time.sleep(0.05)
+            for process, status in finished:
+                job = running.pop(process)
+                if status:
+                    stop_batches(running)
                 print(f"::group::Swift Testing {job.name} (exit {status})", flush=True)
                 with (evidence / f"{job.name}.log").open("rb") as log:
                     shutil.copyfileobj(log, sys.stdout.buffer)
                 print("\n::endgroup::", flush=True)
                 if status:
                     raise subprocess.CalledProcessError(status, job.command)
-                break
-            else:
-                time.sleep(0.05)
-        if stopping:
-            raise SystemExit(128 + stopping)
     finally:
-        # Each launcher's SIGTERM handler kills its own helper process group.
-        for process in running:
-            process.terminate()
-        for process in running:
-            process.wait()
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
+        stop_batches(running)
 
 
 def main():
