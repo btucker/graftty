@@ -13,7 +13,6 @@ if [[ ! -e "${XCTESTRUN_PATHS[0]}" ]]; then
   echo "::error::build-for-testing did not produce an .xctestrun file"
   exit 1
 fi
-FIRST_ATTEMPT_LOG=""
 RESULTS_DIRECTORY="${RESULTS_DIRECTORY:-.ci-results/ios}"
 mkdir -p "$RESULTS_DIRECTORY"
 # Xcode refuses to overwrite a result bundle. Keep each invocation separate
@@ -22,22 +21,17 @@ SHARD_RESULTS_DIRECTORY="$(mktemp -d "$RESULTS_DIRECTORY/run.XXXXXX")"
 SIMULATOR_UDIDS=("$SIMULATOR_UDID")
 
 delete_simulator() {
-  local udid="$1"
-  xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
-  xcrun simctl delete "$udid" >/dev/null 2>&1 || true
+  python3 "$SCRIPT_DIR/ci/delete-ios-simulator.py" "$1" || true
 }
 
+# shellcheck disable=SC2329 # Called by the EXIT trap.
 cleanup() {
   local udid
   for udid in "${SIMULATOR_UDIDS[@]}"; do
     delete_simulator "$udid"
   done
-  if [[ -n "$FIRST_ATTEMPT_LOG" ]]; then
-    rm -f "$FIRST_ATTEMPT_LOG"
-  fi
 }
 trap cleanup EXIT
-FIRST_ATTEMPT_LOG="$(mktemp "${TMPDIR:-/tmp}/graftty-ios-test-shard.XXXXXX")"
 
 simulator_is_available() {
   xcrun simctl list devices available | grep -F "($SIMULATOR_UDID)" >/dev/null
@@ -46,7 +40,7 @@ simulator_is_available() {
 destination_resolution_failed() {
   grep -Fq \
     "Unable to find a device matching the provided destination specifier:" \
-    "$FIRST_ATTEMPT_LOG"
+    "$1"
 }
 
 create_and_boot_simulator() {
@@ -56,7 +50,7 @@ create_and_boot_simulator() {
   SIMULATOR_UDIDS+=("$SIMULATOR_UDID")
   export SIMULATOR_UDID
   if [[ -n "${GITHUB_ENV:-}" ]]; then
-    echo "SIMULATOR_UDID=$SIMULATOR_UDID" >> "$GITHUB_ENV" || return $?
+    echo "SIMULATOR_UDID=$SIMULATOR_UDID" >> "$GITHUB_ENV" || return
   fi
   xcrun simctl boot "$SIMULATOR_UDID" || return $?
   xcrun simctl bootstatus "$SIMULATOR_UDID" -b
@@ -77,7 +71,9 @@ run_with_recovery() {
   # restarts after first-boot data migration. Preserve every ordinary build/test
   # failure, but recover once when exit 70 coincides with a missing or rejected
   # destination, or the launcher detects that xcodebuild never emitted output.
-  run_test_shard 1 2>&1 | tee "$FIRST_ATTEMPT_LOG"
+  # Stream diagnostics even if xcodebuild never finishes its result bundle.
+  local first_log="$SHARD_RESULTS_DIRECTORY/batch-$TEST_BATCH-attempt-1.log"
+  run_test_shard 1 2>&1 | tee "$first_log"
   PIPELINE_STATUSES=("${PIPESTATUS[@]}")
   TEST_STATUS="${PIPELINE_STATUSES[0]}"
   if [[ "${PIPELINE_STATUSES[1]}" -ne 0 ]]; then
@@ -87,9 +83,9 @@ run_with_recovery() {
   if [[ "$TEST_STATUS" -eq 0 ]]; then
     return 0
   fi
-  if [[ "$TEST_STATUS" -eq 124 ]] && grep -Fq '::warning::xcodebuild produced no startup output' "$FIRST_ATTEMPT_LOG"; then
+  if [[ "$TEST_STATUS" -eq 124 ]] && grep -Fq '::warning::xcodebuild produced no startup output' "$first_log"; then
     echo "::warning::Recreating simulator $SIMULATOR_UDID after silent xcodebuild startup; retrying shard once"
-  elif [[ "$TEST_STATUS" -eq 70 ]] && { ! simulator_is_available || destination_resolution_failed; }; then
+  elif [[ "$TEST_STATUS" -eq 70 ]] && { ! simulator_is_available || destination_resolution_failed "$first_log"; }; then
     echo "::warning::iOS simulator $SIMULATOR_UDID became unavailable to xcodebuild; recreating it and retrying shard once"
   else
     return "$TEST_STATUS"
@@ -97,7 +93,7 @@ run_with_recovery() {
 
   delete_simulator "$SIMULATOR_UDID"
   create_and_boot_simulator || return $?
-  run_test_shard 2
+  run_test_shard 2 2>&1 | tee "$SHARD_RESULTS_DIRECTORY/batch-$TEST_BATCH-attempt-2.log"
 }
 
 # Preserve separate integration test processes while reusing the booted device.

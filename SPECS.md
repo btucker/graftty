@@ -1964,6 +1964,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TECH-6.11** When the file preview test fixture opens a native preview window, the fixture shall disable native window animations before displaying the window.
 
+**TECH-6.12** If simulator shutdown or deletion stalls during iOS CI cleanup, the runner shall bound each operation, attempt deletion even after a shutdown timeout, and preserve the test result.
+
+**TECH-6.13** When an iOS test batch runs or retries, the runner shall stream its console output to a separate log beside each result bundle so that interrupted runs retain diagnostics.
+
 ## ZMX — zmx Session Backing
 
 ### ZMX-1.x — Bundling
