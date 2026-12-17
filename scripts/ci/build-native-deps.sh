@@ -1,23 +1,45 @@
 #!/usr/bin/env bash
 # Keep the commands that produce and verify native-archive-v1 in its cache key.
-# Separate steps retain the gate timeouts and limit GH_TOKEN to the download.
+# Separate steps retain the gate timeouts and limit GH_TOKEN to release queries.
 set -euo pipefail
 
+# Ubuntu cannot inspect the macOS toolchain. Pin the builder here so changing
+# Xcode invalidates the key along with any other change to this script.
+export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+
 case "${1:?expected a native build step}" in
-  fetch-zmx)
+  inputs)
+    # The actual release, including prereleases, determines the zmx gate.
+    # Use the same tag for the download even if a release lands mid-build.
     tag=$(gh release list --repo btucker/graftty --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
     test -n "$tag"
-    echo "Checking compatibility with Graftty $tag"
-    gh release download "$tag" --repo btucker/graftty --pattern 'Graftty-*.zip' --output "$RUNNER_TEMP/previous-graftty.zip"
+    # Tree IDs cover filenames, modes and patch order as well as contents.
+    key=$( {
+      echo "$tag"
+      git ls-tree HEAD -- scripts/ci/build-native-deps.sh deps scripts/deps scripts/build-tailcat-framework \
+        scripts/zmx scripts/test_zmx_compatibility.py Prototypes/Tailcat/UPSTREAM_COMMIT \
+        Sources/GhosttyKit Sources/GhosttyTerminal
+    } | shasum -a 256 | cut -d ' ' -f 1)
+    echo "key=native-archive-v1-ARM64-$key" >> "$GITHUB_OUTPUT"
+    echo "tag=$tag" >> "$GITHUB_OUTPUT"
+    ;;
+  fetch-zmx)
+    echo "Checking compatibility with Graftty $PREVIOUS_TAG"
+    gh release download "$PREVIOUS_TAG" --repo btucker/graftty --pattern 'Graftty-*.zip' --output "$RUNNER_TEMP/previous-graftty.zip"
     unzip -p "$RUNNER_TEMP/previous-graftty.zip" 'Graftty.app/Contents/Helpers/zmx' > "$RUNNER_TEMP/previous-zmx"
     chmod +x "$RUNNER_TEMP/previous-zmx"
     ;;
-  build) scripts/deps prepare all --platforms macos,ios ;;
+  build)
+    test "$(uname -m)" = arm64
+    xcodebuild -version
+    scripts/deps prepare all --platforms macos,ios
+    ;;
   test-ghostty) scripts/deps test ghostty ;;
   test-zmx) scripts/zmx/verify.sh --previous "$RUNNER_TEMP/previous-zmx" ;;
   package)
     # Dereference the cache links. Tar preserves the executable bits.
-    tar -chf "$RUNNER_TEMP/native-deps.tar" -C .deps .
+    mkdir -p .ci-cache
+    tar -chf .ci-cache/native-deps.tar -C .deps .
     ;;
   *) echo "Unknown native build step: $1" >&2; exit 64 ;;
 esac
