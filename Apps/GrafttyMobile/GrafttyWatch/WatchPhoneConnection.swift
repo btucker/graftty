@@ -1,13 +1,19 @@
 import Foundation
 import GrafttyWatchKit
 import Observation
+import Security
 @preconcurrency import WatchConnectivity
 
 @Observable @MainActor
 final class WatchPhoneConnection: NSObject, WCSessionDelegate {
     let inbox: WatchInboxModel
+    private let router = WatchRouter(grants: [])
+    private var phonePolicy = WatchGrantStore.policy
     private var session: WCSession?
+    private var enrolled = false
+    var hasDirectAccess: Bool { enrolled && (activationFinished || !WCSession.isSupported()) }
     private(set) var isReachable = false
+    var prefersDirect: Bool { hasDirectAccess && !isReachable }
     private var activationFinished = false
     @ObservationIgnored private var lastContext: Data?
     @ObservationIgnored private var backgroundWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
@@ -25,6 +31,15 @@ final class WatchPhoneConnection: NSObject, WCSessionDelegate {
             .flatMap { try? JSONDecoder().decode(WatchAttentionSnapshot.self, from: $0) }
         inbox = WatchInboxModel(snapshot: snapshot ?? .init())
         super.init()
+        restoreDirectAccess()
+    }
+
+    private func restoreDirectAccess() {
+        guard inbox.snapshot.isEnabled, let phonePolicy, phonePolicy.isEnabled,
+              router.grants.isEmpty else { return }
+        router.replace(WatchGrantStore.load())
+        router.reconcile(phonePolicy)
+        enrolled = !router.grants.isEmpty
     }
 
     func activate() {
@@ -87,6 +102,24 @@ final class WatchPhoneConnection: NSObject, WCSessionDelegate {
     }
 
     private func receive(_ snapshot: WatchAttentionSnapshot) {
+        guard snapshot.updatedAt >= (phonePolicy?.updatedAt ?? .distantPast) else { return }
+        let update = snapshot.applyingPolicy(after: phonePolicy, to: inbox.snapshot)
+        var policy = WatchAttentionSnapshot(updatedAt: snapshot.updatedAt, isEnabled: snapshot.isEnabled)
+        policy.directGrants = snapshot.directGrants
+        if policy.directGrants != phonePolicy?.directGrants || policy.isEnabled != phonePolicy?.isEnabled {
+            WatchGrantStore.policy = policy
+        }
+        phonePolicy = policy
+        let previous = router.grants
+        router.reconcile(policy)
+        if previous != router.grants {
+            _ = WatchGrantStore.save(router.grants)
+            enrolled = !router.grants.isEmpty
+        }
+        cache(update)
+    }
+
+    private func cache(_ snapshot: WatchAttentionSnapshot) {
         guard inbox.receive(snapshot) else { return }
         if let bytes = try? inbox.snapshot.encodedForTransfer() {
             UserDefaults.standard.set(bytes, forKey: WatchCompanionSettings.snapshotKey)
@@ -103,6 +136,14 @@ final class WatchPhoneConnection: NSObject, WCSessionDelegate {
             return .snapshot(.preview)
         }
         #endif
+        if !hasDirectAccess, phonePolicy?.directGrants?.isEmpty == false { restoreDirectAccess() }
+        let result = try await router.send(request, previous: inbox.snapshot,
+                                           reachable: session?.isReachable == true, phone: sendPhone)
+        if case .snapshot(let snapshot) = result, snapshot != inbox.snapshot { cache(snapshot) }
+        return result
+    }
+
+    private func sendPhone(_ request: WatchRequest) async throws -> WatchResponse {
         guard let session, session.activationState == .activated else {
             throw WCError(.sessionNotActivated)
         }
@@ -113,8 +154,37 @@ final class WatchPhoneConnection: NSObject, WCSessionDelegate {
                 catch { continuation.resume(throwing: error) }
             }, errorHandler: { error in continuation.resume(throwing: error) })
         }
-        if case .snapshot(let snapshot) = response { receive(snapshot) }
+        if case .snapshot(let snapshot) = response {
+            receive(snapshot)
+            return .snapshot(inbox.snapshot)
+        }
         return response
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveMessageData messageData: Data,
+                             replyHandler: @escaping (Data) -> Void) {
+        Task { @MainActor in
+            guard self.inbox.snapshot.isEnabled,
+                  let grant = try? JSONDecoder().decode(WatchGrant.self, from: messageData), grant.usable,
+                  (self.phonePolicy?.updatedAt ?? .distantPast) < grant.enrolledAt ||
+                    self.phonePolicy?.directGrants?[grant.hostID.uuidString] == grant.id else {
+                replyHandler(Data([0]))
+                return
+            }
+            let grants = self.router.grants.filter { $0.hostID != grant.hostID && $0.usable } + [grant]
+            guard WatchGrantStore.save(grants) else { replyHandler(Data([0])); return }
+            // The interactive message can precede the first application context.
+            if (self.phonePolicy?.updatedAt ?? .distantPast) < grant.enrolledAt {
+                var policy = self.phonePolicy ?? WatchAttentionSnapshot()
+                policy.updatedAt = grant.enrolledAt
+                policy.directGrants = (policy.directGrants ?? [:]).merging([grant.hostID.uuidString: grant.id]) { _, new in new }
+                WatchGrantStore.policy = policy
+                self.phonePolicy = policy
+            }
+            self.router.replace(grants)
+            self.enrolled = true
+            replyHandler(Data([1]))
+        }
     }
 
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
@@ -190,3 +260,46 @@ private extension WatchAttentionSnapshot {
     }
 }
 #endif
+
+private enum WatchGrantStore {
+    // Remember withdrawals separately from direct inbox timestamps, even
+    // when the Watch is locked and Keychain items are unavailable.
+    static var policy: WatchAttentionSnapshot? {
+        get {
+            UserDefaults.standard.data(forKey: "watchDirectPolicy").flatMap {
+                try? JSONDecoder().decode(WatchAttentionSnapshot.self, from: $0)
+            }
+        }
+        set {
+            UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "watchDirectPolicy")
+        }
+    }
+
+    private static var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "com.quotably.graftty.watch.direct",
+         kSecAttrAccount as String: "grants"]
+    }
+
+    static func load() -> [WatchGrant] {
+        var read = query
+        read[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(read as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return [] }
+        return (try? JSONDecoder().decode([WatchGrant].self, from: data)) ?? []
+    }
+
+    static func save(_ grants: [WatchGrant]) -> Bool {
+        if grants.isEmpty {
+            let status = SecItemDelete(query as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        guard let bytes = try? JSONEncoder().encode(grants) else { return false }
+        let attributes: [String: Any] = [kSecValueData as String: bytes,
+                                        kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        guard status == errSecItemNotFound else { return status == errSecSuccess }
+        return SecItemAdd(query.merging(attributes) { _, new in new } as CFDictionary, nil) == errSecSuccess
+    }
+}

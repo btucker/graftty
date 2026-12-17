@@ -131,6 +131,8 @@ final class AppServices {
     /// worktree operations created during this app process.
     private var agentPromptRecoveryTask: Task<Void, Never>?
 
+    var watchService: WatchService?
+
     /// The one `TrustedPeerStore` for this process. The Tailcat host listener
     /// and `PairedDevicesSection` (list/remove) share it, so writes from
     /// invite enrollment and from Settings serialize on the same lock.
@@ -179,9 +181,10 @@ final class AppServices {
         )
         let codexSessions = CodexAppServerSessionStorage(rootDirectory: TeamPresenceStorage.defaultRoot())
         let codexLiveness = CodexSessionLiveness()
+        let codexClient = CodexAppServerClient(timeout: 2)
         self.claudeSessionRegistry = ClaudeSessionRegistry(additionalLiveness: {
             let records = (try? await OffMainIO.run { try codexSessions.listAll() }) ?? []
-            return await codexLiveness.sample(records: records, client: CodexAppServerClient(timeout: 2))
+            return await codexLiveness.sample(records: records, client: codexClient)
         })
         self.remoteAttachmentRegistry = RemoteAttachmentRegistry()
         self.displayOwnershipStore = SessionDisplayOwnershipStore()

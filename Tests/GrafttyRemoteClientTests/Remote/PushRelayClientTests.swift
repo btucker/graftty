@@ -4,6 +4,35 @@ import Testing
 @testable import GrafttyRemoteClient
 
 @Suite struct PushRelayClientTests {
+    @Test("@spec WATCH-5.11: When registering Watch access, the Mac shall send only a dedicated address, route, grant ID and expiry to the authenticated relay and require a 204 response.")
+    func watchRegistration() async throws {
+        let grant = UUID()
+        let route = String(repeating: "a", count: 64)
+        for status in [204, 200, 403] {
+            let client = try PushRelayClient(baseURL: URL(string: "https://relay.example")!) { request in
+                #expect(request.url?.path == "/v1/watch/routes")
+                #expect(request.httpMethod == "POST")
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer device")
+                let payload = try #require(request.httpBody)
+                let body = try #require(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+                #expect(body.count == 4)
+                #expect(body["address"] as? String == "tc-fixture")
+                #expect(body["grant"] as? String == grant.uuidString)
+                #expect(body["route"] as? String == route)
+                #expect(body["expires"] as? Int == 100)
+                return (Data(), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+            }
+            do {
+                try await client.registerWatchRoute(address: "tc-fixture", route: route, grant: grant,
+                    expires: Date(timeIntervalSince1970: 100.5), deviceToken: "device")
+                #expect(status == 204)
+            } catch {
+                #expect(error as? PushRelayClient.Failure == .httpStatus(status))
+                #expect(status != 204)
+            }
+        }
+    }
+
     @Test("@spec NOTIF-1.17: When enrolling a phone with Graftty-server, the application shall send its APNs token and encryption public key over authenticated HTTPS using the server's registration contract.")
     func phoneEnrollment() async throws {
         let client = try PushRelayClient(baseURL: URL(string: "https://relay.example")!) { request in

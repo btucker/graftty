@@ -4,6 +4,18 @@ import GrafttyProtocol
 
 @MainActor
 struct AgentChatModelTests {
+    @Test func cloudChatCanSendAReplyDuringAnActiveTurn() async {
+        let host = Host(AgentChatSnapshot(binding: binding, turnState: .active))
+        let model = AgentChatModel(allowsSteering: true)
+        let task = Task { await model.run(host.connection) }
+        defer { task.cancel() }
+        while model.snapshot == nil { await Task.yield() }
+        model.draft = "Continue"
+        #expect(model.canSend)
+        await model.send()
+        #expect(host.submissions.map(\.text) == ["Continue"])
+    }
+
     private let binding = AgentChatBinding(agentID: "codex-1", assignmentID: "A", conversationID: "T")
 
     /// A connection whose replies and live updates the test controls.

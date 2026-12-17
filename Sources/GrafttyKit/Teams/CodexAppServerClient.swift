@@ -72,18 +72,205 @@ public extension CodexAppServerClienting {
     }
 }
 
+struct CodexActivityKey: Hashable, Sendable {
+    let socketPath: String
+    let expectedCWD: String
+    let threadID: String
+    let currentTurnOnly: Bool
+}
+
+/// Coalesces concurrent in-flight activity queries per `(socketPath, expectedCWD, threadID, currentTurnOnly)`
+/// and, on macOS, manages a bounded idle pool of verified, initialized Unix WebSocket sessions.
+final class CodexActivityCoordinator: @unchecked Sendable {
+    static let shared = CodexActivityCoordinator()
+
+    private let coalescer = ActivityCoalescer()
+    #if os(macOS)
+    private let connectionPool = CodexActivityConnectionPool()
+    #endif
+
+    init() {}
+
+    func coalesce(
+        key: CodexActivityKey,
+        operation: @escaping @Sendable () async -> ProviderSleepActivity
+    ) async -> ProviderSleepActivity {
+        await coalescer.run(key: key, operation: operation)
+    }
+
+    #if os(macOS)
+    func checkoutSession(for socketPath: String) -> PooledActivitySession? {
+        connectionPool.checkout(for: socketPath)
+    }
+
+    func returnSession(_ session: PooledActivitySession, for socketPath: String) {
+        connectionPool.store(session, for: socketPath)
+    }
+    #endif
+}
+
+private actor ActivityCoalescer {
+    private struct InFlight {
+        let token: UInt64
+        let task: Task<ProviderSleepActivity, Never>
+    }
+
+    private var inFlight: [CodexActivityKey: InFlight] = [:]
+    private var nextToken: UInt64 = 0
+
+    func run(
+        key: CodexActivityKey,
+        operation: @escaping @Sendable () async -> ProviderSleepActivity
+    ) async -> ProviderSleepActivity {
+        if let existing = inFlight[key] {
+            return await existing.task.value
+        }
+        nextToken &+= 1
+        let token = nextToken
+        let task = Task<ProviderSleepActivity, Never> {
+            let value = await operation()
+            self.finish(key: key, token: token)
+            return value
+        }
+        inFlight[key] = InFlight(token: token, task: task)
+        return await task.value
+    }
+
+    private func finish(key: CodexActivityKey, token: UInt64) {
+        if inFlight[key]?.token == token {
+            inFlight.removeValue(forKey: key)
+        }
+    }
+}
+
+#if os(macOS)
+final class PooledActivitySession: @unchecked Sendable {
+    let connection: CodexAppServerWebSocketConnection
+    var nextRequestID: Int
+    var lastUsed: ContinuousClock.Instant
+
+    init(connection: CodexAppServerWebSocketConnection, nextRequestID: Int, now: ContinuousClock.Instant) {
+        self.connection = connection
+        self.nextRequestID = nextRequestID
+        self.lastUsed = now
+    }
+}
+
+private final class CodexActivityConnectionPool: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sessions: [String: PooledActivitySession] = [:]
+    private var cleanupScheduled = false
+    private let maxEntries = 16
+    private let idleTTLSeconds = 10
+    private var idleTTL: Duration { .seconds(idleTTLSeconds) }
+
+    deinit {
+        let stale: [PooledActivitySession] = lock.withLock {
+            let values = Array(sessions.values)
+            sessions.removeAll()
+            return values
+        }
+        for session in stale {
+            session.connection.disconnect()
+        }
+    }
+
+    func checkout(for socketPath: String) -> PooledActivitySession? {
+        let now = ContinuousClock.now
+        let (candidate, expired): (PooledActivitySession?, [PooledActivitySession]) = lock.withLock {
+            let expired = removeExpiredLocked(now: now)
+            let candidate = sessions.removeValue(forKey: socketPath)
+            return (candidate, expired)
+        }
+        for session in expired {
+            session.connection.disconnect()
+        }
+        return candidate
+    }
+
+    func store(_ session: PooledActivitySession, for socketPath: String) {
+        let now = ContinuousClock.now
+        session.lastUsed = now
+        let (evicted, shouldScheduleCleanup): ([PooledActivitySession], Bool) = lock.withLock {
+            var evicted = removeExpiredLocked(now: now)
+            if let existing = sessions.removeValue(forKey: socketPath) {
+                evicted.append(existing)
+            }
+            while sessions.count >= maxEntries,
+                  let oldest = sessions.min(by: { $0.value.lastUsed < $1.value.lastUsed }) {
+                if let removed = sessions.removeValue(forKey: oldest.key) {
+                    evicted.append(removed)
+                }
+            }
+            sessions[socketPath] = session
+            let schedule = !cleanupScheduled
+            if schedule { cleanupScheduled = true }
+            return (evicted, schedule)
+        }
+        for old in evicted {
+            old.connection.disconnect()
+        }
+        if shouldScheduleCleanup {
+            scheduleCleanup()
+        }
+    }
+
+    private func scheduleCleanup() {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .seconds(idleTTLSeconds)) { [weak self] in
+            self?.sweepIdle()
+        }
+    }
+
+    private func sweepIdle() {
+        let now = ContinuousClock.now
+        let (expired, reschedule): ([PooledActivitySession], Bool) = lock.withLock {
+            let expired = removeExpiredLocked(now: now)
+            let hasRemaining = !sessions.isEmpty
+            cleanupScheduled = hasRemaining
+            return (expired, hasRemaining)
+        }
+        for session in expired {
+            session.connection.disconnect()
+        }
+        if reschedule {
+            scheduleCleanup()
+        }
+    }
+
+    private func removeExpiredLocked(now: ContinuousClock.Instant) -> [PooledActivitySession] {
+        var expired: [PooledActivitySession] = []
+        for (path, session) in sessions where now - session.lastUsed >= idleTTL {
+            expired.append(session)
+            sessions.removeValue(forKey: path)
+        }
+        return expired
+    }
+}
+#endif
+
 public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
     private let timeout: TimeInterval
-    #if os(macOS)
+    private var activityCoordinator: CodexActivityCoordinator
+
     struct SleepRPC: Sendable {
-        let request: @Sendable (String, [String: Any]) throws -> [String: Any]
+        let request: @Sendable (String, Data) throws -> Data
         let notify: @Sendable (String) throws -> Void
     }
-    var sleepRPC: SleepRPC?
-    #endif
+
+    var sleepRPC: SleepRPC? {
+        didSet {
+            activityCoordinator = sleepRPC == nil ? .shared : CodexActivityCoordinator()
+        }
+    }
 
     public init(timeout: TimeInterval = 5.0) {
         self.timeout = timeout
+        self.activityCoordinator = .shared
+    }
+
+    init(timeout: TimeInterval = 5.0, activityCoordinator: CodexActivityCoordinator) {
+        self.timeout = timeout
+        self.activityCoordinator = activityCoordinator
     }
 
     public func deliver(
@@ -157,14 +344,40 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
     private func activity(socketPath: String, expectedCWD: String,
                           target: CodexAppServerTarget, currentTurnOnly: Bool) async -> ProviderSleepActivity {
         guard !target.threadID.isEmpty, !expectedCWD.isEmpty else { return .unknown }
+        let key = CodexActivityKey(
+            socketPath: socketPath,
+            expectedCWD: expectedCWD,
+            threadID: target.threadID,
+            currentTurnOnly: currentTurnOnly
+        )
+        if let sleepRPC {
+            return await activityCoordinator.coalesce(key: key) {
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.global(qos: .utility).async {
+                        let transport = TestSleepRPCTransport(rpc: sleepRPC)
+                        let activity = try? readActivity(
+                            expectedCWD: expectedCWD,
+                            target: target,
+                            currentTurnOnly: currentTurnOnly,
+                            transport: transport
+                        )
+                        continuation.resume(returning: activity ?? .unknown)
+                    }
+                }
+            }
+        }
         #if os(macOS)
-        return await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                let activity = try? readActivityOnMacOS(
-                    socketPath: socketPath,
-                    expectedCWD: expectedCWD, target: target, currentTurnOnly: currentTurnOnly
-                )
-                continuation.resume(returning: activity ?? .unknown)
+        return await activityCoordinator.coalesce(key: key) {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    let activity = try? readActivityOnMacOS(
+                        socketPath: socketPath,
+                        expectedCWD: expectedCWD,
+                        target: target,
+                        currentTurnOnly: currentTurnOnly
+                    )
+                    continuation.resume(returning: activity ?? .unknown)
+                }
             }
         }
         #else
@@ -179,88 +392,192 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
         target: CodexAppServerTarget,
         currentTurnOnly: Bool
     ) throws -> ProviderSleepActivity {
-        if let sleepRPC {
-            return try readActivity(expectedCWD: expectedCWD, target: target,
-                                     currentTurnOnly: currentTurnOnly,
-                                     request: sleepRPC.request, notify: sleepRPC.notify)
-        }
         let deadline = Date().addingTimeInterval(timeout)
-        func query(_ connection: CodexAppServerWebSocketConnection) throws -> ProviderSleepActivity {
-            try connection.performHandshake(deadline: deadline)
-            var requestID = 0
-            func request(_ method: String, params: [String: Any]) throws -> [String: Any] {
-                requestID += 1
-                try sendRequest(["id": requestID, "method": method, "params": params], to: connection, deadline: deadline)
-                return try resultObject(
-                    from: readResponse(connection: connection, deadline: deadline, expectedID: requestID, method: method),
-                    method: method
+        if let pooled = activityCoordinator.checkoutSession(for: socketPath) {
+            if pooled.connection.isReusable(for: socketPath) {
+                let transport = WebSocketActivityTransport(
+                    connection: pooled.connection,
+                    deadline: deadline,
+                    nextRequestID: pooled.nextRequestID
                 )
-            }
-            return try readActivity(expectedCWD: expectedCWD, target: target,
-                                     currentTurnOnly: currentTurnOnly, request: request) { method in
-                try sendRequest(["method": method], to: connection, deadline: deadline)
+                do {
+                    let result = try readActivityAfterInitialize(
+                        expectedCWD: expectedCWD,
+                        target: target,
+                        currentTurnOnly: currentTurnOnly,
+                        transport: transport
+                    )
+                    pooled.nextRequestID = transport.nextRequestID
+                    activityCoordinator.returnSession(pooled, for: socketPath)
+                    return result
+                } catch CodexAppServerClientError.jsonRPCError {
+                    // The server answered our exact request ID cleanly; keep the
+                    // synchronized connection pooled and fail closed.
+                    pooled.nextRequestID = transport.nextRequestID
+                    activityCoordinator.returnSession(pooled, for: socketPath)
+                    return .unknown
+                } catch {
+                    // Pooled connection closed, timed out, or desynchronized.
+                    // Drop it and retry once on a fresh connection within the
+                    // remaining deadline.
+                    pooled.connection.disconnect()
+                    guard deadline.timeIntervalSinceNow > 0 else { throw error }
+                }
+            } else {
+                pooled.connection.disconnect()
             }
         }
-        return try query(CodexAppServerWebSocketConnection(socketPath: socketPath, deadline: deadline))
+
+        let connection = try CodexAppServerWebSocketConnection(socketPath: socketPath, deadline: deadline)
+        try connection.performHandshake(deadline: deadline)
+        let transport = WebSocketActivityTransport(
+            connection: connection,
+            deadline: deadline,
+            nextRequestID: 1
+        )
+        let result = try readActivity(
+            expectedCWD: expectedCWD,
+            target: target,
+            currentTurnOnly: currentTurnOnly,
+            transport: transport
+        )
+        activityCoordinator.returnSession(
+            PooledActivitySession(
+                connection: connection,
+                nextRequestID: transport.nextRequestID,
+                now: .now
+            ),
+            for: socketPath
+        )
+        return result
     }
+    #endif
 
     /// Runs the read-only activity exchange independently of process startup
     /// and WebSocket I/O. Tests supply synchronous, recorded RPC replies.
-    private func readActivity(
+    private func readActivity<Transport: ActivityRPCTransport>(
         expectedCWD: String,
         target: CodexAppServerTarget,
         currentTurnOnly: Bool,
-        request: (_ method: String, _ params: [String: Any]) throws -> [String: Any],
-        notify: (_ method: String) throws -> Void
+        transport: Transport
     ) throws -> ProviderSleepActivity {
-        _ = try request("initialize", [
-            "clientInfo": ["name": "graftty", "version": clientVersion()],
-            "capabilities": ["experimentalApi": true],
-        ])
-        try notify("initialized")
-        let result = try request("thread/read", ["threadId": target.threadID, "includeTurns": !currentTurnOnly])
-        guard let thread = result["thread"] as? [String: Any],
-              thread["id"] as? String == target.threadID,
-              thread["cwd"] as? String == expectedCWD else { return .unknown }
+        _ = try transport.request(
+            "initialize",
+            params: InitializeParams(
+                clientInfo: ClientInfoParams(name: "graftty", version: clientVersion()),
+                capabilities: CapabilitiesParams(experimentalApi: true)
+            ),
+            as: EmptyObjectResult.self
+        )
+        try transport.notify("initialized")
+        return try readActivityAfterInitialize(
+            expectedCWD: expectedCWD,
+            target: target,
+            currentTurnOnly: currentTurnOnly,
+            transport: transport
+        )
+    }
 
-        let status = (thread["status"] as? [String: Any])?["type"] as? String
+    private func readActivityAfterInitialize<Transport: ActivityRPCTransport>(
+        expectedCWD: String,
+        target: CodexAppServerTarget,
+        currentTurnOnly: Bool,
+        transport: Transport
+    ) throws -> ProviderSleepActivity {
+        let summary = try transport.request(
+            "thread/read",
+            params: ThreadReadParams(threadId: target.threadID, includeTurns: false),
+            as: ThreadSummaryResult.self
+        )
+        guard let thread = summary.thread,
+              thread.id == target.threadID,
+              thread.cwd == expectedCWD else { return .unknown }
+
+        let status = thread.status?.type
         if currentTurnOnly {
             switch status {
             case "active":
-                guard let flags = (thread["status"] as? [String: Any])?["activeFlags"] as? [String] else { return .unknown }
+                guard let flags = thread.status?.activeFlags else { return .unknown }
                 return flags.isEmpty ? .busy : .idle
-            case "idle", "notLoaded": return .idle
-            default: return .unknown
-            }
-        }
-        let turns = thread["turns"] as? [[String: Any]] ?? []
-        if status == "active" || turns.contains(where: { $0["status"] as? String == "inProgress" }) {
-            return .busy
-        }
-        // These are last-known collaboration states, so even completed children
-        // cannot prove that every child is currently idle.
-        for turn in turns {
-            for item in turn["items"] as? [[String: Any]] ?? [] {
-                let states = item["agentsStates"] as? [String: [String: Any]] ?? [:]
-                if states.values.contains(where: { ["running", "pendingInit"].contains($0["status"] as? String ?? "") }) {
-                    return .busy
-                }
+            case "idle", "notLoaded":
+                return .idle
+            default:
+                return .unknown
             }
         }
 
-        // Read independently: an unsupported endpoint must not hide known busy
-        // work in another endpoint. All requests share the same bounded deadline.
-        let terminals = try? request("thread/backgroundTerminals/list", ["threadId": target.threadID, "limit": 1])
-        if let entries = terminals?["data"] as? [Any], !entries.isEmpty { return .busy }
-        let goalResult = try? request("thread/goal/get", ["threadId": target.threadID])
-        if let goal = goalResult?["goal"] as? [String: Any],
-           goal["threadId"] as? String == target.threadID,
-           goal["status"] as? String == "active" { return .busy }
-        let queue = try? request("thread/queue/list", ["threadId": target.threadID, "limit": 1])
-        if let entries = queue?["data"] as? [Any], !entries.isEmpty { return .busy }
+        // Fast path: an active thread is immediately busy without downloading
+        // full conversation history.
+        if status == "active" {
+            return .busy
+        }
+
+        // Read lightweight endpoints before falling back to includeTurns: true.
+        // An unsupported or malformed optional endpoint must not hide known busy
+        // work in another endpoint, while transport/framing failures still abort.
+        if let terminals = try optionalRPCResult({
+            try transport.request(
+                "thread/backgroundTerminals/list",
+                params: ThreadListLimitParams(threadId: target.threadID, limit: 1),
+                as: NonEmptyDataResult.self
+            )
+        }), terminals.hasEntries {
+            return .busy
+        }
+        if let goalResult = try optionalRPCResult({
+            try transport.request(
+                "thread/goal/get",
+                params: ThreadIDParams(threadId: target.threadID),
+                as: ThreadGoalResult.self
+            )
+        }), let goal = goalResult.goal,
+           goal.threadId == target.threadID,
+           goal.status == "active" {
+            return .busy
+        }
+        if let queue = try optionalRPCResult({
+            try transport.request(
+                "thread/queue/list",
+                params: ThreadListLimitParams(threadId: target.threadID, limit: 1),
+                as: NonEmptyDataResult.self
+            )
+        }), queue.hasEntries {
+            return .busy
+        }
+
+        // Fallback: inspect turns only when lightweight checks did not establish
+        // activity, to catch in-progress turns or running/pendingInit child agents.
+        // These are last-known collaboration states, so even completed children
+        // cannot prove that every child is currently idle.
+        let full = try transport.request(
+            "thread/read",
+            params: ThreadReadParams(threadId: target.threadID, includeTurns: true),
+            as: ThreadTurnsResult.self
+        )
+        guard let fullThread = full.thread,
+              fullThread.id == target.threadID,
+              fullThread.cwd == expectedCWD else { return .unknown }
+        if fullThread.status?.type == "active" {
+            return .busy
+        }
+        for turn in fullThread.turns ?? [] {
+            if turn.status == "inProgress" {
+                return .busy
+            }
+            if turn.items?.contains(where: \.hasActiveChildAgent) == true {
+                return .busy
+            }
+        }
         return .unknown
     }
-    #endif
+
+    private func optionalRPCResult<T>(_ body: () throws -> T) throws -> T? {
+        do {
+            return try body()
+        } catch CodexAppServerClientError.jsonRPCError, CodexAppServerClientError.invalidResponse {
+            return nil
+        }
+    }
 
     #if os(macOS)
     private func deliverOnMacOS(
@@ -272,82 +589,61 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
         let deadline = Date().addingTimeInterval(timeout)
         let connection = try CodexAppServerWebSocketConnection(socketPath: socketPath, deadline: deadline)
         try connection.performHandshake(deadline: deadline)
-
-        try sendRequest(
-            ["id": 1, "method": "initialize", "params": [
-                "clientInfo": ["name": "graftty", "version": clientVersion()],
-            ]],
-            to: connection,
-            deadline: deadline
-        )
-        _ = try resultObject(
-            from: readResponse(connection: connection, deadline: deadline, expectedID: 1, method: "initialize"),
-            method: "initialize"
+        let transport = WebSocketActivityTransport(
+            connection: connection,
+            deadline: deadline,
+            nextRequestID: 1
         )
 
-        try sendRequest(
-            ["method": "initialized"],
-            to: connection,
-            deadline: deadline
+        _ = try transport.request(
+            "initialize",
+            params: InitializeParams(
+                clientInfo: ClientInfoParams(name: "graftty", version: clientVersion()),
+                capabilities: nil
+            ),
+            as: EmptyObjectResult.self
         )
+        try transport.notify("initialized")
 
-        var nextRequestID = 2
         let threadID: String
         if let target {
             threadID = target.threadID
         } else {
-            let threadIDs = try loadedThreadIDs(
-                connection: connection,
-                deadline: deadline,
-                nextRequestID: &nextRequestID
-            )
+            let threadIDs = try loadedThreadIDs(transport: transport)
             threadID = try matchingLoadedThreadID(
                 from: threadIDs,
                 expectedCWD: expectedCWD,
-                connection: connection,
-                deadline: deadline,
-                nextRequestID: &nextRequestID
+                transport: transport
             )
         }
 
         var activeTurnID = target == nil ? nil : try readActiveTurnID(
             threadID: threadID,
             expectedCWD: expectedCWD,
-            connection: connection,
-            deadline: deadline,
-            nextRequestID: &nextRequestID
+            transport: transport
         )
         var attempt = 0
         while true {
-            let method: String
-            var params: [String: Any] = [
-                "threadId": threadID,
-                "input": [["type": "text", "text": message]],
-            ]
-            if let activeTurnID {
-                method = "turn/steer"
-                params["expectedTurnId"] = activeTurnID
-            } else {
-                method = "turn/start"
-                params["cwd"] = expectedCWD
-            }
-            let requestID = nextRequestID
-            nextRequestID += 1
-            try sendRequest(
-                ["id": requestID, "method": method, "params": params],
-                to: connection,
-                deadline: deadline
-            )
             do {
-                try requireNoRPCError(
-                    in: readResponse(
-                        connection: connection,
-                        deadline: deadline,
-                        expectedID: requestID,
-                        method: method
-                    ),
-                    method: method
-                )
+                if let activeTurnID {
+                    try transport.requestAcceptingNullResult(
+                        "turn/steer",
+                        params: TurnSteerParams(
+                            threadId: threadID,
+                            expectedTurnId: activeTurnID,
+                            input: [TurnInputItem(type: "text", text: message)]
+                        )
+                    )
+                } else {
+                    try transport.requestAcceptingNullResult(
+                        "turn/start",
+                        params: TurnStartParams(
+                            threadId: threadID,
+                            cwd: expectedCWD,
+                            input: [TurnInputItem(type: "text", text: message)]
+                        )
+                    )
+                }
                 break
             } catch CodexAppServerClientError.jsonRPCError where target != nil && attempt == 0 {
                 // The turn may have started or completed between the exact
@@ -357,134 +653,25 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
                 activeTurnID = try readActiveTurnID(
                     threadID: threadID,
                     expectedCWD: expectedCWD,
-                    connection: connection,
-                    deadline: deadline,
-                    nextRequestID: &nextRequestID
+                    transport: transport
                 )
             }
         }
 
         return CodexAppServerDeliveryResult(threadID: threadID)
     }
-    #endif
 
-    private func sendRequest(
-        _ object: [String: Any],
-        to connection: CodexAppServerWebSocketConnection,
-        deadline: Date
-    ) throws {
-        do {
-            let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
-            guard let text = String(data: data, encoding: .utf8) else {
-                throw CodexAppServerClientError.writeFailed("request was not UTF-8")
-            }
-            try connection.sendText(text, deadline: deadline)
-        } catch let error as CodexAppServerClientError {
-            throw error
-        } catch {
-            throw CodexAppServerClientError.writeFailed(String(describing: error))
-        }
-    }
-
-    private func readResponse(
-        connection: CodexAppServerWebSocketConnection,
-        deadline: Date,
-        expectedID: Int,
-        method: String
-    ) throws -> [String: Any] {
-        while true {
-            let response = try parseResponseText(try connection.readText(deadline: deadline))
-            guard let id = responseID(response) else {
-                if response["method"] is String {
-                    continue
-                }
-                throw CodexAppServerClientError.invalidResponse("\(method) response missing id")
-            }
-            guard id == expectedID else {
-                throw CodexAppServerClientError.mismatchedResponseID(method: method, expected: expectedID, actual: id)
-            }
-            return response
-        }
-    }
-
-    private func parseResponseText(_ text: String) throws -> [String: Any] {
-        guard let data = text.data(using: .utf8) else {
-            throw CodexAppServerClientError.invalidResponse("response was not UTF-8")
-        }
-        do {
-            let object = try JSONSerialization.jsonObject(with: data)
-            guard let response = object as? [String: Any] else {
-                throw CodexAppServerClientError.invalidResponse("response was not a JSON object")
-            }
-            return response
-        } catch let error as CodexAppServerClientError {
-            throw error
-        } catch {
-            throw CodexAppServerClientError.invalidResponse("response was not valid JSON: \(text)")
-        }
-    }
-
-    private func responseID(_ response: [String: Any]) -> Int? {
-        if let id = response["id"] as? Int {
-            return id
-        }
-        if let id = response["id"] as? NSNumber {
-            return id.intValue
-        }
-        return nil
-    }
-
-    private func resultObject(from response: [String: Any], method: String) throws -> [String: Any] {
-        if let error = response["error"] as? [String: Any] {
-            let message = error["message"] as? String ?? String(describing: error)
-            throw CodexAppServerClientError.jsonRPCError(method: method, message: message)
-        }
-        guard let result = response["result"] as? [String: Any] else {
-            throw CodexAppServerClientError.invalidResponse("\(method) response missing result object")
-        }
-        return result
-    }
-
-    private func requireNoRPCError(in response: [String: Any], method: String) throws {
-        if let error = response["error"] as? [String: Any] {
-            let message = error["message"] as? String ?? String(describing: error)
-            throw CodexAppServerClientError.jsonRPCError(method: method, message: message)
-        }
-        guard response.keys.contains("result") else {
-            throw CodexAppServerClientError.invalidResponse("\(method) response missing result")
-        }
-    }
-
-    private func loadedThreadIDs(
-        connection: CodexAppServerWebSocketConnection,
-        deadline: Date,
-        nextRequestID: inout Int
-    ) throws -> [String] {
+    private func loadedThreadIDs(transport: WebSocketActivityTransport) throws -> [String] {
         var cursor: String?
         var threadIDs: [String] = []
         repeat {
-            let requestID = nextRequestID
-            nextRequestID += 1
-            var params: [String: Any] = ["limit": 100]
-            if let cursor {
-                params["cursor"] = cursor
-            }
-            try sendRequest(
-                ["id": requestID, "method": "thread/loaded/list", "params": params],
-                to: connection,
-                deadline: deadline
+            let result = try transport.request(
+                "thread/loaded/list",
+                params: LoadedListParams(limit: 100, cursor: cursor),
+                as: LoadedListResult.self
             )
-            let result = try resultObject(
-                from: readResponse(
-                    connection: connection,
-                    deadline: deadline,
-                    expectedID: requestID,
-                    method: "thread/loaded/list"
-                ),
-                method: "thread/loaded/list"
-            )
-            threadIDs.append(contentsOf: try loadedThreadIDs(from: result))
-            cursor = nextCursor(from: result)
+            threadIDs.append(contentsOf: result.data)
+            cursor = result.nextCursor
         } while cursor != nil
 
         guard !threadIDs.isEmpty else {
@@ -493,59 +680,25 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
         return threadIDs
     }
 
-    private func loadedThreadIDs(from result: [String: Any]) throws -> [String] {
-        guard let data = result["data"] as? [Any] else {
-            throw CodexAppServerClientError.invalidResponse("thread/loaded/list result missing data array")
-        }
-        let threadIDs = data.compactMap { $0 as? String }
-        guard threadIDs.count == data.count else {
-            throw CodexAppServerClientError.invalidResponse("thread/loaded/list data contained non-string thread ids")
-        }
-        return threadIDs
-    }
-
-    private func nextCursor(from result: [String: Any]) -> String? {
-        for key in ["nextCursor", "next_cursor"] {
-            if let cursor = result[key] as? String, !cursor.isEmpty {
-                return cursor
-            }
-        }
-        return nil
-    }
-
     private func matchingLoadedThreadID(
         from threadIDs: [String],
         expectedCWD: String,
-        connection: CodexAppServerWebSocketConnection,
-        deadline: Date,
-        nextRequestID: inout Int
+        transport: WebSocketActivityTransport
     ) throws -> String {
         var actualCWDs: [String] = []
         var matchingThreads: [(id: String, isSubagent: Bool)] = []
         for threadID in threadIDs {
-            let requestID = nextRequestID
-            nextRequestID += 1
-            try sendRequest(
-                ["id": requestID, "method": "thread/read", "params": [
-                    "threadId": threadID,
-                    "includeTurns": false,
-                ]],
-                to: connection,
-                deadline: deadline
+            let result = try transport.request(
+                "thread/read",
+                params: ThreadReadParams(threadId: threadID, includeTurns: false),
+                as: ThreadMetadataResult.self
             )
-            let readResult = try resultObject(
-                from: readResponse(
-                    connection: connection,
-                    deadline: deadline,
-                    expectedID: requestID,
-                    method: "thread/read"
-                ),
-                method: "thread/read"
-            )
-            let thread = try threadMetadata(in: readResult)
-            let actualCWD = thread.cwd
+            guard let thread = result.thread, let actualCWD = thread.cwd else {
+                throw CodexAppServerClientError.missingThreadCWD
+            }
+            let isSubagent = thread.parentThreadId != nil || thread.source?.hasSubagent == true
             if actualCWD == expectedCWD {
-                matchingThreads.append((id: threadID, isSubagent: thread.isSubagent))
+                matchingThreads.append((id: threadID, isSubagent: isSubagent))
             } else {
                 actualCWDs.append(actualCWD)
             }
@@ -575,33 +728,17 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
     private func readActiveTurnID(
         threadID: String,
         expectedCWD: String,
-        connection: CodexAppServerWebSocketConnection,
-        deadline: Date,
-        nextRequestID: inout Int
+        transport: WebSocketActivityTransport
     ) throws -> String? {
-        let requestID = nextRequestID
-        nextRequestID += 1
-        try sendRequest(
-            ["id": requestID, "method": "thread/read", "params": [
-                "threadId": threadID,
-                "includeTurns": true,
-            ]],
-            to: connection,
-            deadline: deadline
+        let result = try transport.request(
+            "thread/read",
+            params: ThreadReadParams(threadId: threadID, includeTurns: true),
+            as: ActiveTurnResult.self
         )
-        let result = try resultObject(
-            from: readResponse(
-                connection: connection,
-                deadline: deadline,
-                expectedID: requestID,
-                method: "thread/read"
-            ),
-            method: "thread/read"
-        )
-        guard let thread = result["thread"] as? [String: Any] else {
+        guard let thread = result.thread else {
             throw CodexAppServerClientError.invalidResponse("thread/read result missing thread")
         }
-        if let returnedID = thread["id"] as? String, returnedID != threadID {
+        if let returnedID = thread.id, returnedID != threadID {
             throw CodexAppServerClientError.invalidResponse(
                 "thread/read returned \(returnedID) for exact thread \(threadID)"
             )
@@ -609,36 +746,622 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
         // A hook-bound thread ID can go stale (session storage rebound, or
         // Codex re-hosting the thread elsewhere). Refuse to inject into a
         // thread whose cwd no longer matches the recipient worktree.
-        if let threadCWD = thread["cwd"] as? String, threadCWD != expectedCWD {
+        if let threadCWD = thread.cwd, threadCWD != expectedCWD {
             throw CodexAppServerClientError.invalidResponse(
                 "thread/read returned cwd \(threadCWD) for exact thread \(threadID); expected \(expectedCWD)"
             )
         }
-        let turns = thread["turns"] as? [[String: Any]] ?? []
-        return turns.reversed().first(where: { $0["status"] as? String == "inProgress" })?["id"] as? String
+        let turns = thread.turns ?? []
+        return turns.reversed().first(where: { $0.status == "inProgress" })?.id
     }
-
-    private func threadMetadata(in result: [String: Any]) throws -> (cwd: String, isSubagent: Bool) {
-        guard let thread = result["thread"] as? [String: Any] else {
-            throw CodexAppServerClientError.missingThreadCWD
-        }
-        guard let actualCWD = thread["cwd"] as? String else {
-            throw CodexAppServerClientError.missingThreadCWD
-        }
-        let source = thread["source"] as? [String: Any]
-        let hasSubagentSource = source?["subAgent"] != nil || source?["subagent"] != nil
-        return (
-            cwd: actualCWD,
-            isSubagent: thread["parentThreadId"] is String || hasSubagentSource
-        )
-    }
+    #endif
 
     private func clientVersion() -> String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
     }
-
-
 }
+
+// MARK: - Typed JSON-RPC Transport & Minimal Payloads
+
+private protocol ActivityRPCTransport {
+    func request<Params: Encodable, Result: Decodable>(
+        _ method: String,
+        params: Params,
+        as type: Result.Type
+    ) throws -> Result
+    func notify(_ method: String) throws
+}
+
+private final class TestSleepRPCTransport: ActivityRPCTransport {
+    private let rpc: CodexAppServerClient.SleepRPC
+    private let encoder: JSONEncoder
+    private let decoder = JSONDecoder()
+
+    init(rpc: CodexAppServerClient.SleepRPC) {
+        self.rpc = rpc
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        self.encoder = encoder
+    }
+
+    func request<Params: Encodable, Result: Decodable>(
+        _ method: String,
+        params: Params,
+        as type: Result.Type
+    ) throws -> Result {
+        let paramsData = try encoder.encode(params)
+        let responseData = try rpc.request(method, paramsData)
+        return try decodeRPCResult(from: responseData, as: type, method: method, decoder: decoder)
+    }
+
+    func notify(_ method: String) throws {
+        try rpc.notify(method)
+    }
+}
+
+#if os(macOS)
+private final class WebSocketActivityTransport: ActivityRPCTransport {
+    private static let maxSkippedNotifications = 64
+
+    private let connection: CodexAppServerWebSocketConnection
+    private let deadline: Date
+    var nextRequestID: Int
+    private let encoder: JSONEncoder
+    private let decoder = JSONDecoder()
+
+    init(connection: CodexAppServerWebSocketConnection, deadline: Date, nextRequestID: Int) {
+        self.connection = connection
+        self.deadline = deadline
+        self.nextRequestID = nextRequestID
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        self.encoder = encoder
+    }
+
+    func request<Params: Encodable, Result: Decodable>(
+        _ method: String,
+        params: Params,
+        as type: Result.Type
+    ) throws -> Result {
+        let requestID = nextRequestID
+        nextRequestID += 1
+        try sendEncoded(RPCRequestEnvelope(id: requestID, method: method, params: params))
+        return try readTypedResponse(expectedID: requestID, method: method, as: type)
+    }
+
+    func requestAcceptingNullResult<Params: Encodable>(_ method: String, params: Params) throws {
+        let requestID = nextRequestID
+        nextRequestID += 1
+        try sendEncoded(RPCRequestEnvelope(id: requestID, method: method, params: params))
+        _ = try readEnvelope(expectedID: requestID, method: method, as: AnyPresentResult.self, allowNullResult: true)
+    }
+
+    func notify(_ method: String) throws {
+        try sendEncoded(RPCNotificationEnvelope(method: method))
+    }
+
+    private func sendEncoded<Payload: Encodable>(_ payload: Payload) throws {
+        do {
+            let data = try encoder.encode(payload)
+            try connection.sendTextData(data, deadline: deadline)
+        } catch let error as CodexAppServerClientError {
+            throw error
+        } catch {
+            throw CodexAppServerClientError.writeFailed(String(describing: error))
+        }
+    }
+
+    private func readTypedResponse<Result: Decodable>(
+        expectedID: Int,
+        method: String,
+        as type: Result.Type
+    ) throws -> Result {
+        guard let result = try readEnvelope(expectedID: expectedID, method: method, as: type, allowNullResult: false) else {
+            throw CodexAppServerClientError.invalidResponse("\(method) response missing result object")
+        }
+        return result
+    }
+
+    private func readEnvelope<Result: Decodable>(
+        expectedID: Int,
+        method: String,
+        as type: Result.Type,
+        allowNullResult: Bool
+    ) throws -> Result? {
+        var skippedNotifications = 0
+        decoder.userInfo[.codexExpectedResponseID] = expectedID
+        while true {
+            let data = try connection.readTextData(deadline: deadline)
+            let envelope: RPCResponseEnvelope<Result>
+            do {
+                envelope = try decoder.decode(RPCResponseEnvelope<Result>.self, from: data)
+            } catch let error as CodexAppServerClientError {
+                throw error
+            } catch {
+                let preview = String(data: data.prefix(256), encoding: .utf8) ?? "<non-utf8>"
+                throw CodexAppServerClientError.invalidResponse("response was not valid JSON: \(preview)")
+            }
+            switch envelope.outcome {
+            case .notification:
+                skippedNotifications += 1
+                guard skippedNotifications <= Self.maxSkippedNotifications else {
+                    throw CodexAppServerClientError.invalidResponse("too many notifications before \(method) response")
+                }
+                continue
+            case .missingID:
+                throw CodexAppServerClientError.invalidResponse("\(method) response missing id")
+            case .mismatchedID(let actual):
+                throw CodexAppServerClientError.mismatchedResponseID(method: method, expected: expectedID, actual: actual)
+            case .result(let resultOutcome):
+                switch resultOutcome {
+                case .rpcError(let message):
+                    throw CodexAppServerClientError.jsonRPCError(method: method, message: message)
+                case .missingResult:
+                    throw CodexAppServerClientError.invalidResponse("\(method) response missing result")
+                case .nullResult:
+                    guard allowNullResult else {
+                        throw CodexAppServerClientError.invalidResponse("\(method) response missing result object")
+                    }
+                    return nil
+                case .success(let value):
+                    return value
+                }
+            }
+        }
+    }
+}
+
+private extension CodingUserInfoKey {
+    static let codexExpectedResponseID = CodingUserInfoKey(rawValue: "codexExpectedResponseID")!
+}
+
+private struct RPCResponseEnvelope<Result: Decodable>: Decodable {
+    enum Outcome {
+        case notification
+        case missingID
+        case mismatchedID(Int)
+        case result(RPCResultOutcome<Result>)
+    }
+
+    let outcome: Outcome
+
+    private enum CodingKeys: String, CodingKey { case id, method }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let id = try? c.decodeIfPresent(Int.self, forKey: .id) else {
+            if let method = try? c.decodeIfPresent(String.self, forKey: .method), !method.isEmpty {
+                outcome = .notification
+            } else {
+                outcome = .missingID
+            }
+            return
+        }
+        if let expectedID = decoder.userInfo[.codexExpectedResponseID] as? Int, id != expectedID {
+            outcome = .mismatchedID(id)
+            return
+        }
+        outcome = .result(try RPCResultEnvelope<Result>(from: decoder).outcome)
+    }
+}
+#endif
+
+private func decodeRPCResult<Result: Decodable>(
+    from data: Data,
+    as type: Result.Type,
+    method: String,
+    decoder: JSONDecoder
+) throws -> Result {
+    let envelope: RPCResultEnvelope<Result>
+    do {
+        envelope = try decoder.decode(RPCResultEnvelope<Result>.self, from: data)
+    } catch let error as CodexAppServerClientError {
+        throw error
+    } catch {
+        throw CodexAppServerClientError.invalidResponse("\(method) response was not valid JSON")
+    }
+    switch envelope.outcome {
+    case .rpcError(let message):
+        throw CodexAppServerClientError.jsonRPCError(method: method, message: message)
+    case .missingResult, .nullResult:
+        throw CodexAppServerClientError.invalidResponse("\(method) response missing result object")
+    case .success(let value):
+        return value
+    }
+}
+
+private struct RPCRequestEnvelope<Params: Encodable>: Encodable {
+    let id: Int
+    let method: String
+    let params: Params
+}
+
+private struct RPCNotificationEnvelope: Encodable {
+    let method: String
+}
+
+private struct RPCErrorPayload: Decodable {
+    let code: Int?
+    let message: String?
+
+    private enum CodingKeys: String, CodingKey { case code, message }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        code = try? c.decodeIfPresent(Int.self, forKey: .code)
+        message = try? c.decodeIfPresent(String.self, forKey: .message)
+    }
+}
+
+private enum RPCResultOutcome<Result> {
+    case rpcError(String)
+    case missingResult
+    case nullResult
+    case success(Result)
+}
+
+private struct RPCResultEnvelope<Result: Decodable>: Decodable {
+    let outcome: RPCResultOutcome<Result>
+
+    private enum CodingKeys: String, CodingKey { case error, result }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if c.contains(.error), !((try? c.decodeNil(forKey: .error)) ?? true) {
+            let err = try? c.decode(RPCErrorPayload.self, forKey: .error)
+            let message = err?.message ?? err?.code.map { "code \($0)" } ?? "unknown error"
+            outcome = .rpcError(message)
+            return
+        }
+        guard c.contains(.result) else {
+            outcome = .missingResult
+            return
+        }
+        if try c.decodeNil(forKey: .result) {
+            outcome = .nullResult
+            return
+        }
+        outcome = .success(try c.decode(Result.self, forKey: .result))
+    }
+}
+
+private struct ClientInfoParams: Encodable {
+    let name: String
+    let version: String
+}
+
+private struct CapabilitiesParams: Encodable {
+    let experimentalApi: Bool
+}
+
+private struct InitializeParams: Encodable {
+    let clientInfo: ClientInfoParams
+    let capabilities: CapabilitiesParams?
+}
+
+private struct ThreadReadParams: Encodable {
+    let threadId: String
+    let includeTurns: Bool
+}
+
+private struct ThreadListLimitParams: Encodable {
+    let threadId: String
+    let limit: Int
+}
+
+private struct ThreadIDParams: Encodable {
+    let threadId: String
+}
+
+private struct EmptyObjectResult: Decodable {
+    init(from decoder: Decoder) throws {
+        _ = try decoder.container(keyedBy: DynamicCodingKey.self)
+    }
+}
+
+private struct ThreadStatusPayload: Decodable {
+    let type: String?
+    let activeFlags: [String]?
+
+    private enum CodingKeys: String, CodingKey { case type, activeFlags }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = try? c.decodeIfPresent(String.self, forKey: .type)
+        activeFlags = try? c.decodeIfPresent([String].self, forKey: .activeFlags)
+    }
+}
+
+private struct ThreadSummaryPayload: Decodable {
+    let id: String?
+    let cwd: String?
+    let status: ThreadStatusPayload?
+
+    private enum CodingKeys: String, CodingKey { case id, cwd, status }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try? c.decodeIfPresent(String.self, forKey: .id)
+        cwd = try? c.decodeIfPresent(String.self, forKey: .cwd)
+        status = try? c.decodeIfPresent(ThreadStatusPayload.self, forKey: .status)
+    }
+}
+
+private struct ThreadSummaryResult: Decodable {
+    let thread: ThreadSummaryPayload?
+
+    private enum CodingKeys: String, CodingKey { case thread }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        thread = try? c.decodeIfPresent(ThreadSummaryPayload.self, forKey: .thread)
+    }
+}
+
+private struct NonEmptyDataResult: Decodable {
+    let hasEntries: Bool
+
+    private enum CodingKeys: String, CodingKey { case data }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let array = try c.nestedUnkeyedContainer(forKey: .data)
+        hasEntries = !array.isAtEnd
+    }
+}
+
+private struct ThreadGoalPayload: Decodable {
+    let threadId: String?
+    let status: String?
+
+    private enum CodingKeys: String, CodingKey { case threadId, status }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        threadId = try? c.decodeIfPresent(String.self, forKey: .threadId)
+        status = try? c.decodeIfPresent(String.self, forKey: .status)
+    }
+}
+
+private struct ThreadGoalResult: Decodable {
+    let goal: ThreadGoalPayload?
+
+    private enum CodingKeys: String, CodingKey { case goal }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        goal = try? c.decodeIfPresent(ThreadGoalPayload.self, forKey: .goal)
+    }
+}
+
+private struct DynamicCodingKey: CodingKey {
+    var stringValue: String
+    init?(stringValue: String) { self.stringValue = stringValue }
+    var intValue: Int? { nil }
+    init?(intValue: Int) { nil }
+}
+
+private struct CollaborationAgentStatePayload: Decodable {
+    let status: String?
+
+    private enum CodingKeys: String, CodingKey { case status }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        status = try? c.decodeIfPresent(String.self, forKey: .status)
+    }
+}
+
+private struct TurnItemPayload: Decodable {
+    let hasActiveChildAgent: Bool
+
+    private enum CodingKeys: String, CodingKey { case agentsStates }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let states = try? c.nestedContainer(keyedBy: DynamicCodingKey.self, forKey: .agentsStates) else {
+            hasActiveChildAgent = false
+            return
+        }
+        var active = false
+        for key in states.allKeys {
+            if let state = try? states.decode(CollaborationAgentStatePayload.self, forKey: key),
+               let status = state.status,
+               status == "running" || status == "pendingInit" {
+                active = true
+                break
+            }
+        }
+        hasActiveChildAgent = active
+    }
+}
+
+private struct TurnPayload: Decodable {
+    let status: String?
+    let items: [TurnItemPayload]?
+
+    private enum CodingKeys: String, CodingKey { case status, items }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        status = try? c.decodeIfPresent(String.self, forKey: .status)
+        items = try? c.decodeIfPresent([TurnItemPayload].self, forKey: .items)
+    }
+}
+
+private struct ThreadTurnsPayload: Decodable {
+    let id: String?
+    let cwd: String?
+    let status: ThreadStatusPayload?
+    let turns: [TurnPayload]?
+
+    private enum CodingKeys: String, CodingKey { case id, cwd, status, turns }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try? c.decodeIfPresent(String.self, forKey: .id)
+        cwd = try? c.decodeIfPresent(String.self, forKey: .cwd)
+        status = try? c.decodeIfPresent(ThreadStatusPayload.self, forKey: .status)
+        turns = try? c.decodeIfPresent([TurnPayload].self, forKey: .turns)
+    }
+}
+
+private struct ThreadTurnsResult: Decodable {
+    let thread: ThreadTurnsPayload?
+
+    private enum CodingKeys: String, CodingKey { case thread }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        thread = try? c.decodeIfPresent(ThreadTurnsPayload.self, forKey: .thread)
+    }
+}
+
+#if os(macOS)
+private struct LoadedListParams: Encodable {
+    let limit: Int
+    let cursor: String?
+}
+
+private struct LoadedListResult: Decodable {
+    let data: [String]
+    let nextCursor: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case data, nextCursor, next_cursor
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard c.contains(.data), !(try c.decodeNil(forKey: .data)) else {
+            throw CodexAppServerClientError.invalidResponse("thread/loaded/list result missing data array")
+        }
+        var array: UnkeyedDecodingContainer
+        do {
+            array = try c.nestedUnkeyedContainer(forKey: .data)
+        } catch {
+            throw CodexAppServerClientError.invalidResponse("thread/loaded/list result missing data array")
+        }
+        var ids: [String] = []
+        while !array.isAtEnd {
+            do {
+                ids.append(try array.decode(String.self))
+            } catch {
+                throw CodexAppServerClientError.invalidResponse("thread/loaded/list data contained non-string thread ids")
+            }
+        }
+        self.data = ids
+        let camel = try? c.decodeIfPresent(String.self, forKey: .nextCursor)
+        let snake = try? c.decodeIfPresent(String.self, forKey: .next_cursor)
+        if let camel, !camel.isEmpty {
+            self.nextCursor = camel
+        } else if let snake, !snake.isEmpty {
+            self.nextCursor = snake
+        } else {
+            self.nextCursor = nil
+        }
+    }
+}
+
+private struct ThreadSourcePayload: Decodable {
+    let hasSubagent: Bool
+
+    private enum CodingKeys: String, CodingKey { case subAgent, subagent }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let hasCamel = c.contains(.subAgent) && !((try? c.decodeNil(forKey: .subAgent)) ?? true)
+        let hasLower = c.contains(.subagent) && !((try? c.decodeNil(forKey: .subagent)) ?? true)
+        hasSubagent = hasCamel || hasLower
+    }
+}
+
+private struct ThreadMetadataPayload: Decodable {
+    let cwd: String?
+    let parentThreadId: String?
+    let source: ThreadSourcePayload?
+
+    private enum CodingKeys: String, CodingKey { case cwd, parentThreadId, source }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        cwd = try? c.decodeIfPresent(String.self, forKey: .cwd)
+        parentThreadId = try? c.decodeIfPresent(String.self, forKey: .parentThreadId)
+        source = try? c.decodeIfPresent(ThreadSourcePayload.self, forKey: .source)
+    }
+}
+
+private struct ThreadMetadataResult: Decodable {
+    let thread: ThreadMetadataPayload?
+
+    private enum CodingKeys: String, CodingKey { case thread }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        thread = try? c.decodeIfPresent(ThreadMetadataPayload.self, forKey: .thread)
+    }
+}
+
+private struct ActiveTurnItemPayload: Decodable {
+    let id: String?
+    let status: String?
+
+    private enum CodingKeys: String, CodingKey { case id, status }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try? c.decodeIfPresent(String.self, forKey: .id)
+        status = try? c.decodeIfPresent(String.self, forKey: .status)
+    }
+}
+
+private struct ActiveTurnThreadPayload: Decodable {
+    let id: String?
+    let cwd: String?
+    let turns: [ActiveTurnItemPayload]?
+
+    private enum CodingKeys: String, CodingKey { case id, cwd, turns }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try? c.decodeIfPresent(String.self, forKey: .id)
+        cwd = try? c.decodeIfPresent(String.self, forKey: .cwd)
+        turns = try? c.decodeIfPresent([ActiveTurnItemPayload].self, forKey: .turns)
+    }
+}
+
+private struct ActiveTurnResult: Decodable {
+    let thread: ActiveTurnThreadPayload?
+
+    private enum CodingKeys: String, CodingKey { case thread }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        thread = try? c.decodeIfPresent(ActiveTurnThreadPayload.self, forKey: .thread)
+    }
+}
+
+private struct TurnInputItem: Encodable {
+    let type: String
+    let text: String
+}
+
+private struct TurnStartParams: Encodable {
+    let threadId: String
+    let cwd: String
+    let input: [TurnInputItem]
+}
+
+private struct TurnSteerParams: Encodable {
+    let threadId: String
+    let expectedTurnId: String
+    let input: [TurnInputItem]
+}
+
+private struct AnyPresentResult: Decodable {
+    init(from decoder: Decoder) throws {}
+}
+#endif
 
 enum CodexAppServerClientError: Error, Equatable, CustomStringConvertible {
     case unsupportedPlatform
@@ -691,21 +1414,31 @@ enum CodexAppServerClientError: Error, Equatable, CustomStringConvertible {
             "Codex app-server found \(count) loaded threads for cwd \(expected); refusing ambiguous delivery."
         }
     }
-
 }
 
 /// One thread may read while another sends. Sends are serialized, including
 /// the pong a read answers a ping with.
 final class CodexAppServerWebSocketConnection: @unchecked Sendable {
+    private struct SocketIdentity: Equatable, Sendable {
+        let aliasParentPath: String
+        let resolvedParentPath: String
+        let device: dev_t
+        let inode: ino_t
+    }
+
     private let fd: Int32
+    private let socketIdentity: SocketIdentity
     private static let maxMessageBytes = 256 << 20
     private var buffer: [UInt8] = []
+    private var bufferOffset = 0
+    private var readScratch = [UInt8](repeating: 0, count: 16_384)
     private let writeLock = NSLock()
 
     init(socketPath: String, deadline: Date) throws {
         let error = CodexAppServerClientError.untrustedSocket
         guard socketPath.hasPrefix("/"), !socketPath.utf8.contains(0) else { throw error }
-        guard let aliasParent = try? LocalIPC.openOwnedDirectory((socketPath as NSString).deletingLastPathComponent) else {
+        let aliasParentPath = (socketPath as NSString).deletingLastPathComponent
+        guard let aliasParent = try? LocalIPC.openOwnedDirectory(aliasParentPath) else {
             throw error
         }
         defer { close(aliasParent) }
@@ -715,7 +1448,8 @@ final class CodexAppServerWebSocketConnection: @unchecked Sendable {
         guard let resolved = realpath(socketPath, nil) else { throw LocalIPC.posixError() }
         defer { free(resolved) }
         let path = String(cString: resolved)
-        guard let parent = try? LocalIPC.openOwnedDirectory((path as NSString).deletingLastPathComponent) else {
+        let resolvedParentPath = (path as NSString).deletingLastPathComponent
+        guard let parent = try? LocalIPC.openOwnedDirectory(resolvedParentPath) else {
             throw error
         }
         defer { close(parent) }
@@ -753,6 +1487,12 @@ final class CodexAppServerWebSocketConnection: @unchecked Sendable {
                   stat(socketPath, &current) == 0,
                   current.st_dev == info.st_dev, current.st_ino == info.st_ino else { throw error }
             self.fd = fd
+            self.socketIdentity = SocketIdentity(
+                aliasParentPath: aliasParentPath,
+                resolvedParentPath: resolvedParentPath,
+                device: info.st_dev,
+                inode: info.st_ino
+            )
         } catch {
             close(fd)
             throw error
@@ -764,6 +1504,40 @@ final class CodexAppServerWebSocketConnection: @unchecked Sendable {
     var peerProcessID: Int32? { GrafttyPOSIX.peerProcessID(fd) }
 
     func disconnect() { GrafttyPOSIX.shutdown(fd, Int32(SHUT_RDWR)) }
+
+    /// Verifies that the socket identity, directory permissions, peer UID, and
+    /// socket health still match before reusing an idle pooled connection.
+    func isReusable(for socketPath: String) -> Bool {
+        let uid = geteuid()
+        if socketIdentity.aliasParentPath != socketIdentity.resolvedParentPath {
+            var aliasInfo = stat()
+            guard lstat(socketIdentity.aliasParentPath, &aliasInfo) == 0,
+                  aliasInfo.st_mode & S_IFMT == S_IFDIR,
+                  aliasInfo.st_uid == uid,
+                  aliasInfo.st_mode & 0o077 == 0 else { return false }
+        }
+        var parentInfo = stat()
+        guard lstat(socketIdentity.resolvedParentPath, &parentInfo) == 0,
+              parentInfo.st_mode & S_IFMT == S_IFDIR,
+              parentInfo.st_uid == uid,
+              parentInfo.st_mode & 0o777 == 0o700 else { return false }
+        var current = stat()
+        guard stat(socketPath, &current) == 0,
+              current.st_mode & S_IFMT == S_IFSOCK,
+              current.st_uid == uid,
+              current.st_dev == socketIdentity.device,
+              current.st_ino == socketIdentity.inode,
+              GrafttyPOSIX.peerUserID(fd) == uid else { return false }
+
+        var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        var polled: Int32
+        repeat {
+            polled = poll(&descriptor, 1, 0)
+        } while polled < 0 && errno == EINTR
+        guard polled >= 0 else { return false }
+        let errorMask = Int16(POLLHUP | POLLERR | POLLNVAL)
+        return descriptor.revents & errorMask == 0
+    }
 
     func performHandshake(deadline: Date) throws {
         let request = """
@@ -787,11 +1561,21 @@ final class CodexAppServerWebSocketConnection: @unchecked Sendable {
         try sendFrame(opcode: 0x1, payload: [UInt8](text.utf8), deadline: deadline)
     }
 
-    func readText(deadline: Date) throws -> String {
-        try readMessageText(deadline: deadline)
+    func sendTextData(_ data: Data, deadline: Date) throws {
+        try data.withUnsafeBytes { rawBuffer in
+            try sendFrame(opcode: 0x1, payload: rawBuffer, deadline: deadline)
+        }
     }
 
-    private func readMessageText(deadline: Date) throws -> String {
+    func readText(deadline: Date) throws -> String {
+        try decodeText(try readMessageBytes(deadline: deadline))
+    }
+
+    func readTextData(deadline: Date) throws -> Data {
+        Data(try readMessageBytes(deadline: deadline))
+    }
+
+    private func readMessageBytes(deadline: Date) throws -> [UInt8] {
         var fragments: [UInt8]?
         while true {
             let frame = try readFrame(deadline: deadline)
@@ -805,14 +1589,14 @@ final class CodexAppServerWebSocketConnection: @unchecked Sendable {
                 }
                 fragments?.append(contentsOf: frame.payload)
                 if frame.fin {
-                    return try decodeText(fragments ?? [])
+                    return fragments ?? []
                 }
             case 0x1:
                 guard fragments == nil else {
                     throw CodexAppServerClientError.invalidResponse("websocket text frame interrupted fragmented message")
                 }
                 if frame.fin {
-                    return try decodeText(frame.payload)
+                    return frame.payload
                 }
                 fragments = frame.payload
             case 0x8:
@@ -834,18 +1618,33 @@ final class CodexAppServerWebSocketConnection: @unchecked Sendable {
         return text
     }
 
+    private var availableBufferCount: Int {
+        buffer.count - bufferOffset
+    }
+
+    private func consumeBuffer(to newOffset: Int) {
+        bufferOffset = newOffset
+        if bufferOffset == buffer.count {
+            buffer.removeAll(keepingCapacity: buffer.capacity <= 65_536)
+            bufferOffset = 0
+        } else if bufferOffset >= 16_384 && bufferOffset * 2 >= buffer.count {
+            buffer.removeFirst(bufferOffset)
+            bufferOffset = 0
+        }
+    }
+
     private func readHTTPHeader(deadline: Date) throws -> String {
         let terminator: [UInt8] = [0x0D, 0x0A, 0x0D, 0x0A]
         while true {
-            if let end = buffer.firstRange(of: terminator)?.upperBound {
-                let headerBytes = Array(buffer[..<end])
-                buffer.removeSubrange(..<end)
+            if let end = buffer[bufferOffset...].firstRange(of: terminator)?.upperBound {
+                let headerBytes = Array(buffer[bufferOffset..<end])
+                consumeBuffer(to: end)
                 guard let header = String(bytes: headerBytes, encoding: .utf8) else {
                     throw CodexAppServerClientError.invalidResponse("websocket upgrade response was not UTF-8")
                 }
                 return header
             }
-            guard buffer.count < 65_536 else {
+            guard availableBufferCount < 65_536 else {
                 throw CodexAppServerClientError.invalidResponse("websocket upgrade response was too large")
             }
             try readMore(deadline: deadline)
@@ -869,45 +1668,67 @@ final class CodexAppServerWebSocketConnection: @unchecked Sendable {
         let mask = isMasked ? try readExact(4, deadline: deadline) : []
         var payload = try readExact(Int(length), deadline: deadline)
         if isMasked {
-            payload = payload.enumerated().map { index, byte in
-                byte ^ mask[index % mask.count]
+            for index in payload.indices {
+                payload[index] ^= mask[index & 3]
             }
         }
         return WebSocketFrame(fin: fin, opcode: opcode, payload: payload)
     }
 
     private func readExact(_ count: Int, deadline: Date) throws -> [UInt8] {
-        while buffer.count < count {
+        while availableBufferCount < count {
             try readMore(deadline: deadline)
         }
-        let bytes = Array(buffer.prefix(count))
-        buffer.removeSubrange(..<count)
+        let end = bufferOffset + count
+        let bytes = Array(buffer[bufferOffset..<end])
+        consumeBuffer(to: end)
         return bytes
     }
 
     private func readMore(deadline: Date) throws {
-        try waitForReadable(deadline: deadline)
-        var chunk = [UInt8](repeating: 0, count: 4096)
-        let count = GrafttyPOSIX.read(fd, &chunk, chunk.count)
-        if count > 0 {
-            buffer.append(contentsOf: chunk.prefix(count))
-        } else if count == 0 {
-            throw CodexAppServerClientError.closed
-        } else if errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK {
-            throw CodexAppServerClientError.readFailed(String(cString: strerror(errno)))
+        while true {
+            guard deadline.timeIntervalSinceNow > 0 else {
+                throw CodexAppServerClientError.timeout
+            }
+            let count = GrafttyPOSIX.read(fd, &readScratch, readScratch.count)
+            if count > 0 {
+                buffer.append(contentsOf: readScratch.prefix(count))
+                return
+            } else if count == 0 {
+                throw CodexAppServerClientError.closed
+            } else if errno == EINTR {
+                continue
+            } else if errno == EAGAIN || errno == EWOULDBLOCK {
+                try waitForReadable(deadline: deadline)
+            } else {
+                throw CodexAppServerClientError.readFailed(String(cString: strerror(errno)))
+            }
         }
     }
 
     private func sendFrame(opcode: UInt8, payload: [UInt8], deadline: Date) throws {
-        var frame: [UInt8] = [0x80 | opcode]
-        appendClientPayloadLength(payload.count, to: &frame)
+        try payload.withUnsafeBytes { rawBuffer in
+            try sendFrame(opcode: opcode, payload: rawBuffer, deadline: deadline)
+        }
+    }
+
+    private func sendFrame(opcode: UInt8, payload: UnsafeRawBufferPointer, deadline: Date) throws {
+        let payloadCount = payload.count
+        var frame: [UInt8] = []
+        frame.reserveCapacity(14 + payloadCount)
+        frame.append(0x80 | opcode)
+        appendClientPayloadLength(payloadCount, to: &frame)
         var mask = [UInt8](repeating: 0, count: 4)
         arc4random_buf(&mask, mask.count)
         frame.append(contentsOf: mask)
-        frame.append(contentsOf: payload.enumerated().map { index, byte in
-            byte ^ mask[index % mask.count]
-        })
-        try writeLock.withLock { try writeAll(Data(frame), deadline: deadline) }
+        for index in 0..<payloadCount {
+            frame.append(payload[index] ^ mask[index & 3])
+        }
+        try writeLock.withLock {
+            try frame.withUnsafeBytes { rawBuffer in
+                try writeAll(rawBuffer, deadline: deadline)
+            }
+        }
     }
 
     private func appendClientPayloadLength(_ length: Int, to frame: inout [UInt8]) {
@@ -928,23 +1749,31 @@ final class CodexAppServerWebSocketConnection: @unchecked Sendable {
 
     private func writeAll(_ data: Data, deadline: Date) throws {
         try data.withUnsafeBytes { rawBuffer in
-            guard let baseAddress = rawBuffer.baseAddress else { return }
-            var offset = 0
-            while offset < data.count {
+            try writeAll(rawBuffer, deadline: deadline)
+        }
+    }
+
+    private func writeAll(_ rawBuffer: UnsafeRawBufferPointer, deadline: Date) throws {
+        guard let baseAddress = rawBuffer.baseAddress else { return }
+        var offset = 0
+        while offset < rawBuffer.count {
+            guard deadline.timeIntervalSinceNow > 0 else {
+                throw CodexAppServerClientError.writeTimedOut
+            }
+            let pointer = baseAddress.advanced(by: offset)
+            let count = GrafttyPOSIX.write(fd, pointer, rawBuffer.count - offset)
+            if count > 0 {
+                offset += count
+            } else if count == 0 {
+                throw CodexAppServerClientError.writeTimedOut
+            } else if errno == EINTR {
+                continue
+            } else if errno == EAGAIN || errno == EWOULDBLOCK {
                 try Self.waitForWritable(fd: fd, deadline: deadline)
-                let pointer = baseAddress.advanced(by: offset)
-                let count = GrafttyPOSIX.write(fd, pointer, data.count - offset)
-                if count > 0 {
-                    offset += count
-                } else if count == 0 {
-                    throw CodexAppServerClientError.writeTimedOut
-                } else if errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR {
-                    continue
-                } else if errno == EPIPE {
-                    throw CodexAppServerClientError.writeFailed("socket closed")
-                } else {
-                    throw CodexAppServerClientError.writeFailed(String(cString: strerror(errno)))
-                }
+            } else if errno == EPIPE {
+                throw CodexAppServerClientError.writeFailed("socket closed")
+            } else {
+                throw CodexAppServerClientError.writeFailed(String(cString: strerror(errno)))
             }
         }
     }

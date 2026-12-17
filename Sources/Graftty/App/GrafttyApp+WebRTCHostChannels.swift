@@ -23,7 +23,7 @@ import GrafttyRemoteClient
  extension WorktreeManagementRequest {
     var targetsRelayedResource: Bool {
         switch self {
-        case .runnerUpdate, .hostFile, .projectSetup, .setupProject, .agentSkills, .placement, .agentCompletions, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRepositories, .moveProject,
+        case .runnerUpdate, .hostFile, .projectSetup, .setupProject, .agentSkills, .placement, .agentCompletions, .watchAccess, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRepositories, .moveProject,
              .listRemoteMacConnections, .connectRemoteMac, .renameRemoteMac, .renameByAddress:
             return false
         case .create(let repositoryID, _, _, _, _, _),
@@ -430,7 +430,13 @@ extension GrafttyApp {
             case let .explainRequest(worktreeID, paneID):
                 let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
                 return await AttentionExplainDelivery.deliver(worktreeID: worktreeID, paneID: paneID, platform: router)
+            case .watchAccess(let hostID):
+                guard let service = await services.watchService else {
+                    return .error(code: "watch-unavailable", message: "Direct Watch access is not configured on this Mac.", forceAllowed: false, shortStatus: nil)
+                }
+                return await service.access(hostID: hostID, identity: PairedHostRequest.identity)
             case let .answerRequest(worktreeID, paneID, occurrence, text):
+                if let service = await services.watchService { return await service.host.answer(request) }
                 let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
                 return await AttentionAnswerDelivery.deliver(worktreeID: worktreeID, paneID: paneID, occurrence: occurrence,
                                                              text: text, platform: router)
@@ -851,7 +857,10 @@ extension GrafttyApp {
         let agentChatService = services.agentChatService
         let agentChatOpener: AgentChatChannelHandler.Opener = { _, worktreePath, agentID, features in
             await MainActor.run {
-                agentChatService.connection(worktreePath: worktreePath, agentID: agentID, features: features)
+                if agentID.hasPrefix(CloudSessionInfo.prefix) {
+                    return CloudLibrary.shared.chat(path: worktreePath, id: agentID, paired: true)
+                }
+                return agentChatService.connection(worktreePath: worktreePath, agentID: agentID, features: features)
             }
         }
 

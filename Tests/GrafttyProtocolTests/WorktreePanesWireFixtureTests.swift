@@ -33,8 +33,10 @@ struct WorktreePanesWireFixtureTests {
     @Test
     func fixtureRowsEncodeEveryCodingKey() throws {
         // Keep the released fixture frozen while including fields added since release.
-        let currentRows = WorktreePanesWireFixture.rows + [WorktreePanesWireFixture.rows[0].with(
-            creationProgress: WorktreeCreationProgress(operationID: "fixture", startedAt: .distantPast), agents: [])]
+        var current = WorktreePanesWireFixture.rows[0].with(
+            creationProgress: WorktreeCreationProgress(operationID: "fixture", startedAt: .distantPast), agents: [])
+        current.cloudSessions = []
+        let currentRows = WorktreePanesWireFixture.rows + [current]
         let encoded = try JSONEncoder().encode(currentRows)
         let rows = try #require(try JSONSerialization.jsonObject(with: encoded) as? [[String: Any]])
         let keys = Set(rows.flatMap(\.keys))

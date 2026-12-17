@@ -1,0 +1,75 @@
+#if os(macOS)
+import Foundation
+import CryptoKit
+
+/// IAM profile resolution stays with AWS CLI v2, including SSO and role profiles.
+/// Credentials never enter the connection model, command arguments or diagnostics.
+actor CloudAWSSigner {
+    struct Credentials: Decodable, Sendable {
+        let AccessKeyId: String
+        let SecretAccessKey: String
+        let SessionToken: String?
+        let Expiration: String?
+    }
+
+    private var cached: (credentials: Credentials, until: Date)?
+    private let profile: String
+    init(profile: String) { self.profile = profile }
+
+    func signed(_ request: URLRequest, region: String) async throws -> URLRequest {
+        let credentials: Credentials
+        if let cached, cached.until > Date() {
+            credentials = cached.credentials
+        } else {
+            do {
+                let output = try await CLIRunner().run(command: "aws", args: [
+                    "configure", "export-credentials", "--format", "process", "--profile", profile,
+                    "--no-cli-pager", "--no-cli-auto-prompt"
+                ], at: NSHomeDirectory(), timeout: .seconds(30))
+                credentials = try JSONDecoder().decode(Credentials.self, from: Data(output.stdout.utf8))
+                let expiration = credentials.Expiration.flatMap { ISO8601DateFormatter().date(from: $0) }
+                cached = (credentials, min(Date().addingTimeInterval(300), expiration?.addingTimeInterval(-60) ?? .distantFuture))
+            } catch {
+                throw ProviderError("AWS credentials unavailable. Check AWS CLI v2 and sign in to the selected profile again.")
+            }
+        }
+        return try Self.sign(request, credentials: credentials, region: region, date: Date())
+    }
+
+    /// The Claude Platform paths contain only unreserved IDs. CloudConnection already
+    /// sorts and percent-encodes query parameters, preserving the exact bytes we sign.
+    static func sign(_ request: URLRequest, credentials: Credentials, region: String, date: Date) throws -> URLRequest {
+        guard let url = request.url, let host = url.host else { throw ProviderError("Invalid AWS URL.") }
+        func hex(_ data: some Sequence<UInt8>) -> String { data.map { String(format: "%02x", $0) }.joined() }
+        func mac(_ key: Data, _ text: String) -> Data {
+            Data(HMAC<SHA256>.authenticationCode(for: Data(text.utf8), using: SymmetricKey(data: key)))
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        let timestamp = formatter.string(from: date)
+        let day = String(timestamp.prefix(8))
+        let service = "aws-external-anthropic"
+        let scope = "\(day)/\(region)/\(service)/aws4_request"
+        let digest = hex(SHA256.hash(data: request.httpBody ?? Data()))
+        var signed = request
+        signed.setValue(timestamp, forHTTPHeaderField: "x-amz-date")
+        signed.setValue(digest, forHTTPHeaderField: "x-amz-content-sha256")
+        signed.setValue(credentials.SessionToken, forHTTPHeaderField: "x-amz-security-token")
+        var headers = ["host":host]
+        for (name, value) in signed.allHTTPHeaderFields ?? [:] {
+            headers[name.lowercased()] = value.trimmingCharacters(in: .whitespaces)
+        }
+        let keys = headers.keys.sorted()
+        let names = keys.joined(separator: ";")
+        let canonicalHeaders = keys.map { "\($0):\(headers[$0] ?? "")\n" }.joined()
+        let canonical = [request.httpMethod ?? "GET", url.path, url.query ?? "", canonicalHeaders, names, digest].joined(separator: "\n")
+        let input = ["AWS4-HMAC-SHA256", timestamp, scope, hex(SHA256.hash(data: Data(canonical.utf8)))].joined(separator: "\n")
+        let key = [day, region, service, "aws4_request"].reduce(Data(("AWS4" + credentials.SecretAccessKey).utf8), mac)
+        let authorization = "AWS4-HMAC-SHA256 Credential=\(credentials.AccessKeyId)/\(scope), SignedHeaders=\(names), Signature=\(hex(mac(key, input)))"
+        signed.setValue(authorization, forHTTPHeaderField: "Authorization")
+        return signed
+    }
+}
+#endif

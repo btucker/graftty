@@ -49,7 +49,9 @@ public final class AgentChatModel {
     private var resumeSnapshot: AgentChatSnapshot?
     private var isFollowingTerminal = false
 
-    public init() {}
+    /// Cloud sessions accept user events while the agent runs.
+    let allowsSteering: Bool
+    public init(allowsSteering: Bool = false) { self.allowsSteering = allowsSteering }
 
     /// AGENT-6.233: the user edited the composer and the terminal's draft
     /// has since moved away from the text the edit started from.
@@ -63,7 +65,10 @@ public final class AgentChatModel {
     }
 
     public var canSend: Bool {
-        guard snapshot?.canStartTurn == true, !isSending else { return false }
+        guard let snapshot, !isSending else { return false }
+        let canSteer = allowsSteering && snapshot.turnState == .active &&
+            snapshot.endedReason == nil && snapshot.requests.isEmpty
+        guard snapshot.canStartTurn || canSteer else { return false }
         return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 

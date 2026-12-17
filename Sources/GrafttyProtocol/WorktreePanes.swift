@@ -161,6 +161,8 @@ public struct WorktreeRoute: Codable, Sendable, Hashable {
 /// `WorktreeRow`, allowing relayed rows to use the same presentation
 /// component without reconstructing filesystem-backed state locally.
 public struct WorktreePanes: Codable, Sendable, Hashable {
+    /// Only directly paired viewers have a channel to the Mac owning this session.
+    public var cloudSessions: [CloudSessionInfo]?
     public let path: String
     public var displayName: String
     public let repoDisplayName: String
@@ -274,13 +276,15 @@ public struct WorktreePanes: Codable, Sendable, Hashable {
         creationProgress: WorktreeCreationProgress? = nil,
         agents: [AgentSessionInfo]? = nil
     ) -> WorktreePanes {
-        WorktreePanes(
+        var copy = WorktreePanes(
             path: path ?? self.path, displayName: displayName, repoDisplayName: repoDisplayName,
             repositoryID: repositoryID ?? self.repositoryID, displayBranch: displayBranch, state: state,
             isMainCheckout: isMainCheckout, prBadge: prBadge, stats: stats,
             attentionText: attentionText, attentionSource: attentionSource, attentionTimestamp: attentionTimestamp,
             layout: layout ?? self.layout, origin: origin ?? self.origin, route: route ?? self.route,
             sidebar: sidebar ?? self.sidebar, ports: ports, portBindings: portBindings, creationProgress: creationProgress ?? self.creationProgress, agents: agents ?? self.agents)
+        if (copy.origin?.relayDepth ?? 0) == 0 { copy.cloudSessions = cloudSessions }
+        return copy
     }
 
     /// Custom decode preserves readability when an older server
@@ -292,11 +296,12 @@ public struct WorktreePanes: Codable, Sendable, Hashable {
     enum CodingKeys: String, CodingKey, CaseIterable {
         case path, displayName, repoDisplayName, repositoryID, displayBranch, state, creationProgress,
              isMainCheckout, prBadge, stats, attentionText, attentionSource,
-             attentionTimestamp, layout, origin, route, sidebar, ports, portBindings, agents
+             attentionTimestamp, layout, origin, route, sidebar, ports, portBindings, agents, cloudSessions
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        cloudSessions = try c.decodeIfPresent([CloudSessionInfo].self, forKey: .cloudSessions)
         self.agents = try c.decodeIfPresent([AgentSessionInfo].self, forKey: .agents)
         self.creationProgress = try c.decodeIfPresent(WorktreeCreationProgress.self, forKey: .creationProgress)
         self.portBindings = try c.decodeIfPresent([String: [PortBinding]].self, forKey: .portBindings)
@@ -327,6 +332,7 @@ public struct WorktreePanes: Codable, Sendable, Hashable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(cloudSessions, forKey: .cloudSessions)
         try c.encodeIfPresent(agents, forKey: .agents)
         try c.encodeIfPresent(creationProgress, forKey: .creationProgress)
         try c.encode(path, forKey: .path)
