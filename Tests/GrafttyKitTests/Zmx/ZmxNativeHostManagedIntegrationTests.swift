@@ -41,9 +41,21 @@ struct ZmxNativeHostManagedIntegrationTests {
 
             var status: Int32 = 0
             let deadline = Date().addingTimeInterval(2.0)
+            // A client can still be writing its initial screen or restoring
+            // terminal modes. Keep draining the nonblocking PTY so it can
+            // finish those writes and exit without hitting the kill timeout.
+            let flags = fcntl(masterFd, F_GETFL)
+            let canDrain = flags >= 0 && flags & O_NONBLOCK != 0
+            var discard = [UInt8](repeating: 0, count: 4096)
             while Date() < deadline {
                 let result = waitpid(pid, &status, WNOHANG)
                 if result == pid || result == -1 { break }
+                if canDrain {
+                    let count = discard.withUnsafeMutableBytes {
+                        GrafttyPOSIX.read(masterFd, $0.baseAddress!, $0.count)
+                    }
+                    if count > 0 { continue }
+                }
                 Thread.sleep(forTimeInterval: 0.01)
             }
 
