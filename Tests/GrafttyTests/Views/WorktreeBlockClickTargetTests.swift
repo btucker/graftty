@@ -238,8 +238,13 @@ struct WorktreeBlockClickTargetTests {
             }
             let repo = RepoEntry(path: "/repo", displayName: "repo", worktrees: worktrees)
             let hosted = Hosted(harness: WorktreeBlockClickHarness(state: AppState(repos: [repo])))
-            try await hosted.settle()
-            return hosted
+            do {
+                try await hosted.settle()
+                return hosted
+            } catch {
+                hosted.tearDown()
+                throw error
+            }
         }
 
         private init(harness: WorktreeBlockClickHarness) {

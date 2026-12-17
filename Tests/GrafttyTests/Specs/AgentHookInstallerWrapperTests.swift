@@ -1045,7 +1045,9 @@ struct AgentHookInstallerWrapperTests {
         if holdManagedHomeLock {
             wasBlockedByManagedHomeLock = waitUntil(timeout: 5) {
                 FileManager.default.fileExists(atPath: contended.path)
-            } && !FileManager.default.fileExists(atPath: argsFile.path)
+            } && !waitUntil(timeout: 0.1) {
+                FileManager.default.fileExists(atPath: argsFile.path)
+            }
             _ = flock(lockFD, LOCK_UN)
             _ = Darwin.close(lockFD)
             lockFD = -1

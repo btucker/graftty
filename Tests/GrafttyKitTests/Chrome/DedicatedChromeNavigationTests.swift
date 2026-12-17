@@ -271,6 +271,15 @@ private func withPage(_ body: @Sendable (DedicatedChromeBackend, Int) async thro
         let final = try await backend.perform(.list, authorize: { true })
         let created = final.tabs.filter { tab in !initial.tabs.contains { $0.id == tab.id } }
         try await backend.closeNavigationTabsForTesting(created.map(\.id))
+        // CDP acknowledges closeTarget before the tab disappears.
+        let expected = Set(initial.tabs.map(\.id))
+        let deadline = ContinuousClock.now + .seconds(3)
+        var remaining = try await backend.perform(.list, authorize: { true })
+        while Set(remaining.tabs.map(\.id)) != expected && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+            remaining = try await backend.perform(.list, authorize: { true })
+        }
+        try #require(Set(remaining.tabs.map(\.id)) == expected)
     } catch {
         await backend.shutdownForTesting()
         try? await server.close().get(); try? await group.shutdownGracefully()

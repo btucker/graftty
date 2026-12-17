@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import GrafttyKit
 import GrafttyTestSupport
 
 /// Expected argv for the background worktree status poll.
@@ -87,6 +88,7 @@ struct GitFixtureScope: SuiteTrait, TestScoping {
     actor Template {
         private var cloneRoot: URL?
         private var emptyRoot: URL?
+        private var initialization: Task<Void, Error>?
 
         deinit {
             for root in [cloneRoot, emptyRoot].compactMap({ $0 }) {
@@ -113,18 +115,17 @@ struct GitFixtureScope: SuiteTrait, TestScoping {
             return (copy, copy.appendingPathComponent("clone"))
         }
 
-        func initializeEmptyCheckout(at root: URL) throws {
-            if emptyRoot == nil {
+        func initializeEmptyCheckout(at root: URL) async throws {
+            if initialization == nil {
                 let base = try makeTempDir(prefix: "graftty-host-template")
-                let status = try shellInRepo("""
-                    git init --initial-branch=main && \
-                    GIT_AUTHOR_NAME='Host Test' GIT_COMMITTER_NAME='Host Test' \
-                    GIT_AUTHOR_EMAIL=host@example.invalid GIT_COMMITTER_EMAIL=host@example.invalid \
-                    git commit --allow-empty -m initial
-                    """, at: base)
-                try #require(status == 0)
                 emptyRoot = base
+                initialization = Task {
+                    _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: base.path)
+                    _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid",
+                        "commit", "--allow-empty", "-m", "initial"], at: base.path)
+                }
             }
+            try await initialization?.value
             let source = try #require(emptyRoot).appendingPathComponent(".git")
             try FileManager.default.copyItem(at: source, to: root.appendingPathComponent(".git"))
         }

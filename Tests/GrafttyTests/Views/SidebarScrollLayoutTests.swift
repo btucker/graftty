@@ -468,8 +468,13 @@ final class SidebarScrollLayoutTests: XCTestCase {
 
         static func make(pinnedCount: Int, taskCount: Int = 30, rail: Bool) async throws -> Hosted {
             let hosted = try Hosted(pinnedCount: pinnedCount, taskCount: taskCount, rail: rail)
-            try await hosted.settle()
-            return hosted
+            do {
+                try await hosted.settle()
+                return hosted
+            } catch {
+                hosted.tearDown()
+                throw error
+            }
         }
         init(pinnedCount: Int, taskCount: Int = 30, rail: Bool) throws {
             oldRail = UserDefaults.standard.object(forKey: SidebarLayoutPolicy.projectRailSettingKey)
