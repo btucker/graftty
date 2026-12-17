@@ -47,8 +47,10 @@ struct CodexCloudTests {
         let runner = FakeRunner()
         let session = CloudSession(connectionID: UUID(), sessionID: thread, path: "/repo", name: "Example")
         let chat = CodexCloudChat(session: session, run: runner.run)
-        let connection = chat.connection
+        let connection = chat.connection(paired: true)
         let turn = AgentChatSubmission(binding: session.binding, submissionID: "first", text: "hello")
+        runner.output.yield(.thread(thread))
+        runner.output.yield(.turnStarted)
         #expect(await connection.submit(turn) == .accepted)
         #expect(await connection.submit(turn) == .accepted)
         let second = AgentChatSubmission(binding: session.binding, submissionID: "second", text: "follow up")
@@ -60,7 +62,6 @@ struct CodexCloudTests {
             return
         }
         #expect(initial.turnState == .active)
-        runner.output.yield(.thread(thread))
         runner.output.yield(.message("item_0", "Fix ready"))
         runner.output.yield(.completed)
         runner.output.finish()
@@ -92,7 +93,16 @@ struct CodexCloudTests {
         #expect(library.sharedSessions(path: "/repo")?.first?.allowsSteering == false)
         #expect(throws: ProviderError.self) { try library.linkCodexThread(thread, config: shared, path: "/other", name: "Duplicate") }
         let viewer = library.chat(path: "/repo", id: item.id, paired: true)
+        let local = library.chat(path: "/repo", id: item.id, paired: false)
+        guard case .attached(let snapshot, let updates) = await viewer.open() else {
+            Issue.record("Missing paired feed")
+            return
+        }
         try library.save(config, key: "", replacing: shared)
+        var transcript = AgentChatTranscript(snapshot: snapshot)
+        for await update in updates { transcript.apply(update) }
+        #expect(transcript.snapshot.endedReason != nil)
+        if case .unavailable = await local.open() { Issue.record("Revoked the local chat") }
         if case .unavailable = await viewer.open() {} else { Issue.record("Stale viewer retained access") }
         let restored = CloudLibrary(defaults: defaults)
         #expect(restored.sessions == [item])
@@ -108,7 +118,7 @@ struct CodexCloudTests {
         runner.output.yield(.thread(thread))
         let chat = try await CodexCloudChat.launch(command, config: config, name: "Example", memory: [], run: runner.run)
         #expect(chat.session.sessionID == thread)
-        guard case .attached(let snapshot, let updates) = await chat.connection.open() else {
+        guard case .attached(let snapshot, let updates) = await chat.connection(paired: false).open() else {
             Issue.record("Missing launch feed")
             return
         }
@@ -153,6 +163,63 @@ struct CodexCloudTests {
         var actual = [CodexCloudEvent]()
         for try await event in events { actual.append(event) }
         #expect(actual == [.thread(thread), .message("item_0","hello"), .completed])
+    }
+
+    @Test("@spec AGENT-6.272: If Codex Cloud fails to confirm the requested thread and turn, then Chat shall preserve the draft and prevent a duplicate submission.")
+    @MainActor func unconfirmedReply() async throws {
+        for mismatch in [false, true] {
+            let runner = FakeRunner()
+            let session = CloudSession(connectionID: UUID(), sessionID: thread, path: "/repo", name: "Example")
+            let chat = CodexCloudChat(session: session, run: runner.run)
+            let connection = chat.connection(paired: false)
+            runner.output.yield(.thread(mismatch ? UUID().uuidString : thread))
+            runner.output.yield(mismatch ? .turnStarted : .failed)
+            runner.output.finish()
+            let turn = AgentChatSubmission(binding: session.binding, submissionID: "reply", text: "hello")
+            #expect(await connection.submit(turn) == .uncertain)
+            #expect(await connection.submit(turn) == .uncertain)
+            #expect(runner.calls.count == 1)
+            guard case .attached(let snapshot, _) = await connection.open() else {
+                Issue.record("Missing transcript")
+                return
+            }
+            #expect(!snapshot.items.contains { $0.kind == .user })
+        }
+    }
+
+    @Test("@spec AGENT-6.273: If the Codex CLI stalls before reporting a cloud thread ID, then the Mac shall cancel the launch wait and warn the user to check Codex before retrying.")
+    @MainActor func stalledLaunch() async throws {
+        let runner = FakeRunner()
+        var config = CloudConnection()
+        config.auth = .codex
+        let command = try CodexCloudCommand(config: config, input: CloudLaunch(connectionID: config.id, task: "hello"), path: "/repo")
+        do {
+            _ = try await CodexCloudChat.launch(command, config: config, name: "Example", memory: [],
+                                                run: runner.run, timeout: .milliseconds(5))
+            Issue.record("A stalled launch should time out")
+        } catch {
+            #expect(error.localizedDescription.contains("Check Codex"))
+        }
+        if case .terminated = runner.output.yield(.thread(thread)) {} else { Issue.record("Uncancelled stream") }
+    }
+
+    @Test("@spec AGENT-6.274: When the user changes cloud providers during setup, the Mac shall reset paired access and provider-specific launch defaults.")
+    func changePlatform() {
+        var config = CloudConnection()
+        config.allowPaired = true
+        config.agent = "agent_a"
+        config.environment = "env_a"
+        config.auth = .codex
+        #expect(!config.allowPaired)
+        #expect(config.environment.isEmpty)
+        #expect(config.agent.isEmpty)
+    }
+
+    @Test func checkEventBeforeParsing() throws {
+        #expect(try CodexCloudEvent.parse(Data(#"{"type":"turn.started"}"#.utf8)) == .turnStarted)
+        #expect(throws: ProviderError.self) {
+            try CodexCloudEvent.parse(Data(repeating: 32, count: 16 * 1024 * 1024 + 1))
+        }
     }
 
     @MainActor private final class FakeRunner {

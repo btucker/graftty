@@ -171,8 +171,6 @@ struct CloudAgentSheet: View {
             }
             .onChange(of: config.auth) { _, _ in
                 key = ""
-                config.agent = ""
-                config.environment = ""
                 problem = nil
             }
         }
@@ -287,7 +285,7 @@ struct CloudAgentSheet: View {
     private func testConnection() {
         if config.isCodex {
             perform("Checking Codex CLI and ChatGPT login…") {
-                try await CodexCloudCLI.check(environment: config.environment)
+                try await CodexCloudCLI.check(environment: step == .connect ? "" : config.environment)
                 step = .defaults
             }
             return

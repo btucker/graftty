@@ -36,13 +36,16 @@ struct CodexCloudCommand: Sendable {
 }
 
 enum CodexCloudEvent: Equatable, Sendable {
+    static let maximumBytes = 16 * 1024 * 1024
     case thread(String)
+    case turnStarted
     case message(String, String)
     case activity(String, String, Bool)
     case completed
     case failed
 
     static func parse(_ line: Data) throws -> Self? {
+        guard line.count <= maximumBytes else { throw ProviderError("Codex returned an oversized event.") }
         guard let event = try JSONSerialization.jsonObject(with: line) as? [String: Any] else { return nil }
         switch event["type"] as? String {
         case "thread.started":
@@ -50,6 +53,7 @@ enum CodexCloudEvent: Equatable, Sendable {
                 throw ProviderError("Codex returned an invalid Cloud thread ID.")
             }
             return .thread(id.lowercased())
+        case "turn.started": return .turnStarted
         case "turn.completed": return .completed
         case "turn.failed": return .failed
         case "item.started", "item.updated", "item.completed":
@@ -140,7 +144,7 @@ public enum CodexCloudCLI {
                 if !line.isEmpty, let event = try CodexCloudEvent.parse(line) { output.yield(event) }
                 pending.removeSubrange(...newline)
             }
-            guard pending.count <= 16 * 1024 * 1024 else { throw ProviderError("Codex returned an oversized event.") }
+            guard pending.count <= CodexCloudEvent.maximumBytes else { throw ProviderError("Codex returned an oversized event.") }
         }
         if !pending.isEmpty, let event = try CodexCloudEvent.parse(pending) { output.yield(event) }
         let result = try await process

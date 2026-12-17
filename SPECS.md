@@ -6576,6 +6576,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.271** When a Mac links an existing Codex Cloud thread, the application shall share follow-ups only with opted-in viewers of its worktree and revoke old connections when sharing is disabled.
 
+**AGENT-6.272** If Codex Cloud fails to confirm the requested thread and turn, then Chat shall preserve the draft and prevent a duplicate submission.
+
+**AGENT-6.273** If the Codex CLI stalls before reporting a cloud thread ID, then the Mac shall cancel the launch wait and warn the user to check Codex before retrying.
+
+**AGENT-6.274** When the user changes cloud providers during setup, the Mac shall reset paired access and provider-specific launch defaults.
+
 ## CLI — CLI
 
 ### CLI-1.x

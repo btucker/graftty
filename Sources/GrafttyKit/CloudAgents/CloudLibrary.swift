@@ -144,10 +144,10 @@ public final class CloudLibrary: ObservableObject {
             return .unavailable("Cloud Chat is unavailable for this worktree or device.")
         }
         if config.isCodex {
-            if let existing = codexChats[id] { return existing.connection }
+            if let existing = codexChats[id] { return existing.connection(paired: paired) }
             let chat = CodexCloudChat(session: item)
             codexChats[id] = chat
-            return chat.connection
+            return chat.connection(paired: paired)
         }
         if let existing = chats[id] { return existing.connection }
         let client = CloudClient(config)
