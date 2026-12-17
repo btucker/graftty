@@ -562,6 +562,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.320** When a mobile worktree row or pinned tile has other directly paired hosts available, touching and holding it shall offer a Move Worktree to menu alongside its existing actions.
 
+**LAYOUT-2.321** When a user drags a pinned linked worktree out of Pinned Agents onto its project's temporary worktree area or a temporary worktree row, the application shall unpin it, preserve its workspace and peer order, and keep the default-branch checkout always pinned.
+
+**LAYOUT-2.322** When a user drags a worktree on macOS into the pinned tile shelf, onto a pinned tile, or out of Pinned Agents into the temporary worktree area, the drop target shall accept AppKit move drag operations and pin or unpin the worktree.
+
+**LAYOUT-2.323** When a user drags an eligible temporary worktree into the pinned section or drags a pinned linked worktree out on Mac or mobile, the application shall plan a set-worktree-pinned change with any target rank for the owning host and keep the default-branch checkout always pinned.
+
+**LAYOUT-2.324** While the user drags a worktree across the pinned tile shelf or into the temporary worktree list on Mac or mobile, the application shall open a live placeholder slot at the pointer's insertion position, lift a dragged pinned tile out of its original slot while keeping default-branch checkouts first, and land the worktree in that slot on drop.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Repository", the application shall present a standard macOS open panel for selecting a directory.
@@ -3530,6 +3538,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WATCH-1.10** When only pane titles or the update time change, the iPhone shall not push a new watch snapshot, so animated agent titles cannot repeatedly wake Apple Watch.
 
+**WATCH-1.11** When the watch receives a duplicate or older snapshot, the application shall skip replacing and persisting the inbox while accepting changed content at the same timestamp.
+
+**WATCH-1.12** While the watch is inactive, dimmed, disconnected or within 15 seconds of a successful inbox refresh, the application shall suppress automatic refreshes without delaying manual requests.
+
+**WATCH-1.13** When the phone reconnects while an inbox refresh is pending, the watch shall wait for that request and retry once if it fails and the view is still active.
+
 ### WATCH-2.x — iPhone relay
 
 **WATCH-2.1** When a paired iPhone projects a worktree's stopped question for Apple Watch, the application shall include its context and choices and preserve the host-validated occurrence and asking pane for replies.
@@ -3550,6 +3564,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WATCH-2.9** While pane title changes are withheld from Apple Watch, the iPhone shall keep the latest pane titles for its next watch snapshot, including the retained terminals of a host that becomes unavailable.
 
+**WATCH-2.10** When the iPhone session activates, the application shall publish a missing or changed watch snapshot and skip an equivalent application context.
+
 ### WATCH-3.x — Terminal viewing
 
 **WATCH-3.1** When a paired client reads terminal output, the host shall resolve the pane within the requested running worktree and read at most 200 recent lines without sending input, resizing the terminal, or acknowledging attention.
@@ -3563,6 +3579,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WATCH-3.5** When the watch browses terminals, the iPhone shall include running panes even without a question, link attention cards to their asking pane, and refuse terminal reads whose host, worktree, or pane is no longer present.
 
 **WATCH-3.6** When terminal text is requested through a paired relay, the application shall translate both worktree and pane aliases to the owning host and refuse a pane from another worktree.
+
+**WATCH-3.7** While an interactive watch terminal is visible and connected, the application shall poll changing output every three seconds after completion, slow down on repeated output or failures and resume normal polling when output changes.
 
 ## TEAM — Agent Teams
 
@@ -6398,7 +6416,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.209** While an Antigravity planner step is generating, the application shall show its text as an incomplete agent row and complete it when the step is done.
 
-**AGENT-6.210** When an Antigravity step waits on a permission, the application shall open a request that Chat can answer; other interaction kinds open requests that only the terminal can answer.
+**AGENT-6.210** When an Antigravity step waits on a permission or supported question, the application shall let Chat answer it and direct other interaction kinds to the terminal.
 
 **AGENT-6.211** When an Antigravity update carries step types or fields the application does not know, the application shall ignore them and keep the rows it knows.
 
@@ -6438,7 +6456,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.229** When the Claude process exits, the application shall end Chat with The agent exited; when its session file names another conversation, the application shall end Chat as switched conversations.
 
-**AGENT-6.230** While a Claude tab waits on a permission its hook registered, Chat shall show it as answerable with accept and decline only; without a registration, the last unanswered tool call shall show as answerable only in the terminal.
+**AGENT-6.230** While a Claude tab waits on an ordinary tool permission its hook registered, Chat shall show it as answerable with accept and decline only; without a registration, the last unanswered tool call shall show as answerable only in the terminal.
 
 **AGENT-6.231** While a Claude tab is idle and a viewer that mirrors drafts is open, Chat shall mirror the terminal's draft, and an unreadable or pasted-content box shall mirror as no draft.
 
@@ -6450,7 +6468,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.235** When Claude's session leaves its permission dialog, or goes idle, before Chat decides, the Chat permission hook shall withdraw the request and exit with no output.
 
-**AGENT-6.236** When Claude asks permission for AskUserQuestion or ExitPlanMode, the Chat permission hook shall leave the prompt to the terminal.
+**AGENT-6.236** When Claude requests a plan review or supplies malformed questions, the Chat permission hook shall leave the prompt to the terminal.
 
 **AGENT-6.237** When the user runs a slash command or shell-mode command in a Claude terminal, Chat shall show it as a notice and skip its output rows.
 
@@ -6482,17 +6500,19 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.251** While another agent has taken over a failed primary’s worktree, the host shall refuse to retry the failed task and preserve both sessions.
 
-**AGENT-6.252** When a viewer sends a mid-turn steer to a busy Claude Chat tab, the application shall paste and submit only if the session is busy and the terminal input box is readable and matches the expected draft, otherwise enqueueing safely until idle when the box is unreadable or a dialog is waiting. Stop shall send Escape only while busy.
+**AGENT-6.252** When Codex requests user input, Chat shall present the questions and return one complete set of answers keyed by question ID to the pending request.
 
-**AGENT-6.253** While a Chat turn is active, AgentChatModel shall keep sending enabled, clear the draft optimistically on Send now or Queue, restore it on rejection, pull the last queued message into an empty draft on edit, and show echoed mid-turn messages in the conversation as user messages.
+**AGENT-6.253** When Claude registers AskUserQuestion, Chat shall return selected labels and written answers with the original tool input through the requesting hook only.
 
-**AGENT-6.255** When Antigravity Chat decodes steps without explicit turn IDs, or when consecutive activity items share a nil turn ID, the application shall group consecutive work steps between user prompts into a single collapsible activity row rather than rendering one disclosure row per step.
+**AGENT-6.254** While a stopped turn asks for input, Chat shall show the Needs Attention question and shared draft only in the asking pane and defer to any live provider prompt.
 
-**AGENT-6.256** When Agent Chat formats file paths and tool calls in activity summaries and details, the application shall strip file:// prefixes, shorten worktree paths to worktree-relative paths, deduplicate repeated reads of the same file with a count, and fold routine Graftty context housekeeping into the group.
+**AGENT-6.255** While Chat and the Needs Attention agent card show the same provider request, they shall share choices and typed replies, require every answer before sending, and keep subsequent requests separate.
 
-**AGENT-6.257** When Agent Chat renders a user prompt containing Graftty's injected managed-agent lifecycle suffix, the application shall strip the boilerplate suffix from the displayed message while preserving the user's own prompt text.
+**AGENT-6.256** When a viewer answers Antigravity questions in Chat, the application shall send the selected option IDs and write-ins to the waiting step in question order.
 
-**AGENT-6.258** When the user expands command or tool output inside Agent Chat, the application shall cap the inline output height and provide copy and full-output inspection controls so long output does not expand the transcript unboundedly.
+**AGENT-6.257** When Antigravity invokes ask_question, the application shall raise Needs Attention for the conversation and clear it when the tool finishes.
+
+**AGENT-6.258** While a Needs Attention card follows provider requests, the host shall send request changes and the end of the session without sending transcript rows or terminal drafts.
 
 **AGENT-6.259** While the user types in the Agent Chat composer, draft edits shall update composer state without re-evaluating transcript presentation row computation or Markdown block parsing.
 
@@ -6535,6 +6555,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.284** When a viewer sends a mid-turn steer to an active Codex Chat tab, the application shall send turn/steer with the active turn's expectedTurnId, retry once with turn/start if the turn completed in flight, and send turn/interrupt on Stop.
 
 **AGENT-6.285** When a viewer sends a mid-turn steer to an active Antigravity Chat tab, the application shall call SendUserCascadeMessage, falling back to the host queue if refused while busy, and call CancelCascadeInvocation on Stop.
+
+**AGENT-6.286** When a viewer sends a mid-turn steer to a busy Claude Chat tab, the application shall paste and submit only if the session is busy and the terminal input box is readable and matches the expected draft, otherwise enqueueing safely until idle when the box is unreadable or a dialog is waiting. Stop shall send Escape only while busy.
+
+**AGENT-6.287** While a Chat turn is active, AgentChatModel shall keep sending enabled, clear the draft optimistically on Send now or Queue, restore it on rejection, pull the last queued message into an empty draft on edit, and show echoed mid-turn messages in the conversation as user messages.
+
+**AGENT-6.288** When Antigravity Chat decodes steps without explicit turn IDs, or when consecutive activity items share a nil turn ID, the application shall group consecutive work steps between user prompts into a single collapsible activity row rather than rendering one disclosure row per step.
+
+**AGENT-6.289** When Agent Chat formats file paths and tool calls in activity summaries and details, the application shall strip file:// prefixes, shorten worktree paths to worktree-relative paths, deduplicate repeated reads of the same file with a count, and fold routine Graftty context housekeeping into the group.
+
+**AGENT-6.290** When Agent Chat renders a user prompt containing Graftty's injected managed-agent lifecycle suffix, the application shall strip the boilerplate suffix from the displayed message while preserving the user's own prompt text.
+
+**AGENT-6.291** When the user expands command or tool output inside Agent Chat, the application shall cap the inline output height and provide copy and full-output inspection controls so long output does not expand the transcript unboundedly.
 
 ## CLI — CLI
 
@@ -6796,7 +6828,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-61.x
 
-**CONTEXT-61** While an agent has stopped with a question, Context on Mac and mobile shall end with the question under a Waiting for you label, one row per reported option showing its cost and marking the suggested one, the reason inline before the choices, and an editable reply below them, and shall offer only Answer in the agent's terminal for a prompt the harness owns or when the host cannot be answered from here.
+**CONTEXT-61** While an agent has stopped with a question, Context on Mac and mobile shall end with the question under a Waiting for you label, one row per reported option showing its cost and marking the suggested one, the reason inline before the choices, and an editable reply below them, and shall offer only Answer in the agent's terminal for a harness prompt without a live Chat question or when the host cannot be answered from here.
 
 ### CONTEXT-62.x
 
@@ -7016,11 +7048,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-121.x
 
-**CONTEXT-121** When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision by default, allow hiding and reopening it over the terminal without clearing it, and leave new arrivals in the banner during the same visit.
+**CONTEXT-121** When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision by default unless closed for that question in this window, allow reopening from the sidebar question or terminal banner, and leave new arrivals in the banner during the same visit.
 
 ### CONTEXT-122.x
 
 **CONTEXT-122** While a question is pending, the application shall preserve the user's draft across option changes and visits to the terminal, share it with the agent card, and keep it separate from other questions.
+
+### CONTEXT-123.x
+
+**CONTEXT-123** When a question accepts a typed answer, Mac and mobile shall show a three-line reply field that grows with the text, inside an Other option if the agent supplied choices and on its own otherwise.
 
 ## MEM — MEM
 

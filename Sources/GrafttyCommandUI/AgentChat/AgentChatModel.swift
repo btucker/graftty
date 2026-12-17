@@ -77,10 +77,10 @@ public final class AgentChatModel {
         for _ in 0..<60 {
             guard let self, let snapshot = self.snapshot, snapshot.binding == question.binding,
                   snapshot.endedReason == nil, let connection = self.connection else { return .unavailable }
-            if snapshot.turnState == .idle && !self.isSending {
+            if snapshot.canStartTurn && !self.isSending {
                 return await connection.explain(question)
             }
-            guard snapshot.turnState != .waitingOnRequest else { return .busy }
+            guard snapshot.requests.isEmpty, snapshot.turnState != .waitingOnRequest else { return .busy }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return .unavailable }
         }
         return .busy
@@ -124,7 +124,8 @@ public final class AgentChatModel {
     }
 
     public var canSend: Bool {
-        hasSendableDraft && (snapshot?.turnState == .idle || (isTurnActive && supportsSteering))
+        guard let snapshot, hasSendableDraft else { return false }
+        return snapshot.canStartTurn || (isTurnActive && supportsSteering && snapshot.requests.isEmpty)
     }
     var canQueue: Bool { hasSendableDraft && supportsSteering }
     public var isTurnActive: Bool { snapshot?.turnState == .active }
@@ -430,6 +431,14 @@ public final class AgentChatModel {
         if !awaitingTerminalClear {
             mirroredBase = nil
             followTerminalDraft()
+        }
+    }
+
+    func answer(_ form: AgentQuestionForm) async {
+        guard let snapshot, let connection, snapshot.endedReason == nil,
+              snapshot.requests.contains(form.request), form.matches(form.request, in: snapshot) else { return }
+        await form.send { decision in
+            await connection.answer(snapshot.binding, form.request.id, decision)
         }
     }
 

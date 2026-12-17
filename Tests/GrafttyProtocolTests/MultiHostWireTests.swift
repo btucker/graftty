@@ -41,4 +41,16 @@ struct MultiHostWireTests {
         #expect(String(decoding: data, as: UTF8.self).contains("set_project_rank"))
         #expect(try JSONDecoder().decode(WorktreeManagementRequest.self, from: data) == request)
     }
+
+    @Test func setWorktreePinnedRoundTrips() throws {
+        for request in [
+            WorktreeManagementRequest.setWorktreePinned(repositoryID: "r", worktreeID: "w", isPinned: true, rank: "a5"),
+            WorktreeManagementRequest.setWorktreePinned(repositoryID: "r", worktreeID: "w", isPinned: true, rank: nil),
+            WorktreeManagementRequest.setWorktreePinned(repositoryID: "r", worktreeID: "w", isPinned: false, rank: nil),
+        ] {
+            let data = try JSONEncoder().encode(request)
+            #expect(String(decoding: data, as: UTF8.self).contains("set_worktree_pinned"))
+            #expect(try JSONDecoder().decode(WorktreeManagementRequest.self, from: data) == request)
+        }
+    }
 }

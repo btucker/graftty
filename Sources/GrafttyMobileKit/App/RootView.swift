@@ -133,6 +133,9 @@ public struct RootView: View {
             } catch {
                 return "Couldn't reach the host to answer."
             }
+        }, questionChat: { [feed, coordinator] worktree, agentID in
+            guard let host = feed.host(for: worktree) else { return nil }
+            return coordinator.agentChatConnection(worktreePath: worktree.path, agentID: agentID, on: host, features: .requestsOnly)
         }, dismissNotice: { [feed] worktree, occurrence in
             guard let host = feed.host(for: worktree) else { return "This host isn't connected." }
             do {

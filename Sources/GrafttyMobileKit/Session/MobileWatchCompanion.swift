@@ -186,8 +186,10 @@ final class MobileWatchCompanion: NSObject, WCSessionDelegate {
 
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
         Task { @MainActor in
-            if !self.isEnabled { self.publish(.init(updatedAt: .now, isEnabled: false)) }
-            else { self.publish(self.cached) }
+            guard activationState == .activated, session.activationState == .activated else { return }
+            let snapshot = self.isEnabled ? self.cached : WatchAttentionSnapshot(updatedAt: .now, isEnabled: false)
+            guard snapshot.needsPush(over: session.applicationContext["snapshot"] as? Data) else { return }
+            self.publish(snapshot)
         }
     }
 

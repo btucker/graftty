@@ -55,7 +55,12 @@ struct WorktreeBlock<Identity: View, Heading: View, Status: View>: View {
     let reorderingEnabled: Bool
     let onSelect: () -> Void
     let menu: (NSView) -> NSMenu
+    var dragProjectID: String? = nil
+    var dragRowID: String? = nil
     var onDrop: ((WorktreeRowDrop, WorktreeDropPlacement) -> Bool)? = nil
+    var onUnpinHover: (@MainActor (Bool) -> Void)? = nil
+    var onUnpinExit: (@MainActor () -> Void)? = nil
+    var onUnpinDrop: (@MainActor (WorktreeRowDrop) -> Bool)? = nil
     /// The row's view identity. LAYOUT-2.233: in the merged list it names the
     /// host too, because two hosts can have worktrees at the same path.
     var scrollID: String? = nil
@@ -97,7 +102,10 @@ struct WorktreeBlock<Identity: View, Heading: View, Status: View>: View {
             repoID: repoID,
             worktreeID: worktree.id,
             appState: $appState, isEnabled: reorderingEnabled,
-            onSelect: onSelect, onDrop: onDrop
+            dragProjectID: dragProjectID,
+            dragRowID: dragRowID ?? scrollID,
+            onSelect: onSelect, onDrop: onDrop,
+            onUnpinHover: onUnpinHover, onUnpinExit: onUnpinExit, onUnpinDrop: onUnpinDrop
         )
         .padding(.vertical, SidebarWorktreeListStyle.macRowOuterInset)
     }

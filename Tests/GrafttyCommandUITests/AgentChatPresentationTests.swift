@@ -45,7 +45,7 @@ struct AgentChatPresentationTests {
         AgentChatItem(id: id, turnID: turn, kind: kind, text: id, isComplete: complete)
     }
 
-    @Test("@spec AGENT-6.255: When Antigravity Chat decodes steps without explicit turn IDs, or when consecutive activity items share a nil turn ID, the application shall group consecutive work steps between user prompts into a single collapsible activity row rather than rendering one disclosure row per step.")
+    @Test("@spec AGENT-6.288: When Antigravity Chat decodes steps without explicit turn IDs, or when consecutive activity items share a nil turn ID, the application shall group consecutive work steps between user prompts into a single collapsible activity row rather than rendering one disclosure row per step.")
     func groupsWorkAcrossBriefNarrationUntilTheNextPrompt() {
         let items = [item("prompt", .user, turn: nil), item("read", .tool, turn: nil),
                      item("Checking the tests.", .agent, turn: nil), item("test", .command, turn: nil),
@@ -56,7 +56,7 @@ struct AgentChatPresentationTests {
         #expect(rows.map(\.turn) == ["prompt", "prompt", "prompt", "next", "next"])
     }
 
-    @Test("@spec AGENT-6.256: When Agent Chat formats file paths and tool calls in activity summaries and details, the application shall strip file:// prefixes, shorten worktree paths to worktree-relative paths, deduplicate repeated reads of the same file with a count, and fold routine Graftty context housekeeping into the group.")
+    @Test("@spec AGENT-6.289: When Agent Chat formats file paths and tool calls in activity summaries and details, the application shall strip file:// prefixes, shorten worktree paths to worktree-relative paths, deduplicate repeated reads of the same file with a count, and fold routine Graftty context housekeeping into the group.")
     func groupsRepeatedReadsAndShortensTheirTargets() throws {
         let read = "Read: file:///repo/Sources/My%20File.swift"
         let items = [item(read, .tool), item("graftty context show --json", .command),
@@ -106,7 +106,7 @@ struct AgentChatPresentationTests {
         #expect(presentation.rows.count == 3)
     }
 
-    @Test("@spec AGENT-6.257: When Agent Chat renders a user prompt containing Graftty's injected managed-agent lifecycle suffix, the application shall strip the boilerplate suffix from the displayed message while preserving the user's own prompt text.")
+    @Test("@spec AGENT-6.290: When Agent Chat renders a user prompt containing Graftty's injected managed-agent lifecycle suffix, the application shall strip the boilerplate suffix from the displayed message while preserving the user's own prompt text.")
     func stripsOnlyAnAppendedLifecycleFooter() {
         let prompt = "Explain this line:\nManaged agent in a paragraph."
         let footer = "Managed agent codex-abc, assignment FEE178AF-C92D-424A-B4E9-7ACD2821B3E4. You are the primary agent for this worktree. Keep this session open for ongoing work, including when another agent created this worktree. Completing a task or opening a PR does not finish this session. Do not finish this agent automatically; finish only if the user explicitly asks to end it. Report progress through Graftty Attention and send a result to your creating agent when needed."

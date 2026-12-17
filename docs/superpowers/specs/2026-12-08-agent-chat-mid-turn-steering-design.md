@@ -14,4 +14,4 @@ The host advertises support for mid-turn messages, images and documents independ
 
 The viewer holds the transcript and draft during a temporary disconnect. A matching session token lets the host replay missed events. A new session requires a full snapshot. During recovery the composer accepts edits and waits for a live connection before it sends.
 
-Behavioral coverage lives in the generated requirements AGENT-6.252, AGENT-6.253, AGENT-6.269, AGENT-6.271 through AGENT-6.278, and AGENT-6.281 through AGENT-6.285.
+Behavioral coverage lives in the generated requirements AGENT-6.269, AGENT-6.271 through AGENT-6.278, and AGENT-6.281 through AGENT-6.287.

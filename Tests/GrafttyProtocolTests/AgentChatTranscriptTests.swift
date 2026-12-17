@@ -101,6 +101,19 @@ struct AgentChatTranscriptTests {
         #expect(AgentChatSlashQuery.draft(choosing: commands[1]) == "/preview ")
     }
 
+    @Test func questionsRoundTripWithoutOfferingOlderPeersApprovalButtons() throws {
+        let request = AgentChatPendingRequest(id: "q", questions: [.init(id: "color", text: "Color?")])
+        let data = try JSONEncoder().encode(request)
+        #expect(try JSONDecoder().decode(AgentChatPendingRequest.self, from: data) == request)
+        let legacy = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(legacy["canAnswerInChat"] as? Bool == false)
+        #expect(legacy["kind"] as? String == "other")
+        let answer = AgentChatClientMessage.answer(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"),
+                                                   requestID: "q", decision: .answers(["color": ["Gold"]]))
+        #expect(try JSONDecoder().decode(AgentChatClientMessage.self, from: JSONEncoder().encode(answer)) == answer)
+        #expect(try JSONEncoder().encode(AgentChatDecision.accept) == Data(#""accept""#.utf8))
+    }
+
     @Test func updatesSurviveTheWire() throws {
         let updates = [
             AgentChatUpdate(sequence: 1, event: .textDelta(itemID: "a", turnID: nil, kind: .agent, delta: "x")),

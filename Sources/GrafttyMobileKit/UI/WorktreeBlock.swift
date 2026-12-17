@@ -19,6 +19,7 @@ struct WorktreeBlock: View {
     var projectColumn: Bool = false
     let context: SidebarWorktreeContext
     let onSelect: () -> Void
+    var onOpenQuestion: ((SidebarActivityItem) -> Void)? = nil
     /// A row from a sleeping host's last report: dim, and tapping wakes it.
     var isCached = false
     /// Text after the name: see `SidebarMergedRows.hostText`. The Projects
@@ -170,7 +171,14 @@ struct WorktreeBlock: View {
         let showsGitStatus = isSidebar && worktree.state.hasOnDiskWorktree
             && removeAction == nil && worktree.stats?.isEmpty == false
         if rowStatus != .none || showsGitStatus {
-            MobileWorktreeReportTarget(onOpen: onSelect, onReport: onReport) {
+            MobileWorktreeReportTarget(onOpen: {
+                if case .question = rowStatus, context.questionIsStoppedTurn,
+                   let item = context.questionItem, let onOpenQuestion {
+                    onOpenQuestion(item)
+                } else {
+                    onSelect()
+                }
+            }, onReport: onReport) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if rowStatus != .none {
                         SidebarStatusLine(status: rowStatus, secondary: theme?.sidebarSecondaryText ?? .secondary)

@@ -133,9 +133,9 @@ struct AgentChatChannelClientTests {
         }
     }
 
-    private func connect(_ host: Host) async throws -> (InMemorySSHLink, AgentChatConnection) {
+    private func connect(_ host: Host, features: AgentChatFeatures = .fullChat) async throws -> (InMemorySSHLink, AgentChatConnection) {
         let link = try await InMemorySSHLink.make(serverChild: { try host.install($0) })
-        let connection = AgentChatConnection.remote(worktreePath: "/repo/wt", agentID: "codex-1") {
+        let connection = AgentChatConnection.remote(worktreePath: "/repo/wt", agentID: "codex-1", features: features) {
             AgentChatChannelClient(parentChannel: link.client, parentHandler: link.clientHandler)
         }
         return (link, connection)
@@ -185,6 +185,14 @@ struct AgentChatChannelClientTests {
         let question = AgentChatWhy(binding: Self.binding, passage: "Result", evidence: [], previous: ["Cause"])
         #expect(await connection.explain(question) == (available ? .answer("Cause") : .unsupported))
         #expect(host.received.count == (available ? 2 : 1))
+        await link.close()
+    }
+
+    @Test func remoteQuestionCardRequestsOnlyPendingRequests() async throws {
+        let host = Host()
+        let (link, connection) = try await connect(host, features: .requestsOnly)
+        _ = await connection.open()
+        #expect(host.received == [.open(worktreePath: "/repo/wt", agentID: "codex-1", features: ["requestsOnly"])])
         await link.close()
     }
 

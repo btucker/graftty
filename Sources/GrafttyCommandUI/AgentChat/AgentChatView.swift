@@ -11,6 +11,8 @@ public struct AgentChatView: View {
     private let agentName: String
     private let connection: AgentChatConnection
     private let isPaneFocused: Bool
+    private let attentionContext: SidebarWorktreeContext?
+    private let session: String?
     private let showTerminal: () -> Void
     /// Counts the viewer's requests to attach again after a failure.
     @State private var attempt = 0
@@ -23,7 +25,8 @@ public struct AgentChatView: View {
 
     public init(
         model: AgentChatModel, tabID: String, agentName: String, connection: AgentChatConnection,
-        theme: GhosttyThemeColors, worktreePath: String? = nil, isPaneFocused: Bool = true, showTerminal: @escaping () -> Void
+        theme: GhosttyThemeColors, worktreePath: String? = nil, isPaneFocused: Bool = true,
+        attentionContext: SidebarWorktreeContext? = nil, session: String? = nil, showTerminal: @escaping () -> Void
     ) {
         self.worktreePath = worktreePath
         self.model = model
@@ -33,6 +36,8 @@ public struct AgentChatView: View {
         self.connection = connection
         self.isPaneFocused = isPaneFocused
         self.showTerminal = showTerminal
+        self.attentionContext = attentionContext
+        self.session = session
     }
 
     public var body: some View {
@@ -51,15 +56,8 @@ public struct AgentChatView: View {
                         Button("Show Terminal", action: showTerminal)
                     }.font(.callout).padding(8)
                 }
-                ForEach(snapshot.requests) { request in
-                    requestCard(request).disabled(model.isReconnecting || model.unavailable != nil)
-                }
-                if snapshot.requests.isEmpty, snapshot.turnState == .waitingOnRequest, snapshot.endedReason == nil {
-                    // Asked before Chat attached, so only the terminal has it.
-                    requestCard(AgentChatPendingRequest(
-                        id: "unlisted", kind: .other, summary: title(for: .other), canAnswerInChat: false
-                    ))
-                }
+                pendingRequests(snapshot)
+                    .disabled(model.isReconnecting || model.unavailable != nil)
                 if let ended = snapshot.endedReason {
                     Text(ended).font(.callout).foregroundStyle(.secondary).padding(12)
                 } else {
@@ -107,6 +105,43 @@ public struct AgentChatView: View {
             .defaultScrollAnchor(.bottom)
             .clipped()
             .id(tabID)
+        }
+    }
+
+    @ViewBuilder private func pendingRequests(_ snapshot: AgentChatSnapshot) -> some View {
+        let ask = attentionContext?.chatAsk(session: session, snapshot: snapshot)
+        let hasQuestions = ask != nil || snapshot.requests.contains { $0.questions != nil }
+        if hasQuestions {
+            ScrollView {
+                VStack(spacing: 12) {
+                    if let ask {
+                        WorktreeContextAsk(context: ask, secondary: theme.chatDisclosureForeground,
+                                           files: ask.questionFiles)
+                            .padding(14)
+                    }
+                    ForEach(snapshot.requests) { request in
+                        if request.questions != nil {
+                            AgentChatQuestionsView(model: model, snapshot: snapshot, request: request)
+                                .padding(14)
+                        } else {
+                            requestCard(request)
+                        }
+                    }
+                }
+                .frame(maxWidth: 760)
+                .background(AgentStatusDot.asking.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, AgentChatComposerView.composerHorizontalPadding).padding(.bottom, 8)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .frame(maxHeight: 440)
+        } else {
+            ForEach(snapshot.requests) { request in requestCard(request) }
+            if snapshot.requests.isEmpty, snapshot.turnState == .waitingOnRequest, snapshot.endedReason == nil {
+                // Asked before Chat attached, so only the terminal has it.
+                requestCard(AgentChatPendingRequest(
+                    id: "unlisted", kind: .other, summary: title(for: .other), canAnswerInChat: false
+                ))
+            }
         }
     }
 
@@ -475,14 +510,14 @@ private struct AgentChatComposerView: View {
     #if os(macOS)
     private static let controlSize: CGFloat = 32
     private static let composerCornerRadius: CGFloat = 16
-    private static let composerHorizontalPadding: CGFloat = 20
+    fileprivate static let composerHorizontalPadding: CGFloat = 20
     private static let composerBottomPadding: CGFloat = 14
     private static let editorInsets = EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4)
     private static let editorMargin: CGFloat = 7
     #else
     private static let controlSize: CGFloat = 44
     private static let composerCornerRadius: CGFloat = 22
-    private static let composerHorizontalPadding: CGFloat = 12
+    fileprivate static let composerHorizontalPadding: CGFloat = 12
     private static let composerBottomPadding: CGFloat = 10
     /// The space UIKit's text view keeps around its text.
     private static let editorInsets = EdgeInsets(top: 10, leading: 4, bottom: 10, trailing: 4)

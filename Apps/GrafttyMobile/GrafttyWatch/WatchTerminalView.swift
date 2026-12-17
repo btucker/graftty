@@ -46,6 +46,7 @@ struct WatchTerminalView: View {
     @State private var showsOptions = false
     @AppStorage("watchTerminalFontSize") private var fontSize = 9.0
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isLuminanceReduced) private var dimmed
 
     init(connection: WatchPhoneConnection, target: WatchTerminalTarget) {
         self.connection = connection
@@ -53,7 +54,8 @@ struct WatchTerminalView: View {
     }
 
     private var updatesActive: Bool {
-        connection.inbox.snapshot.isEnabled && scenePhase == .active && !paused && !showsOptions
+        let activity = WatchActivity(active: scenePhase == .active, dimmed: dimmed, reachable: connection.isReachable)
+        return activity.allowsUpdates && connection.inbox.snapshot.isEnabled && !paused && !showsOptions
     }
     private var displayFontSize: Double { fontSize.isFinite ? min(14, max(6, fontSize)) : 9 }
 
@@ -78,7 +80,7 @@ struct WatchTerminalView: View {
                     }
                     HStack {
                         Image(systemName: paused ? "pause.circle" : "arrow.triangle.2.circlepath")
-                        Text(paused ? "Paused" : "Auto-refresh")
+                        Text(paused ? "Paused" : connection.isReachable ? "Auto-refresh" : "Waiting for iPhone")
                         Spacer(minLength: 2)
                         Text("Read-only")
                     }
@@ -113,7 +115,8 @@ struct WatchTerminalView: View {
                 }
                 Button("Refresh now") {
                     showsOptions = false
-                    Task { await model.refresh(using: connection.send) }
+                    // Dismissing options restarts the loop with an immediate read.
+                    if !updatesActive { Task { await model.refresh(using: connection.send) } }
                 }
                 Button("Done") { showsOptions = false }
             }
@@ -122,7 +125,7 @@ struct WatchTerminalView: View {
             guard updatesActive else { model.stop(); return }
             while !Task.isCancelled {
                 await model.refresh(using: connection.send)
-                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                do { try await Task.sleep(for: model.refreshDelay) } catch { return }
             }
         }
         .onDisappear { model.stop() }

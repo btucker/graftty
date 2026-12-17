@@ -120,12 +120,13 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     public func open(
         worktreePath: String,
         agentID: String,
+        features: AgentChatFeatures = .fullChat,
         resume: AgentChatResumeCursor? = nil
     ) async -> AgentChatFeed {
         let message = AgentChatClientMessage.open(
             worktreePath: worktreePath,
             agentID: agentID,
-            features: AgentChatFeatures([.terminalDraft, .midTurnSteering, .images, .documents, .why]).names,
+            features: features.names,
             sinceSequence: resume?.sinceSequence,
             binding: resume?.binding,
             sessionToken: resume?.sessionToken
@@ -406,9 +407,10 @@ extension AgentChatConnection {
     /// opens. Sends and answers stay on the channel that open made.
     public static func following(
         worktreePath: String, agentID: String,
+        features: AgentChatFeatures = .fullChat,
         link: @escaping @Sendable () async -> (any RemoteHostLink)?
     ) -> AgentChatConnection {
-        remote(worktreePath: worktreePath, agentID: agentID) {
+        remote(worktreePath: worktreePath, agentID: agentID, features: features) {
             guard let link = await link() as? any AgentChatHostLink else { throw ChannelError.ioOnClosedChannel }
             return try await link.makeAgentChatClient()
         }
@@ -418,6 +420,7 @@ extension AgentChatConnection {
     /// from `makeClient`, replacing the one before it.
     public static func remote(
         worktreePath: String, agentID: String,
+        features: AgentChatFeatures = .fullChat,
         makeClient: @escaping @Sendable () async throws -> AgentChatChannelClient
     ) -> AgentChatConnection {
         let current = NIOLockedValueBox<AgentChatChannelClient?>(nil)
@@ -430,7 +433,7 @@ extension AgentChatConnection {
                     defer { earlier = client }
                     return earlier
                 }?.endViewing()
-                return await client.open(worktreePath: worktreePath, agentID: agentID, resume: resume)
+                return await client.open(worktreePath: worktreePath, agentID: agentID, features: features, resume: resume)
             },
             submit: { submission in
                 await current.withLockedValue { $0 }?.submit(submission) ?? .rejected(.unavailable)

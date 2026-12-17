@@ -30,6 +30,37 @@ struct AgentChatBroadcasterTests {
         #expect(ended.supportsWhy == nil)
     }
 
+    @Test("@spec AGENT-6.258: While a Needs Attention card follows provider requests, the host shall send request changes and the end of the session without sending transcript rows or terminal drafts.")
+    func requestsOnly() async {
+        var broadcaster = AgentChatBroadcaster(binding: binding)
+        broadcaster.emit(.item(item(1)))
+        broadcaster.emit(.terminalDraft("unfinished"))
+        let request = AgentChatPendingRequest(id: "r", questions: [.init(id: "q", text: "When?")])
+        broadcaster.emit(.requestOpened(request))
+        let (snapshot, updates) = broadcaster.subscribe(features: .init(names: ["requestsOnly"]))
+        #expect(snapshot.items.isEmpty)
+        #expect(snapshot.terminalDraft == nil)
+        #expect(snapshot.requests == [request])
+        broadcaster.emit(.item(item(2)))
+        broadcaster.emit(.requestResolved(id: "r"))
+        broadcaster.finish(reason: "done")
+        var events: [AgentChatEvent] = []
+        for await update in updates { events.append(update.event) }
+        #expect(events == [.requestResolved(id: "r"), .ended(reason: "done")])
+    }
+
+    @Test func requestsOnlyTakesPrecedenceOverConversationFeatures() {
+        var broadcaster = AgentChatBroadcaster(binding: binding)
+        broadcaster.emit(.item(item(1)))
+        broadcaster.enqueue(submissionID: "next", text: "Later")
+        let (chat, _) = broadcaster.subscribe(features: .fullChat)
+        #expect(chat.items == [item(1)])
+        #expect(chat.queuedMessages?.map(\.id) == ["next"])
+        let (card, _) = broadcaster.subscribe(features: [.fullChat, .requestsOnly])
+        #expect(card.items.isEmpty)
+        #expect(card.queuedMessages == nil)
+    }
+
     @Test func terminalDraftWithheldFromLegacySubscriber() async {
         var broadcaster = AgentChatBroadcaster(binding: binding)
         broadcaster.emit(.terminalDraft("typed"))

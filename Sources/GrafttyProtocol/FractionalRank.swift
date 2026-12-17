@@ -81,6 +81,12 @@ public enum RankPlacement {
     /// so a row dropped below them lands just above them.
     public static func move(_ id: String, toIndex: Int, in rows: [Row]) -> [Write] {
         guard let source = rows.firstIndex(where: { $0.id == id }), source != toIndex else { return [] }
+        return insert(id, atIndex: toIndex, in: rows)
+    }
+
+    /// Places a newly inserted row (or a row being moved) at `toIndex` within `rows`.
+    /// Rows without a rank sort last, so a row placed past them lands just above them.
+    public static func insert(_ id: String, atIndex toIndex: Int, in rows: [Row]) -> [Write] {
         let rest = rows.filter { $0.id != id }
         let ranked = rest.prefix { $0.rank != nil }
         let index = min(max(0, toIndex), ranked.count)

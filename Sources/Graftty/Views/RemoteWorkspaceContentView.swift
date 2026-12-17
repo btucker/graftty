@@ -69,6 +69,7 @@ struct RemoteWorkspaceContentView: View {
         return AnyView(AgentChatView(model: chatModels.model(for: session), tabID: "\(agent.id)/\(agent.assignmentID ?? "")", agentName: agent.name,
                                      connection: connection, theme: terminalManager.theme.core,
                                      worktreePath: worktree.path, isPaneFocused: layout.focusedSession == session,
+                                     attentionContext: attentionContext, session: session,
                                      showTerminal: { setView(session, chat: false) }))
     }
     private func select(_ session: String) {

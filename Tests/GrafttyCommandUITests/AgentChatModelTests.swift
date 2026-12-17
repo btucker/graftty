@@ -162,6 +162,56 @@ struct AgentChatModelTests {
         Host(AgentChatSnapshot(binding: binding, commands: commands))
     }
 
+    @Test func activeTurnCannotSendOverAPendingQuestion() async {
+        let request = AgentChatPendingRequest(id: "7", questions: [.init(id: "goal", text: "What should change?")])
+        let host = Host(AgentChatSnapshot(binding: binding, turnState: .active, requests: [request], queuedMessages: []))
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        model.draft = "Keep this draft"
+        #expect(!model.canSend)
+        await model.send()
+        #expect(host.submissions.isEmpty)
+        #expect(model.draft == "Keep this draft")
+        host.push.yield(.init(sequence: 1, event: .requestResolved(id: request.id)))
+        while model.snapshot?.requests.isEmpty == false { await Task.yield() }
+        #expect(model.canSend)
+    }
+
+    @Test func providerAnswersRemainSeparateFromMessagesAndIgnoreResolvedRequests() async throws {
+        let question = AgentChatQuestion(id: "goal", text: "What should change?")
+        let request = AgentChatPendingRequest(id: "7", questions: [question])
+        // The request can beat the provider's turn status update.
+        let host = Host(AgentChatSnapshot(binding: binding, requests: [request]))
+        let (model, task) = await attached(host)
+        defer { task.cancel() }
+        model.draft = "Keep this draft"
+        #expect(!model.canSend)
+        let selection = try #require(FiveWhysContext(selection: "A warning"))
+        await model.explanations.open(selection, binding: binding).advance()
+        #expect(host.questions.isEmpty)
+        let form = AgentQuestionForm(request: request, snapshot: host.snapshot)
+        form.edit("More contrast", for: question)
+        host.answerAccepted = false
+        await model.answer(form)
+        #expect(form.editable)
+        #expect(form.decision == .answers(["goal": ["More contrast"]]))
+        host.answerAccepted = true
+        await model.answer(form)
+        await model.answer(form)
+        #expect(form.state == .sent)
+        #expect(host.answers == ["7", "7"])
+        #expect(model.draft == "Keep this draft")
+        #expect(host.submissions.isEmpty)
+
+        let other = AgentQuestionForm(request: request, snapshot: host.snapshot)
+        other.edit("Too late", for: question)
+        host.push.yield(.init(sequence: 1, event: .requestResolved(id: request.id)))
+        while model.snapshot?.requests.isEmpty == false { await Task.yield() }
+        #expect(model.canSend)
+        await model.answer(other)
+        #expect(host.answers.count == 2)
+    }
+
     @Test("@spec AGENT-6.181: When the user chooses a slash command in the graphical composer, the application shall insert its invocation into the editable draft and wait for the user to send it.")
     func choosingACommandEditsTheDraftAndSendsNothing() async {
         let host = idleHost(commands: [AgentChatCommand(name: "review", description: "Review changes")])
@@ -408,7 +458,7 @@ struct AgentChatModelTests {
         #expect(model.draft.utf8.elementsEqual(edited.utf8))
     }
 
-    @Test("@spec AGENT-6.253: While a Chat turn is active, AgentChatModel shall keep sending enabled, clear the draft optimistically on Send now or Queue, restore it on rejection, pull the last queued message into an empty draft on edit, and show echoed mid-turn messages in the conversation as user messages.")
+    @Test("@spec AGENT-6.287: While a Chat turn is active, AgentChatModel shall keep sending enabled, clear the draft optimistically on Send now or Queue, restore it on rejection, pull the last queued message into an empty draft on edit, and show echoed mid-turn messages in the conversation as user messages.")
     func workingComposerClearsImmediatelyAndRestoresARejectedDraft() async {
         let queued = ["first", "last"].map {
             AgentChatQueuedMessage(submissionID: $0, text: "Queued " + $0, createdAt: Date())

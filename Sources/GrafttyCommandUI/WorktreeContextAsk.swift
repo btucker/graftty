@@ -69,7 +69,6 @@ struct WorktreeContextAsk: View {
     @Environment(\.worktreeContextActions) private var actions
     @Environment(WorktreeDecisionStore.self) private var store: WorktreeDecisionStore?
     @State private var localStore = WorktreeDecisionStore()
-    @FocusState private var editing: Bool
     @State private var wide = false
 
     var body: some View {
@@ -92,32 +91,10 @@ struct WorktreeContextAsk: View {
                 }
                 Text(question).font(.title3.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                 if !files.isEmpty { AgentAskFilesLine(files: files, secondary: secondary) }
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(ask.options, id: \.label) { option in
-                        choice(option.label, cost: option.cost, suggested: option.suggested == true,
-                               selected: model.selection == option.label) {
-                            editing = false
-                            model.select(option.label)
-                        }
-                        .accessibilityIdentifier("worktree.context.ask.option.\(option.label)")
-                    }
-                    if ask.showsReply {
-                        if !ask.options.isEmpty {
-                            choice("Answer in your own words", selected: model.selection == nil && !model.answer.isEmpty) {
-                                model.select(nil)
-                                editing = true
-                            }
-                        }
-                        TextField("Answer in your own words", text: Binding(get: { model.draft }, set: { model.edit($0) }),
-                                  axis: .vertical)
-                            .lineLimit(2...6)
-                            .textFieldStyle(.roundedBorder)
-                            .focused($editing)
-                            .simultaneousGesture(TapGesture().onEnded { model.select(nil) })
-                            .accessibilityIdentifier("worktree.context.ask.reply")
-                    }
-                }
-                .disabled(!ask.showsReply || !model.acceptsAnswer)
+                QuestionChoices(options: ask.options, allowsText: ask.showsReply, secondary: secondary,
+                                identifier: "worktree.context.ask", draft: Binding(get: { model.draft }, set: model.edit),
+                                selected: { model.selection == $0 }, choose: model.select)
+                    .disabled(!ask.showsReply || !model.acceptsAnswer)
                 HStack {
                     status(ask, model: model)
                     if let target = ask.target, let answer = actions?.answerQuestion {
@@ -146,33 +123,6 @@ struct WorktreeContextAsk: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("worktree.context.ask.why")
         }
-    }
-
-    private func choice(_ label: String, cost: String? = nil, suggested: Bool = false,
-                        selected: Bool, choose: @escaping () -> Void) -> some View {
-        Button(action: choose) {
-            HStack(spacing: 10) {
-                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(selected ? Color.accentColor : secondary)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(label).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-                    if let cost {
-                        Text(cost).font(.caption).foregroundStyle(secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Spacer(minLength: 4)
-                if suggested { Text("Suggested").font(.caption).foregroundStyle(secondary) }
-            }
-            .padding(.horizontal, 12).padding(.vertical, 9)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .background(Color.accentColor.opacity(selected ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(selected ? Color.accentColor : secondary.opacity(0.3), lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 8))
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder private func status(_ ask: Affordances, model: WorktreeContextAskModel) -> some View {
@@ -254,5 +204,103 @@ final class WorktreeContextAskModel {
                                                  occurrence: target.occurrence, text: line))
         state = failure.map(State.failed) ?? .sent
         if failure == nil { draft = "" }
+    }
+}
+
+/// The same choices and growing reply editor for a stopped turn or a live tool.
+struct QuestionChoices: View {
+    let options: [AttentionRecap.Option]
+    let allowsText: Bool
+    var multiple = false
+    let secondary: Color
+    let identifier: String
+    @Binding var draft: String
+    let selected: (String) -> Bool
+    /// Nil activates the user's own reply.
+    let choose: (String?) -> Void
+    @FocusState private var editing: Bool
+
+    nonisolated static func replyLabel(for options: [AttentionRecap.Option]) -> String {
+        let hasOther = options.contains { $0.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "other" }
+        return hasOther ? "Other reply" : "Other"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(options, id: \.label) { option in
+                choice(option.label, cost: option.cost, suggested: option.suggested == true,
+                       selected: selected(option.label), identifier: "\(identifier).option.\(option.label)") {
+                    editing = false
+                    choose(option.label)
+                }
+            }
+            if allowsText {
+                if options.isEmpty {
+                    replyField
+                } else {
+                    let usingText = multiple || !options.contains { selected($0.label) }
+                    choice(Self.replyLabel(for: options),
+                           selected: usingText && (editing || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
+                           identifier: "\(identifier).other") {
+                        choose(nil)
+                        editing = true
+                    } detail: {
+                        replyField.padding([.horizontal, .bottom], 12)
+                    }
+                }
+            }
+        }
+    }
+
+    private var replyField: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        return TextField("Type a reply…", text: $draft, axis: .vertical)
+            .textFieldStyle(.plain)
+            .lineLimit(3...)
+            .focused($editing)
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(.background, in: shape)
+            .overlay(shape.strokeBorder(editing ? Color.accentColor.opacity(0.65) : secondary.opacity(0.35))
+                .allowsHitTesting(false))
+            .contentShape(shape)
+            .simultaneousGesture(TapGesture().onEnded {
+                choose(nil)
+                editing = true
+            })
+            .accessibilityIdentifier("\(identifier).reply")
+    }
+
+    private func choice<Detail: View>(_ label: String, cost: String? = nil, suggested: Bool = false,
+                                      selected: Bool, identifier: String, choose: @escaping () -> Void,
+                                      @ViewBuilder detail: () -> Detail = { EmptyView() }) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: choose) {
+                HStack(spacing: 10) {
+                    Image(systemName: multiple ? (selected ? "checkmark.square.fill" : "square")
+                                               : (selected ? "largecircle.fill.circle" : "circle"))
+                        .foregroundStyle(selected ? Color.accentColor : secondary)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(label).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                        if let cost {
+                            Text(cost).font(.caption).foregroundStyle(secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    if suggested { Text("Suggested").font(.caption).foregroundStyle(secondary) }
+                }
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier(identifier)
+            detail()
+        }
+        .background(Color.accentColor.opacity(selected ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8)
+            .strokeBorder(selected ? Color.accentColor : secondary.opacity(0.3), lineWidth: 1)
+            .allowsHitTesting(false))
     }
 }

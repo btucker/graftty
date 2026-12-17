@@ -192,7 +192,7 @@ struct ClaudeChatSessionTests {
         }
     }
 
-    @Test("@spec AGENT-6.230: While a Claude tab waits on a permission its hook registered, Chat shall show it as answerable with accept and decline only; without a registration, the last unanswered tool call shall show as answerable only in the terminal.")
+    @Test("@spec AGENT-6.230: While a Claude tab waits on an ordinary tool permission its hook registered, Chat shall show it as answerable with accept and decline only; without a registration, the last unanswered tool call shall show as answerable only in the terminal.")
     func waitingShowsRegisteredOrTerminalOnlyRequests() async throws {
         try append(readRow)
         let statuses = Replay<ClaudeSessionStatus?>([status(.waiting)])
@@ -221,6 +221,21 @@ struct ClaudeChatSessionTests {
         #expect(await session.snapshot.requests.isEmpty)
         #expect(await registry.poll(requestID: "req-1", secret: "s") == .allow)
         #expect(await session.answer(requestID: "toolu-read", decision: .accept) == false)
+    }
+
+    @Test(arguments: [AgentChatDecision.acceptForSession, .cancel])
+    func legacyApprovalAliasesAreStillAccepted(_ decision: AgentChatDecision) async throws {
+        try append(readRow)
+        let session = try await started(pane: FakePane([try screen("permission-dialog")]),
+                                        statuses: Replay([status(.waiting)]))
+        _ = await registry.register(ChatPermissionRequest(
+            requestID: "legacy", secret: "s", sessionID: "session-1", paneSessionName: "graftty-abc",
+            toolName: "Read", toolInput: ["file_path": "/repo/a.swift"], hookPID: 9
+        ))
+        await session.tick()
+        #expect(await session.answer(requestID: "legacy", decision: decision))
+        let result = await registry.poll(requestID: "legacy", secret: "s")
+        #expect(result == (decision == .cancel ? .deny(message: ClaudeChatPermissionRegistry.declineMessage) : .allow))
     }
 
     @Test func aChatAnswerDoesNotReopenAsATerminalRequestBeforeClaudeCollectsIt() async throws {
@@ -403,7 +418,7 @@ struct ClaudeChatSessionTests {
         #expect(pane.sent.last == "\r")
     }
 
-    @Test("@spec AGENT-6.252: When a viewer sends a mid-turn steer to a busy Claude Chat tab, the application shall paste and submit only if the session is busy and the terminal input box is readable and matches the expected draft, otherwise enqueueing safely until idle when the box is unreadable or a dialog is waiting. Stop shall send Escape only while busy.")
+    @Test("@spec AGENT-6.286: When a viewer sends a mid-turn steer to a busy Claude Chat tab, the application shall paste and submit only if the session is busy and the terminal input box is readable and matches the expected draft, otherwise enqueueing safely until idle when the box is unreadable or a dialog is waiting. Stop shall send Escape only while busy.")
     func busySteerUsesTheInputBoxAndWaitingNeverTypes() async throws {
         let pane = FakePane([try screen("empty-placeholder")])
         let statuses = Replay<ClaudeSessionStatus?>([status(.busy)])

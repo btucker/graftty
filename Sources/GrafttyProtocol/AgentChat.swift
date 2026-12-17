@@ -47,6 +47,55 @@ public struct AgentChatItem: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// One prompt in a provider request. The provider chooses the key for its reply.
+public struct AgentChatQuestion: Codable, Sendable, Equatable, Identifiable {
+    public struct Option: Codable, Sendable, Equatable {
+        public let label: String
+        public let description: String?
+
+        public init(label: String, description: String? = nil) {
+            self.label = label
+            self.description = description
+        }
+    }
+
+    public let id: String
+    public let text: String
+    public let header: String?
+    public let options: [Option]
+    public let multiSelect: Bool
+    public let allowsText: Bool
+
+    public init(id: String, text: String, header: String? = nil, options: [Option] = [],
+                multiSelect: Bool = false, allowsText: Bool = true) {
+        self.id = id
+        self.text = text
+        self.header = header
+        self.options = options
+        self.multiSelect = multiSelect
+        self.allowsText = allowsText
+    }
+
+    private func accepts(_ values: [String]) -> Bool {
+        guard !values.isEmpty, multiSelect || values.count == 1,
+              Set(values).count == values.count else { return false }
+        var canWrite = allowsText
+        for value in values {
+            guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            if !options.contains(where: { $0.label == value }) {
+                guard canWrite else { return false }
+                canWrite = false
+            }
+        }
+        return true
+    }
+
+    public static func accepts(_ answers: [String: [String]], for questions: [Self]) -> Bool {
+        !questions.isEmpty && answers.count == questions.count &&
+            questions.allSatisfy { $0.accepts(answers[$0.id] ?? []) }
+    }
+}
+
 /// A decision the provider is waiting for, such as a command approval.
 public struct AgentChatPendingRequest: Codable, Sendable, Equatable, Identifiable {
     public enum Kind: String, Codable, Sendable {
@@ -58,7 +107,15 @@ public struct AgentChatPendingRequest: Codable, Sendable, Equatable, Identifiabl
     public let summary: String
     public let detail: String?
     /// False when only the provider's own terminal interface can answer it.
-    public let canAnswerInChat: Bool
+    public var canAnswerInChat: Bool { acceptsApproval || questions != nil }
+    public let questions: [AgentChatQuestion]?
+    // An older viewer only understands approvals. It must offer the terminal
+    // for a question, even when a newer viewer can answer it here.
+    private let acceptsApproval: Bool
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, summary, detail, questions, decisions
+        case acceptsApproval = "canAnswerInChat"
+    }
     /// The answers this request accepts. Nil means every decision.
     public let decisions: [AgentChatDecision]?
 
@@ -70,18 +127,67 @@ public struct AgentChatPendingRequest: Codable, Sendable, Equatable, Identifiabl
         self.kind = kind
         self.summary = summary
         self.detail = detail
-        self.canAnswerInChat = canAnswerInChat
+        self.acceptsApproval = canAnswerInChat
+        self.questions = nil
         self.decisions = decisions
     }
 
-    /// Whether Chat may offer `decision` for this request.
+    public init(id: String, questions: [AgentChatQuestion]) {
+        self.id = id
+        self.kind = .other
+        self.summary = questions.first?.text ?? ""
+        self.detail = nil
+        self.acceptsApproval = false
+        self.questions = questions
+        self.decisions = []
+    }
+
     public func allows(_ decision: AgentChatDecision) -> Bool {
-        canAnswerInChat && decisions.map { $0.contains(decision) } ?? true
+        if case .answers(let answers) = decision {
+            return AgentChatQuestion.accepts(answers, for: questions ?? [])
+        }
+        return questions == nil && acceptsApproval && (decisions?.contains(decision) ?? true)
     }
 }
 
-public enum AgentChatDecision: String, Codable, Sendable {
+public enum AgentChatDecision: Codable, Sendable, Equatable {
     case accept, acceptForSession, decline, cancel
+    case answers([String: [String]])
+
+    /// Keep the original approval strings on the wire and in Codex responses.
+    public var approval: String? {
+        switch self {
+        case .accept: "accept"
+        case .acceptForSession: "acceptForSession"
+        case .decline: "decline"
+        case .cancel: "cancel"
+        case .answers: nil
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if let name = try? value.decode(String.self) {
+            switch name {
+            case "accept": self = .accept
+            case "acceptForSession": self = .acceptForSession
+            case "decline": self = .decline
+            case "cancel": self = .cancel
+            default: throw DecodingError.dataCorruptedError(in: value, debugDescription: "Unknown approval")
+            }
+        } else {
+            self = .answers(try value.decode([String: [String]].self))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var value = encoder.singleValueContainer()
+        if case .answers(let answers) = self {
+            try value.encode(answers)
+        } else {
+            try value.encode(approval)
+        }
+    }
 }
 
 public enum AgentChatTurnState: String, Codable, Sendable {
@@ -149,6 +255,11 @@ public struct AgentChatSnapshot: Codable, Sendable, Equatable {
     public var items: [AgentChatItem]
     public var turnState: AgentChatTurnState
     public var requests: [AgentChatPendingRequest]
+    /// Requests and run status arrive independently. A question can arrive
+    /// before the provider indicates that a turn has started.
+    public var canStartTurn: Bool {
+        endedReason == nil && turnState == .idle && requests.isEmpty
+    }
     public var commands: [AgentChatCommand]
     /// The last update folded into this snapshot.
     public var sequence: Int
@@ -195,15 +306,22 @@ public struct AgentChatFeatures: OptionSet, Sendable, Hashable {
     /// The terminal's unsent input, and the `draftChanged` rejection.
     public static let terminalDraft = AgentChatFeatures(rawValue: 1 << 0)
 
-    public static let midTurnSteering = AgentChatFeatures(rawValue: 1 << 1)
+    public static let midTurnSteering = AgentChatFeatures(rawValue: 1 << 5)
 
     public static let images = AgentChatFeatures(rawValue: 1 << 2)
 
     public static let documents = AgentChatFeatures(rawValue: 1 << 3)
     public static let why = AgentChatFeatures(rawValue: 1 << 4)
 
+    /// Needs Attention follows pending requests without loading the transcript.
+    public static let requestsOnly = AgentChatFeatures(rawValue: 1 << 1)
+
+    /// Capabilities of a conversation viewer on Mac and mobile.
+    public static let fullChat: AgentChatFeatures = [.terminalDraft, .midTurnSteering, .images, .documents, .why]
+
     private static let named: [(String, AgentChatFeatures)] = [
-        ("terminalDraft", .terminalDraft), ("midTurnSteering", .midTurnSteering), ("images", .images), ("documents", .documents), ("why", .why),
+        ("terminalDraft", .terminalDraft), ("midTurnSteering", .midTurnSteering),
+        ("images", .images), ("documents", .documents), ("why", .why), ("requestsOnly", .requestsOnly),
     ]
 
     /// The features a viewer listed. Names this build does not know are ignored.

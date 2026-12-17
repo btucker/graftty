@@ -62,6 +62,11 @@ struct AgentChatBroadcaster {
         }
     }
 
+    // A request card never needs drafts, queued messages or composer capabilities.
+    private static func subscriptionFeatures(_ features: AgentChatFeatures) -> AgentChatFeatures {
+        features.contains(.requestsOnly) ? .requestsOnly : features
+    }
+
     /// The current state and every later change, with no gap between them.
     /// `onTermination` runs when the viewer stops listening, so the owner can
     /// call `removeSubscriber`.
@@ -69,13 +74,17 @@ struct AgentChatBroadcaster {
         features: AgentChatFeatures,
         onTermination: (@Sendable (UUID) -> Void)? = nil
     ) -> (AgentChatSnapshot, AsyncStream<AgentChatUpdate>) {
+        let features = Self.subscriptionFeatures(features)
         let stream = makeSubscriberStream(features: features, onTermination: onTermination)
         var snapshot = transcript.snapshot
         snapshot.sessionToken = sessionToken
         snapshot.supportsDocuments = !isEnded && features.contains(.documents) ? true : nil
         snapshot.supportsWhy = !isEnded && features.contains(.why) ? true : nil
         snapshot.supportsImages = !isEnded && features.contains(.images) ? true : nil
-        if snapshot.items.count > Self.snapshotItemLimit {
+        if features.contains(.requestsOnly) {
+            snapshot.items = []
+            snapshot.commands = []
+        } else if snapshot.items.count > Self.snapshotItemLimit {
             snapshot.items.removeFirst(snapshot.items.count - Self.snapshotItemLimit)
         }
         if !isEnded, features.contains(.midTurnSteering) {
@@ -110,6 +119,7 @@ struct AgentChatBroadcaster {
                 canReplay = false
             }
             if canReplay {
+                let features = Self.subscriptionFeatures(features)
                 let stream = makeSubscriberStream(features: features, onTermination: onTermination)
                 let missed = history.filter {
                     $0.sequence > resume.sinceSequence && Self.delivers($0.event, to: features)
@@ -240,6 +250,12 @@ struct AgentChatBroadcaster {
     }
 
     private static func delivers(_ event: AgentChatEvent, to features: AgentChatFeatures) -> Bool {
+        if features.contains(.requestsOnly) {
+            switch event {
+            case .requestOpened, .requestResolved, .ended: return true
+            default: return false
+            }
+        }
         if case .terminalDraft = event { return features.contains(.terminalDraft) }
         if case .queuedMessages = event { return features.contains(.midTurnSteering) }
         return true
