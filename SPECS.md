@@ -6568,6 +6568,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.267** When a cloud chat message is retried, the host shall reuse the previous submission result without sending the message twice.
 
+**AGENT-6.268** When a user configures Codex Cloud, the Mac shall use the Codex CLI login and keep Claude credentials, repositories and memory stores out of Codex requests.
+
+**AGENT-6.269** When starting or resuming a Codex Cloud thread, the application shall send the prompt through standard input, select a configured environment only for new threads and resume only by explicit UUID.
+
+**AGENT-6.270** While Codex Cloud runs a turn, the host shall stream its output into Chat, reject overlapping turns and deduplicate retries from paired viewers.
+
+**AGENT-6.271** When a Mac links an existing Codex Cloud thread, the application shall share follow-ups only with opted-in viewers of its worktree and revoke old connections when sharing is disabled.
+
 ## CLI — CLI
 
 ### CLI-1.x

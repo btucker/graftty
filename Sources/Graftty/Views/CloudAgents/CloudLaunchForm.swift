@@ -10,7 +10,9 @@ struct CloudLaunchForm: View {
     let worktree: WorktreeEntry
     let started: (CloudSession) -> Void
     @State private var draft: CloudLaunch
-    @State private var name = "Claude"
+    @State private var name: String
+    @State private var linking = false
+    @State private var thread = ""
     @State private var checkout = false
     @State private var local = ""
     @State private var stores: [CloudResource] = []
@@ -25,6 +27,7 @@ struct CloudLaunchForm: View {
         self.config = config
         self.worktree = worktree
         _busy = busy
+        _name = State(initialValue: config.isCodex ? "Codex" : "Claude")
         self.started = started
         var input = CloudLaunch(connectionID: config.id)
         input.branch = worktree.branch
@@ -41,94 +44,28 @@ struct CloudLaunchForm: View {
     var body: some View {
         VStack(spacing: 0) {
             Form {
-                Section(config.name) {
-                    LabeledContent(config.platform, value: worktree.branch)
-                    if reviewing {
-                        LabeledContent("Session", value: name)
-                        LabeledContent("Agent", value: config.agent)
-                        LabeledContent("Environment", value: config.environment)
-                        Text(draft.task).textSelection(.enabled)
-                    } else {
-                        TextField("Session name", text: $name)
-                        TextField("Task", text: $draft.task, axis: .vertical).lineLimit(3...8)
-                        Toggle("Check out a GitHub branch", isOn: $checkout)
-                    }
-                    if checkout {
-                        if reviewing {
-                            LabeledContent("GitHub", value: draft.repository)
-                            LabeledContent("Branch", value: draft.branch)
-                            if !draft.githubToken.isEmpty { Text("A GitHub token will be sent for this repository.") }
-                        } else {
-                            TextField("GitHub repository", text: $draft.repository, prompt: Text("https://github.com/owner/repo"))
-                            TextField("Pushed branch", text: $draft.branch)
-                            SecureField("GitHub token (optional)", text: $draft.githubToken)
-                            Text("The cloud checkout excludes local edits and unpushed commits. For a private repository, provide a scoped token for this launch only.").font(.caption)
-                        }
-                    } else if reviewing {
-                        Text("No repository will be attached.")
-                    }
-                }
-                Section {
-                    if !reviewing {
-                        HStack {
-                            if let brief = worktree.brief {
-                                Button("Add Graftty Context") {
-                                    append(([brief.title, brief.context ?? "", brief.completed, brief.next] + brief.decisions)
-                                        .filter { !$0.isEmpty }.joined(separator: "\n"))
-                                }
-                            }
-                            Button("Choose MEMORY.md…", action: importNotes)
-                            Spacer()
-                            Button("Clear") { local = "" }.disabled(local.isEmpty)
-                        }
-                        TextField("Optional excerpts to send", text: $local, axis: .vertical).lineLimit(2...8)
-                    } else {
-                        Text(local.isEmpty ? "No local excerpts" : local).textSelection(.enabled)
-                    }
-                } header: { Text("Local memory") }
-                  footer: { Text("Only the text shown here is copied to the session. Local memory files stay unchanged.") }
-                Section("Managed memory stores") {
-                    ForEach(stores) { store in
-                        if reviewing {
-                            if let access = draft.stores[store.id], access != .off {
-                                LabeledContent(store.label, value: access == .read ? "Read only" : "Read & write")
-                            }
-                        } else {
-                            Picker(store.label, selection: Binding(get: { draft.stores[store.id] ?? .off },
-                                set: { draft.stores[store.id] = $0 })) {
-                                Text("Off").tag(CloudLaunch.Access.off)
-                                Text("Read only").tag(CloudLaunch.Access.read)
-                                Text("Read & write").tag(CloudLaunch.Access.write)
-                            }
-                        }
-                    }
-                    if reviewing {
-                        if draft.stores.values.allSatisfy({ $0 == .off }) { Text("No stores attached") }
-                    } else {
-                        if let memoryError { Text(memoryError).foregroundStyle(.secondary) }
-                        HStack {
-                            TextField("New store name", text: $storeName)
-                            Button("Create Store", action: createStore).disabled(creating || storeName.isEmpty)
-                        }
-                    }
-                    if draft.stores.values.contains(.write) {
-                        Label(launch.sharesWithWritableStore
-                              ? "Claude can copy local excerpts into writable stores for other sessions to read."
-                              : "Changes to writable stores persist across sessions.", systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
-                    }
-                }
+                sessionSection
+                if !linking { localMemory }
+                if !config.isCodex { managedStores }
                 if reviewing {
-                    Text("This session uses billable tokens and runtime. Closing Chat leaves the session running.")
+                    Text(config.isCodex
+                         ? "This turn uses your current Codex account. Closing Chat leaves the cloud thread running."
+                         : "This session uses billable tokens and runtime. Closing Chat leaves the session running.")
                     if config.allowPaired { Text("Paired devices with Chat access can see this task and the included excerpts.") }
                 }
                 if let problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
             }.formStyle(.grouped).disabled(busy)
             Divider()
             HStack {
-                if busy { ProgressView().controlSize(.small); Text("Checking ant and starting session…") }
+                if busy { ProgressView().controlSize(.small); Text(config.isCodex ? "Starting Codex Cloud…" : "Checking ant and starting session…") }
                 Spacer()
-                if reviewing {
+                if linking {
+                    Button("Link Thread") {
+                        do {
+                            started(try CloudLibrary.shared.linkCodexThread(thread, config: config, path: worktree.path, name: name))
+                        } catch { problem = error.localizedDescription }
+                    }.keyboardShortcut(.defaultAction).disabled(UUID(uuidString: thread) == nil || name.isEmpty)
+                } else if reviewing {
                     Button("Back") { reviewing = false; problem = nil }
                     Button("Start Agent", action: start).keyboardShortcut(.defaultAction)
                 } else {
@@ -145,11 +82,125 @@ struct CloudLaunchForm: View {
                !reviewing, draft.repository.isEmpty {
                 draft.repository = url
             }
+            guard !config.isCodex else { return }
             do {
                 let fetched = try await CloudClient(config).resources(.memoryStores)
                 stores = fetched + stores.filter { store in !fetched.contains { $0.id == store.id } }
             }
             catch { memoryError = error.localizedDescription }
+        }
+    }
+
+    private var sessionSection: some View {
+        Section(config.name) {
+            if config.isCodex {
+                if !reviewing {
+                    Picker("Codex Cloud", selection: $linking) {
+                        Text("New thread").tag(false)
+                        Text("Link existing").tag(true)
+                    }.pickerStyle(.segmented)
+                    .onChange(of: linking) { _, _ in problem = nil }
+                }
+                if !linking {
+                    LabeledContent("Environment", value: config.environment.isEmpty ? "Automatic from GitHub origin" : config.environment)
+                    if config.environment.isEmpty, !draft.repository.isEmpty {
+                        LabeledContent("Origin", value: draft.repository)
+                    }
+                    Text("Codex uses its cloud checkout. Local edits and unpushed commits stay on this Mac.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                LabeledContent(config.platform, value: worktree.branch)
+            }
+            if reviewing {
+                LabeledContent("Session", value: name)
+                if !config.isCodex {
+                    LabeledContent("Agent", value: config.agent)
+                    LabeledContent("Environment", value: config.environment)
+                }
+                Text(draft.task).textSelection(.enabled)
+            } else {
+                TextField("Session name", text: $name)
+                if linking {
+                    TextField("Thread UUID", text: $thread)
+                    Text("Linking saves the thread ID on this Mac. Codex checks access on the first follow-up. Earlier messages stay in Codex.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if config.allowPaired { Text("Paired devices can send follow-ups to this thread.") }
+                } else {
+                    TextField("Task", text: $draft.task, axis: .vertical).lineLimit(3...8)
+                    if !config.isCodex { Toggle("Check out a GitHub branch", isOn: $checkout) }
+                }
+            }
+            if checkout {
+                if reviewing {
+                    LabeledContent("GitHub", value: draft.repository)
+                    LabeledContent("Branch", value: draft.branch)
+                    if !draft.githubToken.isEmpty { Text("A GitHub token will be sent for this repository.") }
+                } else {
+                    TextField("GitHub repository", text: $draft.repository, prompt: Text("https://github.com/owner/repo"))
+                    TextField("Pushed branch", text: $draft.branch)
+                    SecureField("GitHub token (optional)", text: $draft.githubToken)
+                    Text("The cloud checkout excludes local edits and unpushed commits. For a private repository, provide a scoped token for this launch only.").font(.caption)
+                }
+            } else if reviewing && !config.isCodex {
+                Text("No repository will be attached.")
+            }
+        }
+    }
+
+    private var localMemory: some View {
+        Section {
+            if !reviewing {
+                HStack {
+                    if let brief = worktree.brief {
+                        Button("Add Graftty Context") {
+                            append(([brief.title, brief.context ?? "", brief.completed, brief.next] + brief.decisions)
+                                .filter { !$0.isEmpty }.joined(separator: "\n"))
+                        }
+                    }
+                    Button("Choose MEMORY.md…", action: importNotes)
+                    Spacer()
+                    Button("Clear") { local = "" }.disabled(local.isEmpty)
+                }
+                TextField("Optional excerpts to send", text: $local, axis: .vertical).lineLimit(2...8)
+            } else {
+                Text(local.isEmpty ? "No local excerpts" : local).textSelection(.enabled)
+            }
+        } header: { Text("Local memory") }
+          footer: { Text("Only the text shown here is copied to the session. Local memory files stay unchanged.") }
+    }
+
+    private var managedStores: some View {
+        Section("Managed memory stores") {
+            ForEach(stores) { store in
+                if reviewing {
+                    if let access = draft.stores[store.id], access != .off {
+                        LabeledContent(store.label, value: access == .read ? "Read only" : "Read & write")
+                    }
+                } else {
+                    Picker(store.label, selection: Binding(get: { draft.stores[store.id] ?? .off },
+                        set: { draft.stores[store.id] = $0 })) {
+                        Text("Off").tag(CloudLaunch.Access.off)
+                        Text("Read only").tag(CloudLaunch.Access.read)
+                        Text("Read & write").tag(CloudLaunch.Access.write)
+                    }
+                }
+            }
+            if reviewing {
+                if draft.stores.values.allSatisfy({ $0 == .off }) { Text("No stores attached") }
+            } else {
+                if let memoryError { Text(memoryError).foregroundStyle(.secondary) }
+                HStack {
+                    TextField("New store name", text: $storeName)
+                    Button("Create Store", action: createStore).disabled(creating || storeName.isEmpty)
+                }
+            }
+            if draft.stores.values.contains(.write) {
+                Label(launch.sharesWithWritableStore
+                      ? "Claude can copy local excerpts into writable stores for other sessions to read."
+                      : "Changes to writable stores persist across sessions.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            }
         }
     }
 
@@ -211,7 +262,14 @@ struct CloudChatPanel: View {
     @State private var files: [CloudResource] = []
     @State private var showingFiles = false
     @State private var problem: String?
-    @State private var model = AgentChatModel(allowsSteering: true)
+    @State private var model: AgentChatModel
+
+    init(config: CloudConnection, session: CloudSession, back: @escaping () -> Void) {
+        self.config = config
+        self.session = session
+        self.back = back
+        _model = State(initialValue: AgentChatModel(allowsSteering: !config.isCodex))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -230,18 +288,24 @@ struct CloudChatPanel: View {
                         Button("Copy ant Connect Command") { copy("ant beta:sessions connect \(session.sessionID)") }
                     }
                 }.fixedSize()
-                Button("Session Files…") {
-                    Task {
-                        do {
-                            files = try await CloudClient(config).files(session: session.sessionID)
-                            showingFiles = true
-                        } catch { problem = error.localizedDescription }
+                if config.isCodex {
+                    Button("Copy Resume Command") {
+                        copy("codex resume --cloud \(session.sessionID)")
+                    }.help("Paste in Terminal to review history or answer approvals in Codex.")
+                } else {
+                    Button("Session Files…") {
+                        Task {
+                            do {
+                                files = try await CloudClient(config).files(session: session.sessionID)
+                                showingFiles = true
+                            } catch { problem = error.localizedDescription }
+                        }
                     }
-                }
-                Button("Interrupt") {
-                    Task {
-                        do { try await CloudClient(config).interrupt(session.sessionID) }
-                        catch { problem = error.localizedDescription }
+                    Button("Interrupt") {
+                        Task {
+                            do { try await CloudClient(config).interrupt(session.sessionID) }
+                            catch { problem = error.localizedDescription }
+                        }
                     }
                 }
             }.padding(10)

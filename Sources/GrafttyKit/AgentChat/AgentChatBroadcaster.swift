@@ -133,6 +133,11 @@ struct AgentChatBroadcaster {
     /// conversation had already ended.
     mutating func finish(reason: String) {
         if !isEnded { emit(.ended(reason: reason)) }
+        disconnectSubscribers()
+    }
+
+    /// Revoke current feeds without interrupting an in-flight cloud turn.
+    mutating func disconnectSubscribers() {
         subscribers.values.forEach { $0.continuation.finish() }
         subscribers = [:]
     }
