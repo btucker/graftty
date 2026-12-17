@@ -4,7 +4,7 @@ import Testing
 
 private struct PackagingScope: SuiteTrait, TestScoping {
     func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
-        try await LinuxHostPackagingTests.$cache.withValue(.init(), operation: function)
+        try await LinuxHostPackagingTests.$cache.withValue(.init()) { try await function() }
     }
 }
 

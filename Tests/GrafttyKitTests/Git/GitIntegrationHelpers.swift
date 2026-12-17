@@ -82,7 +82,7 @@ struct GitFixtureScope: SuiteTrait, TestScoping {
     @TaskLocal static var template: Template?
 
     func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
-        try await Self.$template.withValue(Template(), operation: function)
+        try await Self.$template.withValue(Template()) { try await function() }
     }
 
     actor Template {

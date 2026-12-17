@@ -250,7 +250,7 @@ private struct NavigationBrowser: SuiteTrait, TestScoping {
         let backend = DedicatedChromeBackend(testProfile: root.appendingPathComponent(String(repeating: "d", count: 64)))
         defer { try? FileManager.default.removeItem(at: root) }
         do {
-            try await Self.$current.withValue(backend, operation: function)
+            try await Self.$current.withValue(backend) { try await function() }
         } catch {
             await backend.shutdownForTesting()
             throw error
