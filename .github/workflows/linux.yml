@@ -83,6 +83,7 @@ jobs:
             linux-build-v2-${{ matrix.arch }}-swift642-${{ hashFiles('Package.resolved', 'deps/ssh/**') }}-${{ hashFiles('Package.swift') }}-
             linux-build-v2-${{ matrix.arch }}-swift642-${{ hashFiles('Package.resolved', 'deps/ssh/**') }}-
             linux-build-v2-${{ matrix.arch }}-swift642-
+            linux-${{ matrix.arch }}-swift642-
       - name: Cache zmx compilation
         uses: actions/cache@v4
         with:
@@ -121,6 +122,9 @@ jobs:
           swift test --skip-build --no-parallel --skip "$units"
           wait "$zmx_pid"
           trap - EXIT
+      - name: Prune release artifacts before saving Linux debug cache
+        if: github.ref == 'refs/heads/main' && steps.linux-build-cache.outputs.cache-hit != 'true'
+        run: rm -rf .build/*-unknown-linux-gnu/release .build/release
       - name: Save Linux SwiftPM build
         # Save on main before Build archive compiles release binaries so debug
         # test caches stay small and PRs do not evict macOS/iOS build caches.
