@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Build complete, disjoint test selections from discovered identifiers."""
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
+from typing import NamedTuple
 import re
 import xml.etree.ElementTree as ET
 
@@ -16,38 +17,73 @@ IOS_INTEGRATION_GROUPS = (
 )
 IOS_INTEGRATION_SUITES = tuple(suite for group in IOS_INTEGRATION_GROUPS for suite in group)
 
-MAC_ISOLATED_SUITES: set[str] = set()
+# Run these alone, after all ordinary helpers exit. Process-local AppKit
+# objects and listeners bound to port 0 normally need no host-wide lock.
+MAC_ISOLATED_SUITES = {
+    # Application activation, key windows, focus and system pasteboard.
+    "AgentNotificationActivationTests", "DeleteWorktreeConfirmationTests",
+    "FilePreviewCollectionTests", "FilePreviewWindowTests", "GhosttyClipboardReadTests",
+    "PairingVisibilityObserverWindowTests", "TerminalFocusBindingSyncTests",
+    # Real browser processes.
+    "CodexBrowserLauncherTests", "DedicatedChromeBackendTests",
+    "DedicatedChromeNavigationTests", "DedicatedChromeViewportTests",
+    # Native daemons, PTYs and attach sockets.
+    "PagedZmxAttachEngineTests", "ZmxAttachEngineTests", "ZmxClientRestoreIntegrationTests",
+    "ZmxNativeHostManagedIntegrationTests", "ZmxResizePropagationTests",
+    "ZmxSurvivalIntegrationTests", "WebServerIntegrationTests",
+    # Port reuse, listener collisions and host socket inspection.
+    "DarwinLibprocSocketScannerTests", "PortScanObserverTrackerTests",
+    "WebServerAsyncLifecycleTests", "WebServerPortInUseTests", "WebServerTerminationTests",
+    "RunnerTailcatLinkTests", "TailcatHostIntegrationTests", "TailcatIntegrationTests",
+}
+
+
+class MacBatch(NamedTuple):
+    pattern: str
+    modules: tuple[str, ...]
+    isolated: bool
 
 
 def mac_filters(test_ids, batch_size=20):
-    suites = set()
-    modules = set()
+    return [batch.pattern for batch in mac_batches(test_ids, batch_size)]
+
+
+def mac_batches(test_ids, batch_size=20):
+    suites = defaultdict(set)
     for identifier in test_ids:
         module, separator, name = identifier.partition(".")
         if not separator or not re.fullmatch(r"\w+", module) or not name:
             raise ValueError(f"Invalid discovered test identifier: {identifier!r}")
         if module != "OwnershipModelTests":
-            modules.add(module)
-            suites.add(name.split("/", 1)[0])
+            suites[name.split("/", 1)[0]].add(module)
     if not suites:
         raise ValueError("No non-ownership tests were discovered")
-    names = sorted(suites - MAC_ISOLATED_SUITES)
-    batches = [names[i:i + batch_size] for i in range(0, len(names), batch_size)]
-    batches.extend([name] for name in sorted(suites & MAC_ISOLATED_SUITES))
-    # SwiftPM lists module-qualified names; Swift Testing can match names with
-    # the module removed. Anchor both forms, including the suite boundary.
-    # Group globally so a suite shared by modules is selected only once.
-    module_prefix = "|".join(re.escape(n) for n in sorted(modules))
-    patterns = ["^(?:(?:" + module_prefix + r")\.)?(" +
-                "|".join(re.escape(n) for n in batch) + r")(/|$)"
-                for batch in batches]
-    compiled = [re.compile(pattern) for pattern in patterns]
+
+    # Pack by bundle to avoid starting many helpers for a single filter.
+    # Keep shared suite names together even on legacy aggregate builds.
+    groups = defaultdict(list)
+    isolated = []
+    for name in sorted(suites):
+        modules = tuple(sorted(suites[name]))
+        if name in MAC_ISOLATED_SUITES:
+            isolated.append((modules, [name]))
+        else:
+            groups[modules].append(name)
+    regular = [(modules, names[i:i + batch_size]) for modules, names in groups.items()
+               for i in range(0, len(names), batch_size)]
+    batches = []
+    for modules, names in regular + isolated:
+        # Swift Testing can match names with the module removed.
+        pattern = ("^(?:(?:" + "|".join(map(re.escape, modules)) + r")\.)?(" +
+                   "|".join(map(re.escape, names)) + r")(/|$)")
+        batches.append(MacBatch(pattern, modules, names[0] in MAC_ISOLATED_SUITES))
+    compiled = [re.compile(batch.pattern) for batch in batches]
     for identifier in test_ids:
         expected = 0 if identifier.startswith("OwnershipModelTests.") else 1
         for spelling in (identifier, identifier.split(".", 1)[1]):
             if sum(bool(pattern.search(spelling)) for pattern in compiled) != expected:
                 raise ValueError(f"Ambiguous test selection: {identifier}")
-    return patterns
+    return batches
 
 
 def verify_swift_results(test_ids, result_paths, *, include_ownership=False):

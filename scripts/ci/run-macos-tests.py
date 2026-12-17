@@ -6,11 +6,13 @@ from pathlib import Path
 import re
 import select
 import signal
+import shutil
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 
-from test_plan import mac_filters, verify_swift_results, verify_xctest_results
+from test_plan import mac_batches, verify_swift_results, verify_xctest_results
 
 
 def swift_testing_runners(test_ids):
@@ -41,8 +43,8 @@ def swift_testing_runners(test_ids):
                        ("DYLD_LIBRARY_PATH", (products, platform / "Developer/usr/lib"))):
         value = ":".join(filter(None, (os.environ.get(key), *(str(path) for path in paths))))
         environment[key] = value
-    # /usr/bin/script strips inherited DYLD_* under SIP. Set these in its
-    # child, after creating the PTY, as SwiftPM does before starting the helper.
+    # Set DYLD_* in the launcher immediately before starting the helper.
+    # The helper always gets SwiftPM's closed stdin pipe and captured output.
     return {module: [sys.executable, str(Path(__file__).resolve()), "--swift-testing-batch", json.dumps(environment),
                      str(helper), "--test-bundle-path", str(binary), "--testing-library", "swift-testing"]
             for module, binary in binaries.items()}
@@ -129,13 +131,71 @@ def run_swift_testing_batch(command, environment, *, timeout_seconds=180):
         os.set_blocking(output_fd, output_was_blocking)
 
 
+class SwiftBatch(NamedTuple):
+    name: str
+    command: list[str]
+    isolated: bool
+
+
+def run_batches(jobs, evidence, max_workers=4):
+    """Supervise launchers directly so cancellation reaches every helper."""
+    running = {}
+    index = 0
+    stopping = 0
+
+    def stop(signum, _frame):
+        # Do not interrupt Popen before its child is registered for cleanup.
+        nonlocal stopping
+        stopping = signum
+
+    previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        while index < len(jobs) or running:
+            if stopping:
+                raise SystemExit(128 + stopping)
+            while index < len(jobs) and len(running) < max_workers and not stopping:
+                job = jobs[index]
+                if running and (job.isolated or any(active.isolated for active in running.values())):
+                    break
+                print(f"Starting {job.name} ({index + 1}/{len(jobs)})", flush=True)
+                with (evidence / f"{job.name}.log").open("wb") as log:
+                    process = subprocess.Popen(job.command, stdin=subprocess.DEVNULL,
+                                               stdout=log, stderr=subprocess.STDOUT)
+                running[process] = job
+                index += 1
+            for process, job in list(running.items()):
+                status = process.poll()
+                if status is None:
+                    continue
+                del running[process]
+                print(f"::group::Swift Testing {job.name} (exit {status})", flush=True)
+                with (evidence / f"{job.name}.log").open("rb") as log:
+                    shutil.copyfileobj(log, sys.stdout.buffer)
+                print("\n::endgroup::", flush=True)
+                if status:
+                    raise subprocess.CalledProcessError(status, job.command)
+                break
+            else:
+                time.sleep(0.05)
+        if stopping:
+            raise SystemExit(128 + stopping)
+    finally:
+        # Each launcher's SIGTERM handler kills its own helper process group.
+        for process in running:
+            process.terminate()
+        for process in running:
+            process.wait()
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
 def main():
     swift = ["swift", "test", "-Xcc", os.environ["GRAFTTY_RENDERER_CONTEXT"], "--skip-build"]
     inventory = subprocess.check_output(
         ["swift", "test", "list", "-Xcc", os.environ["GRAFTTY_RENDERER_CONTEXT"],
          "--skip-build", "--disable-xctest"], text=True).splitlines()
     inventory = [line.strip() for line in inventory if line.strip()]
-    filters = mac_filters(inventory)
+    batches = mac_batches(inventory)
     xctest_inventory = subprocess.check_output(
         ["swift", "test", "list", "-Xcc", os.environ["GRAFTTY_RENDERER_CONTEXT"],
          "--skip-build", "--disable-swift-testing"], text=True).splitlines()
@@ -145,29 +205,26 @@ def main():
     evidence = Path(".ci-results/macos")
     evidence.mkdir(parents=True, exist_ok=True)
     (evidence / "test-plan.json").write_text(json.dumps(
-        {"discoveredSwiftTests": inventory, "swiftFilters": filters,
+        {"discoveredSwiftTests": inventory, "swiftFilters": [batch.pattern for batch in batches],
          "discoveredXCTests": xctest_inventory, "xctestTargets": targets}, indent=2) + "\n")
     testing_runners = swift_testing_runners(inventory)
     result_paths = []
+    jobs = []
+    for index, batch in enumerate(batches, 1):
+        for module in (batch.modules if None not in testing_runners else [None]):
+            name = f"swift-{index}" + (f"-{module}" if module is not None else "")
+            result = evidence / f"{name}.xml"
+            result.unlink(missing_ok=True)
+            attachments = evidence / "attachments" / name
+            attachments.mkdir(parents=True, exist_ok=True)
+            command = [*testing_runners[module], "--no-parallel", "--filter", batch.pattern,
+                       "--attachments-path", str(attachments), "--xunit-output", str(result)]
+            jobs.append(SwiftBatch(name, command, batch.isolated))
+            result_paths.append(result)
+    run_batches(jobs, evidence)
+    verified = verify_swift_results(inventory, result_paths)
+    (evidence / "verified-swift-tests.json").write_text(json.dumps(verified, indent=2) + "\n")
     with open(os.devnull) as stdin:
-        for index, pattern in enumerate(filters, 1):
-            print(f"::group::Swift Testing batch {index}/{len(filters)}", flush=True)
-            for module, command in testing_runners.items():
-                if module is not None and not any(identifier.startswith(module + ".") and re.search(pattern, identifier)
-                                                  for identifier in inventory):
-                    continue
-                name = f"swift-{index}" + (f"-{module}" if module is not None else "")
-                result = evidence / f"{name}.xml"
-                attachments = evidence / "attachments" / name
-                attachments.mkdir(parents=True, exist_ok=True)
-                subprocess.run(["/usr/bin/script", "-q", str(evidence / f"{name}.log"), *command,
-                                "--no-parallel", "--filter", pattern,
-                                "--attachments-path", str(attachments),
-                                "--xunit-output", str(result)], stdin=stdin, check=True)
-                result_paths.append(result)
-            print("::endgroup::", flush=True)
-        verified = verify_swift_results(inventory, result_paths)
-        (evidence / "verified-swift-tests.json").write_text(json.dumps(verified, indent=2) + "\n")
         for target in targets:
             print(f"::group::XCTest {target}", flush=True)
             subprocess.run(["/usr/bin/script", "-q", str(evidence / f"xctest-{target}.log"), *swift,
