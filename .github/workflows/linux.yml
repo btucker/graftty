@@ -109,7 +109,9 @@ jobs:
           python3 scripts/linux/test-install-runner.py
           # Opt in only isolated unit suites. The complement includes all new
           # suites, shared process state, and port-binding integration tests.
-          units='^([^.]+\.)?(WatchActivityTests|WatchConnectionAccessTests|WatchDirectTests|WatchInboxTests|WatchTerminalTests|WindowsTerminalLaunchTests|MultiHostWireTests|PaneSplitDirectionWireTests|RemoteOpenWireTests|RepoInfoWireTests|WireCompressionTests|WorktreePanesWireFixtureTests|WorktreePortWireTests)(/|$)'
+          units='^([^.]+\.)?(Watch(Activity|ConnectionAccess|Inbox|Terminal)Tests|WindowsTerminalLaunchTests'
+          units+='|(MultiHost|PaneSplitDirection|RemoteOpen|RepoInfo|WorktreePort)WireTests|WireCompressionTests|WorktreePanesWireFixtureTests'
+          units+='|IOSTestShardRunnerTests|LinuxHostMaintenanceTests)(/|$)'
           swift test --parallel --filter "$units"
           swift test --skip-build --no-parallel --skip "$units"
           wait "$zmx_pid"
@@ -122,15 +124,17 @@ jobs:
       - name: Build archive
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
-          GRAFTTY_LINUX_ZMX: ${{ runner.temp }}/zmx
         run: |
           version="${REQUESTED_VERSION#v}"
           if [ -z "$version" ]; then version="ci-${GITHUB_SHA:0:12}"; fi
-          scripts/linux/package.sh "$version" "$GITHUB_WORKSPACE/dist"
+          GRAFTTY_LINUX_ZMX="$RUNNER_TEMP/zmx" scripts/linux/package.sh "$version" "$GITHUB_WORKSPACE/dist"
           # Reuse this job's debug tests after the release build. Only this
           # check needs the real archive. The other packaging tests ran above.
           GRAFTTY_LINUX_ARCHIVE="$GITHUB_WORKSPACE/dist/graftty-linux-$version-${{ matrix.arch }}.tar.gz" \
-            swift test --skip-build --no-parallel --filter LinuxHostPackagingTests/archiveContainsPortableRuntime
+            swift test --skip-build --no-parallel --filter LinuxHostPackagingTests/archiveContainsPortableRuntime \
+            2>&1 | tee "$RUNNER_TEMP/archive-test.log"
+          # SwiftPM can exit successfully when a filter matches no tests.
+          grep -Fq 'Test run with 1 test in 1 suite passed' "$RUNNER_TEMP/archive-test.log"
       - uses: actions/upload-artifact@v4
         with:
           name: graftty-linux-${{ matrix.arch }}
