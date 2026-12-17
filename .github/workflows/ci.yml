@@ -347,6 +347,10 @@ jobs:
     # that skip does not propagate past a successful native-deps job.
     if: ${{ !cancelled() && needs.native-deps.result == 'success' }}
     runs-on: xcode-27
+    env:
+      # The December image defaults to 27.1 but ships only 27.0 and 27.2
+      # iPhone runtimes. Use the matching SDK for build, launch and retries.
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     # Allow extra time to build the native libraries on a cold runner.
     timeout-minutes: ${{ needs.native-deps.outputs.artifact-available == 'true' && 70 || 120 }}
     strategy:
@@ -397,7 +401,8 @@ jobs:
             ios-build-v5-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.swift', 'Package.resolved', 'Apps/GrafttyMobile/project.yml', '.deps/*.key') }}-
 
       - name: Build GrafttyMobile for testing (iOS Simulator SDK)
-        timeout-minutes: 10
+        # A change of Xcode invalidates the compiled build cache.
+        timeout-minutes: ${{ steps.ios-build-cache.outputs.cache-matched-key && 10 || 15 }}
         # Let xcodebuild apply the default simulator ad-hoc signature
         # (with application-identifier entitlement) — CODE_SIGN_IDENTITY=-
         # in project.yml handles signing. Without a real signature the
@@ -406,7 +411,7 @@ jobs:
         # makes the embedded watch app link iOS package objects.
         run: |
           # shellcheck disable=SC2016 # Xcode expands $(inherited).
-          xcodebuild \
+          xcodebuild -quiet \
             -project Apps/GrafttyMobile/GrafttyMobile.xcodeproj \
             -scheme GrafttyMobile \
             -configuration Debug \
@@ -447,9 +452,23 @@ jobs:
           export TEST_ARGUMENTS
           scripts/run-ios-test-shard.sh
 
+      - name: Upload iOS failure logs
+        # A cancelled xcodebuild can leave a large, unfinished result bundle.
+        # Save the per-attempt transcripts independently before traversing it.
+        if: failure() || cancelled()
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-logs-${{ matrix.shard }}
+          path: .ci-results/ios/run.*/*.log
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload iOS test results
         # Preserve evidence before asking a potentially stalled simulator to exit.
         if: always()
+        timeout-minutes: 6
         uses: actions/upload-artifact@v4
         with:
           name: ios-tests-${{ matrix.shard }}
