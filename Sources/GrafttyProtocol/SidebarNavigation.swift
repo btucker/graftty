@@ -347,6 +347,9 @@ public struct SidebarWorktreeMetadata: Codable, Sendable, Hashable {
     public var drawingRevision: String?
     /// True when the user picked the emoji, which then outranks a drawing.
     public var emojiChosenByUser: Bool?
+    public var queue: WorktreeQueue?
+    /// The main checkout carries deletion records for its own repository.
+    public var deletedWorktrees: [DeletedWorktree]?
     /// Nil for hosts that predate the temporary / pinned distinction.
     public var isPinned: Bool?
     /// Latest activity, seconds since the reference date, so clients can merge
@@ -660,7 +663,8 @@ public enum SidebarProjection {
         }
     }
     public static func activity(_ worktrees: [WorktreePanes]) -> [SidebarActivityItem] {
-        worktrees.flatMap { wt in
+        worktrees.flatMap { wt -> [SidebarActivityItem] in
+            guard wt.sidebar?.queue == nil else { return [] }
             let projectID = projectID(wt)
             let stable = wt.sidebar?.id ?? "\(projectID):\(wt.path)"
             var items: [SidebarActivityItem] = []

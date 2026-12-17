@@ -1172,6 +1172,18 @@ public struct WorktreeListContent: View {
                                             .modifier(mobileUnpinTarget(projectID: projectID, section: .recent, insertionIndex: 0))
                                         mobileTemporarySectionRows(sections.recent, section: .recent, projectID: projectID, projection: projection)
                                     }
+                                    WorktreeQueueSections(sections: sections, color: sectionTitleColor) { item in
+                                        worktreeRow(item, projection: projection)
+                                    } branches: { parent in
+                                        await unmountedBranches(on: parent.row)
+                                    } restore: { parent, name, branch in
+                                        guard let repositoryID = parent.row.repositoryID else { return }
+                                        var agent = WorktreeAgentConfiguration()
+                                        agent.launchAgent = false
+                                        sendQueueRequest(.create(repositoryID: repositoryID, worktreeName: name,
+                                                                 branchName: branch, existingSource: .local,
+                                                                 launchDefaultAgent: false, agent: agent), for: parent.row)
+                                    }
                                     ForEach(merged.offlineHosts(for: projectID), id: \.self) { host in
                                         Text("\(host) is offline").font(.caption).italic().foregroundStyle(.secondary)
                                             .listRowSeparator(.hidden).listRowBackground(Color.clear)
@@ -1485,6 +1497,11 @@ public struct WorktreeListContent: View {
             .onTapGesture(perform: open)
             .contextMenu {
                 if !wt.state.isInFlight {
+                    if row.availability == .reachable, !wt.isMainCheckout, wt.state.hasOnDiskWorktree {
+                        ForEach(WorktreeQueueAction.menu(for: wt.sidebar?.queue), id: \.self) { action in
+                            Button(action.title) { changeQueue(action, for: wt) }
+                        }
+                    }
                     MobileWorktreeRowMenu(context: context, onReport: { showReport(wt) }, onDismiss: { dismissRequest(wt) },
                                           onRename: row.availability == .reachable ? { rename(wt) } : nil,
                                           moveTargets: moveTargets(for: wt, in: merged))
@@ -1589,6 +1606,7 @@ public struct WorktreeListContent: View {
             onRemove: { requestDelete(wt, action: .delete, hasRemoveButton: true) },
             removeConfirmation: deleteConfirmation(wt, anchor: .removeButton),
             onRename: row.availability == .reachable ? { rename(wt) } : nil,
+            onQueueChange: row.availability == .reachable ? { changeQueue($0, for: wt) } : nil,
             moveTargets: moveTargets(for: wt, in: merged),
             onDismissRequest: { dismissRequest(wt) },
             onSelectAgent: { logo in
@@ -1651,6 +1669,37 @@ public struct WorktreeListContent: View {
             }
         }
         .listRowBackground(isSidebar ? Color.clear : nil)
+    }
+
+    private func unmountedBranches(on row: WorktreePanes) async -> [String]? {
+        guard let route = route(for: row),
+              let response = try? await RelayedWorktreeManagementClient.send(.listRepositories, using: route.provider),
+              case .repositories(let repos) = response else { return nil }
+        return repos.first { $0.id == row.repositoryID }?.branches.filter {
+            $0.source == .local && $0.mountedWorktreeID == nil
+        }.map(\.name)
+    }
+
+    private func changeQueue(_ action: WorktreeQueueAction, for worktree: WorktreePanes) {
+        guard let repositoryID = worktree.repositoryID else { return }
+        sendQueueRequest(.setWorktreeQueue(repositoryID: repositoryID, worktreeID: worktree.path, action: action), for: worktree)
+    }
+
+    private func sendQueueRequest(_ request: WorktreeManagementRequest, for worktree: WorktreePanes) {
+        guard let route = route(for: worktree) else {
+            showErrorToast("The owning host isn't connected.")
+            return
+        }
+        Task {
+            do {
+                switch try await RelayedWorktreeManagementClient.send(request, using: route.provider) {
+                case .created, .ok: break
+                case .error(_, let message, _, _): showErrorToast(message)
+                default: showErrorToast("Unexpected response from the owning host.")
+                }
+                await feed.refresh()
+            } catch { showErrorToast(error.localizedDescription) }
+        }
     }
 
     private func beginSelectingWorktree(_ worktree: WorktreePanes) {
