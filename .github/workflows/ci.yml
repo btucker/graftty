@@ -347,6 +347,10 @@ jobs:
     # that skip does not propagate past a successful native-deps job.
     if: ${{ !cancelled() && needs.native-deps.result == 'success' }}
     runs-on: xcode-27
+    env:
+      # The default 27.1 runtime only supports iPhone Duo. Keep the iPhone 17
+      # simulator and SDK on the same version for both the build and test steps.
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     # Allow extra time to build the native libraries on a cold runner.
     timeout-minutes: ${{ needs.native-deps.outputs.artifact-available == 'true' && 70 || 120 }}
     strategy:
@@ -397,7 +401,8 @@ jobs:
             ios-build-v5-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.swift', 'Package.resolved', 'Apps/GrafttyMobile/project.yml', '.deps/*.key') }}-
 
       - name: Build GrafttyMobile for testing (iOS Simulator SDK)
-        timeout-minutes: 10
+        # A new Xcode version starts without a matching DerivedData cache.
+        timeout-minutes: ${{ steps.ios-build-cache.outputs.cache-matched-key && 10 || 15 }}
         # Let xcodebuild apply the default simulator ad-hoc signature
         # (with application-identifier entitlement) — CODE_SIGN_IDENTITY=-
         # in project.yml handles signing. Without a real signature the
