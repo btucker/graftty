@@ -399,8 +399,7 @@ public final class RemoteConnectionCoordinator {
         let connection = liveConnections.byHost.removeValue(forKey: host.id)
         if persistResumeSeed, let panesStore, let deviceID = host.remoteDeviceID, let seed = await panesStore.currentResumeSeed {
             recordResumeSeed(seed, for: deviceID)
-            let cache = snapshotCache
-            Task.detached(priority: .utility) { try? cache.saveResumeState(seed, for: deviceID) }
+            snapshotCache.enqueueSaveResumeState(seed, for: deviceID)
         }
         notifyDirectDeviceIDsChanged()
         await panesStore?.unsubscribe()
@@ -462,8 +461,7 @@ public final class RemoteConnectionCoordinator {
         for (hostID, store) in teardown.stores {
             if let deviceID = hostDeviceIDs[hostID], let seed = await store.currentResumeSeed {
                 recordResumeSeed(seed, for: deviceID)
-                let cache = snapshotCache
-                Task.detached(priority: .utility) { try? cache.saveResumeState(seed, for: deviceID) }
+                snapshotCache.enqueueSaveResumeState(seed, for: deviceID)
             }
             await store.unsubscribe()
         }

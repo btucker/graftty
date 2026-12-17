@@ -20,10 +20,14 @@ enum OriginMetadataInspector {
     /// materialized on disk.
     private static let maxPointerFileBytes: Int64 = 4096
 
-    /// Upper bound on entries scanned under `refs/remotes/origin` or
-    /// `logs/refs/remotes/origin`. Larger repositories fail open (return `nil`)
-    /// rather than suppressing watcher notifications or stalling I/O.
-    private static let maxEnumeratedEntries = 4096
+    /// Tighter upper bound on loose ref entries scanned under
+    /// `refs/remotes/origin`. Repositories with more loose origin refs fail
+    /// open (`nil`) rather than burning thousands of `fstatat`/`getdirentries`
+    /// syscalls just to deduplicate a watcher notification.
+    static let defaultMaxEnumeratedEntries = 512
+
+    private static let zeroByte: [UInt8] = [0]
+    private static let oneByte: [UInt8] = [1]
 
     /// Dedicated utility queue for recursive origin-ref metadata scans so they
     /// never block `@MainActor` or contend with `OffMainIO`'s serial inbox queue.
@@ -88,39 +92,57 @@ enum OriginMetadataInspector {
     }
 
     /// Compact 32-byte digest of a repository's on-disk `origin` remote-tracking
-    /// refs and reflogs. Used to recognize delayed watcher events (macOS FSEvents
-    /// or Linux metadata polling) caused by Graftty's own `performRepoFetch`,
-    /// while ensuring any ref update after fetch (including during an in-flight
-    /// stats compute) produces a different digest and runs a trailing refresh.
+    /// refs (`refs/remotes/origin`, `packed-refs`, and `reftable/tables.list`).
+    /// Used to recognize delayed watcher events (macOS FSEvents or Linux
+    /// metadata polling) caused by Graftty's own `performRepoFetch`, while
+    /// ensuring any ref update after fetch (including during an in-flight stats
+    /// compute) produces a different digest and runs a trailing refresh.
+    ///
+    /// Deliberately skips `logs/refs/remotes/origin`: every remote-tracking ref
+    /// change updates either a loose ref under `refs/remotes/origin`,
+    /// `packed-refs`, or `reftable/tables.list`, so walking the parallel reflog
+    /// tree only doubled directory/stat syscalls.
     struct OriginRefStateFingerprint: Equatable, Sendable {
         let digest: Data
 
-        static func captureOffMain(repoPath: String) async -> Self? {
+        static func captureOffMain(
+            repoPath: String,
+            maxEnumeratedEntries: Int = OriginMetadataInspector.defaultMaxEnumeratedEntries
+        ) async -> Self? {
             await withCheckedContinuation { continuation in
                 ioQueue.async {
-                    continuation.resume(returning: capture(repoPath: repoPath))
+                    continuation.resume(returning: capture(repoPath: repoPath, maxEnumeratedEntries: maxEnumeratedEntries))
                 }
             }
         }
 
-        static func capture(repoPath: String) -> Self? {
+        static func capture(
+            repoPath: String,
+            maxEnumeratedEntries: Int = OriginMetadataInspector.defaultMaxEnumeratedEntries
+        ) -> Self? {
             guard let commonDir = GitdirResolver.resolveCommonGitDirectory(repoPath: repoPath) else {
                 return nil
             }
             let originRefsDir = commonDir + "/refs/remotes/origin"
-            let originLogsDir = commonDir + "/logs/refs/remotes/origin"
-            guard let refs = enumerateSignatures(under: originRefsDir),
-                  let logs = enumerateSignatures(under: originLogsDir) else {
+            guard let refs = enumerateSignatures(under: originRefsDir, maxEntries: maxEnumeratedEntries) else {
                 return nil
             }
-            let (headSignature, headContents) = statAndReadSmallFile(path: originRefsDir + "/HEAD")
+            let headEntry = refs.first { $0.relativePath == "HEAD" }
+            let headSignature: TeamFileSignature?
+            let headContents: String?
+            if let headEntry {
+                headSignature = headEntry.signature
+                headContents = readSmallFileIfMaterialized(path: originRefsDir + "/HEAD")
+            } else {
+                headSignature = nil
+                headContents = nil
+            }
             var hasher = SHA256()
             updateHash(&hasher, tag: "packed", signature: TeamFileSignature(path: commonDir + "/packed-refs"))
             updateHash(&hasher, tag: "reftable", signature: TeamFileSignature(path: commonDir + "/reftable/tables.list"))
             updateHash(&hasher, tag: "headSig", signature: headSignature)
             updateHash(&hasher, tag: "headBody", string: headContents)
             updateHash(&hasher, tag: "refs", entries: refs)
-            updateHash(&hasher, tag: "logs", entries: logs)
             return Self(digest: Data(hasher.finalize()))
         }
     }
@@ -172,55 +194,104 @@ enum OriginMetadataInspector {
         return (signature, contents)
     }
 
-    /// Bounded POSIX directory walk that never descends into iCloud `SF_DATALESS`
-    /// directories and fails open (`nil`) on any non-`ENOENT` error, transient
-    /// `.lock` file, or entry-count overflow.
-    private static func enumerateSignatures(under directory: String) -> [Entry]? {
+    private static func readSmallFileIfMaterialized(path: String) -> String? {
+        var st = stat()
+        guard stat(path, &st) == 0,
+              MaterializedFilesystemEntry.isRegularFile(st),
+              Int64(st.st_size) <= maxPointerFileBytes else {
+            return nil
+        }
+        return try? String(contentsOfFile: path, encoding: .utf8)
+    }
+
+    /// Bounded POSIX directory walk using `dirfd` + `fstatat` + `openat` + `d_type`
+    /// that never descends into iCloud `SF_DATALESS` directories and fails open
+    /// (`nil`) on any non-`ENOENT` error, transient `.lock` file, or entry-count
+    /// overflow.
+    private static func enumerateSignatures(under directory: String, maxEntries: Int) -> [Entry]? {
         var dirStat = stat()
-        if stat(directory, &dirStat) != 0 {
+        if lstat(directory, &dirStat) != 0 {
             return (errno == ENOENT || errno == ENOTDIR) ? [] : nil
         }
+        if (dirStat.st_mode & S_IFMT) == S_IFLNK {
+            if stat(directory, &dirStat) != 0 {
+                return (errno == ENOENT || errno == ENOTDIR) ? [] : nil
+            }
+        }
+        // Check SF_DATALESS before open(2) so we never trigger iCloud materialization.
         guard MaterializedFilesystemEntry.isDirectory(dirStat) else {
             return nil
         }
+        let rootFD = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard rootFD >= 0 else {
+            return (errno == ENOENT || errno == ENOTDIR) ? [] : nil
+        }
         var entries: [Entry] = []
-        guard walkDirectory(basePath: directory, relativePrefix: "", into: &entries) else {
+        guard walkDirectory(dirFD: rootFD, relativePrefix: "", maxEntries: maxEntries, into: &entries) else {
             return nil
         }
         entries.sort { $0.relativePath < $1.relativePath }
         return entries
     }
 
+    /// Takes ownership of `dirFD` and closes it before returning.
     private static func walkDirectory(
-        basePath: String,
+        dirFD: Int32,
         relativePrefix: String,
+        maxEntries: Int,
         into entries: inout [Entry]
     ) -> Bool {
-        guard let dir = opendir(basePath) else { return false }
+        guard let dir = fdopendir(dirFD) else {
+            close(dirFD)
+            return false
+        }
         defer { closedir(dir) }
+
+        let parentFD = dirfd(dir)
+        guard let nameOffset = MemoryLayout<dirent>.offset(of: \.d_name) else { return false }
 
         while true {
             errno = 0
             guard let entry = readdir(dir) else {
                 return errno == 0
             }
-            let name = withUnsafeBytes(of: &entry.pointee.d_name) { buffer in
-                String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
+            let namePtr = UnsafeRawPointer(entry).advanced(by: nameOffset).assumingMemoryBound(to: CChar.self)
+            // Skip "." and ".." without allocating a Swift String.
+            if namePtr[0] == 0x2E { // '.'
+                if namePtr[1] == 0 { continue }
+                if namePtr[1] == 0x2E && namePtr[2] == 0 { continue }
             }
-            if name == "." || name == ".." { continue }
-            if entries.count >= maxEnumeratedEntries || name.hasSuffix(".lock") {
+            if entries.count >= maxEntries {
                 return false
             }
-            let fullPath = basePath + "/" + name
-            let relativePath = relativePrefix.isEmpty ? name : relativePrefix + "/" + name
+            let nameLength = strlen(namePtr)
+            if nameLength >= 5 && memcmp(namePtr.advanced(by: nameLength - 5), ".lock", 5) == 0 {
+                return false
+            }
+
             var st = stat()
-            guard stat(fullPath, &st) == 0 else { return false }
+            guard fstatat(parentFD, namePtr, &st, 0) == 0 else { return false }
+            let name = String(cString: namePtr)
+            let relativePath = relativePrefix.isEmpty ? name : relativePrefix + "/" + name
             entries.append(Entry(relativePath: relativePath, signature: TeamFileSignature(st)))
-            if (st.st_mode & S_IFMT) == S_IFDIR {
+
+            let dType = Int32(entry.pointee.d_type)
+            let isDir: Bool
+            if dType == Int32(DT_REG) {
+                isDir = false
+            } else if dType == Int32(DT_DIR) {
+                isDir = true
+            } else {
+                isDir = (st.st_mode & S_IFMT) == S_IFDIR
+            }
+
+            if isDir {
                 // Fail open on dataless subdirectories rather than opening them
                 // and triggering iCloud materialization.
                 guard MaterializedFilesystemEntry.isDirectory(st) else { return false }
-                guard walkDirectory(basePath: fullPath, relativePrefix: relativePath, into: &entries) else {
+                let childFD = openat(parentFD, namePtr, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+                guard childFD >= 0 else { return false }
+                guard walkDirectory(dirFD: childFD, relativePrefix: relativePath, maxEntries: maxEntries, into: &entries) else {
                     return false
                 }
             }
@@ -228,39 +299,46 @@ enum OriginMetadataInspector {
     }
 
     private static func updateHash(_ hasher: inout SHA256, tag: String, string: String?) {
-        hasher.update(data: Data(tag.utf8))
-        hasher.update(data: Data([0]))
+        updateString(&hasher, tag)
+        hasher.update(data: zeroByte)
         if let string {
-            hasher.update(data: Data([1]))
-            hasher.update(data: Data(string.utf8))
+            hasher.update(data: oneByte)
+            updateString(&hasher, string)
         } else {
-            hasher.update(data: Data([0]))
+            hasher.update(data: zeroByte)
         }
-        hasher.update(data: Data([0]))
+        hasher.update(data: zeroByte)
     }
 
     private static func updateHash(_ hasher: inout SHA256, tag: String, signature: TeamFileSignature?) {
-        hasher.update(data: Data(tag.utf8))
-        hasher.update(data: Data([0]))
+        updateString(&hasher, tag)
+        hasher.update(data: zeroByte)
         if let sig = signature {
-            hasher.update(data: Data([1]))
+            hasher.update(data: oneByte)
             updateSignature(&hasher, sig)
         } else {
-            hasher.update(data: Data([0]))
+            hasher.update(data: zeroByte)
         }
-        hasher.update(data: Data([0]))
+        hasher.update(data: zeroByte)
     }
 
     private static func updateHash(_ hasher: inout SHA256, tag: String, entries: [Entry]) {
-        hasher.update(data: Data(tag.utf8))
-        hasher.update(data: Data([0]))
+        updateString(&hasher, tag)
+        hasher.update(data: zeroByte)
         for entry in entries {
-            hasher.update(data: Data(entry.relativePath.utf8))
-            hasher.update(data: Data([0]))
+            updateString(&hasher, entry.relativePath)
+            hasher.update(data: zeroByte)
             updateSignature(&hasher, entry.signature)
-            hasher.update(data: Data([0]))
+            hasher.update(data: zeroByte)
         }
-        hasher.update(data: Data([0]))
+        hasher.update(data: zeroByte)
+    }
+
+    private static func updateString(_ hasher: inout SHA256, _ string: String) {
+        var copy = string
+        copy.withUTF8 { buffer in
+            hasher.update(bufferPointer: UnsafeRawBufferPointer(buffer))
+        }
     }
 
     private static func updateSignature(_ hasher: inout SHA256, _ sig: TeamFileSignature) {

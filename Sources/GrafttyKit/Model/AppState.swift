@@ -407,19 +407,30 @@ public struct AppState: Codable, Sendable, Equatable {
         let file = Self.file(in: directory, createsDirectory: false)
         let cached = historySync?.snapshot()
         var knownSyncedRevisions = cached?.revisions
+        var knownColdRevisions = cached?.coldRevisions
         var historyDirectoryEnsured = cached?.historyDirectoryEnsured ?? false
+        var coldDirectoryEnsured = cached?.coldDirectoryEnsured ?? false
         let saveLocked: () throws -> Void = {
             try self.pendingCorruptBackup?.recoverBeforeSaving(file)
             let histories = WorktreeHistoryStore(in: directory)
-            let manifest = try file.encode(self) { $0.userInfo[WorktreeHistoryStore.key] = histories }
+            let cold = WorktreeColdStore(in: directory)
+            let manifest = try file.encode(self) {
+                $0.userInfo[WorktreeHistoryStore.key] = histories
+                $0.userInfo[WorktreeColdStore.key] = cold
+            }
             do {
                 try histories.stageReferencedFiles(
                     knownSyncedRevisions: knownSyncedRevisions,
                     historyDirectoryEnsured: &historyDirectoryEnsured
                 )
+                try cold.stageReferencedFiles(
+                    knownSyncedRevisions: knownColdRevisions,
+                    directoryEnsured: &coldDirectoryEnsured
+                )
                 try file.write(manifest)
             } catch {
                 histories.discardUnpublishedFiles(manifest: manifest, at: file.fileURL)
+                cold.discardUnpublishedFiles(manifest: manifest, at: file.fileURL)
                 historySync?.invalidate()
                 throw error
             }
@@ -427,11 +438,17 @@ public struct AppState: Codable, Sendable, Equatable {
             // for the next successful save without invalidating this one.
             do {
                 try histories.removeSupersededFiles(knownSyncedRevisions: knownSyncedRevisions)
+                try cold.removeSupersededFiles(knownSyncedRevisions: knownColdRevisions)
                 historySync?.recordSuccess(
                     revisions: histories.referencedRevisions,
+                    coldRevisions: cold.referencedRevisions,
                     historyDirectoryEnsured: historyDirectoryEnsured,
+                    coldDirectoryEnsured: coldDirectoryEnsured,
                     didScan: histories.didScanDirectory,
-                    didFsync: histories.didFsyncDirectory
+                    didFsync: histories.didFsyncDirectory,
+                    didScanCold: cold.didScanDirectory,
+                    didFsyncCold: cold.didFsyncDirectory,
+                    coldEncodedSidecars: cold.encodedSidecarCount
                 )
             } catch {
                 historySync?.invalidate()
@@ -445,11 +462,15 @@ public struct AppState: Codable, Sendable, Equatable {
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
                 historySync?.invalidate()
                 knownSyncedRevisions = nil
+                knownColdRevisions = nil
                 historyDirectoryEnsured = false
+                coldDirectoryEnsured = false
             } catch let error as POSIXError where error.code == .ENOENT {
                 historySync?.invalidate()
                 knownSyncedRevisions = nil
+                knownColdRevisions = nil
                 historyDirectoryEnsured = false
+                coldDirectoryEnsured = false
             }
         }
         try PrivateFile.ensureDirectory(at: directory)
@@ -482,8 +503,12 @@ public struct AppState: Codable, Sendable, Equatable {
 
     private static func decode(in directory: URL, data: Data) throws -> AppState {
         let histories = WorktreeHistoryStore(in: directory)
-        var state = try file(in: directory).decode(data) { $0.userInfo[WorktreeHistoryStore.key] = histories }
-        state.loadError = histories.readError
+        let cold = WorktreeColdStore(in: directory)
+        var state = try file(in: directory).decode(data) {
+            $0.userInfo[WorktreeHistoryStore.key] = histories
+            $0.userInfo[WorktreeColdStore.key] = cold
+        }
+        state.loadError = histories.readError ?? cold.readError
         return state
     }
 

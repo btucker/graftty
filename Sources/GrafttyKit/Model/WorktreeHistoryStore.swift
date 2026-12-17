@@ -52,36 +52,69 @@ final class WorktreeHistorySnapshot: Codable, Sendable, Equatable {
 final class WorktreeHistorySyncCache: @unchecked Sendable {
     private let lock = NSLock()
     private var syncedRevisions: Set<UUID>?
+    private var syncedColdRevisions: Set<UUID>?
     private var stateDirectoryEnsured = false
     private var historyDirectoryEnsured = false
+    private var coldDirectoryEnsured = false
     private var scans = 0
     private var fsyncs = 0
+    private var coldScans = 0
+    private var coldFsyncs = 0
+    private var coldEncodes = 0
 
     var directoryScanCount: Int { lock.withLock { scans } }
     var directoryFsyncCount: Int { lock.withLock { fsyncs } }
+    var coldDirectoryScanCount: Int { lock.withLock { coldScans } }
+    var coldDirectoryFsyncCount: Int { lock.withLock { coldFsyncs } }
+    var coldEncodedSidecarCount: Int { lock.withLock { coldEncodes } }
 
-    func snapshot() -> (revisions: Set<UUID>?, stateDirectoryEnsured: Bool, historyDirectoryEnsured: Bool) {
-        lock.withLock { (syncedRevisions, stateDirectoryEnsured, historyDirectoryEnsured) }
+    func snapshot() -> (
+        revisions: Set<UUID>?,
+        coldRevisions: Set<UUID>?,
+        stateDirectoryEnsured: Bool,
+        historyDirectoryEnsured: Bool,
+        coldDirectoryEnsured: Bool
+    ) {
+        lock.withLock {
+            (syncedRevisions, syncedColdRevisions, stateDirectoryEnsured, historyDirectoryEnsured, coldDirectoryEnsured)
+        }
     }
 
     func recordStateDirectoryEnsured() {
         lock.withLock { stateDirectoryEnsured = true }
     }
 
-    func recordSuccess(revisions: Set<UUID>, historyDirectoryEnsured: Bool, didScan: Bool, didFsync: Bool) {
+    func recordSuccess(
+        revisions: Set<UUID>,
+        coldRevisions: Set<UUID>,
+        historyDirectoryEnsured: Bool,
+        coldDirectoryEnsured: Bool,
+        didScan: Bool,
+        didFsync: Bool,
+        didScanCold: Bool,
+        didFsyncCold: Bool,
+        coldEncodedSidecars: Int
+    ) {
         lock.withLock {
             self.syncedRevisions = revisions
+            self.syncedColdRevisions = coldRevisions
             self.historyDirectoryEnsured = historyDirectoryEnsured
+            self.coldDirectoryEnsured = coldDirectoryEnsured
             if didScan { self.scans += 1 }
             if didFsync { self.fsyncs += 1 }
+            if didScanCold { self.coldScans += 1 }
+            if didFsyncCold { self.coldFsyncs += 1 }
+            self.coldEncodes += coldEncodedSidecars
         }
     }
 
     func invalidate() {
         lock.withLock {
             syncedRevisions = nil
+            syncedColdRevisions = nil
             stateDirectoryEnsured = false
             historyDirectoryEnsured = false
+            coldDirectoryEnsured = false
         }
     }
 }
@@ -219,21 +252,33 @@ final class WorktreeHistoryStore {
         for url in stagedFiles { try? FileManager.default.removeItem(at: url) }
     }
 
-    /// A malformed manifest cannot tell us which histories are recoverable.
-    /// Archive its entire directory before a fresh state can prune revisions.
+    /// A malformed manifest cannot tell us which histories or cold sidecars are
+    /// recoverable. Archive both sidecar directories before a fresh state can
+    /// prune revisions.
     func backUpCorruptManifest(_ file: JSONFileStore<AppState>, now: Date) throws {
+        let stateDirectory = file.fileURL.deletingLastPathComponent()
+        let cold = WorktreeColdStore(in: stateDirectory)
         let archive = directory.appendingPathExtension("corrupt.\(Int(now.timeIntervalSince1970 * 1000))")
         let manager = FileManager.default
+        var archivedHistory = false
         do {
             try manager.moveItem(at: directory, to: archive)
+            archivedHistory = true
         } catch let error as CocoaError where error.code == .fileNoSuchFile {
-            _ = try file.moveAsideCorruptFile(now: now)
-            return
+            // No history directory to archive.
+        }
+        let archivedCold: URL?
+        do {
+            archivedCold = try cold.archiveCorruptDirectory(now: now)
+        } catch {
+            if archivedHistory { try? manager.moveItem(at: archive, to: directory) }
+            throw error
         }
         do {
             _ = try file.moveAsideCorruptFile(now: now)
         } catch {
-            try manager.moveItem(at: archive, to: directory)
+            if let archivedCold { try? cold.restoreArchivedDirectory(from: archivedCold) }
+            if archivedHistory { try? manager.moveItem(at: archive, to: directory) }
             throw error
         }
     }

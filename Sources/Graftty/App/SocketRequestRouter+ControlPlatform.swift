@@ -169,6 +169,7 @@ extension SocketRequestRouter: ControlPlatform {
             if try launcher.listSessions().contains(name) {
                 let result = try ZmxRunner.captureAll(executable: launcher.executable, args: ["kill", "--force", name],
                     env: launcher.subprocessEnv(from: ProcessInfo.processInfo.environment), timeout: 2)
+                launcher.invalidateLiveSessionCache()
                 guard try !launcher.listSessions().contains(name) else {
                     throw NSError(domain: "AgentCleanup", code: 1,
                         userInfo: [NSLocalizedDescriptionKey: "Could not end agent session: \(result.stderr)"])

@@ -160,6 +160,61 @@ struct SubprocessTerminationTests {
         #expect(escalation.seconds == 2)
     }
 
+    @Test("""
+    @spec PERF-1.87: When SpawnedSubprocess reaps an exited child in collectExit(), it shall clear running under its lock before calling waitpid and release the lock across waitpid so concurrent isRunning and signal checks never block while still preventing signals to a reaped PID.
+    """)
+    func collectExitReleasesLockAcrossBlockingWaitpid() async throws {
+        try Self.verifyCollectExitReleasesLockAcrossBlockingWaitpid()
+
+        // Also verify pooled Subprocess.run launches work cleanly with String paths.
+        let output = try await Subprocess.run(SubprocessLaunch(
+            executable: "/bin/sh",
+            arguments: ["-c", "printf ok"],
+            directory: NSTemporaryDirectory(),
+            timeoutLabel: "sh"
+        ))
+        #expect(output.status == 0)
+        #expect(String(decoding: output.stdout, as: UTF8.self) == "ok")
+    }
+
+    private static func verifyCollectExitReleasesLockAcrossBlockingWaitpid() throws {
+        let enteredReap = DispatchSemaphore(value: 0)
+        let releaseReap = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+
+        let process = SpawnedSubprocess(reap: { pid, status, options in
+            enteredReap.signal()
+            _ = releaseReap.wait(timeout: .now() + 5)
+            return waitpid(pid, status, options)
+        })
+        process.executablePath = "/bin/sh"
+        process.arguments = ["-c", "exit 7"]
+        process.terminationHandler = { _ in
+            finished.signal()
+        }
+        try process.run()
+
+        // Wait until collectExit() is parked inside reap().
+        #expect(enteredReap.wait(timeout: .now() + 5) == .success)
+
+        // While reap() is blocked, isRunning and terminate()/killIfRunning() must
+        // return immediately without contending on the process lock.
+        let probeDone = DispatchSemaphore(value: 0)
+        let observedRunning = FlagBox()
+        DispatchQueue.global().async {
+            if process.isRunning { observedRunning.set() }
+            process.terminate()
+            process.killIfRunning()
+            probeDone.signal()
+        }
+        #expect(probeDone.wait(timeout: .now() + 2) == .success, "collectExit must not hold lock across blocking waitpid")
+        #expect(!observedRunning.isSet, "running must already be false before waitpid begins")
+
+        releaseReap.signal()
+        #expect(finished.wait(timeout: .now() + 5) == .success)
+        #expect(try process.reapedStatus() == 7)
+    }
+
     /// Another waiter collects the status first.
     private static let lostStatus: @Sendable (pid_t, UnsafeMutablePointer<Int32>, Int32) -> pid_t = { pid, status, options in
         _ = waitpid(pid, status, options)

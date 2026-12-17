@@ -849,6 +849,7 @@ final class RemoteMacConnectionRegistry {
         missingResumeSeedIDs.remove(deviceID)
         resumeSeedGenerations[deviceID, default: 0] &+= 1
         resumeSeedSavedAt[deviceID] = nil
+        snapshotCache.cancelPendingSaves(for: deviceID)
     }
 
     private func persistResumeSeedIfAvailable(from entry: Entry, forceDisk: Bool) {
@@ -867,7 +868,7 @@ final class RemoteMacConnectionRegistry {
                 || timestamp.timeIntervalSince(self.resumeSeedSavedAt[deviceID] ?? .distantPast) >= 30
             if shouldWriteDisk {
                 self.resumeSeedSavedAt[deviceID] = timestamp
-                Task.detached(priority: .utility) { try? cache.saveResumeState(seed, for: deviceID) }
+                cache.enqueueSaveResumeState(seed, for: deviceID)
             }
         }
     }
@@ -1015,9 +1016,8 @@ final class RemoteMacConnectionRegistry {
             missingResumeSeedIDs.remove(entry.identity.id)
             resumeSeedGenerations[entry.identity.id, default: 0] &+= 1
             let deviceID = entry.identity.id
-            let cache = snapshotCache
             resumeSeedSavedAt[deviceID] = now()
-            Task.detached(priority: .utility) { try? cache.saveResumeState(seed, for: deviceID) }
+            snapshotCache.enqueueSaveResumeState(seed, for: deviceID)
         }
         await entry.paneEnvironment.close()
         await entry.connection.close()

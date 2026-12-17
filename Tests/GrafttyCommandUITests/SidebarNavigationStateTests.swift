@@ -295,4 +295,100 @@ struct SidebarNavigationStateTests {
         }
         #endif
     }
+
+    @Test("""
+    @spec PERF-1.85: When SidebarAttentionStorage persists attention changes asynchronously, it shall serialize background encodes so at most one encode runs at a time and coalesce mutations that arrive while an encode is in flight into a single trailing persist of the newest state.
+    """)
+    func backgroundPersistenceSerializesAndCoalescesInFlightBursts() async throws {
+        let suite = "attention-bg-serialize-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let probe = SerializedEncodeProbe()
+        probe.holdFirstEncode()
+
+        let storage = SidebarAttentionStorage(
+            prefix: "test",
+            defaults: defaults,
+            persistenceDebounce: .milliseconds(10),
+            encodeHook: { probe.recordEncode() }
+        )
+
+        func makeItem(_ index: Int) -> SidebarActivityItem {
+            SidebarActivityItem(
+                id: "item-\(index)",
+                projectID: "p",
+                worktreeID: "wt-\(index)",
+                paneID: nil,
+                projectName: "Project",
+                worktreeName: "Task \(index)",
+                title: "Update \(index)",
+                occurrence: .init(timestamp: Date(timeIntervalSince1970: Double(index)), text: "Update \(index)", source: .agentStop),
+                isBusy: false
+            )
+        }
+
+        // Trigger the first debounced background persist and wait until it is parked mid-encode.
+        storage.openHistory(makeItem(1))
+        await probe.waitUntilStarted(count: 1)
+
+        // While encode #1 is in flight, mutate repeatedly with debounce windows elapsing.
+        // Without serialization, each window would spawn overlapping Task.detached encodes.
+        for index in 2...6 {
+            storage.openHistory(makeItem(index))
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(probe.startedCount == 1, "must not launch concurrent background encodes while one is in flight")
+        #expect(!probe.sawOverlap)
+
+        // Release encode #1; the storage must run exactly one trailing encode for the newest state.
+        probe.releaseFirstEncode()
+        await storage.waitForBackgroundPersistenceForTesting()
+        #expect(probe.startedCount == 2)
+        #expect(!probe.sawOverlap)
+
+        let restored = SidebarAttentionStorage(prefix: "test", defaults: defaults, persistenceDebounce: .zero)
+        #expect(restored.history.entries.first?.id == "item-6")
+        #expect(restored.history.entries.count == 6)
+    }
+}
+
+private final class SerializedEncodeProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var started = 0
+    private var inFlight = 0
+    private var overlapped = false
+    private var firstGate: DispatchSemaphore?
+
+    var startedCount: Int { lock.withLock { started } }
+    var sawOverlap: Bool { lock.withLock { overlapped } }
+
+    func holdFirstEncode() {
+        lock.withLock { firstGate = DispatchSemaphore(value: 0) }
+    }
+
+    func releaseFirstEncode() {
+        lock.withLock {
+            firstGate?.signal()
+            firstGate = nil
+        }
+    }
+
+    func waitUntilStarted(count expected: Int) async {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while lock.withLock({ started < expected }), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
+    func recordEncode() {
+        let gate = lock.withLock { () -> DispatchSemaphore? in
+            started += 1
+            inFlight += 1
+            if inFlight > 1 { overlapped = true }
+            return started == 1 ? firstGate : nil
+        }
+        _ = gate?.wait(timeout: .now() + 2)
+        lock.withLock { inFlight -= 1 }
+    }
 }

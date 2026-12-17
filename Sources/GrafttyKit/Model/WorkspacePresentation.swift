@@ -89,14 +89,21 @@ public extension WorktreeEntry {
     }
 
     mutating func ensureWorkspaceLayout() {
-        if workspaceLayout == nil { workspaceLayout = .preserving(splitTree) }
-        for slot in agents.filter({ $0.launchOperationID != nil && $0.status != .closed }).compactMap(\.paneSlotID) where workspaceLayout?.terminals.contains(slot) == true {
-            workspaceLayout?.remove(slot)
-            workspaceLayout?.addAgent(slot, isAgent: Set(agents.compactMap(\.presentationSlotID)).contains)
+        var layout = workspaceLayout ?? .preserving(splitTree)
+        let currentAgents = agents
+        let retainedSlots = Set(currentAgents.compactMap(\.presentationSlotID))
+        for slot in currentAgents.filter({ $0.launchOperationID != nil && $0.status != .closed }).compactMap(\.paneSlotID) where layout.terminals.contains(slot) {
+            layout.remove(slot)
+            layout.addAgent(slot, isAgent: retainedSlots.contains)
         }
-        workspaceLayout?.reconcile(live: splitTree.allLeaves, agents: Set(agents.compactMap(\.paneSlotID)),
-            retained: Set(agents.compactMap(\.presentationSlotID)),
-            completed: Set(agents.filter { $0.completion != nil || $0.status == .closed }.compactMap(\.presentationSlotID)), preservingSelection: true)
+        layout.reconcile(
+            live: splitTree.allLeaves,
+            agents: Set(currentAgents.compactMap(\.paneSlotID)),
+            retained: retainedSlots,
+            completed: Set(currentAgents.filter { $0.completion != nil || $0.status == .closed }.compactMap(\.presentationSlotID)),
+            preservingSelection: true
+        )
+        workspaceLayout = layout
     }
 }
 
