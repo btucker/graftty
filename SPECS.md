@@ -7232,6 +7232,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.80** When TrustedPeerStore reads an unchanged store file, the application shall serve lookups from a stat(2)-validated in-memory cache without re-reading disk and shall immediately reload when the file changes externally.
 
+**PERF-1.81** When CodexAppServerClient queries sleep activity for an active thread, the application shall query thread/read with includeTurns set to false first and return busy without downloading full turns, falling back to includeTurns set to true only when lightweight checks do not establish activity.
+
+**PERF-1.82** When concurrent Codex activity queries target the same socket path, expected cwd, thread ID, and turn scope, the application shall coalesce them into a single in-flight RPC exchange while keeping distinct targets and scopes isolated.
+
+**PERF-1.83** When sequential Codex activity queries target the same verified Unix socket, the Mac shall reuse the initialized WebSocket connection after re-verifying socket identity and permissions, and shall reconnect transparently if the pooled connection closes.
+
 ## PORTS — PORTS
 
 ### PORTS-1.x
