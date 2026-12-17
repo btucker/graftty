@@ -13,6 +13,11 @@ import WebKit
 @MainActor
 @Suite(.serialized)
 struct HostBrowserProxyTests {
+    // These serialized loopback navigations model one paired host. Let
+    // WebKit reuse its persistent store across origins. Every case still
+    // configures its own tunnel, loads a fresh document and checks the DOM.
+    private static let loopbackHostID = UUID()
+
     @Test("@spec CHROME-4.8: When Local browser preparation finishes before its presenting view has appeared, the application shall defer Safari presentation until that view has appeared.")
     func safariWaitsForPresentationAppearance() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -81,7 +86,7 @@ struct HostBrowserProxyTests {
         let url = URL(string: "http://\(targetHost):32123/")!
         let network = HostBrowserNetwork()
         defer { network.stop() }
-        let configuration = try await network.start(url: url, dataStoreIdentifier: UUID()) { socket, host, port, reply in
+        let configuration = try await network.start(url: url, dataStoreIdentifier: Self.loopbackHostID) { socket, host, port, reply in
             #expect(host == targetHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]")))
             #expect(port == 32123)
             try await Self.servePage("graftty-tunneled-page", socket: socket, reply: reply)
@@ -689,7 +694,7 @@ struct HostBrowserProxyTests {
             window.rootViewController = nil
             previousKeyWindow?.makeKey()
         }
-        view.load(URLRequest(url: url))
+        view.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
         // A fresh CI simulator can take over 30 seconds to start WebContent
         // and GPU processes. Finish immediately on navigation or its failure.
         var wait = MainThreadStallDeadline(.seconds(60))
@@ -769,7 +774,7 @@ struct HostBrowserProxyTests {
         let first = HostBrowserNetwork(), second = HostBrowserNetwork()
         defer { first.stop(); second.stop() }
         let url = URL(string: "http://127.0.0.1:32128/")!
-        let hostID = UUID()
+        let hostID = Self.loopbackHostID
         let configuration = try await first.start(url: url, dataStoreIdentifier: hostID) { socket, _, _, reply in
             try await Self.servePage("surviving-window", socket: socket, reply: reply)
         }
