@@ -286,7 +286,7 @@ struct RemoteBrowserButtonTests {
         try await finishPresentation(in: fixture)
         let reads = fixture.state.reads
         fixture.state.visible = false
-        try await waitUntil("original resource button removed") { !fixture.state.mounted }
+        try await waitUntil("original resource button removed") { fixture.state.renderedHidden }
         fixture.state.visible = true
         try await waitForImages(fixture)
         try await pollAgain(fixture)
@@ -319,7 +319,7 @@ struct RemoteBrowserButtonTests {
         let reads = fixture.state.reads
         try await finishPresentation(in: fixture)
         fixture.state.visible = false
-        try await waitUntil("original resource button removed") { !fixture.state.mounted }
+        try await waitUntil("original resource button removed") { fixture.state.renderedHidden }
         fixture.state.visible = true
         try await waitForImages(fixture)
         try await pollAgain(fixture)
@@ -362,7 +362,7 @@ struct RemoteBrowserButtonTests {
         // Model expiry at the host, then destroy the pane's view state.
         try await pollAgain(fixture, offers: [])
         fixture.state.visible = false
-        try await waitUntil("original resource button removed") { !fixture.state.mounted }
+        try await waitUntil("original resource button removed") { fixture.state.renderedHidden }
         fixture.state.visible = true
         try await waitForImages(fixture)
         #expect(fixture.host.presentedViewController == nil)
@@ -757,7 +757,7 @@ struct RemoteBrowserButtonTests {
         var hasSnapshot = true
         var gate: BiometricGate?
         var visible = true
-        var mounted = false
+        var renderedHidden = false
         let pollingClock = VirtualClock()
         var offerPolls = 0
         var offers: [RemoteOpenOffer] = []
@@ -861,8 +861,6 @@ struct RemoteBrowserButtonTests {
                     .environment(\.biometricGate, state.gate)
                     .environment(\.remoteConnectionCoordinator, coordinator)
                     .environment(\.openWorktreeContext, previewLibrary ? {} : nil)
-                    .onAppear { state.mounted = true }
-                    .onDisappear { state.mounted = false }
                     // Keep the real sheet lifecycle and target/action dispatch,
                     // without waiting for UIKit transition animations.
                     .transaction { $0.disablesAnimations = true }
@@ -874,6 +872,10 @@ struct RemoteBrowserButtonTests {
                         .clipped()
                         .accessibilityElement(children: .contain)
                 } else { button }
+            } else {
+                // A covering sheet can also trigger the button's onDisappear.
+                // Only this branch proves SwiftUI actually removed the button.
+                Color.clear.onAppear { state.renderedHidden = true }
             }
         }
     }
@@ -922,6 +924,8 @@ struct RemoteBrowserButtonTests {
             }
         }
         try await waitUntil("resource dismissal") { fixture.host.presentedViewController == nil }
+        // UIKit clears the controller before SwiftUI delivers onDismiss.
+        try await Task.sleep(for: .milliseconds(50))
     }
     private func pollAgain(_ fixture: ButtonFixture, offers: [RemoteOpenOffer]? = nil, autoPreview: Bool = true) async throws {
         let clock = fixture.state.pollingClock
@@ -935,7 +939,7 @@ struct RemoteBrowserButtonTests {
         }
         clock.advance(by: 3)
         try await waitUntil { fixture.state.offerPolls > previous && clock.hasPendingSleep(for: 3) }
-        guard offers == nil else { return }
+        guard offers?.isEmpty != false else { return }
         // Preserve the original post-poll observation window for negative UI
         // assertions. Only the polling clock advances; UIKit still runs normally.
         try await Task.sleep(for: .milliseconds(200))

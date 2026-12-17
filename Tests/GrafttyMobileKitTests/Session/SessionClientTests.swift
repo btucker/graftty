@@ -2885,6 +2885,16 @@ struct SessionClientTests {
         #expect(!binaryFrames(ws).contains(Data("\u{1b}[1;1R".utf8)))
     }
 
+    private func checkForExtraResizes(clock: VirtualClock, ws: FakeWS) async throws {
+        // Advancing the clock removes due sleepers before their writes run.
+        #expect(!clock.hasPendingSleep(for: SessionClient.ownerResizeQuietWindow))
+        clock.advance(by: SessionClient.ownerResizeQuietWindow * 3)
+        try await expectNever("a second owner resize") {
+            clock.hasPendingSleep(for: SessionClient.ownerResizeQuietWindow) ||
+                envelopes(ws).filter { if case .ownerResize = $0 { return true }; return false }.count > 1
+        }
+    }
+
     @Test("@spec IOS-4.39: While this iOS client owns the display and its viewport changes repeatedly within one quiet window (keyboard animation, rotation), the application shall coalesce those changes and send at most one trailing ownerResize carrying the latest grid, so the remote PTY is not resized once per layout tick.")
     func rapidOwnerViewportChangesCoalesceIntoOneTrailingOwnerResize() async throws {
         let ws = FakeWS()
@@ -2910,9 +2920,7 @@ struct SessionClientTests {
             }
         }
         // Give a further quiet window to prove nothing else trails it.
-        clock.advance(by: SessionClient.ownerResizeQuietWindow * 3)
-        await Task.yield()
-        #expect(!clock.hasPendingSleep(for: SessionClient.ownerResizeQuietWindow))
+        try await checkForExtraResizes(clock: clock, ws: ws)
 
         let resizes = envelopes(ws).filter {
             if case .ownerResize = $0 { return true }
@@ -2955,9 +2963,7 @@ struct SessionClientTests {
         try await waitUntil("scheduled trailing resize") { clock.hasPendingSleep(for: SessionClient.ownerResizeQuietWindow) }
         clock.advance(by: SessionClient.ownerResizeQuietWindow)
         try await waitUntil("the queued input") { !binaryFrames(ws).isEmpty }
-        clock.advance(by: SessionClient.ownerResizeQuietWindow * 3)
-        await Task.yield()
-        #expect(!clock.hasPendingSleep(for: SessionClient.ownerResizeQuietWindow))
+        try await checkForExtraResizes(clock: clock, ws: ws)
 
         let resizes = envelopes(ws).filter {
             if case .ownerResize = $0 { return true }
