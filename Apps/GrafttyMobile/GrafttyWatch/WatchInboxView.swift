@@ -21,10 +21,15 @@ struct WatchInboxView: View {
     }
 
     var body: some View {
-        let activity = WatchActivity(active: scenePhase == .active, dimmed: dimmed, reachable: connection.isReachable)
+        let activity = WatchActivity(active: scenePhase == .active, dimmed: dimmed, reachable: connection.isReachable,
+                                     direct: connection.hasDirectAccess)
         NavigationStack(path: $path) {
             List {
                 if inbox.snapshot.isEnabled {
+                    if connection.prefersDirect {
+                        Label("Direct access · enrolled Macs only", systemImage: "desktopcomputer")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     NavigationLink {
                         WatchTerminalListView(connection: connection)
                     } label: { Label("Terminals", systemImage: "terminal") }
@@ -63,7 +68,7 @@ struct WatchInboxView: View {
                         .font(.footnote).foregroundStyle(.orange)
                 }
                 if let error = inbox.error { Text(error).font(.footnote).foregroundStyle(.orange) }
-                if !connection.isReachable {
+                if !connection.isReachable && !connection.hasDirectAccess {
                     Text("Waiting for iPhone").font(.footnote).foregroundStyle(.secondary)
                 }
                 Button { Task { await connection.refresh() } } label: {

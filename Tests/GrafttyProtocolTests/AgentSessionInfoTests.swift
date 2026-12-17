@@ -3,6 +3,22 @@ import Testing
 @testable import GrafttyProtocol
 
 struct AgentSessionInfoTests {
+    @Test func cloudChatsAreOptionalAndHaveNoTerminal() throws {
+        var row = WorktreePanes(path: "/repo", displayName: "main", repoDisplayName: "Demo",
+            displayBranch: "main", state: .running, isMainCheckout: true, prBadge: nil, stats: nil,
+            attentionText: nil, layout: nil)
+        let legacy = try JSONEncoder().encode(row)
+        #expect(!String(decoding: legacy, as: UTF8.self).contains("cloudSessions"))
+        #expect(try JSONDecoder().decode(WorktreePanes.self, from: legacy).cloudSessions == nil)
+        row.cloudSessions = [CloudSessionInfo(id: "cloud-1", name: "Review", connection: "Engineering",
+                                             memory: ["Team · Read only"])]
+        let decoded = try JSONDecoder().decode(WorktreePanes.self, from: JSONEncoder().encode(row))
+        #expect(decoded.cloudSessions == row.cloudSessions)
+        #expect(decoded.with().cloudSessions == row.cloudSessions)
+        #expect(decoded.agents == nil)
+        #expect(decoded.layout == nil)
+    }
+
     @Test("@spec AGENT-6.106: When publishing agent state, the application shall distinguish provider observation and interrupted outcomes from assignment waiting and viewer disconnection while decoding older metadata.")
     func observationAndOutcomeAreAdditive() throws {
         let legacy = Data(#"{"id":"agent","name":"Review","provider":"codex","status":"waiting"}"#.utf8)

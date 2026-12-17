@@ -6,7 +6,7 @@ import GrafttyTestSupport
 @Suite("OriginMetadataInspector — OriginRefStateFingerprint")
 struct OriginMetadataFingerprintTests {
     @Test("""
-    @spec PERF-1.86: When capturing an OriginRefStateFingerprint, the application shall hash refs/remotes/origin (using nested directory traversal), packed-refs, and reftable metadata without walking logs/refs/remotes/origin, and shall fail open (return nil) on transient .lock files or when loose origin refs exceed the fail-open entry threshold.
+    @spec PERF-1.89: When capturing an OriginRefStateFingerprint, the application shall hash refs/remotes/origin (using nested directory traversal), packed-refs, and reftable metadata without walking logs/refs/remotes/origin, and shall fail open (return nil) on transient .lock files or when loose origin refs exceed the fail-open entry threshold.
     """)
     func capturesNestedRefsSkipsReflogWalkAndFailsOpenOnLocksOrThreshold() throws {
         let root = try makeTempDir(prefix: "graftty-origin-fp")

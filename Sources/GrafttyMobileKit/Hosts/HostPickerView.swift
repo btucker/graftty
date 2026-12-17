@@ -12,6 +12,8 @@ public struct HostPickerView: View {
     @Bindable var store: HostStore
     @State private var showingAdd = false
     @State private var pendingRename: MobileRenameRequest?
+    @State private var enrollingWatch = false
+    @State private var watchStatus: String?
     @State private var forgetError: String?
     @Environment(\.remoteConnectionCoordinator) private var coordinator
     @Environment(\.multiHostFeed) private var feed
@@ -84,7 +86,23 @@ public struct HostPickerView: View {
                             MobileWatchCompanion.shared.setEnabled(enabled)
                             if enabled, let feed { MobileWatchCompanion.shared.update(from: feed) }
                         }))
+                    if watchEnabled {
+                        ForEach(store.hosts.filter { coordinator?.pairedKind(for: $0) == .mac }) { host in
+                            Button("Set up direct access to \(host.label)") {
+                                enrollingWatch = true
+                                Task {
+                                    watchStatus = await MobileWatchCompanion.shared.enroll(host)
+                                    enrollingWatch = false
+                                }
+                            }
+                            .disabled(enrollingWatch)
+                        }
+                        if let watchStatus { Text(watchStatus).font(.footnote) }
+                    }
                 } header: { Text("Apple Watch") } footer: {
+                    if watchEnabled {
+                        Text("For Wi-Fi or cellular access away from iPhone, sign in to a Watch-enabled relay on your Mac or configure a private HTTPS endpoint. Open Graftty on your Watch during setup. If a device is offline when you disable access, revoke the iPhone on the Mac or restart Graftty there.")
+                    }
                     Text("View worktree requests and send replies from your paired watch, including while Graftty is in the background.")
                 }
             }
@@ -184,6 +202,9 @@ public struct HostPickerView: View {
     private func forget(_ host: Host) {
         Task {
             do {
+                if MobileWatchCompanion.shared.removeDirectAccess(host.id) {
+                    await coordinator?.revokeWatchAccess(hostID: host.id)
+                }
                 if let coordinator { try await coordinator.forget(host) }
                 try store.delete(host.id)
                 await MobilePushNotifications.refresh()

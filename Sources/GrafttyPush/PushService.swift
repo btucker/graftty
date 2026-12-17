@@ -31,6 +31,20 @@ public final class PushService: ObservableObject {
         return .init(account: account, enabledAt: enabledAt)
     }
 
+    /// Use the authenticated origin even if the editable URL has changed.
+    public var watchRelayEndpoint: URL? {
+        guard kind == .mac, let enrollment, let url = URL(string: enrollment.url) else { return nil }
+        return url.appendingPathComponent("watch/v1")
+    }
+
+    public func registerWatchRoute(endpoint: URL, address: String, route: String, grant: UUID,
+                                   expires: Date) async throws {
+        guard endpoint == watchRelayEndpoint, let enrollment else { throw PushRelayClient.Failure.invalidCredential }
+        try await enrollment.client().registerWatchRoute(address: address, route: route, grant: grant,
+            expires: expires, deviceToken: enrollment.credential.deviceToken)
+        guard self.enrollment == enrollment else { throw PushRelayClient.Failure.invalidCredential }
+    }
+
     public func phoneDeliveryScope() async -> PushDeliveryScope? {
         // A connected snapshot can win the race with the registration response.
         // Wait for the request so a definite registration rejection keeps local delivery.

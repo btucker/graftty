@@ -297,7 +297,7 @@ struct SidebarNavigationStateTests {
     }
 
     @Test("""
-    @spec PERF-1.85: When SidebarAttentionStorage persists attention changes asynchronously, it shall serialize background encodes so at most one encode runs at a time and coalesce mutations that arrive while an encode is in flight into a single trailing persist of the newest state.
+    @spec PERF-1.88: When SidebarAttentionStorage persists attention changes asynchronously, it shall serialize background encodes so at most one encode runs at a time and coalesce mutations that arrive while an encode is in flight into a single trailing persist of the newest state.
     """)
     func backgroundPersistenceSerializesAndCoalescesInFlightBursts() async throws {
         let suite = "attention-bg-serialize-\(UUID())"

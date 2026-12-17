@@ -46,7 +46,7 @@ struct HostSnapshotCacheTests {
     }
 
     @Test("""
-    @spec PERF-1.82: When HostSnapshotCache persists host snapshots and resume seeds, the application shall encode JSON outside the file lock, reuse encoded WorktreePanes bytes across snapshot and resume writes when unchanged, coalesce rapid per-host background writes, and cancel pending writes when the host is removed.
+    @spec PERF-1.85: When HostSnapshotCache persists host snapshots and resume seeds, the application shall encode JSON outside the file lock, reuse encoded WorktreePanes bytes across snapshot and resume writes when unchanged, coalesce rapid per-host background writes, and cancel pending writes when the host is removed.
     """)
     func reusesEncodedRowsCoalescesBurstsAndIsolatesHostLocks() async throws {
         let cache = try cache()

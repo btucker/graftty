@@ -15,6 +15,40 @@ struct CodexAppServerClientTests {
         #expect(try methods(in: fake.recordedRequests()) == ["initialize", "initialized", "thread/read"])
     }
 
+    @Test("@spec PERF-1.83: When sequential Codex activity queries target the same verified Unix socket, the Mac shall reuse the initialized WebSocket connection after re-verifying socket identity and permissions, and shall reconnect transparently if the pooled connection closes.")
+    func reusesInitializedConnectionAndRevalidatesSecurity() async throws {
+        let fake = try makeFakeServer(threads: [], cwd: "/repo", sleepResponses: [
+            "thread/read": ["result": ["thread": ["id": "exact", "cwd": "/repo", "status": ["type": "active", "activeFlags": []]]]]
+        ])
+        let client = CodexAppServerClient(timeout: 2)
+        let target = CodexAppServerTarget(threadID: "exact", activeTurnID: nil)
+        #expect(await client.turnLiveness(socketPath: fake.socket.path, expectedCWD: "/repo", target: target) == .busy)
+        #expect(await client.turnLiveness(socketPath: fake.socket.path, expectedCWD: "/repo", target: target) == .busy)
+        #expect(try methods(in: fake.recordedRequests()) == ["initialize", "initialized", "thread/read", "thread/read"])
+
+        // Weakening directory permissions must invalidate the pooled connection and fail closed.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.directory.path)
+        #expect(await client.turnLiveness(socketPath: fake.socket.path, expectedCWD: "/repo", target: target) == nil)
+        #expect(try methods(in: fake.recordedRequests()) == ["initialize", "initialized", "thread/read", "thread/read"])
+
+        // When the server closes the first connection after responding, the client must
+        // drop the dead pooled connection and reconnect transparently.
+        let closingFake = try makeFakeServer(
+            threads: [],
+            cwd: "/repo",
+            mode: .closeAfterFirstThreadRead,
+            sleepResponses: [
+                "thread/read": ["result": ["thread": ["id": "exact", "cwd": "/repo", "status": ["type": "idle"]]]]
+            ]
+        )
+        #expect(await client.turnLiveness(socketPath: closingFake.socket.path, expectedCWD: "/repo", target: target) == .idle)
+        #expect(await client.turnLiveness(socketPath: closingFake.socket.path, expectedCWD: "/repo", target: target) == .idle)
+        #expect(try methods(in: closingFake.recordedRequests()) == [
+            "initialize", "initialized", "thread/read",
+            "initialize", "initialized", "thread/read",
+        ])
+    }
+
     @Test("@spec AGENT-6.245: When the application connects to a registered Codex app server, it shall require a user-owned Unix socket in a directory with mode 0700 and verify that the peer has the application's effective user ID.")
     func refusesAnInsecureCodexSocketDirectory() async throws {
         let fake = try makeFakeServer(threads: [], cwd: "/repo")
@@ -65,9 +99,21 @@ struct CodexAppServerClientTests {
         let fake = SleepRPC(responses: sleepResponses())
         #expect(await querySleep(fake) == .unknown)
         let requests = fake.requests
-        #expect(try methods(in: requests) == ["initialize", "initialized", "thread/read", "thread/backgroundTerminals/list", "thread/goal/get", "thread/queue/list"])
+        #expect(try methods(in: requests) == [
+            "initialize",
+            "initialized",
+            "thread/read",
+            "thread/backgroundTerminals/list",
+            "thread/goal/get",
+            "thread/queue/list",
+            "thread/read",
+        ])
         let params = try #require(requests.first?["params"] as? [String: Any])
         #expect((params["capabilities"] as? [String: Any])?["experimentalApi"] as? Bool == true)
+        let firstRead = try #require(requests[2]["params"] as? [String: Any])
+        let fallbackRead = try #require(requests[6]["params"] as? [String: Any])
+        #expect(firstRead["includeTurns"] as? Bool == false)
+        #expect(fallbackRead["includeTurns"] as? Bool == true)
         for request in requests.dropFirst(2) {
             #expect((request["params"] as? [String: Any])?["threadId"] as? String == "exact")
         }
@@ -163,13 +209,16 @@ struct CodexAppServerClientTests {
 
         init(responses: [String: [String: Any]]) { self.responses = responses }
 
-        func request(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
+        func request(_ method: String, _ paramsData: Data) throws -> Data {
+            let params = (try? JSONSerialization.jsonObject(with: paramsData) as? [String: Any]) ?? [:]
             requests.append(["method": method, "params": params])
-            if method == "initialize" { return [:] }
-            guard let result = responses[method]?["result"] as? [String: Any] else {
-                throw URLError(.badServerResponse)
+            if method == "initialize" {
+                return Data("{\"result\":{}}".utf8)
             }
-            return result
+            guard let response = responses[method] else {
+                throw CodexAppServerClientError.jsonRPCError(method: method, message: "unsupported")
+            }
+            return try JSONSerialization.data(withJSONObject: response, options: [.sortedKeys])
         }
 
         func notify(_ method: String) { requests.append(["method": method]) }
@@ -517,6 +566,7 @@ struct CodexAppServerClientTests {
         case normal
         case hangBeforeThreadRead
         case stopReadingAfterThreadRead
+        case closeAfterFirstThreadRead
     }
 
     private final class FakeServer {
@@ -605,49 +655,47 @@ struct CodexAppServerClientTests {
             turnErrorMessage = message
         }
         let loadedListNotification = notificationBeforeLoadedListResponse
-            ? "  write_text('{\"method\":\"thread/updated\",\"params\":{}}')\n"
+            ? "      write_text(connection, '{\"method\":\"thread/updated\",\"params\":{}}')\n"
             : ""
         let writeThreadReadResponse = fragmentThreadReadResponse
             ? "write_fragmented_text"
             : "write_text"
         let afterThreadRead = mode == .stopReadingAfterThreadRead
-            ? "  loop { sleep 1 }\n"
+            ? "      loop { sleep 1 }\n"
             : ""
 
-        let beforeThreadRead = mode == .hangBeforeThreadRead ? "  loop { sleep 1 }\n" : ""
+        let beforeThreadRead = mode == .hangBeforeThreadRead ? "      loop { sleep 1 }\n" : ""
+        let closeAfterFirstThreadRead = mode == .closeAfterFirstThreadRead ? "true" : "false"
         let body = """
         #!/usr/bin/ruby --disable-gems
         require 'json'
         require 'socket'
         listener = UNIXServer.new(ARGV.fetch(0))
-        connection = listener.accept
-        STDIN.reopen(connection)
-        STDOUT.reopen(connection)
-        STDIN.binmode
-        STDOUT.binmode
         File.write('\(shellSingleQuoted(stdin.path))', '')
 
-        def read_exact(count)
-          data = STDIN.read(count)
-          exit 0 if data.nil?
+        def read_exact(io, count)
+          data = io.read(count)
+          return nil if data.nil?
           exit 4 unless data.bytesize == count
           data
         end
 
-        def read_frame
-          first = read_exact(2).bytes
+        def read_frame(io)
+          first_bytes = read_exact(io, 2)
+          return nil if first_bytes.nil?
+          first = first_bytes.bytes
           opcode = first[0] & 0x0f
           length = first[1] & 0x7f
           masked = (first[1] & 0x80) != 0
-          length = read_exact(2).unpack1('n') if length == 126
-          length = read_exact(8).unpack1('Q>') if length == 127
-          mask = masked ? read_exact(4).bytes : nil
-          payload = read_exact(length).bytes
+          length = read_exact(io, 2).unpack1('n') if length == 126
+          length = read_exact(io, 8).unpack1('Q>') if length == 127
+          mask = masked ? read_exact(io, 4).bytes : nil
+          payload = read_exact(io, length).bytes
           payload = payload.each_with_index.map { |byte, index| byte ^ mask[index % 4] } if mask
           [opcode, payload.pack('C*').force_encoding('UTF-8')]
         end
 
-        def write_frame(opcode, bytes, fin)
+        def write_frame(io, opcode, bytes, fin)
           header = [(fin ? 0x80 : 0x00) | opcode]
           if bytes.bytesize < 126
             header << bytes.bytesize
@@ -658,29 +706,22 @@ struct CodexAppServerClientTests {
             header << 127
             header.concat([bytes.bytesize].pack('Q>').bytes)
           end
-          STDOUT.write(header.pack('C*'))
-          STDOUT.write(bytes)
-          STDOUT.flush
+          io.write(header.pack('C*'))
+          io.write(bytes)
+          io.flush
         end
 
-        def write_text(text)
+        def write_text(io, text)
           bytes = text.b
-          write_frame(0x1, bytes, true)
+          write_frame(io, 0x1, bytes, true)
         end
 
-        def write_fragmented_text(text)
+        def write_fragmented_text(io, text)
           bytes = text.b
           split_at = [1, bytes.bytesize / 2].max
-          write_frame(0x1, bytes.byteslice(0, split_at), false)
-          write_frame(0x0, bytes.byteslice(split_at, bytes.bytesize - split_at), true)
+          write_frame(io, 0x1, bytes.byteslice(0, split_at), false)
+          write_frame(io, 0x0, bytes.byteslice(split_at, bytes.bytesize - split_at), true)
         end
-
-        handshake = +''
-        handshake << read_exact(1) until handshake.include?("\\r\\n\\r\\n")
-        File.write('\(shellSingleQuoted(handshake.path))', handshake)
-        exit 3 unless handshake.start_with?('GET ') && handshake.downcase.include?('upgrade: websocket')
-        STDOUT.write("HTTP/1.1 101 Switching Protocols\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\nSec-WebSocket-Accept: test\\r\\n\\r\\n")
-        STDOUT.flush
 
         thread_pages = JSON.parse(<<'GRAFTTY_JSON')
         \(threadPagesJSON)
@@ -700,51 +741,78 @@ struct CodexAppServerClientTests {
         default_cwd = '\(shellSingleQuoted(cwd))'
         turn_response_kind = '\(turnResponseKind)'
         turn_error_message = '\(shellSingleQuoted(turnErrorMessage))'
+        close_after_first_thread_read = \(closeAfterFirstThreadRead)
+        thread_reads_served = 0
 
-        n=0
         loop do
-          opcode, line = read_frame
-          exit 0 if opcode == 8
-          next unless opcode == 1
-          n += 1
-          File.open('\(shellSingleQuoted(stdin.path))', 'a') { |file| file.puts(line) }
-          request = JSON.parse(line)
-          sleep_responses = JSON.parse('\(shellSingleQuoted(sleepResponsesJSON))')
-          if sleep_responses.key?(request['method'])
-            write_text(JSON.generate(sleep_responses.fetch(request['method']).merge('id' => request['id'])))
-            next
+          connection = listener.accept
+          connection.binmode
+          handshake = +''
+          until handshake.include?("\\r\\n\\r\\n")
+            chunk = read_exact(connection, 1)
+            break if chunk.nil?
+            handshake << chunk
           end
-          case request['method']
-          when 'initialize'
-            write_text(JSON.generate({ id: request['id'], result: {} }))
-          when 'thread/loaded/list'
+          next if handshake.empty?
+          File.write('\(shellSingleQuoted(handshake.path))', handshake)
+          exit 3 unless handshake.start_with?('GET ') && handshake.downcase.include?('upgrade: websocket')
+          connection.write("HTTP/1.1 101 Switching Protocols\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\nSec-WebSocket-Accept: test\\r\\n\\r\\n")
+          connection.flush
+
+          loop do
+            frame = read_frame(connection)
+            break if frame.nil?
+            opcode, line = frame
+            break if opcode == 8
+            next unless opcode == 1
+            File.open('\(shellSingleQuoted(stdin.path))', 'a') { |file| file.puts(line) }
+            request = JSON.parse(line)
+            sleep_responses = JSON.parse('\(shellSingleQuoted(sleepResponsesJSON))')
+            if sleep_responses.key?(request['method'])
+              write_text(connection, JSON.generate(sleep_responses.fetch(request['method']).merge('id' => request['id'])))
+              if request['method'] == 'thread/read'
+                thread_reads_served += 1
+                if close_after_first_thread_read && thread_reads_served == 1
+                  connection.close
+                  break
+                end
+              end
+              next
+            end
+            case request['method']
+            when 'initialize'
+              write_text(connection, JSON.generate({ id: request['id'], result: {} }))
+            when 'thread/loaded/list'
         \(loadedListNotification)
-            page_index = request.dig('params', 'cursor').to_i
-            result = { data: thread_pages.fetch(page_index) }
-            result[:nextCursor] = (page_index + 1).to_s if page_index + 1 < thread_pages.length
-            response_id = \(loadedListResponseID) == 2 ? request['id'] : \(loadedListResponseID)
-            write_text(JSON.generate({ id: response_id, result: result }))
-          when 'thread/read'
+              page_index = request.dig('params', 'cursor').to_i
+              result = { data: thread_pages.fetch(page_index) }
+              result[:nextCursor] = (page_index + 1).to_s if page_index + 1 < thread_pages.length
+              response_id = \(loadedListResponseID) == 2 ? request['id'] : \(loadedListResponseID)
+              write_text(connection, JSON.generate({ id: response_id, result: result }))
+            when 'thread/read'
         \(beforeThreadRead)
-            thread_id = request.dig('params', 'threadId')
-            thread = { cwd: cwd_by_thread.fetch(thread_id, default_cwd) }
-            thread[:turns] = active_turns
-            thread[:parentThreadId] = parent_thread_id_by_thread[thread_id] if parent_thread_id_by_thread.key?(thread_id)
-            thread[:source] = { subAgent: { other: 'test' } } if subagent_source_thread_ids.include?(thread_id)
-            \(writeThreadReadResponse)(JSON.generate({ id: request['id'], result: { thread: thread } }))
+              thread_id = request.dig('params', 'threadId')
+              thread = { cwd: cwd_by_thread.fetch(thread_id, default_cwd) }
+              thread[:turns] = active_turns
+              thread[:parentThreadId] = parent_thread_id_by_thread[thread_id] if parent_thread_id_by_thread.key?(thread_id)
+              thread[:source] = { subAgent: { other: 'test' } } if subagent_source_thread_ids.include?(thread_id)
+              \(writeThreadReadResponse)(connection, JSON.generate({ id: request['id'], result: { thread: thread } }))
         \(afterThreadRead)
-          when 'turn/start', 'turn/steer'
-            case turn_response_kind
-            when 'accepted'
-              write_text(JSON.generate({ id: request['id'], result: {} }))
-            when 'nullResult'
-              write_text(JSON.generate({ id: request['id'], result: nil }))
-            when 'missingResult'
-              write_text(JSON.generate({ id: request['id'] }))
-            when 'error'
-              write_text(JSON.generate({ id: request['id'], error: { code: -32_000, message: turn_error_message } }))
+            when 'turn/start', 'turn/steer'
+              case turn_response_kind
+              when 'accepted'
+                write_text(connection, JSON.generate({ id: request['id'], result: {} }))
+              when 'nullResult'
+                write_text(connection, JSON.generate({ id: request['id'], result: nil }))
+              when 'missingResult'
+                write_text(connection, JSON.generate({ id: request['id'] }))
+              when 'error'
+                write_text(connection, JSON.generate({ id: request['id'], error: { code: -32_000, message: turn_error_message } }))
+              end
             end
           end
+          connection.close unless connection.closed?
+          break unless close_after_first_thread_read
         end
         """
         try body.write(to: script, atomically: true, encoding: .utf8)
