@@ -1,0 +1,290 @@
+import SwiftUI
+import GrafttyKit
+import GrafttyCommandUI
+
+/// Shared entry points keep setup, connection management, and cloud Chat in
+/// the same sheet regardless of which window or worktree initiated them.
+struct CloudPresentation: Identifiable {
+    var id: UUID { route.id }
+    let route: CloudRoute
+    let worktree: WorktreeEntry?
+    let session: CloudSession?
+
+    init(_ config: CloudConnection? = nil, worktree: WorktreeEntry? = nil, session: CloudSession? = nil) {
+        self.worktree = worktree
+        self.session = session
+        route = CloudRoute(connection: config, path: worktree?.path)
+    }
+}
+
+struct CloudConnectionRows: View {
+    @ObservedObject private var library = CloudLibrary.shared
+    var worktree: WorktreeEntry?
+    let present: (CloudPresentation) -> Void
+
+    var body: some View {
+        ForEach(library.connections) { config in
+            HStack {
+                Image(systemName: "cloud")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(config.name).lineLimit(1)
+                    Text(config.platform).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if let worktree {
+                    Button("Launch…") { present(CloudPresentation(config, worktree: worktree)) }
+                        .buttonStyle(.bordered).controlSize(.small)
+                }
+                Button("Manage…") { present(CloudPresentation(config)) }
+                    .buttonStyle(.bordered).controlSize(.small)
+            }
+        }
+        Button { present(CloudPresentation(worktree: worktree)) } label: {
+            Label("Add Cloud Connection…", systemImage: "cloud.badge.plus")
+                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+}
+
+struct CloudAgentMenuItems: View {
+    @ObservedObject private var library = CloudLibrary.shared
+    let worktree: WorktreeEntry
+    let present: (CloudPresentation) -> Void
+
+    var body: some View {
+        Menu {
+            ForEach(library.connections) { config in
+                Button(config.name) { present(CloudPresentation(config, worktree: worktree)) }
+            }
+            Button("Add Cloud Connection…") { present(CloudPresentation(worktree: worktree)) }
+            let sessions = library.sessions.filter { $0.path == worktree.path }
+            if !sessions.isEmpty {
+                Section("Resume cloud chat") {
+                    ForEach(sessions) { session in
+                        if let config = library.connections.first(where: { $0.id == session.connectionID }) {
+                            Button("\(session.name) · \(config.name)") {
+                                present(CloudPresentation(config, worktree: worktree, session: session))
+                            }
+                        }
+                    }
+                }
+            }
+        } label: { Label("Claude Managed Agent", systemImage: "cloud") }
+    }
+}
+
+struct CloudAgentSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var library = CloudLibrary.shared
+    let presentation: CloudPresentation
+    @State private var config: CloudConnection
+    @State private var step: CloudRoute.Step
+    @State private var key = ""
+    @State private var busy: String?
+    @State private var launching = false
+    @State private var problem: String?
+    @State private var agents: [CloudResource] = []
+    @State private var environments: [CloudResource] = []
+    @State private var session: CloudSession?
+    @State private var removing = false
+
+    init(_ presentation: CloudPresentation) {
+        self.presentation = presentation
+        _step = State(initialValue: presentation.route.step)
+        _config = State(initialValue: presentation.route.connection ?? CloudConnection())
+        _session = State(initialValue: presentation.session)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                AgentProviderIcon(provider: "claude").foregroundStyle(.orange)
+                Text(session?.name ?? title).font(.headline)
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy != nil || launching)
+            }.padding()
+            Divider()
+            if let session {
+                CloudChatPanel(config: config, session: session) { self.session = nil }
+                    .id(session.id)
+            } else if step == .launch, let worktree = presentation.worktree {
+                CloudLaunchForm(config: config, worktree: worktree, busy: $launching) { session = $0 }
+            } else {
+                Form {
+                    if step == .connect { connectionForm } else { defaultsForm }
+                    if let problem {
+                        Text(problem).foregroundStyle(.red).textSelection(.enabled)
+                        if step == .defaults { Button("Retry Connection", action: testConnection) }
+                    }
+                }.formStyle(.grouped).disabled(busy != nil)
+                Divider()
+                HStack {
+                    if let busy { ProgressView().controlSize(.small); Text(busy).font(.caption) }
+                    Spacer()
+                    if step == .connect {
+                        Button("Test Connection") { testConnection() }
+                            .disabled(!ready).keyboardShortcut(.defaultAction)
+                    } else {
+                        if presentation.route.connection == nil {
+                            Button("Back") { step = .connect; problem = nil }
+                        }
+                        Button("Save Connection") { save() }.keyboardShortcut(.defaultAction)
+                            .disabled(config.agent.isEmpty || config.environment.isEmpty || config.name.isEmpty)
+                    }
+                }.padding().disabled(busy != nil)
+            }
+        }
+        .frame(width: session == nil ? 580 : 720, height: 620)
+        .interactiveDismissDisabled(busy != nil || launching)
+        .confirmationDialog("Remove \(config.name) and its saved session links?", isPresented: $removing) {
+            Button("Remove Connection", role: .destructive) {
+                do { try library.remove(config); dismiss() }
+                catch { problem = error.localizedDescription }
+            }
+        } message: { Text("Cloud sessions will keep running and may incur charges.") }
+    }
+
+    private var title: String {
+        switch step {
+        case .connect: "Connect Claude Managed Agents"
+        case .defaults: "Cloud connection settings"
+        case .launch: "New Claude cloud agent"
+        }
+    }
+
+    private var ready: Bool {
+        !config.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        (config.auth == .direct || (!config.workspace.isEmpty && !config.region.isEmpty)) &&
+        (config.auth == .profile ? !config.profile.isEmpty : !key.isEmpty)
+    }
+
+    @ViewBuilder private var connectionForm: some View {
+        Section {
+            TextField("Connection name", text: $config.name, prompt: Text("Engineering"))
+            Picker("Platform", selection: Binding(get: { config.auth != .direct }, set: {
+                config.auth = $0 ? .profile : .direct
+            })) {
+                Text("Claude Platform on AWS").tag(true)
+                Text("Direct Claude API").tag(false)
+            }.pickerStyle(.segmented)
+        }
+        if config.auth != .direct {
+            Section("AWS workspace") {
+                TextField("Region", text: $config.region)
+                TextField("Workspace ID", text: $config.workspace, prompt: Text("wrkspc_…"))
+                Picker("Authentication", selection: $config.auth) {
+                    Text("AWS profile").tag(CloudConnection.Auth.profile)
+                    Text("AWS API key").tag(CloudConnection.Auth.awsKey)
+                }
+                if config.auth == .profile {
+                    TextField("AWS CLI profile", text: $config.profile)
+                    Button("Sign in with AWS SSO…") {
+                        perform("Waiting for AWS sign-in…") {
+                            try AWSProviderPreferences(profile: config.profile, regions: [config.region]).validate()
+                            do {
+                                _ = try await CLIRunner().run(command: "aws", args: ["sso","login","--profile",config.profile],
+                                                              at: NSHomeDirectory(), timeout: .seconds(180))
+                            } catch { throw ProviderError("Sign-in failed. Check AWS CLI v2 and your SSO profile.") }
+                        }
+                    }
+                }
+            }
+        }
+        if config.auth != .profile {
+            Section {
+                SecureField(config.auth == .direct ? "Claude API key" : "AWS-issued Claude Platform key", text: $key)
+            } footer: { Text("Graftty saves the key in this Mac’s Keychain.") }
+        }
+        Section {
+            Text("Testing checks for Anthropic’s ant CLI and installs it with Homebrew if needed. It lists available agents and environments without starting a session.")
+                .foregroundStyle(.secondary)
+        }
+        .onChange(of: config.auth) { _, _ in key = ""; problem = nil }
+    }
+
+    @ViewBuilder private var defaultsForm: some View {
+        Section(config.platform) {
+            TextField("Name", text: $config.name)
+            if config.auth != .direct {
+                LabeledContent("Workspace", value: config.workspace)
+                LabeledContent("Region", value: config.region)
+                if config.auth == .profile { LabeledContent("AWS profile", value: config.profile) }
+            }
+            if presentation.route.connection != nil {
+                Button("Refresh Agents and Environments", action: testConnection)
+            }
+            resourcePicker("Agent", options: agents, choice: $config.agent)
+            resourcePicker("Cloud environment", options: environments, choice: $config.environment)
+            Toggle("Allow paired devices to view and reply", isOn: $config.allowPaired)
+            if config.allowPaired {
+                Text("Includes existing chats, shared excerpts and tool approvals. Credentials stay on this Mac.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if config.auth != .direct {
+                Text("AWS requires a reply after six hours without input. Open Chat to see the reminder.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        if presentation.route.connection != nil {
+            Section("Saved sessions") {
+                ForEach(library.sessions.filter { $0.connectionID == config.id }) { item in
+                    HStack {
+                        Button(item.name) { session = item }
+                        Spacer()
+                        Button("Forget") {
+                            do { try library.forget(item) } catch { problem = error.localizedDescription }
+                        }
+                    }.help("Forget this link. The cloud session keeps running.")
+                }
+                Button("Remove Connection…", role: .destructive) { removing = true }
+            }
+        }
+    }
+
+    private func resourcePicker(_ title: String, options: [CloudResource], choice: Binding<String>) -> some View {
+        Picker(title, selection: choice) {
+            Text("Choose…").tag("")
+            if !choice.wrappedValue.isEmpty, !options.contains(where: { $0.id == choice.wrappedValue }) {
+                Text(choice.wrappedValue).tag(choice.wrappedValue)
+            }
+            ForEach(options) { Text($0.label).tag($0.id) }
+        }
+    }
+
+    private func perform(_ status: String, _ action: @escaping @MainActor () async throws -> Void) {
+        busy = status
+        problem = nil
+        Task { @MainActor in
+            defer { busy = nil }
+            do { try await action() } catch { problem = error.localizedDescription }
+        }
+    }
+
+    private func testConnection() {
+        perform("Checking ant and installing if needed…") {
+            try await AnthropicCLI.shared.ensureInstalled()
+            busy = "Checking workspace…"
+            let client = CloudClient(config, unsavedKey: presentation.route.connection == nil ? key : nil)
+            agents = try await client.resources(.agents)
+            environments = try await client.resources(.environments)
+            guard !agents.isEmpty, !environments.isEmpty else {
+                throw ProviderError("Create an agent and cloud environment in Claude Console, then retry.")
+            }
+            if presentation.route.connection == nil {
+                if !agents.contains(where: { $0.id == config.agent }) { config.agent = agents.count == 1 ? agents[0].id : "" }
+                if !environments.contains(where: { $0.id == config.environment }) {
+                    config.environment = environments.count == 1 ? environments[0].id : ""
+                }
+            }
+            step = .defaults
+        }
+    }
+
+    private func save() {
+        do {
+            try library.save(config, key: key, replacing: presentation.route.connection)
+            key = ""
+            if presentation.worktree != nil { step = .launch } else { dismiss() }
+        } catch { problem = error.localizedDescription }
+    }
+}

@@ -857,7 +857,10 @@ extension GrafttyApp {
         let agentChatService = services.agentChatService
         let agentChatOpener: AgentChatChannelHandler.Opener = { _, worktreePath, agentID, features in
             await MainActor.run {
-                agentChatService.connection(worktreePath: worktreePath, agentID: agentID, features: features)
+                if agentID.hasPrefix(CloudSessionInfo.prefix) {
+                    return CloudLibrary.shared.chat(path: worktreePath, id: agentID, paired: true)
+                }
+                return agentChatService.connection(worktreePath: worktreePath, agentID: agentID, features: features)
             }
         }
 

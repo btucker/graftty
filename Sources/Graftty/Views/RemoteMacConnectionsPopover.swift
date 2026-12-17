@@ -11,6 +11,8 @@ struct RemoteMacConnectionsPopover: View {
     let onAddRemoteMac: () -> Void
     var onUpdateHost: ((RemoteMac) -> Void)? = nil
 
+    var cloudWorktree: WorktreeEntry? = nil
+    var onCloud: ((CloudPresentation) -> Void)? = nil
     private var hosts: [Connections.Host] {
         model.savedRemoteMacs.map { mac in
             let identity = RemoteMacIdentity(mac)
@@ -44,6 +46,13 @@ struct RemoteMacConnectionsPopover: View {
                 }.frame(height: min(CGFloat(model.savedRemoteMacs.count + downstream.routes.count) * 64 + (downstream.routes.isEmpty ? 8 : 48), 420))
             }
             Divider()
+            if let onCloud {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Cloud Agents").font(.subheadline).foregroundStyle(.secondary)
+                    CloudConnectionRows(worktree: cloudWorktree, present: onCloud)
+                }.padding(12)
+                Divider()
+            }
             Button(action: onAddRemoteMac) {
                 Label("Add Remote Host…", systemImage: "plus")
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())

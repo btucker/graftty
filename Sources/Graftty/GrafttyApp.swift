@@ -727,6 +727,7 @@ struct GrafttyApp: App {
         changes.publish(on: terminalManager.paneTitleInvalidations.$generation.dropFirst())
         changes.publish(on: portBindingsModel.objectWillChange)
         changes.publish(on: services.remoteMacsModel.objectWillChange)
+        changes.publish(on: CloudLibrary.shared.objectWillChange)
         // Host reconciliation publishes its own completion for window navigation.
         // Only its source data should trigger another snapshot.
         let host = SidebarHostController.shared
@@ -1289,7 +1290,7 @@ struct GrafttyApp: App {
         let panesStatsStore = services.statsStore
         let panesPRStore = services.prStatusStore
         let panesClaudeRegistry = services.claudeSessionRegistry
-        let buildWorktreePanesSnapshot: @Sendable @MainActor () -> [WorktreePanes] = {
+        let buildWorktreePanesSnapshot: @Sendable @MainActor (Bool) -> [WorktreePanes] = { includePairedChats in
             var out: [WorktreePanes] = []
             let origin = WorktreeOrigin(deviceID: localWorktreeOrigin.deviceID, deviceLabel: localWorktreeOrigin.deviceLabel,
                 relayDepth: 0, pushDelivery: MacPushNotifications.service.macDeliveryScope)
@@ -1307,7 +1308,7 @@ struct GrafttyApp: App {
                 )
                 for wt in SidebarHostNavigation.displayedWorktrees(in: repo) {
                     let running = wt.state == .running
-                    out.append(WorktreePanes(entry: wt, repo: repo, inputs: WorktreeRowInputs(
+                    var row = WorktreePanes(entry: wt, repo: repo, inputs: WorktreeRowInputs(
                         origin: origin,
                         projectID: projectID,
                         displayName: labels[wt.id] ?? "",
@@ -1322,7 +1323,11 @@ struct GrafttyApp: App {
                             return (ZmxLauncher.sessionName(for: session), bindings)
                         }) : nil,
                         offersChat: true
-                    )))
+                    ))
+                    if includePairedChats {
+                        row.cloudSessions = CloudLibrary.shared.sharedSessions(path: wt.path)
+                    }
+                    out.append(row)
                 }
             }
             return out
@@ -1339,7 +1344,7 @@ struct GrafttyApp: App {
             }
             return await MainActor.run {
                 observers.recordWebPanesPoll()
-                return buildWorktreePanesSnapshot()
+                return buildWorktreePanesSnapshot(false)
             }
         }
         webController.setRelayedWorktreePanesProvider {
@@ -1395,7 +1400,7 @@ struct GrafttyApp: App {
                 terminalManager: terminalManager,
                 services: services,
                 worktreeManagement: worktreeManagement,
-                buildWorktreePanesSnapshot: buildWorktreePanesSnapshot,
+                buildWorktreePanesSnapshot: { buildWorktreePanesSnapshot(true) },
                 localWorktreeOrigin: localWorktreeOrigin,
                 portScanner: portScanner,
                 zmxBinary: zmxBinary,

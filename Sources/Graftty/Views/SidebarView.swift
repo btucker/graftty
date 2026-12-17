@@ -104,6 +104,7 @@ struct SidebarView: View {
     private var projects: [SidebarProject] { iconStore.projects }
     @State private var navigationError: String?
     @State private var remoteProjectOperationInProgress = false
+    @State private var cloud: CloudPresentation?
     @State private var showsRemoteManagement = false
     @State private var titleBarSpacerHeight: CGFloat = 40
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -424,6 +425,10 @@ struct SidebarView: View {
                 onAddRemoteMac()
             }, onUpdateHost: onUpdateHost.map { action in
                 { host in showsRemoteManagement = false; action(host) }
+            }, cloudWorktree: selectedRemoteIdentity == nil ? selectedLocalWorktreePath.flatMap { appState.worktree(forPath: $0) } : nil,
+            onCloud: { presentation in
+                showsRemoteManagement = false
+                cloud = presentation
             })
         }
     }
@@ -599,6 +604,7 @@ struct SidebarView: View {
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             handleDrop(providers)
         }
+        .sheet(item: $cloud) { CloudAgentSheet($0) }
         .sheet(item: $pendingAddWorktree) { addWorktreeSheet($0, merged: merged) }
         .sheet(item: $pendingWorktreeMigration) { WorktreeMigrationSheet(request: $0) }
         .sheet(item: $pendingWorktreeMigrationSetup) { setup in
