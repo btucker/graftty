@@ -102,10 +102,25 @@ jobs:
           scripts/deps prepare tailcat
       - name: Run portable tests
         run: |
+          # Zig has its own cache and a two-job limit. Keep its tests on every
+          # run, including cache hits, and stop its process group on failure.
+          GRAFTTY_ZMX_CACHE_DIR="$GITHUB_WORKSPACE/.ci-cache/zmx" \
+            setsid nice scripts/linux/build-zmx.sh "${{ matrix.arch }}" "$RUNNER_TEMP/zmx" &
+          zmx_pid=$!
+          trap 'kill -- "-$zmx_pid" 2>/dev/null || true' EXIT
+
           python3 scripts/generate-specs.py --check
           python3 scripts/linux/test-packaging.py
           python3 scripts/linux/test-install-runner.py
-          swift test --no-parallel
+          # Opt in only isolated unit suites. The complement includes all new
+          # suites, shared process state, and port-binding integration tests.
+          units='^([^.]+\.)?(Watch(Activity|ConnectionAccess|Inbox|Terminal)Tests|WindowsTerminalLaunchTests'
+          units+='|(MultiHost|PaneSplitDirection|RemoteOpen|RepoInfo|WorktreePort)WireTests|WireCompressionTests|WorktreePanesWireFixtureTests'
+          units+='|IOSTestShardRunnerTests|LinuxHostMaintenanceTests)(/|$)'
+          swift test --parallel --filter "$units"
+          swift test --skip-build --no-parallel --skip "$units"
+          wait "$zmx_pid"
+          trap - EXIT
       - name: Save Linux SwiftPM build
         # Save on main before Build archive compiles release binaries so debug
         # test caches stay small and PRs do not evict macOS/iOS build caches.
@@ -118,17 +133,21 @@ jobs:
         env:
           TS_DEBUG_ALWAYS_USE_DERP: 'true'
           GRAFTTY_TAILCAT_REQUIRE_RELAY: '1'
-        run: swift test --no-parallel --filter RunnerTailcatLinkTests
+        run: swift test --skip-build --no-parallel --filter RunnerTailcatLinkTests
       - name: Build archive
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
-          GRAFTTY_ZMX_CACHE_DIR: ${{ github.workspace }}/.ci-cache/zmx
         run: |
           version="${REQUESTED_VERSION#v}"
           if [ -z "$version" ]; then version="ci-${GITHUB_SHA:0:12}"; fi
-          scripts/linux/package.sh "$version" "$GITHUB_WORKSPACE/dist"
+          GRAFTTY_LINUX_ZMX="$RUNNER_TEMP/zmx" scripts/linux/package.sh "$version" "$GITHUB_WORKSPACE/dist"
+          # Reuse this job's debug tests after the release build. Only this
+          # check needs the real archive. The other packaging tests ran above.
           GRAFTTY_LINUX_ARCHIVE="$GITHUB_WORKSPACE/dist/graftty-linux-$version-${{ matrix.arch }}.tar.gz" \
-            swift test --no-parallel --filter LinuxHostPackagingTests
+            swift test --skip-build --no-parallel --filter LinuxHostPackagingTests/archiveContainsPortableRuntime \
+            2>&1 | tee "$RUNNER_TEMP/archive-test.log"
+          # SwiftPM can exit successfully when a filter matches no tests.
+          grep -Fq 'Test run with 1 test in 1 suite passed' "$RUNNER_TEMP/archive-test.log"
       - uses: actions/upload-artifact@v4
         with:
           name: graftty-linux-${{ matrix.arch }}
