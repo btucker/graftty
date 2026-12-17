@@ -1290,7 +1290,7 @@ struct GrafttyApp: App {
         let panesStatsStore = services.statsStore
         let panesPRStore = services.prStatusStore
         let panesClaudeRegistry = services.claudeSessionRegistry
-        let buildWorktreePanesSnapshot: @Sendable @MainActor () -> [WorktreePanes] = {
+        let buildWorktreePanesSnapshot: @Sendable @MainActor (Bool) -> [WorktreePanes] = { includePairedChats in
             var out: [WorktreePanes] = []
             let origin = WorktreeOrigin(deviceID: localWorktreeOrigin.deviceID, deviceLabel: localWorktreeOrigin.deviceLabel,
                 relayDepth: 0, pushDelivery: MacPushNotifications.service.macDeliveryScope)
@@ -1324,7 +1324,9 @@ struct GrafttyApp: App {
                         }) : nil,
                         offersChat: true
                     ))
-                    row.cloudSessions = CloudLibrary.shared.sharedSessions(path: wt.path)
+                    if includePairedChats {
+                        row.cloudSessions = CloudLibrary.shared.sharedSessions(path: wt.path)
+                    }
                     out.append(row)
                 }
             }
@@ -1342,7 +1344,7 @@ struct GrafttyApp: App {
             }
             return await MainActor.run {
                 observers.recordWebPanesPoll()
-                return buildWorktreePanesSnapshot()
+                return buildWorktreePanesSnapshot(false)
             }
         }
         webController.setRelayedWorktreePanesProvider {
@@ -1394,7 +1396,7 @@ struct GrafttyApp: App {
                 terminalManager: terminalManager,
                 services: services,
                 worktreeManagement: worktreeManagement,
-                buildWorktreePanesSnapshot: buildWorktreePanesSnapshot,
+                buildWorktreePanesSnapshot: { buildWorktreePanesSnapshot(true) },
                 localWorktreeOrigin: localWorktreeOrigin,
                 portScanner: portScanner,
                 zmxBinary: zmxBinary,

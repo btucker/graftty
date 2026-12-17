@@ -51,7 +51,7 @@ public struct AgentChatView: View {
                 let hasQuestions = ask != nil || snapshot.requests.contains { $0.questions != nil }
                 let expanded = model.isDraftExpanded && snapshot.endedReason == nil
                 if expanded { lastReply(snapshot) } else { transcript(snapshot) }
-                if hasQuestions {
+                if hasQuestions || (showTerminal == nil && !snapshot.requests.isEmpty) {
                     ScrollView {
                         VStack(spacing: 12) {
                             if let ask {

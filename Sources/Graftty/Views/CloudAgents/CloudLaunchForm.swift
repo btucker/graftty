@@ -196,7 +196,10 @@ struct CloudLaunchForm: View {
             do {
                 started(try await CloudLibrary.shared.launch(launch, config: config, path: worktree.path,
                                                              name: name, stores: stores))
-            } catch { problem = error.localizedDescription }
+            } catch {
+                reviewing = false
+                problem = error.localizedDescription
+            }
         }
     }
 }
@@ -274,8 +277,7 @@ struct CloudChatPanel: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task {
             do {
-                let bytes = try await CloudClient(config).download(file)
-                try bytes.write(to: url, options: .atomic)
+                try await CloudClient(config).download(file, to: url)
             } catch { showingFiles = false; problem = error.localizedDescription }
         }
     }

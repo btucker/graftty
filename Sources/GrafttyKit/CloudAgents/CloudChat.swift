@@ -101,6 +101,7 @@ actor CloudChat {
     private let send: @Sendable ([String:Any]) async throws -> Void
     private let aws: Bool
     private var warnedAt: Date?
+    private var opening: Task<Void,Error>?
     private var polling: Task<Void,Never>?
     private var sending = false
     private var answering = Set<String>()
@@ -123,10 +124,21 @@ actor CloudChat {
 
     private func open(_ cursor: AgentChatResumeCursor?) async -> AgentChatFeed {
         guard !stopped else { return .unavailable("This cloud connection has changed.") }
+        let needsSnapshot = polling == nil
         if polling == nil, !log.ended {
-            polling = Task { await self.poll() }
+            // Fold the backlog before subscribing. This keeps obsolete requests
+            // and long bursts of historical updates off the paired channel.
+            let initial = opening ?? Task {
+                defer { self.opening = nil }
+                try await self.refresh()
+            }
+            opening = initial
+            do { try await initial.value }
+            catch { return .unavailable("Couldn’t load the session. " + error.localizedDescription) }
+            guard !stopped, !Task.isCancelled else { return .unavailable("This cloud connection has changed.") }
+            if polling == nil, !log.ended { polling = Task { await self.poll() } }
         }
-        return broadcaster.subscribe(features: [], resume: cursor) { [weak self] id in
+        return broadcaster.subscribe(features: [], resume: needsSnapshot ? nil : cursor) { [weak self] id in
             Task { await self?.detach(id) }
         }
     }
@@ -141,36 +153,43 @@ actor CloudChat {
 
     func stop() {
         stopped = true
+        opening?.cancel()
         polling?.cancel()
         broadcaster.finish(reason: "The host changed this cloud connection. Reopen Chat.")
+    }
+
+    private func refresh() async throws {
+        let events = try await read(log.cursor)
+        try Task.checkCancellation()
+        for event in events {
+            for update in log.apply(event) { broadcaster.emit(update) }
+            if log.ended {
+                broadcaster.finish(reason: "This cloud session has ended.")
+                return
+            }
+        }
+        let state: AgentChatTurnState = log.running ? .active : .idle
+        if state != broadcaster.snapshot.turnState { broadcaster.emit(.turnState(state)) }
+        if aws, log.running, let last = log.lastInput, warnedAt != last,
+           CloudHistory.needsReply(lastInput: last, now: Date()) {
+            warnedAt = last
+            notice("AWS requires a reply after six hours without input. Send a message to continue.")
+        }
     }
 
     private func poll() async {
         var offline = false
         while !Task.isCancelled, !log.ended {
             do {
-                let events = try await read(log.cursor)
-                try Task.checkCancellation()
-                for event in events {
-                    for update in log.apply(event) { broadcaster.emit(update) }
-                }
-                if !log.ended {
-                    let state: AgentChatTurnState = log.running ? .active : .idle
-                    if state != broadcaster.snapshot.turnState { broadcaster.emit(.turnState(state)) }
-                }
-                if offline { notice("Cloud session reconnected.") }
+                try await Task.sleep(for: .seconds(offline ? 15 : log.running ? 2 : 6))
+                try await refresh()
+                if offline && !log.ended { notice("Cloud session reconnected.") }
                 offline = false
-                if aws, log.running, let last = log.lastInput, warnedAt != last,
-                   CloudHistory.needsReply(lastInput: last, now: Date()) {
-                    warnedAt = last
-                    notice("AWS requires a reply after six hours without input. Send a message to continue.")
-                }
             } catch {
                 if Task.isCancelled { return }
                 if !offline { notice("Couldn’t refresh the session. Retrying. " + error.localizedDescription) }
                 offline = true
             }
-            if !log.ended { try? await Task.sleep(for: .seconds(offline ? 15 : log.running ? 2 : 6)) }
         }
         // A cancelled task may wake after a new viewer has started another poll.
         if !Task.isCancelled { polling = nil }
@@ -183,7 +202,7 @@ actor CloudChat {
     func submit(_ turn: AgentChatSubmission) async -> AgentChatSubmissionResult {
         guard !stopped, !log.ended, turn.binding == broadcaster.snapshot.binding else { return .rejected(.staleBinding) }
         if let result = broadcaster.rememberedResult(for: turn.submissionID) { return result }
-        guard !sending else { return .rejected(.busy) }
+        guard !sending, broadcaster.snapshot.requests.isEmpty else { return .rejected(.busy) }
         sending = true
         defer { sending = false }
         broadcaster.remember(.uncertain, for: turn.submissionID)

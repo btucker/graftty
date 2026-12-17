@@ -136,9 +136,6 @@ struct CloudAgentSheet: View {
         }
         .frame(width: session == nil ? 580 : 720, height: 620)
         .interactiveDismissDisabled(busy != nil || launching)
-        .task {
-            if step == .defaults { testConnection() }
-        }
         .confirmationDialog("Remove \(config.name) and its saved session links?", isPresented: $removing) {
             Button("Remove Connection", role: .destructive) {
                 do { try library.remove(config); dismiss() }
@@ -213,6 +210,9 @@ struct CloudAgentSheet: View {
                 LabeledContent("Region", value: config.region)
                 if config.auth == .profile { LabeledContent("AWS profile", value: config.profile) }
             }
+            if presentation.route.connection != nil {
+                Button("Refresh Agents and Environments", action: testConnection)
+            }
             resourcePicker("Agent", options: agents, choice: $config.agent)
             resourcePicker("Cloud environment", options: environments, choice: $config.environment)
             Toggle("Allow paired devices to view and reply", isOn: $config.allowPaired)
@@ -270,9 +270,11 @@ struct CloudAgentSheet: View {
             guard !agents.isEmpty, !environments.isEmpty else {
                 throw ProviderError("Create an agent and cloud environment in Claude Console, then retry.")
             }
-            if !agents.contains(where: { $0.id == config.agent }) { config.agent = agents.count == 1 ? agents[0].id : "" }
-            if !environments.contains(where: { $0.id == config.environment }) {
-                config.environment = environments.count == 1 ? environments[0].id : ""
+            if presentation.route.connection == nil {
+                if !agents.contains(where: { $0.id == config.agent }) { config.agent = agents.count == 1 ? agents[0].id : "" }
+                if !environments.contains(where: { $0.id == config.environment }) {
+                    config.environment = environments.count == 1 ? environments[0].id : ""
+                }
             }
             step = .defaults
         }
@@ -280,10 +282,7 @@ struct CloudAgentSheet: View {
 
     private func save() {
         do {
-            guard presentation.route.connection == nil || library.connections.contains(where: { $0.id == config.id }) else {
-                throw ProviderError("The connection was removed. Add a new connection.")
-            }
-            try library.save(config, key: key)
+            try library.save(config, key: key, replacing: presentation.route.connection)
             key = ""
             if presentation.worktree != nil { step = .launch } else { dismiss() }
         } catch { problem = error.localizedDescription }

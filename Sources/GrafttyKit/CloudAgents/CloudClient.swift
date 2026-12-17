@@ -71,7 +71,7 @@ public struct CloudClient: Sendable {
         self.transport = transport
     }
 
-    private func data(_ path: String, query: [String:String] = [:], body: [String:Any]? = nil) async throws -> Data {
+    private func request(_ path: String, query: [String:String] = [:], body: [String:Any]? = nil) async throws -> URLRequest {
         let key = try config.auth == .profile ? "" : (unsavedKey ?? CloudKeychain.read(config.id))
         var request = try config.request(path, key: key, query: query)
         if let body {
@@ -81,14 +81,23 @@ public struct CloudClient: Sendable {
         }
         if config.auth == .profile { request = try await signer.signed(request, region: config.region) }
         try Task.checkCancellation()
-        let (data, response) = try await transport(request)
+        return request
+    }
+
+    private func check(_ response: URLResponse, path: String) throws {
         guard let http = response as? HTTPURLResponse else { throw ProviderError("Invalid Claude response.") }
         switch http.statusCode {
-        case 200...299: return data
+        case 200...299: return
         case 401, 403: throw ProviderError("Access denied. Check credentials, workspace and permissions for \(path.components(separatedBy: "/")[0]).")
         case 429: throw ProviderError("Claude rate limit reached. Try again later.")
         default: throw ProviderError("Claude returned HTTP \(http.statusCode). Check your workspace, agent, environment and resource choices.")
         }
+    }
+
+    private func data(_ path: String, query: [String:String] = [:], body: [String:Any]? = nil) async throws -> Data {
+        let (data, response) = try await transport(request(path, query: query, body: body))
+        try check(response, path: path)
+        return data
     }
 
     private func object(_ path: String, query: [String:String] = [:], body: [String:Any]? = nil) async throws -> [String: Any] {
@@ -137,8 +146,15 @@ public struct CloudClient: Sendable {
 
     func launch(_ input: CloudLaunch) async throws -> String {
         guard !config.agent.isEmpty, !config.environment.isEmpty else { throw ProviderError("Select an agent and a cloud environment.") }
-        let result = try await object("sessions", body: input.payload(for: config))
-        guard let id = result["id"] as? String, CloudConnection.validID(id) else { throw ProviderError("Missing session ID. Check the Claude Console before retrying.") }
+        let post = try await request("sessions", body: input.payload(for: config))
+        // The POST includes the initial billable turn. A lost response does
+        // not tell us whether Claude accepted it.
+        let uncertain = ProviderError("The session may already be running. Check Claude Console before starting another session.")
+        guard let (data, response) = try? await transport(post),
+              let http = response as? HTTPURLResponse, http.statusCode < 500 else { throw uncertain }
+        try check(response, path: "sessions")
+        guard let result = try? JSONSerialization.jsonObject(with: data) as? [String:Any],
+              let id = result["id"] as? String, CloudConnection.validID(id) else { throw uncertain }
         return id
     }
 
@@ -162,8 +178,12 @@ public struct CloudClient: Sendable {
         }
     }
 
-    public func download(_ file: CloudResource) async throws -> Data {
-        try await data("files/\(file.id)/content")
+    public func download(_ file: CloudResource, to destination: URL) async throws {
+        let path = "files/\(file.id)/content"
+        let (temporary, response) = try await CloudTransport.session.download(for: request(path))
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try check(response, path: path)
+        try Data(contentsOf: temporary, options: .alwaysMapped).write(to: destination, options: .atomic)
     }
 }
 #endif

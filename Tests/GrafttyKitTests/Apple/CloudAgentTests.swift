@@ -20,7 +20,7 @@ struct CloudAgentTests {
     @Test("@spec AGENT-6.259: When cloud setup or launch needs Anthropic’s ant CLI, the application shall reuse a compatible installation or install and verify it through Homebrew.")
     func antInstallation() async throws {
         let cli = MockCLI()
-        let installer = AnthropicCLI(executor: cli)
+        let installer = AnthropicCLI { cli }
         async let first: Void = installer.ensureInstalled()
         async let second: Void = installer.ensureInstalled()
         _ = try await (first, second)
@@ -50,7 +50,7 @@ struct CloudAgentTests {
     @Test func missingHomebrewAllowsRetry() async throws {
         let cli = MockCLI()
         await cli.failNextInstall()
-        let installer = AnthropicCLI(executor: cli)
+        let installer = AnthropicCLI { cli }
         await #expect(throws: ProviderError.self) { try await installer.ensureInstalled() }
         try await installer.ensureInstalled()
         #expect(await cli.installs == 1)
@@ -84,18 +84,67 @@ struct CloudAgentTests {
             #expect(event["result"] as? String == "allow")
         })
         let connection = chat.connection
-        guard case .attached(_, let updates) = await connection.open() else {
+        guard case .attached(let snapshot, _) = await connection.open() else {
             Issue.record("Failed to attach to cloud Chat")
             return
         }
-        for await update in updates {
-            if case .requestOpened = update.event { break }
-        }
+        #expect(snapshot.requests.map(\.id) == ["req"])
+        let stale = AgentChatSubmission(binding: item.binding, submissionID: "stale", text: "Continue")
+        #expect(await connection.submit(stale) == .rejected(.busy))
         #expect(await connection.answer(item.binding, "req", .accept))
         #expect(await !connection.answer(item.binding, "req", .accept))
         await chat.stop()
         let turn = AgentChatSubmission(binding: item.binding, submissionID: "turn", text: "Continue")
         #expect(await connection.submit(turn) == .rejected(.staleBinding))
+    }
+
+    @Test func coldOpenFoldsHistoryBeforePresentingApprovals() async {
+        let item = CloudSession(connectionID: UUID(), sessionID: "sesn_two", path: "/repo", name: "Demo")
+        let chat = CloudChat(session: item, aws: false, read: { _ in
+            [["id":"req", "type":"agent.tool_use", "name":"edit", "evaluated_permission":"ask"],
+             ["id":"reply", "type":"user.tool_confirmation", "tool_use_id":"req"],
+             ["id":"end", "type":"session.status_terminated"]]
+        }, send: { _ in Issue.record("Should not send") })
+        guard case .attached(let snapshot, let stream) = await chat.connection.open() else {
+            Issue.record("Expected a terminal snapshot")
+            return
+        }
+        #expect(snapshot.endedReason != nil)
+        #expect(snapshot.requests.isEmpty)
+        var iterator = stream.makeAsyncIterator()
+        #expect(await iterator.next() == nil)
+        await chat.stop()
+    }
+
+    @Test func ambiguousLaunchWarnsBeforeRetry() async throws {
+        var config = CloudConnection()
+        config.auth = .direct
+        config.agent = "agent_1"
+        config.environment = "env_1"
+        let client = CloudClient(config, unsavedKey: "example") { _ in throw URLError(.timedOut) }
+        do {
+            _ = try await client.launch(CloudLaunch(connectionID: config.id, task: "Test"))
+            Issue.record("Launch should fail")
+        } catch {
+            #expect(error.localizedDescription.contains("Claude Console"))
+        }
+    }
+
+    @Test @MainActor func staleSettingsCannotUndoRevocation() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let library = CloudLibrary(defaults: defaults)
+        var original = CloudConnection()
+        original.allowPaired = true
+        try library.save(original, key: "", replacing: nil)
+        var revoked = original
+        revoked.allowPaired = false
+        try library.save(revoked, key: "", replacing: original)
+        var stale = original
+        stale.name = "Renamed"
+        #expect(throws: ProviderError.self) { try library.save(stale, key: "", replacing: original) }
+        #expect(library.connections == [revoked])
     }
 
     @Test("@spec AGENT-6.261: When launching a cloud agent, the application shall send only explicitly selected local excerpts and attach each selected workspace memory store with its chosen access.")

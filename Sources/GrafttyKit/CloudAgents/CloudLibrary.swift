@@ -21,8 +21,13 @@ public final class CloudLibrary: ObservableObject {
         sessions = defaults.data(forKey: Self.sessionsKey).flatMap { try? JSONDecoder().decode([CloudSession].self, from: $0) } ?? []
     }
 
-    public func save(_ config: CloudConnection, key: String) throws {
+    public func save(_ config: CloudConnection, key: String, replacing original: CloudConnection?) throws {
         var updated = connections
+        // Settings and Remote Hosts may edit the same connection at once.
+        // A stale sheet must never re-enable sharing after a revocation.
+        guard updated.first(where: { $0.id == config.id }) == original else {
+            throw ProviderError("This connection changed in another window. Reopen it before saving.")
+        }
         if let index = updated.firstIndex(where: { $0.id == config.id }) {
             let prior = updated[index]
             guard prior.auth == config.auth, prior.profile == config.profile, prior.workspace == config.workspace,
