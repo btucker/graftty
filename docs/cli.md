@@ -59,7 +59,9 @@ Agent-authored messages carry an exact canonical `agent` address and a provider-
 
 ## Remember remote approvals on Mac
 
-By default, the Mac asks for approval each time you open a remote file for copying or create a remote worktree. To approve repeated operations once, turn on **Settings → Devices → Remote commands → Remember approvals until Graftty quits**.
+When a verified Graftty pane requests a file copy or remote worktree launch, select **Remember until Graftty quits** in the approval dialog before using Touch ID. Leave it unchecked to approve once. You can also use the system dialog to authenticate with your password.
+
+To preselect the checkbox, turn on **Settings → Devices → Remote commands → Remember remote approvals by default**. Changing the checkbox in a prompt affects only that request. If Graftty has no available main window, the standard macOS prompt approves only the current request.
 
 Each approval applies to all panes and agents in the verified local worktree for one host. Approving a read lets them read other files on that host. Writes need separate approval and can replace existing files. Copying between hosts needs a read on the source and a write on the destination.
 

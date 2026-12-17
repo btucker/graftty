@@ -35,20 +35,20 @@ final class RemoteSocketApprovals {
     private let defaults: UserDefaults?
     private(set) var generation = 0
     private(set) var grants = Set<Grant>()
-    var enabled: Bool {
+    var rememberByDefault: Bool {
         didSet {
-            defaults?.set(enabled, forKey: SettingsKeys.rememberRemoteApprovals)
-            if !enabled { forgetAll() }
+            defaults?.set(rememberByDefault, forKey: SettingsKeys.rememberRemoteApprovals)
+            if !rememberByDefault { forgetAll() }
         }
     }
 
     init(defaults: UserDefaults? = .standard) {
         self.defaults = defaults
-        enabled = defaults?.bool(forKey: SettingsKeys.rememberRemoteApprovals) ?? false
+        rememberByDefault = defaults?.bool(forKey: SettingsKeys.rememberRemoteApprovals) ?? false
     }
 
     func remember(_ grant: Grant, generation: Int) {
-        guard enabled, generation == self.generation else { return }
+        guard generation == self.generation else { return }
         grants.insert(grant)
     }
 

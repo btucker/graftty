@@ -180,14 +180,12 @@ struct DevicesSettingsPane: View {
             }
 
             Section("Remote commands") {
-                Toggle(isOn: $approvals.enabled) {
-                    Text("Remember approvals until Graftty quits")
-                    Text("All panes in a worktree share approvals for each host. Reading any file, writing or replacing any file, and launching a matching command and prompt each need separate approval.")
+                Toggle(isOn: $approvals.rememberByDefault) {
+                    Text("Remember remote approvals by default")
+                    Text("Preselect “Remember until Graftty quits” for verified worktrees. You can change this for each request.")
                 }
-                if approvals.enabled {
-                    Button("Forget All Approvals") { approvals.forgetAll() }
-                        .disabled(approvals.grants.isEmpty)
-                }
+                Button("Forget All Approvals") { approvals.forgetAll() }
+                    .disabled(approvals.grants.isEmpty)
             }
 
             SavedHostsSection(model: remoteMacsModel, hostSheets: hostSheets)

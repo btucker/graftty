@@ -1,6 +1,5 @@
 import SwiftUI
 import AppKit
-import LocalAuthentication
 import GrafttyCommandUI
 import GrafttyHostAgent
 import GrafttyKit
@@ -149,15 +148,7 @@ final class SocketRequestRouter {
         return await ControlRequestCore.handleRequest(message, platform: self)
     }
 
-    var confirmSocketAction: (String) async -> Bool = { reason in
-        let context = LAContext()
-        let expiry = Task {
-            try await Task.sleep(for: .seconds(60))
-            context.invalidate()
-        }
-        defer { expiry.cancel(); context.invalidate() }
-        return (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) == true
-    }
+    var confirmSocketAction: (SocketApprovalPrompt) async -> SocketApprovalPrompt.Decision = { await $0.present() }
     private var awaitingSocketConfirmation = false
     private var approvalRefusal: ResponseMessage {
         awaitingSocketConfirmation ? .error("Another host approval is pending. Retry after it finishes.") : .error("Host approval required.")
@@ -227,25 +218,31 @@ final class SocketRequestRouter {
         scope: String, reason: String
     ) async -> Bool {
         let approvals = remoteMacsModel.socketApprovals
-        let source = approvals.enabled ? await callerWorktree(peer: peer) : nil
-        guard let tree = source, caller == nil || caller == tree.path, approvals.enabled else {
+        guard let tree = await callerWorktree(peer: peer), caller == nil || caller == tree.path else {
             return await requestHostConfirmation(reason)
         }
         let grant = RemoteSocketApprovals.Grant(worktree: tree.id, operation: operation)
         if approvals.grants.contains(grant) { return SocketServer.requestIsActive() }
         let generation = approvals.generation
-        let prompt = "Until Graftty quits, allow all panes in \(Self.quoted(tree.path)) to \(scope)? \(reason)"
-        guard await requestHostConfirmation(prompt),
-              state.worktree(forPath: tree.path)?.id == tree.id else { return false }
-        approvals.remember(grant, generation: generation)
+        let prompt = SocketApprovalPrompt(reason: reason,
+            scope: "Remembering allows all panes in \(Self.quoted(tree.path)) to \(scope) until Graftty quits.",
+            rememberByDefault: approvals.rememberByDefault)
+        let decision = await requestHostConfirmation(prompt)
+        guard decision != .deny, state.worktree(forPath: tree.path)?.id == tree.id else { return false }
+        if decision == .remember { approvals.remember(grant, generation: generation) }
         return true
     }
 
     private func requestHostConfirmation(_ reason: String) async -> Bool {
-        guard SocketServer.requestIsActive(), !awaitingSocketConfirmation else { return false }
+        await requestHostConfirmation(SocketApprovalPrompt(reason: reason)) != .deny
+    }
+
+    private func requestHostConfirmation(_ prompt: SocketApprovalPrompt) async -> SocketApprovalPrompt.Decision {
+        guard SocketServer.requestIsActive(), !awaitingSocketConfirmation else { return .deny }
         awaitingSocketConfirmation = true
         defer { awaitingSocketConfirmation = false }
-        return await confirmSocketAction(reason) && SocketServer.requestIsActive()
+        let decision = await confirmSocketAction(prompt)
+        return SocketServer.requestIsActive() ? decision : .deny
     }
 
     struct PaneBinding: Equatable {

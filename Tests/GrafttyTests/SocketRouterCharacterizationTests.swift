@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import SwiftUI
 import Testing
 @testable import Graftty
@@ -244,7 +245,7 @@ struct SocketRouterCharacterizationTests {
         let (box, _, sessions) = Self.fixture()
         let router = fixture.router(for: box)
         var confirmations = 0
-        router.confirmSocketAction = { _ in confirmations += 1; return false }
+        router.confirmSocketAction = { _ in confirmations += 1; return .deny }
         let target = Self.worktreePath
         fixture.remoteTeamRouter.register(deviceID: .init(value: "remote"), connectionID: UUID(), label: "Remote") { _ in
             Issue.record("Dispatched without approval")
@@ -281,10 +282,10 @@ struct SocketRouterCharacterizationTests {
         #expect(confirmations == requests.count)
     }
 
-    @Test("@spec ATTN-2.31: While session approvals are enabled, the Mac shall reuse an approved file copy across paths only for the same verified source worktree, paired host identity and transfer direction.")
+    @Test("@spec ATTN-2.31: While a remembered file approval is active, the Mac shall reuse it across paths only for the same verified source worktree, paired host identity and transfer direction.")
     func remoteCopyApprovals() async throws {
         let fixture = try RequestRouter()
-        fixture.remoteMacsModel.socketApprovals.enabled = true
+        fixture.remoteMacsModel.socketApprovals.rememberByDefault = true
         let (box, slots, _) = Self.fixture()
         let listing = try ZmxListFixture()
         defer { listing.remove() }
@@ -293,7 +294,10 @@ struct SocketRouterCharacterizationTests {
         fixture.terminalManager.zmxLauncher = listing.launcher
         let router = fixture.router(for: box)
         var reasons = [String]()
-        router.confirmSocketAction = { reasons.append($0); return true }
+        router.confirmSocketAction = { prompt in
+            reasons.append(prompt.scope ?? prompt.reason)
+            return prompt.rememberByDefault ? .remember : .once
+        }
         let host = RemoteMacConnectionSummary.ID(deviceID: .init(value: "worker"),
             fingerprint: try .init(rawBytes: Data(repeating: 9, count: 32)))
         let replacement = RemoteMacConnectionSummary.ID(deviceID: host.deviceID,
@@ -318,7 +322,7 @@ struct SocketRouterCharacterizationTests {
     @Test("@spec ATTN-2.32: When a verified worktree repeats an approved remote launch during the session, the Mac shall require fresh approval if the connection, project, launch mode, command, runtime or prompt changes.")
     func remoteLaunchApprovals() async throws {
         let fixture = try RequestRouter()
-        fixture.remoteMacsModel.socketApprovals.enabled = true
+        fixture.remoteMacsModel.socketApprovals.rememberByDefault = true
         let (box, slots, _) = Self.fixture()
         let listing = try ZmxListFixture()
         defer { listing.remove() }
@@ -331,7 +335,10 @@ struct SocketRouterCharacterizationTests {
             try JSONEncoder().encode(RemoteTeamResponse.error("dispatched"))
         }
         var confirmations = 0
-        router.confirmSocketAction = { _ in confirmations += 1; return true }
+        router.confirmSocketAction = { prompt in
+            confirmations += 1
+            return prompt.rememberByDefault ? .remember : .once
+        }
         func launch(_ command: String = "codex", prompt: String = "build", project: String = "app",
                     caller: String = Self.worktreePath, runtime: TeamHookRuntime = .codex,
                     defaultAgent: Bool = false) async {
@@ -372,7 +379,7 @@ struct SocketRouterCharacterizationTests {
                     Issue.record("Dispatched on a replacement connection")
                     return Data()
                 }
-                return true
+                return .remember
             }
             let request = RemoteWorktreeCreation(callerWorktree: Self.worktreePath, project: "test", worktreeName: "new",
                 branchName: "new", existing: false, base: nil, command: "other", agentRuntime: nil, agentPrompt: nil,
@@ -382,7 +389,7 @@ struct SocketRouterCharacterizationTests {
         }
     }
 
-    @Test("@spec ATTN-2.33: When a user declines a remote request, forgets approvals, disables reuse or quits the Mac app, the application shall require fresh approval for the affected operation.")
+    @Test("@spec ATTN-2.33: When a user declines a remote request, forgets approvals, turns off remembering by default or quits the Mac app, the application shall require fresh approval for the affected operation.")
     func remoteApprovalLifetime() async throws {
         let fixture = try RequestRouter()
         let (box, slots, _) = Self.fixture()
@@ -398,13 +405,17 @@ struct SocketRouterCharacterizationTests {
         let read = NotificationMessage.hostFile(host: host, request: .openSource(path: "/one"))
         var count = 0
         var allow = true
-        router.confirmSocketAction = { _ in count += 1; return allow }
+        router.confirmSocketAction = { prompt in
+            count += 1
+            if !allow { return .deny }
+            return prompt.rememberByDefault ? .remember : .once
+        }
         let start = try #require(ProcessIdentityReader.startTimeMicroseconds(ofPID: getpid()))
         await SocketServer.$requestPeer.withValue(.init(pid: getpid(), startTime: start)) {
             _ = await router.handleRequest(read)
             _ = await router.handleRequest(read)
             #expect(count == 2)
-            approvals.enabled = true
+            approvals.rememberByDefault = true
             allow = false
             #expect(await router.handleRequest(read) == .error("Host approval required."))
             allow = true
@@ -414,8 +425,8 @@ struct SocketRouterCharacterizationTests {
             approvals.forgetAll()
             _ = await router.handleRequest(read)
             #expect(count == 5)
-            approvals.enabled = false
-            approvals.enabled = true
+            approvals.rememberByDefault = false
+            approvals.rememberByDefault = true
             _ = await router.handleRequest(read)
             #expect(count == 6)
 
@@ -426,15 +437,63 @@ struct SocketRouterCharacterizationTests {
             _ = await router.handleRequest(read)
             #expect(count == 7)
             approvals.forgetAll()
-            router.confirmSocketAction = { _ in approvals.forgetAll(); return true }
+            router.confirmSocketAction = { _ in approvals.forgetAll(); return .remember }
             _ = await router.handleRequest(read)
             #expect(approvals.grants.isEmpty)
-            router.confirmSocketAction = { _ in Issue.record("Prompted for an expired request"); return true }
+            router.confirmSocketAction = { _ in Issue.record("Prompted for an expired request"); return .remember }
             await SocketServer.$requestIsActive.withValue({ false }) {
                 #expect(await router.handleRequest(read) == .error("Host approval required."))
             }
             #expect(approvals.grants.isEmpty)
         }
+    }
+
+    @Test("@spec ATTN-2.34: When a verified remote request needs approval, the Mac shall offer to remember that operation until quit and honor the authenticated choice independently of the default setting.")
+    func rememberFromPromptWithoutChangingDefault() async throws {
+        let fixture = try RequestRouter()
+        let (box, slots, _) = Self.fixture()
+        let listing = try ZmxListFixture()
+        defer { listing.remove() }
+        let session = try #require(box.worktree.paneSessions[slots[0]])
+        try listing.setListing([session: getppid()])
+        fixture.terminalManager.zmxLauncher = listing.launcher
+        let router = fixture.router(for: box)
+        let approvals = fixture.remoteMacsModel.socketApprovals
+        let host = RemoteMacConnectionSummary.ID(deviceID: .init(value: "worker"),
+            fingerprint: try .init(rawBytes: Data(repeating: 9, count: 32)))
+        let read = NotificationMessage.hostFile(host: host, request: .openSource(path: "/one"))
+        var prompts = 0
+        router.confirmSocketAction = { prompt in
+            prompts += 1
+            #expect(prompt.scope?.contains(Self.worktreePath) == true)
+            #expect(prompt.scope?.contains("read any file") == true)
+            #expect(prompt.rememberByDefault == approvals.rememberByDefault)
+            return prompt.rememberByDefault ? .once : .remember
+        }
+        let start = try #require(ProcessIdentityReader.startTimeMicroseconds(ofPID: getpid()))
+        await SocketServer.$requestPeer.withValue(.init(pid: getpid(), startTime: start)) {
+            _ = await router.handleRequest(read)
+            _ = await router.handleRequest(read)
+            #expect(prompts == 1)
+            #expect(!approvals.rememberByDefault)
+            approvals.forgetAll()
+            approvals.rememberByDefault = true
+            _ = await router.handleRequest(read)
+            _ = await router.handleRequest(read)
+            #expect(prompts == 3)
+            #expect(approvals.grants.isEmpty)
+            #expect(approvals.rememberByDefault)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func approvalCheckboxReflectsDefault(_ checked: Bool) {
+        let prompt = SocketApprovalPrompt(reason: "Copy file", scope: "For this worktree", rememberByDefault: checked)
+        let alert = prompt.makeAlert(context: LAContext(), scope: "For this worktree")
+        #expect(alert.suppressionButton?.title == "Remember until Graftty quits")
+        #expect(alert.suppressionButton?.state == (checked ? .on : .off))
+        #expect(alert.informativeText.contains("Copy file"))
+        #expect(alert.informativeText.contains("For this worktree"))
     }
 
     @Test func onlyLiveShellAncestryGrantsWorktreeScope() async throws {
@@ -447,7 +506,7 @@ struct SocketRouterCharacterizationTests {
         fixture.terminalManager.zmxLauncher = listing.launcher
         let router = fixture.router(for: box)
         var confirmations = 0
-        router.confirmSocketAction = { _ in confirmations += 1; return false }
+        router.confirmSocketAction = { _ in confirmations += 1; return .deny }
         // A harmless validation error lets the test observe dispatch without creating a pane.
         let request = NotificationMessage.addPane(.init(path: Self.worktreePath, direction: .right, command: nil,
                                                        agentPrompt: "fixture", sourcePaneSessionName: sessions[0]))
@@ -476,7 +535,7 @@ struct SocketRouterCharacterizationTests {
                                   base: nil, command: nil, agentRuntime: .codex, agentPrompt: nil, operationID: nil, managedAgent: reserved))
         ]
         let before = box.state
-        router.confirmSocketAction = { _ in Issue.record("Host reservations should be rejected immediately"); return false }
+        router.confirmSocketAction = { _ in Issue.record("Host reservations should be rejected immediately"); return .deny }
         await SocketServer.$requestPeer.withValue(.init(pid: nil, startTime: nil)) {
             for request in requests {
                 #expect(await router.handleRequest(request) == .error("Pane and session reservations are host-managed."))
@@ -491,7 +550,7 @@ struct SocketRouterCharacterizationTests {
         let agent = ManagedAgent(name: "existing", provider: .codex, parent: nil, status: .failed)
         box.state.repos[0].worktrees[0].agents = [agent]
         let router = try RequestRouter().router(for: box)
-        router.confirmSocketAction = { _ in false }
+        router.confirmSocketAction = { _ in .deny }
         let before = box.state
         await SocketServer.$requestPeer.withValue(.init(pid: nil, startTime: nil)) {
             for request in [AgentControlRequest(action: .resume, callerWorktree: path, agentID: agent.id),
@@ -505,10 +564,10 @@ struct SocketRouterCharacterizationTests {
     @Test func confirmationBindsPaneSessionAndInput() async throws {
         let (box, slots, _) = Self.fixture()
         let router = try RequestRouter().router(for: box)
-        router.confirmSocketAction = { reason in
-            #expect(reason.contains("print fixture"))
+        router.confirmSocketAction = { prompt in
+            #expect(prompt.reason.contains("print fixture"))
             box.state.repos[0].worktrees[0].paneSessions[slots[0]] = PaneSessionID()
-            return true
+            return .once
         }
         await SocketServer.$requestPeer.withValue(.init(pid: nil, startTime: nil)) {
             let request = NotificationMessage.sendPane(path: Self.worktreePath, index: 1, text: "print fixture", pressEnter: true)
