@@ -181,9 +181,10 @@ final class AppServices {
         )
         let codexSessions = CodexAppServerSessionStorage(rootDirectory: TeamPresenceStorage.defaultRoot())
         let codexLiveness = CodexSessionLiveness()
+        let codexClient = CodexAppServerClient(timeout: 2)
         self.claudeSessionRegistry = ClaudeSessionRegistry(additionalLiveness: {
             let records = (try? await OffMainIO.run { try codexSessions.listAll() }) ?? []
-            return await codexLiveness.sample(records: records, client: CodexAppServerClient(timeout: 2))
+            return await codexLiveness.sample(records: records, client: codexClient)
         })
         self.remoteAttachmentRegistry = RemoteAttachmentRegistry()
         self.displayOwnershipStore = SessionDisplayOwnershipStore()

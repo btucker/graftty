@@ -7252,6 +7252,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.80** When TrustedPeerStore reads an unchanged store file, the application shall serve lookups from a stat(2)-validated in-memory cache without re-reading disk and shall immediately reload when the file changes externally.
 
+**PERF-1.81** When CodexAppServerClient queries sleep activity for an active thread, the application shall query thread/read with includeTurns set to false first and return busy without downloading full turns, falling back to includeTurns set to true only when lightweight checks do not establish activity.
+
+**PERF-1.82** When concurrent Codex activity queries target the same socket path, expected cwd, thread ID, and turn scope, the application shall coalesce them into a single in-flight RPC exchange while keeping distinct targets and scopes isolated.
+
+**PERF-1.83** When sequential Codex activity queries target the same verified Unix socket, the Mac shall reuse the initialized WebSocket connection after re-verifying socket identity and permissions, and shall reconnect transparently if the pooled connection closes.
+
+**PERF-1.84** While ProjectWorktreeColumn displays more rows than fit in its scroll viewport, the application shall virtualize off-screen rows via LazyVStack rather than materializing every row, while preserving empty-space double-click and right-click behavior below short lists.
+
+**PERF-1.85** On macOS, ProjectNavigationRail shall construct each project's context menu lazily at right-click time rather than evaluating it during SwiftUI view rendering, while preserving Move Up, Move Down, and project actions.
+
+**PERF-1.86** While computing sidebar waiting and working counts or projecting incremental row updates with unchanged attention state, SidebarListProjection shall skip context construction for non-waiting rows, compute working counts directly without full activity-item allocations, and reuse unchanged row contexts from the previous projection.
+
+**PERF-1.87** While an AgentStatusPulse view's content and environment are unchanged, the application shall reuse its hosted root for Equatable content and cache measured sizes across repeated identical layout proposals.
+
 ## PORTS — PORTS
 
 ### PORTS-1.x
