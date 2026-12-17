@@ -9,13 +9,19 @@ public final class SidebarProjectionCache<Input: Equatable, Output> {
     public init() {}
 
     public func value(for input: Input, build: () -> Output) -> Output {
+        value(for: input) { _ in build() }
+    }
+
+    /// Rebuilds on cache miss while handing the previous output to `build` so
+    /// incremental projections can carry forward unchanged per-row state.
+    public func value(for input: Input, build: (_ previous: Output?) -> Output) -> Output {
         if let cached, cached.input == input {
             // Equal arrays can have different storage. Keep the caller's latest
             // buffers so the next equality check can take the identity fast path.
             self.cached = (input, cached.output)
             return cached.output
         }
-        let output = build()
+        let output = build(cached?.output)
         cached = (input, output)
         return output
     }
@@ -28,20 +34,36 @@ public final class SidebarListProjection {
     public let merged: SidebarMergedRows
     public let live: [WorktreePanes]
     public let working: [String: Int]
-    public private(set) lazy var waiting = merged.rekeyed(SidebarWaitingCounts.byProject(live, context: context))
+    public private(set) lazy var waiting: [String: Int] = {
+        var counts: [String: Int] = [:]
+        var seen: Set<String> = []
+        seen.reserveCapacity(live.count)
+        for row in live where seen.insert(MergedWorktreeList.identity(row)).inserted {
+            guard Self.canWaitForUser(row) else { continue }
+            let rowContext = context(for: row)
+            guard SidebarRowStatus.resolve(context: rowContext, worktree: row, isCached: false).waitsForUser else { continue }
+            counts[SidebarProjection.projectID(row), default: 0] += 1
+        }
+        return merged.rekeyed(counts)
+    }()
     private let placementRow: (WorktreePanes) -> WorktreePanes
     private let buildContext: (WorktreePanes) -> SidebarWorktreeContext
+    private let previousContexts: [String: [SidebarWorktreeContext]]
     private var contexts: [String: [SidebarWorktreeContext]] = [:]
     private var ordered: [String: (pinned: [MergedWorktreeRow], temporary: [MergedWorktreeRow])] = [:]
     private var activity: [String?: (hold: WorktreeActivitySections.Hold?, sections: WorktreeActivitySections)] = [:]
 
     public init(merged: SidebarMergedRows, live: [WorktreePanes], activityItems: [SidebarActivityItem]? = nil,
                 placementRow: @escaping (WorktreePanes) -> WorktreePanes = { $0 },
+                reusing previous: SidebarListProjection? = nil,
                 context: @escaping (WorktreePanes) -> SidebarWorktreeContext) {
         self.merged = merged
         self.live = live
-        working = merged.rekeyed(SidebarActivityCounts(items: activityItems ?? SidebarProjection.activity(live)).workingByProject)
+        let rawWorking = activityItems.map { SidebarActivityCounts(items: $0).workingByProject }
+            ?? Self.workingByProject(in: live)
+        working = merged.rekeyed(rawWorking)
         self.placementRow = placementRow
+        self.previousContexts = previous?.contexts ?? [:]
         buildContext = context
     }
 
@@ -50,6 +72,10 @@ public final class SidebarListProjection {
         // sessions differ. A pending mobile creation can also mask a live row.
         let id = MergedWorktreeList.identity(row)
         if let context = contexts[id]?.first(where: { $0.worktree == row }) { return context }
+        if let reused = previousContexts[id]?.first(where: { $0.worktree == row }) {
+            contexts[id, default: []].append(reused)
+            return reused
+        }
         let context = buildContext(row)
         contexts[id, default: []].append(context)
         return context
@@ -75,5 +101,63 @@ public final class SidebarListProjection {
             context: { context(for: placementRow($0)) }, holding: hold, pullsWaitingPins: projectID == nil)
         activity[projectID] = (hold, sections)
         return sections
+    }
+
+    /// True only when a row has a live signal that can resolve to a waiting
+    /// status (`question` or `notification`). Rows without unseen stops, unread
+    /// notices, worktree attention, or pane attention cannot wait for the user,
+    /// so `waiting` skips building their `SidebarWorktreeContext` (PERF-1.83).
+    static func canWaitForUser(_ row: WorktreePanes) -> Bool {
+        if row.sidebar?.unseenAgentStop != nil { return true }
+        if let notices = row.sidebar?.unreadAgentNotices, !notices.isEmpty { return true }
+        if row.attention != nil { return true }
+        if let layout = row.layout, hasLeafAttention(layout) { return true }
+        return false
+    }
+
+    private static func hasLeafAttention(_ node: PaneLayoutNode) -> Bool {
+        switch node {
+        case let .leaf(_, _, attentionText, _, _, _):
+            return attentionText != nil
+        case let .split(_, _, left, right):
+            return hasLeafAttention(left) || hasLeafAttention(right)
+        }
+    }
+
+    /// Computes busy-pane counts directly from pane layouts without allocating
+    /// full `SidebarActivityItem` arrays across all worktrees (PERF-1.83).
+    private static func workingByProject(in rows: [WorktreePanes]) -> [String: Int] {
+        var counts: [String: Int] = [:]
+        var seen: Set<String> = []
+        for wt in rows {
+            guard let layout = wt.layout else { continue }
+            var projectID: String?
+            var stable: String?
+            let paneIDs = wt.sidebar?.paneIDs
+            func visit(_ node: PaneLayoutNode) {
+                switch node {
+                case let .leaf(sessionName, _, attentionText, isBusy, _, _):
+                    guard isBusy || attentionText != nil else { return }
+                    let resolvedProjectID = projectID ?? {
+                        let id = SidebarProjection.projectID(wt)
+                        projectID = id
+                        return id
+                    }()
+                    let resolvedStable = stable ?? {
+                        let id = wt.sidebar?.id ?? "\(resolvedProjectID):\(wt.path)"
+                        stable = id
+                        return id
+                    }()
+                    let itemID = "\(resolvedStable):\(paneIDs?[sessionName] ?? sessionName)"
+                    guard seen.insert(itemID).inserted else { return }
+                    if isBusy { counts[resolvedProjectID, default: 0] += 1 }
+                case let .split(_, _, left, right):
+                    visit(left)
+                    visit(right)
+                }
+            }
+            visit(layout)
+        }
+        return counts
     }
 }

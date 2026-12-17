@@ -129,6 +129,148 @@ struct WorktreeActivitySectionsTests {
         #expect(builds == 2)
     }
 
+    @Test("@spec PERF-1.83: While computing sidebar waiting and working counts or projecting incremental row updates with unchanged attention state, SidebarListProjection shall skip context construction for non-waiting rows, compute working counts directly without full activity-item allocations, and reuse unchanged row contexts from the previous projection.")
+    func waitingCountsSkipNonWaitingRowsAndIncrementalProjectionReusesUnchangedContexts() {
+        func projectRow(project: String, index: Int, asked: Double? = nil, busy: Bool = false, title: String = "shell") -> WorktreePanes {
+            .init(
+                path: "/\(project)/wt-\(index)",
+                displayName: "wt-\(index)",
+                repoDisplayName: project,
+                displayBranch: "wt-\(index)",
+                state: .running,
+                isMainCheckout: false,
+                prBadge: nil,
+                stats: nil,
+                attentionText: nil,
+                layout: .leaf(sessionName: "\(project)-\(index)-pane", title: title, attentionText: nil, isBusy: busy, attentionSource: nil),
+                sidebar: .init(
+                    id: "\(project)-wt-\(index)",
+                    projectID: project,
+                    unseenAgentStop: asked.map(question),
+                    isPinned: index == 0,
+                    activityTime: Double(index)
+                )
+            )
+        }
+
+        // 60 worktrees across 6 projects; only 2 have waiting signals and 3 are busy.
+        var rows: [WorktreePanes] = []
+        for p in 0..<6 {
+            let projectID = "p\(p)"
+            for i in 0..<10 {
+                let isWaiting = (p == 0 && i == 2) || (p == 3 && i == 5)
+                let isBusy = (p == 0 && i == 1) || (p == 1 && i == 1) || (p == 4 && i == 2)
+                rows.append(projectRow(project: projectID, index: i, asked: isWaiting ? Double(100 + i) : nil, busy: isBusy))
+            }
+        }
+
+        var contextBuilds = 0
+        let merged = SidebarMergedRows.make(projects: [], localRows: rows, remoteRows: [],
+                                            localDeviceID: nil, availability: { _ in .reachable })
+        let initial = SidebarListProjection(merged: merged, live: rows) { row in
+            contextBuilds += 1
+            return SidebarWorktreeContext(worktree: row)
+        }
+
+        // Waiting counts must match full SidebarWaitingCounts while building contexts ONLY for the 2 candidate rows.
+        let expectedWaiting = SidebarWaitingCounts.byProject(rows) { SidebarWorktreeContext(worktree: $0) }
+        let expectedWorking = SidebarActivityCounts(items: SidebarProjection.activity(rows)).workingByProject
+        #expect(initial.waiting == expectedWaiting)
+        #expect(initial.working == expectedWorking)
+        #expect(contextBuilds == 2, "Expected waiting to skip 58 non-waiting rows, built \(contextBuilds) contexts")
+
+        // Populate p0's temporary rows in initial projection: 2 waiting rows (p0[2] and p3[5])
+        // were already built, p0[0] is pinned (pullsWaitingPins == false), so 8 more build.
+        let initialP0 = initial.sections(projectID: "p0")
+        #expect(contextBuilds == 10)
+
+        // Simulate 50 rapid incremental updates to a single busy pane title in p0.
+        // Reusing the previous projection must rebuild ONLY the 1 mutated row per tick.
+        let cache = SidebarProjectionCache<Int, SidebarListProjection>()
+        _ = cache.value(for: 0) { _ in initial }
+        contextBuilds = 0
+        for tick in 1...50 {
+            rows[1] = projectRow(project: "p0", index: 1, busy: true, title: "Step \(tick)")
+            let updated = cache.value(for: tick) { previous in
+                let nextMerged = SidebarMergedRows.make(projects: [], localRows: rows, remoteRows: [],
+                                                        localDeviceID: nil, availability: { _ in .reachable })
+                return SidebarListProjection(merged: nextMerged, live: rows, reusing: previous) { row in
+                    contextBuilds += 1
+                    return SidebarWorktreeContext(worktree: row)
+                }
+            }
+            #expect(updated.waiting == expectedWaiting)
+            #expect(updated.working == expectedWorking)
+            let p0 = updated.sections(projectID: "p0")
+            #expect(p0.working.count == initialP0.working.count)
+            #expect(p0.needsYou.count == initialP0.needsYou.count)
+        }
+        // 50 ticks * 1 changed row = 50 builds (versus 50 * 60 = 3,000 without skip+reuse).
+        #expect(contextBuilds == 50, "Expected exactly 1 context rebuild per single-row tick, got \(contextBuilds)")
+
+        // Without `reusing:` (attention version changed), contexts rebuild fresh.
+        contextBuilds = 0
+        let invalidated = SidebarListProjection(merged: merged, live: rows, reusing: nil) { row in
+            contextBuilds += 1
+            return SidebarWorktreeContext(worktree: row)
+        }
+        #expect(invalidated.waiting == expectedWaiting)
+        #expect(contextBuilds == 2)
+    }
+
+    @Test func directWorkingCountsMatchActivityCountsAcrossSplitsAndDuplicates() {
+        let split = WorktreePanes(
+            path: "/split",
+            displayName: "split",
+            repoDisplayName: "app",
+            displayBranch: "split",
+            state: .running,
+            isMainCheckout: false,
+            prBadge: nil,
+            stats: nil,
+            attentionText: nil,
+            layout: .split(
+                direction: .horizontal,
+                ratio: 0.5,
+                left: .leaf(sessionName: "p1", title: "a", attentionText: nil, isBusy: true, attentionSource: nil),
+                right: .leaf(sessionName: "p2", title: "b", attentionText: "Ping", isBusy: true, attentionSource: .userNotify)
+            ),
+            sidebar: .init(id: "split", projectID: "p")
+        )
+        let firstDup = WorktreePanes(
+            path: "/dup",
+            displayName: "dup",
+            repoDisplayName: "app",
+            displayBranch: "dup",
+            state: .running,
+            isMainCheckout: false,
+            prBadge: nil,
+            stats: nil,
+            attentionText: nil,
+            layout: .leaf(sessionName: "same", title: "a", attentionText: "Wait", isBusy: false, attentionSource: .userNotify),
+            sidebar: .init(id: "dup", projectID: "p")
+        )
+        let secondDup = WorktreePanes(
+            path: "/dup",
+            displayName: "dup",
+            repoDisplayName: "app",
+            displayBranch: "dup",
+            state: .running,
+            isMainCheckout: false,
+            prBadge: nil,
+            stats: nil,
+            attentionText: nil,
+            layout: .leaf(sessionName: "same", title: "a", attentionText: nil, isBusy: true, attentionSource: nil),
+            sidebar: .init(id: "dup", projectID: "p")
+        )
+        let rows = [split, firstDup, secondDup]
+        let merged = SidebarMergedRows.make(projects: [], localRows: rows, remoteRows: [],
+                                            localDeviceID: nil, availability: { _ in .reachable })
+        let projection = SidebarListProjection(merged: merged, live: rows) { SidebarWorktreeContext(worktree: $0) }
+        #expect(projection.working == SidebarActivityCounts(items: SidebarProjection.activity(rows)).workingByProject)
+        #expect(projection.waiting == SidebarWaitingCounts.byProject(rows) { SidebarWorktreeContext(worktree: $0) })
+    }
+
     @Test("@spec IOS-13.1: While a worktree list shows a project, the application shall show its pinned agents as tiles, then group its temporary worktrees into Needs you, Working, and Recent, in that order, with Needs you holding rows that ask a question, carry a notification, or finished a turn the user has not opened, newest first.")
     func groupsRowsByWhatTheyWant() {
         let sections = make(temporary: [

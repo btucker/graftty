@@ -80,7 +80,13 @@ public struct AgentStatusPulse<Content: View>: View {
             AgentStatusPulseLayer(
                 content: PulseContent(content
                     .environment(\.colorScheme, colorScheme)
-                    .environment(\.dynamicTypeSize, dynamicTypeSize), dot: dot),
+                    .environment(\.dynamicTypeSize, dynamicTypeSize),
+                    dot: dot,
+                    equatableKey: PulseEquatableKey(
+                        content: content,
+                        colorScheme: colorScheme,
+                        dynamicTypeSize: dynamicTypeSize
+                    )),
                 minOpacity: minOpacity,
                 period: period
             )
@@ -118,19 +124,49 @@ public struct AgentStatusPulse<Content: View>: View {
     }
 }
 
+/// Captures `Equatable` pulse content plus forwarded environment so repeated
+/// SwiftUI renders with unchanged inputs keep the hosted root and size cache.
+struct PulseEquatableKey {
+    private let value: any Equatable
+    private let colorScheme: ColorScheme
+    private let dynamicTypeSize: DynamicTypeSize
+
+    init?<Content>(content: Content, colorScheme: ColorScheme, dynamicTypeSize: DynamicTypeSize) {
+        guard let equatable = content as? any Equatable else { return nil }
+        self.value = equatable
+        self.colorScheme = colorScheme
+        self.dynamicTypeSize = dynamicTypeSize
+    }
+
+    func matches(_ other: PulseEquatableKey) -> Bool {
+        colorScheme == other.colorScheme
+            && dynamicTypeSize == other.dynamicTypeSize
+            && Self.areEqual(value, other.value)
+    }
+
+    private static func areEqual<T: Equatable>(_ lhs: T, _ rhs: any Equatable) -> Bool {
+        (rhs as? T) == lhs
+    }
+}
+
 /// Identifies one evaluation of the pulse body, including its forwarded
 /// environment. Native updates can arrive several times for that same root.
 final class PulseContent<Content: View> {
     let view: Content
     let dot: WorkingStatusDot?
+    let equatableKey: PulseEquatableKey?
 
-    init(_ view: Content, dot: WorkingStatusDot? = nil) {
+    init(_ view: Content, dot: WorkingStatusDot? = nil, equatableKey: PulseEquatableKey? = nil) {
         self.view = view
         self.dot = dot
+        self.equatableKey = equatableKey
     }
 
     func matches(_ other: PulseContent) -> Bool {
-        self === other || (dot != nil && dot == other.dot)
+        if self === other { return true }
+        if let dot, let otherDot = other.dot { return dot == otherDot }
+        if let equatableKey, let otherKey = other.equatableKey { return equatableKey.matches(otherKey) }
+        return false
     }
 }
 
@@ -142,6 +178,10 @@ final class AgentStatusPulseView<Content: View>: NSView {
     private var content: PulseContent<Content>
     private var minOpacity: Float
     private var period: CFTimeInterval
+    private var cachedIdealSize: CGSize?
+    private var cachedProposal: (width: CGFloat?, height: CGFloat?)?
+    private var cachedSize: CGSize?
+    private(set) var sizeMeasurements = 0
 
     init(content: PulseContent<Content>, minOpacity: Float = AgentStatusPulse<Content>.defaultMinOpacity,
          period: CFTimeInterval = AgentStatusPulse<Content>.period) {
@@ -167,12 +207,52 @@ final class AgentStatusPulseView<Content: View>: NSView {
         if !self.content.matches(content) {
             self.content = content
             host.rootView = content.view
+            cachedIdealSize = nil
+            cachedProposal = nil
+            cachedSize = nil
         }
         guard self.minOpacity != minOpacity || self.period != period else { return }
         self.minOpacity = minOpacity
         self.period = period
         guard window != nil, let layer else { return }
         AgentStatusPulse<Content>.startPulse(on: layer, minOpacity: minOpacity, period: period, restart: true)
+    }
+
+    /// Caches measured sizes across repeated layout passes until the hosted
+    /// content actually changes (PERF-1.84).
+    func measureSize(for proposal: ProposedViewSize) -> CGSize {
+        if let dot = content.dot { return CGSize(width: dot.size, height: dot.size) }
+        if proposal.width == nil && proposal.height == nil, let cachedIdealSize {
+            return cachedIdealSize
+        }
+        if let cachedProposal,
+           cachedProposal.width == proposal.width,
+           cachedProposal.height == proposal.height,
+           let cachedSize {
+            return cachedSize
+        }
+        sizeMeasurements += 1
+        let measured: CGSize
+        if let width = proposal.width, let height = proposal.height {
+            measured = host.sizeThatFits(in: CGSize(width: width, height: height))
+        } else {
+            let ideal = cachedIdealSize ?? {
+                let size = host.view.fittingSize
+                cachedIdealSize = size
+                return size
+            }()
+            if proposal.width == nil && proposal.height == nil {
+                measured = ideal
+            } else {
+                let target = CGSize(width: proposal.width ?? ideal.width, height: proposal.height ?? ideal.height)
+                measured = host.sizeThatFits(in: target)
+            }
+        }
+        if proposal.width != nil || proposal.height != nil {
+            cachedProposal = (proposal.width, proposal.height)
+            cachedSize = measured
+        }
+        return measured
     }
 
     override func viewDidMoveToWindow() {
@@ -196,14 +276,7 @@ private struct AgentStatusPulseLayer<Content: View>: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: AgentStatusPulseView<Content>, context: Context) -> CGSize? {
-        if let dot = content.dot { return CGSize(width: dot.size, height: dot.size) }
-        if let width = proposal.width, let height = proposal.height {
-            return nsView.host.sizeThatFits(in: CGSize(width: width, height: height))
-        }
-        let ideal = nsView.host.view.fittingSize
-        if proposal.width == nil && proposal.height == nil { return ideal }
-        let target = CGSize(width: proposal.width ?? ideal.width, height: proposal.height ?? ideal.height)
-        return nsView.host.sizeThatFits(in: target)
+        nsView.measureSize(for: proposal)
     }
 }
 #else
@@ -214,6 +287,10 @@ final class AgentStatusPulseView<Content: View>: UIView {
     private var content: PulseContent<Content>
     private var minOpacity: Float
     private var period: CFTimeInterval
+    private var cachedIdealSize: CGSize?
+    private var cachedProposal: (width: CGFloat?, height: CGFloat?)?
+    private var cachedSize: CGSize?
+    private(set) var sizeMeasurements = 0
 
     init(content: PulseContent<Content>, minOpacity: Float = AgentStatusPulse<Content>.defaultMinOpacity,
          period: CFTimeInterval = AgentStatusPulse<Content>.period) {
@@ -238,12 +315,46 @@ final class AgentStatusPulseView<Content: View>: UIView {
         if !self.content.matches(content) {
             self.content = content
             host.rootView = content.view
+            cachedIdealSize = nil
+            cachedProposal = nil
+            cachedSize = nil
         }
         guard self.minOpacity != minOpacity || self.period != period else { return }
         self.minOpacity = minOpacity
         self.period = period
         guard window != nil else { return }
         AgentStatusPulse<Content>.startPulse(on: layer, minOpacity: minOpacity, period: period, restart: true)
+    }
+
+    func measureSize(for proposal: ProposedViewSize) -> CGSize {
+        if let dot = content.dot { return CGSize(width: dot.size, height: dot.size) }
+        if proposal.width == nil && proposal.height == nil, let cachedIdealSize {
+            return cachedIdealSize
+        }
+        if let cachedProposal,
+           cachedProposal.width == proposal.width,
+           cachedProposal.height == proposal.height,
+           let cachedSize {
+            return cachedSize
+        }
+        sizeMeasurements += 1
+        let measured: CGSize
+        if proposal.width == nil && proposal.height == nil {
+            let intrinsic = host.view.intrinsicContentSize
+            if intrinsic.width >= 0, intrinsic.height >= 0 {
+                measured = intrinsic
+            } else {
+                measured = host.sizeThatFits(in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
+            }
+            cachedIdealSize = measured
+            return measured
+        }
+        let target = CGSize(width: proposal.width ?? .greatestFiniteMagnitude,
+                            height: proposal.height ?? .greatestFiniteMagnitude)
+        measured = host.sizeThatFits(in: target)
+        cachedProposal = (proposal.width, proposal.height)
+        cachedSize = measured
+        return measured
     }
 
     override func didMoveToWindow() {
@@ -267,14 +378,7 @@ private struct AgentStatusPulseLayer<Content: View>: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: AgentStatusPulseView<Content>, context: Context) -> CGSize? {
-        if let dot = content.dot { return CGSize(width: dot.size, height: dot.size) }
-        if proposal.width == nil && proposal.height == nil {
-            let intrinsic = uiView.host.view.intrinsicContentSize
-            if intrinsic.width >= 0, intrinsic.height >= 0 { return intrinsic }
-        }
-        let target = CGSize(width: proposal.width ?? .greatestFiniteMagnitude,
-                            height: proposal.height ?? .greatestFiniteMagnitude)
-        return uiView.host.sizeThatFits(in: target)
+        uiView.measureSize(for: proposal)
     }
 }
 #endif

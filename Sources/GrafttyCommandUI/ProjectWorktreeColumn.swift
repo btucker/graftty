@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 #if os(macOS)
 import AppKit
@@ -10,6 +11,7 @@ public struct ProjectWorktreeColumn<Content: View, Header: View>: View {
     private let onDoubleClickEmptySpace: () -> Void
     #if os(macOS)
     private var emptySpaceMenu: (() -> NSMenu)?
+    @State private var emptySpaceMetrics = ColumnEmptySpaceMetrics()
     #endif
 
     public init(onDoubleClickEmptySpace: @escaping () -> Void = {},
@@ -24,15 +26,24 @@ public struct ProjectWorktreeColumn<Content: View, Header: View>: View {
             header
             ScrollView {
                 #if os(macOS)
-                ProjectWorktreeColumnLayout {
-                    Color.clear
-                        .containerRelativeFrame(.vertical)
-                        .allowsHitTesting(false)
+                // PERF-1.81: Keep LazyVStack inside a built-in VStack (not a custom
+                // Layout measuring height: nil) so SwiftUI virtualizes off-screen rows.
+                // Empty-space height lives in an isolated @Observable leaf so scrolling
+                // an overflowing list (where emptyHeight stays 0) never invalidates
+                // ProjectWorktreeColumn or its row stack.
+                VStack(spacing: 0) {
                     LazyVStack(alignment: .leading, spacing: 3) {
                         content
                     }
                     .padding(.horizontal, 6)
-                    ProjectWorktreeEmptySpace(onDoubleClick: onDoubleClickEmptySpace, menu: emptySpaceMenu)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                        emptySpaceMetrics.updateRowsHeight($0)
+                    }
+                    ProjectWorktreeEmptySpaceSlot(
+                        metrics: emptySpaceMetrics,
+                        onDoubleClick: onDoubleClickEmptySpace,
+                        menu: emptySpaceMenu
+                    )
                 }
                 #else
                 LazyVStack(alignment: .leading, spacing: 3) {
@@ -41,6 +52,11 @@ public struct ProjectWorktreeColumn<Content: View, Header: View>: View {
                 .padding(.horizontal, 6)
                 #endif
             }
+            #if os(macOS)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                emptySpaceMetrics.updateViewportHeight($0)
+            }
+            #endif
         }
     }
 }
@@ -63,29 +79,48 @@ extension ProjectWorktreeColumn where Header == EmptyView {
 }
 
 #if os(macOS)
-/// Places the row stack at `y = 0` and sizes the empty-space hit target strictly
-/// to the remaining viewport height below the last row in a single synchronous
-/// layout pass, avoiding a `GeometryReader` + `@State rowsHeight` feedback loop.
-private struct ProjectWorktreeColumnLayout: Layout {
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard subviews.count == 3 else { return .zero }
-        let viewportHeight = subviews[0].sizeThatFits(ProposedViewSize(width: 0, height: nil)).height
-        let rowsSize = subviews[1].sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-        let width = proposal.width ?? rowsSize.width
-        return CGSize(width: width, height: max(viewportHeight, rowsSize.height))
+/// Tracks only the clamped empty-space height below the row stack so height
+/// estimate refinements while scrolling an overflowing list never publish an
+/// observable change (PERF-1.81).
+@Observable
+@MainActor
+private final class ColumnEmptySpaceMetrics {
+    @ObservationIgnored private var viewportHeight: CGFloat = 0
+    @ObservationIgnored private var rowsHeight: CGFloat = 0
+    @ObservationIgnored private var hasMeasuredRows = false
+    private(set) var emptyHeight: CGFloat = 0
+
+    func updateViewportHeight(_ height: CGFloat) {
+        guard viewportHeight != height else { return }
+        viewportHeight = height
+        recompute()
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard subviews.count == 3 else { return }
-        let viewportHeight = subviews[0].sizeThatFits(ProposedViewSize(width: 0, height: nil)).height
-        let rowsHeight = subviews[1].sizeThatFits(ProposedViewSize(width: bounds.width, height: nil)).height
-        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: 0, height: viewportHeight))
-        subviews[1].place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
-        let emptyHeight = max(0, viewportHeight - rowsHeight)
-        subviews[2].place(
-            at: CGPoint(x: bounds.minX, y: bounds.minY + rowsHeight),
-            proposal: ProposedViewSize(width: bounds.width, height: emptyHeight)
-        )
+    func updateRowsHeight(_ height: CGFloat) {
+        guard !hasMeasuredRows || rowsHeight != height else { return }
+        hasMeasuredRows = true
+        rowsHeight = height
+        recompute()
+    }
+
+    private func recompute() {
+        guard hasMeasuredRows else { return }
+        let next = max(0, (viewportHeight - rowsHeight).rounded(.down))
+        if next != emptyHeight {
+            emptyHeight = next
+        }
+    }
+}
+
+private struct ProjectWorktreeEmptySpaceSlot: View {
+    let metrics: ColumnEmptySpaceMetrics
+    let onDoubleClick: () -> Void
+    let menu: (() -> NSMenu)?
+
+    var body: some View {
+        ProjectWorktreeEmptySpace(onDoubleClick: onDoubleClick, menu: menu)
+            .frame(maxWidth: .infinity)
+            .frame(height: metrics.emptyHeight)
     }
 }
 

@@ -65,6 +65,9 @@ public struct ProjectNavigationRail: View {
     public var localDeviceID: RemoteDeviceID?
     public var management: () -> AnyView
     public var aboveManagement: () -> AnyView
+    #if os(macOS)
+    private var nativeMenu: ((SidebarProject) -> NSMenu)?
+    #endif
     @State private var resizeStartWidth: Double?
 
     public init(projects: [SidebarProject], counts: [String: Int], workingCounts: [String: Int] = [:], icons: [String: Data], selectedID: String?,
@@ -195,6 +198,11 @@ public struct ProjectNavigationRail: View {
         }.buttonStyle(.plain)
             .help(helpText)
             .accessibilityLabel(accessibilityText)
+            #if os(macOS)
+            .overlay(ProjectRailRightClickMenuOverlay {
+                buildNativeMenu(for: project)
+            })
+            #else
             .contextMenu {
                 if allowsReordering, let index = projects.firstIndex(where: { $0.id == project.id }) {
                     if index > 0 { Button("Move Up") { onMove(project.id, projects[index-1].id, false) } }
@@ -202,6 +210,7 @@ public struct ProjectNavigationRail: View {
                 }
                 menu(project)
             }
+            #endif
             .accessibilityAction(named: "Move Up") { move(project.id, offset: -1) }
             .accessibilityAction(named: "Move Down") { move(project.id, offset: 1) }
     }
@@ -209,4 +218,99 @@ public struct ProjectNavigationRail: View {
         guard allowsReordering, let index = projects.firstIndex(where: { $0.id == id }), projects.indices.contains(index + offset) else { return }
         onMove(id, projects[index + offset].id, offset > 0)
     }
+
+    #if os(macOS)
+    /// Lazy macOS right-click menu builder for project rows (PERF-1.82).
+    public func projectMenu(_ build: @escaping (SidebarProject) -> NSMenu) -> Self {
+        var copy = self
+        copy.nativeMenu = build
+        return copy
+    }
+
+    func buildNativeMenu(for project: SidebarProject) -> NSMenu? {
+        let result = NSMenu()
+        if allowsReordering, let index = projects.firstIndex(where: { $0.id == project.id }) {
+            if index > 0 {
+                let targetID = projects[index - 1].id
+                result.addItem(ProjectRailMenuItem(title: "Move Up") {
+                    onMove(project.id, targetID, false)
+                })
+            }
+            if index + 1 < projects.count {
+                let targetID = projects[index + 1].id
+                result.addItem(ProjectRailMenuItem(title: "Move Down") {
+                    onMove(project.id, targetID, true)
+                })
+            }
+        }
+        if let extra = nativeMenu?(project), !extra.items.isEmpty {
+            let items = extra.items
+            extra.removeAllItems()
+            if !result.items.isEmpty, items.first?.isSeparatorItem != true {
+                result.addItem(.separator())
+            }
+            for item in items {
+                result.addItem(item)
+            }
+        }
+        if result.items.last?.isSeparatorItem == true {
+            result.removeItem(at: result.numberOfItems - 1)
+        }
+        return result.items.isEmpty ? nil : result
+    }
+    #endif
 }
+
+#if os(macOS)
+private struct ProjectRailRightClickMenuOverlay: NSViewRepresentable {
+    let build: () -> NSMenu?
+
+    func makeNSView(context: Context) -> ProjectRailRightClickMenuHostView {
+        let view = ProjectRailRightClickMenuHostView()
+        view.build = build
+        return view
+    }
+
+    func updateNSView(_ view: ProjectRailRightClickMenuHostView, context: Context) {
+        view.build = build
+    }
+}
+
+final class ProjectRailRightClickMenuHostView: NSView {
+    var build: (() -> NSMenu?)?
+    var currentEvent: () -> NSEvent? = { NSApp.currentEvent }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard Self.shouldAcceptHit(for: currentEvent()) else { return nil }
+        return super.hitTest(point)
+    }
+
+    static func shouldAcceptHit(for event: NSEvent?) -> Bool {
+        guard let event else { return false }
+        switch event.type {
+        case .rightMouseDown, .rightMouseUp:
+            return true
+        case .leftMouseDown, .leftMouseUp:
+            return event.modifierFlags.contains(.control)
+        default:
+            return false
+        }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? { build?() }
+}
+
+private final class ProjectRailMenuItem: NSMenuItem {
+    private let runAction: () -> Void
+
+    init(title: String, action: @escaping () -> Void, keyEquivalent: String = "") {
+        self.runAction = action
+        super.init(title: title, action: #selector(invoke), keyEquivalent: keyEquivalent)
+        self.target = self
+    }
+
+    required init(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    @objc private func invoke() { runAction() }
+}
+#endif

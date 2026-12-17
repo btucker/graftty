@@ -196,6 +196,110 @@ struct ProjectReorderTests {
         #expect(!replacedTabWriter.hasEncodedPayload)
     }
 
+    @MainActor @Test("@spec PERF-1.82: On macOS, ProjectNavigationRail shall construct each project's context menu lazily at right-click time rather than evaluating it during SwiftUI view rendering, while preserving Move Up, Move Down, and project actions.")
+    func railContextMenuBuildsLazilyOnRightClick() async throws {
+        let projects = (0..<12).map { index in
+            SidebarProject(id: "proj-\(index)", repositoryID: "repo-\(index)", name: "Project \(index)")
+        }
+        var menuBuilds: [String] = []
+        var moves: [(String, String, Bool)] = []
+        var customTriggered: [String] = []
+
+        func makeRail(counts: [String: Int], allowsReordering: Bool = true) -> ProjectNavigationRail {
+            ProjectNavigationRail(
+                projects: projects,
+                counts: counts,
+                icons: [:],
+                selectedID: "proj-0",
+                collapsed: .constant(false),
+                allowsReordering: allowsReordering,
+                onSelect: { _ in },
+                onMove: { moves.append(($0, $1, $2)) }
+            ).projectMenu { project in
+                menuBuilds.append(project.id)
+                let menu = NSMenu()
+                let item = NSMenuItem(title: "Inspect \(project.name)", action: nil, keyEquivalent: "")
+                menu.addItem(item)
+                customTriggered.append(project.id)
+                return menu
+            }
+        }
+
+        let hosting = NSHostingView(rootView: makeRail(counts: ["proj-0": 1]))
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 196, height: 600),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = hosting
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        try await Task.sleep(for: .milliseconds(100))
+        hosting.layoutSubtreeIfNeeded()
+
+        // Re-render with updated counts; menu builder must still never have run.
+        hosting.rootView = makeRail(counts: ["proj-0": 2, "proj-1": 5])
+        try await Task.sleep(for: .milliseconds(50))
+        hosting.layoutSubtreeIfNeeded()
+        #expect(menuBuilds.isEmpty, "Expected lazy macOS rail menus to run 0 times on render, got \(menuBuilds.count)")
+
+        let menuHosts = findMenuHosts(hosting)
+        #expect(!menuHosts.isEmpty)
+        let sources = findSources(hosting)
+        #expect(!sources.isEmpty)
+
+        // Left-click passes through menu host and hits the drag source; right-click hits menu host.
+        let sampleHost = try #require(menuHosts.first)
+        let centerInWindow = sampleHost.convert(CGPoint(x: sampleHost.bounds.midX, y: sampleHost.bounds.midY), to: nil)
+        let hostPoint = try #require(hosting.superview).convert(centerInWindow, from: nil)
+
+        let leftDown = try event(.leftMouseDown, at: centerInWindow)
+        sources.forEach { $0.currentEvent = { leftDown } }
+        menuHosts.forEach { $0.currentEvent = { leftDown } }
+        #expect(hosting.hitTest(hostPoint) is SidebarRowDragSourceView)
+
+        let rightDown = try event(.rightMouseDown, at: centerInWindow)
+        sources.forEach { $0.currentEvent = { rightDown } }
+        menuHosts.forEach { $0.currentEvent = { rightDown } }
+        let rightHit = try #require(hosting.hitTest(hostPoint) as? ProjectRailRightClickMenuHostView)
+
+        let ctrlClick = try event(.leftMouseDown, at: centerInWindow, modifiers: .control)
+        sources.forEach { $0.currentEvent = { ctrlClick } }
+        menuHosts.forEach { $0.currentEvent = { ctrlClick } }
+        #expect(hosting.hitTest(hostPoint) === rightHit)
+
+        // Building a menu on right-click evaluates only the clicked project once.
+        let built = try #require(rightHit.menu(for: rightDown))
+        #expect(menuBuilds.count == 1)
+        #expect(built.items.contains { $0.title.hasPrefix("Inspect Project ") })
+
+        // Verify Move Up / Move Down availability across first, middle, last, and non-reorderable rails.
+        let rail = makeRail(counts: [:])
+        let firstMenu = try #require(rail.buildNativeMenu(for: projects[0]))
+        #expect(!firstMenu.items.contains { $0.title == "Move Up" })
+        #expect(firstMenu.items.contains { $0.title == "Move Down" })
+
+        let middleMenu = try #require(rail.buildNativeMenu(for: projects[5]))
+        let moveUp = try #require(middleMenu.items.first { $0.title == "Move Up" })
+        let moveDown = try #require(middleMenu.items.first { $0.title == "Move Down" })
+        _ = moveUp.target?.perform(moveUp.action, with: moveUp)
+        _ = moveDown.target?.perform(moveDown.action, with: moveDown)
+        #expect(moves.count == 2)
+        #expect(moves[0] == ("proj-5", "proj-4", false))
+        #expect(moves[1] == ("proj-5", "proj-6", true))
+
+        let lastMenu = try #require(rail.buildNativeMenu(for: projects[11]))
+        #expect(lastMenu.items.contains { $0.title == "Move Up" })
+        #expect(!lastMenu.items.contains { $0.title == "Move Down" })
+
+        let lockedRail = makeRail(counts: [:], allowsReordering: false)
+        let lockedMenu = try #require(lockedRail.buildNativeMenu(for: projects[5]))
+        #expect(!lockedMenu.items.contains { $0.title == "Move Up" || $0.title == "Move Down" })
+        #expect(lockedMenu.items.contains { $0.title == "Inspect Project 5" })
+    }
+
+    @MainActor private func findMenuHosts(_ view: NSView) -> [ProjectRailRightClickMenuHostView] {
+        if let host = view as? ProjectRailRightClickMenuHostView { return [host] }
+        return view.subviews.flatMap(findMenuHosts)
+    }
+
     @MainActor private func findSources(_ view: NSView) -> [SidebarRowDragSourceView] {
         if let source = view as? SidebarRowDragSourceView { return [source] }
         return view.subviews.flatMap(findSources)
