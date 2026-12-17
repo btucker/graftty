@@ -132,7 +132,10 @@ jobs:
           trap - EXIT
       - name: Prune release artifacts before saving Linux debug cache
         if: github.ref == 'refs/heads/main' && steps.linux-build-cache.outputs.cache-hit != 'true'
-        run: rm -rf .build/*-unknown-linux-gnu/release .build/release
+        run: |
+          # Legacy SwiftPM and Swift Build both appear in fallback caches.
+          rm -rf .build/*-unknown-linux-gnu/release .build/release \
+            .build/out/Products/Release .build/out/Intermediates.noindex/*.build/Release
       - name: Save Linux SwiftPM build
         # Save on main before Build archive compiles release binaries so debug
         # test caches stay small and PRs do not evict macOS/iOS build caches.
@@ -149,11 +152,12 @@ jobs:
       - name: Build archive
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
+          GRAFTTY_LINUX_BUILD_CONFIG: ${{ github.event_name == 'pull_request' && inputs.version == '' && 'debug' || 'release' }}
         run: |
           version="${REQUESTED_VERSION#v}"
           if [ -z "$version" ]; then version="ci-${GITHUB_SHA:0:12}"; fi
           GRAFTTY_LINUX_ZMX="$RUNNER_TEMP/zmx" scripts/linux/package.sh "$version" "$GITHUB_WORKSPACE/dist"
-          # Reuse this job's debug tests after the release build. Only this
+          # Reuse this job's debug tests after packaging. Only this
           # check needs the real archive. The other packaging tests ran above.
           GRAFTTY_LINUX_ARCHIVE="$GITHUB_WORKSPACE/dist/graftty-linux-$version-${{ matrix.arch }}.tar.gz" \
             swift test --skip-build --no-parallel --filter LinuxHostPackagingTests/archiveContainsPortableRuntime \
