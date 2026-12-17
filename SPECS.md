@@ -3536,6 +3536,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WATCH-1.10** When only pane titles or the update time change, the iPhone shall not push a new watch snapshot, so animated agent titles cannot repeatedly wake Apple Watch.
 
+**WATCH-1.11** When the watch receives a duplicate or older snapshot, the application shall skip replacing and persisting the inbox while accepting changed content at the same timestamp.
+
+**WATCH-1.12** While the watch is inactive, dimmed, disconnected or within 15 seconds of a successful inbox refresh, the application shall suppress automatic refreshes without delaying manual requests.
+
+**WATCH-1.13** When the phone reconnects while an inbox refresh is pending, the watch shall wait for that request and retry once if it fails and the view is still active.
+
 ### WATCH-2.x — iPhone relay
 
 **WATCH-2.1** When a paired iPhone projects a worktree's stopped question for Apple Watch, the application shall include its context and choices and preserve the host-validated occurrence and asking pane for replies.
@@ -3556,6 +3562,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WATCH-2.9** While pane title changes are withheld from Apple Watch, the iPhone shall keep the latest pane titles for its next watch snapshot, including the retained terminals of a host that becomes unavailable.
 
+**WATCH-2.10** When the iPhone session activates, the application shall publish a missing or changed watch snapshot and skip an equivalent application context.
+
 ### WATCH-3.x — Terminal viewing
 
 **WATCH-3.1** When a paired client reads terminal output, the host shall resolve the pane within the requested running worktree and read at most 200 recent lines without sending input, resizing the terminal, or acknowledging attention.
@@ -3569,6 +3577,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WATCH-3.5** When the watch browses terminals, the iPhone shall include running panes even without a question, link attention cards to their asking pane, and refuse terminal reads whose host, worktree, or pane is no longer present.
 
 **WATCH-3.6** When terminal text is requested through a paired relay, the application shall translate both worktree and pane aliases to the owning host and refuse a pane from another worktree.
+
+**WATCH-3.7** While an interactive watch terminal is visible and connected, the application shall poll changing output every three seconds after completion, slow down on repeated output or failures and resume normal polling when output changes.
 
 ## TEAM — Agent Teams
 
