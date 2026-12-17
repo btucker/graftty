@@ -509,6 +509,56 @@ class IOSRunnerTests(unittest.TestCase):
             self.assertEqual(args[args.index("-maximum-test-execution-time-allowance") + 1], "180")
             self.assertIn("-only-testing:GrafttyMobileBrowserTests", args)
 
+    def test_shard_script_short_circuits_destination_failure_and_bounds_stuck_simctl_list(self):
+        script = Path(__file__).resolve().parents[1] / "run-ios-test-shard.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".derivedData/Build/Products").mkdir(parents=True)
+            (root / ".derivedData/Build/Products/GrafttyMobile.xctestrun").write_text("")
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            attempts = root / "attempts.txt"
+            (fake_bin / "xcodebuild").write_text(
+                "#!/usr/bin/env bash\n"
+                f"echo x >> {str(attempts)!r}\n"
+                f"if [[ $(wc -l < {str(attempts)!r}) -eq 1 ]]; then\n"
+                "  echo 'xcodebuild: error: Unable to find a device matching the provided destination specifier:'\n"
+                "  exit 70\n"
+                "fi\n"
+                "echo 'Test Suite passed'\n"
+            )
+            (fake_bin / "xcodebuild").chmod(0o755)
+            simctl_list_calls = root / "simctl-list-calls.txt"
+            (fake_bin / "xcrun").write_text(
+                "#!/usr/bin/env bash\n"
+                "if [[ \"$1\" == --sdk ]]; then echo 27.1; exit 0; fi\n"
+                "if [[ \"$1\" == simctl && \"$2\" == list && \"$3\" == runtimes ]]; then\n"
+                "  echo '{\"runtimes\":[{\"platform\":\"iOS\",\"version\":\"27.0\",\"identifier\":\"com.apple.CoreSimulator.SimRuntime.iOS-27-0\",\"isAvailable\":true,\"supportedDeviceTypes\":[{\"name\":\"iPhone 17\"}]}]}'\n"
+                "  exit 0\n"
+                "fi\n"
+                "if [[ \"$1\" == simctl && \"$2\" == create ]]; then echo SIM-RETRY; exit 0; fi\n"
+                "if [[ \"$1\" == simctl && \"$2\" == list && \"$3\" == devices ]]; then\n"
+                f"  echo called >> {str(simctl_list_calls)!r}\n"
+                "  sleep 30\n"
+                "fi\n"
+                "exit 0\n"
+            )
+            (fake_bin / "xcrun").chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{fake_bin}:{os.environ['PATH']}",
+                "SHARD_NAME": "browser",
+                "SIMULATOR_UDID": "SIM-123",
+                "TEST_ARGUMENTS": "-only-testing:GrafttyMobileBrowserTests",
+                "IOS_SIMCTL_CLEANUP_TIMEOUT_SECONDS": "0.2",
+                "RESULTS_DIRECTORY": str(root / "results"),
+            }
+            result = subprocess.run(["bash", str(script)], cwd=root, env=env,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(attempts.read_text().splitlines()), 2)
+            self.assertFalse(simctl_list_calls.exists(), "destination_resolution_failed should short-circuit before simctl list")
+
 
 class IOSPlanTests(unittest.TestCase):
     def assertBatchesSelectEachTestOnce(self, batches, tests):

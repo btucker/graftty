@@ -59,7 +59,25 @@ trap cleanup EXIT
 FIRST_ATTEMPT_LOG="$(mktemp "${TMPDIR:-/tmp}/graftty-ios-test-shard.XXXXXX")"
 
 simulator_is_available() {
-  xcrun simctl list devices available | grep -F "($SIMULATOR_UDID)" >/dev/null
+  local timeout="${IOS_SIMCTL_CLEANUP_TIMEOUT_SECONDS:-30}"
+  python3 -c 'import os, signal, subprocess, sys
+timeout, udid = float(sys.argv[1]), "(" + sys.argv[2] + ")"
+try:
+    process = subprocess.Popen(["xcrun", "simctl", "list", "devices", "available"],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               text=True, start_new_session=True)
+except OSError:
+    sys.exit(1)
+try:
+    output, _ = process.communicate(timeout=timeout)
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.communicate()
+    sys.exit(1)
+sys.exit(0 if process.returncode == 0 and udid in output else 1)' "$timeout" "$SIMULATOR_UDID"
 }
 
 destination_resolution_failed() {
@@ -111,7 +129,7 @@ run_with_recovery() {
   fi
   if [[ "$TEST_STATUS" -eq 124 ]] && grep -Fq '::warning::xcodebuild produced no startup output' "$FIRST_ATTEMPT_LOG"; then
     echo "::warning::Recreating simulator $SIMULATOR_UDID after silent xcodebuild startup; retrying shard once"
-  elif [[ "$TEST_STATUS" -eq 70 ]] && { ! simulator_is_available || destination_resolution_failed; }; then
+  elif [[ "$TEST_STATUS" -eq 70 ]] && { destination_resolution_failed || ! simulator_is_available; }; then
     echo "::warning::iOS simulator $SIMULATOR_UDID became unavailable to xcodebuild; recreating it and retrying shard once"
   else
     return "$TEST_STATUS"

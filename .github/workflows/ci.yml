@@ -354,21 +354,23 @@ jobs:
 
   ios-test-shards:
     name: ios-test (${{ matrix.shard }})
-    # Standard hosted arm64 runner, so iOS does not queue behind Mac on mini-m1.
+    # Bare-metal self-hosted Mac mini avoids hosted-VM CoreSimulator stalls;
+    # keep macos-build-and-test on hosted xcode-27 so iOS does not queue behind
+    # Mac, and keep fork PRs on hosted macos-26.
     needs: native-deps
     # An ordinary PR skips classify upstream. Check the direct dependency so
     # that skip does not propagate past a successful native-deps job.
     if: ${{ !cancelled() && needs.native-deps.result == 'success' }}
-    runs-on: xcode-27
+    runs-on: ${{ github.event.pull_request.head.repo.fork == true && 'macos-26' || fromJSON('["self-hosted","macOS","ARM64"]') }}
     # Allow extra time to build the native libraries on a cold runner.
-    timeout-minutes: ${{ needs.native-deps.outputs.artifact-available == 'true' && 45 || 120 }}
+    timeout-minutes: ${{ needs.native-deps.outputs.artifact-available == 'true' && 50 || 120 }}
     strategy:
       fail-fast: false
       matrix:
-        # Isolate the hosted WKWebView browser target and integration suites
-        # onto dedicated simulators so WebKit/simulator stalls cannot starve
-        # unit tests or push one runner past the step timeout.
-        shard: [unit, browser, integration]
+        # Build once on the single self-hosted runner while retaining all five
+        # isolated xcodebuild batches (unit, browser, and three integration
+        # groups) with bounded per-test and simctl timeouts.
+        shard: [all]
     steps:
       - uses: actions/checkout@v4
 
@@ -387,7 +389,7 @@ jobs:
           download: ${{ needs.native-deps.outputs.artifact-available }}
           platforms: macos,ios
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
 
       - name: Regenerate GrafttyMobile.xcodeproj
         working-directory: Apps/GrafttyMobile
@@ -436,9 +438,9 @@ jobs:
             build-for-testing
 
       - name: Save iOS compiled build
-        # Only the unit shard writes on main so parallel shards never race on
-        # the same cache key; pull requests only restore compiled builds.
-        if: github.ref == 'refs/heads/main' && matrix.shard == 'unit' && steps.ios-build-cache.outputs.cache-hit != 'true'
+        # Write on main from the all/unit shard so parallel shards never race
+        # on the same cache key; pull requests only restore compiled builds.
+        if: github.ref == 'refs/heads/main' && (matrix.shard == 'all' || matrix.shard == 'unit') && steps.ios-build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .derivedData
@@ -453,7 +455,7 @@ jobs:
           xcrun simctl bootstatus "$SIMULATOR_UDID" -b
 
       - name: Test GrafttyMobile shard without rebuilding
-        timeout-minutes: 25
+        timeout-minutes: 30
         env:
           SHARD_NAME: ${{ matrix.shard }}
         run: |
