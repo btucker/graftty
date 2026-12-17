@@ -262,6 +262,17 @@ public final class TailcatPipe: @unchecked Sendable {
         bridge.start()
     }
 
+    /// NIO closing the last local descriptor only queues EOF. Give the
+    /// writer time to forward the buffered response before forcing shutdown.
+    func drain() async {
+        let timeout = Task { [bridge] in
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            bridge.stop()
+        }
+        await bridge.join()
+        timeout.cancel()
+    }
+
     public func close() async {
         bridge.stop()
         await bridge.join()

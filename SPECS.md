@@ -3582,6 +3582,44 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WATCH-3.7** While an interactive watch terminal is visible and connected, the application shall poll changing output every three seconds after completion, slow down on repeated output or failures and resume normal polling when output changes.
 
+### WATCH-5.x — Direct Mac access
+
+**WATCH-5.1** When the iPhone is unreachable, the watch shall refresh enrolled Macs over HTTPS and keep unavailable hosts’ cached questions marked as stale.
+
+**WATCH-5.2** If delivery through the phone is uncertain, then the watch shall never automatically submit the reply through a second route.
+
+**WATCH-5.3** If a direct refresh fails, then the watch shall preserve its last update, permit a manual retry and discard results after access is disabled.
+
+**WATCH-5.4** When the watch uses a direct grant, the application shall authenticate and encrypt each request and bind the response to that request and grant.
+
+**WATCH-5.5** When an enrolled watch replies directly, the Mac shall check the current host, question, occurrence and pane and deliver an accepted answer only once across retries.
+
+**WATCH-5.6** If the paired iPhone loses trust, either required capability, or its direct grant, then the Mac shall refuse watch requests before reading or changing worktree state.
+
+**WATCH-5.7** When a newer phone policy removes a Mac or disables the Watch, the watch shall discard the corresponding direct grants even if its inbox was refreshed more recently.
+
+**WATCH-5.8** When the iPhone is unreachable, the watch shall send replies and terminal reads only to the enrolled Mac for the selected target.
+
+**WATCH-5.9** When direct access is configured, the Mac shall accept sealed Watch POST requests on a dedicated loopback listener and reject other routes.
+
+**WATCH-5.10** When using a gateway, the Watch shall send only opaque route and grant identifiers with an encrypted request and accept only the matching encrypted response.
+
+**WATCH-5.11** When registering Watch access, the Mac shall send only a dedicated address, route, grant ID and expiry to the authenticated relay and require a 204 response.
+
+**WATCH-5.12** When a trusted phone requests a gateway grant, the Mac shall preserve an existing grant until successful registration and discard pending and active access on revocation.
+
+**WATCH-5.13** When the gateway opens a stream, the Mac shall handle one encrypted Watch request on the stream and close after sending the response.
+
+**WATCH-5.14** While the iPhone is unreachable and direct access is available, the active undimmed Watch shall allow inbox updates and one terminal snapshot without automatic terminal polling.
+
+**WATCH-5.15** When the transport switches during a pending terminal read, the Watch shall wait for it to finish before requesting a direct snapshot.
+
+**WATCH-5.16** If a phone withdrawal predates a direct inbox, then the Watch shall discard withdrawn hosts’ cached questions and terminals while preserving newer data for remaining hosts.
+
+**WATCH-5.17** When a newer phone snapshot arrives during a direct refresh, the Watch shall preserve it after the direct request finishes.
+
+**WATCH-5.18** If a reply exceeds the Mac’s 2000-character limit, then the Watch shall reject the reply before transmission.
+
 ## TEAM — Agent Teams
 
 ### TEAM-1.x — Settings & Enablement
@@ -6514,15 +6552,23 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.258** While a Needs Attention card follows provider requests, the host shall send request changes and the end of the session without sending transcript rows or terminal drafts.
 
-**AGENT-6.259** While the user types in the Agent Chat composer, draft edits shall update composer state without re-evaluating transcript presentation row computation or Markdown block parsing.
+**AGENT-6.259** When cloud setup or launch needs Anthropic’s ant CLI, the application shall reuse a compatible installation or install and verify it through Homebrew.
 
-**AGENT-6.260** When Agent Chat renders completed and streaming Markdown replies, the application shall reuse cached parsed blocks for unchanged completed items and parse only the active streaming tail rather than reparsing the entire transcript on every delta.
+**AGENT-6.260** When testing a cloud connection, the application shall use the selected Claude API or regional Claude Platform on AWS workspace without persisting keys in settings.
 
-**AGENT-6.261** While ClaudeChatSession follows a live transcript file on macOS, the session shall react to file-write events via DispatchSource rather than waiting for a 1-second poll interval, while preserving rotation recovery and fallback polling.
+**AGENT-6.261** When launching a cloud agent, the application shall send only explicitly selected local excerpts and attach each selected workspace memory store with its chosen access.
 
-**AGENT-6.266** When the user holds or secondary-clicks a completed passage, the application shall offer Select and Why in a menu and show explanations in a navigable Time Machine stack without persistent transcript buttons.
+**AGENT-6.262** When the selected cloud connection changes, the application shall reject stale memory selections and keep the GitHub checkout on the requested branch.
 
-**AGENT-6.267** When the user asks for a new depth, the application shall show loading progress, request one explanation from the bound session through the Why skill and CLI, and reuse completed levels when navigating or reopening.
+**AGENT-6.263** When a cloud session reports events, the application shall present messages and outstanding approvals once and resolve them by event ID.
+
+**AGENT-6.264** While a cloud session is shared, the application shall offer paired Chat only for its originating worktree and withdraw it when sharing is disabled.
+
+**AGENT-6.265** When an AWS session approaches six hours without a user event, the application shall request a reply without sending one automatically.
+
+**AGENT-6.266** When the user selects Add Cloud Connection from Remote Hosts, Agents settings or New Agent, the application shall offer the same connection setup.
+
+**AGENT-6.267** When a cloud chat message is retried, the host shall reuse the previous submission result without sending the message twice.
 
 **AGENT-6.269** While Agent Chat is visible, the application shall use plain wording for mid-turn actions, status, tooltips and accessibility labels.
 
@@ -6567,6 +6613,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.290** When Agent Chat renders a user prompt containing Graftty's injected managed-agent lifecycle suffix, the application shall strip the boilerplate suffix from the displayed message while preserving the user's own prompt text.
 
 **AGENT-6.291** When the user expands command or tool output inside Agent Chat, the application shall cap the inline output height and provide copy and full-output inspection controls so long output does not expand the transcript unboundedly.
+
+**AGENT-6.292** While the user types in the Agent Chat composer, draft edits shall update composer state without re-evaluating transcript presentation row computation or Markdown block parsing.
+
+**AGENT-6.293** When Agent Chat renders completed and streaming Markdown replies, the application shall reuse cached parsed blocks for unchanged completed items and parse only the active streaming tail rather than reparsing the entire transcript on every delta.
+
+**AGENT-6.294** While ClaudeChatSession follows a live transcript file on macOS, the session shall react to file-write events via DispatchSource rather than waiting for a 1-second poll interval, while preserving rotation recovery and fallback polling.
+
+**AGENT-6.295** When the user holds or secondary-clicks a completed passage, the application shall offer Select and Why in a menu and show explanations in a navigable Time Machine stack without persistent transcript buttons.
+
+**AGENT-6.296** When the user asks for a new depth, the application shall show loading progress, request one explanation from the bound session through the Why skill and CLI, and reuse completed levels when navigating or reopening.
 
 ## CLI — CLI
 
@@ -7231,6 +7287,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERF-1.79** When SidebarHostController loads remote SVG worktree drawings, it shall render locally and cache the PNG without redundant re-encoding, and skip already-cached revisions on subsequent refreshes.
 
 **PERF-1.80** When TrustedPeerStore reads an unchanged store file, the application shall serve lookups from a stat(2)-validated in-memory cache without re-reading disk and shall immediately reload when the file changes externally.
+
+**PERF-1.81** When CodexAppServerClient queries sleep activity for an active thread, the application shall query thread/read with includeTurns set to false first and return busy without downloading full turns, falling back to includeTurns set to true only when lightweight checks do not establish activity.
+
+**PERF-1.82** When concurrent Codex activity queries target the same socket path, expected cwd, thread ID, and turn scope, the application shall coalesce them into a single in-flight RPC exchange while keeping distinct targets and scopes isolated.
+
+**PERF-1.83** When sequential Codex activity queries target the same verified Unix socket, the Mac shall reuse the initialized WebSocket connection after re-verifying socket identity and permissions, and shall reconnect transparently if the pooled connection closes.
 
 ## PORTS — PORTS
 

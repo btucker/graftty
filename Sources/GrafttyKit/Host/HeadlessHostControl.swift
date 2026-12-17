@@ -176,6 +176,8 @@ public extension HeadlessHostRuntime {
             case .acknowledgeOccurrence(let path, let pane, let occurrence):
                 _ = SidebarHostNavigation.acknowledge(in: &state, worktreeID: path, paneID: pane, occurrence: occurrence)
                 try save()
+            case .watchAccess:
+                return .error(code: "unsupported", message: "Direct Watch access requires a Mac.", forceAllowed: false, shortStatus: nil)
             case .tailcatEndpoint:
                 return .tailcatEndpoint(tailcatEndpointProvider?())
             case .wakeOnLAN:

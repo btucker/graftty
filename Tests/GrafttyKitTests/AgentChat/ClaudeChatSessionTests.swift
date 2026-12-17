@@ -96,7 +96,7 @@ struct ClaudeChatSessionTests {
     }
 
     #if canImport(Darwin)
-    @Test("@spec AGENT-6.261: While ClaudeChatSession follows a live transcript file on macOS, the session shall react to file-write events via DispatchSource rather than waiting for a 1-second poll interval, while preserving rotation recovery and fallback polling.")
+    @Test("@spec AGENT-6.294: While ClaudeChatSession follows a live transcript file on macOS, the session shall react to file-write events via DispatchSource rather than waiting for a 1-second poll interval, while preserving rotation recovery and fallback polling.")
     func reactsToTranscriptWritesBeforeTheFallbackTimer() async throws {
         let target = ClaudeChatTarget(sessionID: "session-1", transcriptURL: transcript,
             sessionsDirectory: transcript.deletingLastPathComponent(), paneSessionName: "pane", pid: 501)

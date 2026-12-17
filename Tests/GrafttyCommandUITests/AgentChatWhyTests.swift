@@ -7,7 +7,7 @@ struct AgentChatWhyTests {
     let reply = AgentChatItem(id: "answer", turnID: "this", kind: .agent, text: "Two changes", isComplete: true)
     let file = AgentChatItem(id: "edit", turnID: "this", kind: .fileChange, text: "Sources/Widgets.swift", detail: "+updated", isComplete: true)
 
-    @Test("@spec AGENT-6.266: When the user holds or secondary-clicks a completed passage, the application shall offer Select and Why in a menu and show explanations in a navigable Time Machine stack without persistent transcript buttons.")
+    @Test("@spec AGENT-6.295: When the user holds or secondary-clicks a completed passage, the application shall offer Select and Why in a menu and show explanations in a navigable Time Machine stack without persistent transcript buttons.")
     func passage() throws {
         let why = try #require(FiveWhysContext(reply: reply, passage: "changes", items: [file, reply]))
         #expect(why.passage == "changes")
@@ -18,7 +18,7 @@ struct AgentChatWhyTests {
         #expect(FiveWhysContext(reply: partial, passage: nil, items: []) == nil)
     }
 
-    @Test("@spec AGENT-6.267: When the user asks for a new depth, the application shall show loading progress, request one explanation from the bound session through the Why skill and CLI, and reuse completed levels when navigating or reopening.")
+    @Test("@spec AGENT-6.296: When the user asks for a new depth, the application shall show loading progress, request one explanation from the bound session through the Why skill and CLI, and reuse completed levels when navigating or reopening.")
     func evidence() throws {
         let other = AgentChatItem(id: "another", turnID: "old", kind: .command, text: "unrelated", isComplete: true)
         let why = try #require(FiveWhysContext(reply: reply, passage: nil, items: [other, file, reply]))

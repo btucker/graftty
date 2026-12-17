@@ -22,6 +22,7 @@ final class WorktreeAutoSleepController {
     private var providerEvidence: [String: (sessionID: String, activity: ProviderSleepActivity, uptime: TimeInterval)] = [:]
     private var unknownProviderPaths: Set<String> = []
     private var codexProbeUptimes: [String: TimeInterval] = [:]
+    private let codexClient = CodexAppServerClient()
     private(set) var verifiedAwakeGeneration: [String: UInt64] = [:]
     private let guardian: SleepRecoveryGuardian
     let coordinator: WorktreeSleepCoordinator
@@ -113,8 +114,9 @@ final class WorktreeAutoSleepController {
               let start = record.appServerProcessStartTimeMicroseconds,
               ProcessIdentityReader.startTimeMicroseconds(ofPID: record.appServerPID) == start else { return }
         let evidenceUptime = providerEvidence[session]?.uptime
+        let codexClient = self.codexClient
         Task { [weak self] in
-            let activity = await CodexAppServerClient().sleepActivity(socketPath: record.socketPath, expectedCWD: path,
+            let activity = await codexClient.sleepActivity(socketPath: record.socketPath, expectedCWD: path,
                 target: CodexAppServerTarget(threadID: threadID, activeTurnID: record.activeTurnID))
             guard let self, self.providerEvidence[session]?.sessionID == threadID,
                   self.providerEvidence[session]?.uptime == evidenceUptime else { return }

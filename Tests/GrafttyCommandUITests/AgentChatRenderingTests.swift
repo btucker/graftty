@@ -178,6 +178,16 @@ struct AgentChatRenderingTests {
         }
     }
 
+    private func waitForLayout(in host: NSView, _ stage: String, _ ready: () -> Bool) async throws {
+        // Allow SwiftUI to lay out selectable text and update accessibility after a model change.
+        for _ in 0..<120 {
+            try await Task.sleep(for: .milliseconds(30))
+            host.layoutSubtreeIfNeeded()
+            if ready() { return }
+        }
+        try #require(ready(), "Timed out waiting for \(stage)")
+    }
+
     private struct QuestionList: View {
         let model: AgentChatModel
         var body: some View {
@@ -217,31 +227,21 @@ struct AgentChatRenderingTests {
         window.contentView = host
         window.orderFront(nil)
         defer { continuation.finish(); window.close() }
-        func waitForLayout(_ stage: String, _ ready: () -> Bool) async throws {
-            // An accessibility press can update the model synchronously. Give
-            // SwiftUI a render pass to enable Send before the next press.
-            for _ in 0..<120 {
-                try await Task.sleep(for: .milliseconds(30))
-                host.layoutSubtreeIfNeeded()
-                if ready() { return }
-            }
-            try #require(ready(), "Timed out waiting for \(stage)")
-        }
         let form = store.form(for: request, in: snapshot)
-        try await waitForLayout("the prompt") { accessibilityContainsText(question.text, in: host) }
+        try await waitForLayout(in: host, "the prompt") { accessibilityContainsText(question.text, in: host) }
         #expect(!accessibilityContainsText("Approve", in: host))
         #expect(accessibilityContainsText("Other", in: host))
         // Seed the shared draft as if it were typed in the agent card.
         // Avoid mutating the model underneath an active AppKit field editor.
         form.edit("After lunch", for: question)
-        try await waitForLayout("the written reply") { accessibilityContainsText("After lunch", in: host) }
+        try await waitForLayout(in: host, "the written reply") { accessibilityContainsText("After lunch", in: host) }
         try #require(accessibilityPress("agent.chat.mode.option.Morning", in: host))
-        try await waitForLayout("the selection") { form.decision == .answers(["mode": ["Morning"]]) }
+        try await waitForLayout(in: host, "the selection") { form.decision == .answers(["mode": ["Morning"]]) }
         #expect(form.state == .idle)
         #expect(accessibilityPress("agent.chat.questions.send", in: host))
-        try await waitForLayout("the provider reply") { form.state == .sent }
+        try await waitForLayout(in: host, "the provider reply") { form.state == .sent }
         continuation.yield(.init(sequence: 1, event: .requestResolved(id: request.id)))
-        try await waitForLayout("the host to resolve the prompt") {
+        try await waitForLayout(in: host, "the host to resolve the prompt") {
             model.snapshot?.requests.isEmpty == true && !accessibilityContainsText(question.text, in: host)
         }
     }
@@ -330,9 +330,10 @@ struct AgentChatRenderingTests {
         window.contentView = host
         window.orderFront(nil)
         defer { window.close() }
-        try await Task.sleep(for: .milliseconds(150))
+        try await waitForLayout(in: host, "the last line of output") {
+            accessibilityContainsText("Output line 200", in: host)
+        }
         #expect(host.fittingSize.height <= 200)
-        #expect(accessibilityContainsText("Output line 200", in: host))
         #expect(accessibilityContainsText("Full output", in: host))
         #expect(accessibilityContainsText("Copy", in: host))
     }

@@ -100,7 +100,14 @@ public final class AgentChatModel {
     private let retryDelays: [Duration]
     private(set) var isReconnecting = false
 
-    public init(retryDelays: [Duration] = [.milliseconds(500), .seconds(1), .seconds(2), .seconds(4), .seconds(8)]) {
+    /// Cloud sessions accept active-turn messages without a shared queue.
+    private let allowsSteering: Bool
+
+    public init(
+        allowsSteering: Bool = false,
+        retryDelays: [Duration] = [.milliseconds(500), .seconds(1), .seconds(2), .seconds(4), .seconds(8)]
+    ) {
+        self.allowsSteering = allowsSteering
         self.retryDelays = retryDelays
     }
 
@@ -125,7 +132,8 @@ public final class AgentChatModel {
 
     public var canSend: Bool {
         guard let snapshot, hasSendableDraft else { return false }
-        return snapshot.canStartTurn || (isTurnActive && supportsSteering && snapshot.requests.isEmpty)
+        return snapshot.canStartTurn ||
+            (isTurnActive && snapshot.requests.isEmpty && (allowsSteering || supportsSteering))
     }
     var canQueue: Bool { hasSendableDraft && supportsSteering }
     public var isTurnActive: Bool { snapshot?.turnState == .active }

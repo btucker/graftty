@@ -139,7 +139,7 @@ struct AgentChatPresentationTests {
         }
     }
 
-    @Test("@spec AGENT-6.260: When Agent Chat renders completed and streaming Markdown replies, the application shall reuse cached parsed blocks for unchanged completed items and parse only the active streaming tail rather than reparsing the entire transcript on every delta.")
+    @Test("@spec AGENT-6.293: When Agent Chat renders completed and streaming Markdown replies, the application shall reuse cached parsed blocks for unchanged completed items and parse only the active streaming tail rather than reparsing the entire transcript on every delta.")
     func markdownCacheParsesOnlyTheUnsettledParagraph() {
         var parsed: [String] = []
         let cache = AgentChatMarkdown.Cache { source in

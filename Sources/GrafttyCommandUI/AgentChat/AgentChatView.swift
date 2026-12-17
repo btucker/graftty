@@ -13,7 +13,7 @@ public struct AgentChatView: View {
     private let isPaneFocused: Bool
     private let attentionContext: SidebarWorktreeContext?
     private let session: String?
-    private let showTerminal: () -> Void
+    private let showTerminal: (() -> Void)?
     /// Counts the viewer's requests to attach again after a failure.
     @State private var attempt = 0
     #if os(iOS)
@@ -26,7 +26,7 @@ public struct AgentChatView: View {
     public init(
         model: AgentChatModel, tabID: String, agentName: String, connection: AgentChatConnection,
         theme: GhosttyThemeColors, worktreePath: String? = nil, isPaneFocused: Bool = true,
-        attentionContext: SidebarWorktreeContext? = nil, session: String? = nil, showTerminal: @escaping () -> Void
+        attentionContext: SidebarWorktreeContext? = nil, session: String? = nil, showTerminal: (() -> Void)?
     ) {
         self.worktreePath = worktreePath
         self.model = model
@@ -53,7 +53,7 @@ public struct AgentChatView: View {
                     HStack {
                         Text(reason).foregroundStyle(.secondary)
                         Button("Try Again") { attempt += 1 }
-                        Button("Show Terminal", action: showTerminal)
+                        if let showTerminal { Button("Show Terminal", action: showTerminal) }
                     }.font(.callout).padding(8)
                 }
                 pendingRequests(snapshot)
@@ -84,7 +84,7 @@ public struct AgentChatView: View {
             Text(reason).multilineTextAlignment(.center).foregroundStyle(.secondary)
             HStack {
                 Button("Try Again") { attempt += 1 }
-                Button("Show Terminal", action: showTerminal)
+                if let showTerminal { Button("Show Terminal", action: showTerminal) }
             }
         }
         .padding(24)
@@ -111,7 +111,7 @@ public struct AgentChatView: View {
     @ViewBuilder private func pendingRequests(_ snapshot: AgentChatSnapshot) -> some View {
         let ask = attentionContext?.chatAsk(session: session, snapshot: snapshot)
         let hasQuestions = ask != nil || snapshot.requests.contains { $0.questions != nil }
-        if hasQuestions {
+        if hasQuestions || (showTerminal == nil && !snapshot.requests.isEmpty) {
             ScrollView {
                 VStack(spacing: 12) {
                     if let ask {
@@ -136,7 +136,7 @@ public struct AgentChatView: View {
             .frame(maxHeight: 440)
         } else {
             ForEach(snapshot.requests) { request in requestCard(request) }
-            if snapshot.requests.isEmpty, snapshot.turnState == .waitingOnRequest, snapshot.endedReason == nil {
+            if showTerminal != nil, snapshot.requests.isEmpty, snapshot.turnState == .waitingOnRequest, snapshot.endedReason == nil {
                 // Asked before Chat attached, so only the terminal has it.
                 requestCard(AgentChatPendingRequest(
                     id: "unlisted", kind: .other, summary: title(for: .other), canAnswerInChat: false
@@ -199,7 +199,7 @@ public struct AgentChatView: View {
             if decisions.contains(.decline) { declineButton(request) }
         } else {
             // Switching views leaves the decision pending in the terminal.
-            primaryActionButton("Answer in Terminal", action: showTerminal)
+            if let showTerminal { primaryActionButton("Answer in Terminal", action: showTerminal) }
         }
     }
 

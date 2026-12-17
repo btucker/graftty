@@ -5,6 +5,18 @@ import GrafttyProtocol
 
 @MainActor
 struct AgentChatModelTests {
+    @Test func cloudChatCanSendAReplyDuringAnActiveTurn() async {
+        let host = Host(AgentChatSnapshot(binding: binding, turnState: .active))
+        let (model, task) = await attached(host, cloud: true)
+        defer { task.cancel() }
+        model.draft = "Continue"
+        #expect(model.canSend)
+        #expect(!model.canQueue)
+        await model.send()
+        #expect(host.submissions.map(\.text) == ["Continue"])
+        #expect(host.submissions.first?.mode == nil)
+    }
+
     private let binding = AgentChatBinding(agentID: "codex-1", assignmentID: "A", conversationID: "T")
 
     /// A connection whose replies and live updates the test controls.
@@ -50,8 +62,8 @@ struct AgentChatModelTests {
         }
     }
 
-    private func attached(_ host: Host) async -> (AgentChatModel, Task<Void, Never>) {
-        let model = AgentChatModel(retryDelays: [])
+    private func attached(_ host: Host, cloud: Bool = false) async -> (AgentChatModel, Task<Void, Never>) {
+        let model = AgentChatModel(allowsSteering: cloud, retryDelays: [])
         let task = Task { await model.run(host.connection) }
         while model.snapshot == nil { await Task.yield() }
         return (model, task)
@@ -111,7 +123,7 @@ struct AgentChatModelTests {
         #expect(model.draft == "Next request")
     }
 
-    @Test("@spec AGENT-6.259: While the user types in the Agent Chat composer, draft edits shall update composer state without re-evaluating transcript presentation row computation or Markdown block parsing.")
+    @Test("@spec AGENT-6.292: While the user types in the Agent Chat composer, draft edits shall update composer state without re-evaluating transcript presentation row computation or Markdown block parsing.")
     func draftEditsReuseThePresentedTranscript() async throws {
         let (model, task) = await attached(idleHost())
         defer { task.cancel() }
@@ -162,10 +174,12 @@ struct AgentChatModelTests {
         Host(AgentChatSnapshot(binding: binding, commands: commands))
     }
 
-    @Test func activeTurnCannotSendOverAPendingQuestion() async {
+    @Test(arguments: [false, true])
+    func activeTurnCannotSendOverAPendingQuestion(cloud: Bool) async {
         let request = AgentChatPendingRequest(id: "7", questions: [.init(id: "goal", text: "What should change?")])
-        let host = Host(AgentChatSnapshot(binding: binding, turnState: .active, requests: [request], queuedMessages: []))
-        let (model, task) = await attached(host)
+        let host = Host(AgentChatSnapshot(binding: binding, turnState: .active, requests: [request],
+                                          queuedMessages: cloud ? nil : []))
+        let (model, task) = await attached(host, cloud: cloud)
         defer { task.cancel() }
         model.draft = "Keep this draft"
         #expect(!model.canSend)

@@ -2,7 +2,7 @@
 
 Date: 2026-12-11. Applies to: **Mac** (`Graftty`, `GrafttyCommandUI`, `GrafttyKit`) and **GrafttyMobile** (`GrafttyMobileKit`, `GrafttyCommandUI`).
 Related performance issue: `#1028` (Remote Perf R7 — coordinate so remote token coalescing / CoW / idle polling work stays complementary).
-Spec IDs reserved: **`AGENT-6.255`–`AGENT-6.261`**.
+Current spec IDs are **`AGENT-6.288`–`AGENT-6.294`**.
 
 ## Intent
 
@@ -55,19 +55,19 @@ Agent Chat currently wastes most of the viewport on vertical tool-call lists, le
 
 ## EARS `@spec` Requirements (TDD)
 
-The original M1 requirements AGENT-6.255 through AGENT-6.258 moved to AGENT-6.288 through AGENT-6.291 after #1080 used those IDs for provider questions.
+The original M1 requirements AGENT-6.255 through AGENT-6.261 moved in order to AGENT-6.288 through AGENT-6.294. The original numbers now cover provider questions (#1080) and cloud agents (#1086).
 
 - **AGENT-6.288** When Antigravity Chat decodes steps without explicit turn IDs, or when consecutive activity items share a nil turn ID, the application shall group consecutive work steps between user prompts into a single collapsible activity row rather than rendering one disclosure row per step.
 - **AGENT-6.289** When Agent Chat formats file paths and tool calls in activity summaries and details, the application shall strip `file://` prefixes, shorten worktree paths to worktree-relative paths, deduplicate repeated reads of the same file with a count, and fold routine Graftty context housekeeping into the group.
 - **AGENT-6.290** When Agent Chat renders a user prompt containing Graftty's injected managed-agent lifecycle suffix, the application shall strip the boilerplate suffix from the displayed message while preserving the user's own prompt text.
 - **AGENT-6.291** When the user expands command or tool output inside Agent Chat, the application shall cap the inline output height and provide copy and full-output inspection controls so long output does not expand the transcript unboundedly.
-- **AGENT-6.259** While the user types in the Agent Chat composer, draft edits shall update composer state without re-evaluating transcript presentation row computation or Markdown block parsing.
-- **AGENT-6.260** When Agent Chat renders completed and streaming Markdown replies, the application shall reuse cached parsed blocks for unchanged completed items and parse only the active streaming tail rather than reparsing the entire transcript on every delta.
-- **AGENT-6.261** While `ClaudeChatSession` follows a live transcript file on macOS, the session shall react to file-write events via `DispatchSource` rather than waiting for a 1-second poll interval, while preserving rotation recovery and fallback polling.
+- **AGENT-6.292** While the user types in the Agent Chat composer, draft edits shall update composer state without re-evaluating transcript presentation row computation or Markdown block parsing.
+- **AGENT-6.293** When Agent Chat renders completed and streaming Markdown replies, the application shall reuse cached parsed blocks for unchanged completed items and parse only the active streaming tail rather than reparsing the entire transcript on every delta.
+- **AGENT-6.294** While `ClaudeChatSession` follows a live transcript file on macOS, the session shall react to file-write events via `DispatchSource` rather than waiting for a 1-second poll interval, while preserving rotation recovery and fallback polling.
 
 ## Verification Plan
 
-1. RED/GREEN TDD for `AGENT-6.288`–`AGENT-6.291` and `AGENT-6.259`–`AGENT-6.261` across `AgentChatPresentationTests`, `AntigravityChatDecoderTests`, `AgentChatModelTests`, `AgentChatRenderingTests`, and `ClaudeChatSessionTests`.
+1. RED/GREEN TDD for `AGENT-6.288`–`AGENT-6.294` across `AgentChatPresentationTests`, `AntigravityChatDecoderTests`, `AgentChatModelTests`, `AgentChatRenderingTests`, and `ClaudeChatSessionTests`.
 2. Run `scripts/swiftpm test` (focused suites + full non-flaky verification) and iOS simulator build.
 3. Run `scripts/generate-specs.py`, `scripts/generate-specs.py --check`, and `scripts/check-linux-test-allowlist.py`.
 4. Run `/code-review xhigh --fix` before opening the PR.
