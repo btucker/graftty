@@ -234,8 +234,9 @@ class MacRunnerTests(unittest.TestCase):
                 f"spec=importlib.util.spec_from_file_location('runner',{mac_runner.__file__!r}); "
                 "runner=importlib.util.module_from_spec(spec); spec.loader.exec_module(runner); "
                 f"runner.capture_timeout_sample=lambda pid,command: pathlib.Path({str(evidence)!r}).write_text(str(pid)); "
-                "sys.exit(runner.run_swift_testing_batch([sys.executable,'-c',"
-                "\"import os,signal; print('ready',flush=True); signal.pause()\"],{},timeout_seconds=0.2))"
+                # Report readiness without starting another interpreter inside the 200 ms deadline.
+                "sys.exit(runner.run_swift_testing_batch(['/bin/sh','-c','echo ready; exec sleep 60'],"
+                "{},timeout_seconds=0.2))"
             )
             result = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=10,
                                     env={**os.environ, "PYTHONPATH": str(Path(mac_runner.__file__).parent)})
