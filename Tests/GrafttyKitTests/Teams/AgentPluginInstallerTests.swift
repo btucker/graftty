@@ -759,6 +759,8 @@ struct AgentPluginInstallerTests {
     func preparesImageSkillForBothProviders() throws {
         for skill in try preparedSkillTexts(named: "graftty-preview") {
             #expect(skill.contains("name: graftty-preview"))
+            #expect(skill.contains("inline JavaScript"))
+            #expect(skill.contains("blocks external scripts"))
             #expect(skill.contains("![Chart](./output/chart.png)"))
             #expect(skill.contains("![Refined sidebar](</absolute/path with spaces/sidebar.png>)"))
             #expect(skill.contains("containing Markdown file's directory"))
