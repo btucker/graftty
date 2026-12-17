@@ -1466,11 +1466,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-2.31** While a remembered file approval is active, the Mac shall reuse it across paths only for the same verified source worktree, paired host identity and transfer direction.
 
-**ATTN-2.32** When a verified worktree repeats an approved remote launch during the session, the Mac shall require fresh approval if the connection, project, launch mode, command, runtime or prompt changes.
+**ATTN-2.32** When a verified worktree repeats an approved remote launch during the session, the Mac shall require fresh approval if the connection, project selector or Git origin, launch mode, command, requested runtime or prompt changes.
 
 **ATTN-2.33** When a user declines a remote request, forgets approvals, turns off remembering by default or quits the Mac app, the application shall require fresh approval for the affected operation.
 
-**ATTN-2.34** When a verified remote request needs approval, the Mac shall offer to remember that operation until quit and honor the authenticated choice independently of the default setting.
+**ATTN-2.34** When a verified remote request needs approval and a window can present the sheet, the Mac shall offer to remember that operation until quit and honor the authenticated choice independently of the default setting.
 
 ### ATTN-3.x — Error Handling
 

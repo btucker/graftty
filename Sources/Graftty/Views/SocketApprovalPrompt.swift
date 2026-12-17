@@ -37,8 +37,7 @@ struct SocketApprovalPrompt {
     @MainActor
     func present() async -> Decision {
         let deadline = ContinuousClock.now + .seconds(60)
-        guard let scope, let window = NSApp.mainWindow, window.isVisible,
-              !window.isMiniaturized, window.attachedSheet == nil else {
+        guard let scope, let window = SheetAlert.readyHostWindow(), !window.isMiniaturized else {
             return await systemApproval(reason, deadline: deadline) ? .once : .deny
         }
 
@@ -53,7 +52,7 @@ struct SocketApprovalPrompt {
         // must never authorize an operation.
         let authentication = Task { @MainActor () -> Decision in
             guard alert.accessoryView != nil, sheet.sheetParent === window else { return .deny }
-            let success = try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            let success = try? await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
             guard !Task.isCancelled, sheet.sheetParent === window else { return .deny }
             let remember = alert.suppressionButton?.state == .on
             window.endSheet(sheet, returnCode: success == true ? .OK : .cancel)

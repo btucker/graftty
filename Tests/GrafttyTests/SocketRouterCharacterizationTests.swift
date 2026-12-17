@@ -319,7 +319,7 @@ struct SocketRouterCharacterizationTests {
         }
     }
 
-    @Test("@spec ATTN-2.32: When a verified worktree repeats an approved remote launch during the session, the Mac shall require fresh approval if the connection, project, launch mode, command, runtime or prompt changes.")
+    @Test("@spec ATTN-2.32: When a verified worktree repeats an approved remote launch during the session, the Mac shall require fresh approval if the connection, project selector or Git origin, launch mode, command, requested runtime or prompt changes.")
     func remoteLaunchApprovals() async throws {
         let fixture = try RequestRouter()
         fixture.remoteMacsModel.socketApprovals.rememberByDefault = true
@@ -355,6 +355,9 @@ struct SocketRouterCharacterizationTests {
             await launch()
             await launch()
             #expect(confirmations == 1)
+            // The CLI sends an empty caller with --remote and --project.
+            await launch(caller: "")
+            #expect(confirmations == 1)
             await launch("other")
             await launch(prompt: "deploy")
             await launch(project: "other")
@@ -374,6 +377,7 @@ struct SocketRouterCharacterizationTests {
             await launch()
             #expect(confirmations == 11)
 
+            let grantsBeforeReplacement = fixture.remoteMacsModel.socketApprovals.grants
             router.confirmSocketAction = { _ in
                 fixture.remoteTeamRouter.register(deviceID: device, connectionID: UUID(), label: "Studio") { _ in
                     Issue.record("Dispatched on a replacement connection")
@@ -386,7 +390,23 @@ struct SocketRouterCharacterizationTests {
                 operationID: "replaced")
             let result = await router.handleRequest(.remoteWorktree(target: "Studio", request: .create(request)))
             #expect(result == .error("The destination connection changed. Retry the request."))
+            #expect(fixture.remoteMacsModel.socketApprovals.grants == grantsBeforeReplacement)
         }
+    }
+
+    @Test func launchApprovalDistinguishesAbsoluteAndHomeRelativeSSHOrigins() throws {
+        let connection = UUID()
+        func operation(_ url: String) throws -> RemoteSocketApprovals.Operation {
+            var creation = RemoteWorktreeCreation(callerWorktree: Self.worktreePath, project: nil, worktreeName: "new",
+                branchName: "new", existing: false, base: nil, command: "build", agentRuntime: nil,
+                agentPrompt: nil, operationID: "one")
+            creation.origin = GitRepositoryOrigin.parse(url)
+            try #require(creation.origin != nil)
+            return .launch(device: .init(value: "remote"), connection: connection, creation: creation, defaultAgent: false)
+        }
+        let relative = try operation("git@example.org:team/app")
+        let absolute = try operation("git@example.org:/team/app")
+        #expect(relative != absolute)
     }
 
     @Test("@spec ATTN-2.33: When a user declines a remote request, forgets approvals, turns off remembering by default or quits the Mac app, the application shall require fresh approval for the affected operation.")
@@ -448,7 +468,7 @@ struct SocketRouterCharacterizationTests {
         }
     }
 
-    @Test("@spec ATTN-2.34: When a verified remote request needs approval, the Mac shall offer to remember that operation until quit and honor the authenticated choice independently of the default setting.")
+    @Test("@spec ATTN-2.34: When a verified remote request needs approval and a window can present the sheet, the Mac shall offer to remember that operation until quit and honor the authenticated choice independently of the default setting.")
     func rememberFromPromptWithoutChangingDefault() async throws {
         let fixture = try RequestRouter()
         let (box, slots, _) = Self.fixture()

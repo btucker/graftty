@@ -61,11 +61,11 @@ Agent-authored messages carry an exact canonical `agent` address and a provider-
 
 When a verified Graftty pane requests a file copy or remote worktree launch, select **Remember until Graftty quits** in the approval dialog before using Touch ID. Leave it unchecked to approve once. You can also use the system dialog to authenticate with your password.
 
-To preselect the checkbox, turn on **Settings → Devices → Remote commands → Remember remote approvals by default**. Changing the checkbox in a prompt affects only that request. If Graftty has no available main window, the standard macOS prompt approves only the current request.
+To preselect the checkbox, turn on **Settings → Devices → Remote commands → Remember remote approvals by default**. Changing the checkbox in a prompt affects only that request. If no Graftty window can show the approval sheet, the standard macOS prompt approves only the current request.
 
 Each approval applies to all panes and agents in the verified local worktree for one host. Approving a read lets them read other files on that host. Writes need separate approval and can replace existing files. Copying between hosts needs a read on the source and a write on the destination.
 
-Remote worktree launches can use a new worktree name with the same project, launch mode, command, agent runtime, prompt and base. Changing an existing branch selection or reconnecting the destination requires fresh approval. Commands outside a verified Graftty pane still ask every time.
+Remote worktree launches can use a new worktree name with the same Git origin or explicit project selector, launch mode, command, requested agent runtime, prompt and base. The destination resolves project names and its default agent at launch time. To pin those choices, use an absolute project path and specify the agent. Changing an existing branch selection or reconnecting the destination requires fresh approval. Commands outside a verified Graftty pane still ask every time.
 
 Choose **Forget All Approvals**, turn off the setting, or quit Graftty to clear the approvals.
 

@@ -167,10 +167,11 @@ final class RemoteTeamRouter {
         }
         // Authorize the pinned device and resolved project, never a mutable nickname.
         if let authorize {
-            if let refusal = await authorize(device, route.id, savedHostName(device) ?? route.label, outgoing) { return refusal }
-            guard preferredRoute(for: device)?.id == route.id else {
+            let refusal = await authorize(device, route.id, savedHostName(device) ?? route.label, outgoing)
+            guard isPreferredConnection(route.id, for: device) else {
                 return .error("The destination connection changed. Retry the request.")
             }
+            if let refusal { return refusal }
         }
         do {
             let data = try await route.send(JSONEncoder().encode(RemoteTeamRequest.worktree(outgoing)))
@@ -191,6 +192,10 @@ final class RemoteTeamRouter {
         } catch {
             return .error("Remote worktree operation \(request.operationID) was not acknowledged and may still finish. Check the destination before creating another worktree. Both Macs must support remote worktree creation: \(error)")
         }
+    }
+
+    func isPreferredConnection(_ id: UUID, for device: RemoteDeviceID) -> Bool {
+        preferredRoute(for: device)?.id == id
     }
 
     private func preferredRoute(for device: RemoteDeviceID) -> Route? {

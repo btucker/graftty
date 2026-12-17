@@ -229,7 +229,11 @@ final class SocketRequestRouter {
             rememberByDefault: approvals.rememberByDefault)
         let decision = await requestHostConfirmation(prompt)
         guard decision != .deny, state.worktree(forPath: tree.path)?.id == tree.id else { return false }
-        if decision == .remember { approvals.remember(grant, generation: generation) }
+        if decision == .remember {
+            if case let .launch(device, connection, _) = operation,
+               !remoteTeamRouter.isPreferredConnection(connection, for: device) { return false }
+            approvals.remember(grant, generation: generation)
+        }
         return true
     }
 
@@ -311,16 +315,33 @@ final class SocketRequestRouter {
         case .createDefaultAgent(let options): creation = options; defaultAgent = true
         case .status: return nil
         }
-        let project = creation.project ?? creation.origin?.identityKey ?? creation.callerWorktree
-        let destination = "\(Self.quoted(project)) on \(Self.hostDescription(device, label: label))"
-        var detail = creation.command.map { "command \(Self.quoted($0))" } ?? "the configured agent"
+        let project: String
+        if let selector = creation.project {
+            project = "project \(Self.quoted(selector))"
+        } else if let origin = creation.origin {
+            let relative = origin.transport == "ssh" && !origin.path.hasPrefix("/")
+            project = "repository \(Self.quoted(origin.identityKey))" + (relative ? " (home-relative path)" : "")
+        } else {
+            return .error("Missing destination project.")
+        }
+        let destination = "\(project) on \(Self.hostDescription(device, label: label))"
+        let revision: String
+        if creation.existing {
+            revision = " on existing branch \(Self.quoted(creation.branchName))"
+        } else {
+            revision = creation.base.map { " from \(Self.quoted($0))" } ?? ""
+        }
+        var detail = creation.command.map { "command \(Self.quoted($0))" } ?? "the remote host’s default agent"
         if let runtime = creation.agentRuntime { detail += " (\(runtime.rawValue))" }
         if let prompt = creation.agentPrompt { detail += " with prompt \(Self.quoted(prompt))" }
         let operation = RemoteSocketApprovals.Operation.launch(device: device, connection: connection,
             creation: creation, defaultAgent: defaultAgent)
-        let approved = await authorizeRemote(peer: peer, caller: creation.callerWorktree, operation: operation,
+        // --remote with --project omits the caller path. The socket peer's
+        // live shell still has to identify a unique local worktree.
+        let caller = creation.project != nil && creation.callerWorktree.isEmpty ? nil : creation.callerWorktree
+        let approved = await authorizeRemote(peer: peer, caller: caller, operation: operation,
             scope: "create worktrees in \(destination) with this launch",
-            reason: "Create worktree \(Self.quoted(creation.worktreeName)) in \(destination) and launch \(detail).")
+            reason: "Create worktree \(Self.quoted(creation.worktreeName))\(revision) in \(destination) and launch \(detail).")
         return approved ? nil : approvalRefusal
     }
 
