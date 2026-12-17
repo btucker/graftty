@@ -6,7 +6,7 @@ import Testing
 @testable import Graftty
 
 @MainActor
-@Suite("@spec PERF-1.84: When Graftty configures a macOS window (main workspace, file preview, Settings, Team Activity Log, or dictation hint panel), the application shall disable AppKit persistent UI restoration (`isRestorable == false`) and register `NSQuitAlwaysKeepsWindows` as `false` without affecting saved `WindowFrameTracker` frame restoration or frame-change tracking.")
+@Suite("@spec PERF-1.88: When Graftty configures a macOS window (main workspace, file preview, Settings, Team Activity Log, or dictation hint panel), the application shall disable AppKit persistent UI restoration (`isRestorable == false`) and register `NSQuitAlwaysKeepsWindows` as `false` without affecting saved `WindowFrameTracker` frame restoration or frame-change tracking.")
 struct WindowRestorationPolicyTests {
     @Test func mainWindowTrackerDisablesRestorationAndPreservesSavedFrameBehavior() {
         _ = NSApplication.shared
