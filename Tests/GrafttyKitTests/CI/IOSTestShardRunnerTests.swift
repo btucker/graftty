@@ -131,6 +131,23 @@ struct IOSTestShardRunnerTests {
         #expect(result.resultBundles == ["batch-1-attempt-1.xcresult", "batch-1-attempt-2.xcresult"])
     }
 
+    @Test("@spec TECH-6.12: If simulator shutdown or deletion stalls during iOS CI cleanup, the runner shall bound each operation, attempt deletion even after a shutdown timeout, and preserve the test result.",
+          arguments: ["shutdown", "delete"])
+    func limitsStalledSimulatorCleanup(operation: String) throws {
+        let status: Int32 = operation == "shutdown" ? 0 : 65
+        let result = try runFixture(firstExitCode: status, removeSimulator: false, stalledCleanup: operation)
+        #expect(result.exitCode == status)
+        #expect(result.xcodebuildAttempts == 1)
+        #expect(result.cleanupTimedOut)
+        #expect(result.simulatorsRemaining == (operation == "shutdown" ? 0 : 1))
+    }
+
+    @Test("@spec TECH-6.13: When an iOS test batch runs or retries, the runner shall stream its console output to a separate log beside each result bundle so that interrupted runs retain diagnostics.")
+    func retainsOutputForEachAttempt() throws {
+        let result = try runFixture(firstExitCode: 70, removeSimulator: true)
+        #expect(result.attemptLogs == ["attempt 1\n", "attempt 2\n"])
+    }
+
     private func runFixture(
         firstExitCode: Int32,
         removeSimulator: Bool,
@@ -140,6 +157,7 @@ struct IOSTestShardRunnerTests {
         minimumDestinationTimeout: Int = 0,
         secondExitCode: Int32 = 0,
         silentAttempts: Int = 0,
+        stalledCleanup: String = "",
         existingResults: Bool = false,
         testArguments: String = "-only-testing:FixtureTests"
     ) throws -> FixtureResult {
@@ -198,6 +216,10 @@ struct IOSTestShardRunnerTests {
         environment["FAKE_AVAILABLE_TRAILING_LINES"] = String(availableTrailingLines)
         environment["FAKE_MINIMUM_DESTINATION_TIMEOUT"] = String(minimumDestinationTimeout)
         environment["FAKE_SILENT_ATTEMPTS"] = String(silentAttempts)
+        environment["FAKE_STALLED_CLEANUP"] = stalledCleanup
+        if !stalledCleanup.isEmpty {
+            environment["IOS_SIMCTL_CLEANUP_TIMEOUT_SECONDS"] = "1"
+        }
         environment["IOS_XCODEBUILD_STARTUP_TIMEOUT_SECONDS"] = "1"
         environment["GITHUB_ENV"] = root.appendingPathComponent("github-env").path
         environment["SHARD_NAME"] = "fixture"
@@ -209,10 +231,14 @@ struct IOSTestShardRunnerTests {
         process.standardError = output
 
         try process.run()
+        let log = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         process.waitUntilExit()
 
+        let bundles = try String(contentsOf: state.appendingPathComponent("result-bundles"), encoding: .utf8)
+            .split(separator: "\n").map { root.appendingPathComponent(String($0)) }
         return FixtureResult(
             exitCode: process.terminationStatus,
+            cleanupTimedOut: log.contains("simctl \(stalledCleanup) timed out"),
             xcodebuildAttempts: try integer(
                 at: state.appendingPathComponent("xcodebuild-count")
             ),
@@ -222,8 +248,10 @@ struct IOSTestShardRunnerTests {
             simulatorsRemaining: try fileManager.contentsOfDirectory(
                 atPath: state.path
             ).count { $0.hasPrefix("device-") },
-            resultBundles: try String(contentsOf: state.appendingPathComponent("result-bundles"), encoding: .utf8)
-                .split(separator: "\n").map { URL(fileURLWithPath: String($0)).lastPathComponent },
+            resultBundles: bundles.map(\.lastPathComponent),
+            attemptLogs: bundles.compactMap {
+                try? String(contentsOf: $0.deletingPathExtension().appendingPathExtension("log"), encoding: .utf8)
+            },
             earlierEvidence: try? String(contentsOf: earlierEvidence, encoding: .utf8)
         )
     }
@@ -252,6 +280,9 @@ struct IOSTestShardRunnerTests {
     private static let fakeXcrun = #"""
     #!/bin/bash
     set -euo pipefail
+    if [[ "$1" == simctl && "$2" == "$FAKE_STALLED_CLEANUP" ]]; then
+      sleep 3
+    fi
     case "${1:-} ${2:-}" in
       "--sdk iphonesimulator")
         [[ "${3:-}" == "--show-sdk-version" ]] || exit 2
@@ -344,6 +375,7 @@ struct IOSTestShardRunnerTests {
       sleep 3
       exit 0
     fi
+    echo "attempt $count"
     if [[ "$count" -eq 1 ]]; then
       if [[ "$FAKE_REMOVE_SIMULATOR" == "1" ]]; then
         current="$(cat "$FAKE_STATE/current")"
@@ -364,9 +396,11 @@ struct IOSTestShardRunnerTests {
 
 private struct FixtureResult {
     let exitCode: Int32
+    let cleanupTimedOut: Bool
     let xcodebuildAttempts: Int
     let simulatorsCreated: Int
     let simulatorsRemaining: Int
     let resultBundles: [String]
+    let attemptLogs: [String]
     let earlierEvidence: String?
 }
