@@ -79,7 +79,7 @@ jobs:
           test "$(cat scripts/linux/SWIFT_IMAGE)" = swift:6.4.2-noble
           test "$(uname -m)" = '${{ matrix.arch }}'
           swift --version
-          test "$(/opt/zig/zig version)" = "$(cat deps/zig/VERSION)"
+          test "$(/opt/zig/zig version)" = "$(tr -d '[:space:]' < deps/zig/VERSION)"
           echo /opt/zig >> "$GITHUB_PATH"
       - name: Restore Linux SwiftPM build
         id: linux-build-cache
