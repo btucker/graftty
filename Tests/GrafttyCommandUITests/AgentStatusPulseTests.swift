@@ -204,5 +204,47 @@ struct AgentStatusPulseTests {
         #expect(updated.toValue as? Float == 0.5)
         #expect(abs(updated.duration - 1.2) < 0.001)
     }
+
+    @Test("@spec PERF-1.87: While an AgentStatusPulse view's content and environment are unchanged, the application shall reuse its hosted root for Equatable content and cache measured sizes across repeated identical layout proposals.")
+    func pulseViewCachesSizeMeasurementsAndReusesEquatableRoot() {
+        struct LabelBox: View, Equatable {
+            let text: String
+            var body: some View { Text(text).fixedSize() }
+        }
+        func snapshot(_ text: String, scheme: ColorScheme = .dark) -> PulseContent<LabelBox> {
+            let box = LabelBox(text: text)
+            return PulseContent(box, equatableKey: PulseEquatableKey(content: box, colorScheme: scheme, dynamicTypeSize: .large))
+        }
+        let view = AgentStatusPulseView(content: snapshot("CI"))
+        let first = view.measureSize(for: .unspecified)
+        #expect(first.width > 0 && first.height > 0)
+        #expect(view.sizeMeasurements == 1)
+
+        // Repeated identical proposals (and alternating ideal/fixed proposals) hit the cache without re-measuring.
+        for _ in 0..<20 {
+            #expect(view.measureSize(for: .unspecified) == first)
+        }
+        #expect(view.sizeMeasurements == 1)
+
+        let fixedProposal = ProposedViewSize(width: 40, height: 20)
+        let fixed = view.measureSize(for: fixedProposal)
+        #expect(view.sizeMeasurements == 2)
+        for _ in 0..<10 {
+            #expect(view.measureSize(for: .unspecified) == first)
+            #expect(view.measureSize(for: fixedProposal) == fixed)
+        }
+        #expect(view.sizeMeasurements == 2)
+
+        // Updating with equal content and environment preserves the hosted root and cached size.
+        view.update(content: snapshot("CI"), minOpacity: 0.35, period: 1.6)
+        #expect(view.measureSize(for: .unspecified) == first)
+        #expect(view.sizeMeasurements == 2)
+
+        // Changing content invalidates the size cache and re-measures the larger content.
+        view.update(content: snapshot("CI checks pending long label"), minOpacity: 0.35, period: 1.6)
+        let wider = view.measureSize(for: .unspecified)
+        #expect(wider.width > first.width)
+        #expect(view.sizeMeasurements == 3)
+    }
 }
 #endif

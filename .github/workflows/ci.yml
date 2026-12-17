@@ -273,12 +273,18 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: |
+            .build/out
+            .build/debug
+            .build/manifest.pif
+            .build/.buildSystem_debug
+            .build/plugins
             .build/*-apple-macosx
             .build/build.db
             .build/debug.yaml
-          key: macos-build-v3-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.swift', 'Package.resolved', '.deps/*.key') }}-${{ github.sha }}
+          key: macos-build-v4-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.resolved', '.deps/*.key') }}-${{ hashFiles('Package.swift') }}-${{ github.sha }}
           restore-keys: |
-            macos-build-v3-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.swift', 'Package.resolved', '.deps/*.key') }}-
+            macos-build-v4-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.resolved', '.deps/*.key') }}-${{ hashFiles('Package.swift') }}-
+            macos-build-v4-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.resolved', '.deps/*.key') }}-
 
       - name: Resolve Swift dependencies
         timeout-minutes: 5
@@ -300,7 +306,9 @@ jobs:
       - name: Build app + tests (warnings as errors)
         # Resolution above prepares the lockfile and sources. Avoid a second
         # remote refresh, and fail if the resolved graph unexpectedly changes.
-        run: swift build --manifest-cache none -Xcc "$GRAFTTY_RENDERER_CONTEXT" --build-tests --disable-automatic-resolution -Xswiftc -warnings-as-errors
+        # macOS test discovery reads Mach-O binaries directly, so disabling the
+        # index store speeds up compilation and shrinks the cached build tree.
+        run: swift build --manifest-cache none --disable-index-store -Xcc "$GRAFTTY_RENDERER_CONTEXT" --build-tests --disable-automatic-resolution -Xswiftc -warnings-as-errors
 
       - name: Save compiled SwiftPM build
         # Main writes rolling snapshots; pull requests only restore them.
@@ -308,6 +316,11 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: |
+            .build/out
+            .build/debug
+            .build/manifest.pif
+            .build/.buildSystem_debug
+            .build/plugins
             .build/*-apple-macosx
             .build/build.db
             .build/debug.yaml
@@ -341,23 +354,22 @@ jobs:
 
   ios-test-shards:
     name: ios-test (${{ matrix.shard }})
-    # Standard hosted arm64 runner, so iOS does not queue behind Mac on mini-m1.
+    # Bare-metal self-hosted Mac mini avoids hosted-VM CoreSimulator stalls;
+    # keep macos-build-and-test on hosted xcode-27 so iOS does not queue behind
+    # Mac, and keep fork PRs on hosted macos-26.
     needs: native-deps
     # An ordinary PR skips classify upstream. Check the direct dependency so
     # that skip does not propagate past a successful native-deps job.
     if: ${{ !cancelled() && needs.native-deps.result == 'success' }}
-    runs-on: xcode-27
-    env:
-      # The December image defaults to 27.1 but ships only 27.0 and 27.2
-      # iPhone runtimes. Use the matching SDK for build, launch and retries.
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    runs-on: ${{ github.event.pull_request.head.repo.fork == true && 'macos-26' || fromJSON('["self-hosted","macOS","ARM64"]') }}
     # Allow extra time to build the native libraries on a cold runner.
-    timeout-minutes: ${{ needs.native-deps.outputs.artifact-available == 'true' && 70 || 120 }}
+    timeout-minutes: ${{ needs.native-deps.outputs.artifact-available == 'true' && 50 || 120 }}
     strategy:
       fail-fast: false
       matrix:
-        # Compare one build/boot/runner with the previous [unit, integration]
-        # layout while retaining all four test processes and selections.
+        # Build once on the single self-hosted runner while retaining all five
+        # isolated xcodebuild batches (unit, browser, and three integration
+        # groups) with bounded per-test and simctl timeouts.
         shard: [all]
     steps:
       - uses: actions/checkout@v4
@@ -377,14 +389,14 @@ jobs:
           download: ${{ needs.native-deps.outputs.artifact-available }}
           platforms: macos,ios
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
 
       - name: Regenerate GrafttyMobile.xcodeproj
         working-directory: Apps/GrafttyMobile
         run: xcodegen generate
 
-      # Build and boot once for unit tests and all three integration groups.
-      # Each group still runs in a separate xcodebuild process.
+      # Each shard restores the compiled build from main and runs its slice on
+      # its own isolated simulator.
       - name: Cache iOS SwiftPM dependencies
         uses: actions/cache@v4
         with:
@@ -396,13 +408,13 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .derivedData
-          key: ios-build-v5-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.swift', 'Package.resolved', 'Apps/GrafttyMobile/project.yml', '.deps/*.key') }}-${{ github.sha }}
+          key: ios-build-v6-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.resolved', '.deps/*.key') }}-${{ hashFiles('Package.swift', 'Apps/GrafttyMobile/project.yml') }}-${{ github.sha }}
           restore-keys: |
-            ios-build-v5-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.swift', 'Package.resolved', 'Apps/GrafttyMobile/project.yml', '.deps/*.key') }}-
+            ios-build-v6-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.resolved', '.deps/*.key') }}-${{ hashFiles('Package.swift', 'Apps/GrafttyMobile/project.yml') }}-
+            ios-build-v6-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.resolved', '.deps/*.key') }}-
 
       - name: Build GrafttyMobile for testing (iOS Simulator SDK)
-        # A change of Xcode invalidates the compiled build cache.
-        timeout-minutes: ${{ steps.ios-build-cache.outputs.cache-matched-key && 10 || 15 }}
+        timeout-minutes: 10
         # Let xcodebuild apply the default simulator ad-hoc signature
         # (with application-identifier entitlement) — CODE_SIGN_IDENTITY=-
         # in project.yml handles signing. Without a real signature the
@@ -426,9 +438,9 @@ jobs:
             build-for-testing
 
       - name: Save iOS compiled build
-        # The all/unit runner writes after a successful build; tests always run.
-        # Integration never writes if the two-runner layout is restored.
-        if: github.ref == 'refs/heads/main' && matrix.shard != 'integration' && steps.ios-build-cache.outputs.cache-hit != 'true'
+        # Write on main from the all/unit shard so parallel shards never race
+        # on the same cache key; pull requests only restore compiled builds.
+        if: github.ref == 'refs/heads/main' && (matrix.shard == 'all' || matrix.shard == 'unit') && steps.ios-build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .derivedData
@@ -443,8 +455,7 @@ jobs:
           xcrun simctl bootstatus "$SIMULATOR_UDID" -b
 
       - name: Test GrafttyMobile shard without rebuilding
-        # The all shard runs the unit batch and three integration batches in order.
-        timeout-minutes: 40
+        timeout-minutes: 30
         env:
           SHARD_NAME: ${{ matrix.shard }}
         run: |
@@ -465,8 +476,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Delete the CI simulator
+        # Backstop for a boot failure or a cancelled test step that missed its EXIT trap.
+        if: always() && env.SIMULATOR_UDID != ''
+        timeout-minutes: 2
+        run: python3 scripts/ci/delete-ios-simulator.py "$SIMULATOR_UDID"
+
       - name: Upload iOS test results
-        # Preserve evidence before asking a potentially stalled simulator to exit.
         if: always()
         timeout-minutes: 6
         uses: actions/upload-artifact@v4
@@ -475,12 +491,6 @@ jobs:
           path: .ci-results/ios
           include-hidden-files: true
           retention-days: 7
-
-      - name: Delete the CI simulator
-        # Backstop for a boot failure or a cancelled test step that missed its EXIT trap.
-        if: always() && env.SIMULATOR_UDID != ''
-        timeout-minutes: 3
-        run: python3 scripts/ci/delete-ios-simulator.py "$SIMULATOR_UDID"
 
   # Preserve the original required-check name across both complete runners.
   ios-build-and-test:
