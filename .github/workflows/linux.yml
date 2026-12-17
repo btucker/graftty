@@ -65,14 +65,22 @@ jobs:
             download_packages
           }
           timeout -k 10 180 apt-get "${apt_options[@]}" install -y --no-install-recommends --no-download "${packages[@]}"
-          scripts/linux/install-zig.sh /opt/zig
-          echo /opt/zig >> "$GITHUB_PATH"
+      - name: Cache pinned Zig toolchain
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/zig
+          key: linux-zig-v1-${{ matrix.arch }}-${{ hashFiles('deps/zig/VERSION', 'deps/zig/checksums') }}
+      - name: Install pinned Zig
+        if: steps.zig-cache.outputs.cache-hit != 'true'
+        run: scripts/linux/install-zig.sh /opt/zig
       - name: Verify toolchain and architecture
         run: |
           test "$(cat scripts/linux/SWIFT_IMAGE)" = swift:6.4.2-noble
           test "$(uname -m)" = '${{ matrix.arch }}'
           swift --version
-          zig version
+          test "$(/opt/zig/zig version)" = "$(cat deps/zig/VERSION)"
+          echo /opt/zig >> "$GITHUB_PATH"
       - name: Restore Linux SwiftPM build
         id: linux-build-cache
         uses: actions/cache/restore@v4

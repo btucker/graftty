@@ -155,7 +155,7 @@ jobs:
           # Git tree IDs cover filenames, modes and patch order as well as contents.
           key=$( {
             xcodebuild -version
-            git ls-tree HEAD -- .github/workflows/ci.yml deps scripts/deps scripts/build-tailcat-framework \
+            git ls-tree HEAD -- scripts/ci/build-native-deps.sh deps scripts/deps scripts/build-tailcat-framework \
               scripts/zmx scripts/test_zmx_compatibility.py Prototypes/Tailcat/UPSTREAM_COMMIT \
               Sources/GhosttyKit Sources/GhosttyTerminal appcast.xml
           } | shasum -a 256 | cut -d ' ' -f 1)
@@ -172,13 +172,7 @@ jobs:
         if: steps.native-cache.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          tag=$(gh release list --repo btucker/graftty --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
-          test -n "$tag"
-          echo "Checking compatibility with Graftty $tag"
-          gh release download "$tag" --repo btucker/graftty --pattern 'Graftty-*.zip' --output "$RUNNER_TEMP/previous-graftty.zip"
-          unzip -p "$RUNNER_TEMP/previous-graftty.zip" 'Graftty.app/Contents/Helpers/zmx' > "$RUNNER_TEMP/previous-zmx"
-          chmod +x "$RUNNER_TEMP/previous-zmx"
+        run: scripts/ci/build-native-deps.sh fetch-zmx
 
       - name: Set up Go for Tailcat
         if: steps.native-cache.outputs.cache-hit != 'true'
@@ -189,22 +183,21 @@ jobs:
 
       - name: Build native dependencies
         if: steps.native-cache.outputs.cache-hit != 'true'
-        run: scripts/deps prepare all --platforms macos,ios
+        run: scripts/ci/build-native-deps.sh build
 
       - name: Run the Ghostty gate for new inputs
         if: steps.native-cache.outputs.cache-hit != 'true'
         timeout-minutes: 45
-        run: scripts/deps test ghostty
+        run: scripts/ci/build-native-deps.sh test-ghostty
 
       - name: Run the zmx compatibility checks for new inputs
         if: steps.native-cache.outputs.cache-hit != 'true'
         timeout-minutes: 30
-        run: scripts/zmx/verify.sh --previous "$RUNNER_TEMP/previous-zmx"
+        run: scripts/ci/build-native-deps.sh test-zmx
 
       - name: Package .deps
         if: steps.native-cache.outputs.cache-hit != 'true'
-        # Dereference the cache links; artifacts drop file modes, tar keeps them.
-        run: tar -chf "$RUNNER_TEMP/native-deps.tar" -C .deps .
+        run: scripts/ci/build-native-deps.sh package
 
       # The platform jobs can prepare the same pinned inputs locally if the
       # upload stalls. The build and compatibility checks above must still pass.
