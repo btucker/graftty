@@ -302,7 +302,7 @@ enum SidebarRowIdentity {
 }
 
 struct RemoteMacsSection: View {
-    @ObservedObject var model: RemoteMacsModel
+    var model: RemoteMacsModel
     @Binding var expansion: RemoteSidebarExpansion
     var worktreePanesByRemote: [RemoteMacIdentity: [WorktreePanes]] = [:]
     let selectedRemoteIdentity: RemoteMacIdentity?
@@ -327,6 +327,7 @@ struct RemoteMacsSection: View {
     var showsRepositoryHeaders = true
     var editableProjectIDs: Set<String> = []
     var projects: [SidebarProject] = []
+    var projectsByID: [String: SidebarProject]? = nil
     var projectIcons: [ProjectIconCache.Key: Data] = [:]
     var drawings: [String: Data] = [:]
     var section: SidebarWorktreeSection = .all
@@ -367,7 +368,14 @@ struct RemoteMacsSection: View {
             remoteTile(singleRow)
         } else if let singleRow {
             remoteWorktreeBlock(singleRow.worktree, remoteMac: singleRow.remoteMac, displayName: singleRow.displayName, hostLabel: singleRow.hostLabel)
-        } else if section != .pinned || !displayedRemoteMacs.isEmpty {
+        } else {
+            ObservedRemoteMacsBody(section: self, model: model)
+        }
+    }
+
+    @ViewBuilder
+    fileprivate var multiRowBody: some View {
+        if section != .pinned || !displayedRemoteMacs.isEmpty {
             if showsMacHierarchy {
                 Section {
                     remoteContents
@@ -377,6 +385,15 @@ struct RemoteMacsSection: View {
             } else {
                 remoteContents
             }
+        }
+    }
+
+    private struct ObservedRemoteMacsBody: View {
+        let section: RemoteMacsSection
+        @ObservedObject var model: RemoteMacsModel
+
+        var body: some View {
+            section.multiRowBody
         }
     }
 
@@ -558,12 +575,15 @@ struct RemoteMacsSection: View {
         let isCached = singleRow?.isCached == true
         let status = SidebarRowStatus.resolve(context: context, worktree: worktree, isCached: isCached)
         let projectID = SidebarProjection.projectID(worktree)
-        let project = projects.first { $0.id == projectID }
+        let project = projectsByID?[projectID]
+            ?? projects.first { $0.id == projectID }
             ?? SidebarProject(id: projectID, repositoryID: worktree.repositoryID ?? projectID, name: worktree.repoDisplayName)
+        let entry = sidebarEntry(for: worktree)
+        let resolvedDisplayName = displayName ?? worktree.displayName
         let row = WorktreeRow(
-            entry: sidebarEntry(for: worktree),
+            entry: entry,
             isActive: isActive,
-            displayName: displayName ?? worktree.displayName,
+            displayName: resolvedDisplayName,
             isMainCheckout: worktree.isMainCheckout,
             theme: theme,
             stats: sidebarStats(for: worktree),
@@ -585,7 +605,7 @@ struct RemoteMacsSection: View {
         }
             .padding(.top, SidebarStatusLine.macTopInset)
             .padding(.trailing, 8).padding(.bottom, SidebarStatusLine.macBottomInset(status))
-        let identityView = WorktreeRowIdentitySlot(entry: sidebarEntry(for: worktree), displayName: displayName ?? worktree.displayName,
+        let identityView = WorktreeRowIdentitySlot(entry: entry, displayName: resolvedDisplayName,
             isMainCheckout: worktree.isMainCheckout, theme: theme, prBadge: worktree.prBadge, status: status,
             project: project, projectIconData: projectIcons[.init(worktree)],
             drawingData: drawingData(for: worktree), identity: worktree.iconIdentity)
@@ -714,7 +734,8 @@ struct RemoteMacsSection: View {
         let status = SidebarRowStatus.resolve(context: context, worktree: worktree, isCached: tile.isCached)
         let state = PinnedTileState.resolve(context: context, isCached: tile.isCached)
         let projectID = SidebarProjection.projectID(worktree)
-        let project = projects.first { $0.id == projectID }
+        let project = projectsByID?[projectID]
+            ?? projects.first { $0.id == projectID }
             ?? SidebarProject(id: projectID, repositoryID: worktree.repositoryID ?? projectID, name: worktree.repoDisplayName)
         // The tile names its host only when told to (another agent shares its name);
         // hover and VoiceOver always do.

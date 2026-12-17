@@ -189,21 +189,32 @@ public struct WorktreeListContent: View {
 
     @MainActor
     private final class MobileProjection {
+        let attention: UUID
         let list: SidebarListProjection
         lazy var workingAgents = WorktreeListContent.workingAgents(in: list)
         lazy var workingCounts = list.merged.rekeyed(Dictionary(grouping: workingAgents, by: \.item.projectID).mapValues(\.count))
 
-        init(list: SidebarListProjection) { self.list = list }
+        init(attention: UUID, list: SidebarListProjection) {
+            self.attention = attention
+            self.list = list
+        }
     }
 
     @State private var projectionCache = SidebarProjectionCache<ProjectionInputs, MobileProjection>()
 
     private var mobileProjection: MobileProjection {
         let inputs = ProjectionInputs(feed: feed.state, creation: worktreeCreation, attention: navigation.contextVersion)
-        return projectionCache.value(for: inputs) {
+        return projectionCache.value(for: inputs) { previous in
             let rows = inputs.creation.isEmpty ? nil : inputs.creation.rows(in: inputs.feed.rows)
-            return MobileProjection(list: SidebarListProjection(merged: inputs.feed.merged(localDeviceID: nil, rows: rows),
-                                         live: inputs.feed.liveRows, context: navigation.contextBuilder()))
+            return MobileProjection(
+                attention: inputs.attention,
+                list: SidebarListProjection(
+                    merged: inputs.feed.merged(localDeviceID: nil, rows: rows),
+                    live: inputs.feed.liveRows,
+                    reusing: previous?.attention == inputs.attention ? previous?.list : nil,
+                    context: navigation.contextBuilder()
+                )
+            )
         }
     }
 
