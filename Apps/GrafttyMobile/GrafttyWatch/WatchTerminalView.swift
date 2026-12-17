@@ -126,7 +126,7 @@ struct WatchTerminalView: View {
         .task(id: activity) {
             guard activity.allowsUpdates else { model.stop(); return }
             while !Task.isCancelled {
-                await model.refresh(using: connection.send)
+                await model.refreshWhenIdle(using: connection.send)
                 guard activity.pollsTerminal, connection.isReachable else { return }
                 do { try await Task.sleep(for: model.refreshDelay) } catch { return }
             }

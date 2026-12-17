@@ -66,6 +66,24 @@ public struct WatchAttentionSnapshot: Codable, Sendable, Equatable {
         self.terminals = terminals; self.omittedTerminalCount = omittedTerminalCount
     }
 
+    /// A policy withdrawal can arrive after a newer direct read. Keep the
+    /// fresh rows from other Macs without retaining the forgotten host.
+    public func applyingPolicy(after previous: Self?, to inbox: Self) -> Self {
+        guard updatedAt < inbox.updatedAt else { return self }
+        if !isEnabled {
+            var disabled = self
+            disabled.updatedAt = inbox.updatedAt
+            return disabled
+        }
+        let removed = Set((previous?.directGrants ?? [:]).keys).subtracting((directGrants ?? [:]).keys)
+        guard !removed.isEmpty else { return self }
+        var filtered = inbox
+        filtered.cards.removeAll { removed.contains($0.hostID.uuidString) }
+        filtered.terminals?.removeAll { removed.contains($0.hostID.uuidString) }
+        filtered.directGrants = directGrants
+        return filtered
+    }
+
     /// @spec WATCH-1.10
     /// When only pane titles or the update time change, the iPhone shall not push a new watch snapshot, so animated agent titles cannot repeatedly wake Apple Watch.
     public func needsPush(after previous: WatchAttentionSnapshot) -> Bool {
@@ -146,7 +164,14 @@ public enum WatchRequest: Codable, Sendable, Equatable {
         public var errorDescription: String? { "This reply is too long for Apple Watch. Shorten it and try again." }
     }
     public static let maximumBytes = 60_000
+
+    /// Match AttentionAnswerDelivery.maxLength before the Mac can truncate.
+    public static func validateAnswer(_ text: String) throws {
+        guard text.utf8.count <= 8_000, text.count <= 2_000 else { throw TransferError.tooLarge }
+    }
+
     public func encodedForTransfer() throws -> Data {
+        if case .answer(_, _, let text) = self { try Self.validateAnswer(text) }
         let data = try JSONEncoder().encode(self)
         guard data.count <= Self.maximumBytes else { throw TransferError.tooLarge }
         return data

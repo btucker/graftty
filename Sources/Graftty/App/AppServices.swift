@@ -131,10 +131,11 @@ final class AppServices {
     /// worktree operations created during this app process.
     private var agentPromptRecoveryTask: Task<Void, Never>?
 
+    var watchService: WatchService?
+
     /// The one `TrustedPeerStore` for this process. The Tailcat host listener
     /// and `PairedDevicesSection` (list/remove) share it, so writes from
     /// invite enrollment and from Settings serialize on the same lock.
-    var watchService: WatchService?
     let trustedPeerStore: TrustedPeerStore
     /// The one `HostIdentityStore` for this process, shared by the Tailcat
     /// host listener.

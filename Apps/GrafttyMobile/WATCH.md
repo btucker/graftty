@@ -109,7 +109,8 @@ logging of request bodies, credentials and routing headers on both services.
   dedicated listener on virtual port 8769 for one HTTP/1.1 request. The Mac
   keeps a Tailcat listener and underlying DERP connection available while
   enrolled so it can receive calls behind NAT. No application stream stays
-  open and neither app polls the gateway.
+  open and neither app polls the gateway. The pinned Tailcat library can
+  retain peer state for each gateway call until the listener closes.
 - The services can see routing and registration metadata, timing and sizes.
   They cannot decrypt inboxes, replies or terminal snapshots. The trusted
   iPhone handles the payload key during setup. The Mac holds the grant in

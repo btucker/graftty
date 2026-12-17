@@ -71,6 +71,12 @@ public final class WatchLoopbackServer: Sendable {
         var grant: UUID?
         var body = Data()
         var finished = false
+        var operation: Task<Void, Never>?
+
+        func channelInactive(context: ChannelHandlerContext) {
+            operation?.cancel()
+            context.fireChannelInactive()
+        }
 
         init(respond: @escaping Respond) { self.respond = respond }
 
@@ -95,7 +101,7 @@ public final class WatchLoopbackServer: Sendable {
                     writeHTTPResponse(context: bound.value, status: result == nil ? .forbidden : .ok,
                                       body: result ?? Data(), contentType: "application/octet-stream")
                 }
-                Task { [respond, body] in promise.succeed(await respond(grant, body)) }
+                operation = Task { [respond, body] in promise.succeed(await respond(grant, body)) }
             }
         }
 

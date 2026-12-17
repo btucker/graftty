@@ -35,17 +35,34 @@ public final class WatchTerminalModel {
     public private(set) var isLoading = false
     public private(set) var error: String?
     private var generation = 0
+    @ObservationIgnored private var waitingRead: CheckedContinuation<Void, Never>?
     @ObservationIgnored private var unchangedReads = 0
     @ObservationIgnored public private(set) var refreshDelay: Duration = .seconds(3)
 
     public init(target: WatchTerminalTarget) { self.target = target }
+    /// The last phone exchange may still be draining when SwiftUI starts a
+    /// one-shot direct read. Keep only the most recent waiting view task.
+    public func refreshWhenIdle(using send: WatchInboxModel.Send) async {
+        if isLoading {
+            await withCheckedContinuation { waiter in
+                waitingRead?.resume()
+                waitingRead = waiter
+            }
+        }
+        await refresh(using: send)
+    }
+
     public func refresh(using send: WatchInboxModel.Send) async {
         guard !isLoading, !Task.isCancelled else { return }
         let generation = self.generation
         isLoading = true
         // WCSession cannot cancel an already sent exchange. Keep this guard
         // until its callback returns, even when stop invalidates the result.
-        defer { isLoading = false }
+        defer {
+            isLoading = false
+            waitingRead?.resume()
+            waitingRead = nil
+        }
         do {
             let response = try await send(.terminal(target))
             guard generation == self.generation, !Task.isCancelled else { return }

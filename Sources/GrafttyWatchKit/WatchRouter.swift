@@ -67,6 +67,7 @@ public final class WatchRouter {
     }
 
     private func refresh(_ previous: WatchAttentionSnapshot, start: Int) async -> WatchResponse {
+        let started = Date.now
         var live = Set<UUID>()
         var cards = [WatchAttentionCard]()
         var terminals = [WatchTerminalTarget]()
@@ -107,7 +108,7 @@ public final class WatchRouter {
             unavailable.insert(pane.host)
         }
         cards.sort { ($0.timestamp ?? .distantPast) > ($1.timestamp ?? .distantPast) }
-        let snapshot = WatchAttentionSnapshot(cards: cards, updatedAt: .now, unavailableHosts: unavailable.sorted(),
+        let snapshot = WatchAttentionSnapshot(cards: cards, updatedAt: started, unavailableHosts: unavailable.sorted(),
             omittedCount: omitted, terminals: terminals, omittedTerminalCount: omittedPanes)
         guard let data = try? snapshot.encodedForTransfer(),
               let bounded = try? JSONDecoder().decode(WatchAttentionSnapshot.self, from: data) else {

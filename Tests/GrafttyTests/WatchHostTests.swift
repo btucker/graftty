@@ -85,6 +85,11 @@ struct WatchHostTests {
         #expect(try JSONDecoder().decode(WorktreeManagementRequest.self, from: encoded) == .watchAccess(hostID: id))
         var grant = try await enroll()
         let call = try grant.seal(.refresh)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await service.respond(grant.id, body: call.body)
+        }
+        #expect(await cancelled.value == nil)
         let result = await service.respond(grant.id, body: call.body)
         #expect(result != nil)
         #expect(await service.respond(grant.id, body: call.body) == nil)
@@ -108,7 +113,7 @@ struct WatchHostTests {
         #expect(reads == 1)
     }
 
-    @Test("@spec WATCH-5.12: When a trusted phone requests a gateway grant, the Mac shall activate it only after registration and discard pending and active access on revocation.")
+    @Test("@spec WATCH-5.12: When a trusted phone requests a gateway grant, the Mac shall preserve an existing grant until successful registration and discard pending and active access on revocation.")
     func gatewayEnrollment() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -125,7 +130,7 @@ struct WatchHostTests {
         var revoke: (() async -> Void)?
         let relay = WatchRelay(endpoint: endpoint) { id, token, expires, _ in
             registrations += 1
-            if registrations == 1 { throw URLError(.notConnectedToInternet) }
+            if registrations == 1 || registrations == 3 { throw URLError(.notConnectedToInternet) }
             await revoke?()
             registered = (id, token)
             #expect(expires.timeIntervalSinceNow > 0 && expires.timeIntervalSinceNow <= 86400)
@@ -144,6 +149,10 @@ struct WatchHostTests {
         let grant = try JSONDecoder().decode(WatchGrant.self, from: data)
         #expect(grant.id == registered?.0 && grant.route == registered?.1)
         #expect(grant.endpoint == endpoint)
+        guard case .error = await service.access(hostID: id, identity: identity) else {
+            Issue.record("Expected renewal failure"); return
+        }
+        #expect(running?.isCancelled == false)
         let call = try grant.seal(.refresh)
         let result = await service.respond(grant.id, body: call.body)
         let bytes = try #require(result)
@@ -155,6 +164,13 @@ struct WatchHostTests {
         guard case .error = await service.access(hostID: id, identity: identity) else {
             Issue.record("Late registration restored access"); return
         }
+        #expect(running?.isCancelled == true)
+        revoke = nil
+        guard case .watchAccess = await service.access(hostID: id, identity: identity) else {
+            Issue.record("Failed to re-enroll"); return
+        }
+        try peers.remove(id: phone.id)
+        for _ in 0..<100 where running?.isCancelled == false { await Task.yield() }
         #expect(running?.isCancelled == true)
     }
 

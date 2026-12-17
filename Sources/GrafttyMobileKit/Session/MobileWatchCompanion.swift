@@ -267,11 +267,18 @@ extension MobileWatchCompanion {
         cached.directGrants = (cached.directGrants ?? [:]).merging([host.id.uuidString: grant.id]) { _, new in new }
         cached.updatedAt = .now
         publish(cached)
-        let saved = await withCheckedContinuation { continuation in
+        let saved: Bool? = await withCheckedContinuation { continuation in
             session.sendMessageData(bytes, replyHandler: { continuation.resume(returning: $0 == Data([1])) },
-                                    errorHandler: { _ in continuation.resume(returning: false) })
+                                    errorHandler: { _ in continuation.resume(returning: nil) })
         }
-        guard saved, cached.directGrants?[host.id.uuidString] == grant.id else {
+        // A definite refusal is different from losing the acknowledgement.
+        if saved == false, cached.directGrants?[host.id.uuidString] == grant.id {
+            cached.directGrants?[host.id.uuidString] = nil
+            cached.updatedAt = .now
+            publish(cached)
+            await coordinator.revokeWatchAccess(hostID: host.id)
+        }
+        guard saved == true, cached.directGrants?[host.id.uuidString] == grant.id else {
             return "Open Graftty on your paired Watch and try setup again."
         }
         return "Direct access to \(host.label) lasts until \(grant.expires.formatted()) or the Mac app restarts."

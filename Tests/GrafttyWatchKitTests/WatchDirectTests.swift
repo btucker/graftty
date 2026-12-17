@@ -11,6 +11,60 @@ struct WatchDirectTests {
               title: "Test", question: "Go?", context: nil, options: [], target: .init(paneID: "pane", occurrence: Data([42])), timestamp: nil)
     }
 
+    @Test("@spec WATCH-5.15: When the transport switches during a pending terminal read, the Watch shall wait for it to finish before requesting a direct snapshot.")
+    func terminalSwitch() async throws {
+        let target = WatchTerminalTarget(hostID: route.hostID, worktreeID: "/wt", paneID: "pane",
+            project: "Demo", worktree: "test", host: "Desk", title: "Shell")
+        let model = WatchTerminalModel(target: target)
+        var pending: CheckedContinuation<WatchResponse, Never>?
+        let first = Task { await model.refresh { _ in await withCheckedContinuation { pending = $0 } } }
+        while pending == nil { await Task.yield() }
+        first.cancel()
+        let reply = try #require(pending)
+        Task { reply.resume(returning: .terminal(.init(targetID: target.id, text: "old"))) }
+        await model.refreshWhenIdle { _ in .terminal(.init(targetID: target.id, text: "fresh")) }
+        await first.value
+        #expect(model.frame?.text == "fresh")
+    }
+
+    @Test("@spec WATCH-5.16: If a phone withdrawal predates a direct inbox, then the Watch shall discard withdrawn hosts’ cached questions and terminals while preserving newer data for remaining hosts.")
+    func delayedWithdrawal() {
+        var other = card
+        other.hostID = UUID()
+        let pane = WatchTerminalTarget(hostID: route.hostID, worktreeID: "/wt", paneID: "pane",
+            project: "Demo", worktree: "test", host: "Desk", title: "Shell")
+        let inbox = WatchAttentionSnapshot(cards: [card, other], updatedAt: .now, terminals: [pane])
+        var earlier = WatchAttentionSnapshot(updatedAt: .now.addingTimeInterval(-10))
+        earlier.directGrants = [route.hostID.uuidString: route.id]
+        let withdrawal = WatchAttentionSnapshot(updatedAt: .now.addingTimeInterval(-5))
+        let result = withdrawal.applyingPolicy(after: earlier, to: inbox)
+        #expect(result.cards == [other])
+        #expect(result.terminals?.isEmpty == true)
+        #expect(result.updatedAt == inbox.updatedAt)
+    }
+
+    @Test("@spec WATCH-5.17: When a newer phone snapshot arrives during a direct refresh, the Watch shall preserve it after the direct request finishes.")
+    func interveningUpdate() async {
+        let inbox = WatchInboxModel()
+        let router = WatchRouter(grants: [route]) { _, _ in
+            inbox.receive(.init(updatedAt: .now))
+            return .snapshot(.init(cards: [card]))
+        }
+        await inbox.refresh { request in
+            try await router.send(request, previous: inbox.snapshot, reachable: false) { _ in .failure("offline") }
+        }
+        #expect(inbox.snapshot.cards.isEmpty)
+    }
+
+    @Test("@spec WATCH-5.18: If a reply exceeds the Mac’s 2000-character limit, then the Watch shall reject the reply before transmission.")
+    func oversizedAnswer() throws {
+        let text = String(repeating: "a", count: 2_000)
+        _ = try WatchRequest.answer(id: UUID(), card: card, text: text).encodedForTransfer()
+        #expect(throws: WatchRequest.TransferError.self) {
+            try WatchRequest.answer(id: UUID(), card: card, text: text + "b").encodedForTransfer()
+        }
+    }
+
     @Test("@spec WATCH-5.14: While the iPhone is unreachable and direct access is available, the active undimmed Watch shall allow inbox updates and one terminal snapshot without automatic terminal polling.")
     func directActivity() {
         let direct = WatchActivity(active: true, dimmed: false, reachable: false, direct: true)

@@ -182,8 +182,16 @@ public final class TrustedPeerStore: @unchecked Sendable {
         try _save(envelope)
     }
 
+    /// Observers can release transports after a successful local unpair.
+    public static let didRemovePeer = Notification.Name("Graftty.TrustedPeerStore.didRemovePeer")
+
     /// Removes the peer with the given ID. Throws `.notFound` if absent.
     public func remove(id: RemoteDeviceID) throws {
+        try removeStoredPeer(id: id)
+        NotificationCenter.default.post(name: Self.didRemovePeer, object: self)
+    }
+
+    private func removeStoredPeer(id: RemoteDeviceID) throws {
         lock.lock()
         defer { lock.unlock() }
         let fileLock = try ExclusiveFileLock(url: file.fileURL.appendingPathExtension("lock"))

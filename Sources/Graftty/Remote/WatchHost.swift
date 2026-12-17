@@ -109,6 +109,7 @@ final class WatchService {
     private let endpoint: URL?
     private let relay: () -> WatchRelay?
     private var signIn: AnyCancellable?
+    private var removal: AnyCancellable?
     private var pending: [RemoteMacConnectionSummary.ID: UUID] = [:]
     private let peers: TrustedPeerStore
     let host: WatchHost
@@ -121,6 +122,15 @@ final class WatchService {
         self.endpoint = endpoint
         self.peers = peers
         self.host = host
+        removal = NotificationCenter.default.publisher(for: TrustedPeerStore.didRemovePeer, object: peers)
+            .sink { @Sendable [weak self] _ in
+                Task { @MainActor in self?.discardUnauthorized() }
+            }
+    }
+
+    private func discardUnauthorized() {
+        pending = pending.filter { authorized($0.key) != nil }
+        active = active.filter { authorized($0.value.phone)?.pairedAt == $0.value.pairedAt }
     }
 
     func start(port: Int) async throws {
@@ -146,8 +156,10 @@ final class WatchService {
             return .error(code: "forbidden", message: "A trusted iPhone is required.", forceAllowed: false, shortStatus: nil)
         }
         pending[identity] = nil
-        active = active.filter { $0.value.phone != identity && $0.value.grant.usable }
-        guard let hostID else { return .ok }
+        guard let hostID else {
+            active = active.filter { $0.value.phone != identity }
+            return .ok
+        }
         let gateway = endpoint == nil ? relay() : nil
         guard let url = endpoint ?? gateway?.endpoint, WatchGrant.validEndpoint(url) else {
             return .error(code: "unavailable", message: "Sign in to a Watch-enabled relay on the Mac or configure an HTTPS endpoint.", forceAllowed: false, shortStatus: nil)
@@ -172,6 +184,8 @@ final class WatchService {
                 do { try await Task.sleep(for: .seconds(expires.timeIntervalSinceNow)) } catch { return }
                 self?.active[id] = nil
             }
+            // A failed renewal must leave the previous working grant intact.
+            active = active.filter { $0.value.phone != identity && $0.value.grant.usable }
             active[grant.id] = Enrollment(grant: grant, phone: identity, pairedAt: phone.pairedAt,
                                           lease: Lease(listener: task, expiry: expiry))
             return .watchAccess(bytes)
@@ -190,13 +204,13 @@ final class WatchService {
     }
 
     func respond(_ id: UUID, body: Data) async -> Data? {
-        guard var entry = current(id), let call = try? entry.grant.open(body) else { return nil }
+        guard !Task.isCancelled, var entry = current(id), let call = try? entry.grant.open(body) else { return nil }
         entry.calls = entry.calls.filter { $0.value > .now }
         guard entry.calls.count < 512, entry.calls[call.id] == nil else { return nil }
         entry.calls[call.id] = Date.now.addingTimeInterval(121)
         active[id] = entry
         let result = await host.handle(call.request, hostID: entry.grant.hostID)
-        guard current(id) != nil else { return nil }
+        guard !Task.isCancelled, current(id) != nil else { return nil }
         return try? entry.grant.reply(result, to: call.id)
     }
 }

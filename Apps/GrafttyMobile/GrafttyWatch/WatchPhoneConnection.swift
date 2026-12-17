@@ -10,7 +10,8 @@ final class WatchPhoneConnection: NSObject, WCSessionDelegate {
     private let router = WatchRouter(grants: [])
     private var phonePolicy = WatchGrantStore.policy
     private var session: WCSession?
-    private(set) var hasDirectAccess = false
+    private var enrolled = false
+    var hasDirectAccess: Bool { enrolled && (activationFinished || !WCSession.isSupported()) }
     private(set) var isReachable = false
     var prefersDirect: Bool { hasDirectAccess && !isReachable }
     private var activationFinished = false
@@ -38,7 +39,7 @@ final class WatchPhoneConnection: NSObject, WCSessionDelegate {
               router.grants.isEmpty else { return }
         router.replace(WatchGrantStore.load())
         router.reconcile(phonePolicy)
-        hasDirectAccess = !router.grants.isEmpty
+        enrolled = !router.grants.isEmpty
     }
 
     func activate() {
@@ -102,6 +103,7 @@ final class WatchPhoneConnection: NSObject, WCSessionDelegate {
 
     private func receive(_ snapshot: WatchAttentionSnapshot) {
         guard snapshot.updatedAt >= (phonePolicy?.updatedAt ?? .distantPast) else { return }
+        let update = snapshot.applyingPolicy(after: phonePolicy, to: inbox.snapshot)
         var policy = WatchAttentionSnapshot(updatedAt: snapshot.updatedAt, isEnabled: snapshot.isEnabled)
         policy.directGrants = snapshot.directGrants
         if policy.directGrants != phonePolicy?.directGrants || policy.isEnabled != phonePolicy?.isEnabled {
@@ -112,10 +114,8 @@ final class WatchPhoneConnection: NSObject, WCSessionDelegate {
         router.reconcile(policy)
         if previous != router.grants {
             _ = WatchGrantStore.save(router.grants)
-            hasDirectAccess = !router.grants.isEmpty
+            enrolled = !router.grants.isEmpty
         }
-        var update = snapshot
-        if !update.isEnabled { update.updatedAt = max(update.updatedAt, inbox.snapshot.updatedAt) }
         cache(update)
     }
 
@@ -173,8 +173,16 @@ final class WatchPhoneConnection: NSObject, WCSessionDelegate {
             }
             let grants = self.router.grants.filter { $0.hostID != grant.hostID && $0.usable } + [grant]
             guard WatchGrantStore.save(grants) else { replyHandler(Data([0])); return }
+            // The interactive message can precede the first application context.
+            if (self.phonePolicy?.updatedAt ?? .distantPast) < grant.enrolledAt {
+                var policy = self.phonePolicy ?? WatchAttentionSnapshot()
+                policy.updatedAt = grant.enrolledAt
+                policy.directGrants = (policy.directGrants ?? [:]).merging([grant.hostID.uuidString: grant.id]) { _, new in new }
+                WatchGrantStore.policy = policy
+                self.phonePolicy = policy
+            }
             self.router.replace(grants)
-            self.hasDirectAccess = true
+            self.enrolled = true
             replyHandler(Data([1]))
         }
     }

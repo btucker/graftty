@@ -71,7 +71,8 @@ public enum WatchAttentionProjection {
 
     public static func answer(_ card: WatchAttentionCard, text: String, rows: [WorktreePanes], host: some WatchProjectionHost) throws -> WorktreeManagementRequest {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard host.id == card.hostID, !text.isEmpty, text.utf8.count <= 8_000,
+        try WatchRequest.validateAnswer(text)
+        guard host.id == card.hostID, !text.isEmpty,
               let row = rows.first(where: { $0.path == card.worktreeID }),
               let fresh = self.card(row, host: host), fresh.questionID == card.questionID, fresh.question == card.question,
               let target = fresh.target, target == card.target,

@@ -3604,11 +3604,19 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WATCH-5.11** When registering Watch access, the Mac shall send only a dedicated address, route, grant ID and expiry to the authenticated relay and require a 204 response.
 
-**WATCH-5.12** When a trusted phone requests a gateway grant, the Mac shall activate it only after registration and discard pending and active access on revocation.
+**WATCH-5.12** When a trusted phone requests a gateway grant, the Mac shall preserve an existing grant until successful registration and discard pending and active access on revocation.
 
 **WATCH-5.13** When the gateway opens a stream, the Mac shall handle one encrypted Watch request on the stream and close after sending the response.
 
 **WATCH-5.14** While the iPhone is unreachable and direct access is available, the active undimmed Watch shall allow inbox updates and one terminal snapshot without automatic terminal polling.
+
+**WATCH-5.15** When the transport switches during a pending terminal read, the Watch shall wait for it to finish before requesting a direct snapshot.
+
+**WATCH-5.16** If a phone withdrawal predates a direct inbox, then the Watch shall discard withdrawn hosts’ cached questions and terminals while preserving newer data for remaining hosts.
+
+**WATCH-5.17** When a newer phone snapshot arrives during a direct refresh, the Watch shall preserve it after the direct request finishes.
+
+**WATCH-5.18** If a reply exceeds the Mac’s 2000-character limit, then the Watch shall reject the reply before transmission.
 
 ## TEAM — Agent Teams
 
