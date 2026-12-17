@@ -264,32 +264,23 @@ public final class TeamInboxObserver: @unchecked Sendable {
 
     private func updatePollCadence(fileAbsent: Bool) {
         guard let pollTimer else { return }
-        let desired: PollCadence
         #if !os(Linux)
-        if fileSource != nil || (dirSource != nil && fileAbsent) {
-            desired = .vnodeBackstop
-        } else {
-            desired = .fallback
-        }
-        #else
-        desired = .fallback
-        #endif
+        let desired: PollCadence = (fileSource != nil || (dirSource != nil && fileAbsent)) ? .vnodeBackstop : .fallback
         guard desired != activePollCadence else { return }
         activePollCadence = desired
-        switch desired {
-        case .vnodeBackstop:
-            pollTimer.schedule(
-                deadline: .now() + vnodeBackstopPollInterval,
-                repeating: vnodeBackstopPollInterval,
-                leeway: vnodeBackstopPollLeeway
-            )
-        case .fallback:
-            pollTimer.schedule(
-                deadline: .now() + pollInterval,
-                repeating: pollInterval,
-                leeway: pollLeeway
-            )
-        }
+        let (interval, leeway) = desired == .vnodeBackstop
+            ? (vnodeBackstopPollInterval, vnodeBackstopPollLeeway)
+            : (pollInterval, pollLeeway)
+        #else
+        guard activePollCadence != .fallback else { return }
+        activePollCadence = .fallback
+        let (interval, leeway) = (pollInterval, pollLeeway)
+        #endif
+        pollTimer.schedule(
+            deadline: .now() + interval,
+            repeating: interval,
+            leeway: leeway
+        )
     }
 
 #if DEBUG
