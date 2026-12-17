@@ -44,7 +44,7 @@ struct ZmxNativeHostManagedIntegrationTests {
             while Date() < deadline {
                 let result = waitpid(pid, &status, WNOHANG)
                 if result == pid || result == -1 { break }
-                Thread.sleep(forTimeInterval: 0.05)
+                Thread.sleep(forTimeInterval: 0.01)
             }
 
             if waitpid(pid, &status, WNOHANG) == 0 {
@@ -514,7 +514,7 @@ struct ZmxNativeHostManagedIntegrationTests {
             if let sessions = try? launcher.listSessions(), sessions.contains(name) {
                 return
             }
-            Thread.sleep(forTimeInterval: 0.15)
+            Thread.sleep(forTimeInterval: 0.03)
         }
         throw NSError(
             domain: "ZmxNativeHostManagedIntegrationTests",
@@ -533,7 +533,7 @@ struct ZmxNativeHostManagedIntegrationTests {
             if let sessions = try? launcher.listSessions(), !sessions.contains(name) {
                 return
             }
-            Thread.sleep(forTimeInterval: 0.15)
+            Thread.sleep(forTimeInterval: 0.03)
         }
         let sessions = (try? launcher.listSessions()) ?? []
         throw NSError(
@@ -616,7 +616,11 @@ struct ZmxNativeHostManagedIntegrationTests {
                 output += chunk
                 if output.contains(marker) { return output }
             } else {
-                Thread.sleep(forTimeInterval: 0.05)
+                var descriptor = pollfd(fd: attach.masterFd, events: Int16(POLLIN), revents: 0)
+                let remaining = max(0, end.timeIntervalSinceNow * 1_000)
+                let ready = poll(&descriptor, 1, Int32(remaining.rounded(.up)))
+                if ready < 0 && errno == EINTR { continue }
+                guard ready > 0, descriptor.revents & Int16(POLLIN) != 0 else { break }
             }
         }
         return output

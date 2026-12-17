@@ -171,7 +171,7 @@ struct HostBrowserProxyTests {
 
     @Test("@spec PORTS-5.14: When a host browser sign-in page redirects to its loopback OAuth callback, the application shall load the provider on the phone and forward the unchanged callback path and query through the paired Mac.", .timeLimit(.minutes(10)))
     func signInUsesPhoneNetworkingAndOnlyTunnelsItsCallback() async throws {
-        let provider = try NWListener(using: .tcp, on: 32136)
+        let provider = try NWListener(using: .tcp, on: .any)
         let callback = URL(string: "http://localhost:32137/callback?code=test&state=unchanged")!
         let queue = DispatchQueue(label: "graftty.auth.phone-provider.test")
         provider.newConnectionHandler = { socket in
@@ -206,7 +206,8 @@ struct HostBrowserProxyTests {
         defer { provider.cancel() }
         // This fixture serves the public provider locally on the simulated
         // phone. Production worktree auth rejects loopback provider origins.
-        var authorization = URLComponents(string: "http://127.0.0.1:32136/authorize")!
+        let providerPort = try #require(provider.port)
+        var authorization = URLComponents(string: "http://127.0.0.1:\(providerPort.rawValue)/authorize")!
         authorization.queryItems = [URLQueryItem(name: "redirect_uri", value: "http://localhost:32137/callback")]
         let network = HostBrowserNetwork()
         defer { network.stop() }
@@ -226,7 +227,7 @@ struct HostBrowserProxyTests {
     // Ten minutes leaves room for a WebKit launch stall; see MainThreadStallDeadline.
     @Test("@spec CHROME-4.3: When a Local Safari sign-in redirects to the unchanged localhost callback, the application shall keep its foreground callback leases alive and forward the original request to the authorized host.", .timeLimit(.minutes(10)))
     func safariRedirectUsesOriginalLoopbackCallback() async throws {
-        let provider = try NWListener(using: .tcp, on: 32181)
+        let provider = try NWListener(using: .tcp, on: .any)
         let queue = DispatchQueue(label: "graftty.safari.fixture")
         let callback = URL(string: "http://localhost:32182/callback?code=fixture&state=unchanged")!
         let probe = SafariCallbackProbe()
@@ -253,7 +254,8 @@ struct HostBrowserProxyTests {
             provider.start(queue: queue)
         }
         defer { provider.cancel() }
-        var authorization = URLComponents(string: "http://127.0.0.1:32181/authorize")!
+        let providerPort = try #require(provider.port)
+        var authorization = URLComponents(string: "http://127.0.0.1:\(providerPort.rawValue)/authorize")!
         authorization.queryItems = [URLQueryItem(name: "redirect_uri", value: "http://localhost:32182/callback")]
         let local = LocalBrowserController()
         defer { local.stop() }

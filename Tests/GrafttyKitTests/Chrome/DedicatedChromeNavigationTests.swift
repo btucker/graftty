@@ -34,7 +34,7 @@ private actor NavigationPermission {
     func count() -> Int { checks }
 }
 
-@Suite(.serialized)
+@Suite(.serialized, NavigationBrowser())
 struct DedicatedChromeNavigationTests {
     @Test("@spec CHROME-1.17: When a high-entropy page produces an oversized JPEG at an allowed host viewport, the application shall provide a frame within 512 KiB without changing its CSS dimensions and allow input after that fresh frame.", .timeLimit(.minutes(1)))
     func compressesHighEntropyFrameAtMaximumViewport() async throws {
@@ -240,23 +240,42 @@ func expectValue(_ expression: String, equals expected: String, backend: Dedicat
     #expect(try await backend.evaluateForTesting(expression) == expected)
 }
 
+/// Use one real Chrome process for this serialized suite. Each case gets
+/// a new origin and new tabs. Startup and restart specs own their processes.
+private struct NavigationBrowser: SuiteTrait, TestScoping {
+    @TaskLocal static var current: DedicatedChromeBackend?
+
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent("graftty-native-navigation-\(UUID())")
+        let backend = DedicatedChromeBackend(testProfile: root.appendingPathComponent(String(repeating: "d", count: 64)))
+        defer { try? FileManager.default.removeItem(at: root) }
+        do {
+            try await Self.$current.withValue(backend, operation: function)
+        } catch {
+            await backend.shutdownForTesting()
+            throw error
+        }
+        await backend.shutdownForTesting()
+    }
+}
+
 private func withPage(_ body: @Sendable (DedicatedChromeBackend, Int) async throws -> Void) async throws {
-    let root = URL.temporaryDirectory.appendingPathComponent("graftty-native-navigation-\(UUID())")
-    let backend = DedicatedChromeBackend(testProfile: root.appendingPathComponent(String(repeating: "d", count: 64)))
+    let backend = try #require(NavigationBrowser.current)
     let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
     let server = try await ServerBootstrap(group: group).childChannelInitializer { channel in
         channel.pipeline.configureHTTPServerPipeline().flatMap { channel.pipeline.addHandler(ChromeNavigationPage()) }
     }.bind(host: "127.0.0.1", port: 0).get()
     do {
+        let initial = try await backend.perform(.list, authorize: { true })
         try await body(backend, try #require(server.localAddress?.port))
+        let final = try await backend.perform(.list, authorize: { true })
+        let created = final.tabs.filter { tab in !initial.tabs.contains { $0.id == tab.id } }
+        try await backend.closeNavigationTabsForTesting(created.map(\.id))
     } catch {
         await backend.shutdownForTesting()
         try? await server.close().get(); try? await group.shutdownGracefully()
-        try? FileManager.default.removeItem(at: root)
         throw error
     }
-    await backend.shutdownForTesting()
     try await server.close().get(); try await group.shutdownGracefully()
-    try FileManager.default.removeItem(at: root)
 }
 #endif

@@ -6,6 +6,27 @@ import GrafttyProtocol
 import GrafttyCommandUI
 @testable import Graftty
 
+private struct LayoutTimeout: Error {}
+
+/// SwiftUI preferences and AppKit layout can update on successive passes.
+/// Wait for the rows to be ready and stable across two more layout passes.
+@MainActor
+func waitForSidebarLayout<Snapshot: Equatable>(_ host: NSView, snapshot: () -> Snapshot?) async throws {
+    let deadline = ContinuousClock.now + .seconds(4)
+    var previous: Snapshot?
+    var stable = 0
+    repeat {
+        try await Task.sleep(for: .milliseconds(16))
+        host.window?.contentView?.superview?.layoutSubtreeIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        let current = snapshot()
+        stable = current != nil && current == previous ? stable + 1 : 0
+        if stable == 2 { return }
+        previous = current
+    } while ContinuousClock.now < deadline
+    throw LayoutTimeout()
+}
+
 @MainActor
 private final class SidebarScrollHarness: ObservableObject {
     @Published var state: AppState
@@ -499,11 +520,17 @@ final class SidebarScrollLayoutTests: XCTestCase {
             harness.web.stop()
             UserDefaults.standard.set(oldRail, forKey: SidebarLayoutPolicy.projectRailSettingKey)
         }
-        func settle() async throws {
-            for _ in 0..<4 {
-                try await Task.sleep(for: .milliseconds(100))
-                hosting.layoutSubtreeIfNeeded()
+        func settle(ready: () -> Bool = { true }) async throws {
+            try await waitForSidebarLayout(hosting) { () -> [CGRect]? in
+                let rows = visibleRows
+                guard !rows.isEmpty, ready() else { return nil }
+                return rows.map { $0.convert($0.bounds, to: hosting) }
             }
+        }
+
+        var visibleRows: [WorktreeDragSourceView] {
+            SidebarScrollLayoutTests.find(WorktreeDragSourceView.self, in: hosting)
+                .filter { !$0.isHiddenOrHasHiddenAncestor }
         }
     }
     fileprivate static func find<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
@@ -547,10 +574,9 @@ final class SidebarSearchNativeTests: XCTestCase {
                     XCTAssertTrue(hosted.window.firstResponder === editor)
                     editor.selectAll(nil)
                     editor.insertText("task-29", replacementRange: editor.selectedRange())
-                    try await hosted.settle()
+                    try await hosted.settle { hosted.visibleRows.count == 1 }
                     // The project column keeps recycled rows hidden until it reuses them.
-                    let visible = SidebarScrollLayoutTests.find(WorktreeDragSourceView.self, in: hosted.hosting)
-                        .filter { !$0.isHiddenOrHasHiddenAncestor }
+                    let visible = hosted.visibleRows
                     let target = try XCTUnwrap(hosted.harness.state.repos[0].worktrees.first { $0.branch == "task-29" })
                     XCTAssertEqual(search.stringValue, "task-29")
                     XCTAssertEqual(visible.count, 1)
@@ -562,7 +588,7 @@ final class SidebarSearchNativeTests: XCTestCase {
                     hosted.harness.selections.removeAll()
                     editor.selectAll(nil)
                     editor.insertText("", replacementRange: editor.selectedRange())
-                    try await hosted.settle()
+                    try await hosted.settle { hosted.visibleRows.count > 1 }
                     _ = try hosted.dragView(named: "pinned-0")
                     XCTAssertTrue(hosted.harness.selections.isEmpty)
                 }
