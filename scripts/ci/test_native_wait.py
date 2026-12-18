@@ -106,6 +106,15 @@ class NativeWaitTests(unittest.TestCase):
             self.wait()
         self.sleep.assert_not_called()
 
+    def test_queue_wait_is_shorter_than_a_running_build(self):
+        for status, limit in (("queued", 15), ("in_progress", 75)):
+            self.api.side_effect = lambda path: ({"jobs": [job(KEY, status)]} if "/jobs" in path
+                                                 else {"workflow_runs": [MAIN]})
+            with patch("time.monotonic", side_effect=[0, 0, limit * 60, 160 * 60]):
+                self.wait()
+            self.sleep.assert_called_once()
+            self.sleep.reset_mock()
+
     def test_poll_budget_and_api_errors(self):
         self.api.side_effect = lambda path: ({"jobs": [job(KEY)]} if "/jobs" in path
                                              else {"workflow_runs": [MAIN]})

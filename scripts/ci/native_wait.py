@@ -36,7 +36,7 @@ def producer(key, matching_base):
             if native["name"] == f"native-deps ({key})":
                 # Recheck immediately on completion, even if another matching
                 # push is pending behind the rest of this workflow.
-                return None if native["status"] == "completed" else run["id"]
+                return None if native["status"] == "completed" else (run["id"], native["status"])
             continue
 
         if run["head_sha"] != matching_base:
@@ -45,27 +45,31 @@ def producer(key, matching_base):
         # A matching tree is only a reason to wait. Never consume its outputs.
         legacy = next((j for j in jobs if j["name"] == "native-deps"), None)
         if legacy:
-            return None if legacy["status"] == "completed" else run["id"]
+            return None if legacy["status"] == "completed" else (run["id"], legacy["status"])
         check = next((j for j in jobs if j["name"] == "native-deps-check"), None)
         if not check or check["conclusion"] in (None, "success"):
-            pending = run["id"]
+            pending = (run["id"], "queued")
     return pending
 
 
 def wait(key, matching_base, consumer_id):
     """Return a retry delay for the caller to use if the cache still misses."""
     retry_delay = None
-    # Run 50191955744 spent 70 minutes queued before its 41-minute
-    # compile, followed by the two gates. Include queue time in the cap.
-    deadline = time.monotonic() + 150 * 60
-    while (remaining := deadline - time.monotonic()) > 0:
+    # Don't spend a full build budget behind a queued workflow. A running
+    # producer gets the observed compile + gates, including time already spent.
+    start = time.monotonic()
+    while (elapsed := time.monotonic() - start) < 75 * 60:
         try:
-            run_id = producer(key, matching_base)
+            current = producer(key, matching_base)
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
             print("Main run lookup unavailable. Rechecking the cache.")
             return retry_delay
-        if not run_id:
+        if not current:
             return retry_delay
+        run_id, status = current
+        remaining = (75 if status == "in_progress" else 15) * 60 - elapsed
+        if remaining <= 0:
+            break
         retry_delay = 1 + consumer_id % 600
         print(f"Waiting for main CI run {run_id} for {key} ({int(remaining)}s left)", flush=True)
         time.sleep(min(90, remaining))

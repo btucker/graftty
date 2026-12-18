@@ -140,7 +140,7 @@ jobs:
     needs: classify
     if: ${{ !cancelled() && needs.classify.outputs.appcast-base == '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 170
+    timeout-minutes: 95
     outputs:
       key: ${{ steps.inputs.outputs.key }}
       tag: ${{ steps.inputs.outputs.tag }}
@@ -184,7 +184,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           NATIVE_KEY: ${{ steps.inputs.outputs.key }}
-        run: timeout 152m python3 -B scripts/ci/native_wait.py
+        run: timeout 77m python3 -B scripts/ci/native_wait.py
 
       # A producer can fail, disappear, or finish without saving a cache.
       - name: Recheck before requesting hosted macOS
