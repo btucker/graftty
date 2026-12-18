@@ -45,6 +45,11 @@ struct GitWorktreeRemoveTests {
             at: repoDir.path
         )
         #expect(refs.contains("feature"))
+        try await GitWorktreeAdd.add(repoPath: repoDir.path, worktreePath: worktreeDir.path,
+                                     branch: .useExisting(name: "feature", source: .local), startPoint: nil)
+        let restored = try await GitRunner.run(
+            args: ["symbolic-ref", "--short", "HEAD"], at: worktreeDir.path)
+        #expect(restored.trimmingCharacters(in: .whitespacesAndNewlines) == "feature")
     }
 
     @Test("""

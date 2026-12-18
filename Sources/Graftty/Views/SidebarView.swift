@@ -1019,6 +1019,17 @@ struct SidebarView: View {
                 )
                 temporarySectionRows(activity.recent, section: .recent, projectID: project.id, projection: projection)
             }
+            WorktreeQueueSections(sections: activity, color: theme.sidebarDimIcon, dirty: { item in
+                if item.hostID == owner.deviceID { return statsStore.stats[item.row.path]?.hasUncommittedChanges == true }
+                return item.row.stats?.hasUncommittedChanges == true
+            }) { item in
+                mergedRow(item, projectID: project.id, section: .recent, rowIndex: 0, sectionCount: 1, projection: projection)
+            } branches: { parent in
+                await unmountedBranches(on: parent)
+            } restore: { parent, name, branch in
+                restoreDeletedWorktree(name, branchName: branch, on: parent)
+            }
+            .id(project.id)
             ForEach(merged.offlineHosts(for: project.id), id: \.self) { host in
                 Text("\(host) is offline")
                     .font(.caption).italic()
@@ -1568,6 +1579,41 @@ struct SidebarView: View {
         }
     }
 
+    private func unmountedBranches(on parent: MergedWorktreeRow) async -> [String]? {
+        guard let id = parent.row.repositoryID else { return nil }
+        if parent.hostID == owner.deviceID {
+            if remoteBranchStore.branchesByRepo[id] == nil {
+                await withCheckedContinuation { continuation in
+                    remoteBranchStore.refresh(repoPath: id) { continuation.resume() }
+                }
+            }
+            guard let repo = appState.repos.first(where: { $0.path == id }) else { return nil }
+            return currentBranchEntries(forRepo: repo).filter { $0.source == .local && $0.mountedWorktreePath == nil }.map(\.name)
+        }
+        guard let mac = remoteMacsModel.remoteMac(delivering: parent.row),
+              let repos = try? await remoteMacsModel.repositories(on: mac, includeRelayed: true) else { return nil }
+        return repos.first { $0.id == id }?.branches.filter { $0.source == .local && $0.mountedWorktreeID == nil }.map(\.name)
+    }
+
+    private func restoreDeletedWorktree(_ name: String, branchName: String, on parent: MergedWorktreeRow) {
+        guard let repositoryID = parent.row.repositoryID else { return }
+        Task { @MainActor in
+            let branch = BranchSelection.useExisting(name: branchName, source: .local)
+            var agent = WorktreeAgentConfiguration()
+            agent.launchAgent = false
+            if parent.hostID == owner.deviceID, let repo = appState.repos.first(where: { $0.path == repositoryID }) {
+                navigationError = await onAddWorktree(repo, name, branch, agent)
+            } else if let mac = remoteMacsModel.remoteMac(delivering: parent.row) {
+                let result = await remoteMacsModel.createWorktree(on: mac, repositoryID: repositoryID,
+                                                                 worktreeName: name, branch: branch, agent: agent)
+                if case .created = result { return }
+                navigationError = result.errorMessage ?? "Could not restore this branch."
+            } else {
+                navigationError = "The owning host is unavailable."
+            }
+        }
+    }
+
     private func presentAddWorktree(for repo: RepoEntry) {
         remoteBranchStore.pulse()
         prStatusStore.pulse()
@@ -2016,7 +2062,11 @@ struct SidebarView: View {
             }
             // An empty stack would still occupy a slot in the block, so only a
             // divergence brings one.
-            if let divergence = heading.statusLineDivergence {
+            if worktree.queue?.blocker != nil {
+                WorktreeQueueStatus(context.worktree)
+            } else if worktree.queue == .archived && statsStore.stats[worktree.path]?.hasUncommittedChanges == true {
+                Text("Local edits").font(.caption).foregroundStyle(.orange)
+            } else if let divergence = heading.statusLineDivergence {
                 // DIVERGE-1.1: the status line truncates before the divergence.
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     target.frame(maxWidth: .infinity, alignment: .leading)
@@ -2056,6 +2106,16 @@ struct SidebarView: View {
             }
         })
         WorktreeMigrationMenu.add(to: menu, destinations: localWorktreeMigrationDestinations(worktree, repo: repo, merged: mergedSidebar))
+        if worktree.path != repo.path, worktree.state.hasOnDiskWorktree {
+            for action in WorktreeQueueAction.menu(for: worktree.queue) {
+                menu.addItem(ClosureMenuItem(title: action.title) {
+                    do {
+                        try appState.applyMenuAction(action, path: worktree.path, repository: repo.path, entryID: worktree.id)
+                        GrafttyApp.persistAppState(appState)
+                    } catch { navigationError = error.localizedDescription }
+                })
+            }
+        }
         var hasPinnedActions = false
         if worktree.path != repo.path && (worktree.isPinned || worktree.state.hasOnDiskWorktree) {
             menu.addItem(ClosureMenuItem(title: worktree.isPinned ? "Unpin Agent" : "Pin Agent") {

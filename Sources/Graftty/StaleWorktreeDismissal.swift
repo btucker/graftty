@@ -43,6 +43,8 @@ enum StaleWorktreeDismissal {
 
         // Clear path-keyed observable state before model removal so no
         // orphan cache survives a later same-path worktree re-add.
+        let repository = appState.wrappedValue.repos[repoIndex].path
+        appState.wrappedValue.recordDeletion(worktree, repository: repository, pr: nil)
         clearPRStatus(worktree.path)
         clearStats(worktree.path)
         guard appState.wrappedValue.removeWorktree(atPath: worktree.path) != nil else { return false }
