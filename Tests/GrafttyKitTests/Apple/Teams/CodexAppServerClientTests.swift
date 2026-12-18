@@ -824,10 +824,12 @@ struct CodexAppServerClientTests {
         let fake = FakeServer(directory: dir, socket: socket, stdinPath: stdin, handshakePath: handshake, process: process)
         try process.run()
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while process.isRunning, !FileManager.default.fileExists(atPath: socket.path), ContinuousClock.now < deadline {
+        // bind creates the socket path before listen. The fake creates its
+        // request log only after UNIXServer.new has started listening.
+        while process.isRunning, !FileManager.default.fileExists(atPath: stdin.path), ContinuousClock.now < deadline {
             Thread.sleep(forTimeInterval: 0.005)
         }
-        try #require(FileManager.default.fileExists(atPath: socket.path))
+        try #require(FileManager.default.fileExists(atPath: stdin.path))
         return fake
     }
 
@@ -871,7 +873,8 @@ struct CodexAppServerClientTests {
             Issue.record("Expected delivery to throw.")
         } catch {
             let description = String(describing: error)
-            #expect(expectedDescriptions.contains { description.contains($0) })
+            #expect(expectedDescriptions.contains { description.contains($0) },
+                    "Expected one of \(expectedDescriptions), got \(description)")
         }
     }
 }

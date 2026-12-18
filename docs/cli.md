@@ -57,9 +57,21 @@ The command does not initialize Git. For a directory without Git, use **Add Repo
 
 Agent-authored messages carry an exact canonical `agent` address and a provider-scoped `fallback-agent` address. Reply to the exact address while `graftty team list --json` reports that session as reachable; otherwise send to the fallback address (for example, `/path/to/worktree#codex`) so the reply waits durably for that provider's next agent. Native provider sender labels are display-only and may be truncated.
 
+## Remember remote approvals on Mac
+
+When a verified Graftty pane requests a file copy or remote worktree launch, select **Remember until Graftty quits** in the approval dialog before using Touch ID. Leave it unchecked to approve once. You can also use the system dialog to authenticate with your password.
+
+To preselect the checkbox, turn on **Settings → Devices → Remote commands → Remember remote approvals by default**. Changing the checkbox in a prompt affects only that request. If no Graftty window can show the approval sheet, the standard macOS prompt approves only the current request.
+
+Each approval applies to all panes and agents in the verified local worktree for one host. Approving a read lets them read other files on that host. Writes need separate approval and can replace existing files. Copying between hosts needs a read on the source and a write on the destination.
+
+Remote worktree launches can use a new worktree name with the same Git origin or explicit project selector, launch mode, command, requested agent runtime, prompt and base. The destination resolves project names and its default agent at launch time. To pin those choices, use an absolute project path and specify the agent. Changing an existing branch selection or reconnecting the destination requires fresh approval. Commands outside a verified Graftty pane still ask every time.
+
+Choose **Forget All Approvals**, turn off the setting, or quit Graftty to clear the approvals.
+
 ## Copy a file between hosts
 
-Run `graftty host cp SOURCE DESTINATION` on a Mac running Graftty. Use an exact paired host name or device ID from `graftty remote hosts`. Use the device ID for names containing a slash or colon. Each remote endpoint must be connected and running a version that supports file copy. The Mac asks you to approve opening each remote endpoint.
+Run `graftty host cp SOURCE DESTINATION` on a Mac running Graftty. Use an exact paired host name or device ID from `graftty remote hosts`. Use the device ID for names containing a slash or colon. Each remote endpoint must be connected and running a version that supports file copy.
 
 ```sh
 graftty host cp ./report.pdf "Studio Mac:Downloads/"
