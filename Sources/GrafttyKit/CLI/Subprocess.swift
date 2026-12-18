@@ -26,10 +26,14 @@ struct SubprocessLaunch: Sendable {
     var environment: [String: String]?
     /// File connected to the child's stdin; nil inherits the app's stdin.
     var standardInput: URL?
+    /// An already open input, e.g. an anonymous file for a private prompt.
+    var inputHandle: FileHandle?
     var capture: Capture = .pipes
     /// Optional rolling capture limit and observer, used by worktree creation.
     var captureLimit: Int?
     var onOutput: (@Sendable (Data) -> Void)?
+    /// Machine-readable output must not be interleaved with stderr diagnostics.
+    var stdoutOnly = false
     var timeout: Duration?
     /// Command named in `CLIError.timedOut`.
     var timeoutLabel: String
@@ -101,13 +105,15 @@ enum Subprocess {
 
         var openedHandles: [FileHandle] = []
         defer { for handle in openedHandles { try? handle.close() } }
-        if let input = launch.standardInput {
+        if let input = launch.inputHandle {
+            process.standardInput = input
+        } else if let input = launch.standardInput {
             let handle = try FileHandle(forReadingFrom: input)
             openedHandles.append(handle)
             process.standardInput = handle
         }
 
-        let buffers = PipeBuffers(limit: launch.captureLimit, onOutput: launch.onOutput)
+        let buffers = PipeBuffers(limit: launch.captureLimit, onOutput: launch.onOutput, stdoutOnly: launch.stdoutOnly)
         var files: (directory: URL, stdout: URL, stderr: URL)?
         defer { if let files { try? FileManager.default.removeItem(at: files.directory) } }
         switch launch.capture {
@@ -429,9 +435,9 @@ private final class PipeBuffers: Sendable {
     let stdout: PipeStream
     let stderr: PipeStream
 
-    init(limit: Int?, onOutput: (@Sendable (Data) -> Void)?) {
+    init(limit: Int?, onOutput: (@Sendable (Data) -> Void)?, stdoutOnly: Bool) {
         stdout = PipeStream(limit: limit, onOutput: onOutput)
-        stderr = PipeStream(limit: limit, onOutput: onOutput)
+        stderr = PipeStream(limit: limit, onOutput: stdoutOnly ? nil : onOutput)
     }
 }
 

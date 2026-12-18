@@ -2,41 +2,84 @@ import Foundation
 import Testing
 @testable import GrafttyKit
 
+private struct PackagingScope: SuiteTrait, TestScoping {
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
+        try await LinuxHostPackagingTests.$cache.withValue(.init()) { try await function() }
+    }
+}
+
+@Suite(PackagingScope())
 struct LinuxHostPackagingTests {
     @Test("@spec DIST-4.8: When a Linux zmx build restores compiled artifacts, the release scripts shall execute the unit tests again, retain format validation and ReleaseSafe compilation, and isolate cache entries by architecture and build inputs.")
-    func warmCompilationCacheStillRunsTests() throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["python3", repository.appendingPathComponent("scripts/linux/test-packaging.py").path,
-                             "ZmxBuildTests.test_warm_cache_preserves_test_execution"]
-        try process.run()
-        process.waitUntilExit()
-        #expect(process.terminationStatus == 0)
+    func warmCompilationCacheStillRunsTests() async throws {
+        let result = try await #require(Self.cache).run("ZmxBuildTests")
+        #expect(result.passed(["test_warm_cache_preserves_test_execution"]))
     }
 
     @Test("@spec DIST-4.7: If Linux zmx builds encounter a transient dependency download failure, then the release scripts shall retry at most three times, preserve exhausted failures, and stop immediately for compiler or test failures.")
-    func transientDependencyDownloadsAreRetried() throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["python3", repository.appendingPathComponent("scripts/linux/test-packaging.py").path,
-                             "ZmxBuildTests"]
-        try process.run()
-        process.waitUntilExit()
-        #expect(process.terminationStatus == 0)
+    func transientDependencyDownloadsAreRetried() async throws {
+        let result = try await #require(Self.cache).run("ZmxBuildTests")
+        #expect(result.status == 0)
     }
 
     @Test("@spec DIST-4.10: When building Linux zmx, the release scripts shall run its complete test suite in the same ReleaseSafe mode as the shipped executable, retaining runtime safety checks for large-history tests.")
-    func terminalTestsMatchShippedSafetyMode() throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["python3", repository.appendingPathComponent("scripts/linux/test-packaging.py").path,
-                             "ZmxBuildTests.test_tests_use_the_shipped_safety_mode"]
-        try process.run()
-        process.waitUntilExit()
-        #expect(process.terminationStatus == 0)
+    func terminalTestsMatchShippedSafetyMode() async throws {
+        let result = try await #require(Self.cache).run("ZmxBuildTests")
+        #expect(result.passed(["test_tests_use_the_shipped_safety_mode"]))
     }
 
-    private var repository: URL {
+    // The class-wide specs include every named case below. Run each class
+    // once and retain its individual results, so a missing or renamed method
+    // still fails the corresponding spec and a failure keeps its traceback.
+    @TaskLocal fileprivate static var cache: Cache?
+
+    fileprivate actor Cache {
+        private var results: [String: PackagingResults] = [:]
+
+        func run(_ group: String) throws -> PackagingResults {
+            if let result = results[group] { return result }
+            let result = try packaging(group == "InstallerTests" ? [group, "LibraryTests"] : [group])
+            results[group] = result
+            return result
+        }
+    }
+
+    fileprivate struct PackagingResults {
+        let status: Int32
+        let group: String
+        let successes: Set<String>
+
+        func passed(_ names: [String]) -> Bool {
+            names.allSatisfy { successes.contains(group + "." + $0) }
+        }
+    }
+
+    private static func packaging(_ classes: [String]) throws -> PackagingResults {
+        let process = Process()
+        let output = Pipe()
+        process.standardOutput = output
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["python3", "-c", """
+            import json, runpy, sys, unittest
+            tests = runpy.run_path(sys.argv[1])
+            suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(tests[name])
+                                       for name in sys.argv[2:])
+            successes = []
+            class Results(unittest.TextTestResult):
+                def addSuccess(self, test):
+                    super().addSuccess(test)
+                    successes.append(".".join(test.id().split(".")[-2:]))
+            result = unittest.TextTestRunner(resultclass=Results).run(suite)
+            print(json.dumps(successes))
+            sys.exit(not result.wasSuccessful())
+            """, Self.repository.appendingPathComponent("scripts/linux/test-packaging.py").path] + classes
+        try process.run()
+        let bytes = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return try PackagingResults(status: process.terminationStatus, group: classes[0], successes: JSONDecoder().decode(Set<String>.self, from: bytes))
+    }
+
+    private static var repository: URL {
         var path = URL(fileURLWithPath: #filePath)
         for _ in 0..<4 { path.deleteLastPathComponent() }
         return path
@@ -100,7 +143,7 @@ struct LinuxHostPackagingTests {
 
     @Test("@spec DIST-4.24: When a Linux installer unpacks a release, it shall reject absolute or parent paths, hardlinks, special files, setuid and setgid modes, and symlinks that resolve outside the unpack directory before running archive code.")
     func bootstrapValidatesArchiveEntries() throws {
-        let bootstrap = try String(contentsOf: repository.appendingPathComponent("scripts/linux/install-runner.sh"), encoding: .utf8)
+        let bootstrap = try String(contentsOf: Self.repository.appendingPathComponent("scripts/linux/install-runner.sh"), encoding: .utf8)
         let remoteInstall = LinuxHostScripts.install(staging: "/staging", archiveURL: nil)
         func extractor(in script: String) throws -> Substring {
             let start = try #require(script.range(of: "<<'GRAFTTY_EXTRACT'"))
@@ -116,7 +159,7 @@ struct LinuxHostPackagingTests {
     private func runBootstrapTest(_ names: String...) throws -> Int32 {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["python3", repository.appendingPathComponent("scripts/linux/test-install-runner.py").path]
+        process.arguments = ["python3", Self.repository.appendingPathComponent("scripts/linux/test-install-runner.py").path]
             + names.map { "InstallRunnerTests." + $0 }
         try process.run()
         process.waitUntilExit()
@@ -124,50 +167,35 @@ struct LinuxHostPackagingTests {
     }
 
     @Test("@spec DIST-4.15: When a Linux archive is installed over a graftty-host.service unit from before the runner rename, the installer shall move its options, drop-ins and autostart setting to graftty-runner.service and remove the legacy unit so only one service runs; if installation fails, the installer shall restore the legacy unit with its autostart and running state.")
-    func legacyHostUnitIsMigrated() throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["python3", repository.appendingPathComponent("scripts/linux/test-packaging.py").path] + [
+    func legacyHostUnitIsMigrated() async throws {
+        let result = try await #require(Self.cache).run("InstallerTests")
+        #expect(result.passed([
             "test_maintenance_migrates_legacy_unit", "test_maintenance_migration_keeps_disabled_autostart",
             "test_no_start_migration_keeps_autostart", "test_no_start_migration_reports_a_running_legacy_service",
             "test_failed_migration_restores_legacy_unit", "test_maintenance_refuses_inactive_legacy_unit",
             "test_reinstall_over_legacy_unit_migrates_it", "test_migration_moves_legacy_dropins",
             "test_failed_migration_restores_legacy_dropins", "test_install_removes_a_legacy_unit_beside_the_runner",
             "test_failed_install_restores_both_units", "test_failed_install_restores_disabled_runner_autostart",
-        ].map { "InstallerTests." + $0 }
-        try process.run()
-        process.waitUntilExit()
-        #expect(process.terminationStatus == 0)
+        ]))
     }
 
     @Test("@spec DIST-4.2: When a Linux archive is installed, the installer shall use the invoking user's directories and systemd service with explicit ports and KillMode=process so zmx sessions survive host restarts.")
-    func installerBehavior() throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        // ZmxBuildTests and PackagingBuildTests run under their own specs.
-        process.arguments = ["python3", repository.appendingPathComponent("scripts/linux/test-packaging.py").path,
-                             "InstallerTests", "LibraryTests"]
-        try process.run()
-        process.waitUntilExit()
-        #expect(process.terminationStatus == 0)
+    func installerBehavior() async throws {
+        let result = try await #require(Self.cache).run("InstallerTests")
+        #expect(result.status == 0)
     }
 
     @Test("@spec DIST-4.4: If an installed Linux host does not become ready on the requested SSH port, then the installer shall stop the replacement and restore the previously running host before reporting failure.")
-    func failedStartupRestoresPriorService() throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["python3", repository.appendingPathComponent("scripts/linux/test-packaging.py").path,
-                             "InstallerTests.test_failed_readiness_stops_replacement_before_restoring_service"]
-        try process.run()
-        process.waitUntilExit()
-        #expect(process.terminationStatus == 0)
+    func failedStartupRestoresPriorService() async throws {
+        let result = try await #require(Self.cache).run("InstallerTests")
+        #expect(result.passed(["test_failed_readiness_stops_replacement_before_restoring_service"]))
     }
 
     @Test("@spec DIST-4.5: When a local Linux archive uses the shared SwiftPM build directory, the packaging script shall hold its lock until both executables and their resources have been copied into the archive staging directory.")
     func sharedBuildArtifactsRemainLockedUntilCopied() throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["python3", repository.appendingPathComponent("scripts/linux/test-packaging.py").path,
+        process.arguments = ["python3", Self.repository.appendingPathComponent("scripts/linux/test-packaging.py").path,
                              "PackagingBuildTests"]
         try process.run()
         process.waitUntilExit()
@@ -175,14 +203,9 @@ struct LinuxHostPackagingTests {
     }
 
     @Test("@spec DIST-4.6: When Linux installers run concurrently for the same user, the installer shall serialize release and service changes through completion or rollback so a failed install cannot remove a successful replacement.")
-    func concurrentInstallersDoNotUndoSuccessfulUpgrades() throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["python3", repository.appendingPathComponent("scripts/linux/test-packaging.py").path,
-                             "InstallerTests.test_concurrent_upgrade_cannot_roll_back_another_install"]
-        try process.run()
-        process.waitUntilExit()
-        #expect(process.terminationStatus == 0)
+    func concurrentInstallersDoNotUndoSuccessfulUpgrades() async throws {
+        let result = try await #require(Self.cache).run("InstallerTests")
+        #expect(result.passed(["test_concurrent_upgrade_cannot_roll_back_another_install"]))
     }
 
     @Test("@spec DIST-4.3: When CI or a release builds Linux artifacts, the workflows shall build and verify x86_64 and aarch64 archives on Ubuntu 24.04 before release upload.")
@@ -308,6 +331,6 @@ struct LinuxHostPackagingTests {
     }
 
     private func repositoryText(_ relativePath: String) throws -> String {
-        try String(contentsOf: repository.appendingPathComponent(relativePath), encoding: .utf8)
+        try String(contentsOf: Self.repository.appendingPathComponent(relativePath), encoding: .utf8)
     }
 }

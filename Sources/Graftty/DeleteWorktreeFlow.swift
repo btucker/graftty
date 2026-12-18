@@ -148,6 +148,7 @@ enum DeleteWorktreeFlow {
         if wt.state == .running || wt.state == .stale {
             terminalManager.destroySurfaces(terminalIDs: wt.splitTree.allLeaves)
         }
+        appState.wrappedValue.recordDeletion(wt, repository: repoPath, pr: prStatusStore.infos[wt.path]?.state)
         prStatusStore.clear(worktreePath: wt.path)
         statsStore.clear(worktreePath: wt.path)
         let leaverBranch = wt.branch

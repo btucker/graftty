@@ -322,6 +322,7 @@ public enum SidebarHostNavigation {
         if worktree.path != repositoryPath, worktree.drawingHue != nil, WorktreeDrawingRenderer.isAvailable {
             metadata.drawingRevision = worktree.drawing?.revision
         }
+        metadata.queue = worktree.state.hasOnDiskWorktree ? worktree.queue : nil
         metadata.emojiChosenByUser = worktree.emojiChosenByUser ? true : nil
         // An explicit empty list tells clients this host authoritatively supports notices.
         metadata.unreadAgentNotices = worktree.unreadAgentNotices

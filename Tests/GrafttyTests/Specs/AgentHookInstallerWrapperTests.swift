@@ -922,6 +922,15 @@ struct AgentHookInstallerWrapperTests {
 
         let wrapper = wrapperDirectory.appendingPathComponent("codex")
         let lockCommand: String
+        let contended = root.appendingPathComponent("contended")
+        // Probe the wrapper's actual descriptor. EX_TEMPFAIL from a
+        // nonblocking attempt proves contention even on a slow runner.
+        let waitForLock = """
+            /usr/bin/lockf -s -t 0 9
+            [ "$?" = 75 ] || exit 64
+            : > "$GRAFTTY_TEST_CONTENDED"
+            exec /usr/bin/lockf -s 9
+            """
         if lockCommandMissing {
             lockCommand = root.appendingPathComponent("missing-lockf").path
             // flock -s is shared, but lockf -s means silent and exclusive.
@@ -929,9 +938,16 @@ struct AgentHookInstallerWrapperTests {
             try writeExecutable("""
                 #!/bin/sh
                 [ "$1" = "-x" ] && [ "$2" = "9" ] && [ "$#" = "2" ] || exit 64
-                shift
-                exec /usr/bin/lockf -s "$@"
+                \(waitForLock)
                 """, to: realDirectory.appendingPathComponent("flock"))
+        } else if holdManagedHomeLock {
+            let probe = root.appendingPathComponent("lockf")
+            try writeExecutable("""
+                #!/bin/sh
+                [ "$1" = "-s" ] && [ "$2" = "9" ] && [ "$#" = "2" ] || exit 64
+                \(waitForLock)
+                """, to: probe)
+            lockCommand = probe.path
         } else if let lockCommandExitStatus {
             let fakeLockCommand = root.appendingPathComponent("lockf")
             try writeExecutable(
@@ -970,6 +986,7 @@ struct AgentHookInstallerWrapperTests {
             "GRAFTTY_TEST_ARGS_FILE": argsFile.path,
             "GRAFTTY_TEST_CODEX_HOME_FILE": codexHomeFile.path,
             "GRAFTTY_TEST_SYNC_MARKER": syncMarker.path,
+            "GRAFTTY_TEST_CONTENDED": contended.path,
             "GRAFTTY_TEST_SYNC_EXIT_STATUS": String(syncExitStatus),
             "GRAFTTY_TEST_DURABLE_HOME": codexSource.path,
             "GRAFTTY_TEST_MANAGED_HOME": codexHome.path,
@@ -1026,7 +1043,9 @@ struct AgentHookInstallerWrapperTests {
         try process.run()
         let wasBlockedByManagedHomeLock: Bool
         if holdManagedHomeLock {
-            wasBlockedByManagedHomeLock = !waitUntil(timeout: 1.0) {
+            wasBlockedByManagedHomeLock = waitUntil(timeout: 5) {
+                FileManager.default.fileExists(atPath: contended.path)
+            } && !waitUntil(timeout: 0.1) {
                 FileManager.default.fileExists(atPath: argsFile.path)
             }
             _ = flock(lockFD, LOCK_UN)

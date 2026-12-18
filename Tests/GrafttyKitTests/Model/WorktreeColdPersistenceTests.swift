@@ -5,7 +5,7 @@ import Testing
 
 struct WorktreeColdPersistenceTests {
     @Test("""
-    @spec PERF-1.88: When saving AppState with cold worktree payloads (ManagedAgent records, WorktreeBrief checkpoints, WorktreeDrawing SVG, or populated WorkspaceLayout), the application shall externalize unchanged cold payloads into sidecar files, seamlessly migrate inline state.json records, preserve inline wire/paired encoding, skip re-encoding unchanged cold sidecars across subsequent saves, and fence saves if a sidecar is unreadable.
+    @spec PERF-1.95: When saving AppState with cold worktree payloads (ManagedAgent records, WorktreeBrief checkpoints, WorktreeDrawing SVG, or populated WorkspaceLayout), the application shall externalize unchanged cold payloads into sidecar files, seamlessly migrate inline state.json records, preserve inline wire/paired encoding, skip re-encoding unchanged cold sidecars across subsequent saves, and fence saves if a sidecar is unreadable.
     """)
     func migratesColdFieldsAndSkipsReencodingUnchangedSidecars() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

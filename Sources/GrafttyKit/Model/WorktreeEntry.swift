@@ -105,6 +105,8 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     /// True only for an emoji the user picked after drawings shipped. Legacy
     /// migration also marks emojis `.manual`, so the source alone can't say.
     public var emojiChosenByUser: Bool = false
+    public var queue: WorktreeQueue?
+    var queueDelivery: WorktreeCheckOwner?
     /// Explicit sidebar pin; instruction files alone do not imply it.
     public var isPinned: Bool = false
     /// Fractional order among pinned rows on every device. Nil when not pinned.
@@ -294,7 +296,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         case agentsSnapshot = "agents"
         case drawingSnapshot = "drawing"
         case workspaceLayoutSnapshot = "workspaceLayout"
-        case id, path, branch, customName, emoji, emojiSource, drawingHue, emojiChosenByUser, isPinned, pinnedRank, autoTrackEnabled, autoTrackLastAttempt, createdAt, creationProgress, state, staleSince, attention, unseenAgentStop, unreadAgentNotices, lastAgentStop, agentProgressTimes, consumedAgentReports, paneAttention,
+        case id, path, branch, customName, emoji, emojiSource, drawingHue, emojiChosenByUser, queue, queueDelivery, isPinned, pinnedRank, autoTrackEnabled, autoTrackLastAttempt, createdAt, creationProgress, state, staleSince, attention, unseenAgentStop, unreadAgentNotices, lastAgentStop, agentProgressTimes, consumedAgentReports, paneAttention,
              paneSessions, paneTitleMetadata, splitTree, primaryPaneSlotID, conversationDestinations, conversationGrantSigners, conversationWriterHosts, conversationEpochs, conversationParents, runnerClaudeRevision, activeTurnInputs
         case focusedPaneSlotID = "focusedTerminalID"
     }
@@ -376,6 +378,8 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         }
         self.drawingHue = try container.decodeIfPresent(Double.self, forKey: .drawingHue)
         self.emojiChosenByUser = try container.decodeIfPresent(Bool.self, forKey: .emojiChosenByUser) ?? false
+        self.queue = try container.decodeIfPresent(WorktreeQueue.self, forKey: .queue)
+        self.queueDelivery = try container.decodeIfPresent(WorktreeCheckOwner.self, forKey: .queueDelivery)
         self.isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         self.pinnedRank = try container.decodeIfPresent(String.self, forKey: .pinnedRank)
         self.autoTrackEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoTrackEnabled) ?? false
@@ -848,6 +852,8 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
             staleSince = date
         }
         state = .stale
+        queue = nil
+        queueDelivery = nil
     }
 
     /// Transitions this entry from `.stale` back to `.closed`, returning

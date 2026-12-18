@@ -494,6 +494,7 @@ public final class HeadlessHostRuntime {
         for session in worktree.paneSessions.values { try? await terminals.kill(launcher.sessionName(for: session)) }
         worktreeStats[path] = nil
         commitStatsCache.remove(at: path)
+        state.recordDeletion(worktree, repository: repo.path, pr: prStatusStore.infos[path]?.state)
         prStatusStore.clear(worktreePath: path)
         state.removeWorktree(atPath: path)
         previewReload.stop(worktreePath: path)

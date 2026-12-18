@@ -4,15 +4,40 @@ import GrafttyProtocol
 /// A project's rows, grouped by what they want from the person looking at them.
 /// `Hold` keeps rows where they are while the person is reaching for one.
 public struct WorktreeActivitySections: Sendable, Equatable {
+    public struct Deletion: Sendable, Equatable, Identifiable {
+        public let parent: MergedWorktreeRow
+        public let item: DeletedWorktree
+        public var id: String { parent.id + item.id.uuidString }
+    }
+    public var repositories: [MergedWorktreeRow] = []
+    public var deleted: [Deletion] = []
+    public var archived: [MergedWorktreeRow] = []
+    public var blocked: [MergedWorktreeRow] = []
     public var needsYou: [MergedWorktreeRow] = []
     public var pinned: [MergedWorktreeRow] = []
     public var working: [MergedWorktreeRow] = []
     public var recent: [MergedWorktreeRow] = []
 
+    struct Mounts: Equatable {
+        var names: Set<String> = []
+        var branches: Set<String> = []
+    }
+
+    func mounts(for parent: MergedWorktreeRow) -> Mounts {
+        let groups = [pinned, needsYou, working, recent, blocked, archived]
+        var mounts = Mounts()
+        for item in groups.joined() where item.hostID == parent.hostID && item.row.repositoryID == parent.row.repositoryID {
+            guard !item.row.isMainCheckout, item.row.state != .stale else { continue }
+            mounts.names.insert(item.row.displayName)
+            if item.row.state.hasOnDiskWorktree { mounts.branches.insert(item.row.displayBranch) }
+        }
+        return mounts
+    }
+
     /// The part of these sections a pane of the sidebar shows.
     public func placed(in section: SidebarWorktreeSection) -> WorktreeActivitySections {
         var result = self
-        if section == .pinned { result.needsYou = []; result.working = []; result.recent = [] }
+        if section == .pinned { return WorktreeActivitySections(pinned: pinned) }
         if section == .tasks { result.pinned = [] }
         return result
     }
@@ -49,6 +74,23 @@ public struct WorktreeActivitySections: Sendable, Equatable {
                             context: (WorktreePanes) -> SidebarWorktreeContext, holding hold: Hold?,
                             pullsWaitingPins: Bool = true) -> WorktreeActivitySections {
         var result = WorktreeActivitySections()
+        func active(_ row: MergedWorktreeRow) -> Bool {
+            if row.row.isMainCheckout, row.row.repositoryID != nil {
+                result.repositories.append(row)
+            }
+            if let records = row.row.sidebar?.deletedWorktrees, row.row.isMainCheckout {
+                result.deleted += records.map { Deletion(parent: row, item: $0) }
+            }
+            switch row.row.sidebar?.queue {
+            case nil: return true
+            case .blocked: result.blocked.append(row)
+            case .archived: result.archived.append(row)
+            }
+            return false
+        }
+        let pinned = pinned.filter(active)
+        let temporary = temporary.filter(active)
+        result.deleted.sort { $0.item.deletedAt > $1.item.deletedAt }
         var pulled: Set<String> = []
         var asked: [String: Double] = [:]
         // A sleeping host's status never says working, so only creation has to ask.

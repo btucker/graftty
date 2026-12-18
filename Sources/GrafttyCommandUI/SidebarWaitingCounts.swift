@@ -10,7 +10,7 @@ public enum SidebarWaitingCounts {
     public static func byProject(_ rows: [WorktreePanes], context: (WorktreePanes) -> SidebarWorktreeContext) -> [String: Int] {
         var result: [String: Int] = [:]
         var seen: Set<String> = []
-        for row in rows where seen.insert(MergedWorktreeList.identity(row)).inserted {
+        for row in rows where row.sidebar?.queue == nil && seen.insert(MergedWorktreeList.identity(row)).inserted {
             let rowContext = context(row)
             guard SidebarRowStatus.resolve(context: rowContext, worktree: row, isCached: false).waitsForUser else { continue }
             result[SidebarProjection.projectID(row), default: 0] += 1

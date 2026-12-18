@@ -89,7 +89,25 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
         }
     }
 
-    func shutdownForTesting() async { await shutdown() }
+    func shutdownForTesting() async {
+        await shutdown()
+        resetTestViewport()
+    }
+
+    /// Reset a serialized navigation fixture without relaunching Chrome.
+    func closeNavigationTabsForTesting(_ ids: [String]) async throws {
+        guard testLocalAccess else { throw Failure.unavailable }
+        await stopCapture()
+        for id in ids {
+            _ = try await call("Target.closeTarget", params: ["targetId": id], checkAuthorization: false)
+        }
+        resetTestViewport()
+    }
+
+    private func resetTestViewport() {
+        viewportWidth = ChromeTabFrame.viewportWidth
+        viewportHeight = ChromeTabFrame.viewportHeight
+    }
 
     func evaluateForTesting(_ expression: String) async throws -> String {
         // Internal test seam. No remote command accepts JavaScript or CDP methods.

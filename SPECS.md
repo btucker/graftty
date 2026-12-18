@@ -1196,6 +1196,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-4.21** If the user confirms Delete Worktree or Force Delete for a worktree whose creation or removal is already in progress, then the application shall refuse the deletion with a single-button error alert, without running Git or changing the worktree's row.
 
+**GIT-4.22** When a worktree is blocked or archived, the application shall keep it in its own section outside the active queue until it returns.
+
+**GIT-4.23** When an agent registers a recurring blocker, the host shall persist its condition and cadence, record verified check times separately from failures and reject stale results after an unblock.
+
+**GIT-4.24** When a linked worktree is removed, the host shall retain its branch in Archive and offer to recreate its checkout while the branch is available.
+
+**GIT-4.25** When the user expands Archive below Blocked, the application shall offer overlapping filters for merged requests, open requests, local edits and deleted worktrees.
+
+**GIT-4.26** When a user marks a linked worktree blocked or unblocked from its context menu, the host shall update the queue and cancel any superseded check.
+
+**GIT-4.27** When a scheduled check falls due, the host shall request verification from the assigned agent without clearing the blocker based on elapsed time.
+
 ### GIT-5.x — Creating a Worktree
 
 **GIT-5.1** When the user types or pastes into the "Worktree name" or "Branch" field of the Add Worktree sheet, the application shall replace any character outside the set `A-Z a-z 0-9 . _ - /` with `-`, and shall collapse any run of consecutive `-` (including dashes the user typed directly) into a single `-`. `/` is permitted so branch names can use the conventional namespace separator (`feature/foo`); the resulting worktree path becomes a nested `.worktrees/<ns>/<leaf>` directory that `git worktree add` creates. Ref-format rules git already enforces (`//`, leading/trailing `/`, components beginning with `.`) are not duplicated here — git reports them at submit time. The replacement shall apply live on every edit so the field shows only sanitized content.
@@ -1964,6 +1976,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TECH-6.11** When the file preview test fixture opens a native preview window, the fixture shall disable native window animations before displaying the window.
 
+**TECH-6.12** If simulator shutdown or deletion stalls during iOS CI cleanup, the runner shall bound each operation, attempt deletion even after a shutdown timeout, and preserve the test result.
+
+**TECH-6.13** When an iOS test batch runs or retries, the runner shall stream its console output to a separate log beside each result bundle so that interrupted runs retain diagnostics.
+
+**TECH-6.14** If xcodebuild prints its launch banner but no tests start within ten more minutes, the iOS runner shall retry once on a fresh simulator and shall never apply that deadline to running tests.
+
 ## ZMX — zmx Session Backing
 
 ### ZMX-1.x — Bundling
@@ -2107,6 +2125,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **DIST-1.10** When Xcode Cloud clones the repository for GrafttyMobile, its post-clone script shall install Go if needed and prepare SwiftNIO SSH, libghostty, and Tailcat for iOS before Xcode resolves the package.
 
 **DIST-1.11** When packaging the macOS app icon, the build shall supply PNG-backed small icon representations so macOS can display 16-point and 32-point icons without a gray frame around the artwork.
+
+**DIST-1.12** When a same-repository pull request misses the native archive during a matching main build, CI shall wait on Linux for a bounded time, recheck the exact cache key before building, and run both native gates on a persistent miss.
+
+**DIST-1.13** When reporting CI timings, the report shall count each run once, separate workflow variants and canceled runs, and distinguish queue, dependency, build and test time.
+
+**DIST-1.14** When CI restores compiled dependencies without a verified archive, the native job shall check the build inputs and run the Ghostty and zmx gates before saving a verified archive.
+
+**DIST-1.15** When a zmx compatibility test starts a daemon, the harness shall wait for the first attach to acknowledge readiness before listing the session.
 
 ### DIST-2.x — Release Automation
 
@@ -5760,6 +5786,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-1.30** When a tracked pane on a headless runner requests a file preview, the runner shall publish the ordered collection for paired clients to list and read in that worktree and address automatic delivery to its mobile owner.
 
+**PREVIEW-1.31** When a Mac preview displays HTML, the application shall run inline JavaScript in a sandbox that blocks external scripts, network requests and shared storage.
+
+**PREVIEW-1.32** When the user clicks Preview for an open Mac preview window, the application shall hide it only if it was in front at the start of the click and otherwise bring the same window forward without changing its selection.
+
 ### PREVIEW-2.x
 
 **PREVIEW-2.1** When file preview offers arrive on mobile, the application shall select the latest preview for its owning pane and device, recognize legacy image intent, and exclude both from Browser resources.
@@ -5795,6 +5825,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PREVIEW-2.16** When retaining preview history, the host shall expire collections after seven days, retain at most 32 per worktree and 128 globally within 256 MiB, and remove a deleted worktree's offers and files.
 
 **PREVIEW-2.17** While an iPad preview is open, the application shall offer controls to expand the selected file to full screen, return to the sheet, and open the file in the default browser for HTML or a compatible app for other file types.
+
+**PREVIEW-2.18** When a mobile preview displays HTML, the application shall run inline JavaScript in a sandbox with an opaque origin.
 
 ### PREVIEW-3.x
 
@@ -6568,6 +6600,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.267** When a cloud chat message is retried, the host shall reuse the previous submission result without sending the message twice.
 
+**AGENT-6.268** When a user configures Codex Cloud, the Mac shall use the Codex CLI login and keep Claude credentials, repositories and memory stores out of Codex requests.
+
+**AGENT-6.269** When starting or resuming a Codex Cloud thread, the application shall send the prompt through standard input, select a configured environment only for new threads and resume only by explicit UUID.
+
+**AGENT-6.270** While Codex Cloud runs a turn, the host shall stream its output into Chat, reject overlapping turns and deduplicate retries from paired viewers.
+
+**AGENT-6.271** When a Mac links an existing Codex Cloud thread, the application shall share follow-ups only with opted-in viewers of its worktree and revoke old connections when sharing is disabled.
+
+**AGENT-6.272** If Codex Cloud fails to confirm the requested thread and turn, then Chat shall preserve the draft and prevent a duplicate submission.
+
+**AGENT-6.273** If the Codex CLI stalls before reporting a cloud thread ID, then the Mac shall cancel the launch wait and warn the user to check Codex before retrying.
+
+**AGENT-6.274** When the user changes cloud providers during setup, the Mac shall reset paired access and provider-specific launch defaults.
+
 ## CLI — CLI
 
 ### CLI-1.x
@@ -7246,7 +7292,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.87** While an AgentStatusPulse view's content and environment are unchanged, the application shall reuse its hosted root for Equatable content and cache measured sizes across repeated identical layout proposals.
 
-**PERF-1.88** When saving AppState with cold worktree payloads (ManagedAgent records, WorktreeBrief checkpoints, WorktreeDrawing SVG, or populated WorkspaceLayout), the application shall externalize unchanged cold payloads into sidecar files, seamlessly migrate inline state.json records, preserve inline wire/paired encoding, skip re-encoding unchanged cold sidecars across subsequent saves, and fence saves if a sidecar is unreadable.
+**PERF-1.88** When Graftty configures a macOS window (main workspace, file preview, Settings, Team Activity Log, or dictation hint panel), the application shall disable AppKit persistent UI restoration (`isRestorable == false`) and register `NSQuitAlwaysKeepsWindows` as `false` without affecting saved `WindowFrameTracker` frame restoration or frame-change tracking.
 
 **PERF-1.89** When HostSnapshotCache persists host snapshots and resume seeds, the application shall encode JSON outside the file lock, reuse encoded WorktreePanes bytes across snapshot and resume writes when unchanged, coalesce rapid per-host background writes, and cancel pending writes when the host is removed.
 
@@ -7259,6 +7305,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERF-1.93** When capturing an OriginRefStateFingerprint, the application shall hash refs/remotes/origin (using nested directory traversal), packed-refs, and reftable metadata without walking logs/refs/remotes/origin, and shall fail open (return nil) on transient .lock files or when loose origin refs exceed the fail-open entry threshold.
 
 **PERF-1.94** When SpawnedSubprocess reaps an exited child in collectExit(), it shall clear running under its lock before calling waitpid and release the lock across waitpid so concurrent isRunning and signal checks never block while still preventing signals to a reaped PID.
+
+**PERF-1.95** When saving AppState with cold worktree payloads (ManagedAgent records, WorktreeBrief checkpoints, WorktreeDrawing SVG, or populated WorkspaceLayout), the application shall externalize unchanged cold payloads into sidecar files, seamlessly migrate inline state.json records, preserve inline wire/paired encoding, skip re-encoding unchanged cold sidecars across subsequent saves, and fence saves if a sidecar is unreadable.
 
 ## PORTS — PORTS
 
