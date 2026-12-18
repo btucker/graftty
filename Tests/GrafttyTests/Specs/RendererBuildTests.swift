@@ -60,6 +60,11 @@ struct RendererBuildTests {
         try run(["python3", "-B", "scripts/ci/test_native_compile.py"])
     }
 
+    @Test("@spec DIST-1.15: When a zmx compatibility test starts a daemon, the harness shall wait for the first attach to acknowledge readiness before listing the session.")
+    func zmxStartupOrdering() throws {
+        try run(["python3", "-B", "scripts/test_zmx_compatibility.py"])
+    }
+
     private func run(_ arguments: [String]) throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
