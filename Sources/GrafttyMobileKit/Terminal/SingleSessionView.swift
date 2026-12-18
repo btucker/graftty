@@ -122,6 +122,7 @@ struct SingleSessionView: View {
     /// The iPhone's choice for this tab, mirrored from `MobileChatViewChoice`.
     @State private var compactShowsChat = false
     /// Kept while Terminal shows, so the draft is here on the way back.
+    @State private var whyRequest: TerminalWhyRequest?
     @State private var chatModel = AgentChatModel()
     /// Fired from the terminal's UIKit touch observer before focus/input is
     /// attempted, allowing the split tree to select this leaf first.
@@ -366,6 +367,7 @@ struct SingleSessionView: View {
                 }
             }
         }
+        .sheet(item: $whyRequest) { TerminalWhyView(request: $0) }
         // Embedded panes share the iPad workspace decision. An explicit shell
         // sheet already represents a request to see the terminal.
         .worktreeDecision(isTerminalSheet || isCompactShellRoute ? nil : worktreeContext,
@@ -458,6 +460,18 @@ struct SingleSessionView: View {
         return (attentionWorktrees.first { $0.path == step.worktreePath } ?? terminalSheetWorktree)?
             .chatAgent(session: step.sessionName)
     }
+    private var explainSelection: ((String) -> Void)? {
+        guard let agent = chatAgent, let path = step.worktreePath, let coordinator else { return nil }
+        let model = embeddedChatModel ?? chatModel
+        let host = step.host
+        return { text in
+            whyRequest = TerminalWhyRequest(
+                selection: text, agentID: agent.id, assignmentID: agent.assignmentID,
+                conversationID: agent.chatConversationID, model: model,
+                connection: coordinator.agentChatConnection(worktreePath: path, agentID: agent.id, on: host))
+        }
+    }
+
     private var showsChat: Bool { chatAgent != nil && (isEmbeddedPane ? embeddedShowsChat : compactShowsChat) }
     /// AGENT-6.187: only this device's stored choice changes. Nothing is sent to the host.
     private func setCompactShowsChat(_ value: Bool) {
@@ -1633,6 +1647,7 @@ struct SingleSessionView: View {
                 }
             },
             retainedContainer: retainedPanes?.cached(retainedPaneKey)?.container,
+            onExplainSelection: explainSelection,
             onOpenURL: { url in
                 guard let coordinator, let worktree = step.worktreePath else {
                     terminalBrowserError = "Browser links require a tracked worktree on the originating host."

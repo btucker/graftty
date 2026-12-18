@@ -115,6 +115,7 @@ public struct TerminalPaneView: UIViewRepresentable {
     public let captureContainer: ((TerminalInputContainerView) -> Void)?
     public let retainedContainer: TerminalInputContainerView?
     /// Routes an explicit native or menu link activation to the owning pane.
+    public let onExplainSelection: ((String) -> Void)?
     public let onOpenURL: ((URL) -> Void)?
     /// Change when the origin or owner changes to invalidate captured menu actions.
     public let linkContext: AnyHashable?
@@ -145,6 +146,7 @@ public struct TerminalPaneView: UIViewRepresentable {
         onBackRequested: (() -> Void)? = nil,
         captureContainer: ((TerminalInputContainerView) -> Void)? = nil,
         retainedContainer: TerminalInputContainerView? = nil,
+        onExplainSelection: ((String) -> Void)? = nil,
         onOpenURL: ((URL) -> Void)? = nil,
         linkContext: AnyHashable? = nil,
         hostLabel: String? = nil
@@ -172,6 +174,7 @@ public struct TerminalPaneView: UIViewRepresentable {
         self.onBackRequested = onBackRequested
         self.captureContainer = captureContainer
         self.retainedContainer = retainedContainer
+        self.onExplainSelection = onExplainSelection
         self.onOpenURL = onOpenURL
         self.linkContext = linkContext
         self.hostLabel = hostLabel
@@ -235,6 +238,7 @@ public struct TerminalPaneView: UIViewRepresentable {
         view.onPasteRequested = onPasteRequested
         view.onFilesPasted = onFilesPasted
         view.onBackRequested = onBackRequested
+        view.onExplainSelection = onExplainSelection
         view.openURL = onOpenURL ?? { _ in }
         view.linkContext = linkContext
         view.hostLabel = hostLabel

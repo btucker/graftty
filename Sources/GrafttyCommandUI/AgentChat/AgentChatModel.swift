@@ -71,6 +71,20 @@ public final class AgentChatModel {
     private var isFollowingTerminal = false
 
     @ObservationIgnored private var presented: AgentChatPresentation.Transcript?
+    @ObservationIgnored lazy var explanations = FiveWhysHistory { [weak self] question in
+        // The CLI can answer before the provider finishes the preceding
+        // turn. Let it settle without interrupting work or sending a draft.
+        for _ in 0..<60 {
+            guard let self, let snapshot = self.snapshot, snapshot.binding == question.binding,
+                  snapshot.endedReason == nil, let connection = self.connection else { return .unavailable }
+            if snapshot.canStartTurn && !self.isSending {
+                return await connection.explain(question)
+            }
+            guard snapshot.requests.isEmpty, snapshot.turnState != .waitingOnRequest else { return .busy }
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return .unavailable }
+        }
+        return .busy
+    }
     let markdown = AgentChatMarkdown.Cache()
 
     func presentation(worktreePath: String?) -> AgentChatPresentation.Transcript? {
@@ -132,13 +146,17 @@ public final class AgentChatModel {
     /// conversation ends. Re-entering Chat after switching to Terminal sends
     /// `sinceSequence` + `binding` so the host replays only missed updates.
     public func run(_ connection: AgentChatConnection) async {
+        await run(connection, onAttach: nil)
+    }
+
+    func run(_ connection: AgentChatConnection, onAttach: ((AgentChatSnapshot) -> Void)?) async {
         var retries = retryDelays[...]
         while !Task.isCancelled {
             self.connection = nil
             unavailable = nil
             isReconnecting = snapshot != nil
             let started = ContinuousClock.now
-            await attach(connection)
+            await attach(connection, onAttach: onAttach)
             guard !Task.isCancelled else { return }
             self.connection = nil
             guard let snapshot, snapshot.endedReason == nil else {
@@ -158,7 +176,7 @@ public final class AgentChatModel {
         }
     }
 
-    private func attach(_ connection: AgentChatConnection) async {
+    private func attach(_ connection: AgentChatConnection, onAttach: ((AgentChatSnapshot) -> Void)?) async {
         let priorSnapshot = snapshot
         let cursor: AgentChatResumeCursor? = if let priorSnapshot, let token = priorSnapshot.sessionToken {
             AgentChatResumeCursor(
@@ -166,7 +184,7 @@ public final class AgentChatModel {
                 sinceSequence: priorSnapshot.sequence,
                 sessionToken: token,
                 supportsSteering: priorSnapshot.queuedMessages != nil, supportsImages: priorSnapshot.supportsImages,
-                supportsDocuments: priorSnapshot.supportsDocuments
+                supportsDocuments: priorSnapshot.supportsDocuments, supportsWhy: priorSnapshot.supportsWhy
             )
         } else {
             nil
@@ -197,6 +215,7 @@ public final class AgentChatModel {
             }
             observeConfirmation(in: initial)
             followTerminalDraft()
+            onAttach?(transcript.snapshot)
             await consume(updates, into: &transcript)
         case .resumed(let binding, let resumedSequence, let missed, let updates, let token):
             guard var base = priorSnapshot,
@@ -219,6 +238,7 @@ public final class AgentChatModel {
             self.connection = connection
             isReconnecting = false
             followTerminalDraft()
+            onAttach?(transcript.snapshot)
             await consume(updates, into: &transcript)
         }
     }

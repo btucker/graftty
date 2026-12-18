@@ -81,6 +81,7 @@ struct AgentChatBroadcaster {
         var snapshot = transcript.snapshot
         snapshot.sessionToken = group?.uuidString ?? sessionToken
         snapshot.supportsDocuments = !isEnded && features.contains(.documents) ? true : nil
+        snapshot.supportsWhy = !isEnded && features.contains(.why) ? true : nil
         snapshot.supportsImages = !isEnded && features.contains(.images) ? true : nil
         if features.contains(.requestsOnly) {
             snapshot.items = []

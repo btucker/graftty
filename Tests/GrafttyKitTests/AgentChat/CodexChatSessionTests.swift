@@ -244,6 +244,21 @@ struct CodexChatSessionTests {
         }
     }
 
+    @Test func terminalWhyWaitsForInitialSkillDiscovery() async throws {
+        let server = FakeCodexServer()
+        server.hold("skills/list")
+        server.reply(to: "skills/list", with: #"{"data":[{"skills":[{"name":"graftty-why","description":"Explain","path":"/skills/graftty-why/SKILL.md","enabled":true}]}]}"#)
+        let session = try await started(server)
+        let submit = Task { await session.submit(submissionID: "why", text: AgentChatWhy.invocation(UUID())) }
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(server.sent("turn/start").isEmpty)
+        server.release("skills/list")
+        #expect(await submit.value == .accepted)
+        let params = try #require(server.sent("turn/start").first?["params"] as? [String: Any])
+        #expect((params["input"] as? [[String: Any]])?.map { $0["type"] as? String } == ["text", "skill"])
+        server.disconnect()
+    }
+
     @Test("@spec AGENT-6.284: When a viewer sends a mid-turn steer to an active Codex Chat tab, the application shall send turn/steer with the active turn's expectedTurnId, retry once with turn/start if the turn completed in flight, and send turn/interrupt on Stop.")
     func steerAndInterruptUseTheActiveTurnID() async throws {
         let server = FakeCodexServer(history: #"{"thread":{"id":"thread-1","turns":[{"id":"t1","status":"inProgress","items":[]}]}}"#)

@@ -39,6 +39,7 @@ actor CodexChatSession: AgentChatBackend {
     private var lastIdleSequence = 0
     // Older servers may omit the client ID from the user-message echo.
     private var pendingSteers: [(id: String, turnID: String, text: String, echoText: String)] = []
+    private var receivedSkillList = false
     /// A restarted app-server can reuse a JSON-RPC ID for a different question.
     private var questionIDs: [String: String] = [:]
     private var skills: [CodexChatDecoder.Skill] = []
@@ -112,6 +113,16 @@ actor CodexChatSession: AgentChatBackend {
     func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult {
         let id = submission.submissionID
         if let earlier = feed.rememberedResult(for: id) { return earlier }
+        // A terminal selection can be the first interaction with this feed.
+        // Give the initial list time to resolve the skill path without
+        // delaying ordinary messages or blocking a disconnected session.
+        if AgentChatWhy.requestID(in: submission.text) != nil, !receivedSkillList {
+            for _ in 0..<60 {
+                if receivedSkillList || feed.isEnded { break }
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return .rejected(.unavailable) }
+            }
+            guard receivedSkillList else { return .rejected(.unavailable) }
+        }
         guard submittingID != id else { return .rejected(.busy) }
         guard !feed.isEnded else { return .rejected(.ended) }
         let state = feed.snapshot.turnState
@@ -386,10 +397,11 @@ actor CodexChatSession: AgentChatBackend {
 
     private func refreshCommands() {
         request("skills/list", [:]) { reply in
+            self.receivedSkillList = true
             guard case .success(let result) = reply else { return }
             self.skills = CodexChatDecoder.skills(skillsResult: result)
             self.emit(.commands(self.skills.map(\.command)))
-        } onSendFailure: { _ in }
+        } onSendFailure: { _ in self.receivedSkillList = true }
     }
 
     /// Fails whatever waits on the server and ends every viewer's feed.

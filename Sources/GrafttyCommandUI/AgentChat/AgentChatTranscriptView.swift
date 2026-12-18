@@ -12,18 +12,34 @@ struct AgentChatTranscriptView: View {
     let snapshot: AgentChatSnapshot
     let presentation: AgentChatPresentation.Transcript
     let markdown: AgentChatMarkdown.Cache
+    let explanations: FiveWhysHistory
     let disclosureForeground: Color
+    @State private var why: FiveWhysHistory.Trail?
+
+    private func explain(_ item: AgentChatItem, passage: String? = nil) {
+        guard let context = FiveWhysContext(reply: item, passage: passage, items: snapshot.items) else { return }
+        let trail = explanations.open(context, binding: snapshot.binding)
+        why = trail
+        Task { await trail.askIfNew() }
+    }
+
     var body: some View {
         let rows = presentation.rows
         let currentStep = rows.last?.currentStep(in: snapshot)
         LazyVStack(alignment: .leading, spacing: 10) {
             ForEach(rows) { row in
-                if row.isActivity {
+                if row.isWhy { EmptyView() }
+                else if row.isActivity {
                     AgentChatActivityRow(row: row, disclosureForeground: disclosureForeground,
                                          currentStep: row.id == rows.last?.id ? currentStep : nil)
                         .equatable()
+                        .environment(\.chatExplainActivity, { item, passage in
+                            explain(item, passage: passage)
+                        })
                 } else if let item = row.items.first {
-                    AgentChatMessageRow(item: item, markdown: markdown)
+                    AgentChatMessageRow(item: item, markdown: markdown) { passage in
+                        explain(item, passage: passage)
+                    }
                         .padding(.top, item.kind == .user && item.id != rows.first?.id ? 16 : 0)
                 }
             }
@@ -36,6 +52,10 @@ struct AgentChatTranscriptView: View {
                 .accessibilityElement(children: .combine)
             }
         }
+        .sheet(item: $why) { trail in
+            FiveWhysView(trail: trail, needsApproval: snapshot.turnState == .waitingOnRequest || !snapshot.requests.isEmpty) { why = nil }
+        }
+        .onChange(of: snapshot.binding) { _, _ in why = nil }
         #if os(macOS)
         .font(.system(size: 15))
         #else
@@ -50,6 +70,7 @@ struct AgentChatTranscriptView: View {
 private struct AgentChatMessageRow: View {
     let item: AgentChatItem
     let markdown: AgentChatMarkdown.Cache
+    let explain: (String?) -> Void
 
     var body: some View {
         switch item.kind {
@@ -69,7 +90,7 @@ private struct AgentChatMessageRow: View {
             }
         case .agent:
             if item.isComplete {
-                AgentChatMarkdownView(blocks: markdown.blocks(for: item))
+                AgentChatMarkdownView(blocks: markdown.blocks(for: item)).environment(\.chatExplainPassage, explain)
             } else {
                 AgentChatStreamingMarkdownView(item: item, markdown: markdown)
             }
@@ -135,6 +156,13 @@ struct AgentChatActivityRow: View, Equatable {
     let disclosureForeground: Color
     var currentStep: AgentChatItem? = nil
     @State private var expanded = false
+    @Environment(\.chatExplainActivity) private var explainActivity
+
+    private func action(for item: AgentChatItem?) -> ((String?) -> Void)? {
+        guard let item, item.isComplete, let explainActivity else { return nil }
+        return { explainActivity(item, $0) }
+    }
+
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.row == rhs.row
@@ -168,10 +196,11 @@ struct AgentChatActivityRow: View, Equatable {
             .buttonStyle(.plain)
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             .accessibilityIdentifier("agent.chat.activity.\(row.id)")
+            .modifier(PassageMenu(explain: action(for: row.items.last), text: { row.summary }))
             if expanded {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(row.steps) { item in
-                        AgentChatActivityItem(item: item) {
+                        AgentChatActivityItem(item: item, explain: action(for: item)) {
                             row.items.first { $0.id == item.id }?.text ?? item.text
                         }
                     }
@@ -187,6 +216,7 @@ struct AgentChatActivityRow: View, Equatable {
 
 private struct AgentChatActivityItem: View {
     let item: AgentChatItem
+    let explain: ((String?) -> Void)?
     let original: () -> String
     @State private var showOutput = false
 
@@ -222,8 +252,10 @@ private struct AgentChatActivityItem: View {
                         .accessibilityIdentifier("agent.chat.output.\(item.id).expand")
                 }
             }
+            .modifier(PassageMenu(explain: explain, text: original))
             if showOutput, let output = item.detail {
                 AgentChatOutputView(text: output).padding(.leading, 22)
+                    .modifier(PassageMenu(explain: explain, text: { output }))
             }
         }
     }
@@ -266,13 +298,45 @@ struct AgentChatOutputView: View {
     }
 }
 
+private struct ExplainActivityKey: EnvironmentKey {
+    static let defaultValue: ((AgentChatItem, String?) -> Void)? = nil
+}
+private struct ExplainPassageKey: EnvironmentKey {
+    static let defaultValue: ((String?) -> Void)? = nil
+}
+private extension EnvironmentValues {
+    var chatExplainActivity: ((AgentChatItem, String?) -> Void)? {
+        get { self[ExplainActivityKey.self] }
+        set { self[ExplainActivityKey.self] = newValue }
+    }
+    var chatExplainPassage: ((String?) -> Void)? {
+        get { self[ExplainPassageKey.self] }
+        set { self[ExplainPassageKey.self] = newValue }
+    }
+}
+
+private extension AgentChatMarkdown.Block {
+    var plainText: String {
+        if tableRows.isEmpty { return String(text.characters) }
+        return tableRows.map { $0.map { String($0.characters) }.joined(separator: " | ") }.joined(separator: "\n")
+    }
+}
+
 struct AgentChatMarkdownView: View {
+    @Environment(\.chatExplainPassage) private var explain
     let blocks: [AgentChatMarkdown.Block]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(blocks.indices, id: \.self) { index in
-                block(blocks[index])
+                let passage = blocks[index]
+                if let explain {
+                    block(passage)
+                        #if os(iOS)
+                        .textSelection(.disabled)
+                        #endif
+                        .modifier(PassageMenu(explain: explain, text: { passage.plainText }))
+                } else { block(passage) }
             }
         }
         .lineSpacing(4)
@@ -468,3 +532,74 @@ private enum AgentChatClipboard {
         #endif
     }
 }
+
+/// Avoid competing with iOS's built-in long-press selection recognizer.
+/// Select opens the native range editor in read-only mode.
+private struct PassageMenu: ViewModifier {
+    let explain: ((String?) -> Void)?
+    let text: () -> String
+    @State private var selecting = false
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let explain {
+            content
+                .contentShape(Rectangle())
+                .contextMenu {
+                    Button("Select", systemImage: "selection.pin.in.out") { selecting = true }
+                    Button("Why?", systemImage: "questionmark.bubble") { explain(text()) }
+                }
+                .accessibilityAction(named: "Select") { selecting = true }
+                .accessibilityAction(named: "Why?") { explain(text()) }
+                .sheet(isPresented: $selecting) {
+                    VStack(spacing: 12) {
+                        HStack {
+                            Text("Select text").font(.headline)
+                            Spacer()
+                            Button("Done") { selecting = false }.keyboardShortcut(.cancelAction)
+                        }
+                        PassageSelection(text: text())
+                    }
+                    .padding()
+                    #if os(macOS)
+                    .frame(width: 500, height: 360)
+                    #else
+                    .presentationDetents([.medium, .large])
+                    #endif
+                }
+        } else { content }
+    }
+}
+
+#if os(macOS)
+private struct PassageSelection: NSViewRepresentable {
+    let text: String
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        if let view = scroll.documentView as? NSTextView {
+            view.isEditable = false
+            view.isSelectable = true
+            view.font = .systemFont(ofSize: 15)
+            view.string = text
+            view.selectAll(nil)
+        }
+        return scroll
+    }
+    func updateNSView(_ view: NSScrollView, context: Context) {}
+}
+#else
+private struct PassageSelection: UIViewRepresentable {
+    let text: String
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.backgroundColor = .clear
+        view.text = text
+        view.selectedRange = NSRange(location: 0, length: view.text.utf16.count)
+        return view
+    }
+    func updateUIView(_ view: UITextView, context: Context) {}
+}
+#endif
