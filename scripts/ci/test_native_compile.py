@@ -14,7 +14,8 @@ class CompileReuseTests(unittest.TestCase):
     def test_gate_changes_reuse_compilation_but_binary_inputs_do_not(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            env = dict(os.environ, GIT_AUTHOR_NAME="test", GIT_AUTHOR_EMAIL="test@example.invalid",
+            env = dict(PATH=os.environ["PATH"], HOME=tmp, GIT_CONFIG_NOSYSTEM="1",
+                       GIT_AUTHOR_NAME="test", GIT_AUTHOR_EMAIL="test@example.invalid",
                        GIT_COMMITTER_NAME="test", GIT_COMMITTER_EMAIL="test@example.invalid")
 
             def git(*args):
@@ -26,14 +27,15 @@ class CompileReuseTests(unittest.TestCase):
                 path.write_text("test")
                 git("add", filename)
                 git("commit", "-qm", "fixture")
-                return subprocess.check_output(["bash", KEY], cwd=root)
+                return subprocess.check_output(["bash", KEY], cwd=root, env=env)
 
             git("init", "-q")
             previous = change("deps/go/VERSION")
-            for gate in ("scripts/zmx/compatibility_test.py", "scripts/test_zmx_compatibility.py",
+            for gate in ("deps/README.md", "deps/ghostty/tests/probe.c",
+                         "scripts/zmx/compatibility_test.py", "scripts/test_zmx_compatibility.py",
                          "Sources/GhosttyKit/file.swift", "scripts/zmx/verify.sh"):
                 self.assertEqual(change(gate), previous)
-            for binary in ("scripts/zmx/build.sh", "scripts/zmx/UPSTREAM_COMMIT",
+            for binary in ("deps/ghostty/support/compat.c", "scripts/zmx/build.sh", "scripts/zmx/UPSTREAM_COMMIT",
                            "scripts/zmx/GRAFTTY_REVISION", "scripts/zmx/graftty.patch",
                            "scripts/zmx/paging.patch", "deps/ssh/patch", "deps/zig/VERSION",
                            "scripts/ci/build-native-deps.sh", "scripts/build-tailcat-framework",
@@ -50,6 +52,8 @@ class CompileReuseTests(unittest.TestCase):
         self.assertIn("github.event_name == 'push'", seed)
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", build)
         self.assertIn("github.run_attempt == 1", build)
+        packaging = build.split("      - name: Package .deps")[1].split("      - name:")[0]
+        self.assertIn("steps.stage-compiled.outcome != 'success'", packaging)
         self.assertLess(build.index("restore-native-deps.sh"), build.index("build-native-deps.sh build"))
         for gate in ("test-ghostty", "test-zmx"):
             self.assertLess(build.index(gate), build.index("Save verified native archive"))

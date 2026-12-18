@@ -279,6 +279,7 @@ jobs:
 
       - name: Package main compilation for independent validation
         id: stage-compiled
+        continue-on-error: true
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
           steps.compile-key.outputs.key != '' && steps.compiled.outputs.cache-hit != 'true'
@@ -302,8 +303,10 @@ jobs:
         timeout-minutes: 30
         run: scripts/ci/build-native-deps.sh test-zmx
 
+      # The gates read the prepared dependencies. Reuse the exact tar
+      # staged above, or package now if staging was skipped or failed.
       - name: Package .deps
-        if: steps.recheck.outputs.cache-hit != 'true'
+        if: steps.recheck.outputs.cache-hit != 'true' && steps.stage-compiled.outcome != 'success'
         run: scripts/ci/build-native-deps.sh package
 
       - name: Save verified native archive

@@ -92,6 +92,12 @@ class NativeWaitTests(unittest.TestCase):
         self.wait(same_tree=False)
         self.sleep.assert_called_once()
 
+    def test_provisional_match_with_different_key_does_not_stagger(self):
+        runs = {"workflow_runs": [MAIN]}
+        self.api.side_effect = [runs, {"jobs": []}, runs, {"jobs": [job(OTHER)]}]
+        self.assertIsNone(self.wait())
+        self.sleep.assert_called_once()
+
     def test_no_pr_producers_or_completed_runs(self):
         self.api.return_value = {"workflow_runs": [dict(MAIN, event="pull_request"),
                                                    dict(MAIN, head_branch="feature"),

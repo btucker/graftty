@@ -48,7 +48,7 @@ def producer(key, matching_base):
             return None if legacy["status"] == "completed" else (run["id"], legacy["status"])
         check = next((j for j in jobs if j["name"] == "native-deps-check"), None)
         if not check or check["conclusion"] in (None, "success"):
-            pending = (run["id"], "queued")
+            pending = (run["id"], "pending-inputs")
     return pending
 
 
@@ -70,7 +70,10 @@ def wait(key, matching_base, consumer_id):
         remaining = (75 if status == "in_progress" else 15) * 60 - elapsed
         if remaining <= 0:
             break
-        retry_delay = 1 + consumer_id % 600
+        # The release tag can differ even if the merge tree matches.
+        # Stagger only after observing a matching producer job.
+        if status != "pending-inputs":
+            retry_delay = 1 + consumer_id % 600
         print(f"Waiting for main CI run {run_id} for {key} ({int(remaining)}s left)", flush=True)
         time.sleep(min(90, remaining))
     print("Main wait expired. Rechecking the cache.")
