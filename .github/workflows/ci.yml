@@ -132,18 +132,23 @@ jobs:
           python3 -B -m unittest discover -s scripts/agent-integration -p 'test_*.py'
           python3 -B scripts/ci/test_test_plan.py
           python3 -B scripts/ci/test_release_appcast.py
+          python3 -B scripts/ci/test_native_wait.py
+          python3 -B scripts/ci/test_native_compile.py
+          python3 -B scripts/ci/test_ci_timings.py
 
   native-deps-check:
     needs: classify
     if: ${{ !cancelled() && needs.classify.outputs.appcast-base == '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 95
     outputs:
       key: ${{ steps.inputs.outputs.key }}
       tag: ${{ steps.inputs.outputs.tag }}
-      cache-hit: ${{ steps.lookup.outputs.cache-hit }}
+      cache-hit: ${{ steps.lookup.outputs.cache-hit == 'true' || steps.recheck.outputs.cache-hit == 'true' || steps.retry.outputs.cache-hit == 'true' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: Test the dependency driver
         timeout-minutes: 2
@@ -159,13 +164,53 @@ jobs:
       - name: Look up verified native archive
         id: lookup
         uses: actions/cache/restore@v4
-        with:
+        with: &native-lookup
           path: .ci-cache/native-deps.tar
           key: ${{ steps.inputs.outputs.key }}
           enableCrossOsArchive: true
           lookup-only: true
 
+      # PR merge-ref caches cannot seed sibling PRs. Wait only for main,
+      # without a shared concurrency group that could cancel pending checks.
+      - name: Wait for a matching main native build
+        id: wait
+        if: >-
+          steps.lookup.outputs.cache-hit != 'true' &&
+          github.repository == 'btucker/graftty' &&
+          github.event_name == 'pull_request' && github.base_ref == 'main' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          NATIVE_KEY: ${{ steps.inputs.outputs.key }}
+        run: timeout 77m python3 -B scripts/ci/native_wait.py
+
+      # A producer can fail, disappear, or finish without saving a cache.
+      - name: Recheck before requesting hosted macOS
+        id: recheck
+        if: steps.wait.outcome != 'skipped'
+        uses: actions/cache/restore@v4
+        with: *native-lookup
+
+      # A failed gate leaves no verified cache. PRs cannot share their own
+      # recoveries. Spread the requests over ten minutes on Ubuntu and give
+      # a main rerun one more chance without delaying successful handoffs.
+      - name: Stagger independent builds after a shared miss
+        id: stagger
+        if: steps.wait.outputs.retry-delay != '' && steps.recheck.outputs.cache-hit != 'true'
+        env:
+          DELAY: ${{ steps.wait.outputs.retry-delay }}
+        run: sleep "$DELAY"
+
+      - name: Recheck after recovery delay
+        id: retry
+        if: steps.stagger.outcome == 'success'
+        uses: actions/cache/restore@v4
+        with: *native-lookup
+
   native-deps:
+    name: ${{ github.event_name == 'push' && format('native-deps ({0})', needs.native-deps-check.outputs.key) || 'native-deps' }}
     needs: native-deps-check
     if: >-
       !cancelled() && needs.native-deps-check.result == 'success' &&
@@ -175,33 +220,97 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The cache may have filled while this runner was queued.
+      - name: Recheck before building
+        id: recheck
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci-cache/native-deps.tar
+          key: ${{ needs.native-deps-check.outputs.key }}
+          enableCrossOsArchive: true
+          lookup-only: true
+
       - name: Fetch the previous release's zmx
+        if: steps.recheck.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PREVIOUS_TAG: ${{ needs.native-deps-check.outputs.tag }}
         run: scripts/ci/build-native-deps.sh fetch-zmx
 
       - name: Set up Go for Tailcat
+        if: steps.recheck.outputs.cache-hit != 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: deps/go/VERSION
           cache: false
 
+      # Only a main push publishes these inputs. Re-runs bypass them so
+      # a broken compile cache cannot trap a run on an immutable entry.
+      - name: Identify reusable native compilation
+        id: compile-key
+        if: >-
+          steps.recheck.outputs.cache-hit != 'true' &&
+          github.repository == 'btucker/graftty' && github.run_attempt == 1 &&
+          (github.event_name == 'push' ||
+           (github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository))
+        run: bash scripts/ci/native-compile-key.sh >> "$GITHUB_OUTPUT"
+
+      - name: Restore compiled inputs for validation
+        id: compiled
+        if: steps.compile-key.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with: &compiled-inputs
+          key: ${{ steps.compile-key.outputs.key }}
+          path: .ci-cache/native-deps.tar
+          enableCrossOsArchive: true
+
+      - name: Check compiled archive before preparation
+        if: steps.compiled.outputs.cache-hit == 'true'
+        run: |
+          bash scripts/ci/restore-native-deps.sh .ci-cache/native-deps.tar ||
+            echo "::warning::Invalid compiled inputs. Building from source."
+
+      # Always run prepare on a verification miss. It also checks the
+      # producer's Xcode-dependent Tailcat marker and platform coverage.
       - name: Build native dependencies
+        if: steps.recheck.outputs.cache-hit != 'true'
         run: scripts/ci/build-native-deps.sh build
 
+      - name: Package main compilation for independent validation
+        id: stage-compiled
+        continue-on-error: true
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.compile-key.outputs.key != '' && steps.compiled.outputs.cache-hit != 'true'
+        run: scripts/ci/build-native-deps.sh package
+
+      - name: Save compiled inputs before either gate
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.stage-compiled.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with: *compiled-inputs
+
       - name: Run the Ghostty gate for new inputs
+        if: steps.recheck.outputs.cache-hit != 'true'
         timeout-minutes: 45
         run: scripts/ci/build-native-deps.sh test-ghostty
 
       - name: Run the zmx compatibility checks for new inputs
+        if: steps.recheck.outputs.cache-hit != 'true'
         timeout-minutes: 30
         run: scripts/ci/build-native-deps.sh test-zmx
 
+      # The gates read the prepared dependencies. Reuse the exact tar
+      # staged above, or package now if staging was skipped or failed.
       - name: Package .deps
+        if: steps.recheck.outputs.cache-hit != 'true' && steps.stage-compiled.outcome != 'success'
         run: scripts/ci/build-native-deps.sh package
 
       - name: Save verified native archive
+        if: steps.recheck.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .ci-cache/native-deps.tar
