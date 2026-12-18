@@ -248,7 +248,7 @@ private func themedOrSecondary(_ themed: Color?) -> AnyShapeStyle {
 }
 
 /// Compact worktree heading with its name and forge reference on one line.
-/// @spec IOS-13.12: While a mobile worktree list shows a row, the application shall show its name in its own letter case, followed by its PR number when it has one, and shall show no time, matching the Mac sidebar.
+/// @spec IOS-13.12: While a mobile worktree list shows a row, the application shall preserve the name’s letter case, align any PR number beside the name on the same line, and show no time.
 struct WorktreeRowContent: View {
     let worktree: WorktreePanes
     var project: SidebarProject? = nil
@@ -276,8 +276,9 @@ struct WorktreeRowContent: View {
     static let bottomPadding: CGFloat = 0
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 1) {
+            // The pulsing badge is hosted in UIKit and has no text baseline.
+            HStack(spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     primaryText
                         .font(.system(size: Self.titleSize(isSidebar: isSidebar), weight: .semibold))
@@ -290,13 +291,13 @@ struct WorktreeRowContent: View {
                             .layoutPriority(-1)
                     }
                 }
-                if let progress = worktree.creationProgress {
-                    WorktreeCreationProgressView(progress: progress, isRunning: worktree.state == .running)
-                        .foregroundStyle(themedOrSecondary(theme?.sidebarSecondaryText))
-                }
+                if let badge = worktree.prBadge { SidebarPRBadge(badge: badge).fixedSize() }
+                Spacer(minLength: 0)
             }
-            if let badge = worktree.prBadge { SidebarPRBadge(badge: badge).fixedSize() }
-            Spacer(minLength: 0)
+            if let progress = worktree.creationProgress {
+                WorktreeCreationProgressView(progress: progress, isRunning: worktree.state == .running)
+                    .foregroundStyle(themedOrSecondary(theme?.sidebarSecondaryText))
+            }
         }
         .padding(.top, Self.verticalPadding)
         .padding(.bottom, Self.bottomPadding)

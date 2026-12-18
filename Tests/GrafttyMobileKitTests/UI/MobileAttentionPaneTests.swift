@@ -214,12 +214,13 @@ struct MobileAttentionPaneTests {
         #expect(eyebrow.width > 40)
     }
 
-    @Test("@spec IOS-13.12: While a mobile worktree list shows a row, the application shall show its name in its own letter case, followed by its PR number when it has one, and shall show no time, matching the Mac sidebar.")
-    func rowShowsItsNameThenItsPRAndNoTime() async throws {
+    @Test("@spec IOS-13.12: While a mobile worktree list shows a row, the application shall preserve the name’s letter case, align any PR number beside the name on the same line, and show no time.",
+          arguments: [PRInfo.Checks.success, .pending])
+    func rowShowsItsNameThenItsPRAndNoTime(checks: PRInfo.Checks) async throws {
         let time = Date().addingTimeInterval(-300)
         let row = WorktreePanes(path: "/repo/Fix-Row", displayName: "Fix-Row", repoDisplayName: "graftty",
             displayBranch: "Fix-Row", state: .running, isMainCheckout: false,
-            prBadge: .init(number: 405, state: .open, checks: .success,
+            prBadge: .init(number: 405, state: .open, checks: checks,
                 url: URL(string: "https://github.com/btucker/graftty/pull/405")!),
             stats: nil, attentionText: nil, layout: nil,
             sidebar: .init(id: "Fix-Row", projectID: "graftty", activityTime: time.timeIntervalSinceReferenceDate))
@@ -242,6 +243,7 @@ struct MobileAttentionPaneTests {
         let name = try #require(labels["Fix-Row"])
         let badge = try #require(labels.first { $0.key.contains("405") }?.value)
         #expect(name.maxX <= badge.minX)
+        #expect(abs(name.midY - badge.midY) < 3)
         #expect(!labels.keys.contains(time.formatted(.relative(presentation: .named))))
         #expect(!labels.keys.contains("5m"))
     }
