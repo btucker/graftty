@@ -54,7 +54,7 @@ struct CloudAgentMenuItems: View {
     var body: some View {
         Menu {
             ForEach(library.connections) { config in
-                Button(config.name) { present(CloudPresentation(config, worktree: worktree)) }
+                Button("\(config.name) · \(config.platform)") { present(CloudPresentation(config, worktree: worktree)) }
             }
             Button("Add Cloud Connection…") { present(CloudPresentation(worktree: worktree)) }
             let sessions = library.sessions.filter { $0.path == worktree.path }
@@ -69,7 +69,7 @@ struct CloudAgentMenuItems: View {
                     }
                 }
             }
-        } label: { Label("Claude Managed Agent", systemImage: "cloud") }
+        } label: { Label("Cloud Agents", systemImage: "cloud") }
     }
 }
 
@@ -98,7 +98,8 @@ struct CloudAgentSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                AgentProviderIcon(provider: "claude").foregroundStyle(.orange)
+                AgentProviderIcon(provider: config.isCodex ? "codex" : "claude")
+                    .foregroundStyle(config.isCodex ? Color.primary : Color.orange)
                 Text(session?.name ?? title).font(.headline)
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy != nil || launching)
@@ -129,7 +130,8 @@ struct CloudAgentSheet: View {
                             Button("Back") { step = .connect; problem = nil }
                         }
                         Button("Save Connection") { save() }.keyboardShortcut(.defaultAction)
-                            .disabled(config.agent.isEmpty || config.environment.isEmpty || config.name.isEmpty)
+                            .disabled(config.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                      (!config.isCodex && (config.agent.isEmpty || config.environment.isEmpty)))
                     }
                 }.padding().disabled(busy != nil)
             }
@@ -146,29 +148,40 @@ struct CloudAgentSheet: View {
 
     private var title: String {
         switch step {
-        case .connect: "Connect Claude Managed Agents"
+        case .connect: "Add Cloud Connection"
         case .defaults: "Cloud connection settings"
-        case .launch: "New Claude cloud agent"
+        case .launch: config.isCodex ? "Codex Cloud session" : "New Claude cloud agent"
         }
     }
 
     private var ready: Bool {
         !config.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        (config.auth == .direct || (!config.workspace.isEmpty && !config.region.isEmpty)) &&
-        (config.auth == .profile ? !config.profile.isEmpty : !key.isEmpty)
+        (!config.isAWS || (!config.workspace.isEmpty && !config.region.isEmpty)) &&
+        (config.isCodex || (config.auth == .profile ? !config.profile.isEmpty : !key.isEmpty))
     }
 
     @ViewBuilder private var connectionForm: some View {
         Section {
             TextField("Connection name", text: $config.name, prompt: Text("Engineering"))
-            Picker("Platform", selection: Binding(get: { config.auth != .direct }, set: {
-                config.auth = $0 ? .profile : .direct
-            })) {
-                Text("Claude Platform on AWS").tag(true)
-                Text("Direct Claude API").tag(false)
-            }.pickerStyle(.segmented)
+            Picker("Platform", selection: Binding(get: { config.isAWS ? CloudConnection.Auth.profile : config.auth },
+                                                  set: { config.auth = $0 })) {
+                Text("Claude Platform on AWS").tag(CloudConnection.Auth.profile)
+                Text("Direct Claude API").tag(CloudConnection.Auth.direct)
+                Text("Codex Cloud").tag(CloudConnection.Auth.codex)
+            }
+            .onChange(of: config.auth) { _, _ in
+                key = ""
+                problem = nil
+            }
         }
-        if config.auth != .direct {
+        if config.isCodex {
+            Section("Codex CLI") {
+                Text("Graftty uses the current ChatGPT login on this Mac. Sign in from Terminal with codex login.")
+                    .textSelection(.enabled)
+                Text("Test Connection checks the CLI and sign-in locally. Codex checks environment access on launch.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        } else if config.isAWS {
             Section("AWS workspace") {
                 TextField("Region", text: $config.region)
                 TextField("Workspace ID", text: $config.workspace, prompt: Text("wrkspc_…"))
@@ -190,37 +203,46 @@ struct CloudAgentSheet: View {
                 }
             }
         }
-        if config.auth != .profile {
+        if config.usesKeychain {
             Section {
                 SecureField(config.auth == .direct ? "Claude API key" : "AWS-issued Claude Platform key", text: $key)
             } footer: { Text("Graftty saves the key in this Mac’s Keychain.") }
         }
-        Section {
-            Text("Testing checks for Anthropic’s ant CLI and installs it with Homebrew if needed. It lists available agents and environments without starting a session.")
-                .foregroundStyle(.secondary)
+        if !config.isCodex {
+            Section {
+                Text("Testing checks for Anthropic’s ant CLI and installs it with Homebrew if needed. It lists available agents and environments without starting a session.")
+                    .foregroundStyle(.secondary)
+            }
         }
-        .onChange(of: config.auth) { _, _ in key = ""; problem = nil }
     }
 
     @ViewBuilder private var defaultsForm: some View {
         Section(config.platform) {
             TextField("Name", text: $config.name)
-            if config.auth != .direct {
+            if config.isAWS {
                 LabeledContent("Workspace", value: config.workspace)
                 LabeledContent("Region", value: config.region)
                 if config.auth == .profile { LabeledContent("AWS profile", value: config.profile) }
             }
-            if presentation.route.connection != nil {
-                Button("Refresh Agents and Environments", action: testConnection)
+            if config.isCodex {
+                TextField("Environment ID", text: $config.environment, prompt: Text("Automatic"))
+                Text("Leave blank to let Codex infer a project from the worktree’s GitHub origin. A saved environment ID applies to new threads only.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                if presentation.route.connection != nil {
+                    Button("Refresh Agents and Environments", action: testConnection)
+                }
+                resourcePicker("Agent", options: agents, choice: $config.agent)
+                resourcePicker("Cloud environment", options: environments, choice: $config.environment)
             }
-            resourcePicker("Agent", options: agents, choice: $config.agent)
-            resourcePicker("Cloud environment", options: environments, choice: $config.environment)
             Toggle("Allow paired devices to view and reply", isOn: $config.allowPaired)
             if config.allowPaired {
-                Text("Includes existing chats, shared excerpts and tool approvals. Credentials stay on this Mac.")
+                Text(config.isCodex
+                     ? "Paired devices can read observed turns and send follow-ups using this Mac’s Codex login."
+                     : "Includes existing chats, shared excerpts and tool approvals. Credentials stay on this Mac.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if config.auth != .direct {
+            if config.isAWS {
                 Text("AWS requires a reply after six hours without input. Open Chat to see the reminder.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -261,6 +283,13 @@ struct CloudAgentSheet: View {
     }
 
     private func testConnection() {
+        if config.isCodex {
+            perform("Checking Codex CLI and ChatGPT login…") {
+                try await CodexCloudCLI.check(environment: step == .connect ? "" : config.environment)
+                step = .defaults
+            }
+            return
+        }
         perform("Checking ant and installing if needed…") {
             try await AnthropicCLI.shared.ensureInstalled()
             busy = "Checking workspace…"

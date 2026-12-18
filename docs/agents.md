@@ -2,11 +2,39 @@
 
 How Graftty pins agents, gives them per-worktree instructions, and lets them coordinate as a team.
 
-## Claude Managed Agents
+## Cloud agents
 
 On the Mac, choose **Remote Hosts → Add Cloud Connection…** or go to
 **Settings → Agents → Cloud connections**. You can also start from a worktree’s
-**New Agent → Claude Managed Agent** menu.
+**New Agent → Cloud Agents** menu.
+
+### Codex Cloud
+
+1. Install a [Codex CLI with Cloud support](https://learn.chatgpt.com/docs/changelog)
+   and sign in with ChatGPT using `codex login` on the Mac. Select **Codex Cloud**,
+   give the connection a name and choose **Test Connection**. Graftty checks the
+   local CLI and login. Codex checks access to the cloud environment on launch.
+2. Optionally enter a saved environment ID. Leave it blank to let Codex select
+   the project from the worktree’s GitHub origin. Save the connection.
+3. Choose the connection under **Cloud Agents**. For **New thread**, review
+   the prompt and optional local memory excerpts before starting. Codex uses
+   its own checkout. Local edits, GitHub tokens entered for Claude and Claude
+   memory stores stay out of the request.
+4. For **Link existing**, paste the Cloud thread UUID. Linking saves a local
+   reference without starting a turn. The first follow-up checks access.
+
+Chat shows the [turns Graftty observes](https://learn.chatgpt.com/docs/non-interactive-mode)
+while the Mac app is running. Each reply resumes that thread using the Mac’s
+current Codex login. Wait for a turn to finish before sending another message.
+If you enable paired access, iPhone and iPad users can see these turns and
+send follow-ups from **Cloud chats**. Closing Chat leaves the turn running.
+
+Graftty saves the thread ID and session metadata. To read earlier history or
+answer an approval, choose **Copy Resume Command** on the Mac and paste it into
+Terminal to run `codex resume --cloud <thread-uuid>`. If a reply is interrupted,
+check the thread in Codex before resending to avoid starting a duplicate turn.
+
+### Claude Managed Agents
 
 1. Choose the direct Claude API and enter a Claude Console API key, or choose
    [Claude Platform on AWS](https://docs.aws.amazon.com/claude-platform/latest/userguide/authentication.html)
@@ -30,7 +58,7 @@ or a local memory file. Included text becomes part of the cloud conversation.
 start detached. Choose read-only access for reference material. Claude can copy
 excerpts into a writable store where other sessions can read them.
 
-Resume a conversation from the same **Claude Managed Agent** menu or **Manage…**
+Resume a conversation from the same **Cloud Agents** menu or **Manage…**
 on the connection. Use **Session Files…** on the Mac to save outputs for review.
 For a patch, ask Claude to save it under `/mnt/session/outputs/`. With paired access
 enabled, open **Cloud chats** from the worktree’s new-agent menu on iPhone or iPad.
