@@ -25,7 +25,7 @@ The skill is named `graftty-preview`; the CLI command is `graftty preview`, with
 
 Save one HTML file with inline CSS, inline SVG for diagrams, and embedded images when needed. Include a viewport meta tag and use a layout readable on both Mac and phone. Use descriptive labels, enough contrast, and text that explains the visual. Keep labels and code as selectable text. Each preview receives one file at a time, so embed the assets it needs.
 
-Make the explanation readable without JavaScript, remote fonts, libraries, or network requests. For a site that needs JavaScript, navigation, or external assets, serve it and use `graftty open 'http://localhost:3000'` instead. Use the task's authoring tools for existing images, documents, or scientific plots; do not convert every artifact to HTML.
+Use inline JavaScript in a `<script>` tag for interactive HTML on Mac and mobile. For example, let the reader adjust a slider to see how a chart changes. Keep state in memory and include any library code in the HTML. The preview sandbox blocks external scripts, network requests, persistent storage, and navigation to other pages. For a site that needs those features, serve it and use `graftty open 'http://localhost:3000'`. Use the task's authoring tools for existing images, documents, or scientific plots; do not convert every artifact to HTML.
 
 ## Native preview
 
