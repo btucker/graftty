@@ -2896,6 +2896,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.79** When the user opens a worktree terminal on iPhone, the application shall render the selected session's output on the first visit and after returning to the worktree.
 
+**IOS-4.80** When opening directly into a terminal on iPhone or iPad, the application shall lay out the selected session’s terminal grid on the first presentation in the navigation stack or split view.
+
 ### IOS-5.x — Multi-pane layout
 
 **IOS-5.4** When multiple panes exist, only one pane shall be focused at a time. The keyboard accessory bar and hardware keyboard routing shall deliver input only to the focused pane.
