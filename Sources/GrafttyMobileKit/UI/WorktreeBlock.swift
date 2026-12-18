@@ -16,7 +16,8 @@ struct WorktreeBlock: View {
     let isActive: Bool
     let isOpening: Bool
     var isSidebar = false
-    var projectColumn: Bool = false
+    // During a drag or a report the section can be held while status changes.
+    var inNeedsYou: Bool? = nil
     let context: SidebarWorktreeContext
     let onSelect: () -> Void
     var onOpenQuestion: ((SidebarActivityItem) -> Void)? = nil
@@ -40,48 +41,41 @@ struct WorktreeBlock: View {
     var onSelectAgent: ((AgentLogo) -> Void)? = nil
 
     var body: some View {
-        // IPAD-1.13: pack the worktree row + its status line into a
-        // single List row, so the iOS sidebar-list style's default per-row
-        // padding doesn't compound between them.
-        SidebarWorktreeRowLayout {
-            identity
-        } belowIdentity: {
-            if let onSelectAgent {
-                let logos = AgentLogo.logos(in: context, isCached: isCached)
-                AgentLogoStack(logos: logos, background: theme?.background ?? Color(.systemBackground)) { id in
-                    if let logo = logos.first(where: { $0.id == id }) { onSelectAgent(logo) }
+        let card = inNeedsYou ?? status.needsAttention
+        Group {
+            if let blocker = worktree.sidebar?.queue?.blocker {
+                BlockedWorktreeCard(blocker: blocker, isActive: isActive, foreground: theme?.foreground ?? .primary) {
+                    identity(size: SidebarWorktreeListStyle.blockedArtworkSize)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: selectFromCard)
+                } heading: {
+                    worktreeRow
+                } details: {
+                    WorktreeQueueStatus(worktree)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: selectFromCard)
+                    failedAgents
+                    agentLogos
                 }
-            }
-        } content: {
-            if let eyebrow {
-                Text(eyebrow).font(.caption2)
-                    .foregroundStyle(themedOrSecondary(theme?.sidebarSecondaryText))
-                    .lineLimit(1)
-            }
-            worktreeRow
-            if worktree.sidebar?.queue?.blocker != nil || (worktree.sidebar?.queue == .archived && worktree.stats?.hasUncommittedChanges == true) {
-                WorktreeQueueStatus(worktree)
+                .padding(.vertical, 1)
+            } else if card {
+                attentionCard.padding(.vertical, 3)
             } else {
-                statusLine
-            }
-            ForEach((worktree.agents ?? []).filter { $0.recordedStatus == .failed && $0.sessionName == nil }) { agent in
-                Label("\(agent.name) · Failed", systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(.orange)
+                // Keep the heading and trash anchor still when an update adds a line.
+                HStack(alignment: .top, spacing: 10) {
+                    identity(size: compactSize)
+                    VStack(alignment: .leading, spacing: 0) {
+                        details(onCard: false)
+                        agentLogos
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .frame(minHeight: 46, alignment: .top)
+                .background(highlightFill, in: RoundedRectangle(cornerRadius: 11))
             }
         }
-        // IPAD-1.16: active-worktree block highlight (Mac parity).
-        // Painted on the whole VStack so the rounded rectangle spans
-        // both the worktree row and its status line — same visual
-        // grouping as the Mac sidebar's `worktreeBlock`.
-        .padding(.leading, projectColumn ? 8 : 6)
-        .padding(.trailing, projectColumn ? 8 : 2)
-        .padding(.vertical, 5)
-        .frame(minHeight: 44)
         .opacity(isCached ? 0.55 : 1)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(highlightFill)
-        )
         .contextMenu {
             if !worktree.state.isInFlight {
                 if let onQueueChange, !worktree.isMainCheckout, worktree.state.hasOnDiskWorktree, worktree.sidebar?.entryID != nil {
@@ -92,14 +86,70 @@ struct WorktreeBlock: View {
                 MobileWorktreeRowMenu(context: context, onReport: onReport, onDismiss: onDismissRequest, onRename: onRename, moveTargets: moveTargets)
             }
         }
-        .listRowInsets(EdgeInsets(
-            top: projectColumn ? 0 : 4,
-            leading: projectColumn ? 6 : WorktreeListContent.iPadRowLeadingInset,
-            bottom: projectColumn ? 0 : 4,
-            trailing: projectColumn ? 6 : WorktreeListContent.iPadRowTrailingInset
-        ))
-        .listRowSeparator(.hidden)
         .moveDisabled(editMode?.wrappedValue.isEditing != true)
+    }
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private func selectFromCard() {
+        guard editMode?.wrappedValue.isEditing != true, !isOpening, !worktree.state.isInFlight else { return }
+        onSelect()
+    }
+
+    private var compactSize: CGSize {
+        isSidebar ? CGSize(width: 42, height: 28) : CGSize(width: 46, height: 31)
+    }
+
+    private var attentionCard: some View {
+        let wash = WorktreeHeaderWash(identity: worktree.iconIdentity, project: project, iconData: projectIconData,
+            background: theme?.sidebarBackground ?? Color(.systemBackground), isDark: colorScheme == .dark)
+        return SidebarAttentionCard(wash: wash, isSidebar: isSidebar, isActive: isActive,
+            foreground: theme?.foreground ?? .primary, background: theme?.sidebarBackground ?? Color(.secondarySystemBackground)) { size in
+            identity(size: size)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: selectFromCard)
+        } content: {
+            VStack(alignment: .leading, spacing: 3) {
+                details(onCard: true)
+                HStack(spacing: 8) {
+                    if showsGitStatus { DivergenceGutter(stats: worktree.stats, theme: theme) }
+                    agentLogos
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func details(onCard: Bool) -> some View {
+        if let eyebrow {
+            Text(eyebrow).font(.caption2)
+                .foregroundStyle(themedOrSecondary(theme?.sidebarSecondaryText))
+                .lineLimit(1)
+        }
+        worktreeRow
+        if worktree.sidebar?.queue == .archived && worktree.stats?.hasUncommittedChanges == true {
+            WorktreeQueueStatus(worktree)
+        } else {
+            statusLine(onCard: onCard)
+        }
+        failedAgents
+    }
+
+    private var failedAgents: some View {
+        ForEach((worktree.agents ?? []).filter { $0.recordedStatus == .failed && $0.sessionName == nil }) { agent in
+            Label("\(agent.name) · Failed", systemImage: "exclamationmark.triangle")
+                .font(.caption).foregroundStyle(.orange)
+        }
+    }
+
+    @ViewBuilder
+    private var agentLogos: some View {
+        if let onSelectAgent {
+            let logos = AgentLogo.logos(in: context, isCached: isCached)
+            AgentLogoStack(logos: logos, background: theme?.sidebarBackground ?? Color(.systemBackground)) { id in
+                if let logo = logos.first(where: { $0.id == id }) { onSelectAgent(logo) }
+            }
+        }
     }
 
     /// Themed active-worktree fill when available, else `.clear`. The
@@ -166,21 +216,25 @@ struct WorktreeBlock: View {
             .contentShape(Rectangle())
     }
 
-    private var identity: some View {
+    private func identity(size: CGSize) -> some View {
         WorktreeBlockIdentity(worktree: worktree, project: project, projectIconData: projectIconData,
-                              theme: theme, status: status, isOpening: isOpening, isSidebar: isSidebar)
+                              theme: theme, isOpening: isOpening, isSidebar: isSidebar, size: size)
+            .frame(width: size.width, height: size.height)
     }
 
     private var status: SidebarRowStatus {
         SidebarRowStatus.resolve(context: context, worktree: worktree, isCached: isCached)
     }
 
+    private var showsGitStatus: Bool {
+        worktree.state.hasOnDiskWorktree && removeAction == nil && worktree.stats?.isEmpty == false
+    }
+
     @ViewBuilder
-    private var statusLine: some View {
+    private func statusLine(onCard: Bool) -> some View {
         let rowStatus = status
-        let showsGitStatus = isSidebar && worktree.state.hasOnDiskWorktree
-            && removeAction == nil && worktree.stats?.isEmpty == false
-        if rowStatus != .none || showsGitStatus {
+        let inlineGit = !onCard && showsGitStatus
+        if rowStatus != .none || inlineGit {
             MobileWorktreeReportTarget(onOpen: {
                 if case .question = rowStatus, context.questionIsStoppedTurn,
                    let item = context.questionItem, let onOpenQuestion {
@@ -191,9 +245,9 @@ struct WorktreeBlock: View {
             }, onReport: onReport) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if rowStatus != .none {
-                        SidebarStatusLine(status: rowStatus, secondary: theme?.sidebarSecondaryText ?? .secondary)
+                        SidebarStatusLine(status: rowStatus, secondary: theme?.sidebarSecondaryText ?? .secondary, onCard: onCard)
                     }
-                    if showsGitStatus {
+                    if inlineGit {
                         DivergenceGutter(stats: worktree.stats, theme: theme).fixedSize()
                     }
                 }
@@ -212,9 +266,9 @@ struct WorktreeBlockIdentity: View {
     let project: SidebarProject?
     let projectIconData: Data?
     let theme: GhosttyThemeColors?
-    let status: SidebarRowStatus
     let isOpening: Bool
     var isSidebar = false
+    var size = CGSize(width: 60, height: 40)
 
     var body: some View {
         if worktree.state.isInFlight || isOpening {
@@ -229,9 +283,9 @@ struct WorktreeBlockIdentity: View {
                 .padding(.bottom, WorktreeRowContent.bottomPadding)
                 .frame(maxHeight: .infinity, alignment: .top)
         } else if worktree.iconIdentity != .none {
-            SidebarWorktreeRowIdentity(identity: worktree.iconIdentity,
+            WorktreeIdentityView(identity: worktree.iconIdentity,
                 project: project ?? SidebarProjection.projects([worktree])[0],
-                imageData: projectIconData, status: status)
+                imageData: projectIconData, size: size.height, maxWidth: size.width)
         } else {
             Image(systemName: WorktreeRowIcon.symbolName(isMainCheckout: worktree.isMainCheckout, hasPR: worktree.prBadge != nil))
                 .font(.system(size: 16))
@@ -248,7 +302,7 @@ private func themedOrSecondary(_ themed: Color?) -> AnyShapeStyle {
 }
 
 /// Compact worktree heading with its name and forge reference on one line.
-/// @spec IOS-13.12: While a mobile worktree list shows a row, the application shall preserve the name’s letter case, align any PR number beside the name on the same line, and show no time.
+/// @spec IOS-13.12: While a mobile worktree list shows a row, the application shall preserve the name’s letter case, align any PR number beside the name on the same line, and show no time except the last check in Blocked.
 struct WorktreeRowContent: View {
     let worktree: WorktreePanes
     var project: SidebarProject? = nil

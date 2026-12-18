@@ -147,6 +147,9 @@ public struct WorktreeHeaderWash: Equatable {
         self.isDark = isDark
     }
 
+    /// Reuse the cached header palette when tinting a smaller surface.
+    @MainActor public var primaryColor: Color? { dominantPalette?.primary }
+
     /// The icon's chroma-weighted predominant color and analogous warm accent,
     /// ignoring white sticker outlines, dark ink strokes, and neutral margins.
     @MainActor

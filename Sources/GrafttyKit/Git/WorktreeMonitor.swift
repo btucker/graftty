@@ -48,6 +48,10 @@ public final class WorktreeMonitor: @unchecked Sendable {
         eventStreams.keys.filter { $0.hasPrefix("content:") }.count
     }
 
+    var membershipStreamCountForTesting: Int {
+        eventStreams.keys.filter { $0.hasPrefix("worktrees:") }.count
+    }
+
     /// `GIT-2.13`: false leaves `watchWorktreeContents` a no-op so owners
     /// that ignore content changes don't pay for a recursive stream per
     /// worktree.
@@ -76,15 +80,38 @@ public final class WorktreeMonitor: @unchecked Sendable {
     }
 
     public func watchWorktreeDirectory(repoPath: String) {
+        let key = "worktrees:\(repoPath)"
+        guard sources[key] == nil, eventStreams[key] == nil else { return }
         let gitWorktreesDir = "\(repoPath)/.git/worktrees"
         try? FileManager.default.createDirectory(atPath: gitWorktreesDir, withIntermediateDirectories: true)
-        let key = "worktrees:\(repoPath)"
-        guard sources[key] == nil else { return }
-        guard let source = createFileWatcher(path: gitWorktreesDir, events: [.write, .link]) else { return }
-        source.setEventHandler { [weak self] in
+        let root = CanonicalPath.canonicalize(gitWorktreesDir)
+        let changed: @Sendable () -> Void = { [weak self] in
             guard let self else { return }
             self.delegate?.worktreeMonitorDidDetectChange(self, repoPath: repoPath)
         }
+        // Git creates <id>/ before it publishes gitdir and HEAD. A parent-only
+        // notification can arrive while git worktree list still omits the row.
+        // Observe completion too, without scanning on index or reflog writes.
+        if let stream = FSEventsSubscription.make(
+            paths: [root], queue: queue, latency: 0.1,
+            shouldIgnore: { path in
+                if path == root { return false }
+                guard path.hasPrefix(root + "/") else { return true }
+                let relative = path.dropFirst(root.count + 1)
+                guard let slash = relative.firstIndex(of: "/") else { return false }
+                switch relative[slash...] {
+                case "/gitdir", "/HEAD", "/locked": return false
+                default: return true
+                }
+            },
+            onChange: changed
+        ) {
+            eventStreams[key] = stream
+            return
+        }
+        // Keep directory notifications on volumes where a stream cannot start.
+        guard let source = createFileWatcher(path: root, events: [.write, .link]) else { return }
+        source.setEventHandler(handler: changed)
         source.resume()
         sources[key] = source
     }
