@@ -13,6 +13,22 @@ enum SpawnedProcessGroup {
     static func spawn(executable: URL, args: [String], env: [String: String]?, directory: String? = nil,
                       resetsSignals: Bool = false, standardInput: Int32? = nil, standardOutput: Int32,
                       standardError: Int32?, closeDescriptors: [Int32]) throws -> pid_t {
+        try spawn(
+            executablePath: executable.path,
+            args: args,
+            env: env,
+            directory: directory,
+            resetsSignals: resetsSignals,
+            standardInput: standardInput,
+            standardOutput: standardOutput,
+            standardError: standardError,
+            closeDescriptors: closeDescriptors
+        )
+    }
+
+    static func spawn(executablePath: String, args: [String], env: [String: String]?, directory: String? = nil,
+                      resetsSignals: Bool = false, standardInput: Int32? = nil, standardOutput: Int32,
+                      standardError: Int32?, closeDescriptors: [Int32]) throws -> pid_t {
         #if os(Linux)
         var actions = posix_spawn_file_actions_t()
         #else
@@ -89,7 +105,7 @@ enum SpawnedProcessGroup {
         rc = posix_spawnattr_setflags(&attrs, Int16(flags))
         guard rc == 0 else { throw posixError(rc) }
 
-        let argvStrings = [executable.path] + args
+        let argvStrings = [executablePath] + args
         let argvCStrings = argvStrings.map { strdup($0) }
         var argvPointers: [UnsafeMutablePointer<CChar>?] = argvCStrings + [nil]
         defer { argvCStrings.forEach { free($0) } }
@@ -98,7 +114,7 @@ enum SpawnedProcessGroup {
         defer { withExtendedLifetime(environment) {} }
 
         var pid: pid_t = 0
-        rc = executable.path.withCString { path in
+        rc = executablePath.withCString { path in
             argvPointers.withUnsafeMutableBufferPointer { argvBuffer in
                 environment.pointers.withUnsafeBufferPointer { envBuffer in
                     posix_spawn(

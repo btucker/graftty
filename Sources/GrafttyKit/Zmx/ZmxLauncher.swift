@@ -25,6 +25,11 @@ public final class ZmxLauncher: Sendable {
         }
     }
 
+    /// Short TTL for `liveSessionNames()` results so back-to-back probes share
+    /// a single `zmx list --short` invocation while still reflecting external
+    /// session changes promptly.
+    public static let defaultLiveSessionCacheTTL: Duration = .milliseconds(500)
+
     /// URL to the `zmx` binary. May point to a path that does not exist;
     /// callers should consult `isAvailable` before assuming usability.
     public let executable: URL
@@ -34,9 +39,37 @@ public final class ZmxLauncher: Sendable {
     /// user-private `zmx` running in Terminal.app.
     public let zmxDir: URL
 
+    private let liveSessionCacheTTL: Duration
+    private let monotonicNow: @Sendable () -> ContinuousClock.Instant
+    private let customSessionQuery: (@Sendable () throws -> Set<String>)?
+    private let liveSessionCache = LiveSessionCache()
+
     public init(executable: URL, zmxDir: URL) {
         self.executable = executable
         self.zmxDir = zmxDir
+        self.liveSessionCacheTTL = Self.defaultLiveSessionCacheTTL
+        self.monotonicNow = { ContinuousClock.now }
+        self.customSessionQuery = nil
+    }
+
+    init(
+        executable: URL,
+        zmxDir: URL,
+        liveSessionCacheTTL: Duration = ZmxLauncher.defaultLiveSessionCacheTTL,
+        monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+        querySessions: (@Sendable () throws -> Set<String>)? = nil
+    ) {
+        self.executable = executable
+        self.zmxDir = zmxDir
+        self.liveSessionCacheTTL = liveSessionCacheTTL
+        self.monotonicNow = monotonicNow
+        self.customSessionQuery = querySessions
+    }
+
+    /// Invalidates the short-TTL `liveSessionNames()` cache and detaches any
+    /// in-flight probe so subsequent callers query fresh session state.
+    public func invalidateLiveSessionCache() {
+        liveSessionCache.invalidate()
     }
 
     /// The app's `ZMX_DIR`: `~/Library/Application Support/Graftty/zmx/`.
@@ -124,11 +157,12 @@ public final class ZmxLauncher: Sendable {
     /// around so tests and shell-based survival checks can run zmx through
     /// `sh -c`.
     public func attachCommand(sessionName: String) -> String {
+        invalidateLiveSessionCache()
         // Defensively shell-quote the session name even though sessionName(for:)
         // emits only [a-z0-9-] today — future callers may pass user-supplied
         // names, and an unquoted shell-metachar in the command string would
         // be a code-injection footgun for libghostty's spawn path.
-        "\(shellQuote(executable.path)) attach \(shellQuote(sessionName)) $SHELL"
+        return "\(shellQuote(executable.path)) attach \(shellQuote(sessionName)) $SHELL"
     }
 
     /// Argv form of the attach invocation when Graftty wants zmx to apply
@@ -141,7 +175,8 @@ public final class ZmxLauncher: Sendable {
     /// shim depends on), so bash-with-hooks must keep an explicit
     /// positional shell pointing at the launcher script. ZMX-6.6, ZMX-6.7.
     public func attachArgv(sessionName: String) -> [String] {
-        [executable.path, "attach", sessionName]
+        invalidateLiveSessionCache()
+        return [executable.path, "attach", sessionName]
     }
 
     /// Argv form of the attach invocation with an explicit user-shell
@@ -156,7 +191,8 @@ public final class ZmxLauncher: Sendable {
     /// metacharacters in the command arg, so any `$SHELL` resolution
     /// must happen on the caller side.
     public func attachArgv(sessionName: String, userShell: String) -> [String] {
-        [executable.path, "attach", sessionName, userShell]
+        invalidateLiveSessionCache()
+        return [executable.path, "attach", sessionName, userShell]
     }
 
     /// Env additions that should accompany every zmx invocation Graftty
@@ -229,6 +265,7 @@ public final class ZmxLauncher: Sendable {
     ///
     /// The caller is expected to dispatch this off the main thread.
     public func kill(sessionName: String) {
+        invalidateLiveSessionCache()
         guard isAvailable else { return }
         _ = try? ZmxRunner.capture(
             executable: executable,
@@ -236,6 +273,7 @@ public final class ZmxLauncher: Sendable {
             env: subprocessEnv(from: ProcessInfo.processInfo.environment),
             timeout: 2.0
         )
+        invalidateLiveSessionCache()
     }
 
     /// Writes raw bytes to a live zmx session without requiring an attached
@@ -271,10 +309,16 @@ public final class ZmxLauncher: Sendable {
     /// returns an empty set on parse failure or unavailability.
     public func listSessions() throws -> Set<String> {
         guard isAvailable else { return [] }
-        return try querySessionNames()
+        let generation = liveSessionCache.currentGeneration()
+        let sessions = try querySessionNames()
+        liveSessionCache.recordFresh(sessions, ifGenerationMatches: generation, at: monotonicNow())
+        return sessions
     }
 
     private func querySessionNames() throws -> Set<String> {
+        if let customSessionQuery {
+            return try customSessionQuery()
+        }
         let output = try ZmxRunner.run(
             executable: executable,
             args: ["list", "--short"],
@@ -284,9 +328,16 @@ public final class ZmxLauncher: Sendable {
         return Set(parseListOutput(output))
     }
 
-    /// A fresh listing for callers on the main actor or serving control requests.
+    /// A coalesced, short-TTL cached listing for callers on the main actor or
+    /// serving control requests. Concurrent callers share one in-flight
+    /// `zmx list --short` subprocess, and local create/kill invalidations drop
+    /// the cache immediately.
     public func liveSessionNames() async throws -> Set<String> {
-        try await ZmxRunner.offload { try self.querySessionNames() }
+        try await liveSessionCache.resolve(
+            now: monotonicNow,
+            ttl: liveSessionCacheTTL,
+            fetch: { try self.querySessionNames() }
+        )
     }
 
     public struct SessionInventory: Sendable, Equatable {
@@ -301,13 +352,16 @@ public final class ZmxLauncher: Sendable {
     /// Live session names and shell PIDs from a single `zmx list` call.
     public func listSessionInventory() throws -> SessionInventory {
         guard isAvailable else { return SessionInventory(sessions: [], pids: [:]) }
+        let generation = liveSessionCache.currentGeneration()
         let output = try ZmxRunner.run(
             executable: executable,
             args: ["list"],
             env: subprocessEnv(from: ProcessInfo.processInfo.environment),
             timeout: 2.0
         )
-        return parseSessionInventory(output)
+        let inventory = parseSessionInventory(output)
+        liveSessionCache.recordFresh(inventory.sessions, ifGenerationMatches: generation, at: monotonicNow())
+        return inventory
     }
 
     /// Live shell PIDs from `zmx list`. Current daemons expose the shell
@@ -364,5 +418,112 @@ public final class ZmxLauncher: Sendable {
     /// the quote, escapes any embedded single quotes, then reopens.
     private func shellQuote(_ s: String) -> String {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}
+
+/// Single-flight coalescing + short-TTL cache for `ZmxLauncher.liveSessionNames()`.
+private final class LiveSessionCache: @unchecked Sendable {
+    private final class Flight: @unchecked Sendable {
+        let generation: UInt64
+        var waiters: [CheckedContinuation<Set<String>, Error>] = []
+
+        init(generation: UInt64) {
+            self.generation = generation
+        }
+    }
+
+    private let lock = NSLock()
+    private var generation: UInt64 = 0
+    private var cached: (sessions: Set<String>, recordedAt: ContinuousClock.Instant)?
+    private var activeFlight: Flight?
+
+    func currentGeneration() -> UInt64 {
+        lock.withLock { generation }
+    }
+
+    func invalidate() {
+        lock.withLock {
+            generation &+= 1
+            cached = nil
+            activeFlight = nil
+        }
+    }
+
+    func recordFresh(_ sessions: Set<String>, ifGenerationMatches expectedGeneration: UInt64, at now: ContinuousClock.Instant) {
+        lock.withLock {
+            guard generation == expectedGeneration else { return }
+            cached = (sessions: sessions, recordedAt: now)
+        }
+    }
+
+    func resolve(
+        now: @escaping @Sendable () -> ContinuousClock.Instant,
+        ttl: Duration,
+        fetch: @escaping @Sendable () throws -> Set<String>
+    ) async throws -> Set<String> {
+        if let hit = cachedIfFresh(now: now(), ttl: ttl) {
+            return hit
+        }
+
+        return try await withCheckedThrowingContinuation { continuation in
+            enum Action {
+                case immediate(Set<String>)
+                case joined
+                case start(Flight)
+            }
+
+            let action: Action = lock.withLock {
+                let currentNow = now()
+                if let cached, cached.recordedAt.duration(to: currentNow) < ttl {
+                    return .immediate(cached.sessions)
+                }
+                if let flight = activeFlight {
+                    flight.waiters.append(continuation)
+                    return .joined
+                }
+                let flight = Flight(generation: generation)
+                flight.waiters.append(continuation)
+                activeFlight = flight
+                return .start(flight)
+            }
+
+            switch action {
+            case .immediate(let sessions):
+                continuation.resume(returning: sessions)
+            case .joined:
+                break
+            case .start(let flight):
+                Task.detached(priority: .utility) { [self] in
+                    let result: Result<Set<String>, Error>
+                    do {
+                        let sessions = try await ZmxRunner.offload { try fetch() }
+                        result = .success(sessions)
+                    } catch {
+                        result = .failure(error)
+                    }
+                    let waiters = self.lock.withLock { () -> [CheckedContinuation<Set<String>, Error>] in
+                        if self.activeFlight === flight {
+                            self.activeFlight = nil
+                        }
+                        if case .success(let sessions) = result, flight.generation == self.generation {
+                            self.cached = (sessions: sessions, recordedAt: now())
+                        }
+                        let current = flight.waiters
+                        flight.waiters.removeAll()
+                        return current
+                    }
+                    for waiter in waiters {
+                        waiter.resume(with: result)
+                    }
+                }
+            }
+        }
+    }
+
+    private func cachedIfFresh(now: ContinuousClock.Instant, ttl: Duration) -> Set<String>? {
+        lock.withLock {
+            guard let cached, cached.recordedAt.duration(to: now) < ttl else { return nil }
+            return cached.sessions
+        }
     }
 }
