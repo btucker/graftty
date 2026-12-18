@@ -24,8 +24,9 @@ def timestamp_for_blob(blob_sha: str) -> int:
 
 
 def normalize_repo(repo_root: Path) -> int:
+    repo_root = repo_root.resolve()
     output = subprocess.check_output(
-        ["git", "ls-tree", "-r", "-z", "HEAD"],
+        ["git", "-c", f"safe.directory={repo_root}", "ls-tree", "-r", "-z", "HEAD"],
         cwd=repo_root,
     )
     updated = 0

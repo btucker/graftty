@@ -65,6 +65,15 @@ class NormalizeGitMtimesTests(unittest.TestCase):
             self.assertEqual(a_mtime_1, int(a_mtime_1))
             self.assertEqual(int(untracked.stat().st_mtime), 1_800_000_000)
 
+            # Verify safe.directory is passed so root-in-Docker CI containers
+            # never hit git's dubious-ownership error on host-owned checkouts.
+            with mock.patch.object(
+                normalize_mtimes.subprocess, "check_output", wraps=normalize_mtimes.subprocess.check_output
+            ) as check_output:
+                normalize_mtimes.normalize_repo(root)
+            command = check_output.call_args.args[0]
+            self.assertIn(f"safe.directory={root.resolve()}", command)
+
             # Touching files to NOW and re-normalizing restores identical timestamps.
             os.utime(a, None)
             os.utime(b, None)
