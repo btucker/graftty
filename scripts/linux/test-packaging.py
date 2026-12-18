@@ -85,7 +85,7 @@ class PackagingBuildTests(unittest.TestCase):
 from pathlib import Path
 import sys
 args = sys.argv[1:]
-build = Path(args[args.index('--scratch-path') + 1]) / 'release'
+build = (Path(args[args.index('--scratch-path') + 1]) if '--scratch-path' in args else Path('.build')) / 'release'
 build.mkdir(parents=True, exist_ok=True)
 if '--show-bin-path' in args:
     print(build)
@@ -111,6 +111,8 @@ else:
 import fcntl, os, subprocess, sys
 from pathlib import Path
 cache = Path(os.environ['GRAFTTY_SWIFTPM_SHARED_DIR'])
+if os.environ['CI'] == 'true':
+    os.execv({native_install!r}, sys.argv)
 with open(cache / 'build.lock', 'a') as lock:
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -141,6 +143,18 @@ sys.exit(subprocess.call([{native_install!r}] + sys.argv[1:]))
         prepared = (self.repo / "deps.log").read_text().splitlines()
         self.assertIn("prepare ssh", prepared)
         self.assertIn("prepare tailcat", prepared)
+
+    def test_ci_packages_the_tested_zmx_without_rebuilding(self):
+        zmx = self.repo / "tested zmx"
+        zmx.write_text("#!/bin/sh\n# tested by CI\nexit 0\n")
+        zmx.chmod(0o755)
+        (self.repo / "scripts/linux/build-zmx.sh").write_text("#!/bin/sh\nexit 42\n")
+        result = subprocess.run(["bash", str(self.repo / "scripts/linux/package.sh"), "test"],
+                                env={**self.env, "CI": "true", "GRAFTTY_LINUX_ZMX": str(zmx)},
+                                text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with tarfile.open(self.repo / "dist/graftty-linux-test-x86_64.tar.gz") as bundle:
+            self.assertEqual(bundle.extractfile("./bin/zmx").read(), zmx.read_bytes())
 
     def test_legacy_launcher_runs_the_runner(self):
         result = subprocess.run(["bash", str(self.repo / "scripts/linux/package.sh"), "test"],

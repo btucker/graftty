@@ -206,6 +206,105 @@ struct RemoteMacsSidebarTests {
         #expect(!RemoteWorktreeReorderPolicy.allows(role, editableProjectIDs: [], query: ""))
     }
 
+    @Test("RemoteMacsSection single-row and pinned-tile renders use static drop types and avoid eager drag previews")
+    func remoteSingleRowAndTileRenderWithoutEagerDragPreviews() async throws {
+        let directory = try tempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = RemoteMacStore(storeURL: directory.appendingPathComponent("remotes.json"))
+        let remote = try makeRemoteMac(label: "Studio Mac")
+        try store.add(remote)
+        let model = RemoteMacsModel(store: store)
+        await model.loadSavedRemotes()
+        let project = SidebarProject(
+            id: "\(remote.id.value):repo",
+            repositoryID: "repo",
+            name: "graftty",
+            owner: .init(deviceID: remote.id, deviceLabel: remote.label, relayDepth: 0),
+            supportsWorktreeEditing: true
+        )
+        let row = WorktreePanes(
+            path: "/repo/.worktrees/feature",
+            displayName: "feature",
+            repoDisplayName: "graftty",
+            repositoryID: "repo",
+            displayBranch: "feature",
+            state: .running,
+            isMainCheckout: false,
+            prBadge: nil,
+            stats: nil,
+            attentionText: nil,
+            layout: .leaf(sessionName: "s1", title: "agent", attentionText: nil, isBusy: true, attentionSource: nil),
+            origin: .init(deviceID: remote.id, deviceLabel: remote.label, relayDepth: 0),
+            sidebar: .init(id: "wt-1", projectID: project.id, isPinned: true)
+        )
+        let view = VStack(spacing: 4) {
+            RemoteMacsSection(
+                model: model,
+                expansion: .constant(.init()),
+                selectedRemoteIdentity: nil,
+                theme: .fallback,
+                onSelectRemoteMac: { _ in },
+                onAddRemoteMac: {},
+                editableProjectIDs: [project.id],
+                projects: [project],
+                projectsByID: [project.id: project],
+                singleRow: .init(
+                    worktree: row,
+                    remoteMac: remote,
+                    displayName: "feature",
+                    hostLabel: remote.label,
+                    isCached: false,
+                    isTile: false,
+                    projectID: project.id,
+                    rowID: MergedWorktreeList.identity(row),
+                    onOpen: {},
+                    onOpenPane: { _ in },
+                    onDrop: { _, _ in false },
+                    onUnpinDrop: { _ in false }
+                )
+            )
+            RemoteMacsSection(
+                model: model,
+                expansion: .constant(.init()),
+                selectedRemoteIdentity: nil,
+                theme: .fallback,
+                onSelectRemoteMac: { _ in },
+                onAddRemoteMac: {},
+                editableProjectIDs: [project.id],
+                projects: [project],
+                projectsByID: [project.id: project],
+                singleRow: .init(
+                    worktree: row,
+                    remoteMac: remote,
+                    displayName: "feature",
+                    hostLabel: remote.label,
+                    isCached: false,
+                    isTile: true,
+                    tileWord: "feature",
+                    projectID: project.id,
+                    rowID: MergedWorktreeList.identity(row),
+                    onOpen: {},
+                    onOpenPane: { _ in },
+                    onDrop: { _, _ in false }
+                )
+            )
+        }
+        let hosting = NSHostingView(rootView: view)
+        let window = UnanimatedTestWindow(contentRect: NSRect(x: -10000, y: -10000, width: 260, height: 220),
+                                          styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = hosting
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        try await Task.sleep(for: .milliseconds(100))
+        hosting.layoutSubtreeIfNeeded()
+
+        func findDragSources(_ view: NSView) -> [RemoteWorktreeDragSourceView] {
+            if let source = view as? RemoteWorktreeDragSourceView { return [source] }
+            return view.subviews.flatMap(findDragSources)
+        }
+        #expect(findDragSources(hosting).count == 2)
+    }
+
     @Test("empty sidebar projection still exposes Add Remote Mac")
     func emptyProjectionShowsAddRemoteMacAction() throws {
         let projection = RemoteMacsSidebarProjection.make(

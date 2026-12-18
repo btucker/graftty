@@ -134,6 +134,43 @@ struct ProjectWorktreeColumnTests {
         #expect((blank?.frame.height ?? 0) < 1, "Expected empty space height to be 0 when rows overflow, got \(blank?.frame.height ?? -1)")
     }
 
+    @Test("@spec PERF-1.84: While ProjectWorktreeColumn displays more rows than fit in its scroll viewport, the application shall virtualize off-screen rows via LazyVStack rather than materializing every row, while preserving empty-space double-click and right-click behavior below short lists.")
+    func overflowingRowsVirtualizeOffscreenViews() async throws {
+        final class Counter {
+            var evaluatedIndices: Set<Int> = []
+            var bodyEvaluations = 0
+        }
+        let counter = Counter()
+        let column = ProjectWorktreeColumn {
+            ForEach(0..<100, id: \.self) { index in
+                BodyCountingRow(index: index) { evaluated in
+                    counter.evaluatedIndices.insert(evaluated)
+                    counter.bodyEvaluations += 1
+                }
+            }
+        }
+
+        let hosting = NSHostingView(rootView: column)
+        let window = UnanimatedTestWindow(
+            contentRect: NSRect(x: -10000, y: -10000, width: 240, height: 200),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = hosting
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        try await Task.sleep(for: .milliseconds(150))
+        hosting.layoutSubtreeIfNeeded()
+
+        #expect(!counter.evaluatedIndices.isEmpty, "Expected visible rows to evaluate")
+        #expect(counter.evaluatedIndices.count < 40, "Expected LazyVStack virtualization to skip off-screen rows, evaluated \(counter.evaluatedIndices.count)/100")
+        #expect(!counter.evaluatedIndices.contains(99), "Expected far off-screen row 99 to remain unmaterialized")
+        let blank = findEmptySpace(in: hosting)
+        #expect((blank?.frame.height ?? 0) < 1, "Expected empty space height to stay 0 when rows overflow")
+    }
+
     @Test("@spec LAYOUT-2.115: While the sidebar displays Pinned Agents, the application shall place that section below search and above temporary worktrees, including remote projects.", arguments: [false, true])
     func pinnedRowsPrecedeTemporaryRows(collapsed: Bool) async throws {
         let projectID = UUID().uuidString
@@ -214,4 +251,15 @@ private final class PinnedHeaderMarkerView: NSView {}
 private struct PinnedHeaderMarker: NSViewRepresentable {
     func makeNSView(context: Context) -> PinnedHeaderMarkerView { PinnedHeaderMarkerView() }
     func updateNSView(_ view: PinnedHeaderMarkerView, context: Context) {}
+}
+
+private struct BodyCountingRow: View {
+    let index: Int
+    let record: (Int) -> Void
+
+    var body: some View {
+        let _ = record(index)
+        Text("Row \(index)")
+            .frame(maxWidth: .infinity, minHeight: 40, maxHeight: 40, alignment: .leading)
+    }
 }
