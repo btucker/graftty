@@ -10,6 +10,139 @@ import UIKit
 @Suite("Mobile worktree reports")
 @MainActor
 struct MobileAttentionPaneTests {
+    private func waitingRow(failed: Bool, merged: Bool = false) -> WorktreePanes {
+        var watch = WorktreeBlocker(reason: "Waiting for the Linux matrix", interval: 300, now: .now)
+        watch.lastChecked = Date().addingTimeInterval(-180)
+        watch.result = "4 of 6 jobs passed"
+        watch.failure = failed ? "Forge unavailable" : nil
+        var metadata = SidebarWorktreeMetadata(id: "ci", projectID: "project", emoji: "🛰️")
+        metadata.queue = .blocked(watch)
+        return WorktreePanes(path: "/repo/ci", displayName: "ci-watch", repoDisplayName: "graftty",
+            displayBranch: "ci", state: .running, isMainCheckout: false,
+            prBadge: merged ? .init(number: 1234, state: .merged, checks: .success,
+                url: URL(string: "https://github.com/btucker/graftty/pull/1234")!) : nil,
+            stats: nil, attentionText: nil, layout: nil, sidebar: metadata,
+            agents: failed ? [.init(id: "review", name: "Review", provider: "codex", status: "failed", sessionName: nil)] : nil)
+    }
+
+    @Test("@spec IOS-13.45: While a Blocked row shows a wait and a distinct check result at the default text size without extra controls, the application shall fit it in 72 points on both iPad and iPhone.", arguments: [true, false])
+    func passiveWaitStaysCompact(sidebar: Bool) {
+        let row = waitingRow(failed: false)
+        let card = WorktreeBlock(worktree: row, theme: nil, isActive: false, isOpening: false,
+            isSidebar: sidebar, context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {})
+            .dynamicTypeSize(.large)
+        let size = UIHostingController(rootView: card).sizeThatFits(in: CGSize(width: sidebar ? 210 : 360, height: 240))
+        #expect(size.height <= 72)
+    }
+
+    @Test("@spec IOS-13.41: While a mobile worktree is blocked, the application shall show the last verified check beside the heading or beneath it on narrow screens, the waiting condition across the card below it, and any check failure or latest result on a separate line.", arguments: [true, false])
+    func blockedCardUsesTheWholeWidth(sidebar: Bool) async throws {
+        let row = waitingRow(failed: sidebar, merged: sidebar)
+        let width: CGFloat = sidebar ? 210 : 360
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 180))
+        let host = UIHostingController(rootView: WorktreeBlock(worktree: row, theme: nil, isActive: false,
+            isOpening: false, isSidebar: sidebar, context: SidebarWorktreeContext(worktree: row),
+            onSelect: {}, onReport: {}, onRemove: {}).frame(width: width)
+            .accessibilityElement(children: .contain).environment(\.accessibilityEnabled, true))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        var frames: [String: CGRect] = [:]
+        let result = sidebar ? "Check failed · Forge unavailable" : "4 of 6 jobs passed"
+        for _ in 0..<100 {
+            host.view.layoutIfNeeded()
+            for object in accessibilityObjects(in: host.view) {
+                if let label = object.accessibilityLabel { frames[label] = object.accessibilityFrame }
+            }
+            if frames[result] != nil && frames[row.displayName] != nil { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let name = try #require(frames[row.displayName])
+        let age = try #require(frames["Last checked 3m ago"])
+        let reason = try #require(frames["Waiting for the Linux matrix"])
+        let echo = try #require(frames[result])
+        if sidebar {
+            #expect(frames.keys.contains { $0.contains("Review · Failed") })
+            #expect(name.width > 30)
+            #expect(age.minY >= name.maxY - 1)
+        } else {
+            #expect(age.minX >= name.maxX - 1)
+            #expect(abs(age.midY - name.midY) < 5)
+        }
+        #expect(reason.minX < name.minX - 30)
+        #expect(reason.minY >= name.maxY - 1)
+        #expect(echo.minY >= reason.maxY - 1)
+    }
+
+    @Test("@spec IOS-13.42: When a search matches a blocked worktree’s condition or latest check message, the application shall include that worktree in the results.")
+    func searchesBlockedRows() {
+        let normal = SidebarWorktreeContext(worktree: waitingRow(failed: false))
+        #expect(normal.matches(query: "linux MATRIX"))
+        #expect(normal.matches(query: "6 jobs"))
+        #expect(!normal.matches(query: "unavailable"))
+        let failed = SidebarWorktreeContext(worktree: waitingRow(failed: true))
+        #expect(failed.matches(query: "Forge unavailable"))
+    }
+
+    @Test("@spec IOS-13.38: While a mobile worktree needs attention, the application shall place large artwork at the trailing edge of an icon-tinted card and keep the name and summary on the leading side.", arguments: [true, false])
+    func attentionArtworkTrailsTheText(sidebar: Bool) throws {
+        let bounds = try drawingBounds(attention: true, sidebar: sidebar)
+        #expect(bounds.minX > 180)
+        #expect(bounds.width >= 90)
+        #expect(bounds.height >= 65)
+    }
+
+    @Test("@spec IOS-13.39: While a mobile worktree appears in Recent, the application shall show its drawing at full opacity to the left of its name, sized to 42 by 28 points in the iPad sidebar and 46 by 31 points in the phone list.", arguments: [true, false])
+    func recentArtworkIsCompactAndOpaque(sidebar: Bool) throws {
+        let bounds = try drawingBounds(attention: false, sidebar: sidebar)
+        #expect(bounds.minX < 16)
+        #expect(abs(bounds.width - (sidebar ? 42 : 46)) <= 1)
+        #expect(abs(bounds.height - (sidebar ? 28 : 31)) <= 1)
+    }
+
+    @Test("In the narrowest split the drawing leaves two thirds of the card for text")
+    func narrowSplitReservesSpaceForText() throws {
+        let bounds = try drawingBounds(attention: true, sidebar: true, width: 210)
+        #expect(bounds.minX >= 140)
+        #expect(bounds.width >= 60)
+    }
+
+    // A saturated marker distinguishes the drawing from its translucent wash.
+    private func drawingBounds(attention: Bool, sidebar: Bool, width: CGFloat = 320) throws -> CGRect {
+        let marker = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 64)).pngData { ctx in
+            UIColor.magenta.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 96, height: 64))
+        }
+        var metadata = SidebarWorktreeMetadata(id: "demo", projectID: "project",
+            unseenAgentStop: attention ? worktree().sidebar?.unseenAgentStop : nil)
+        metadata.drawingRevision = "magenta"
+        let row = WorktreePanes(path: "/demo", displayName: "demo", repoDisplayName: "App",
+            displayBranch: "demo", state: .running, isMainCheckout: false, prBadge: nil, stats: nil,
+            attentionText: nil, layout: nil, sidebar: metadata)
+        let renderer = ImageRenderer(content: WorktreeBlock(worktree: row, projectIconData: marker,
+            theme: nil, isActive: false, isOpening: false, isSidebar: sidebar,
+            context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {})
+            .frame(width: width).background(.black).environment(\.colorScheme, .dark))
+        renderer.scale = 1
+        let image = try #require(renderer.cgImage)
+        let pixels = try #require(CGContext(data: nil, width: image.width, height: image.height,
+            bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        pixels.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let bytes = try #require(pixels.data).assumingMemoryBound(to: UInt8.self)
+        var bounds = CGRect.null
+        for y in 0..<image.height {
+            for x in 0..<image.width {
+                let i = y * pixels.bytesPerRow + x * 4
+                if bytes[i] > 240 && bytes[i + 1] < 15 && bytes[i + 2] > 240 {
+                    bounds = bounds.union(CGRect(x: x, y: y, width: 1, height: 1))
+                }
+            }
+        }
+        try #require(!bounds.isNull)
+        return bounds
+    }
+
     /// Pins mobile's per-platform parameters to the shared sidebar row views
     /// (the Mac's are pinned in PaneTitleRowPortsTests).
     @Test("Mobile divergence ahead colour is the 45% sidebar secondary text, or system secondary without a theme")
@@ -18,7 +151,7 @@ struct MobileAttentionPaneTests {
         #expect(DivergenceGutter.aheadColor(nil) == .secondary)
     }
 
-    @Test("@spec IOS-13.11: While a worktree is open on mobile, the application shall show how far it is ahead of and behind its base there, rather than on its list row.")
+    @Test("@spec IOS-13.11: While a worktree is open on mobile, the application shall show how far it is ahead of and behind its base in the workspace.")
     func openWorktreeCarriesDivergence() {
         func worktree(_ stats: WorktreeWireStats?) -> WorktreePanes {
             WorktreePanes(path: "/w", displayName: "w", repoDisplayName: "r", displayBranch: "w", state: .running, isMainCheckout: false,
@@ -96,7 +229,7 @@ struct MobileAttentionPaneTests {
                 attentionText: nil, layout: nil)
             let hosted = UIHostingController(rootView: WorktreeBlock(worktree: row,
                 theme: nil, isActive: false, isOpening: false,
-                projectColumn: true, context: SidebarWorktreeContext(worktree: row),
+                context: SidebarWorktreeContext(worktree: row),
                 onSelect: {}, onReport: {}))
             return hosted.sizeThatFits(in: CGSize(width: width, height: 600))
         }
@@ -155,7 +288,7 @@ struct MobileAttentionPaneTests {
             stats: nil, attentionText: nil, layout: nil)
         func height(onRemove: (() -> Void)?) -> CGFloat {
             UIHostingController(rootView: WorktreeBlock(worktree: row, theme: nil, isActive: false, isOpening: false,
-                projectColumn: true, context: SidebarWorktreeContext(worktree: row), onSelect: {}, eyebrow: "graftty",
+                context: SidebarWorktreeContext(worktree: row), onSelect: {}, eyebrow: "graftty",
                 onReport: {}, onRemove: onRemove)).sizeThatFits(in: CGSize(width: 390, height: 600)).height
         }
         #expect(height(onRemove: {}) == height(onRemove: nil))
@@ -170,7 +303,7 @@ struct MobileAttentionPaneTests {
             stats: nil, attentionText: nil, layout: nil)
         let width = 390
         let renderer = ImageRenderer(content: WorktreeBlock(worktree: row, theme: nil, isActive: false, isOpening: false,
-            projectColumn: true, context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {}, onRemove: {})
+            context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {}, onRemove: {})
             .frame(width: CGFloat(width)).background(Color.white).environment(\.colorScheme, .light))
         renderer.scale = 1
         let image = try #require(renderer.cgImage)
@@ -194,7 +327,7 @@ struct MobileAttentionPaneTests {
             prBadge: nil, stats: nil, attentionText: nil, layout: nil)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
         window.rootViewController = UIHostingController(rootView: WorktreeBlock(worktree: row, theme: nil, isActive: false, isOpening: false,
-            projectColumn: true, context: SidebarWorktreeContext(worktree: row), onSelect: {}, eyebrow: "selkie · mini", onReport: {})
+            context: SidebarWorktreeContext(worktree: row), onSelect: {}, eyebrow: "selkie · mini", onReport: {})
             .frame(width: 320).accessibilityElement(children: .contain).environment(\.accessibilityEnabled, true))
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
@@ -214,7 +347,7 @@ struct MobileAttentionPaneTests {
         #expect(eyebrow.width > 40)
     }
 
-    @Test("@spec IOS-13.12: While a mobile worktree list shows a row, the application shall preserve the name’s letter case, align any PR number beside the name on the same line, and show no time.",
+    @Test("@spec IOS-13.12: While a mobile worktree list shows a row, the application shall preserve the name’s letter case, align any PR number beside the name on the same line, and show no time except the last check in Blocked.",
           arguments: [PRInfo.Checks.success, .pending])
     func rowShowsItsNameThenItsPRAndNoTime(checks: PRInfo.Checks) async throws {
         let time = Date().addingTimeInterval(-300)
@@ -249,14 +382,15 @@ struct MobileAttentionPaneTests {
     }
 
     /// IOS-13.8: an ask card states its time, and with no known time shows none.
-    @Test func askCardShowsItsTimeOnlyWhenKnown() async throws {
+    @Test("@spec IOS-13.43: While All Projects shows a question in Needs you, the application shall include the worktree heading and question alongside its artwork, retaining the age, catch-up, Explain more and Open controls.")
+    func askCardShowsItsTimeOnlyWhenKnown() async throws {
         let asked = worktree()
         let context = SidebarNavigationState(prefix: "mobile-ask-time.\(UUID())").worktreeContext(asked)
         let card = try #require(AttentionAskCard(context: context))
         let row = try #require(MergedWorktreeList.build(rows: [asked], availability: { _ in .reachable },
                                                         projectIsOnSeveralHosts: false).temporary.first)
         func labels(time: Date?) async throws -> [String] {
-            let deck = MobileAskDeck(entries: [.init(row: row, context: context, card: card, source: "graftty · push", time: time)],
+            let deck = MobileAskDeck(entries: [.init(row: row, context: context, card: card, source: "graftty", time: time)],
                                      onExplain: { _ in }, onOpen: { _, _ in }, onDismiss: { _ in })
             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
             window.rootViewController = UIHostingController(rootView: deck.frame(width: 390)
@@ -273,6 +407,9 @@ struct MobileAttentionPaneTests {
             return labels
         }
         let timed = try await labels(time: Date().addingTimeInterval(-300))
+        #expect(timed.contains(asked.displayName))
+        #expect(timed.contains("Explain more"))
+        #expect(timed.contains("Open"))
         #expect(timed.contains { $0.contains(card.question) })
         #expect(timed.contains { $0.contains("5m") })
         let timeless = try await labels(time: nil)

@@ -57,7 +57,8 @@ private struct WorktreeBlockClickColumn: View {
                 let menu = NSMenu()
                 menu.addItem(withTitle: worktree.path, action: nil, keyEquivalent: "")
                 return menu
-            }
+            },
+            needsAttention: worktree.unseenAgentStop != nil
         ) {
             WorktreeRow(entry: worktree, isActive: isActive, displayName: worktree.branch,
                         isMainCheckout: worktree.path == repo.path, theme: .fallback,
@@ -76,7 +77,7 @@ private struct WorktreeBlockClickColumn: View {
                     owner: .init(deviceID: .init(value: "test"), deviceLabel: "Test", relayDepth: 0),
                     displayName: worktree.branch, titles: [:], liveness: [:], prBadge: nil)
                 let context = SidebarWorktreeContext(worktree: row)
-                SidebarWorktreeStatusTarget(status: SidebarRowStatus.resolve(context: context, worktree: row, isCached: false), secondary: .secondary) {
+                SidebarWorktreeStatusTarget(status: SidebarRowStatus.resolve(context: context, worktree: row, isCached: false), secondary: .secondary, onCard: true) {
                     if let slot = stop.paneSlotID.flatMap({ id in paneLeaves.first { $0.id.uuidString == id } }) {
                         harness.paneSelections.append(slot)
                     } else {
@@ -393,7 +394,7 @@ private final class IdentityFrames {
 
 @MainActor
 struct WorktreeBlockAgentLogoTests {
-    @Test("@spec LAYOUT-2.264: While a worktree in the Mac sidebar has a drawing colour, the application shall fill the agent logos beneath its icon with that drawing's primary colour and draw the logos in white, and shall keep the neutral fill for a worktree with no drawing colour.")
+    @Test("@spec LAYOUT-2.264: While a worktree in the Mac sidebar has a drawing colour, the application shall fill the agent logos in its sidebar row with that drawing's primary colour and draw the logos in white, and shall keep the neutral fill for a worktree with no drawing colour.")
     func logosTakeTheWorktreesPrimaryColour() {
         #expect(WorktreeAgentLogoTint.color(hue: nil) == nil)
         let primary = WorktreeDrawingRenderer.primary(hue: 250)
@@ -410,21 +411,22 @@ struct WorktreeBlockAgentLogoTests {
         #expect(WorktreeAgentLogoTint.hue(for: worktree) == nil, "The user's emoji replaces the drawing")
     }
 
-    @Test("@spec LAYOUT-2.256: When the user clicks an agent's logo beneath a Mac worktree row's icon, the application shall deliver the click to that logo, so the agent goes on stage, rather than to the row, which only selects the worktree.")
+    @Test("@spec LAYOUT-2.256: When the user clicks an agent's logo in a Mac worktree row, the application shall deliver the click to that logo, so the agent goes on stage, rather than to the row, which only selects the worktree.")
     func logoClicksReachTheLogo() async throws {
         _ = NSApplication.shared
         let frames = IdentityFrames()
         let status = AgentTileStatus(needsInput: false, isBusy: false, isCompleted: false, isCached: false,
                                      question: nil, result: nil, statusLabel: "Running")
-        let logos = ["lead", "review"].map { AgentLogo(id: $0, session: $0, provider: "claude", title: $0, status: status) }
+        let logos = ["lead", "review", "lint", "build", "docs"].map { AgentLogo(id: $0, session: $0, provider: "claude", title: $0, status: status) }
         let worktree = WorktreeEntry(path: "/repo/feature", branch: "feature")
         let repo = RepoEntry(path: "/repo", displayName: "repo", worktrees: [WorktreeEntry(path: "/repo", branch: "main"), worktree])
         let block = WorktreeBlock(worktree: worktree, repoID: repo.id, isActive: false, theme: .fallback,
             appState: .constant(AppState(repos: [repo])), reorderingEnabled: true, onSelect: {},
             menu: { _ in NSMenu() }, logos: logos) {
-            Color.gray.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.byPath[worktree.path] = $0 }
+            Color.gray
         } heading: {
             Text("feature").frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.byPath[worktree.path] = $0 }
         } status: {
             EmptyView()
         }
@@ -437,9 +439,9 @@ struct WorktreeBlockAgentLogoTests {
         defer { window.close() }
         try await Task.sleep(for: .milliseconds(150))
         host.layoutSubtreeIfNeeded()
-        let identity = try #require(frames.byPath[worktree.path])
-        // The stack sits centred under the 60 by 40 identity slot, 4 points below it, 18 points tall.
-        let windowPoint = host.convert(CGPoint(x: identity.midX, y: identity.maxY + 4 + 9), to: nil)
+        let heading = try #require(frames.byPath[worktree.path])
+        // The first logo sits in the footer aligned with the worktree name.
+        let windowPoint = host.convert(CGPoint(x: heading.minX + 9, y: heading.maxY + 1 + 9), to: nil)
         let down = try NSEvent.syntheticClick(.leftMouseDown, at: windowPoint, in: window)
         func find(_ view: NSView) -> [WorktreeDragSourceView] {
             ((view as? WorktreeDragSourceView).map { [$0] } ?? []) + view.subviews.flatMap(find)
@@ -468,7 +470,8 @@ struct WorktreeBlockIdentityMenuTests {
         // As in production: the main checkout's project icon has no menu, a linked
         // worktree's emoji has its own.
         func block(_ path: String, identityMenu: String?) -> some View {
-            let worktree = WorktreeEntry(path: path, branch: path)
+            var worktree = WorktreeEntry(path: path, branch: path)
+            if path == "/repo/ci" { worktree.queue = .blocked(.init(reason: "Waiting for CI", interval: nil, now: .now)) }
             return WorktreeBlock(worktree: worktree, repoID: UUID(), isActive: false, theme: .fallback,
                 appState: .constant(AppState()), reorderingEnabled: false, onSelect: {},
                 menu: { _ in Self.menu(path) }) {
@@ -484,6 +487,7 @@ struct WorktreeBlockIdentityMenuTests {
         let host = NSHostingView(rootView: VStack(spacing: 3) {
             block("/repo", identityMenu: nil)
             block("/repo/feature", identityMenu: "emoji")
+            block("/repo/ci", identityMenu: "emoji")
         }.padding(10).frame(width: 300))
         let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: host.fittingSize),
             styleMask: .borderless, backing: .buffered, defer: false)
@@ -502,5 +506,10 @@ struct WorktreeBlockIdentityMenuTests {
         }
         #expect(try menuTitles(at: "/repo") == ["/repo"])
         #expect(try menuTitles(at: "/repo/feature") == ["emoji"])
+        #expect(try menuTitles(at: "/repo/ci") == ["emoji"])
+        let icon = try #require(frames.byPath["/repo/ci"])
+        let pill = host.convert(CGPoint(x: host.bounds.maxX - 50, y: icon.midY), to: nil)
+        let menu = try #require(RightClickMenuHostView.innermostHost(at: pill, in: root))
+        #expect(menu.build?(menu).items.first?.title == "/repo/ci")
     }
 }

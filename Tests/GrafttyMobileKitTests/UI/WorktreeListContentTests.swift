@@ -34,7 +34,7 @@ struct WorktreeListContentTests {
         var railScrollView: UIScrollView?
         func findRail(in view: UIView) -> UIScrollView? {
             if let scroll = view as? UIScrollView,
-               scroll.bounds.width == (collapsed ? 64 : 196) { return scroll }
+               scroll.bounds.width == (collapsed ? 48 : 196) { return scroll }
             return view.subviews.lazy.compactMap { findRail(in: $0) }.first
         }
         // Loading and SwiftUI mounting are asynchronous. Wait for the rail,
@@ -285,13 +285,29 @@ struct WorktreeListContentTests {
         ]
         let window = try hostProjects(rows)
         defer { window.isHidden = true }
-        try await waitUntilRendered(window, ["Needs you · 2", "Which branch?", "Show 1 update"])
+        try await waitUntilRendered(window, ["Needs you · 2", "Needs your input: Which branch?", "Show 1 update"])
         let objects = renderedObjects(in: window)
         #expect(!objects.keys.contains { $0.hasPrefix("Waiting on you") })
         #expect(objects["Ready to review"] == nil)
         let updates = try #require(objects["Show 1 update"])
         try #require(updates.accessibilityActivate())
         try await waitUntilRendered(window, ["Ready to review"])
+    }
+
+    @Test("@spec IOS-13.44: When the user chooses Show report on an All Projects question, the application shall present that worktree’s report.")
+    func opensReportOnQuestionCard() async throws {
+        let row = activityWorktree("asking", layout: .leaf(sessionName: "ask", title: "Agent",
+            attentionText: "Which branch?", isBusy: false, attentionSource: .agentStop))
+        let window = try hostProjects([row])
+        defer { window.isHidden = true }
+        try await waitUntilRendered(window, ["asking"])
+        let heading = try #require(renderedObjects(in: window)["asking"])
+        let action = try #require(heading.accessibilityCustomActions?.first { $0.name == "Show report" })
+        try #require(action.actionHandler?(action) == true)
+        for _ in 0..<100 where window.rootViewController?.presentedViewController == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(window.rootViewController?.presentedViewController != nil)
     }
 
     @Test("@spec IOS-13.24: While agents are working across projects on iPhone, the application shall list them in a Working section above All projects, including agents in pinned worktrees and multiple working agents in one worktree.", .timeLimit(.minutes(1)))
@@ -329,7 +345,7 @@ struct WorktreeListContentTests {
             stop: stop, paneIDs: ["build": "build-slot"])
         let window = try hostProjects([row])
         defer { window.isHidden = true }
-        try await waitUntilRendered(window, ["Ship it?", "Working · 1", "Test agent"])
+        try await waitUntilRendered(window, ["Needs your input: Ship it?", "Working · 1", "Test agent"])
         #expect(renderedObjects(in: window)["Build agent"] == nil)
     }
 
@@ -636,7 +652,7 @@ struct WorktreeListContentTests {
         #expect(navigation.query == "first")
     }
 
-    @Test("@spec IOS-13.13: While a mobile worktree list is shown, the application shall offer Edit from a More menu, replace that menu with Done while editing, and reveal search when the list is pulled down.", .timeLimit(.minutes(1)))
+    @Test("@spec IOS-13.13: While a mobile worktree list is shown, the application shall offer Edit from a More menu, replace that menu with Done while editing, and provide pull-down search in the combined list and a compact search button in the project toolbar on iOS 26 or later.", .timeLimit(.minutes(1)))
     func listOffersMoreAndSearch() async throws {
         let suite = "worktree-list-options-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -663,10 +679,12 @@ struct WorktreeListContentTests {
     }
 
     @Test("""
-@spec IPAD-1.19: While rendering iPad sidebar worktree rows, the application shall use a tight trailing inset so a row's trailing content sits near the sidebar edge.
+@spec IPAD-1.19: While the iPad sidebar shows worktree rows, the application shall align both edges of the Needs you and Blocked cards with the pinned tray, leaving six points on each side.
 """)
-    func tightTrailingInset() {
-        #expect(WorktreeListContent.iPadRowTrailingInset <= 4)
+    func cardInsetsMatchThePinnedTray() {
+        let tray = SidebarWorktreeListStyle.projectRowInsets
+        #expect(tray.leading == 6)
+        #expect(tray.trailing == tray.leading)
     }
 
     @Test("""

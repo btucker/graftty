@@ -629,7 +629,7 @@ final class SidebarDeleteMenuNativeTests: XCTestCase {
     }
 }
 
-private final class SyntheticWorktreeDraggingInfo: NSObject, NSDraggingInfo {
+final class SyntheticWorktreeDraggingInfo: NSObject, NSDraggingInfo {
     let draggingDestinationWindow: NSWindow?
     let draggingSourceOperationMask: NSDragOperation
     let draggingLocation: NSPoint
@@ -637,13 +637,14 @@ private final class SyntheticWorktreeDraggingInfo: NSObject, NSDraggingInfo {
     let draggedImage: NSImage? = nil
     let draggingPasteboard: NSPasteboard
     let draggingSequenceNumber: Int = 1
-    let draggingSource: Any? = nil
+    let draggingSource: Any?
     var draggingFormation: NSDraggingFormation = .default
     var animatesToDestination: Bool = false
     var numberOfValidItemsForDrop: Int = 1
     let springLoadingHighlight: NSSpringLoadingHighlight = .none
 
-    init(window: NSWindow, location: NSPoint, pasteboard: NSPasteboard, sourceOperationMask: NSDragOperation) {
+    init(window: NSWindow, location: NSPoint, pasteboard: NSPasteboard, sourceOperationMask: NSDragOperation, source: Any? = nil) {
+        self.draggingSource = source
         self.draggingDestinationWindow = window
         self.draggingLocation = location
         self.draggedImageLocation = location

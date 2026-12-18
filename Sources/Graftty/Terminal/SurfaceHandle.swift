@@ -1242,6 +1242,7 @@ final class SurfaceNSView: NSView {
     /// sequences directly to the session; zmx-backed native panes need the
     /// same path.
     var hostManagedInputWriter: ((Data) -> Void)?
+    var terminalHostID: RemoteDeviceID?
     var remoteImagePaste: (() -> Bool)?
     private var imagePasteKeyCode: UInt16?
 
@@ -1288,7 +1289,8 @@ final class SurfaceNSView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes([.fileURL, WorktreeReferenceDragView.marker]
+            + WorktreeDragPasteboardWriter.pasteboardTypes + RemoteWorktreeDragPasteboardWriter.pasteboardTypes)
     }
 
     /// When this surface view joins a window (app launch, worktree switch,
@@ -2027,16 +2029,24 @@ final class SurfaceNSView: NSView {
         acceptsCompositionCallbacks = window?.firstResponder === self
     }
 
-    // MARK: - File drop (TERM-10.1)
+    // MARK: - File and worktree drops
 
     /// `.urlReadingFileURLsOnly` filters Safari/web link drags out so we
     /// never type `https://…` into the shell on a tab drop.
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        !isReadonly && !fileURLs(from: sender).isEmpty ? .copy : []
+        if let source = sender.draggingSource as? WorktreeReferenceDragView {
+            guard !isReadonly, surface != nil, !hasMarkedText(), source.draggedReference != nil else { return [] }
+            return .copy
+        }
+        return !isReadonly && !fileURLs(from: sender).isEmpty ? .copy : []
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard !isReadonly else { return false }
+        if let source = sender.draggingSource as? WorktreeReferenceDragView {
+            guard let reference = source.draggedReference else { return false }
+            return insertWorktreeDrop(reference)
+        }
         let urls = fileURLs(from: sender)
         guard !urls.isEmpty,
               let terminalID,

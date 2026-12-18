@@ -61,9 +61,7 @@ struct WorktreeRow: View {
     enum TrailingItem: Hashable { case removeButton, divergence }
 
     /// @spec DIVERGE-1.1
-    /// The name line ends with the PR/MR badge, and the divergence sits
-    /// right-aligned on the status line beneath it. A merged worktree's
-    /// remove button takes the divergence's place, on the name line.
+    /// While a Mac sidebar row shows divergence, the application shall keep it on the status line or below the summary in Needs you and replace it with a heading removal button for a removable merged worktree.
     static func trailingItems(canRemove: Bool) -> (nameLine: [TrailingItem], statusLine: [TrailingItem]) {
         canRemove ? ([.removeButton], []) : ([], [.divergence])
     }
@@ -150,7 +148,6 @@ struct WorktreeRowIdentitySlot: View {
     let isMainCheckout: Bool
     let theme: GhosttyTheme
     let prBadge: PRBadge?
-    let status: SidebarRowStatus
     var project: SidebarProject? = nil
     var projectIconData: Data? = nil
     /// The rendered agent drawing, shown in place of the emoji (LAYOUT-2.202).
@@ -163,6 +160,12 @@ struct WorktreeRowIdentitySlot: View {
         project ?? SidebarProject(id: entry.path, repositoryID: entry.path, name: displayName)
     }
 
+    var wash: WorktreeHeaderWash? {
+        WorktreeHeaderWash(identity: drawingIdentity, project: resolvedProject,
+                           iconData: isMainCheckout ? projectIconData : drawingData,
+                           background: theme.sidebarBackground, isDark: theme.isDark)
+    }
+
     private var drawingIdentity: WorktreeIconIdentity {
         identity ?? .resolve(isMainCheckout: isMainCheckout, emoji: entry.emoji, drawingRevision: entry.drawing?.revision,
                  emojiChosenByUser: entry.emojiChosenByUser)
@@ -172,14 +175,14 @@ struct WorktreeRowIdentitySlot: View {
         switch WorktreeRow.leadingSequence(isMainCheckout: isMainCheckout, hasEmoji: entry.emoji != nil || drawingData != nil,
                                            hasPR: false, isInFlight: entry.state.isInFlight)[0] {
         case .projectIcon:
-            SidebarWorktreeRowIdentity(identity: .project, project: resolvedProject, imageData: projectIconData, status: status)
+            SidebarWorktreeRowIdentity(identity: .project, project: resolvedProject, imageData: projectIconData)
         case .emoji:
             if case .drawing = drawingIdentity, let drawingData {
                 menuTarget(SidebarWorktreeRowIdentity(identity: drawingIdentity, project: resolvedProject,
-                                                      imageData: drawingData, status: status)
+                                                      imageData: drawingData)
                     .accessibilityHidden(true))
             } else {
-                menuTarget(SidebarWorktreeRowIdentity(identity: .emoji(entry.emoji ?? ""), project: resolvedProject, status: status)
+                menuTarget(SidebarWorktreeRowIdentity(identity: .emoji(entry.emoji ?? ""), project: resolvedProject)
                     .accessibilityHidden(true))
             }
         default:

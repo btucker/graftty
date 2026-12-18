@@ -731,7 +731,31 @@ final class TerminalReadabilityInteractionTests: XCTestCase {
 
 @MainActor
 final class WorktreeSidebarInteractionTests: XCTestCase {
-    /// @spec DIVERGE-1.7: While an iPad sidebar row has Git divergence or uncommitted changes, the application shall show the ahead, behind and dirty indicators at the trailing edge of its status line unless the row offers to remove a merged worktree.
+    /// @spec IOS-13.40: While a mobile project is open, the application shall offer New worktree above the pinned shelf and show the worktree list without row dividers or opaque section bands.
+    func testProjectListChrome() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--worktree-delete-fixture"]
+        app.launch()
+        defer { app.terminate() }
+
+        let feature = app.cells.containing(.button, identifier: "feature-wt").firstMatch
+        XCTAssertTrue(feature.waitForExistence(timeout: 10), app.debugDescription)
+        let add = app.buttons["New worktree in graftty"]
+        XCTAssertTrue(add.exists)
+        XCTAssertLessThan(add.frame.midY, app.cells.firstMatch.frame.midY)
+
+        let image = app.screenshot().image
+        let x = feature.frame.midX
+        let reference = try rgb(in: image, x: x, y: feature.frame.maxY - 3)
+        for y in [feature.frame.maxY - 1 / image.scale, feature.frame.maxY, app.staticTexts["Recent"].firstMatch.frame.midY] {
+            let pixel = try rgb(in: image, x: x, y: y)
+            XCTAssertEqual(pixel.r, reference.r, accuracy: 3)
+            XCTAssertEqual(pixel.g, reference.g, accuracy: 3)
+            XCTAssertEqual(pixel.b, reference.b, accuracy: 3)
+        }
+    }
+
+    /// @spec DIVERGE-1.7: While an ordinary iPad sidebar row outside Needs you has Git divergence or uncommitted changes, the application shall show the ahead, behind and dirty indicators at the trailing edge of its status line unless the row offers to remove a merged worktree.
     func testGitStatusOnWorktreeRows() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         XCUIDevice.shared.orientation = .portrait
@@ -755,7 +779,7 @@ final class WorktreeSidebarInteractionTests: XCTestCase {
             NSPredicate(format: "label CONTAINS %@", "↑9")).firstMatch.exists)
     }
 
-    /// @spec IPAD-1.46: While the iPad sidebar displays worktree rows, the application shall show the host's sidebar background through each row and its insets.
+    /// @spec IPAD-1.46: While the iPad sidebar displays unselected Recent rows, the application shall show the host's sidebar background through each row and its insets.
     func testWorktreeCellShowsSidebarTheme() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         XCUIDevice.shared.orientation = .portrait
@@ -767,16 +791,28 @@ final class WorktreeSidebarInteractionTests: XCTestCase {
 
         let cell = app.cells.containing(.button, identifier: "feature-wt").firstMatch
         XCTAssertTrue(cell.waitForExistence(timeout: 10), app.debugDescription)
-        let newWorktree = app.buttons["New worktree in graftty"]
-        XCTAssertTrue(newWorktree.exists)
+        let recent = app.staticTexts["Recent"].firstMatch
+        XCTAssertTrue(recent.exists)
         let screenshot = app.screenshot()
         let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = "Themed worktree sidebar"
         attachment.lifetime = .keepAlways
         add(attachment)
         // The fixture's blue sidebar distinguishes the theme from either system appearance.
-        let reference = try rgb(in: screenshot.image, x: cell.frame.maxX - 20, y: newWorktree.frame.midY)
+        let reference = try rgb(in: screenshot.image, x: cell.frame.maxX - 20, y: recent.frame.midY)
         XCTAssertGreaterThan(Int(reference.b) - Int(reference.r), 50)
+        let blocked = app.cells.containing(.button, identifier: "ci-watch").firstMatch
+        XCTAssertTrue(blocked.exists)
+        let frame = blocked.frame
+        // The dashed edges must both clear the five-point strip beside the dividers.
+        for x in [frame.minX + 5, frame.maxX - 5] {
+            for dy in stride(from: -6, through: 6, by: 2) {
+                let pixel = try rgb(in: screenshot.image, x: x, y: frame.midY + CGFloat(dy))
+                XCTAssertEqual(pixel.r, reference.r, accuracy: 2)
+                XCTAssertEqual(pixel.g, reference.g, accuracy: 2)
+                XCTAssertEqual(pixel.b, reference.b, accuracy: 2)
+            }
+        }
         for x in [cell.frame.minX + 2, cell.frame.maxX - 20] {
             let color = try rgb(in: screenshot.image, x: x, y: cell.frame.midY)
             XCTAssertEqual(color.r, reference.r, accuracy: 2)

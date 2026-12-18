@@ -5,11 +5,36 @@ import GrafttyProtocol
 import SwiftUI
 import Testing
 import UIKit
+import UniformTypeIdentifiers
 @testable import GrafttyMobileKit
 
 @Suite
 @MainActor
 struct MobileAgentCompletionTests {
+    @Test("A terminal gets the worktree address while mobile reordering retains the private row ID")
+    func dragRepresentations() async {
+        let id = "mac\u{0}row"
+        let host = RemoteDeviceID(value: "source")
+        let reference = WorktreeReference(path: "/repo/fix", host: host)
+        let provider = MobileWorktreeDrag.provider(id: id, reference: reference)
+        func load(_ type: UTType) async -> Data? {
+            await withCheckedContinuation { continuation in
+                provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
+                    continuation.resume(returning: data)
+                }
+            }
+        }
+        let address = await load(MobileWorktreeDrag.referenceType)
+        #expect(address.flatMap { MobileWorktreeDrag.address($0, for: host) } == "/repo/fix")
+        #expect(address.flatMap { MobileWorktreeDrag.address($0, for: .init(value: "other")) } == "graftty-mac://source/repo/fix")
+        #expect(await load(MobileWorktreeDrag.moveType) == Data(id.utf8))
+        #expect(!MobileWorktreeDrag.provider(id: nil, reference: reference)
+            .hasItemConformingToTypeIdentifier(MobileWorktreeDrag.moveType.identifier))
+        let moveOnly = MobileWorktreeDrag.provider(id: id, reference: nil)
+        #expect(!moveOnly.hasItemConformingToTypeIdentifier(MobileWorktreeDrag.referenceType.identifier))
+        #expect(MobileWorktreeDrag.moveType.isDynamic)
+    }
+
     private func setup() -> (TerminalInputContainerView, AgentCompletionModel, CompletionOutput) {
         let output = CompletionOutput()
         let container = TerminalInputContainerView(frame: .zero)

@@ -1455,11 +1455,9 @@ final class RemoteMacsModel: ObservableObject {
             // Match the viewer's opaque current-worktree ID while leaving
             // inserted addresses relative to the terminal-owning host.
             return .agentCompletions(candidates.map { candidate in
-                AgentCompletionCandidate(address: candidate.address, projectPath: candidate.projectPath,
-                    projectName: candidate.projectName,
-                    worktreePath: candidate.worktreePath == route.path ? worktreeID : candidate.worktreePath,
-                    worktreeName: candidate.worktreeName, hostName: candidate.hostName, runtime: candidate.runtime,
-                    isCurrentProject: candidate.isCurrentProject)
+                var result = candidate
+                if result.worktreePath == route.path { result.worktreePath = worktreeID }
+                return result
             })
         case let .openResource(worktreeID, request):
             if case .port = request {

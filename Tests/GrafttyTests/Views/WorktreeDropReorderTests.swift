@@ -6,6 +6,7 @@ import CoreTransferable
 import UniformTypeIdentifiers
 @testable import Graftty
 import GrafttyKit
+import GrafttyProtocol
 
 @Suite("Worktree drop reorder tests")
 struct WorktreeDropReorderTests {
@@ -187,7 +188,7 @@ struct WorktreeDropReorderTests {
 
 @Suite("AppKit worktree drag source")
 struct WorktreeDragSourceTests {
-    @Test("@spec LAYOUT-2.100: When a user drags a worktree heading, the application shall begin an AppKit drag session that lifts the whole worktree block and whose pasteboard payload the worktree row drop destination decodes as that worktree move.")
+    @Test("@spec LAYOUT-2.100: When a user drags a worktree heading, the application shall begin an AppKit drag session after four points of movement with a labeled preview that avoids redrawing the window and whose pasteboard payload the worktree row drop destination decodes as that worktree move.")
     func pasteboardPayloadRoundTripsThroughRowDrop() async throws {
         let repo = RepoEntry(path: "/repo", displayName: "repo", worktrees: [
             WorktreeEntry(path: "/repo", branch: "main"),
@@ -211,6 +212,18 @@ struct WorktreeDragSourceTests {
         }
         guard case .worktree(let decoded) = drop else { Issue.record("expected worktree payload"); return }
         #expect(decoded.repoID == payload.repoID && decoded.worktreeID == payload.worktreeID)
+    }
+
+    @Test("A worktree drag offers a lightweight preview and a terminal copy even when the main checkout cannot move")
+    @MainActor func worktreeDragPreview() throws {
+        let view = WorktreeDragSourceView(frame: NSRect(x: 0, y: 0, width: 220, height: 44))
+        view.reference = WorktreeReference(path: "/repo", host: nil)
+        #expect(WorktreeDragSourceView.dragThreshold == 4)
+        #expect(view.dragImage().size == view.bounds.size)
+        #expect(view.draggingSession(NSDraggingSession(), sourceOperationMaskFor: .withinApplication) == .copy)
+        view.payload = TransferableWorktreeMove(repoID: UUID(), worktreeID: UUID())
+        #expect(view.draggingSession(NSDraggingSession(), sourceOperationMaskFor: .withinApplication) == [.copy, .move])
+        #expect(view.draggingSession(NSDraggingSession(), sourceOperationMaskFor: .outsideApplication) == [])
     }
 
     @Test("Drag source view takes plain left presses only")

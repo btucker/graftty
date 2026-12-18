@@ -80,7 +80,7 @@ struct HeadlessPresenceOffMainTests {
         #expect(response == .agentCompletions([AgentCompletionCandidate(
             address: fixture.root.path + "#codex", projectPath: fixture.root.path, projectName: "project",
             worktreePath: fixture.root.path, worktreeName: "main", hostName: hostLabel ?? "Host", runtime: "codex",
-            isCurrentProject: contextual ? true : nil)]))
+            isCurrentProject: contextual ? true : nil, branch: "main")]))
     }
 
     @Test func remoteMembersDecodePresenceOffMain() async throws {
@@ -93,7 +93,7 @@ struct HeadlessPresenceOffMainTests {
             worktreePath: fixture.root.path, isMainWorktree: true, isRunning: true,
             agents: [TeamListAgent(id: fixture.agentID, address: fixture.root.path + "#" + fixture.agentID,
                 runtime: .codex, displayName: nil, isReachable: true, paneSessionName: nil)],
-            projectPath: fixture.root.path, projectName: "project")]))
+            projectPath: fixture.root.path, projectName: "project", worktreeName: "main")]))
     }
 
     @Test func addressedRemoteSendDecodesPresenceOffMain() async throws {

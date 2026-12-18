@@ -10,16 +10,24 @@ import Testing
 private final class ChromeSmokePage: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
-    private let redirect: String?
+    private let redirect: EventLoopFuture<String>?
+    private let onRequest: @Sendable () -> Void
 
-    init(redirect: String? = nil) { self.redirect = redirect }
+    init(redirect: EventLoopFuture<String>? = nil, onRequest: @escaping @Sendable () -> Void = {}) {
+        self.redirect = redirect
+        self.onRequest = onRequest
+    }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         guard case .end = unwrapInboundIn(data) else { return }
+        onRequest()
         if let redirect {
-            let headers = HTTPHeaders([("Location", redirect), ("Content-Length", "0")])
-            context.write(wrapOutboundOut(.head(.init(version: .http1_1, status: .found, headers: headers))), promise: nil)
-            context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
+            let channel = context.channel
+            redirect.hop(to: channel.eventLoop).whenSuccess { location in
+                let headers = HTTPHeaders([("Location", location), ("Content-Length", "0")])
+                channel.write(HTTPServerResponsePart.head(.init(version: .http1_1, status: .found, headers: headers)), promise: nil)
+                channel.writeAndFlush(HTTPServerResponsePart.end(nil), promise: nil)
+            }
             return
         }
         let html = """
@@ -51,18 +59,31 @@ struct DedicatedChromeBackendTests {
         let backend = DedicatedChromeBackend(testProfile: directory, allowLoopback: false)
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let destination = try await ServerBootstrap(group: group).childChannelInitializer { channel in
-            channel.pipeline.configureHTTPServerPipeline().flatMap { channel.pipeline.addHandler(ChromeSmokePage()) }
+            channel.pipeline.configureHTTPServerPipeline().flatMap {
+                channel.pipeline.addHandler(ChromeSmokePage {
+                    Issue.record("Chrome reached the unapproved redirect destination")
+                })
+            }
         }.bind(host: "127.0.0.1", port: 0).get()
         let destinationURL = "http://127.0.0.1:\(try #require(destination.localAddress?.port))/"
-        let redirect = try await ServerBootstrap(group: group).childChannelInitializer { channel in
-            channel.pipeline.configureHTTPServerPipeline().flatMap { channel.pipeline.addHandler(ChromeSmokePage(redirect: destinationURL)) }
-        }.bind(host: "127.0.0.1", port: 0).get()
+        let redirect: Channel
         do {
-            let redirectPort = try #require(redirect.localAddress?.port)
-            await backend.setLocalDestinationAuthorization {
-                Int($0.port) == redirectPort ? $0.numericHost : nil
+            // An immediate 302 can replace the document with Chrome's error
+            // page during DevTools attachment. Release it once launch returns.
+            do {
+                let location = group.next().makePromise(of: String.self)
+                defer { location.succeed(destinationURL) }
+                redirect = try await ServerBootstrap(group: group).childChannelInitializer { channel in
+                    channel.pipeline.configureHTTPServerPipeline().flatMap {
+                        channel.pipeline.addHandler(ChromeSmokePage(redirect: location.futureResult))
+                    }
+                }.bind(host: "127.0.0.1", port: 0).get()
+                let redirectPort = try #require(redirect.localAddress?.port)
+                await backend.setLocalDestinationAuthorization {
+                    Int($0.port) == redirectPort ? $0.numericHost : nil
+                }
+                _ = try await backend.perform(.launch(url: "http://127.0.0.1:\(redirectPort)/"), authorize: { true })
             }
-            _ = try await backend.perform(.launch(url: "http://127.0.0.1:\(redirectPort)/"), authorize: { true })
             try await expectValue("location.href", equals: "chrome-error://chromewebdata/", backend: backend)
         } catch {
             await backend.shutdown()
