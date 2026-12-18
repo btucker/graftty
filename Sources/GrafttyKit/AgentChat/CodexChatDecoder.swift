@@ -10,6 +10,7 @@ enum CodexChatDecoder {
     struct History: Equatable {
         var items: [AgentChatItem]
         var turnState: AgentChatTurnState
+        var activeTurnID: String?
     }
 
     static func events(notification method: String, params: [String: Any], threadID: String) -> [AgentChatEvent] {
@@ -74,6 +75,7 @@ enum CodexChatDecoder {
         for turn in thread["turns"] as? [[String: Any]] ?? [] {
             let turnID = turn["id"] as? String
             let inProgress = turn["status"] as? String == "inProgress"
+            if inProgress { history.activeTurnID = turnID }
             let rawItems = turn["items"] as? [[String: Any]] ?? []
             for (index, raw) in rawItems.enumerated() {
                 // Only the last item of a running turn can still be streaming.
@@ -85,6 +87,8 @@ enum CodexChatDecoder {
         }
         if let status = thread["status"] as? [String: Any] {
             history.turnState = turnState(status)
+        } else if history.activeTurnID != nil {
+            history.turnState = .active
         }
         return history
     }
@@ -154,8 +158,8 @@ enum CodexChatDecoder {
         let running = raw["status"] as? String == "inProgress"
         switch type {
         case "userMessage":
-            let parts = (raw["content"] as? [[String: Any]] ?? []).compactMap(userText)
-            return make(.user, parts.joined(separator: "\n"), submissionID: raw["clientId"] as? String,
+            let parts = raw["content"] as? [[String: Any]] ?? []
+            return make(.user, userMessageText(parts), submissionID: raw["clientId"] as? String,
                         complete: true)
         case "agentMessage":
             return make(.agent, raw["text"] as? String ?? "")
@@ -189,6 +193,10 @@ enum CodexChatDecoder {
         default:
             return nil
         }
+    }
+
+    static func userMessageText(_ parts: [[String: Any]]) -> String {
+        parts.compactMap(userText).joined(separator: "\n")
     }
 
     private static func userText(_ part: [String: Any]) -> String? {

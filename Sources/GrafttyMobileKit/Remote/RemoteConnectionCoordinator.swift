@@ -674,7 +674,7 @@ public final class RemoteConnectionCoordinator {
 
     /// Chat for one agent tab, through the connection in use when the view opens.
     public func agentChatConnection(worktreePath: String, agentID: String, on host: Host,
-                                    features: AgentChatFeatures = .terminalDraft) -> AgentChatConnection {
+                                    features: AgentChatFeatures = .fullChat) -> AgentChatConnection {
         .following(worktreePath: worktreePath, agentID: agentID, features: features) { [weak self] in
             guard let self, await self.isPaired(host) else { return nil }
             return await self.connection(for: host, wake: .now)

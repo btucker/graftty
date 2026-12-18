@@ -5,6 +5,16 @@ import GhosttyTerminal
 import GrafttyCommandUI
 import SwiftUI
 
+/// Let SwiftUI build each large part of the terminal in a separate body pass.
+/// In debug builds, composing the viewport, chrome and session modifiers inline
+/// keeps their temporary values on the stack together, exceeding the iPhone's
+/// main-thread stack during navigation. Store only the builder between passes.
+private struct SessionLayer<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { content() }
+}
+
 /// Fullscreen terminal view for one session. Owns the authenticated terminal
 /// channel and `InMemoryTerminalSession`; transient `.inactive` phases preserve
 /// both, while `.background` closes transport but keeps the mounted terminal
@@ -305,7 +315,7 @@ struct SingleSessionView: View {
             // Terminal theme background also fills keyboard transitions.
             // Content reserves keyboard clearance independently.
             terminalBackground
-            sessionView
+            SessionLayer { sessionView }
         }
         // IPAD-2.26: explicit padding is the only keyboard avoidance. Without
         // this, SwiftUI also avoids the keyboard and the UIKit terminal
@@ -527,7 +537,7 @@ struct SingleSessionView: View {
         }
     }
 
-    private var sessionView: some View {
+    private var sessionViewport: some View {
         VStack(spacing: 0) {
             if isEmbeddedPane, embeddedPaneHeader != nil || (step.worktreePath != nil && coordinator != nil) {
                 HStack(spacing: 0) {
@@ -619,6 +629,10 @@ struct SingleSessionView: View {
         // respect the workspace's header and safe-area boundaries.
         .modifier(FullScreenChrome(enabled: isFullScreen, contained: isEmbeddedPane || isTerminalSheet))
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { containedContentBottom = $0 }
+    }
+
+    private var sessionChrome: some View {
+        SessionLayer { sessionViewport }
             .overlay(alignment: .top) {
                 if let workspace = compactWorkspace {
                     MobileTerminalHeaderWash(worktree: workspace, theme: terminalTheme)
@@ -635,7 +649,7 @@ struct SingleSessionView: View {
                 }
             }
             .overlay(alignment: .top) {
-                if let client, client.connectionState != .live {
+                if !showsChat, let client, client.connectionState != .live {
                     reconnectBanner(client: client)
                         .padding(.top, topOverlayInset)
                         .padding(.horizontal, 16)
@@ -643,7 +657,7 @@ struct SingleSessionView: View {
                 }
             }
             .overlay(alignment: .top) {
-                if let client, let paging = client.paging, isPaneFocused,
+                if !showsChat, let client, let paging = client.paging, isPaneFocused,
                    client.connectionState == .live, client.imagePasteProgress == nil {
                     PagedHistoryBanner(paging: paging)
                         .padding(.top, topOverlayInset)
@@ -714,6 +728,10 @@ struct SingleSessionView: View {
                         .padding(.bottom, terminalContentBottom > 0 ? max(0, containedContentBottom - terminalContentBottom) : 0)
                 }
             }
+    }
+
+    private var sessionView: some View {
+        SessionLayer { sessionChrome }
             .overlay(alignment: .bottom) {
                 // Keyboard-hidden affordances (Take Control / show-keyboard)
                 // float over the edge-to-edge terminal. When the keyboard is up

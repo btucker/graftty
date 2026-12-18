@@ -446,9 +446,9 @@ jobs:
           key: ${{ steps.swift-build-cache.outputs.cache-primary-key }}
 
       - name: Test package targets in isolated processes
-        # Preserve serial execution within bounded processes, but anchor suite
-        # boundaries so similarly named suites cannot run in multiple batches.
-        timeout-minutes: 20
+        # Serial Swift Testing batches can take 20 minutes before XCTest starts.
+        # The runner still limits each Swift Testing process to 180 seconds.
+        timeout-minutes: 30
         run: python3 -B scripts/ci/run-macos-tests.py
 
       - name: Upload Mac test selection
@@ -544,7 +544,7 @@ jobs:
         # makes the embedded watch app link iOS package objects.
         run: |
           # shellcheck disable=SC2016 # Xcode expands $(inherited).
-          xcodebuild \
+          xcodebuild -quiet \
             -project Apps/GrafttyMobile/GrafttyMobile.xcodeproj \
             -scheme GrafttyMobile \
             -configuration Debug \
@@ -584,9 +584,23 @@ jobs:
           export TEST_ARGUMENTS
           scripts/run-ios-test-shard.sh
 
+      - name: Upload iOS failure logs
+        # A cancelled xcodebuild can leave a large, unfinished result bundle.
+        # Save the per-attempt transcripts independently before traversing it.
+        if: failure() || cancelled()
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-logs-${{ matrix.shard }}
+          path: .ci-results/ios/run.*/*.log
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload iOS test results
         # Preserve evidence before asking a potentially stalled simulator to exit.
         if: always()
+        timeout-minutes: 6
         uses: actions/upload-artifact@v4
         with:
           name: ios-tests-${{ matrix.shard }}
