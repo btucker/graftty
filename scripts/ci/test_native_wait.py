@@ -134,21 +134,52 @@ class NativeWaitTests(unittest.TestCase):
 
     def test_queued_run_comparison_tracks_the_real_archive_inputs(self):
         # Keep the existing v1 key and test against the actual shell driver.
+        self.assertNotIn("Sources/GhosttyKit", native_wait.INPUTS)
+        self.assertNotIn("Sources/GhosttyTerminal", native_wait.INPUTS)
         with tempfile.TemporaryDirectory() as tmp:
             gh = Path(tmp) / "gh"
-            gh.write_text("#!/bin/sh\necho v0.9.8\n")
+            gh.write_text(
+                '#!/bin/sh\n'
+                'if [ "$1" = release ] && [ "$2" = list ]; then echo "$FAKE_TAG"; exit 0; fi\n'
+                'if [ "$1" = release ] && [ "$2" = download ] && [ -n "$FAKE_RECORD" ]; then printf "%s" "$FAKE_RECORD"; exit 0; fi\n'
+                'exit 1\n'
+            )
             gh.chmod(0o755)
             # The Linux inputs command pins the producer's Xcode path, which
             # may not exist when this fixture uses Apple's /usr/bin/git.
             git = Path(tmp) / "git"
             git.write_text('#!/bin/sh\nunset DEVELOPER_DIR\nPATH="$REAL_PATH" exec git "$@"\n')
             git.chmod(0o755)
-            output = Path(tmp) / "outputs"
-            env = dict(os.environ, REAL_PATH=os.environ['PATH'], PATH=tmp + ":" + os.environ["PATH"], GITHUB_OUTPUT=str(output))
-            subprocess.run(["scripts/ci/build-native-deps.sh", "inputs"], env=env, cwd=ROOT, check=True)
             tree = subprocess.check_output(["git", "ls-tree", "HEAD", "--", *native_wait.INPUTS], cwd=ROOT)
-            digest = hashlib.sha256(b"v0.9.8\n" + tree).hexdigest()
-            self.assertIn(f"key=native-archive-v1-ARM64-{digest}\n", output.read_text())
+
+            def run_inputs(tag, record=""):
+                output = Path(tmp) / f"outputs-{tag}-{len(record)}"
+                output.unlink(missing_ok=True)
+                env = dict(os.environ, REAL_PATH=os.environ["PATH"], PATH=tmp + ":" + os.environ["PATH"],
+                           GITHUB_OUTPUT=str(output), FAKE_TAG=tag, FAKE_RECORD=record)
+                subprocess.run(["scripts/ci/build-native-deps.sh", "inputs"], env=env, cwd=ROOT, check=True)
+                return output.read_text()
+
+            # Without native-deps-record.json, fall back to the release tag.
+            fallback_out = run_inputs("v0.9.8")
+            fallback_digest = hashlib.sha256(b"v0.9.8\n" + tree).hexdigest()
+            self.assertIn(f"key=native-archive-v1-ARM64-{fallback_digest}\n", fallback_out)
+            self.assertIn("tag=v0.9.8\n", fallback_out)
+
+            # With native-deps-record.json, different tags shipping the same zmx.key share one cache key.
+            zmx_key = "3" * 64
+            record = '{"zmx":{"key":"' + zmx_key + '"}}'
+            alpha1 = run_inputs("v0.9.9-alpha.1", record)
+            alpha2 = run_inputs("v0.9.9-alpha.2", record)
+            keyed_digest = hashlib.sha256(f"{zmx_key}\n".encode() + tree).hexdigest()
+            self.assertIn(f"key=native-archive-v1-ARM64-{keyed_digest}\n", alpha1)
+            self.assertIn(f"key=native-archive-v1-ARM64-{keyed_digest}\n", alpha2)
+            self.assertIn("tag=v0.9.9-alpha.1\n", alpha1)
+            self.assertIn("tag=v0.9.9-alpha.2\n", alpha2)
+
+            # A release shipping a new zmx.key invalidates the archive key.
+            bumped = run_inputs("v0.9.9-alpha.3", '{"zmx":{"key":"' + "4" * 64 + '"}}')
+            self.assertNotIn(keyed_digest, bumped)
 
     def test_restore_publishes_only_a_complete_current_archive(self):
         with tempfile.TemporaryDirectory() as tmp:

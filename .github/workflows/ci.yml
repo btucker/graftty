@@ -126,6 +126,9 @@ jobs:
           python3 -B scripts/check-linux-test-allowlist.py
           python3 -B -m unittest discover -s scripts -p 'test_check_linux_test_allowlist.py'
 
+      - name: Check Ghostty license boundaries
+        run: bash deps/ghostty/tests/check-licenses.sh
+
       - name: Test scripted agent protocols and action controller
         run: |
           python3 -B -m unittest discover -s scripts/agent-endpoint-spike -p 'test_*.py'
@@ -135,6 +138,7 @@ jobs:
           python3 -B scripts/ci/test_native_wait.py
           python3 -B scripts/ci/test_native_compile.py
           python3 -B scripts/ci/test_ci_timings.py
+          python3 -B scripts/ci/test_ci_cache_tools.py
 
   native-deps-check:
     needs: classify
@@ -336,6 +340,9 @@ jobs:
 
       - uses: actions/checkout@v4
 
+      - name: Normalize tracked source mtimes for incremental builds
+        run: python3 -B scripts/ci/normalize-git-mtimes.py
+
       - name: Show tool versions
         id: toolchain
         run: |
@@ -495,6 +502,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Normalize tracked source mtimes for incremental builds
+        run: python3 -B scripts/ci/normalize-git-mtimes.py
+
       - name: Show tool versions
         id: toolchain
         run: |
@@ -516,15 +526,59 @@ jobs:
         working-directory: Apps/GrafttyMobile
         run: xcodegen generate
 
-      # Each shard restores the compiled build from main and runs its slice on
-      # its own isolated simulator.
+      - name: Configure iOS build directories
+        id: ios-dirs
+        env:
+          IS_FORK: ${{ github.event.pull_request.head.repo.fork == true }}
+          TOOLCHAIN_ID: ${{ steps.toolchain.outputs.id }}
+        run: |
+          set -euo pipefail
+          if [[ "$IS_FORK" == "true" ]]; then
+            echo "local-cache=false" >> "$GITHUB_OUTPUT"
+            echo "spm-dir=.spm" >> "$GITHUB_OUTPUT"
+            echo "derived-data-dir=.derivedData" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Keep DerivedData and SPM checkouts on the self-hosted Mac mini's
+          # local disk instead of uploading/downloading 0.6-1.2 GB per run
+          # through GitHub's 10 GB repo cache. Hosted fork PRs cannot reuse
+          # caches keyed by this runner's workspace path anyway.
+          cache_base="$HOME/Library/Caches/Graftty/CI/ios"
+          cache_root="$cache_base/$TOOLCHAIN_ID"
+          mkdir -p "$cache_root/spm" "$cache_root/derivedData"
+          # Prune caches from superseded Xcode/toolchain versions.
+          for sibling in "$cache_base"/*; do
+            if [[ -d "$sibling" && "$sibling" != "$cache_root" ]]; then
+              rm -rf "$sibling"
+            fi
+          done
+          # Drop DerivedData when native dependency keys or resolved Swift packages
+          # change so Xcode never reuses stale precompiled modules against updated
+          # binary frameworks (such as GhosttyKit, Tailcat, or Sparkle).
+          native_stamp=$(LC_ALL=C shasum -a 256 .deps/*.key Package.resolved | shasum -a 256 | cut -d ' ' -f 1)
+          stamp_file="$cache_root/native-deps.stamp"
+          if [[ ! -f "$stamp_file" || "$(cat "$stamp_file")" != "$native_stamp" ]]; then
+            rm -rf "$cache_root/derivedData"
+            mkdir -p "$cache_root/derivedData"
+            printf '%s\n' "$native_stamp" > "$stamp_file"
+          fi
+          # Remove any previous xctestrun so test-without-building selects only this build's output.
+          rm -f "$cache_root/derivedData/Build/Products"/*.xctestrun
+          echo "local-cache=true" >> "$GITHUB_OUTPUT"
+          echo "spm-dir=$cache_root/spm" >> "$GITHUB_OUTPUT"
+          echo "derived-data-dir=$cache_root/derivedData" >> "$GITHUB_OUTPUT"
+
+      # Hosted fork PRs restore/save compiled builds through actions/cache.
+      # Non-fork runs use the persistent local directories configured above.
       - name: Cache iOS SwiftPM dependencies
+        if: steps.ios-dirs.outputs.local-cache != 'true'
         uses: actions/cache@v4
         with:
           path: .spm
           key: ios-deps-v2-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.swift', 'Package.resolved', 'Apps/GrafttyMobile/project.yml') }}
 
       - name: Restore iOS compiled build
+        if: steps.ios-dirs.outputs.local-cache != 'true'
         id: ios-build-cache
         uses: actions/cache/restore@v4
         with:
@@ -549,8 +603,8 @@ jobs:
             -scheme GrafttyMobile \
             -configuration Debug \
             -skipPackagePluginValidation \
-            -clonedSourcePackagesDirPath .spm \
-            -derivedDataPath .derivedData \
+            -clonedSourcePackagesDirPath "${{ steps.ios-dirs.outputs.spm-dir }}" \
+            -derivedDataPath "${{ steps.ios-dirs.outputs.derived-data-dir }}" \
             -destination 'generic/platform=iOS Simulator' \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=YES \
@@ -559,9 +613,9 @@ jobs:
             build-for-testing
 
       - name: Save iOS compiled build
-        # Write on main from the all/unit shard so parallel shards never race
-        # on the same cache key; pull requests only restore compiled builds.
-        if: github.ref == 'refs/heads/main' && (matrix.shard == 'all' || matrix.shard == 'unit') && steps.ios-build-cache.outputs.cache-hit != 'true'
+        # Write on main from the all/unit shard when using hosted cache;
+        # self-hosted runs keep DerivedData on local disk.
+        if: steps.ios-dirs.outputs.local-cache != 'true' && github.ref == 'refs/heads/main' && (matrix.shard == 'all' || matrix.shard == 'unit') && steps.ios-build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .derivedData
@@ -579,6 +633,7 @@ jobs:
         timeout-minutes: 30
         env:
           SHARD_NAME: ${{ matrix.shard }}
+          DERIVED_DATA_DIR: ${{ steps.ios-dirs.outputs.derived-data-dir }}
         run: |
           TEST_ARGUMENTS="$(python3 -B scripts/ci/test_plan.py "$SHARD_NAME")"
           export TEST_ARGUMENTS
@@ -637,3 +692,30 @@ jobs:
             echo "::error::iOS build/test matrix: $TEST_RESULT, native lookup: $LOOKUP_RESULT, native build: $NATIVE_RESULT"
             exit 1
           fi
+
+  prune-main-caches:
+    # Keep only the newest rolling SHA-keyed build cache per platform on main so
+    # multiple generations never push total cache usage past GitHub's 10 GB cap
+    # and LRU-evict native-compile-v1, native-archive-v1, or dependency caches.
+    if: always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify.outputs.appcast-base == ''
+    needs: [classify, linux-build-and-test, macos-build-and-test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prune superseded main build caches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/ci/prune-old-caches.py --ref refs/heads/main --prefix "macos-build-v4-" --keep-latest 1
+          python3 -B scripts/ci/prune-old-caches.py --ref refs/heads/main --prefix "linux-build-v2-x86_64-" --keep-latest 1
+          python3 -B scripts/ci/prune-old-caches.py --ref refs/heads/main --prefix "linux-build-v2-aarch64-" --keep-latest 1
+          python3 -B scripts/ci/prune-old-caches.py --ref refs/heads/main --prefix "ios-build-v6-" --keep-latest 0
+          python3 -B scripts/ci/prune-old-caches.py --ref refs/heads/main --prefix "ios-deps-v2-" --keep-latest 0

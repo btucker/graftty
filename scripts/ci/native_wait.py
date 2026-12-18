@@ -11,7 +11,6 @@ import time
 INPUTS = (
     "scripts/ci/build-native-deps.sh", "deps", "scripts/deps", "scripts/build-tailcat-framework",
     "scripts/zmx", "scripts/test_zmx_compatibility.py", "Prototypes/Tailcat/UPSTREAM_COMMIT",
-    "Sources/GhosttyKit", "Sources/GhosttyTerminal",
 )
 
 

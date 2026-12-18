@@ -353,6 +353,23 @@ class MacRunnerTests(unittest.TestCase):
 
 
 class MacPlanTests(unittest.TestCase):
+    def test_heavy_suites_run_in_dedicated_batches_ahead_of_regular_batches(self):
+        tests = [
+            "KitTests.AlphaTests/test()",
+            "KitTests.LinuxHostPackagingTests/packaging()",
+            "MacTests.RendererBuildTests/renderer()",
+            "MacTests.ZetaTests/test()",
+            "KitTests.DedicatedChromeBackendTests/chrome()",
+        ]
+        batches = test_plan.mac_batches(tests, batch_size=20)
+        self.assertEqual([batch.isolated for batch in batches], [False, False, False, False, True])
+        self.assertTrue(re.search(batches[0].pattern, "KitTests.LinuxHostPackagingTests/packaging()"))
+        self.assertFalse(re.search(batches[0].pattern, "KitTests.AlphaTests/test()"))
+        self.assertTrue(re.search(batches[1].pattern, "MacTests.RendererBuildTests/renderer()"))
+        self.assertFalse(re.search(batches[1].pattern, "MacTests.ZetaTests/test()"))
+        for test in tests:
+            self.assertEqual(sum(bool(re.search(batch.pattern, test)) for batch in batches), 1, test)
+
     def test_shared_mac_resources_get_exclusive_processes(self):
         names = ["FilePreviewWindowTests", "DedicatedChromeBackendTests",
                  "ZmxNativeHostManagedIntegrationTests", "WebServerAsyncLifecycleTests"]

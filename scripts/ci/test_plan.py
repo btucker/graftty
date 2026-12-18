@@ -41,6 +41,15 @@ MAC_ISOLATED_SUITES = {
 }
 
 
+# Slow non-isolated suites that would otherwise turn a 20-suite batch into a
+# 70-100s tail bottleneck. Schedule each as its own batch at the front of the
+# parallel worker queue so it overlaps with the fast batches.
+MAC_HEAVY_SUITES = {
+    "LinuxHostPackagingTests",
+    "RendererBuildTests",
+}
+
+
 class MacBatch(NamedTuple):
     pattern: str
     modules: tuple[str, ...]
@@ -65,17 +74,20 @@ def mac_batches(test_ids, batch_size=20):
     # Pack by bundle to avoid starting many helpers for a single filter.
     # Keep shared suite names together even on legacy aggregate builds.
     groups = defaultdict(list)
+    heavy = []
     isolated = []
     for name in sorted(suites):
         modules = tuple(sorted(suites[name]))
         if name in MAC_ISOLATED_SUITES:
             isolated.append((modules, [name]))
+        elif name in MAC_HEAVY_SUITES:
+            heavy.append((modules, [name]))
         else:
             groups[modules].append(name)
     regular = [(modules, names[i:i + batch_size]) for modules, names in groups.items()
                for i in range(0, len(names), batch_size)]
     batches = []
-    for modules, names in regular + isolated:
+    for modules, names in heavy + regular + isolated:
         # Swift Testing can match names with the module removed.
         pattern = ("^(?:(?:" + "|".join(map(re.escape, modules)) + r")\.)?(" +
                    "|".join(map(re.escape, names)) + r")(/|$)")
