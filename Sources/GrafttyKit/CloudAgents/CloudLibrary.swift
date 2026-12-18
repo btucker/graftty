@@ -12,12 +12,14 @@ public final class CloudLibrary: ObservableObject {
     @Published public private(set) var sessions: [CloudSession]
     private var chats: [String:CloudChat] = [:]
     private var codexChats: [String:CodexCloudChat] = [:]
-    private var previewGenerations: [String: UUID] = [:]
+    private var viewerGenerations: [String: UUID] = [:]
+    let teamStore: CloudTeamStore
     private let defaults: UserDefaults
     private static let profilesKey = "claudePlatformConnections.v1"
     private static let sessionsKey = "claudePlatformSessions.v1"
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, inboxRoot: URL = AppState.defaultDirectory.appendingPathComponent("cloud-inboxes")) {
+        teamStore = CloudTeamStore(root: inboxRoot)
         self.defaults = defaults
         connections = defaults.data(forKey: Self.profilesKey).flatMap { try? JSONDecoder().decode([CloudConnection].self, from: $0) } ?? []
         sessions = defaults.data(forKey: Self.sessionsKey).flatMap { try? JSONDecoder().decode([CloudSession].self, from: $0) } ?? []
@@ -44,7 +46,7 @@ public final class CloudLibrary: ObservableObject {
             updated[index] = config
             if !config.allowPaired && prior.allowPaired {
                 for item in sessions where item.connectionID == config.id {
-                    previewGenerations[item.id] = UUID()
+                    viewerGenerations[item.id] = UUID()
                     if let chat = codexChats[item.id] { chat.revokeViewers() }
                     else { stop(item) }
                 }
@@ -70,16 +72,23 @@ public final class CloudLibrary: ObservableObject {
     }
 
     private func stop(_ item: CloudSession) {
-        previewGenerations.removeValue(forKey: item.id)
+        viewerGenerations.removeValue(forKey: item.id)
         codexChats.removeValue(forKey: item.id)?.stop()
         if let chat = chats.removeValue(forKey: item.id) {
             Task { await chat.stop() }
         }
     }
 
-    private func saveSessions(_ items: [CloudSession]) throws {
+    @discardableResult
+    func saveSessions(_ items: [CloudSession]) throws -> Task<Void, Error>? {
+        let active = Set(items.compactMap(\.teamInboxID))
+        let retired = sessions.compactMap(\.teamInboxID).filter { !active.contains($0) }
         defaults.set(try JSONEncoder().encode(items), forKey: Self.sessionsKey)
         sessions = items
+        guard !retired.isEmpty else { return nil }
+        return Task { [teamStore] in
+            for id in retired { try await teamStore.erase(id) }
+        }
     }
 
     public func forget(_ item: CloudSession) throws {
@@ -146,8 +155,10 @@ public final class CloudLibrary: ObservableObject {
         let matches = sessions.compactMap { session -> CloudSessionInfo? in
             guard session.path == path, let config = connections.first(where: { $0.id == session.connectionID }),
                   session.isShared(on: config, path: path) else { return nil }
-            return CloudSessionInfo(id: session.id, name: session.name, connection: config.name,
-                                    memory: session.memory, allowsSteering: config.isCodex ? false : nil)
+            var info = CloudSessionInfo(id: session.id, name: session.name, connection: config.name,
+                                        memory: session.memory, allowsSteering: config.isCodex ? false : nil)
+            info.teamInboxCount = session.teamInboxCount
+            return info
         }
         return matches.isEmpty ? nil : matches
     }
@@ -176,17 +187,27 @@ public final class CloudLibrary: ObservableObject {
         let transfer = CloudPreviewTransfer()
         let codex = codexChats[id]
         let claude = chats[id]
-        let generation = previewGenerations[id] ?? UUID()
-        previewGenerations[id] = generation
-        connection.preview = { @MainActor [weak self] request in
-            guard let self, let session = self.sessions.first(where: { $0.id == id && $0.path == path }) else {
-                return .unavailable
-            }
+        let generation = viewerGenerations[id] ?? UUID()
+        viewerGenerations[id] = generation
+        let active: @MainActor @Sendable () -> CloudSession? = { [weak self] in
+            guard let self, self.codexChats[id] === codex, self.chats[id] === claude,
+                  let session = self.sessions.first(where: { $0.id == id && $0.path == path }),
+                  !paired || (self.viewerGenerations[id] == generation && self.connections.contains {
+                      session.isShared(on: $0, path: path)
+                  }) else { return nil }
+            return session
+        }
+        let submit = connection.submit
+        connection.teamInbox = { @MainActor [weak self] request in
+            guard let self, let current = active(), let inbox = current.teamInboxID else { return .unavailable }
+            return await self.review(request, inbox: inbox, binding: current.binding, submit: submit,
+                                     allowed: { active()?.teamInboxID == inbox })
+        }
+        connection.preview = { @MainActor request in
+            guard let session = active() else { return .unavailable }
             return await transfer.respond(request, profile: session.previewSSHProfile, allowed: {
-                guard self.sessions.contains(session), self.codexChats[id] === codex, self.chats[id] === claude else { return false }
-                return !paired || (self.previewGenerations[id] == generation && self.connections.contains {
-                    session.isShared(on: $0, path: path)
-                })
+                guard let current = active() else { return false }
+                return current.previewSSHProfile == session.previewSSHProfile
             }) { itemID in
                 let references: [CloudPreviewReference]?
                 if let codex { references = codex.previews(for: itemID) }

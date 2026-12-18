@@ -829,6 +829,8 @@ public struct PaneInfo: Codable, Sendable, Equatable {
 /// The optional pane is the final hierarchy level; native sessions discovered
 /// outside a mounted Graftty pane may legitimately omit it.
 public struct TeamListAgent: Codable, Sendable, Equatable {
+    /// "review" indicates a host inbox. It does not establish runtime presence.
+    public var delivery: String?
     public let id: String
     public let address: String
     public let runtime: TeamHookRuntime
@@ -853,7 +855,7 @@ public struct TeamListAgent: Codable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, address, runtime
+        case id, address, runtime, delivery
         case displayName = "display_name"
         case isReachable = "is_reachable"
         case paneSessionName = "pane_session_name"
@@ -866,7 +868,7 @@ public struct TeamListMember: Codable, Sendable, Equatable {
     public let worktreePath: String
     public let isMainWorktree: Bool
     public let isRunning: Bool
-    public let agents: [TeamListAgent]
+    public internal(set) var agents: [TeamListAgent]
     public let projectPath: String?
     public let projectName: String?
 

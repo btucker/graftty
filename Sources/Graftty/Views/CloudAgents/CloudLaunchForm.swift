@@ -278,6 +278,13 @@ struct CloudLaunchForm: View {
 }
 
 struct CloudChatPanel: View {
+    @ObservedObject private var library = CloudLibrary.shared
+    @State private var changingInbox = false
+    @State private var confirmInbox = false
+
+    private var currentSession: CloudSession? {
+        library.sessions.first { $0.id == session.id && $0.path == session.path }
+    }
     let config: CloudConnection
     let session: CloudSession
     let back: () -> Void
@@ -303,7 +310,18 @@ struct CloudChatPanel: View {
                 Button("Back", action: back)
                 Label(config.name, systemImage: "cloud")
                 Spacer()
+                if let count = currentSession?.teamInboxCount {
+                    CloudTeamInboxButton(model: model, count: count)
+                }
                 Menu("Session") {
+                    if let address = currentSession?.teamAddress {
+                        Button("Copy Team Address") { copy(address) }
+                    }
+                    Button(currentSession?.teamInboxID == nil ? "Enable Team Inbox…" : "Disable Team Inbox…") {
+                        confirmInbox = true
+                    }
+                    .disabled(changingInbox || currentSession == nil)
+                    Divider()
                     if let lines = session.memory {
                         Section("Memory at launch") {
                             ForEach(lines.indices, id: \.self) { Text(lines[$0]) }
@@ -370,6 +388,19 @@ struct CloudChatPanel: View {
                 Button("Done") { preview = nil }.keyboardShortcut(.cancelAction).padding(8)
             }.frame(minWidth: 640, minHeight: 480)
         }
+        .confirmationDialog("Team Inbox", isPresented: $confirmInbox, titleVisibility: .visible) {
+            if currentSession?.teamInboxID == nil {
+                Button("Enable Team Inbox") { changeInbox(true) }
+            } else {
+                Button("Disable and Delete Pending Messages", role: .destructive) { changeInbox(false) }
+            }
+        } message: {
+            if currentSession?.teamInboxID == nil {
+                Text("Agents in this project can queue messages for this session. You and paired viewers with Chat access can review, dismiss or send them. Sending may start a billable turn.")
+            } else {
+                Text("This retires the team address and removes its pending messages. Messages already sent stay in the cloud conversation.")
+            }
+        }
         .alert("Codex preview SSH profile", isPresented: $editingProfile) {
             TextField("Profile name", text: $profile)
             Button("Cancel", role: .cancel) {}
@@ -395,6 +426,18 @@ struct CloudChatPanel: View {
                 }
                 Button("Done") { showingFiles = false }
             }.padding().frame(width: 460, height: 320)
+        }
+    }
+
+    private func changeInbox(_ enabled: Bool) {
+        guard let currentSession, !changingInbox else { return }
+        changingInbox = true
+        Task {
+            defer { changingInbox = false }
+            do {
+                try await library.setTeamInbox(enabled, for: currentSession)
+                problem = nil
+            } catch { problem = error.localizedDescription }
         }
     }
 

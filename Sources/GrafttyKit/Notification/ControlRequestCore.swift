@@ -282,9 +282,14 @@ public enum ControlRequestCore {
         }
     }
 
-    /// Sends to a paired Mac when the recipient is a `graftty-mac:` address,
-    /// otherwise appends to the local team inbox.
+    /// Hosted and paired addresses are explicit. A failed lookup in either
+    /// namespace must never fall back to a local agent.
     private static func teamSend(_ request: TeamSendRequest, platform: any ControlTeamPlatform) async -> ResponseMessage {
+        if request.recipient.hasPrefix("graftty-cloud:") {
+            guard let team = TeamLookup.team(for: request.callerWorktree, in: platform.state.repos),
+                  let routing = platform.cloudTeamRouting else { return .error("Hosted inbox unavailable for this team.") }
+            return await routing.enqueue(request, from: team)
+        }
         guard request.recipient.hasPrefix("graftty-mac:") else {
             return await teamInboxOperation("failed to write team inbox message", platform: platform) { handler, repos in
                 _ = try handler.send(callerWorktree: request.callerWorktree, callerAgentID: request.callerAgentID,
@@ -327,9 +332,14 @@ public enum ControlRequestCore {
             )
             return .teamList(teamName: result.teamName, members: result.members)
         }
-        guard worktree == nil, repo == nil, case .teamList(let name, let localMembers) = response else {
-            return response
+        guard case .teamList(let name, var localMembers) = response else { return response }
+        if let routing = platform.cloudTeamRouting {
+            for index in localMembers.indices {
+                let agents = routing.cloudAgents(path: localMembers[index].worktreePath)
+                localMembers[index].agents += agents
+            }
         }
+        if worktree != nil || repo != nil { return .teamList(teamName: name, members: localMembers) }
         let remoteMembers = await platform.remoteTeamRouting?.members() ?? []
         return .teamList(teamName: name, members: localMembers + remoteMembers)
     }

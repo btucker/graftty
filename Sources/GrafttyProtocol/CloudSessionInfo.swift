@@ -10,6 +10,8 @@ public struct CloudSessionInfo: Codable, Sendable, Identifiable, Hashable {
     public let memory: [String]?
     /// Earlier hosts offered only Claude sessions, which can be steered mid-turn.
     public var allowsSteering: Bool?
+    /// Nil when the session does not accept team messages.
+    public var teamInboxCount: Int?
 
     public init(id: String, name: String, connection: String, memory: [String]? = nil, allowsSteering: Bool? = nil) {
         self.id = id

@@ -24,7 +24,9 @@ struct MobileNewAgentMenu: View {
             Section("Cloud chats") {
                 ForEach(sessions) { item in
                     Button { selectedCloud = item } label: {
-                        Label("\(item.name) · \(item.connection)", systemImage: "cloud")
+                        let count = item.teamInboxCount ?? 0
+                        let badge = count > 0 ? " · Inbox (\(count))" : ""
+                        Label("\(item.name) · \(item.connection)\(badge)", systemImage: "cloud")
                     }
                 }
             }
@@ -44,7 +46,7 @@ struct MobileNewAgentMenu: View {
             }
         }
         .sheet(item: $selectedCloud) { item in
-            MobileCloudChat(host: host, path: worktree, item: item)
+            MobileCloudChat(host: host, path: worktree, item: sessions.first { $0.id == item.id } ?? item)
         }
     }
 }
@@ -102,6 +104,11 @@ private struct MobileCloudChat: View {
                 .navigationTitle(item.name)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    if let count = item.teamInboxCount {
+                        ToolbarItem(placement: .topBarLeading) {
+                            CloudTeamInboxButton(model: model, count: count)
+                        }
+                    }
                     if let lines = item.memory {
                         ToolbarItem(placement: .topBarLeading) {
                             Menu {

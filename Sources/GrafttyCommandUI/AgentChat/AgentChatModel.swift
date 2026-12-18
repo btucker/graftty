@@ -142,6 +142,10 @@ public final class AgentChatModel {
     var canEditQueued: Bool { connection != nil && !isSending && !editingQueue }
     var canRecallQueued: Bool { draft.isEmpty && !hasAttachments && canEditQueued }
 
+    func reviewTeamInbox(_ request: CloudTeamRequest) async -> CloudTeamResponse {
+        await connection?.teamInbox(request) ?? .unavailable
+    }
+
     public func preparePreview(itemID: String) async throws -> [RemoteOpenOffer] {
         switch await connection?.preview(.prepare(itemID: itemID)) {
         case .offers(let offers) where !offers.isEmpty: return offers

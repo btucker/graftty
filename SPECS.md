@@ -6688,6 +6688,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.306** When adding role instructions to a cloud launch, the Mac shall offer only the shared sections applying to the selected worktree for review.
 
+**AGENT-6.307** When a user enables a cloud team inbox, the Mac shall advertise a review-only address in that worktree’s team and accept messages only from the same project.
+
+**AGENT-6.308** When a reviewer sends a queued team message to a hosted agent, the host shall prevent duplicate submissions across viewers and restarts until the provider explicitly rejects the turn.
+
+**AGENT-6.309** When a paired viewer reviews a hosted inbox, the application shall exchange inbox requests and responses on the active Chat channel.
+
 ## CLI — CLI
 
 ### CLI-1.x

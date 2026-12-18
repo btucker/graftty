@@ -188,6 +188,11 @@ struct SSHHostSessionConfiguration: Sendable {
                                     peerBox.deviceID == deviceID && currentPeer() != nil
                                 }
                                 return AgentChatConnection(
+                                    teamInbox: { request in
+                                        guard allowed() else { return .unavailable }
+                                        let reply = await connection.teamInbox(request)
+                                        return allowed() ? reply : .unavailable
+                                    },
                                     preview: { request in
                                         guard allowed() else { return .unavailable }
                                         let reply = await connection.preview(request)

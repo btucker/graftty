@@ -62,7 +62,9 @@ struct CloudAgentMenuItems: View {
                 Section("Resume cloud chat") {
                     ForEach(sessions) { session in
                         if let config = library.connections.first(where: { $0.id == session.connectionID }) {
-                            Button("\(session.name) · \(config.name)") {
+                            let count = session.teamInboxCount ?? 0
+                            let label = count > 0 ? " · Inbox (\(count))" : ""
+                            Button("\(session.name) · \(config.name)\(label)") {
                                 present(CloudPresentation(config, worktree: worktree, session: session))
                             }
                         }

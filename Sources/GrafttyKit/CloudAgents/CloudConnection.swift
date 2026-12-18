@@ -87,6 +87,9 @@ public struct CloudSession: Identifiable, Codable, Sendable, Equatable {
     public let name: String
     public var memory: [String]?
     public var previewSSHProfile: String?
+    public var teamInboxID: UUID?
+    public var teamInboxCount: Int?
+    public var teamAddress: String? { teamInboxID.map { "graftty-cloud:" + $0.uuidString.lowercased() } }
     public var id: String { CloudSessionInfo.prefix + connectionID.uuidString + "-" + sessionID }
     public var binding: AgentChatBinding {
         .init(agentID: id, assignmentID: connectionID.uuidString, conversationID: sessionID)

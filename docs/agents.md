@@ -96,9 +96,40 @@ if the worktree has shared instructions. Review and edit the text under
 `GRAFTTY.md` sections above each `Private` heading. Later edits to the
 files do not update the conversation.
 
-The cloud session can follow the instructions you send. For a role that
-needs a team inbox, delegation, or Graftty Context updates, use a local
-agent in a pinned worktree.
+The cloud session can follow the instructions you send. Enabling a team
+inbox is a separate choice. For automatic replies, delegation or Graftty
+Context updates, use a local agent in a pinned worktree.
+
+### Review team messages for a hosted agent
+
+On the host Mac, open Cloud Chat and choose **Session → Enable Team Inbox**.
+Choose **Session → Copy Team Address** to share the address with another
+agent in the project. The address survives restarts and belongs to that
+session alone.
+
+From a worktree in the same project, find the agent with
+`graftty team list --json`. Look for `"delivery": "review"` and copy the
+`graftty-cloud:` address. Send a message using that address.
+
+```sh
+graftty team send --stdin '<copied-address>' <<'MESSAGE'
+Review the latest changes to the checkout form.
+MESSAGE
+```
+
+A successful send queues the message on the Mac. The inbox holds up to 32
+messages of 16 KiB each. Worktree addresses, provider addresses and broadcasts
+skip cloud inboxes. Even urgent messages wait for review.
+
+Open **Team Inbox** in Cloud Chat on the Mac or a paired device with Chat
+access. **Dismiss** removes a message. **Send to Agent…** asks for confirmation
+before sending the sender’s worktree name and the message to the provider.
+This may start a billable turn. Replies stay in Cloud Chat.
+If delivery is uncertain, check the cloud
+conversation before asking for a new message.
+
+**Session → Disable Team Inbox…** retires the address and deletes pending
+messages. Enabling it again creates a new address.
 
 ## Pinned agents
 

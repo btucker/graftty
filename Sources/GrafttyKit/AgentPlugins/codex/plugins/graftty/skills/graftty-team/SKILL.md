@@ -32,6 +32,9 @@ Run `graftty team list --json`. In `members[]`, identify `name` and `worktree_pa
 | Worktree name or canonical path | Earliest reachable top-level agent there |
 | `<canonical-worktree-path>#<runtime>` | Provider, with messages queued between sessions |
 | `<canonical-worktree-path>#<runtime>-<12hex>` | Exact agent; fails closed when gone |
+| `graftty-cloud:<uuid>` | Hosted inbox in this project, held for human review |
+
+A hosted address with `delivery` set to `review` accepts explicit messages even though `is_reachable` is false. A successful send queues the message on the Mac. Even urgent messages need review. Avoid relying on a hosted inbox for an immediate reply.
 
 Never route by provider display labels, which may be truncated. Native subagents have no independent Graftty address. Reachability tells you where a message can go; it does not authorize reuse for a new task.
 
