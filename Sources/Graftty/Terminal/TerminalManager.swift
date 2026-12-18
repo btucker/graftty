@@ -1260,21 +1260,22 @@ final class TerminalManager: ObservableObject {
 
     /// Returns the terminal's current text selection as a `String`, or
     /// `nil` when the surface is unknown or has no selection. Caps the
-    /// title copy at 4 KB. For explanations preserve the end of long logs
-    /// too, without copying a multi-megabyte scrollback selection.
-    func readSelection(for terminalID: PaneSlotID, includeTail: Bool = false) -> String? {
+    /// UTF-8 copy at 4 KB since the only caller sanitizes+truncates to
+    /// 100 characters — a multi-megabyte `cat` selection would otherwise
+    /// force a full UTF-8 validation and `String` copy.
+    func readSelection(for terminalID: PaneSlotID) -> String? {
         guard let handle = handle(for: terminalID) else { return nil }
         let surface = handle.surface
         var text = ghostty_text_s()
         guard ghostty_surface_read_selection(surface, &text) else { return nil }
         defer { ghostty_surface_free_text(surface, &text) }
         guard let ptr = text.text, text.text_len > 0 else { return nil }
-        let bytes = UnsafeBufferPointer(
-            start: UnsafeRawPointer(ptr).assumingMemoryBound(to: UInt8.self), count: Int(text.text_len))
-        guard includeTail else { return String(decoding: bytes.prefix(4096), as: UTF8.self) }
-        guard bytes.count > 32768 else { return String(decoding: bytes, as: UTF8.self) }
-        return String(decoding: bytes.prefix(16384), as: UTF8.self) + "\n… middle omitted …\n"
-            + String(decoding: bytes.suffix(16384), as: UTF8.self)
+        let len = min(Int(text.text_len), 4096)
+        let buffer = UnsafeBufferPointer(
+            start: UnsafeRawPointer(ptr).assumingMemoryBound(to: UInt8.self),
+            count: len
+        )
+        return String(decoding: buffer, as: UTF8.self)
     }
 
     /// Retained results own presentation focus without a terminal input target.

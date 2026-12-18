@@ -47,9 +47,7 @@ struct WorktreePanesProjectionTests {
             origin: nil, projectID: "p", displayName: "", offersChat: true))
         let headless = WorktreePanes(entry: worktree, repo: repo, inputs: .init(origin: nil, projectID: "p", displayName: ""))
         #expect(serving.agents?.map(\.chatAvailable) == [true, nil, true])
-        #expect(serving.agents?.map(\.chatConversationID) == ["thread-1", nil, "session-1"])
         #expect(headless.agents?.map(\.chatAvailable) == [nil, nil, nil])
-        #expect(headless.agents?.map(\.chatConversationID) == [nil, nil, nil])
     }
 
     @Test("@spec LAYOUT-2.277: When a host publishes a worktree whose agent has finished, the application shall send the time that agent finished.")

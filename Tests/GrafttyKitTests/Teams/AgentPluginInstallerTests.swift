@@ -5,16 +5,6 @@ import Testing
 
 @Suite("Native agent plugin installer")
 struct AgentPluginInstallerTests {
-    @Test("Both providers can answer one requested Why level through the CLI")
-    func whySkill() throws {
-        for skill in try preparedSkillTexts(named: "graftty-why") {
-            #expect(skill.contains("graftty why show"))
-            #expect(skill.contains("graftty why answer"))
-            #expect(skill.contains("nextQuestion"))
-            #expect(skill.contains("previous"))
-        }
-    }
-
     @Test("@spec REMOTE-21.34: When a non-root runner prepares its bundled agent plugins, the application shall create user-owned, writable snapshots without requiring ownership of the installed resources.")
     func preparesPrivateWritablePluginCopies() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

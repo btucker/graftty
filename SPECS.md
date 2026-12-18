@@ -6610,10 +6610,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.278** When a burst of remote Chat updates briefly outpaces rendering, the client shall preserve their order without disconnecting or growing the update buffer.
 
-**AGENT-6.279** When a user chooses Why? on a nonempty selection in an agent terminal, the application shall ask that session once, add one request per Go deeper action and make no requests for selection, menu presentation or history navigation.
-
-**AGENT-6.280** While the user edits the specific follow-up question returned with a CLI answer, the application shall wait for Go deeper before asking the session, retain the question on its card and include the previous answer.
-
 **AGENT-6.281** When a viewer without the midTurnSteering feature attaches to Agent Chat, the application shall omit queued messages from snapshots and skip queued-message update events.
 
 **AGENT-6.282** When a viewer submits a queued message while a turn is active, the host shall store it in the shared session queue, broadcast the updated queue to every midTurnSteering viewer, and automatically submit the head queued message once the turn returns to idle with no pending requests.
@@ -6641,10 +6637,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.293** When Agent Chat renders completed and streaming Markdown replies, the application shall reuse cached parsed blocks for unchanged completed items and parse only the active streaming tail rather than reparsing the entire transcript on every delta.
 
 **AGENT-6.294** While ClaudeChatSession follows a live transcript file on macOS, the session shall react to file-write events via DispatchSource rather than waiting for a 1-second poll interval, while preserving rotation recovery and fallback polling.
-
-**AGENT-6.295** When the user holds or secondary-clicks a completed passage, the application shall offer Select and Why in a menu and show explanations in a navigable Time Machine stack without persistent transcript buttons.
-
-**AGENT-6.296** When the user asks for a new depth, the application shall show loading progress, request one explanation from the bound session through the Why skill and CLI, and reuse completed levels when navigating or reopening.
 
 **AGENT-6.297** While Agent Chat is visible, the application shall use plain wording for mid-turn actions, status, tooltips and accessibility labels.
 

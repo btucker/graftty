@@ -73,12 +73,6 @@ extension SurfaceNSView {
 
         if hasNonEmptySelection {
             add("Copy", #selector(copyFromTerminal(_:)), "document.on.document")
-            if let id = terminalID, let manager = terminalManager,
-               let explain = manager.handle(for: id)?.followerPresentation?.onExplainSelection,
-               let text = manager.readSelection(for: id, includeTail: true),
-               let item = Self.whyMenuItem(selection: text, explain: explain) {
-                menu.addItem(item)
-            }
         }
         add("Paste", #selector(pasteToTerminal(_:)), "document.on.clipboard")
         // OWN-2.1: offered only while the pane can actually reclaim the
@@ -203,11 +197,6 @@ extension SurfaceNSView {
     }
 
     // MARK: - Helpers
-
-    static func whyMenuItem(selection: String, explain: ((String) -> Void)?) -> NSMenuItem? {
-        guard let explain, !selection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return ClosureMenuItem(title: "Why?") { explain(selection) }
-    }
 
     /// True if libghostty reports a non-empty text selection on this
     /// surface. Drives whether "Copy" appears in the menu.

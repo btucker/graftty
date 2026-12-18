@@ -83,13 +83,6 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
                     }
                 }
             }
-        case .explain(let id, let question):
-            guard features.contains(.why) else { close(context); return }
-            let connection = connection
-            run(on: channel) { [self] in
-                let result = await connection?.explain(question) ?? .unavailable
-                await send(.explanation(id: id, result: result), on: channel)
-            }
         case .submit(let submission):
             let connection = connection
             run(on: channel) { [self] in

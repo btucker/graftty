@@ -50,8 +50,6 @@ public struct AgentSessionInfo: Codable, Sendable, Hashable, Identifiable {
     /// The host can show this tab's conversation in Chat. Absent from hosts
     /// that do not serve Chat.
     public var chatAvailable: Bool?
-    /// Pins a terminal selection to the same conversation when the tab is rebound.
-    public var chatConversationID: String?
     /// The agent in this worktree that started this one. Absent from older hosts.
     public var parentAgentID: String?
     /// One line on what this agent is here to do: its own report, else the

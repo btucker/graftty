@@ -27,7 +27,6 @@ final class FollowerScaledView: NSView {
 /// Fits the authoritative native grid independently from the Mac pane's size.
 final class MacFollowerTerminalView: NSView {
     let terminalView: SurfaceNSView
-    var onExplainSelection: ((String) -> Void)?
     var onFocusTerminal: (() -> Void)?
     let scrollView: NSScrollView
     let scaledView = FollowerScaledView()

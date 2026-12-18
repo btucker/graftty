@@ -272,7 +272,6 @@ public struct AgentChatSnapshot: Codable, Sendable, Equatable {
     public var queuedMessages: [AgentChatQueuedMessage]?
     public var supportsImages: Bool?
     public var supportsDocuments: Bool?
-    public var supportsWhy: Bool?
     /// Ephemeral host session token distinguishing recreated backend instances
     /// that share the same `AgentChatBinding`. Older peers omit it.
     public var sessionToken: String?
@@ -311,17 +310,16 @@ public struct AgentChatFeatures: OptionSet, Sendable, Hashable {
     public static let images = AgentChatFeatures(rawValue: 1 << 2)
 
     public static let documents = AgentChatFeatures(rawValue: 1 << 3)
-    public static let why = AgentChatFeatures(rawValue: 1 << 4)
 
     /// Needs Attention follows pending requests without loading the transcript.
     public static let requestsOnly = AgentChatFeatures(rawValue: 1 << 1)
 
     /// Capabilities of a conversation viewer on Mac and mobile.
-    public static let fullChat: AgentChatFeatures = [.terminalDraft, .midTurnSteering, .images, .documents, .why]
+    public static let fullChat: AgentChatFeatures = [.terminalDraft, .midTurnSteering, .images, .documents]
 
     private static let named: [(String, AgentChatFeatures)] = [
         ("terminalDraft", .terminalDraft), ("midTurnSteering", .midTurnSteering),
-        ("images", .images), ("documents", .documents), ("why", .why), ("requestsOnly", .requestsOnly),
+        ("images", .images), ("documents", .documents), ("requestsOnly", .requestsOnly),
     ]
 
     /// The features a viewer listed. Names this build does not know are ignored.
@@ -527,13 +525,12 @@ public struct AgentChatResumeCursor: Codable, Sendable, Equatable {
     public let supportsSteering: Bool?
     public let supportsImages: Bool?
     public let supportsDocuments: Bool?
-    public let supportsWhy: Bool?
 
     public init(
         binding: AgentChatBinding,
         sinceSequence: Int,
         sessionToken: String? = nil,
-        supportsSteering: Bool? = nil, supportsImages: Bool? = nil, supportsDocuments: Bool? = nil, supportsWhy: Bool? = nil
+        supportsSteering: Bool? = nil, supportsImages: Bool? = nil, supportsDocuments: Bool? = nil
     ) {
         self.binding = binding
         self.sinceSequence = sinceSequence
@@ -541,7 +538,6 @@ public struct AgentChatResumeCursor: Codable, Sendable, Equatable {
         self.supportsSteering = supportsSteering
         self.supportsImages = supportsImages
         self.supportsDocuments = supportsDocuments
-        self.supportsWhy = supportsWhy
     }
 }
 
@@ -560,7 +556,6 @@ public enum AgentChatClientMessage: Codable, Sendable, Equatable {
         sessionToken: String? = nil
     )
     case submit(AgentChatSubmission)
-    case explain(id: UUID, question: AgentChatWhy)
     case answer(binding: AgentChatBinding, requestID: String, decision: AgentChatDecision)
 
     case cancelQueued(binding: AgentChatBinding, submissionID: String)
@@ -587,7 +582,6 @@ public enum AgentChatServerMessage: Codable, Sendable, Equatable {
     /// and `binding` matching an active host session with intact ring history.
     case resumed(binding: AgentChatBinding, sequence: Int, updates: [AgentChatUpdate], sessionToken: String? = nil)
     case update(AgentChatUpdate)
-    case explanation(id: UUID, result: AgentChatWhy.Result)
     case submitted(submissionID: String, result: AgentChatSubmissionResult)
     case answered(requestID: String, accepted: Bool)
     case queueUpdated(submissionID: String, accepted: Bool)
@@ -612,7 +606,6 @@ public struct AgentChatConnection: Sendable {
     public var cancelQueued: @Sendable (AgentChatBinding, String) async -> Bool
     public var promoteQueued: @Sendable (AgentChatBinding, String) async -> Bool
     public var editQueued: @Sendable (AgentChatBinding, String, String) async -> Bool
-    public var explain: @Sendable (AgentChatWhy) async -> AgentChatWhy.Result
     public var interrupt: @Sendable (AgentChatBinding) async -> Bool
 
     public init(
@@ -622,7 +615,6 @@ public struct AgentChatConnection: Sendable {
         cancelQueued: @escaping @Sendable (AgentChatBinding, String) async -> Bool = { _, _ in false },
         promoteQueued: @escaping @Sendable (AgentChatBinding, String) async -> Bool = { _, _ in false },
         editQueued: @escaping @Sendable (AgentChatBinding, String, String) async -> Bool = { _, _, _ in false },
-        explain: @escaping @Sendable (AgentChatWhy) async -> AgentChatWhy.Result = { _ in .unsupported },
         interrupt: @escaping @Sendable (AgentChatBinding) async -> Bool = { _ in false }
     ) {
         self.open = open
@@ -632,7 +624,6 @@ public struct AgentChatConnection: Sendable {
         self.cancelQueued = cancelQueued
         self.promoteQueued = promoteQueued
         self.editQueued = editQueued
-        self.explain = explain
         self.interrupt = interrupt
     }
 
@@ -643,7 +634,6 @@ public struct AgentChatConnection: Sendable {
         cancelQueued: @escaping @Sendable (AgentChatBinding, String) async -> Bool = { _, _ in false },
         promoteQueued: @escaping @Sendable (AgentChatBinding, String) async -> Bool = { _, _ in false },
         editQueued: @escaping @Sendable (AgentChatBinding, String, String) async -> Bool = { _, _, _ in false },
-        explain: @escaping @Sendable (AgentChatWhy) async -> AgentChatWhy.Result = { _ in .unsupported },
         interrupt: @escaping @Sendable (AgentChatBinding) async -> Bool = { _ in false }
     ) {
         self.open = { await openResuming(nil) }
@@ -653,7 +643,6 @@ public struct AgentChatConnection: Sendable {
         self.cancelQueued = cancelQueued
         self.promoteQueued = promoteQueued
         self.editQueued = editQueued
-        self.explain = explain
         self.interrupt = interrupt
     }
 

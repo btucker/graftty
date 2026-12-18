@@ -225,17 +225,6 @@ struct WorkspaceContentView: View {
                                     return await terminalManager.recentAgentOutput(session: session)
                                 }))
                         },
-                        terminalWhy: { slot in
-                            guard let agent = agent(slot), AgentChatHost.offers(agent), let chatService else { return nil }
-                            return { text in
-                                TerminalWhyRequest(
-                                    selection: text, agentID: agent.id, assignmentID: agent.assignmentID.uuidString,
-                                    conversationID: agent.providerSessionID,
-                                    model: chatModels.model(for: slot),
-                                    connection: chatService.connection(worktreePath: worktree.path, agentID: agent.id,
-                                        features: .fullChat))
-                            }
-                        },
                         paneDropTarget: { slot, content in AnyView(dropDestination(slot, content: content)) },
                         leadingContentInset: Self.leadingContentInset)
                 } else {

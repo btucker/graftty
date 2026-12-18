@@ -1,1 +1,0 @@
-../../../../../codex/plugins/graftty/skills/graftty-why/SKILL.md

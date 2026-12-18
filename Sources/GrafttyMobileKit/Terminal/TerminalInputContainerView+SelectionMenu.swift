@@ -140,14 +140,6 @@ extension TerminalInputContainerView {
                 && context.selectedText == longPressSelectedText)
         var children: [UIMenuElement] = isPressedWord ? linkMenuElements(for: longPressMenuGeneration) : []
         children += terminalView.librarySelectionActions(["terminal.copy", "terminal.selectAll"], for: context)
-        if let onExplainSelection, !context.selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let text = context.selectedText
-            let generation = longPressMenuGeneration
-            children.append(UIAction(title: "Why?", image: UIImage(systemName: "questionmark.bubble")) { [weak self] _ in
-                guard let self, self.longPressMenuGeneration == generation, self.onExplainSelection != nil else { return }
-                onExplainSelection(text)
-            })
-        }
         if hasPasteContent {
             children.append(UIAction(title: "Paste", image: UIImage(systemName: "doc.on.clipboard")) { [weak self] _ in
                 self?.performPasteFromSelectionMenu()

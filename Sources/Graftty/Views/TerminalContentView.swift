@@ -27,9 +27,6 @@ struct TerminalContentView: View {
     var paneHeader: ((PaneSlotID) -> AnyView)? = nil
     var paneBanner: ((PaneSlotID) -> AnyView?)? = nil
     var paneContent: ((PaneSlotID) -> AnyView?)? = nil
-    typealias TerminalWhyAction = (String) -> TerminalWhyRequest?
-    var terminalWhy: ((PaneSlotID) -> TerminalWhyAction?)? = nil
-    @State private var whyRequest: TerminalWhyRequest?
     var paneDropTarget: ((PaneSlotID, AnyView) -> AnyView)? = nil
     /// Breathing room between leading-edge pane content and the sidebar
     /// divider. Pane headers stay flush so tab rows reach the window edge.
@@ -42,7 +39,6 @@ struct TerminalContentView: View {
 
     var body: some View {
         terminalBody
-            .sheet(item: $whyRequest) { TerminalWhyView(request: $0) }
             .overlay(alignment: .top) {
                 ImagePreviewOverlay(pane: previewPane,
                                     preview: previewPane.flatMap { imagePreviews.previews[$0] },
@@ -142,7 +138,6 @@ struct TerminalContentView: View {
         let dimmingStyle = theme.paneFocusDimmingStyle(isUnfocused: isUnfocused)
         if let handle = terminalManager.handle(for: terminalID) {
             let tm = terminalManager
-            let why = terminalWhy?(terminalID)
             let content = AnyView(
                 SurfaceViewWrapper(handle: handle, theme: theme, onFocusTerminal: {
                     // AppKit consumes terminal clicks inside the scroll view.
@@ -151,8 +146,6 @@ struct TerminalContentView: View {
                     if focusedPaneSlotID != terminalID || tm.focusedTerminalID != terminalID {
                         onFocusTerminal(terminalID)
                     }
-                }, onExplainSelection: why.map { action in
-                    { text in whyRequest = action(text) }
                 })
                     .paneFocusDimming(fill: theme.unfocusedSplitFill, style: dimmingStyle)
                     .overlay(alignment: .top) {

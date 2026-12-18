@@ -8,48 +8,6 @@ import GrafttyProtocol
 
 @MainActor
 struct AgentChatRenderingTests {
-    @Test func whyDeckRendersAtDepthAndReturnsToThePassage() async throws {
-        let reply = AgentChatItem(id: "r", turnID: "turn", kind: .agent,
-                                  text: "The phone uses a separate terminal layer.", isComplete: true)
-        let context = try #require(FiveWhysContext(reply: reply, passage: nil, items: [reply]))
-        let answers = [
-            "Building the terminal and the rest of the session at once exhausted the main thread stack.",
-            "SwiftUI nested each layer’s setup on the same call stack before returning to the run loop.",
-            "The previous view built the workspace, session controls and terminal inside a single body pass."
-        ]
-        let prompts = [
-            "Why did building both views exhaust the stack?",
-            "Why did the setup run on a single call stack?",
-            "Which part of the view can wait until the next run loop?"
-        ]
-        let history = FiveWhysHistory { question in
-            let index = question.depth - 1
-            return .answer(answers[index], nextQuestion: prompts[index])
-        }
-        let trail = history.open(context, binding: Self.snapshot.binding)
-        for _ in answers { await trail.advance() }
-        #expect(trail.draftQuestion == prompts.last)
-        let deck = FiveWhysView(trail: trail, needsApproval: false, close: {})
-            .environment(\.colorScheme, .dark).frame(width: 540, height: 520)
-        let host = NSHostingView(rootView: deck)
-        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 540, height: 520),
-                              styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.orderFront(nil)
-        defer { window.close() }
-        try await Task.sleep(for: .milliseconds(100))
-        host.layoutSubtreeIfNeeded()
-        let rendered = try bitmap(of: host)
-        #expect(rendered.pixelsWide >= 540)
-        let png = try #require(rendered.representation(using: .png, properties: [:]))
-        try png.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("graftty-why-deck.png"))
-        trail.select(0)
-        host.layoutSubtreeIfNeeded()
-        #expect(trail.depth == 0)
-        #expect(trail.answers == answers)
-    }
-
     @Test func nativeEditorPastesImageBytesAndFallsBackForText() async throws {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }

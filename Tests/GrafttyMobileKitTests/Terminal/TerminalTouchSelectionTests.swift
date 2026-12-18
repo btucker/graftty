@@ -270,10 +270,6 @@ struct TerminalTouchSelectionTests {
         #expect(harness.container.longPressSelectedText == "beta")
         #expect(harness.container.selectionMenuActionTitlesForTesting(hasPasteContent: false) == ["Copy", "Select All"])
         #expect(harness.container.selectionMenuActionTitlesForTesting(hasPasteContent: true) == ["Copy", "Select All", "Paste"])
-        var explanation: String?
-        harness.container.onExplainSelection = { explanation = $0 }
-        #expect(harness.container.selectionMenuActionTitlesForTesting(hasPasteContent: true) == ["Copy", "Select All", "Why?", "Paste"])
-        #expect(explanation == nil)
         let menu = view.touchSelectionMenu(at: press.point, suggestedActions: [])
         #expect(menu.children.compactMap { ($0 as? UIAction)?.title }.prefix(2) == ["Copy", "Select All"])
     }

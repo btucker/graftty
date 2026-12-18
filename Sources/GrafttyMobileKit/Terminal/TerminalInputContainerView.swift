@@ -246,7 +246,6 @@ public final class TerminalInputContainerView: UIView,
     /// Files a system paste or a drop saved on this device. The pane's
     /// shell runs on the host, so they go there; with no handler they are
     /// discarded rather than typed as device paths (IOS-11.36).
-    public var onExplainSelection: ((String) -> Void)?
     public var onFilesPasted: (([URL]) -> Void)?
     /// Called on any touch that begins on the terminal surface — powers
     /// render-pace promotion back to `.full` (local scrolling renders

@@ -23,7 +23,6 @@ struct AgentChatChannelClientTests {
         var result: AgentChatSubmissionResult = .accepted
         /// Close the channel when a submission arrives, before any reply.
         var dropsOnSubmit = false
-        var holdExplanation = false
         var holdQueueReplies = false
         var resumeSequence: Int?
         var closesAfterReply = false
@@ -38,12 +37,6 @@ struct AgentChatChannelClientTests {
             try pipeline.addHandler(LengthPrefixedFraming.makeFramePrepender())
             if requirePipelinedOpen { try pipeline.addHandler(CompressedFrameCodec()) }
             try pipeline.addHandler(Handler(host: self))
-        }
-
-        func finishExplanation(id: UUID, result: AgentChatWhy.Result) {
-            if let channel = lock.withLock({ channels.first }) {
-                write(.explanation(id: id, result: result), on: channel)
-            }
         }
 
         func push(_ update: AgentChatUpdate) {
@@ -83,9 +76,6 @@ struct AgentChatChannelClientTests {
                 write(.answered(requestID: requestID, accepted: true), on: channel)
             case .cancelQueued(_, let id), .promoteQueued(_, let id), .editQueued(_, let id, _):
                 if !holdQueueReplies { write(.queueUpdated(submissionID: id, accepted: true), on: channel) }
-            case .explain(let id, let question):
-                if holdExplanation { return }
-                write(.explanation(id: id, result: .answer(question.previous.last ?? question.passage)), on: channel)
             case .interrupt:
                 write(.interrupted(accepted: true), on: channel)
             }
@@ -145,49 +135,6 @@ struct AgentChatChannelClientTests {
         AgentChatSubmission(binding: Self.binding, submissionID: id, text: text)
     }
 
-    @Test func whyCanFinishAfterLeavingTheSheetToApprove() async throws {
-        let host = Host()
-        host.snapshot.supportsWhy = true
-        host.holdExplanation = true
-        let (link, connection) = try await connect(host)
-        guard case .attached(_, let updates) = await connection.open() else {
-            Issue.record("Expected an open channel")
-            return
-        }
-        let viewer = Task { for await _ in updates {} }
-        let question = AgentChatWhy(binding: Self.binding, passage: "Result", evidence: [], previous: [])
-        let asking = Task { await connection.explain(question) }
-        defer { asking.cancel() }
-        for _ in 0..<200 where host.received.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
-        guard case .explain(let id, _) = host.received.last else {
-            Issue.record("Expected a question")
-            return
-        }
-        viewer.cancel()
-        await viewer.value
-        let response = AgentChatWhy.Result.answer("Full buffer", nextQuestion: "Why was the buffer full?")
-        host.finishExplanation(id: id, result: response)
-        #expect(await asking.value == response)
-        #expect(host.received.count == 2)
-        await link.close()
-    }
-
-    @Test(arguments: [true, false])
-    func whyRequiresHostSupport(available: Bool) async throws {
-        let host = Host()
-        host.snapshot.supportsWhy = available
-        let (link, connection) = try await connect(host)
-        guard case .attached(_, let updates) = await connection.open() else {
-            Issue.record("Expected an open channel")
-            return
-        }
-        defer { withExtendedLifetime(updates) {} }
-        let question = AgentChatWhy(binding: Self.binding, passage: "Result", evidence: [], previous: ["Cause"])
-        #expect(await connection.explain(question) == (available ? .answer("Cause") : .unsupported))
-        #expect(host.received.count == (available ? 2 : 1))
-        await link.close()
-    }
-
     @Test func remoteQuestionCardRequestsOnlyPendingRequests() async throws {
         let host = Host()
         let (link, connection) = try await connect(host, features: .requestsOnly)
@@ -206,7 +153,7 @@ struct AgentChatChannelClientTests {
             return
         }
         #expect(snapshot == host.snapshot)
-        #expect(host.received == [.open(worktreePath: "/repo/wt", agentID: "codex-1", features: ["terminalDraft", "midTurnSteering", "images", "documents", "why"])])
+        #expect(host.received == [.open(worktreePath: "/repo/wt", agentID: "codex-1", features: ["terminalDraft", "midTurnSteering", "images", "documents"])])
 
         let update = AgentChatUpdate(sequence: 1, event: .turnState(.active))
         host.push(update)
@@ -267,7 +214,7 @@ struct AgentChatChannelClientTests {
         let (link, connection) = try await connect(host)
         let cursor = AgentChatResumeCursor(
             binding: Self.binding, sinceSequence: 4, sessionToken: "same-session",
-            supportsSteering: negotiated, supportsImages: negotiated, supportsDocuments: negotiated, supportsWhy: negotiated
+            supportsSteering: negotiated, supportsImages: negotiated, supportsDocuments: negotiated
         )
         guard case .resumed(_, 5, _, let updates, _) = await connection.openResuming(cursor) else {
             Issue.record("expected a delta resume")
@@ -282,8 +229,6 @@ struct AgentChatChannelClientTests {
         let document = AgentChatSubmission(binding: Self.binding, submissionID: "doc", text: "",
                                            documents: [.init(name: "report.pdf", data: Data([1]))])
         #expect(await connection.submit(document) == (negotiated ? .accepted : .rejected(.unavailable)))
-        let question = AgentChatWhy(binding: Self.binding, passage: "Result", evidence: [], previous: [])
-        #expect(await connection.explain(question) == (negotiated ? .answer("Result") : .unsupported))
         #expect(host.received.contains(.submit(document)) == negotiated)
         await link.close()
     }
@@ -459,7 +404,7 @@ struct AgentChatChannelClientTests {
             Issue.record("The host awaited the opening frame before acknowledging chat v2")
         }
         #expect(host.received == [.open(worktreePath: "/repo/wt", agentID: "codex-1",
-                                        features: ["terminalDraft", "midTurnSteering", "images", "documents", "why"],
+                                        features: ["terminalDraft", "midTurnSteering", "images", "documents"],
                                         sinceSequence: 12,
                                         binding: Self.binding, sessionToken: "resume-token")])
         client.close()

@@ -8,8 +8,6 @@ struct SurfaceViewWrapper: NSViewRepresentable {
     let theme: GhosttyTheme
     let onFocusTerminal: () -> Void
 
-    var onExplainSelection: ((String) -> Void)? = nil
-
     func makeNSView(context: Context) -> MacFollowerTerminalView {
         let terminal = handle.view as! SurfaceNSView
         let view = MacFollowerTerminalView(
@@ -21,7 +19,6 @@ struct SurfaceViewWrapper: NSViewRepresentable {
         )
         handle.followerPresentation = view
         view.onFocusTerminal = onFocusTerminal
-        view.onExplainSelection = onExplainSelection
         view.theme = theme
         view.showsFollowerChrome = handle.showsFollowerChrome
         view.followerGrid = handle.presentationGrid
@@ -35,7 +32,6 @@ struct SurfaceViewWrapper: NSViewRepresentable {
 
     func applyUpdate(to view: MacFollowerTerminalView) {
         view.onFocusTerminal = onFocusTerminal
-        view.onExplainSelection = onExplainSelection
         if view.theme != theme {
             view.theme = theme
         }
