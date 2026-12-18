@@ -29,7 +29,7 @@ public enum WatchAttentionProjection {
         let context = SidebarWorktreeContext(worktree: row)
         // Include non-question attention too, but never turn an arbitrary terminal
         // prompt into a text-answer target.
-        guard let pending = context.questionItem ?? context.pending.first else { return nil }
+        guard let pending = context.questionItem ?? context.pending.first ?? context.unreadNotices.first else { return nil }
         let notice = pending.agentStop?.notice
         let question = context.question ?? notice ?? pending.occurrence?.text ?? pending.title
         var target: WatchAttentionCard.Target?

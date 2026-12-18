@@ -5,7 +5,10 @@ import GrafttyProtocol
 public struct SidebarWorktreeContext: Equatable {
     public let worktree: WorktreePanes
     public let item: SidebarActivityItem
+    /// Requests and notifications that currently belong in Needs you.
     public let pending: [SidebarActivityItem]
+    /// Results stay available for review even while their agent works again.
+    let unreadNotices: [SidebarActivityItem]
     public let question: String?
     public let questionPaneID: String?
     /// The pending request `question` comes from, so opening it lands on the asking pane.
@@ -40,19 +43,17 @@ public struct SidebarWorktreeContext: Equatable {
         return active.count == 1 ? active.first : nil
     }
 
-    /// The unread results reported from the pane in `session`. A notice carries its
-    /// pane as a slot, which is resolved the way a question's pane is (LAYOUT-2.271).
     /// Unread results no card can show: their pane is gone or was never an agent's (CONTEXT-104).
     public func notices(outside cardSessions: Set<String>) -> [SidebarActivityItem] {
-        pending.filter { item in
-            guard item.agentStop?.notice != nil else { return false }
+        unreadNotices.filter { item in
             guard let route = SidebarProjection.attentionPaneRoute(for: item, in: worktree) else { return true }
             return !cardSessions.contains(route)
         }
     }
 
+    /// Resolve the notice's pane slot the same way as a question's (LAYOUT-2.271).
     public func notices(session: String) -> [SidebarActivityItem] {
-        pending.filter { $0.agentStop?.notice != nil && SidebarProjection.attentionPaneRoute(for: $0, in: worktree) == session }
+        unreadNotices.filter { SidebarProjection.attentionPaneRoute(for: $0, in: worktree) == session }
     }
 
     /// Rails belong to the displayed terminals, even when another tab last reported.
@@ -114,9 +115,16 @@ public struct SidebarWorktreeContext: Equatable {
         self.item = target
         self.isRunning = busy
         self.hasUnseenStop = worktree.sidebar?.unseenAgentStop != nil && !busy && !(hasCurrentStop && isViewed(target))
+        self.unreadNotices = live.filter { $0.agentStop?.notice != nil }
         self.pending = live.filter { candidate in
-            if candidate.agentStop?.notice != nil { return true }
             let candidateResumed = candidate.agentStop?.hasResumed(in: progress) ?? false
+            if candidate.agentStop?.notice != nil {
+                // Progress can outlive a turn, and pane liveness can lag a stop.
+                // Require both signals from the reporting agent before hiding its notice.
+                guard candidateResumed, worktree.state == .running,
+                      let pane = SidebarProjection.attentionPaneRoute(for: candidate, in: worktree) else { return true }
+                return worktree.layout?.leaves.contains { $0.sessionName == pane && $0.isBusy } != true
+            }
             let superseded = candidate.agentStop.map { request in
                 request.timestamp < (stop?.timestamp ?? -.infinity)
                     && (request.providerSessionKey == stop?.providerSessionKey || request.providerSessionKey == nil || stop?.providerSessionKey == nil)
@@ -140,6 +148,7 @@ public struct SidebarWorktreeContext: Equatable {
         worktree: WorktreePanes,
         item: SidebarActivityItem,
         pending: [SidebarActivityItem],
+        unreadNotices: [SidebarActivityItem],
         question: String?,
         questionPaneID: String?,
         questionItem: SidebarActivityItem?,
@@ -154,6 +163,7 @@ public struct SidebarWorktreeContext: Equatable {
         self.worktree = worktree
         self.item = item
         self.pending = pending
+        self.unreadNotices = unreadNotices
         self.question = question
         self.questionPaneID = questionPaneID
         self.questionItem = questionItem
@@ -174,6 +184,7 @@ public struct SidebarWorktreeContext: Equatable {
             worktree: hydrated,
             item: item,
             pending: pending,
+            unreadNotices: unreadNotices,
             question: question,
             questionPaneID: questionPaneID,
             questionItem: questionItem,
@@ -207,6 +218,7 @@ public struct SidebarWorktreeContext: Equatable {
         } ?? []
         return SidebarInteractionPolicy.matches(worktree, query: query)
             || !SidebarActivityFilter.all.apply(to: [item] + pending, query: query).isEmpty
+            || unreadNotices.contains { $0.title.localizedCaseInsensitiveContains(query) }
             || briefFields.joined(separator: " ").localizedCaseInsensitiveContains(query)
     }
 
