@@ -45,6 +45,26 @@ struct RendererBuildTests {
         """)
     }
 
+    @Test("@spec DIST-1.12: When a same-repository pull request misses the native archive during a matching main build, CI shall wait on Linux for a bounded time, recheck the exact cache key before building, and run both native gates on a persistent miss.")
+    func nativeArchiveSharing() throws {
+        try run(["python3", "-B", "scripts/ci/test_native_wait.py"])
+    }
+
+    @Test("@spec DIST-1.13: When reporting CI timings, the report shall count each run once, separate workflow variants and canceled runs, and distinguish queue, dependency, build and test time.")
+    func ciTimingReport() throws {
+        try run(["python3", "-B", "scripts/ci/test_ci_timings.py"])
+    }
+
+    @Test("@spec DIST-1.14: When CI restores compiled dependencies without a verified archive, the native job shall check the build inputs and run the Ghostty and zmx gates before saving a verified archive.")
+    func nativeCompileReuse() throws {
+        try run(["python3", "-B", "scripts/ci/test_native_compile.py"])
+    }
+
+    @Test("@spec DIST-1.15: When a zmx compatibility test starts a daemon, the harness shall wait for the first attach to acknowledge readiness before listing the session.")
+    func zmxStartupOrdering() throws {
+        try run(["python3", "-B", "scripts/test_zmx_compatibility.py"])
+    }
+
     private func run(_ arguments: [String]) throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()

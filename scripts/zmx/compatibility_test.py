@@ -265,7 +265,8 @@ class Attach:
         decoded = self.output.decode(errors="replace")
         if marker not in decoded:
             raise AssertionError(
-                f"attach pid {self.process.pid} never emitted {marker!r}; output={decoded!r}"
+                f"attach pid {self.process.pid} never emitted {marker!r}, "
+                f"exit={self.process.poll()}, output tail={decoded[-2048:]!r}"
             )
         return decoded
 
@@ -350,6 +351,8 @@ def wait_for_session(
     session: str,
     timeout: float = 8.0,
 ) -> None:
+    # First wait for a shell acknowledgement or snapshot header. A list
+    # probe between bind and listen can unlink a just-created socket as stale.
     deadline = time.monotonic() + timeout
     last_error: Exception | None = None
     while time.monotonic() < deadline:
@@ -499,8 +502,8 @@ def old_daemon_new_client(
             xpixel=800,
             ypixel=480,
         )
-        wait_for_session(legacy, env, session)
         prepare_shell(first)
+        wait_for_session(legacy, env, session)
         first.write("export GRAFTTY_COMPAT_MARKER=old-daemon\nprintf 'OLD_READY\\n'\n")
         first.wait_for("OLD_READY")
         first.terminate_client()
@@ -557,8 +560,8 @@ def new_daemon_old_client(
             xpixel=810,
             ypixel=500,
         )
-        wait_for_session(candidate, env, session)
         prepare_shell(first)
+        wait_for_session(candidate, env, session)
         first.write("export GRAFTTY_COMPAT_MARKER=new-daemon\nprintf 'NEW_READY\\n'\n")
         first.wait_for("NEW_READY")
         first.terminate_client()
@@ -602,8 +605,8 @@ def new_daemon_kitty_image_replays_to_old_client(legacy: Path, candidate: Path) 
     second: Attach | None = None
     try:
         first = Attach(candidate, env, session, rows=24, cols=80, xpixel=800, ypixel=480)
-        wait_for_session(candidate, env, session)
         prepare_shell(first)
+        wait_for_session(candidate, env, session)
         # Transmit and place a 1x1 RGB image, then print a marker after it.
         first.write(
             "printf '\\033_Ga=T,f=24,s=1,v=1;AAAA\\033\\\\'; "
@@ -636,8 +639,8 @@ def new_client_new_daemon_pixels(legacy: Path, candidate: Path) -> None:
             xpixel=1313,
             ypixel=919,
         )
-        wait_for_session(candidate, env, session)
         prepare_shell(attach)
+        wait_for_session(candidate, env, session)
         attach.resize(rows=31, cols=101, xpixel=1515, ypixel=929)
         time.sleep(0.2)
 
@@ -670,8 +673,8 @@ def new_daemon_snapshots_first_regular_attach(
             xpixel=800,
             ypixel=480,
         )
-        wait_for_session(candidate, env, session)
         prepare_shell(attach)
+        wait_for_session(candidate, env, session)
         if "serialize terminal snapshot bytes=" not in daemon_log_text(directory):
             raise AssertionError("first regular attach did not receive a snapshot")
     finally:
@@ -701,8 +704,8 @@ def new_daemon_streams_snapshot(legacy: Path, candidate: Path) -> None:
             xpixel=800,
             ypixel=480,
         )
-        wait_for_session(candidate, env, session)
         prepare_shell(first)
+        wait_for_session(candidate, env, session)
         first.write("printf '__SNAPSHOT_%s__\\n' READY\n")
         first.wait_for("__SNAPSHOT_READY__")
         first.terminate_client()
@@ -753,7 +756,6 @@ def new_daemon_orders_snapshot_before_active_output(
             xpixel=800,
             ypixel=480,
         )
-        wait_for_session(candidate, env, session)
         prepare_shell(first)
         # Keep one foreground job for the entire race. A shell loop handing
         # the terminal to a new sleep process each tick can miss Ctrl+C.
@@ -771,6 +773,7 @@ def new_daemon_orders_snapshot_before_active_output(
             "&& printf '__RACE_%s__\\n' STOPPED\n"
         )
         first.wait_for("__RACE_1__")
+        wait_for_session(candidate, env, session)
         first.terminate_client()
         first = None
 
@@ -821,8 +824,8 @@ def new_daemon_snapshots_first_attach(legacy: Path, candidate: Path) -> None:
             snapshot=True,
             separate_output=True,
         )
-        wait_for_session(candidate, env, session)
         attach.wait_for("GHOSTSNP")
+        wait_for_session(candidate, env, session)
         if not bytes(attach.output).startswith(b"GHOSTSNP"):
             raise AssertionError("snapshot stream was prefixed by non-snapshot output")
         attach.write("printf '__FIRST_LIVE_%s__\\n' READY\n")
@@ -859,8 +862,8 @@ def new_daemon_preserves_tail_output(
             xpixel=800,
             ypixel=480,
         )
-        wait_for_session(candidate, env, session)
         prepare_shell(attach)
+        wait_for_session(candidate, env, session)
         connected_before = daemon_log_text(directory).count("client connected fd=")
         tail_process = subprocess.Popen(
             [str(tail_binary), "tail", session],
@@ -906,8 +909,8 @@ def new_daemon_keeps_silent_tail_inference_reversible(
             xpixel=800,
             ypixel=480,
         )
-        wait_for_session(candidate, env, session)
         prepare_shell(first)
+        wait_for_session(candidate, env, session)
 
         delayed_client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         delayed_client.connect(str(directory / session))
@@ -967,8 +970,8 @@ def new_daemon_bounds_unclassified_output(
             xpixel=800,
             ypixel=480,
         )
-        wait_for_session(candidate, env, session)
         prepare_shell(first)
+        wait_for_session(candidate, env, session)
 
         stalled_client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         stalled_client.connect(str(directory / session))
@@ -1017,8 +1020,8 @@ def new_daemon_preserves_stream_continuation(
             xpixel=800,
             ypixel=480,
         )
-        wait_for_session(candidate, env, session)
         prepare_shell(first)
+        wait_for_session(candidate, env, session)
         code = (
             "import os,time;"
             "os.write(1,b'__CONT_START__\\n\\xe2');"
@@ -1074,8 +1077,8 @@ def snapshot_export_failure_keeps_daemon_alive(
             xpixel=800,
             ypixel=480,
         )
-        wait_for_session(candidate, env, session)
         prepare_shell(first)
+        wait_for_session(candidate, env, session)
         code = (
             "import os;"
             "os.write(1,b'\\x1b]0;'+b'x'*(1024*1024+4096))"
@@ -1135,8 +1138,8 @@ def new_daemon_accepts_upstream_resize_shape(
             xpixel=800,
             ypixel=480,
         )
-        wait_for_session(candidate, env, session)
         prepare_shell(first)
+        wait_for_session(candidate, env, session)
         first.terminate_client()
         first = None
 
@@ -1185,8 +1188,8 @@ def new_daemon_preserves_large_scrollback(legacy: Path, candidate: Path) -> None
             xpixel=800,
             ypixel=480,
         )
-        wait_for_session(candidate, env, session)
         prepare_shell(first)
+        wait_for_session(candidate, env, session)
         first.write(
             "/usr/bin/awk 'BEGIN { "
             'for (i = 1; i <= 10000; i++) printf "__H_%05d__\\n", i; '
@@ -1377,8 +1380,8 @@ def dense_history_pages_stay_bounded(candidate: Path) -> None:
     first: Attach | None = None
     try:
         first = Attach(candidate, env, session, rows=24, cols=80, xpixel=800, ypixel=480)
-        wait_for_session(candidate, env, session)
         prepare_shell(first)
+        wait_for_session(candidate, env, session)
         first.write(
             "i=0; while [ $i -lt 2000 ]; do "
             "printf '🧪 history-row-%06d /workspace/project/src/components/HistoryPanel.swift:100\\n' $i; "

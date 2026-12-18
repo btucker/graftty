@@ -12,7 +12,7 @@ inputs:
 outputs:
   cache-hit:
     description: Whether the verified archive was restored.
-    value: ${{ steps.native-cache.outputs.cache-hit }}
+    value: ${{ steps.unpack.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -25,8 +25,18 @@ runs:
         path: .ci-cache/native-deps.tar
         key: ${{ inputs.cache-key }}
         enableCrossOsArchive: true
+    - name: Check and unpack the exact native archive
+      id: unpack
+      if: steps.native-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        if bash scripts/ci/restore-native-deps.sh .ci-cache/native-deps.tar; then
+          echo "cache-hit=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "::warning::Invalid native archive. Preparing from source."
+        fi
     - name: Set up Go for the Tailcat source build
-      if: steps.native-cache.outputs.cache-hit != 'true'
+      if: steps.unpack.outputs.cache-hit != 'true'
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: deps/go/VERSION
@@ -35,12 +45,9 @@ runs:
       shell: bash
       env:
         PLATFORMS: ${{ inputs.platforms }}
-        CACHE_HIT: ${{ steps.native-cache.outputs.cache-hit }}
+        CACHE_HIT: ${{ steps.unpack.outputs.cache-hit }}
       run: |
-        if [[ "$CACHE_HIT" == true ]]; then
-          mkdir -p .deps
-          tar -xf .ci-cache/native-deps.tar -C .deps
-        else
+        if [[ "$CACHE_HIT" != true ]]; then
           GRAFTTY_DEPS_LINK_MODE=copy scripts/deps prepare --platforms "$PLATFORMS"
         fi
         # Copies, not cache symlinks: some jobs swap .deps/zmx/zmx in place.
