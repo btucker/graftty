@@ -33,6 +33,7 @@ final class RemoteMacsModel: ObservableObject {
     }
 
     @Published private(set) var savedRemoteMacs: [RemoteMac] = []
+    let socketApprovals: RemoteSocketApprovals
     let worktreeDetails = WorktreeDetailCache()
     let downstreamConnections = DownstreamHostConnections<RemoteMacIdentity>()
     /// Narrow `@Observable` store of paired device kinds so `MainWindow`'s
@@ -135,6 +136,7 @@ final class RemoteMacsModel: ObservableObject {
 
     init(
         store: RemoteMacStore? = nil,
+        socketApprovals: RemoteSocketApprovals? = nil,
         connectionRegistry: RemoteMacConnectionRegistry? = nil,
         conversationBackup: DelegatedConversationBackup? = nil,
         relayRouter: RemoteWorktreeRelayRouter? = nil,
@@ -147,6 +149,7 @@ final class RemoteMacsModel: ObservableObject {
             try TailcatCredentials.saveEndpoint(nil, for: $0)
         }
     ) {
+        self.socketApprovals = socketApprovals ?? RemoteSocketApprovals()
         self.store = store ?? RemoteMacStore()
         self.conversationBackup = conversationBackup
         self.clearTailcatEndpoint = clearTailcatEndpoint
@@ -978,7 +981,7 @@ final class RemoteMacsModel: ObservableObject {
     }
 
     func agentChatConnection(
-        identity: RemoteMacIdentity, worktreePath: String, agentID: String, features: AgentChatFeatures = .terminalDraft
+        identity: RemoteMacIdentity, worktreePath: String, agentID: String, features: AgentChatFeatures = .fullChat
     ) -> AgentChatConnection {
         connectionRegistry.agentChatConnection(identity: identity, worktreePath: worktreePath, agentID: agentID, features: features)
     }

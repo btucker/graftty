@@ -121,6 +121,7 @@ struct DevicesSettingsPane: View {
     static let localNetworkSettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")
 
     var body: some View {
+        @Bindable var approvals = remoteMacsModel.socketApprovals
         Form {
             Section {
                 acceptanceStatusRow
@@ -176,6 +177,15 @@ struct DevicesSettingsPane: View {
                 if let error = idleSleepController.errorMessage {
                     Text(error).font(.caption).foregroundStyle(.red)
                 }
+            }
+
+            Section("Remote commands") {
+                Toggle(isOn: $approvals.rememberByDefault) {
+                    Text("Remember remote approvals by default")
+                    Text("Preselect “Remember until Graftty quits” for verified worktrees. You can change this for each request.")
+                }
+                Button("Forget All Approvals") { approvals.forgetAll() }
+                    .disabled(approvals.grants.isEmpty)
             }
 
             SavedHostsSection(model: remoteMacsModel, hostSheets: hostSheets)

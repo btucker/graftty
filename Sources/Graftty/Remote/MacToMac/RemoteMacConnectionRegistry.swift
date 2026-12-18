@@ -514,7 +514,7 @@ final class RemoteMacConnectionRegistry {
     /// Chat for one tab on a remote Mac, through the link connected when the
     /// view opens.
     func agentChatConnection(
-        identity: RemoteMacIdentity, worktreePath: String, agentID: String, features: AgentChatFeatures = .terminalDraft
+        identity: RemoteMacIdentity, worktreePath: String, agentID: String, features: AgentChatFeatures = .fullChat
     ) -> AgentChatConnection {
         .following(worktreePath: worktreePath, agentID: agentID, features: features) { [weak self] in
             await self?.entries[identity]?.connection

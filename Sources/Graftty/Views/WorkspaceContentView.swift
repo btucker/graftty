@@ -437,9 +437,9 @@ struct WorkspaceContentView: View {
             model: chatModels.model(for: slot),
             tabID: "\(agent.id)/\(agent.providerSessionID ?? "")", agentName: agent.name,
             connection: chatService.connection(
-                worktreePath: worktree.path, agentID: agent.id, features: .terminalDraft
+                worktreePath: worktree.path, agentID: agent.id, features: .fullChat
             ),
-            theme: theme.core, isPaneFocused: layout.focusedSession == slot,
+            theme: theme.core, worktreePath: worktree.path, isPaneFocused: layout.focusedSession == slot,
             attentionContext: attentionContext, session: worktree.paneSessions[slot].map(ZmxLauncher.sessionName(for:)),
             showTerminal: { setView(slot, chat: false) }
         ))

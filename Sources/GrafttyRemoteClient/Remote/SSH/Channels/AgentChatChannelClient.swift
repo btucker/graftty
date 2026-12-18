@@ -28,9 +28,9 @@ struct ChatFrameInbox: Sendable {
 
     func finish() { continuation.finish() }
 
-    func drain(_ receive: (Data) -> Void) async {
+    func drain(_ receive: (Data) async -> Void) async {
         for await frame in frames {
-            receive(frame)
+            await receive(frame)
             bufferedBytes.withLockedValue { $0 -= frame.count }
         }
     }
@@ -60,6 +60,9 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     private var activeChannel: SubsystemChannel?
     private var closed = false
     private var pending: [String: SSHReplyWaiter<AgentChatServerMessage>] = [:]
+    private var supportsSteering = false
+    private var supportsImages = false
+    private var supportsDocuments = false
     private var updates: AsyncStream<AgentChatUpdate>.Continuation?
 
     public convenience init(parentChannel: Channel, parentHandler: NIOSSHHandler, timeout: Duration = .seconds(30)) {
@@ -115,7 +118,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     public func open(
         worktreePath: String,
         agentID: String,
-        features: AgentChatFeatures = .terminalDraft,
+        features: AgentChatFeatures = .fullChat,
         resume: AgentChatResumeCursor? = nil
     ) async -> AgentChatFeed {
         let message = AgentChatClientMessage.open(
@@ -129,14 +132,14 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         do {
             if preferV2() {
                 do {
-                    let feed = try await openChannel(message, compressed: true)
+                    let feed = try await openChannel(message, compressed: true, resume: resume)
                     onV2Outcome?(true)
                     return feed
                 } catch ClientError.rejected {
                     onV2Outcome?(false)
                 }
             }
-            return try await openChannel(message, compressed: false)
+            return try await openChannel(message, compressed: false, resume: resume)
         } catch ClientError.rejected {
             return .unavailable(Self.unsupported)
         } catch {
@@ -144,9 +147,11 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         }
     }
 
-    private func openChannel(_ message: AgentChatClientMessage, compressed: Bool) async throws -> AgentChatFeed {
+    private func openChannel(
+        _ message: AgentChatClientMessage, compressed: Bool, resume: AgentChatResumeCursor?
+    ) async throws -> AgentChatFeed {
         let body = try JSONEncoder.shared.encode(message)
-        guard body.count <= AgentChatClientMessage.maximumEncodedBytes else { throw ClientError.closed }
+        guard body.count <= message.encodedByteLimit else { throw ClientError.closed }
         let subsystem = compressed ? SSHChannelTypeNames.agentChatV2 : SSHChannelTypeNames.agentChat
         let candidate = makeChannel(subsystem: subsystem, compressed: compressed, initialFrame: compressed ? body : nil)
         // The snapshot and live events can arrive before open() resumes.
@@ -176,7 +181,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
             // Drain only the accepted candidate. Even a close in the same
             // network read as the final reply must follow that reply.
             Task { [self] in
-                await inbox.drain { receive($0, from: candidate) }
+                await inbox.drain { await receive($0, from: candidate) }
                 channelClosed(for: candidate)
             }
             let reply = try await waiter.wait(
@@ -190,8 +195,19 @@ public final class AgentChatChannelClient: @unchecked Sendable {
             )
             switch reply {
             case .snapshot(let snapshot):
+                lock.withLock {
+                    supportsSteering = snapshot.queuedMessages != nil
+                    supportsImages = snapshot.supportsImages == true
+                    supportsDocuments = snapshot.supportsDocuments == true
+                }
                 return .attached(snapshot, stream)
             case .resumed(let binding, let sequence, let missed, let token):
+                // A delta reply omits the capabilities from the original snapshot.
+                lock.withLock {
+                    supportsSteering = resume?.supportsSteering == true
+                    supportsImages = resume?.supportsImages == true
+                    supportsDocuments = resume?.supportsDocuments == true
+                }
                 return .resumed(binding, sequence: sequence, missed, stream, sessionToken: token)
             case .unavailable(let reason):
                 close()
@@ -208,12 +224,15 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     }
 
     public func submit(_ submission: AgentChatSubmission) async -> AgentChatSubmissionResult {
+        if submission.documents != nil, !lock.withLock({ supportsDocuments }) { return .rejected(.unavailable) }
+        if submission.images != nil, !lock.withLock({ supportsImages }) { return .rejected(.unavailable) }
+        if submission.mode != nil, !lock.withLock({ supportsSteering }) { return .rejected(.unavailable) }
         // Once the frame is written the host may act on it, whatever happens
         // to its reply.
         let written = NIOLockedValueBox(false)
-        let reply = try? await request("submit:\(submission.submissionID)", .submit(submission)) {
+        let reply = try? await request("submit:\(submission.submissionID)", .submit(submission), onWritten: {
             written.withLockedValue { $0 = true }
-        }
+        })
         if case .submitted(_, let result) = reply { return result }
         return written.withLockedValue { $0 } ? .uncertain : .rejected(.unavailable)
     }
@@ -224,6 +243,37 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         )
         if case .answered(_, let accepted) = reply { return accepted }
         return false
+    }
+
+    public func cancelQueued(binding: AgentChatBinding, submissionID: String) async -> Bool {
+        await updateQueue(submissionID, .cancelQueued(binding: binding, submissionID: submissionID))
+    }
+
+    public func promoteQueued(binding: AgentChatBinding, submissionID: String) async -> Bool {
+        await updateQueue(submissionID, .promoteQueued(binding: binding, submissionID: submissionID))
+    }
+
+    public func editQueued(binding: AgentChatBinding, submissionID: String, text: String) async -> Bool {
+        await updateQueue(submissionID, .editQueued(binding: binding, submissionID: submissionID, text: text))
+    }
+
+    private func updateQueue(_ submissionID: String, _ message: AgentChatClientMessage) async -> Bool {
+        let reply = await steeringRequest("queue:\(submissionID)", message)
+        if case .queueUpdated(_, let accepted) = reply { return accepted }
+        return false
+    }
+
+    public func interrupt(binding: AgentChatBinding) async -> Bool {
+        let reply = await steeringRequest("interrupt", .interrupt(binding: binding))
+        if case .interrupted(let accepted) = reply { return accepted }
+        return false
+    }
+
+    private func steeringRequest(_ key: String, _ message: AgentChatClientMessage) async -> AgentChatServerMessage? {
+        guard lock.withLock({ supportsSteering }) else { return nil }
+        // These acknowledgments reuse the item ID (or a single interrupt key).
+        // Retire the channel before another action can consume an abandoned reply.
+        return try? await request(key, message, onAbort: { [weak self] in self?.close() })
     }
 
     public func close() {
@@ -239,10 +289,12 @@ public final class AgentChatChannelClient: @unchecked Sendable {
 
     /// Sends one message and waits for the reply filed under `key`.
     private func request(
-        _ key: String, _ message: AgentChatClientMessage, onWritten: @escaping @Sendable () -> Void = {}
+        _ key: String, _ message: AgentChatClientMessage,
+        onAbort: @escaping @Sendable () -> Void = {},
+        onWritten: @escaping @Sendable () -> Void = {}
     ) async throws -> AgentChatServerMessage {
         let body = try JSONEncoder.shared.encode(message)
-        guard body.count <= AgentChatClientMessage.maximumEncodedBytes else { throw ClientError.closed }
+        guard body.count <= message.encodedByteLimit else { throw ClientError.closed }
         let waiter = SSHReplyWaiter<AgentChatServerMessage>()
         let child = try lock.withLock {
             guard !closed, pending[key] == nil, let child = activeChannel?.channel else { throw ClientError.closed }
@@ -253,7 +305,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         return try await waiter.wait(
             scheduleTimeout: deadline.schedule,
             timeoutError: ClientError.timedOut,
-            onAbort: {},
+            onAbort: onAbort,
             start: {
                 child.writeAndFlush(child.allocator.buffer(bytes: body)).whenComplete { result in
                     switch result {
@@ -265,7 +317,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         )
     }
 
-    private func receive(_ bytes: Data, from channel: SubsystemChannel) {
+    private func receive(_ bytes: Data, from channel: SubsystemChannel) async {
         guard lock.withLock({ activeChannel === channel }) else { return }
         guard let message = try? JSONDecoder.shared.decode(AgentChatServerMessage.self, from: bytes) else {
             close()
@@ -278,13 +330,25 @@ public final class AgentChatChannelClient: @unchecked Sendable {
                 close()
                 return
             }
-            if case .dropped = lock.withLock({ updates })?.yield(update) {
-                close()
+            guard let stream = lock.withLock({ updates }) else { return }
+            // bufferingOldest rejects the incoming update when full. Retain it
+            // in this channel’s ordered decoder while the UI catches up. The
+            // byte-bounded inbox still limits incoming frames during the wait.
+            var delay = 4
+            while case .dropped = stream.yield(update) {
+                guard delay <= 128 else {
+                    close()
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                delay *= 2
             }
             return
         case .snapshot, .resumed, .unavailable: key = "open"
         case .submitted(let submissionID, _): key = "submit:\(submissionID)"
         case .answered(let requestID, _): key = "answer:\(requestID)"
+        case .queueUpdated(let submissionID, _): key = "queue:\(submissionID)"
+        case .interrupted: key = "interrupt"
         }
         lock.withLock { pending.removeValue(forKey: key) }?.finish(.success(message))
     }
@@ -309,7 +373,7 @@ extension AgentChatConnection {
     /// opens. Sends and answers stay on the channel that open made.
     public static func following(
         worktreePath: String, agentID: String,
-        features: AgentChatFeatures = .terminalDraft,
+        features: AgentChatFeatures = .fullChat,
         link: @escaping @Sendable () async -> (any RemoteHostLink)?
     ) -> AgentChatConnection {
         remote(worktreePath: worktreePath, agentID: agentID, features: features) {
@@ -322,7 +386,7 @@ extension AgentChatConnection {
     /// from `makeClient`, replacing the one before it.
     public static func remote(
         worktreePath: String, agentID: String,
-        features: AgentChatFeatures = .terminalDraft,
+        features: AgentChatFeatures = .fullChat,
         makeClient: @escaping @Sendable () async throws -> AgentChatChannelClient
     ) -> AgentChatConnection {
         let current = NIOLockedValueBox<AgentChatChannelClient?>(nil)
@@ -344,6 +408,18 @@ extension AgentChatConnection {
                 await current.withLockedValue { $0 }?.answer(
                     binding: binding, requestID: requestID, decision: decision
                 ) ?? false
+            },
+            cancelQueued: { binding, id in
+                await current.withLockedValue { $0 }?.cancelQueued(binding: binding, submissionID: id) ?? false
+            },
+            promoteQueued: { binding, id in
+                await current.withLockedValue { $0 }?.promoteQueued(binding: binding, submissionID: id) ?? false
+            },
+            editQueued: { binding, id, text in
+                await current.withLockedValue { $0 }?.editQueued(binding: binding, submissionID: id, text: text) ?? false
+            },
+            interrupt: { binding in
+                await current.withLockedValue { $0 }?.interrupt(binding: binding) ?? false
             }
         )
     }
