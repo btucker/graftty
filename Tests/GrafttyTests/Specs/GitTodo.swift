@@ -19,11 +19,6 @@ struct GitTodo {
     func git_1_2() async throws { }
 
     @Test("""
-@spec GIT-2.1: While a repository is in the sidebar, the application shall watch the repository's `.git/worktrees/` directory for changes using FSEvents.
-""", .disabled("not yet implemented"))
-    func git_2_1() async throws { }
-
-    @Test("""
 @spec GIT-2.2: When a change is detected in `.git/worktrees/`, the application shall re-run `git worktree list --porcelain` and reconcile the results against the current model.
 """, .disabled("not yet implemented"))
     func git_2_2() async throws { }
