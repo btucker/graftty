@@ -757,12 +757,12 @@ def new_daemon_orders_snapshot_before_active_output(
             ypixel=480,
         )
         prepare_shell(first)
-        wait_for_session(candidate, env, session)
         first.write(
             "i=0; while :; do printf '__RACE_%s__\\n' \"$i\"; "
             "i=$((i + 1)); sleep 0.01; done\n"
         )
         first.wait_for("__RACE_1__")
+        wait_for_session(candidate, env, session)
         first.terminate_client()
         first = None
 
