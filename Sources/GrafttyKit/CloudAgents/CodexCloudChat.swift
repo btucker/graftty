@@ -59,6 +59,10 @@ final class CodexCloudChat {
         }
     }
 
+    func previews(for id: String) -> [CloudPreviewReference]? {
+        broadcaster.snapshot.items.first { $0.id == id }?.cloudPreviews
+    }
+
     func connection(paired: Bool) -> AgentChatConnection {
         let token = paired ? generation : nil
         return AgentChatConnection(
@@ -130,8 +134,10 @@ final class CodexCloudChat {
                     switch event {
                     case .thread(let thread):
                         guard thread == session.sessionID else { throw ProviderError("Unexpected Cloud thread.") }
-                    case let .message(item, text):
-                        broadcaster.emit(.item(.init(id: id + item, turnID: id, kind: .agent, text: text, isComplete: true)))
+                    case let .message(item, text, previews):
+                        var row = AgentChatItem(id: id + item, turnID: id, kind: .agent, text: text, isComplete: true)
+                        row.cloudPreviews = previews
+                        broadcaster.emit(.item(row))
                     case let .activity(item, label, complete):
                         broadcaster.emit(.item(.init(id: id + item, turnID: id, kind: .tool, text: label, isComplete: complete)))
                     case .turnStarted: break

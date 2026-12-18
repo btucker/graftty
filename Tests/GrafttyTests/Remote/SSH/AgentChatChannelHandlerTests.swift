@@ -116,6 +116,21 @@ struct AgentChatChannelHandlerTests {
         _ = try? await channel.finish()
     }
 
+    @Test func inboxRequestsCannotBypassChatAttachment() async throws {
+        let snapshot = AgentChatSnapshot(binding: binding)
+        let session = Session(snapshot)
+        let channel = try await channel(session)
+        let id = UUID()
+        try await send(.teamInbox(id: id, request: .list), on: channel)
+        #expect(try await next(channel) == .teamInbox(id: id, response: .unavailable))
+        try await send(open, on: channel)
+        #expect(try await next(channel) == .snapshot(snapshot))
+        try await send(.teamInbox(id: id, request: .deliver(UUID())), on: channel)
+        #expect(try await next(channel) == .teamInbox(id: id, response: .unavailable))
+        #expect(session.submissions.isEmpty)
+        _ = try? await channel.finish()
+    }
+
     @Test func explanationsReturnOnTheRequestingChannel() async throws {
         var offered = AgentChatSnapshot(binding: binding)
         offered.supportsWhy = true

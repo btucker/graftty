@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import GrafttyProtocol
 import Security
 
 public struct CloudResource: Identifiable, Sendable, Hashable {
@@ -162,8 +163,24 @@ public struct CloudClient: Sendable {
         try await list("sessions/\(session)/events", query: ["order":"desc", "limit":"100"], until: after).reversed()
     }
 
+    struct EventRejected: LocalizedError {
+        let cause: Error
+        var errorDescription: String? { cause.localizedDescription }
+    }
+
     func send(_ event: [String:Any], to session: String) async throws {
-        _ = try await data("sessions/\(session)/events", body: ["events":[event]])
+        let path = "sessions/\(session)/events"
+        let post: URLRequest
+        do { post = try await request(path, body: ["events": [event]]) }
+        catch { throw EventRejected(cause: error) }
+        let (_, response) = try await transport(post)
+        do { try check(response, path: path) }
+        catch {
+            if let http = response as? HTTPURLResponse, [401, 403, 429].contains(http.statusCode) {
+                throw EventRejected(cause: error)
+            }
+            throw error
+        }
     }
 
     public func interrupt(_ session: String) async throws {
@@ -176,6 +193,19 @@ public struct CloudClient: Sendable {
                   CloudConnection.validID(id), $0["downloadable"] as? Bool != false else { return nil }
             return CloudResource(id: id, name: (name as NSString).lastPathComponent)
         }
+    }
+
+    func previewBytes(_ file: CloudResource) async throws -> Data {
+        let path = "files/\(file.id)/content"
+        let (bytes, response) = try await CloudTransport.session.bytes(for: request(path))
+        try check(response, path: path)
+        guard response.expectedContentLength <= RemoteOpenOffer.maxBytes else { throw FilePreviewLoader.Failure.tooLarge }
+        var result = Data()
+        for try await byte in bytes {
+            guard result.count < RemoteOpenOffer.maxBytes else { throw FilePreviewLoader.Failure.tooLarge }
+            result.append(byte)
+        }
+        return result
     }
 
     public func download(_ file: CloudResource, to destination: URL) async throws {

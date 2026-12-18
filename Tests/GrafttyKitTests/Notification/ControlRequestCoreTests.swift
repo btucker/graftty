@@ -35,6 +35,7 @@ struct ControlRequestCoreTests {
         let teamEventDispatcher: TeamEventDispatcher
         let teamPresence: TeamPresenceStorage
         let attentionRecaps = AttentionRecapCoordinator()
+        var cloudTeamRouting: (any ControlCloudTeamRouting)?
         var routing: RecordingRouting? = RecordingRouting()
         var remoteTeamRouting: (any ControlRemoteTeamRouting)? { routing }
         var instructionsDirectory: URL { root }

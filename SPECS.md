@@ -6710,6 +6710,26 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.301** When a live Chat feed drops, the viewer shall keep the transcript and draft visible, suspend sends, and automatically resume from the last sequence without resending a message.
 
+**AGENT-6.302** When a hosted agent marks preview files in a completed reply, the host shall offer only well-formed snapshot references and keep ordinary messages intact.
+
+**AGENT-6.303** When opening a Codex Cloud preview, the Mac shall use a locally selected SSH profile and accept only bounded bytes matching the offered digest.
+
+**AGENT-6.304** While a hosted preview is transferring, the host shall limit reads to the originating Chat connection and reject further reads after revocation.
+
+**AGENT-6.305** When a Claude Managed Agent offers a preview, the Mac shall resolve one matching downloadable output within that session and verify its content.
+
+**AGENT-6.306** When adding role instructions to a cloud launch, the Mac shall offer only the shared sections applying to the selected worktree for review.
+
+**AGENT-6.307** When a user enables a cloud team inbox, the Mac shall advertise a review-only address in that worktree’s team and accept messages only from the same project.
+
+**AGENT-6.308** When a reviewer sends a queued team message to a hosted agent, the host shall prevent duplicate submissions across viewers and restarts until the provider explicitly rejects the turn.
+
+**AGENT-6.309** When a paired viewer reviews a hosted inbox, the application shall exchange inbox requests and responses on the active Chat channel.
+
+**AGENT-6.310** When a cloud conversation ends, Chat shall retain preview and inbox review access while disabling new turns.
+
+**AGENT-6.311** When removing a cloud connection, the Mac shall retire all its inboxes even if an earlier inbox file is already missing.
+
 ## CLI — CLI
 
 ### CLI-1.x

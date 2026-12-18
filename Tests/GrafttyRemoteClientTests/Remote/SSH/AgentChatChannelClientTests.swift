@@ -83,6 +83,10 @@ struct AgentChatChannelClientTests {
                 write(.answered(requestID: requestID, accepted: true), on: channel)
             case .cancelQueued(_, let id), .promoteQueued(_, let id), .editQueued(_, let id, _):
                 if !holdQueueReplies { write(.queueUpdated(submissionID: id, accepted: true), on: channel) }
+            case .teamInbox(let id, _):
+                write(.teamInbox(id: id, response: .notes([])), on: channel)
+            case .preview(let id, _):
+                write(.preview(id: id, response: .chunk(Data([0, 255]))), on: channel)
             case .explain(let id, let question):
                 if holdExplanation { return }
                 write(.explanation(id: id, result: .answer(question.previous.last ?? question.passage)), on: channel)
@@ -185,6 +189,34 @@ struct AgentChatChannelClientTests {
         let question = AgentChatWhy(binding: Self.binding, passage: "Result", evidence: [], previous: ["Cause"])
         #expect(await connection.explain(question) == (available ? .answer("Cause") : .unsupported))
         #expect(host.received.count == (available ? 2 : 1))
+        await link.close()
+    }
+
+    @Test("@spec AGENT-6.309: When a paired viewer reviews a hosted inbox, the application shall exchange inbox requests and responses on the active Chat channel.")
+    func inboxReviewsUseTheActiveChatChannel() async throws {
+        let host = Host()
+        let (link, connection) = try await connect(host)
+        guard case .attached(_, let updates) = await connection.open() else {
+            Issue.record("Expected an open channel")
+            return
+        }
+        defer { withExtendedLifetime(updates) {} }
+        #expect(await connection.teamInbox(.list) == .notes([]))
+        #expect(host.received.count == 2)
+        await link.close()
+    }
+
+    @Test func previewRepliesUseTheActiveChatChannel() async throws {
+        let host = Host()
+        let (link, connection) = try await connect(host)
+        guard case .attached(_, let updates) = await connection.open() else {
+            Issue.record("Expected an open channel")
+            return
+        }
+        defer { withExtendedLifetime(updates) {} }
+        let request = CloudPreviewRequest.read(id: UUID(), offset: 0)
+        #expect(await connection.preview(request) == .chunk(Data([0, 255])))
+        #expect(host.received.count == 2)
         await link.close()
     }
 

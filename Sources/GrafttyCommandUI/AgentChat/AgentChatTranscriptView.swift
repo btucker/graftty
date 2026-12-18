@@ -65,7 +65,19 @@ struct AgentChatTranscriptView: View {
     }
 }
 
+private struct ChatPreviewKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable (String) -> Void)? = nil
+}
+
+public extension EnvironmentValues {
+    var openChatPreview: (@MainActor @Sendable (String) -> Void)? {
+        get { self[ChatPreviewKey.self] }
+        set { self[ChatPreviewKey.self] = newValue }
+    }
+}
+
 private struct AgentChatMessageRow: View {
+    @Environment(\.openChatPreview) private var openPreview
     let item: AgentChatItem
     let markdown: AgentChatMarkdown.Cache
     let explain: ((String?) -> Void)?
@@ -89,6 +101,14 @@ private struct AgentChatMessageRow: View {
         case .agent:
             if item.isComplete {
                 AgentChatMarkdownView(blocks: markdown.blocks(for: item)).environment(\.chatExplainPassage, explain)
+                if let files = item.cloudPreviews, let first = files.first, let openPreview {
+                    Button { openPreview(item.id) } label: {
+                        Label(files.count == 1 ? "Preview \(first.filename)" : "Preview \(files.count) files",
+                              systemImage: "doc.richtext")
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                    .buttonStyle(.bordered)
+                }
             } else {
                 AgentChatStreamingMarkdownView(item: item, markdown: markdown)
             }
