@@ -73,6 +73,9 @@ class PackagingBuildTests(unittest.TestCase):
                     "CI": "false", "GRAFTTY_SWIFTPM_SHARED_DIR": str(self.cache),
                     "GRAFTTY_TEST_REPO": str(self.repo)}
 
+        self.env.pop("GRAFTTY_LINUX_BUILD_CONFIG", None)
+        self.env.pop("GRAFTTY_LINUX_BUILD_JOBS", None)
+
         def executable(path, body):
             path.write_text(body)
             path.chmod(0o755)
@@ -85,7 +88,10 @@ class PackagingBuildTests(unittest.TestCase):
 from pathlib import Path
 import sys
 args = sys.argv[1:]
-build = Path(args[args.index('--scratch-path') + 1]) / 'release'
+config = args[args.index('-c') + 1]
+with Path('swift.log').open('a') as log:
+    print(*args, file=log)
+build = (Path(args[args.index('--scratch-path') + 1]) if '--scratch-path' in args else Path('.build')) / config
 build.mkdir(parents=True, exist_ok=True)
 if '--show-bin-path' in args:
     print(build)
@@ -111,6 +117,8 @@ else:
 import fcntl, os, subprocess, sys
 from pathlib import Path
 cache = Path(os.environ['GRAFTTY_SWIFTPM_SHARED_DIR'])
+if os.environ['CI'] == 'true':
+    os.execv({native_install!r}, sys.argv)
 with open(cache / 'build.lock', 'a') as lock:
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -141,6 +149,49 @@ sys.exit(subprocess.call([{native_install!r}] + sys.argv[1:]))
         prepared = (self.repo / "deps.log").read_text().splitlines()
         self.assertIn("prepare ssh", prepared)
         self.assertIn("prepare tailcat", prepared)
+
+    def test_ci_package_uses_release_by_default_and_matches_test_flags_in_debug(self):
+        fixtures = ["Graftty_GrafttyKitTests.resources", "Graftty_GrafttyProtocolTests.bundle"]
+        for name in fixtures:
+            (self.repo / ".build/debug" / name).mkdir(parents=True)
+        for config in ("release", "debug"):
+            with self.subTest(config=config):
+                env = {**self.env, "CI": "true"}
+                if config == "debug":
+                    env["GRAFTTY_LINUX_BUILD_CONFIG"] = "debug"
+                log = self.repo / "swift.log"
+                log.write_text("")
+                result = subprocess.run(["bash", str(self.repo / "scripts/linux/package.sh"), "test"],
+                                        env=env, text=True, capture_output=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                with tarfile.open(self.repo / "dist/graftty-linux-test-x86_64.tar.gz") as bundle:
+                    self.assertIn("./libexec/Graftty_GrafttyKit.resources/marker", bundle.getnames())
+                    for name in fixtures:
+                        self.assertNotIn("./libexec/" + name, bundle.getnames())
+                flags = "-Xswiftc -no-toolchain-stdlib-rpath " if config == "release" else ""
+                self.assertEqual(log.read_text().splitlines(), [
+                    f"build --jobs 4 -c {config} {flags}{action}"
+                    for action in ("--product graftty-runner", "--product graftty-cli", "--show-bin-path")
+                ])
+
+    def test_invalid_build_config_fails_before_swift(self):
+        result = subprocess.run(["bash", str(self.repo / "scripts/linux/package.sh"), "test"],
+                                env={**self.env, "CI": "true", "GRAFTTY_LINUX_BUILD_CONFIG": "typo"},
+                                text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 64)
+        self.assertFalse((self.repo / "swift.log").exists())
+
+    def test_ci_packages_the_tested_zmx_without_rebuilding(self):
+        zmx = self.repo / "tested zmx"
+        zmx.write_text("#!/bin/sh\n# tested by CI\nexit 0\n")
+        zmx.chmod(0o755)
+        (self.repo / "scripts/linux/build-zmx.sh").write_text("#!/bin/sh\nexit 42\n")
+        result = subprocess.run(["bash", str(self.repo / "scripts/linux/package.sh"), "test"],
+                                env={**self.env, "CI": "true", "GRAFTTY_LINUX_ZMX": str(zmx)},
+                                text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with tarfile.open(self.repo / "dist/graftty-linux-test-x86_64.tar.gz") as bundle:
+            self.assertEqual(bundle.extractfile("./bin/zmx").read(), zmx.read_bytes())
 
     def test_legacy_launcher_runs_the_runner(self):
         result = subprocess.run(["bash", str(self.repo / "scripts/linux/package.sh"), "test"],

@@ -65,19 +65,33 @@ jobs:
             download_packages
           }
           timeout -k 10 180 apt-get "${apt_options[@]}" install -y --no-install-recommends --no-download "${packages[@]}"
-          scripts/linux/install-zig.sh /opt/zig
-          echo /opt/zig >> "$GITHUB_PATH"
+      - name: Cache pinned Zig toolchain
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/zig
+          key: linux-zig-v1-${{ matrix.arch }}-${{ hashFiles('deps/zig/VERSION', 'deps/zig/checksums') }}
+      - name: Install pinned Zig
+        if: steps.zig-cache.outputs.cache-hit != 'true'
+        run: scripts/linux/install-zig.sh /opt/zig
       - name: Verify toolchain and architecture
         run: |
           test "$(cat scripts/linux/SWIFT_IMAGE)" = swift:6.4.2-noble
           test "$(uname -m)" = '${{ matrix.arch }}'
           swift --version
-          zig version
-      - uses: actions/cache@v4
+          test "$(/opt/zig/zig version)" = "$(tr -d '[:space:]' < deps/zig/VERSION)"
+          echo /opt/zig >> "$GITHUB_PATH"
+      - name: Restore Linux SwiftPM build
+        id: linux-build-cache
+        uses: actions/cache/restore@v4
         with:
           path: .build
-          key: linux-${{ matrix.arch }}-swift642-${{ hashFiles('Package.resolved', 'Package.swift', 'deps/ssh/**') }}
-          restore-keys: linux-${{ matrix.arch }}-swift642-
+          key: linux-build-v2-${{ matrix.arch }}-swift642-${{ hashFiles('Package.resolved', 'deps/ssh/**') }}-${{ hashFiles('Package.swift') }}-${{ github.sha }}
+          restore-keys: |
+            linux-build-v2-${{ matrix.arch }}-swift642-${{ hashFiles('Package.resolved', 'deps/ssh/**') }}-${{ hashFiles('Package.swift') }}-
+            linux-build-v2-${{ matrix.arch }}-swift642-${{ hashFiles('Package.resolved', 'deps/ssh/**') }}-
+            linux-build-v2-${{ matrix.arch }}-swift642-
+            linux-${{ matrix.arch }}-swift642-
       - name: Cache zmx compilation
         uses: actions/cache@v4
         with:
@@ -97,25 +111,59 @@ jobs:
           scripts/deps prepare tailcat
       - name: Run portable tests
         run: |
+          # Zig has its own cache and a two-job limit. Keep its tests on every
+          # run, including cache hits, and stop its process group on failure.
+          GRAFTTY_ZMX_CACHE_DIR="$GITHUB_WORKSPACE/.ci-cache/zmx" \
+            setsid nice scripts/linux/build-zmx.sh "${{ matrix.arch }}" "$RUNNER_TEMP/zmx" &
+          zmx_pid=$!
+          trap 'kill -- "-$zmx_pid" 2>/dev/null || true' EXIT
+
           python3 scripts/generate-specs.py --check
           python3 scripts/linux/test-packaging.py
           python3 scripts/linux/test-install-runner.py
-          swift test --no-parallel
+          # Opt in only isolated unit suites. The complement includes all new
+          # suites, shared process state, and port-binding integration tests.
+          units='^([^.]+\.)?(Watch(Activity|ConnectionAccess|Inbox|Terminal)Tests|WindowsTerminalLaunchTests'
+          units+='|(MultiHost|PaneSplitDirection|RemoteOpen|RepoInfo|WorktreePort)WireTests|WireCompressionTests|WorktreePanesWireFixtureTests'
+          units+='|IOSTestShardRunnerTests|LinuxHostMaintenanceTests)(/|$)'
+          swift test --parallel --filter "$units"
+          swift test --skip-build --no-parallel --skip "$units"
+          wait "$zmx_pid"
+          trap - EXIT
+      - name: Prune release artifacts before saving Linux debug cache
+        if: github.ref == 'refs/heads/main' && steps.linux-build-cache.outputs.cache-hit != 'true'
+        run: |
+          # Legacy SwiftPM and Swift Build both appear in fallback caches.
+          rm -rf .build/*-unknown-linux-gnu/release .build/release \
+            .build/out/Products/Release .build/out/Intermediates.noindex/*.build/Release
+      - name: Save Linux SwiftPM build
+        # Save on main before Build archive compiles release binaries so debug
+        # test caches stay small and PRs do not evict macOS/iOS build caches.
+        if: github.ref == 'refs/heads/main' && steps.linux-build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .build
+          key: ${{ steps.linux-build-cache.outputs.cache-primary-key }}
       - name: Carry Tailcat over a forced relay
         env:
           TS_DEBUG_ALWAYS_USE_DERP: 'true'
           GRAFTTY_TAILCAT_REQUIRE_RELAY: '1'
-        run: swift test --no-parallel --filter RunnerTailcatLinkTests
+        run: swift test --skip-build --no-parallel --filter RunnerTailcatLinkTests
       - name: Build archive
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
-          GRAFTTY_ZMX_CACHE_DIR: ${{ github.workspace }}/.ci-cache/zmx
+          GRAFTTY_LINUX_BUILD_CONFIG: ${{ github.event_name == 'pull_request' && inputs.version == '' && 'debug' || 'release' }}
         run: |
           version="${REQUESTED_VERSION#v}"
           if [ -z "$version" ]; then version="ci-${GITHUB_SHA:0:12}"; fi
-          scripts/linux/package.sh "$version" "$GITHUB_WORKSPACE/dist"
+          GRAFTTY_LINUX_ZMX="$RUNNER_TEMP/zmx" scripts/linux/package.sh "$version" "$GITHUB_WORKSPACE/dist"
+          # Reuse this job's debug tests after packaging. Only this
+          # check needs the real archive. The other packaging tests ran above.
           GRAFTTY_LINUX_ARCHIVE="$GITHUB_WORKSPACE/dist/graftty-linux-$version-${{ matrix.arch }}.tar.gz" \
-            swift test --no-parallel --filter LinuxHostPackagingTests
+            swift test --skip-build --no-parallel --filter LinuxHostPackagingTests/archiveContainsPortableRuntime \
+            2>&1 | tee "$RUNNER_TEMP/archive-test.log"
+          # SwiftPM can exit successfully when a filter matches no tests.
+          grep -Fq 'Test run with 1 test in 1 suite passed' "$RUNNER_TEMP/archive-test.log"
       - uses: actions/upload-artifact@v4
         with:
           name: graftty-linux-${{ matrix.arch }}

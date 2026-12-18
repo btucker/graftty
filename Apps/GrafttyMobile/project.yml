@@ -222,7 +222,11 @@ targets:
     platform: iOS
     deploymentTarget: "17.0"
     sources:
+      # SwiftPM runs the portable tests on macOS. Only these SSH suites
+      # require UIKit and the Simulator integration shard.
       - path: ../../Tests/GrafttyRemoteClientTests
+        includes:
+          - "Remote/SSH/*LoopbackTests.swift"
     settings:
       base:
         SWIFT_VERSION: "5.10"
