@@ -50,6 +50,11 @@ struct RendererBuildTests {
         try run(["python3", "-B", "scripts/ci/test_native_wait.py"])
     }
 
+    @Test("@spec DIST-1.13: When reporting CI timings, the report shall count each run once, separate workflow variants and canceled runs, and distinguish queue, dependency, build and test time.")
+    func ciTimingReport() throws {
+        try run(["python3", "-B", "scripts/ci/test_ci_timings.py"])
+    }
+
     private func run(_ arguments: [String]) throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
