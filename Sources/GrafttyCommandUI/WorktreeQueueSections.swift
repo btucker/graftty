@@ -171,7 +171,7 @@ private struct OtherLocalBranches: View {
 }
 
 extension EnvironmentValues {
-    @Entry var blockedIdentitySize: CGSize?
+    @Entry var worktreeIdentitySize: CGSize?
 }
 
 /// The platform owns the row's buttons and context menu. The shared layout
@@ -202,16 +202,19 @@ public struct BlockedWorktreeCard<Identity: View, Heading: View, Details: View>:
         let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                identity.environment(\.blockedIdentitySize, size)
+                identity.environment(\.worktreeIdentitySize, size)
                     .frame(width: size.width, height: size.height)
-                heading.frame(maxWidth: .infinity, alignment: .leading)
-                freshness
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .lineLimit(1)
-                    .foregroundStyle(foreground.opacity(0.68))
-                    .padding(.horizontal, 6).padding(.vertical, 3)
-                    .background(foreground.opacity(0.08), in: Capsule())
-                    .fixedSize()
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        // Leave room for a name even with a PR badge and trash button.
+                        heading.frame(minWidth: 136, idealWidth: 136, maxWidth: .infinity, alignment: .leading)
+                        checkBadge
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        heading.frame(maxWidth: .infinity, alignment: .leading)
+                        checkBadge
+                    }
+                }
             }
             details
         }
@@ -224,6 +227,16 @@ public struct BlockedWorktreeCard<Identity: View, Heading: View, Details: View>:
                                style: StrokeStyle(lineWidth: 1, dash: isActive ? [] : [4, 4]))
                 .allowsHitTesting(false)
         }
+    }
+
+    private var checkBadge: some View {
+        freshness
+            .font(.system(size: 10, weight: .medium, design: .monospaced))
+            .lineLimit(1)
+            .foregroundStyle(foreground.opacity(0.68))
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .background(foreground.opacity(0.08), in: Capsule())
+            .fixedSize()
     }
 
     @ViewBuilder

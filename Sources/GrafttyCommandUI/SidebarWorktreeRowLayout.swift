@@ -5,40 +5,20 @@ import SwiftUI
 /// the name and status line so both lines start at the same edge.
 public struct SidebarWorktreeRowLayout<Identity: View, Content: View>: View {
     /// @spec LAYOUT-2.230
-    /// While a Mac worktree row is shown outside Blocked, the application shall give its identity a 60 by 40 point slot that a wide drawing fills, start the row's text after that slot, and keep emoji and project icons at most 32 points.
-    public static var identityWidth: CGFloat { 60 }
-    public static var identityHeight: CGFloat { 40 }
+    /// While a Mac worktree appears in Recent, the application shall give its identity a 42 by 28 point slot that a wide drawing fills, start the row's text after that slot, and keep emoji and project icons at most 32 points.
+    public static var identityWidth: CGFloat { 42 }
+    public static var identityHeight: CGFloat { 28 }
 
     private let identity: Identity
     private let content: Content
-    /// Drawn centred beneath the identity slot, such as the agent logo stack
-    /// (LAYOUT-2.254). It may spill sideways over the text when it expands.
-    private let belowIdentity: AnyView?
-
     public init(@ViewBuilder identity: () -> Identity, @ViewBuilder content: () -> Content) {
         self.identity = identity()
         self.content = content()
-        self.belowIdentity = nil
-    }
-
-    public init<Below: View>(@ViewBuilder identity: () -> Identity, @ViewBuilder belowIdentity: () -> Below,
-                             @ViewBuilder content: () -> Content) {
-        self.identity = identity()
-        self.content = content()
-        self.belowIdentity = AnyView(belowIdentity())
     }
 
     public var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            VStack(spacing: 4) {
-                identity.frame(width: Self.identityWidth, height: Self.identityHeight)
-                if let belowIdentity {
-                    belowIdentity
-                        .fixedSize()
-                        .frame(width: Self.identityWidth)
-                }
-            }
-            .zIndex(1)
+            identity.frame(width: Self.identityWidth, height: Self.identityHeight)
             VStack(alignment: .leading, spacing: 1) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -46,27 +26,24 @@ public struct SidebarWorktreeRowLayout<Identity: View, Content: View>: View {
     }
 }
 
-/// A worktree's emoji or project image, faded when nothing is happening there.
+/// @spec LAYOUT-2.211
+/// While the Mac sidebar shows a Recent worktree on a connected host, the application shall display its artwork at full opacity.
 public struct SidebarWorktreeRowIdentity: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.blockedIdentitySize) private var blockedSize
+    @Environment(\.worktreeIdentitySize) private var size
     public let identity: WorktreeIconIdentity
     public let project: SidebarProject
     public var imageData: Data?
-    public let status: SidebarRowStatus
 
-    public init(identity: WorktreeIconIdentity, project: SidebarProject, imageData: Data? = nil, status: SidebarRowStatus) {
+    public init(identity: WorktreeIconIdentity, project: SidebarProject, imageData: Data? = nil) {
         self.identity = identity
         self.project = project
         self.imageData = imageData
-        self.status = status
     }
 
     public var body: some View {
         WorktreeIdentityView(identity: identity, project: project, imageData: imageData,
-                             size: blockedSize?.height ?? SidebarWorktreeRowLayout<EmptyView, EmptyView>.identityHeight,
-                             maxWidth: blockedSize?.width ?? SidebarWorktreeRowLayout<EmptyView, EmptyView>.identityWidth)
-            .opacity(blockedSize == nil ? status.identityOpacity(isDark: colorScheme == .dark) : 1)
+                             size: size?.height ?? SidebarWorktreeRowLayout<EmptyView, EmptyView>.identityHeight,
+                             maxWidth: size?.width ?? SidebarWorktreeRowLayout<EmptyView, EmptyView>.identityWidth)
     }
 }
 

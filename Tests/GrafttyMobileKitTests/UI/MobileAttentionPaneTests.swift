@@ -10,7 +10,7 @@ import UIKit
 @Suite("Mobile worktree reports")
 @MainActor
 struct MobileAttentionPaneTests {
-    private func waitingRow(failed: Bool) -> WorktreePanes {
+    private func waitingRow(failed: Bool, merged: Bool = false) -> WorktreePanes {
         var watch = WorktreeBlocker(reason: "Waiting for the Linux matrix", interval: 300, now: .now)
         watch.lastChecked = Date().addingTimeInterval(-180)
         watch.result = "4 of 6 jobs passed"
@@ -18,18 +18,21 @@ struct MobileAttentionPaneTests {
         var metadata = SidebarWorktreeMetadata(id: "ci", projectID: "project", emoji: "🛰️")
         metadata.queue = .blocked(watch)
         return WorktreePanes(path: "/repo/ci", displayName: "ci-watch", repoDisplayName: "graftty",
-            displayBranch: "ci", state: .running, isMainCheckout: false, prBadge: nil, stats: nil,
-            attentionText: nil, layout: nil, sidebar: metadata)
+            displayBranch: "ci", state: .running, isMainCheckout: false,
+            prBadge: merged ? .init(number: 1234, state: .merged, checks: .success,
+                url: URL(string: "https://github.com/btucker/graftty/pull/1234")!) : nil,
+            stats: nil, attentionText: nil, layout: nil, sidebar: metadata,
+            agents: failed ? [.init(id: "review", name: "Review", provider: "codex", status: "failed", sessionName: nil)] : nil)
     }
 
-    @Test("@spec IOS-13.41: While a mobile worktree is blocked, the application shall show the last verified check beside the heading, the waiting condition across the card below it, and any check failure or latest result on a separate line.", arguments: [true, false])
+    @Test("@spec IOS-13.41: While a mobile worktree is blocked, the application shall show the last verified check beside the heading or beneath it on narrow screens, the waiting condition across the card below it, and any check failure or latest result on a separate line.", arguments: [true, false])
     func blockedCardUsesTheWholeWidth(sidebar: Bool) async throws {
-        let row = waitingRow(failed: sidebar)
-        let width: CGFloat = sidebar ? 230 : 360
+        let row = waitingRow(failed: sidebar, merged: sidebar)
+        let width: CGFloat = sidebar ? 210 : 360
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 180))
         let host = UIHostingController(rootView: WorktreeBlock(worktree: row, theme: nil, isActive: false,
             isOpening: false, isSidebar: sidebar, context: SidebarWorktreeContext(worktree: row),
-            onSelect: {}, onReport: {}).frame(width: width)
+            onSelect: {}, onReport: {}, onRemove: {}).frame(width: width)
             .accessibilityElement(children: .contain).environment(\.accessibilityEnabled, true))
         window.rootViewController = host
         window.makeKeyAndVisible()
@@ -48,8 +51,14 @@ struct MobileAttentionPaneTests {
         let age = try #require(frames["Last checked 3m ago"])
         let reason = try #require(frames["Waiting for the Linux matrix"])
         let echo = try #require(frames[result])
-        #expect(age.minX >= name.maxX - 1)
-        #expect(abs(age.midY - name.midY) < 5)
+        if sidebar {
+            #expect(frames.keys.contains { $0.contains("Review · Failed") })
+            #expect(name.width > 30)
+            #expect(age.minY >= name.maxY - 1)
+        } else {
+            #expect(age.minX >= name.maxX - 1)
+            #expect(abs(age.midY - name.midY) < 5)
+        }
         #expect(reason.minX < name.minX - 30)
         #expect(reason.minY >= name.maxY - 1)
         #expect(echo.minY >= reason.maxY - 1)

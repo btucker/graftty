@@ -924,6 +924,8 @@ public struct WorktreeListContent: View {
             }
             .buttonStyle(.plain)
             .disabled(!worktree.showsCreationProgress)
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
         }
     }
 
@@ -1227,7 +1229,11 @@ public struct WorktreeListContent: View {
                                             .listRowBackground(Color.clear)
                                             .moveDisabled(true)
                                     }
-                                    if dragPreview.unpin?.projectID == projectID && dragPreview.unpin?.section == .empty {
+                                    // When every linked row is pinned, there is no section header to drop on.
+                                    let editingPinsOnly = listEditMode.isEditing && sections.needsYou.isEmpty
+                                        && sections.working.isEmpty && sections.recent.isEmpty
+                                        && sections.pinned.contains { MobileWorktreePinDrop.canDrag($0, searching: false) }
+                                    if editingPinsOnly || (dragPreview.unpin?.projectID == projectID && dragPreview.unpin?.section == .empty) {
                                         mobileUnpinPlaceholder(projectID: projectID, section: .empty, insertionIndex: 0)
                                     }
                                     if !sections.needsYou.isEmpty {
@@ -1634,7 +1640,10 @@ public struct WorktreeListContent: View {
         let reportID = MergedWorktreeList.identity(wt)
         return ReportPopover(isPresented: Binding(
             get: { reportWorktreeID == reportID },
-            set: { if !$0, reportWorktreeID == reportID { closeReport() } }
+            set: { presented in
+                if presented { showReport(wt) }
+                else if reportWorktreeID == reportID { closeReport() }
+            }
         )) {
             MobileWorktreeReportContent(context: context, onOpen: {
                 await openReportTarget(MobilePaneAttention.openTarget(for: navigation.worktreeContext(wt)), worktrees: feed.state.rows)

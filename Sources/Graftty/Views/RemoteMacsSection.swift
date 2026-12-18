@@ -593,20 +593,21 @@ struct RemoteMacsSection: View {
             brief: context.brief,
             onRemove: { _ in onDeleteRemoteWorktree(remoteMac, worktree) }
         )
+        let onCard = status.needsAttention && worktree.sidebar?.queue == nil
         let divergence = row.statusLineDivergence
         let heading = row
         .frame(minHeight: 24)
         .contentShape(Rectangle())
         // DIVERGE-1.1: the status line truncates before the divergence.
         let statusLine = HStack(alignment: .firstTextBaseline, spacing: 6) {
-            SidebarStatusLine(status: status, secondary: theme.sidebarSecondaryText)
+            SidebarStatusLine(status: status, secondary: theme.sidebarSecondaryText, onCard: onCard)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            divergence
+            if !onCard { divergence }
         }
-            .padding(.top, SidebarStatusLine.macTopInset)
-            .padding(.trailing, 8).padding(.bottom, SidebarStatusLine.macBottomInset(status))
+            .padding(.top, onCard ? 0 : SidebarStatusLine.macTopInset)
+            .padding(.trailing, onCard ? 0 : 8).padding(.bottom, onCard ? 0 : SidebarStatusLine.macBottomInset(status))
         let identityView = WorktreeRowIdentitySlot(entry: entry, displayName: resolvedDisplayName,
-            isMainCheckout: worktree.isMainCheckout, theme: theme, prBadge: worktree.prBadge, status: status,
+            isMainCheckout: worktree.isMainCheckout, theme: theme, prBadge: worktree.prBadge,
             project: project, projectIconData: projectIcons[.init(worktree)],
             drawingData: drawingData(for: worktree), identity: worktree.iconIdentity)
         let openRow = {
@@ -618,7 +619,10 @@ struct RemoteMacsSection: View {
         let dragInfo = singleRow?.projectID.map {
             ActiveWorktreeDrag.Info(projectID: $0, rowID: singleRow?.rowID ?? MergedWorktreeList.identity(worktree), isPinned: isPinnedRow)
         }
-        let block = MacWorktreeRowLayout(blocker: worktree.sidebar?.queue?.blocker, theme: theme, isActive: isActive) {
+        let block = MacWorktreeRowLayout(blocker: worktree.sidebar?.queue?.blocker, needsAttention: onCard,
+            wash: onCard ? identityView.wash : nil,
+            menu: { _ in remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac) },
+            theme: theme, isActive: isActive) {
             Button(action: openRow) {
                 identityView.contentShape(Rectangle())
             }
@@ -671,6 +675,7 @@ struct RemoteMacsSection: View {
                 .anchorPreference(key: WorktreeControlAnchors.self, value: .bounds) {
                     status.opensPane ? [.question: $0] : [:]
                 }
+                if onCard { divergence }
             }
         }
         .opacity(isCached ? 0.55 : 1)

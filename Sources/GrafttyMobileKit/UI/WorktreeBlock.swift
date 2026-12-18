@@ -55,6 +55,7 @@ struct WorktreeBlock: View {
                     WorktreeQueueStatus(worktree)
                         .contentShape(Rectangle())
                         .onTapGesture(perform: selectFromCard)
+                    failedAgents
                     agentLogos
                 }
                 .padding(.vertical, 3)
@@ -90,7 +91,6 @@ struct WorktreeBlock: View {
     }
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private func selectFromCard() {
         guard editMode?.wrappedValue.isEditing != true, !isOpening, !worktree.state.isInFlight else { return }
@@ -102,13 +102,14 @@ struct WorktreeBlock: View {
     }
 
     private var attentionCard: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         let wash = WorktreeHeaderWash(identity: worktree.iconIdentity, project: project, iconData: projectIconData,
-            background: theme?.sidebarBackground ?? Color(.systemBackground),
-            isDark: colorScheme == .dark)
-        let hasDrawing = if case .drawing = wash?.glyph { true } else { false }
-        let layout = AttentionCardLayout(hasDrawing: hasDrawing, isSidebar: isSidebar)
-        return layout {
+            background: theme?.sidebarBackground ?? Color(.systemBackground), isDark: colorScheme == .dark)
+        return SidebarAttentionCard(wash: wash, isSidebar: isSidebar, isActive: isActive,
+            foreground: theme?.foreground ?? .primary, background: theme?.sidebarBackground ?? Color(.secondarySystemBackground)) { size in
+            identity(size: size)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: selectFromCard)
+        } content: {
             VStack(alignment: .leading, spacing: 3) {
                 details(onCard: true)
                 HStack(spacing: 8) {
@@ -116,49 +117,6 @@ struct WorktreeBlock: View {
                     agentLogos
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 9)
-            .padding(.leading, 12)
-            .padding(.trailing, 5)
-            .zIndex(1)
-
-            GeometryReader { slot in
-                if hasDrawing {
-                    let width = slot.size.width + 14
-                    identity(size: CGSize(width: width, height: width * 2 / 3))
-                        .rotationEffect(.degrees(-2))
-                        .mask(LinearGradient(colors: [.clear, .white], startPoint: .leading,
-                                             endPoint: UnitPoint(x: 0.14, y: 0.5)))
-                        .position(x: slot.size.width - width / 2 + 6, y: slot.size.height / 2)
-                } else {
-                    identity(size: CGSize(width: 32, height: 32))
-                        .position(x: slot.size.width / 2, y: slot.size.height / 2)
-                }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: selectFromCard)
-            .accessibilityHidden(true)
-        }
-        .clipShape(shape)
-        .background {
-            ZStack {
-                if #available(iOS 26, *), !reduceTransparency {
-                    Color.clear.glassEffect(.regular, in: shape)
-                } else {
-                    shape.fill(theme?.sidebarBackground ?? Color(.secondarySystemBackground))
-                        .overlay(shape.fill(Color.primary.opacity(0.055)))
-                }
-                if let tint = wash?.primaryColor {
-                    shape.fill(RadialGradient(colors: [tint.opacity(0.20), .clear],
-                                             center: UnitPoint(x: 0.88, y: 0.45),
-                                             startRadius: 24, endRadius: 170))
-                }
-                if isActive {
-                    shape.fill(highlightFill)
-                    shape.strokeBorder((theme?.foreground ?? .primary).opacity(0.28), lineWidth: 1)
-                }
-            }
-            .allowsHitTesting(false)
         }
     }
 
@@ -175,6 +133,10 @@ struct WorktreeBlock: View {
         } else {
             statusLine(onCard: onCard)
         }
+        failedAgents
+    }
+
+    private var failedAgents: some View {
         ForEach((worktree.agents ?? []).filter { $0.recordedStatus == .failed && $0.sessionName == nil }) { agent in
             Label("\(agent.name) · Failed", systemImage: "exclamationmark.triangle")
                 .font(.caption).foregroundStyle(.orange)
@@ -294,32 +256,6 @@ struct WorktreeBlock: View {
             .disabled(isOpening)
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
-    }
-}
-
-/// Keep a readable text column even at the minimum split width. The artwork
-/// takes the trailing slot and fades into the last eight points of the text.
-private struct AttentionCardLayout: Layout {
-    let hasDrawing: Bool
-    let isSidebar: Bool
-
-    private func artWidth(in width: CGFloat) -> CGFloat {
-        guard hasDrawing else { return min(48, width) }
-        return min(isSidebar ? 100 : 110, width * 0.32)
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 320
-        let text = subviews[0].sizeThatFits(.init(width: width - artWidth(in: width), height: nil))
-        return CGSize(width: width, height: max(text.height, isSidebar ? 86 : 92))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let art = artWidth(in: bounds.width)
-        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
-                          proposal: .init(width: bounds.width - art, height: nil))
-        subviews[1].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing,
-                          proposal: .init(width: art, height: bounds.height))
     }
 }
 

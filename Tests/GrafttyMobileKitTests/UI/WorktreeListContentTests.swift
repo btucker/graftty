@@ -294,6 +294,22 @@ struct WorktreeListContentTests {
         try await waitUntilRendered(window, ["Ready to review"])
     }
 
+    @Test("@spec IOS-13.44: When the user chooses Show report on an All Projects question, the application shall present that worktree’s report.")
+    func opensReportOnQuestionCard() async throws {
+        let row = activityWorktree("asking", layout: .leaf(sessionName: "ask", title: "Agent",
+            attentionText: "Which branch?", isBusy: false, attentionSource: .agentStop))
+        let window = try hostProjects([row])
+        defer { window.isHidden = true }
+        try await waitUntilRendered(window, ["asking"])
+        let heading = try #require(renderedObjects(in: window)["asking"])
+        let action = try #require(heading.accessibilityCustomActions?.first { $0.name == "Show report" })
+        try #require(action.actionHandler?(action) == true)
+        for _ in 0..<100 where window.rootViewController?.presentedViewController == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(window.rootViewController?.presentedViewController != nil)
+    }
+
     @Test("@spec IOS-13.24: While agents are working across projects on iPhone, the application shall list them in a Working section above All projects, including agents in pinned worktrees and multiple working agents in one worktree.", .timeLimit(.minutes(1)))
     func projectsListWorkingAgents() async throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }

@@ -28,17 +28,6 @@ public enum SidebarRowStatus: Equatable, Sendable {
         }
     }
 
-    /// @spec LAYOUT-2.211
-    /// While a Mac worktree row outside Blocked shows its identity, the application shall draw it at full strength while the worktree waits for the user, including a finished turn the user has not opened, or works, and fade it otherwise.
-    public func identityOpacity(isDark: Bool) -> Double {
-        switch self {
-        case .question, .notification, .working: return 1
-        // Everything in Needs you is at full strength.
-        case .whereWeAre(_, let isUnread): return isUnread ? 1 : (isDark ? 0.55 : 0.6)
-        case .none: return isDark ? 0.55 : 0.6
-        }
-    }
-
     /// Clicking the line goes to the pane that spoke, not just the worktree.
     public var opensPane: Bool {
         switch self {
