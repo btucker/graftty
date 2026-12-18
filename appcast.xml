@@ -6,6 +6,25 @@
         <description>Updates for Graftty.</description>
         <language>en</language>
         <item>
+            <title>Version 0.9.9-alpha.2</title>
+            <sparkle:channel>prerelease</sparkle:channel>
+            <sparkle:version>101.02.00</sparkle:version>
+            <sparkle:shortVersionString>0.9.9-alpha.2</sparkle:shortVersionString>
+            <pubDate>Fri, 18 Dec 2026 15:09:11 +0000</pubDate>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[<h2 dir="auto">What's Changed</h2>
+<ul dir="auto">
+<li>appcast: v0.9.9-alpha.1 by @github-actions[bot] in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="7095235840" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/1099" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/1099/hovercard" href="https://github.com/btucker/graftty/pull/1099">#1099</a></li>
+<li>Improve Agent Chat transcripts, attachments and live follow-ups on Mac and iPhone by <a class="user-mention notranslate" data-hovercard-type="user" data-hovercard-url="/users/btucker/hovercard" data-octo-click="hovercard-link-click" data-octo-dimensions="link_type:self" href="https://github.com/btucker">@btucker</a> in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="6947677696" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/1053" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/1053/hovercard" href="https://github.com/btucker/graftty/pull/1053">#1053</a></li>
+<li>Remember remote approvals per worktree and host until Graftty quits by <a class="user-mention notranslate" data-hovercard-type="user" data-hovercard-url="/users/btucker/hovercard" data-octo-click="hovercard-link-click" data-octo-dimensions="link_type:self" href="https://github.com/btucker">@btucker</a> in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="7088069074" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/1094" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/1094/hovercard" href="https://github.com/btucker/graftty/pull/1094">#1094</a></li>
+<li>Reduce background persistence, serialization, and polling CPU by <a class="user-mention notranslate" data-hovercard-type="user" data-hovercard-url="/users/btucker/hovercard" data-octo-click="hovercard-link-click" data-octo-dimensions="link_type:self" href="https://github.com/btucker">@btucker</a> in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="7067920997" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/1088" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/1088/hovercard" href="https://github.com/btucker/graftty/pull/1088">#1088</a></li>
+<li>Keep iOS PR badges level with worktree names by <a class="user-mention notranslate" data-hovercard-type="user" data-hovercard-url="/users/btucker/hovercard" data-octo-click="hovercard-link-click" data-octo-dimensions="link_type:self" href="https://github.com/btucker">@btucker</a> in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="7096058306" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/1100" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/1100/hovercard" href="https://github.com/btucker/graftty/pull/1100">#1100</a></li>
+<li>Ask Why from Chat and selected terminal text on Mac and iPhone by <a class="user-mention notranslate" data-hovercard-type="user" data-hovercard-url="/users/btucker/hovercard" data-octo-click="hovercard-link-click" data-octo-dimensions="link_type:self" href="https://github.com/btucker">@btucker</a> in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="7096198060" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/1101" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/1101/hovercard" href="https://github.com/btucker/graftty/pull/1101">#1101</a></li>
+</ul>
+<p dir="auto"><strong>Full Changelog</strong>: <a class="commit-link" href="https://github.com/btucker/graftty/compare/v0.9.9-alpha.1...v0.9.9-alpha.2"><tt>v0.9.9-alpha.1...v0.9.9-alpha.2</tt></a></p>]]></description>
+            <enclosure url="https://github.com/btucker/graftty/releases/download/v0.9.9-alpha.2/Graftty-0.9.9-alpha.2.zip" length="63976343" type="application/octet-stream" sparkle:edSignature="b7XVz3qHsaabv4Vs9rwU4zyiehKBd+H9wcLm+8kzLb+lMSTvJ5zDvQc/J6PIqv8btvk6r7O+WHSCS5ZgOb1qDQ=="/>
+        </item>
+        <item>
             <title>Version 0.9.9-alpha.1</title>
             <sparkle:channel>prerelease</sparkle:channel>
             <sparkle:version>101.01.00</sparkle:version>
