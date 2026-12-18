@@ -163,8 +163,24 @@ public struct CloudClient: Sendable {
         try await list("sessions/\(session)/events", query: ["order":"desc", "limit":"100"], until: after).reversed()
     }
 
+    struct EventRejected: LocalizedError {
+        let cause: Error
+        var errorDescription: String? { cause.localizedDescription }
+    }
+
     func send(_ event: [String:Any], to session: String) async throws {
-        _ = try await data("sessions/\(session)/events", body: ["events":[event]])
+        let path = "sessions/\(session)/events"
+        let post: URLRequest
+        do { post = try await request(path, body: ["events": [event]]) }
+        catch { throw EventRejected(cause: error) }
+        let (_, response) = try await transport(post)
+        do { try check(response, path: path) }
+        catch {
+            if let http = response as? HTTPURLResponse, [401, 403, 429].contains(http.statusCode) {
+                throw EventRejected(cause: error)
+            }
+            throw error
+        }
     }
 
     public func interrupt(_ session: String) async throws {

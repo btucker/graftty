@@ -224,6 +224,10 @@ actor CloudChat {
             try await send(CloudLaunch.message(turn.text))
             broadcaster.remember(.accepted, for: turn.submissionID)
             return .accepted
+        } catch let error as CloudClient.EventRejected {
+            notice(error.localizedDescription)
+            broadcaster.remember(.rejected(.unavailable), for: turn.submissionID)
+            return .rejected(.unavailable)
         } catch {
             notice(error.localizedDescription)
             return .uncertain

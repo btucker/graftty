@@ -34,6 +34,10 @@ struct CloudTeamTests {
         }
         platform.state.repos.append(RepoEntry(path: "/else", displayName: "else",
             worktrees: [WorktreeEntry(path: "/else", branch: "main", state: .running)]))
+        let scoped = await ControlRequestCore.handleRequest(
+            .teamMembers(callerWorktree: "/else", worktree: "/repo", repo: nil), platform: platform)
+        guard case .teamList(_, let otherMembers) = scoped else { Issue.record("Missing diagnostic roster"); return }
+        #expect(otherMembers.first?.agents.isEmpty == true)
         for path in ["/else", "/missing"] {
             if case .error = await send(path) {} else { Issue.record("Accepted a foreign sender") }
         }
@@ -58,12 +62,55 @@ struct CloudTeamTests {
         #expect(await local.teamInbox(.list) == .notes(notes))
         #expect(await local.teamInbox(.dismiss(note.id)) == .notes([]))
         #expect(library.sharedSessions(path: "/repo")?.first?.teamInboxCount == 0)
-        let oldID = try #require(library.sessions.first?.teamInboxID)
-        try await library.setTeamInbox(false, for: session)
+        let enabled = try #require(library.sessions.first)
+        let oldID = try #require(enabled.teamInboxID)
+        try await library.setTeamInbox(false, for: enabled)
         #expect(!FileManager.default.fileExists(atPath: platform.root.appendingPathComponent(oldID.uuidString + ".json").path))
         try await library.setTeamInbox(true, for: session)
+        await #expect(throws: ProviderError.self) { try await library.setTeamInbox(false, for: enabled) }
+        #expect(library.sessions.first?.teamInboxID != nil)
         if case .error = await send("/repo") {} else { Issue.record("Reused a retired address") }
         #expect(await local.teamInbox(.list) == .notes([]))
+    }
+
+    @Test("@spec AGENT-6.311: When removing a cloud connection, the Mac shall retire all its inboxes even if an earlier inbox file is already missing.")
+    func removalCleansEveryInbox() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let library = CloudLibrary(defaults: defaults, inboxRoot: platform.root)
+        var config = CloudConnection()
+        config.auth = .codex
+        try library.save(config, key: "", replacing: nil)
+        for name in ["First", "Second"] {
+            let item = try library.linkCodexThread(UUID().uuidString, config: config, path: "/repo", name: name)
+            try await library.setTeamInbox(true, for: item)
+        }
+        let first = try #require(library.sessions.first?.teamInboxID)
+        let second = try #require(library.sessions.last?.teamInboxID)
+        try await library.teamStore.erase(first)
+        try await library.remove(config)
+        #expect(library.cloudAgents(path: "/repo").isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: platform.root.appendingPathComponent(second.uuidString + ".json").path))
+    }
+
+    @Test(arguments: [401, 403, 429, 500])
+    func claudeDistinguishesRejectionFromUncertainSubmission(_ status: Int) async throws {
+        var config = CloudConnection()
+        config.auth = .direct
+        let client = CloudClient(config, unsavedKey: "example") { request in
+            let url = try #require(request.url)
+            let response = try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
+            return (Data(), response)
+        }
+        let session = CloudSession(connectionID: config.id, sessionID: "sesn_demo", path: "/repo", name: "Claude")
+        let chat = CloudChat(session: session, aws: false, read: { _ in [] }, send: {
+            try await client.send($0, to: session.sessionID)
+        })
+        let turn = AgentChatSubmission(binding: session.binding, submissionID: "test", text: "Review")
+        let result = await chat.connection.submit(turn)
+        #expect(result == (status == 500 ? .uncertain : .rejected(.unavailable)))
     }
 
     @Test func queueLimitsPreserveExistingNotes() async throws {

@@ -95,7 +95,10 @@ enum CloudPreview {
         let words = proxy.split(separator: " ")
         guard words.contains("tcp-tunnel"), let index = words.firstIndex(of: "--environment-id"),
               words.indices.contains(index + 1) else { return false }
-        return words[index + 1] == host
+        // OpenSSH folds HostName and HostKeyAlias to lowercase in -G
+        // output, preserving the original case of ProxyCommand arguments.
+        let environment = String(words[index + 1])
+        return CloudConnection.validID(environment) && environment.lowercased() == host.lowercased()
     }
 
     private static func checkProfile(_ name: String) async throws {
@@ -124,11 +127,25 @@ enum CloudPreview {
         if not stat.S_ISREG(info.st_mode) or info.st_size>\(RemoteOpenOffer.maxBytes): sys.exit(1)
         sys.stdout.buffer.write(os.fdopen(fd,"rb").read(\(RemoteOpenOffer.maxBytes + 1)))
         """
-        return ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ForwardAgent=no",
+        return ["-T", "-x", "-S", "none", "-o", "ControlMaster=no",
+                "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ForwardAgent=no",
                 "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=15", profile, "python3 -I -S -c '\(script)'"]
     }
 
     static func fetch(_ refs: [Reference], config: CloudConnection, session: CloudSession) async throws -> [FilePreviewLoader.Snapshot] {
+        try await withThrowingTaskGroup(of: [FilePreviewLoader.Snapshot].self) { group in
+            group.addTask { try await download(refs, config: config, session: session) }
+            group.addTask {
+                try await Task.sleep(for: CloudPreviewRequest.prepareTimeout)
+                throw ProviderError("The preview timed out. Try a smaller collection.")
+            }
+            defer { group.cancelAll() }
+            return try await group.next() ?? []
+        }
+    }
+
+    private static func download(_ refs: [Reference], config: CloudConnection,
+                                 session: CloudSession) async throws -> [FilePreviewLoader.Snapshot] {
         let client = CloudClient(config)
         var files: [CloudResource] = []
         if config.isCodex {

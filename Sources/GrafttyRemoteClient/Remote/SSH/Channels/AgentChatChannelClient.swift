@@ -290,8 +290,13 @@ public final class AgentChatChannelClient: @unchecked Sendable {
 
     fileprivate func preview(_ action: CloudPreviewRequest) async -> CloudPreviewResponse {
         let id = UUID()
+        let timeout: Duration
+        switch action {
+        case .prepare: timeout = CloudPreviewRequest.prepareTimeout + .seconds(10)
+        case .read: timeout = .seconds(120)
+        }
         guard case .preview(_, let result) = try? await request(
-            "preview:\(id)", .preview(id: id, request: action), timeout: .after(.seconds(120))
+            "preview:\(id)", .preview(id: id, request: action), timeout: .after(timeout)
         ) else { return .unavailable }
         return result
     }

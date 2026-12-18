@@ -6726,6 +6726,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.309** When a paired viewer reviews a hosted inbox, the application shall exchange inbox requests and responses on the active Chat channel.
 
+**AGENT-6.310** When a cloud conversation ends, Chat shall retain preview and inbox review access while disabling new turns.
+
+**AGENT-6.311** When removing a cloud connection, the Mac shall retire all its inboxes even if an earlier inbox file is already missing.
+
 ## CLI — CLI
 
 ### CLI-1.x

@@ -62,13 +62,14 @@ public final class CloudLibrary: ObservableObject {
         connections = updated
     }
 
-    public func remove(_ config: CloudConnection) throws {
+    public func remove(_ config: CloudConnection) async throws {
         if config.usesKeychain { try CloudKeychain.delete(config.id) }
         for session in sessions where session.connectionID == config.id { stop(session) }
-        try saveSessions(sessions.filter { $0.connectionID != config.id })
+        let cleanup = try saveSessions(sessions.filter { $0.connectionID != config.id })
         let remaining = connections.filter { $0.id != config.id }
         defaults.set(try JSONEncoder().encode(remaining), forKey: Self.profilesKey)
         connections = remaining
+        try await cleanup?.value
     }
 
     private func stop(_ item: CloudSession) {
@@ -87,13 +88,22 @@ public final class CloudLibrary: ObservableObject {
         sessions = items
         guard !retired.isEmpty else { return nil }
         return Task { [teamStore] in
-            for id in retired { try await teamStore.erase(id) }
+            var failed = false
+            for id in retired {
+                do { try await teamStore.erase(id) }
+                catch { failed = true }
+            }
+            if failed { throw ProviderError("The Mac retired the inboxes but couldn’t delete all pending messages.") }
         }
     }
 
-    public func forget(_ item: CloudSession) throws {
+    public func forget(_ item: CloudSession) async throws {
+        guard sessions.contains(where: { $0.id == item.id && $0.teamInboxID == item.teamInboxID }) else {
+            throw ProviderError("The session’s team inbox changed. Review the link again.")
+        }
         stop(item)
-        try saveSessions(sessions.filter { $0.id != item.id })
+        let cleanup = try saveSessions(sessions.filter { $0.id != item.id })
+        try await cleanup?.value
     }
 
     public func launch(_ input: CloudLaunch, config: CloudConnection, path: String, name: String,

@@ -182,6 +182,13 @@ public final class AgentChatModel {
             let started = ContinuousClock.now
             await attach(connection, onAttach: onAttach)
             guard !Task.isCancelled else { return }
+            // A finished cloud feed still serves snapshots and inbox
+            // reviews. The ended state continues to block new turns.
+            if let snapshot, snapshot.endedReason != nil,
+               snapshot.binding.agentID.hasPrefix(CloudSessionInfo.prefix) {
+                isReconnecting = false
+                return
+            }
             self.connection = nil
             guard let snapshot, snapshot.endedReason == nil else {
                 isReconnecting = false

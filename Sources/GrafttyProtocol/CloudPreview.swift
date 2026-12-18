@@ -3,6 +3,9 @@ import Foundation
 /// Only the host resolves provider references. A viewer can request a chat
 /// row or an opaque chunk from its current connection, never a path or URL.
 public enum CloudPreviewRequest: Codable, Sendable, Equatable {
+    // Allow the largest collection of 20 sequential 45-second reads,
+    // plus profile validation or a delayed file listing on the host.
+    package static let prepareTimeout: Duration = .seconds(20 * 45 + 60)
     case prepare(itemID: String)
     case read(id: UUID, offset: Int)
 }

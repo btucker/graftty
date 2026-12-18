@@ -36,6 +36,9 @@ struct CloudPreviewTests {
         let args = try CloudPreview.sshArguments(profile: "cloud-demo", reference: ref)
         #expect(args.contains("cloud-demo"))
         #expect(args.contains("-T"))
+        #expect(args.contains("-x"))
+        #expect(args.contains("ControlMaster=no"))
+        #expect(args.joined(separator: " ").contains("-S none"))
         #expect(!args.joined().contains(ref.filename))
         for profile in ["-F", "user@host", "x y", "x;echo", ""] {
             #expect(throws: ProviderError.self) { try CloudPreview.sshArguments(profile: profile, reference: ref) }
@@ -68,6 +71,15 @@ struct CloudPreviewTests {
         #expect(try CloudPreview.verify(read.stdout, reference: ref).bytes == original)
     }
 
+    @Test @MainActor func abandonedTransfersReleaseTheirSnapshots() async throws {
+        let transfer = CloudPreviewTransfer(lifetime: .zero)
+        let file = FilePreviewLoader.Snapshot(filename: "a.txt", bytes: Data([1]))
+        let result = await transfer.respond(.prepare(itemID: "demo"), allowed: { true }) { _ in [file] }
+        guard case .offers = result else { Issue.record("Expected an offer"); return }
+        for _ in 0..<100 where transfer.hasPendingFiles { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!transfer.hasPendingFiles)
+    }
+
     @Test func profileMustResolveToCodexTunnel() {
         let profile = """
         hostname env-test
@@ -75,6 +87,7 @@ struct CloudPreviewTests {
         proxycommand '/Applications/ChatGPT.app/Contents/Resources/codex' tcp-tunnel --proxy-url https://codex-portals.api.openai.com --environment-id env-test --port %p
         """
         #expect(CloudPreview.isCodexProfile(profile))
+        #expect(CloudPreview.isCodexProfile(profile.replacingOccurrences(of: "--environment-id env-test", with: "--environment-id env-TEST")))
         #expect(!CloudPreview.isCodexProfile("hostname some-host"))
         #expect(!CloudPreview.isCodexProfile(profile.replacingOccurrences(of: "hostkeyalias env-test", with: "hostkeyalias other")))
         #expect(!CloudPreview.isCodexProfile(profile.replacingOccurrences(of: "--environment-id env-test", with: "--environment-id other")))

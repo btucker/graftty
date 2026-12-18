@@ -21,7 +21,8 @@ actor CloudTeamStore {
     }
 
     func erase(_ id: UUID) throws {
-        try FileManager.default.removeItem(at: path(id))
+        do { try FileManager.default.removeItem(at: path(id)) }
+        catch CocoaError.fileNoSuchFile { return }
     }
 
     func notes(_ id: UUID) throws -> [CloudTeamNote] {

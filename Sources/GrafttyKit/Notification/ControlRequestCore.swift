@@ -333,7 +333,8 @@ public enum ControlRequestCore {
             return .teamList(teamName: result.teamName, members: result.members)
         }
         guard case .teamList(let name, var localMembers) = response else { return response }
-        if let routing = platform.cloudTeamRouting {
+        if let routing = platform.cloudTeamRouting, let callerPath,
+           localMembers.contains(where: { $0.worktreePath == callerPath }) {
             for index in localMembers.indices {
                 let agents = routing.cloudAgents(path: localMembers[index].worktreePath)
                 localMembers[index].agents += agents

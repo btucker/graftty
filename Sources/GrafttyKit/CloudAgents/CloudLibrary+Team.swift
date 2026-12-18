@@ -7,7 +7,10 @@ extension CloudLibrary: ControlCloudTeamRouting {
     /// always creates a new address, including for the same provider thread.
     public func setTeamInbox(_ enabled: Bool, for item: CloudSession) async throws {
         guard let old = sessions.first(where: { $0.id == item.id && $0.path == item.path }),
-              (old.teamInboxID != nil) != enabled else { return }
+              old.teamInboxID == item.teamInboxID else {
+            throw ProviderError("This cloud inbox changed. Review the session again.")
+        }
+        guard (old.teamInboxID != nil) != enabled else { return }
         let inbox = enabled ? UUID() : nil
         if let inbox { try await teamStore.create(inbox) }
         do {
