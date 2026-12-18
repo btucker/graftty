@@ -404,6 +404,7 @@ struct SSHTerminalBackpressureTests {
             let expected = Data((0..<(256 * 1024 + 3)).map {
                 UInt8(truncatingIfNeeded: ($0 / 16384) ^ ($0 % 251))
             })
+            #expect(SSHBackpressureStream.pattern(at: 0, count: expected.count) == expected)
             try fixture.stream.emit(expected)
             fixture.stream.finish()
             try await fixture.wait(for: "EOF channel cleanup") {
@@ -674,7 +675,9 @@ private final class SSHBackpressureFixture: @unchecked Sendable {
     }
 
     private func verify(_ bytes: Data, at position: Int) throws {
-        for (offset, byte) in bytes.enumerated() where byte != SSHBackpressureStream.patternByte(at: position + offset) {
+        let expected = SSHBackpressureStream.pattern(at: position, count: bytes.count)
+        guard bytes != expected else { return }
+        for (offset, byte) in bytes.enumerated() where byte != expected[offset] {
             throw SSHBackpressureFailure("Output differed at \(position + offset)")
         }
     }
@@ -780,8 +783,28 @@ private final class SSHBackpressureStream: GrafttyKit.TerminalByteStream, @unche
     }
 
     /// Changing pattern so loss, duplication or reordering is detectable.
-    static func patternByte(at position: Int) -> UInt8 {
-        UInt8(truncatingIfNeeded: (position / 16384) ^ (position % 251))
+    // Each 16 KiB block XORs the same repeating 251-byte sequence with
+    // its low block byte. Cache all 256 masks plus room for a phase offset
+    // so even a receive split across block boundaries needs only bulk copies.
+    private static let blockSize = 16_384
+    private static let blocks: [Data] = (0..<256).map { mask in
+        let cycle = Data((0..<251).map { UInt8(mask ^ $0) })
+        var block = cycle
+        while block.count < blockSize + 250 { block.append(cycle) }
+        return block
+    }
+
+    static func pattern(at position: Int, count: Int) -> Data {
+        var result = Data(capacity: count)
+        var offset = position
+        while result.count < count {
+            let length = min(count - result.count, blockSize - offset % blockSize)
+            let phase = offset % 251
+            let block = blocks[(offset / blockSize) % 256]
+            result.append(block[phase..<(phase + length)])
+            offset += length
+        }
+        return result
     }
 
     private var pushed = 0
@@ -799,7 +822,7 @@ private final class SSHBackpressureStream: GrafttyKit.TerminalByteStream, @unche
             var position = start
             while position < total, !Task.isCancelled, !wasClosed {
                 let count = min(chunk, total - position)
-                let data = Data((0..<count).map { Self.patternByte(at: position + $0) })
+                let data = Self.pattern(at: position, count: count)
                 while !Task.isCancelled, !wasClosed {
                     switch continuation.yield(data) {
                     case .enqueued:

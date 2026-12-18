@@ -56,7 +56,7 @@ struct RemoteBrowserButtonTests {
         let point = container.convert(CGPoint(x: 100, y: 10), to: host.view)
         let hit = host.view.hitTest(point, with: nil)
         #expect(hit?.isDescendant(of: container) == true, "The decorative smear must pass terminal gestures through")
-        try await Task.sleep(for: .milliseconds(200))
+        host.view.layoutIfNeeded()
         let image = UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
             host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
         }
@@ -286,7 +286,7 @@ struct RemoteBrowserButtonTests {
         try await finishPresentation(in: fixture)
         let reads = fixture.state.reads
         fixture.state.visible = false
-        try await Task.sleep(for: .milliseconds(300))
+        try await waitUntil("original resource button removed") { fixture.state.renderedHidden }
         fixture.state.visible = true
         try await waitForImages(fixture)
         try await pollAgain(fixture)
@@ -319,7 +319,7 @@ struct RemoteBrowserButtonTests {
         let reads = fixture.state.reads
         try await finishPresentation(in: fixture)
         fixture.state.visible = false
-        try await Task.sleep(for: .milliseconds(300))
+        try await waitUntil("original resource button removed") { fixture.state.renderedHidden }
         fixture.state.visible = true
         try await waitForImages(fixture)
         try await pollAgain(fixture)
@@ -362,7 +362,7 @@ struct RemoteBrowserButtonTests {
         // Model expiry at the host, then destroy the pane's view state.
         try await pollAgain(fixture, offers: [])
         fixture.state.visible = false
-        try await Task.sleep(for: .milliseconds(300))
+        try await waitUntil("original resource button removed") { fixture.state.renderedHidden }
         fixture.state.visible = true
         try await waitForImages(fixture)
         #expect(fixture.host.presentedViewController == nil)
@@ -455,7 +455,9 @@ struct RemoteBrowserButtonTests {
         gate.applicationDidEnterBackground()
         gate.applicationWillEnterForeground()
         try #require(gate.state == .locked)
-        try await Task.sleep(for: .milliseconds(200))
+        try await waitUntil("browser controls hidden by lock") {
+            !accessibilityObjects(in: sheet.view).contains { $0.accessibilityLabel == "Open address" || $0.accessibilityLabel == "Tabs" }
+        }
         #expect(Bool(fixture.host.presentedViewController === sheet))
         #expect(!accessibilityObjects(in: sheet.view).contains { $0.accessibilityLabel == "Open address" || $0.accessibilityLabel == "Tabs" })
         await gate.authenticate()
@@ -474,7 +476,7 @@ struct RemoteBrowserButtonTests {
         let field = UITextField(frame: CGRect(x: 20, y: 40, width: 100, height: 40))
         fixture.parent.view.addSubview(field)
         field.becomeFirstResponder()
-        try await Task.sleep(for: .milliseconds(150))
+        try await waitUntil("preview keyboard focus") { field.isFirstResponder }
         #expect(field.isFirstResponder)
         #expect(!accessibilityObjects(in: fixture.host.view).contains { $0.accessibilityLabel == "Preview" })
         try await pollAgain(fixture, offers: [incoming])
@@ -621,7 +623,6 @@ struct RemoteBrowserButtonTests {
                 $0.accessibilityLabel == "Preview" && (filename == nil || $0.accessibilityValue == filename)
             }
         }
-        try await Task.sleep(for: .milliseconds(50))
     }
     private func activateImages(in view: UIView) throws {
         let button = try #require(accessibilityObjects(in: view).first { $0.accessibilityLabel == "Preview" })
@@ -756,6 +757,7 @@ struct RemoteBrowserButtonTests {
         var hasSnapshot = true
         var gate: BiometricGate?
         var visible = true
+        var renderedHidden = false
         let pollingClock = VirtualClock()
         var offerPolls = 0
         var offers: [RemoteOpenOffer] = []
@@ -859,6 +861,9 @@ struct RemoteBrowserButtonTests {
                     .environment(\.biometricGate, state.gate)
                     .environment(\.remoteConnectionCoordinator, coordinator)
                     .environment(\.openWorktreeContext, previewLibrary ? {} : nil)
+                    // Keep the real sheet lifecycle and target/action dispatch,
+                    // without waiting for UIKit transition animations.
+                    .transaction { $0.disablesAnimations = true }
                 if let paneWidth {
                     Color.black.frame(width: paneWidth, height: 200)
                         .overlay(alignment: .topTrailing) {
@@ -867,6 +872,10 @@ struct RemoteBrowserButtonTests {
                         .clipped()
                         .accessibilityElement(children: .contain)
                 } else { button }
+            } else {
+                // A covering sheet can also trigger the button's onDisappear.
+                // Only this branch proves SwiftUI actually removed the button.
+                Color.clear.onAppear { state.renderedHidden = true }
             }
         }
     }
@@ -914,7 +923,8 @@ struct RemoteBrowserButtonTests {
                 }
             }
         }
-        try await waitUntil { fixture.host.presentedViewController == nil }
+        try await waitUntil("resource dismissal") { fixture.host.presentedViewController == nil }
+        // UIKit clears the controller before SwiftUI delivers onDismiss.
         try await Task.sleep(for: .milliseconds(50))
     }
     private func pollAgain(_ fixture: ButtonFixture, offers: [RemoteOpenOffer]? = nil, autoPreview: Bool = true) async throws {
@@ -929,6 +939,7 @@ struct RemoteBrowserButtonTests {
         }
         clock.advance(by: 3)
         try await waitUntil { fixture.state.offerPolls > previous && clock.hasPendingSleep(for: 3) }
+        guard offers?.isEmpty != false else { return }
         // Preserve the original post-poll observation window for negative UI
         // assertions. Only the polling clock advances; UIKit still runs normally.
         try await Task.sleep(for: .milliseconds(200))
@@ -996,7 +1007,7 @@ struct RemoteBrowserButtonTests {
         host.view.backgroundColor = .black
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
         host.view.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(150))
+        window.layoutIfNeeded()
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let image = UIGraphicsImageRenderer(bounds: host.view.bounds, format: format).image { _ in

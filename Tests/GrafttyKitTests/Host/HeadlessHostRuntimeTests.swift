@@ -109,15 +109,13 @@ private actor HostDevContainerFake: CLIExecutor {
     func capture(command: String, args: [String], at directory: String) async throws -> CLIOutput { try await run(command: command, args: args, at: directory) }
 }
 
-@Suite @MainActor
+@Suite(GitFixtureScope()) @MainActor
 struct HeadlessHostRuntimeTests {
     @Test("@spec CONTEXT-116: When initial prompts overlap in a worktree, the host shall exclude each launch task from human history and preserve later human input, including when the agents use the same provider.", arguments: [TeamHookRuntime.codex, .claude], [true, false])
     func overlappingManagedLaunchPromptsAreNotHuman(secondProvider: TeamHookRuntime, managedSplit: Bool) async throws {
         let (root, configuration, state) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: root.path)
-        _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid",
-            "commit", "--allow-empty", "-m", "initial"], at: root.path)
+        try await #require(GitFixtureScope.template).initializeEmptyCheckout(at: root)
         let installer = AgentPluginInstaller(grafttyCLIPath: "/test/graftty",
             codexConfigurationURL: root.appendingPathComponent("codex-config.toml"),
             claudeSettingsURL: root.appendingPathComponent("claude-settings.json"))
@@ -206,9 +204,7 @@ struct HeadlessHostRuntimeTests {
     func pairedCreationPreservesSelectedAgentTask(provider: TeamHookRuntime) async throws {
         let (root, config, state) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: root.path)
-        _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid",
-            "commit", "--allow-empty", "-m", "initial"], at: root.path)
+        try await #require(GitFixtureScope.template).initializeEmptyCheckout(at: root)
         let installer = AgentPluginInstaller(grafttyCLIPath: "/test/graftty",
             codexConfigurationURL: root.appendingPathComponent("codex-config.toml"),
             claudeSettingsURL: root.appendingPathComponent("claude-settings.json"))
@@ -265,9 +261,7 @@ struct HeadlessHostRuntimeTests {
     func viewerCreationStartsDefaultAgent(provider: TeamHookRuntime, source: RemoteRepositoryInfo.Branch.Source) async throws {
         let (root, config, state) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: root.path)
-        _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid",
-            "commit", "--allow-empty", "-m", "initial"], at: root.path)
+        try await #require(GitFixtureScope.template).initializeEmptyCheckout(at: root)
         if source == .local {
             _ = try await GitRunner.run(args: ["branch", "feature"], at: root.path)
         } else {
@@ -712,8 +706,7 @@ struct HeadlessHostRuntimeTests {
     /// on Docker or on the Git version required for container creation.
     private func containerDeletionFixture(names: [String] = ["container"]) async throws -> ContainerDeletionFixture {
         let (root, configuration, _) = try fixture()
-        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: root.path)
-        _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid", "commit", "--allow-empty", "-m", "initial"], at: root.path)
+        try await #require(GitFixtureScope.template).initializeEmptyCheckout(at: root)
         let executor = HostDevContainerFake()
         let runtime = try HeadlessHostRuntime(configuration: configuration, terminals: HostTerminalFake(), devContainers: .init(executor: executor))
         _ = try await runtime.registerRepository(root.path)
@@ -827,8 +820,7 @@ struct HeadlessHostRuntimeTests {
     @Test func drainRejectsDirectAndAdmittedWorktreeCreation() async throws {
         let (root, config, _) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: root.path)
-        _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid", "commit", "--allow-empty", "-m", "initial"], at: root.path)
+        try await #require(GitFixtureScope.template).initializeEmptyCheckout(at: root)
         let terminals = HostTerminalFake()
         let runtime = try HeadlessHostRuntime(configuration: config, terminals: terminals)
         _ = try await runtime.registerRepository(root.path)
@@ -859,8 +851,7 @@ struct HeadlessHostRuntimeTests {
     @Test("@spec REMOTE-29.10: When a host starts draining during environment preparation, the application shall retain the created worktree and refuse to start its new pane or agent after preparation finishes.")
     func drainDuringPreparationPreventsNewAgentLaunch() async throws {
         let (root, config, _) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: root.path)
-        _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid", "commit", "--allow-empty", "-m", "initial"], at: root.path)
+        try await #require(GitFixtureScope.template).initializeEmptyCheckout(at: root)
         let terminals = HostTerminalFake()
         let runtime = try HeadlessHostRuntime(configuration: config, terminals: terminals)
         _ = try await runtime.registerRepository(root.path)
@@ -926,8 +917,7 @@ struct HeadlessHostRuntimeTests {
     func placementOutlivesRequestButNotShutdown(stop: Bool) async throws {
         let (root, config, _) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: root.path)
-        _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid", "commit", "--allow-empty", "-m", "initial"], at: root.path)
+        try await #require(GitFixtureScope.template).initializeEmptyCheckout(at: root)
         let terminals = HostTerminalFake()
         let runtime = try HeadlessHostRuntime(configuration: config, terminals: terminals)
         _ = try await runtime.registerRepository(root.path)
@@ -971,9 +961,7 @@ struct HeadlessHostRuntimeTests {
     func admittedWorktreeCreationIsIdempotent(failStart: Bool) async throws {
         let (root, config, _) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: root.path)
-        _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid",
-            "commit", "--allow-empty", "-m", "initial"], at: root.path)
+        try await #require(GitFixtureScope.template).initializeEmptyCheckout(at: root)
         let terminals = HostTerminalFake(); terminals.failStart = failStart
         let runtime = try HeadlessHostRuntime(configuration: config, terminals: terminals)
         _ = try await runtime.registerRepository(root.path)
@@ -1799,9 +1787,7 @@ struct HeadlessHostRuntimeTests {
     func gitMetadataRefresh() async throws {
         let (root, config, _) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: root.path)
-        _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid",
-            "commit", "--allow-empty", "-m", "initial"], at: root.path)
+        try await #require(GitFixtureScope.template).initializeEmptyCheckout(at: root)
         let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake())
         let repo = try await runtime.registerRepository(root.path)
         _ = try await GitRunner.run(args: ["branch", "feature"], at: repo.path)
@@ -1864,9 +1850,7 @@ struct HeadlessHostRuntimeTests {
     func worktreeCreationAndDeletion() async throws {
         let (root, config, _) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: root.path)
-        _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid",
-            "commit", "--allow-empty", "-m", "initial"], at: root.path)
+        try await #require(GitFixtureScope.template).initializeEmptyCheckout(at: root)
         let terminals = HostTerminalFake()
         let runtime = try HeadlessHostRuntime(configuration: config, terminals: terminals)
         let repo = try await runtime.registerRepository(root.path)
@@ -1950,9 +1934,7 @@ struct HeadlessHostRuntimeTests {
     @Test func unchangedRepositoryRefreshSkipsStateSaveAndReusesHistorySync() async throws {
         let (root, config, _) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: root.path)
-        _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid",
-            "commit", "--allow-empty", "-m", "initial"], at: root.path)
+        try await #require(GitFixtureScope.template).initializeEmptyCheckout(at: root)
         let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake())
         let repo = try await runtime.registerRepository(root.path)
         // First refresh settles defaultBranchHint and worktree metadata.
@@ -2007,9 +1989,7 @@ struct HeadlessHostRuntimeTests {
     func automaticProviderSetupRetainsInstaller(provider: TeamHookRuntime) async throws {
         let (root, config, state) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: root.path)
-        _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid",
-            "commit", "--allow-empty", "-m", "initial"], at: root.path)
+        try await #require(GitFixtureScope.template).initializeEmptyCheckout(at: root)
         let cli = root.appendingPathComponent("CLI tools/graftty")
         let installer = AgentPluginInstaller(grafttyCLIPath: cli.path,
             codexConfigurationURL: root.appendingPathComponent("codex-config.toml"),
@@ -2054,9 +2034,7 @@ struct HeadlessHostRuntimeTests {
     func headlessWireStagesStructuredAgentPrompt(provider: TeamHookRuntime) async throws {
         let (root, config, state) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: root.path)
-        _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid",
-            "commit", "--allow-empty", "-m", "initial"], at: root.path)
+        try await #require(GitFixtureScope.template).initializeEmptyCheckout(at: root)
         let installer = AgentPluginInstaller(grafttyCLIPath: root.appendingPathComponent("graftty").path,
             codexConfigurationURL: root.appendingPathComponent("codex-config.toml"),
             claudeSettingsURL: root.appendingPathComponent("claude-settings.json"))

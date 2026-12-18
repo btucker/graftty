@@ -755,9 +755,20 @@ def new_daemon_orders_snapshot_before_active_output(
         )
         wait_for_session(candidate, env, session)
         prepare_shell(first)
+        # Keep one foreground job for the entire race. A shell loop handing
+        # the terminal to a new sleep process each tick can miss Ctrl+C.
+        producer = (
+            "import itertools, time\n"
+            "try:\n"
+            "    for i in itertools.count():\n"
+            "        print(f'__RACE_{i}__', flush=True)\n"
+            "        time.sleep(0.01)\n"
+            "except KeyboardInterrupt:\n"
+            "    pass"
+        )
         first.write(
-            "i=0; while :; do printf '__RACE_%s__\\n' \"$i\"; "
-            "i=$((i + 1)); sleep 0.01; done\n"
+            f"{shlex.quote(sys.executable)} -c {shlex.quote(producer)} "
+            "&& printf '__RACE_%s__\\n' STOPPED\n"
         )
         first.wait_for("__RACE_1__")
         first.terminate_client()
@@ -778,7 +789,7 @@ def new_daemon_orders_snapshot_before_active_output(
         if not bytes(second.output).startswith(b"GHOSTSNP"):
             raise AssertionError("live PTY output preceded the snapshot envelope")
         second.write("\x03")
-        time.sleep(0.1)
+        second.wait_for("__RACE_STOPPED__")
         second.write("printf '__RACE_LIVE_%s__\\n' READY\n")
         second.wait_for("__RACE_LIVE_READY__")
     finally:
