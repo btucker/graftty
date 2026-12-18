@@ -346,7 +346,9 @@ public final class ProjectSetupSessions {
         }
         try await git(["check-ref-format", "refs/heads/" + info.branch])
         try await git(["bundle", "verify", bundle.path])
-        try await git(["fetch", "--update-head-ok", "--no-tags", "--no-recurse-submodules", "--", bundle.path,
+        // A detached repack can still be rewriting packs when the staged
+        // checkout is moved or its recipient starts verifying the objects.
+        try await git(["fetch", "--no-auto-maintenance", "--update-head-ok", "--no-tags", "--no-recurse-submodules", "--", bundle.path,
                        "refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*"])
         guard try await git(["rev-parse", "--verify", "refs/heads/" + info.branch]) == info.commit else {
             throw LinuxHostSetupError.invalidPlan("The Git bundle does not contain the selected branch at its expected commit.")
@@ -635,8 +637,9 @@ extension ProjectSetupSessions {
                     + GitRunner.arguments(["-c", "submodule.recurse=false"] + args), at: path, timeout: .seconds(600)).stdout
             }
             func fetchFromBundle(refspec: String) async throws {
+                let fetch = ["fetch", "--no-auto-maintenance", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", stage.bundle.path, refspec]
                 do {
-                    try await git(["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", stage.bundle.path, refspec], at: repo)
+                    try await git(fetch, at: repo)
                 } catch {
                     guard let incoming = info.shallowCommits, !incoming.isEmpty else { throw error }
                     let commonDir = try await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], at: repo)
@@ -674,7 +677,7 @@ extension ProjectSetupSessions {
                     let merged = Array(Set(existing + needed)).sorted()
                     try Data((merged.joined(separator: "\n") + "\n").utf8).write(to: shallowURL, options: .atomic)
                     do {
-                        try await git(["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", stage.bundle.path, refspec], at: repo)
+                        try await git(fetch, at: repo)
                     } catch {
                         if let previousData {
                             try? previousData.write(to: shallowURL, options: .atomic)

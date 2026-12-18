@@ -136,10 +136,20 @@ struct ProjectSetupTransferTests {
 
         let fullDest = root.appendingPathComponent("full-dest")
         try await git(["clone", upstream.absoluteString, fullDest.path], at: root)
+        // Force auto-GC to repack synchronously if the transfer permits it.
+        // A detached repack can expose a half-written pack to the fsck below.
+        try await git(["config", "fetch.unpackLimit", "1"], at: fullDest)
+        try await git(["config", "gc.autoPackLimit", "1"], at: fullDest)
+        try await git(["config", "gc.autoDetach", "false"], at: fullDest)
+        try await git(["config", "maintenance.autoDetach", "false"], at: fullDest)
+        let packDirectory = fullDest.appendingPathComponent(".git/objects/pack")
+        let originalPacks = try fm.contentsOfDirectory(at: packDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "pack" }
+        #expect(!originalPacks.isEmpty)
         let staleDest = root.appendingPathComponent("stale-dest")
         try fm.createDirectory(at: staleDest, withIntermediateDirectories: true)
         try await git(["init", "-b", "main"], at: staleDest)
-        try await git(["fetch", "--update-head-ok", upstream.absoluteString, "\(commits[1]):refs/heads/main"], at: staleDest)
+        try await git(["fetch", "--no-auto-maintenance", "--update-head-ok", upstream.absoluteString, "\(commits[1]):refs/heads/main"], at: staleDest)
         try await git(["reset", "--hard", "HEAD"], at: staleDest)
 
         for (destURL, expectShallow) in [(fullDest, "false"), (staleDest, "true")] {
@@ -181,6 +191,9 @@ struct ProjectSetupTransferTests {
             _ = try await WorktreeConversationMigration.check(to(.projectSetup(.conversations(.finishBranch(receiveID)))))
             #expect(try await git(["rev-parse", "refs/heads/wt-branch"], at: destURL) == wtHead)
             #expect(try await git(["rev-parse", "--is-shallow-repository"], at: destURL) == expectShallow)
+            if destURL == fullDest {
+                #expect(originalPacks.allSatisfy { fm.fileExists(atPath: $0.path) })
+            }
             _ = try await git(["fsck", "--full"], at: destURL)
         }
     }

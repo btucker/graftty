@@ -1196,6 +1196,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-4.21** If the user confirms Delete Worktree or Force Delete for a worktree whose creation or removal is already in progress, then the application shall refuse the deletion with a single-button error alert, without running Git or changing the worktree's row.
 
+**GIT-4.22** When a worktree is blocked or archived, the application shall keep it in its own section outside the active queue until it returns.
+
+**GIT-4.23** When an agent registers a recurring blocker, the host shall persist its condition and cadence, record verified check times separately from failures and reject stale results after an unblock.
+
+**GIT-4.24** When a linked worktree is removed, the host shall retain its branch in Archive and offer to recreate its checkout while the branch is available.
+
+**GIT-4.25** When the user expands Archive below Blocked, the application shall offer overlapping filters for merged requests, open requests, local edits and deleted worktrees.
+
+**GIT-4.26** When a user marks a linked worktree blocked or unblocked from its context menu, the host shall update the queue and cancel any superseded check.
+
+**GIT-4.27** When a scheduled check falls due, the host shall request verification from the assigned agent without clearing the blocker based on elapsed time.
+
 ### GIT-5.x — Creating a Worktree
 
 **GIT-5.1** When the user types or pastes into the "Worktree name" or "Branch" field of the Add Worktree sheet, the application shall replace any character outside the set `A-Z a-z 0-9 . _ - /` with `-`, and shall collapse any run of consecutive `-` (including dashes the user typed directly) into a single `-`. `/` is permitted so branch names can use the conventional namespace separator (`feature/foo`); the resulting worktree path becomes a nested `.worktrees/<ns>/<leaf>` directory that `git worktree add` creates. Ref-format rules git already enforces (`//`, leading/trailing `/`, components beginning with `.`) are not duplicated here — git reports them at submit time. The replacement shall apply live on every edit so the field shows only sanitized content.
@@ -7307,6 +7319,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERF-1.86** While computing sidebar waiting and working counts or projecting incremental row updates with unchanged attention state, SidebarListProjection shall skip context construction for non-waiting rows, compute working counts directly without full activity-item allocations, and reuse unchanged row contexts from the previous projection.
 
 **PERF-1.87** While an AgentStatusPulse view's content and environment are unchanged, the application shall reuse its hosted root for Equatable content and cache measured sizes across repeated identical layout proposals.
+
+**PERF-1.88** When Graftty configures a macOS window (main workspace, file preview, Settings, Team Activity Log, or dictation hint panel), the application shall disable AppKit persistent UI restoration (`isRestorable == false`) and register `NSQuitAlwaysKeepsWindows` as `false` without affecting saved `WindowFrameTracker` frame restoration or frame-change tracking.
 
 ## PORTS — PORTS
 

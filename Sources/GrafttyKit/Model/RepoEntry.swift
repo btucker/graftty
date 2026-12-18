@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 
 /// @spec PROJECT-1.0
 /// Each repository entry shall record whether its on-disk path is tracked by git.
@@ -7,6 +8,7 @@ public struct RepoEntry: Codable, Sendable, Identifiable, Equatable {
     public var path: String
     public var displayName: String
     public var isCollapsed: Bool
+    public var deletedWorktrees: [DeletedWorktree]?
     public var worktrees: [WorktreeEntry]
     /// macOS URL bookmark for the repo folder, minted at add-time. Enables
     /// transparent recovery when the user renames or moves the folder in
@@ -58,7 +60,7 @@ public struct RepoEntry: Codable, Sendable, Identifiable, Equatable {
     // state blobs don't carry the key, `decodeIfPresent` defaults it to
     // nil, and existing users keep their state across the upgrade.
     private enum CodingKeys: String, CodingKey {
-        case id, path, displayName, isCollapsed, worktrees, bookmark, isGitTracked, defaultBranchHint, iconOverride,
+        case id, path, displayName, isCollapsed, worktrees, deletedWorktrees, bookmark, isGitTracked, defaultBranchHint, iconOverride,
              worktreeOrderMode, originKey, projectRank, projectRankChangedAt
     }
 
@@ -68,6 +70,7 @@ public struct RepoEntry: Codable, Sendable, Identifiable, Equatable {
         self.path = try container.decode(String.self, forKey: .path)
         self.displayName = try container.decode(String.self, forKey: .displayName)
         self.isCollapsed = try container.decodeIfPresent(Bool.self, forKey: .isCollapsed) ?? false
+        self.deletedWorktrees = try container.decodeIfPresent([DeletedWorktree].self, forKey: .deletedWorktrees)
         self.worktrees = try container.decode([WorktreeEntry].self, forKey: .worktrees)
         self.bookmark = try container.decodeIfPresent(Data.self, forKey: .bookmark)
         self.isGitTracked = try container.decodeIfPresent(Bool.self, forKey: .isGitTracked) ?? true
@@ -81,6 +84,20 @@ public struct RepoEntry: Codable, Sendable, Identifiable, Equatable {
 }
 
 extension RepoEntry {
+    public var unmountedDeletions: [DeletedWorktree]? {
+        guard let deletedWorktrees else { return nil }
+        let mounted = Set(worktrees.filter { $0.state.hasOnDiskWorktree || $0.state == .creating }.map(\.branch))
+        let occupied = Set(worktrees.compactMap {
+            SidebarWorktreeLabel.managedRelativeName(forPath: $0.path, inRepoAtPath: path)
+        })
+        return deletedWorktrees.compactMap { item in
+            guard !mounted.contains(item.branch) else { return nil }
+            let name = WorktreeNameSanitizer.restoreName(item.name, occupied: occupied)
+            if name == item.name { return item }
+            return DeletedWorktree(id: item.id, branch: item.branch, name: name, pr: item.pr, deletedAt: item.deletedAt)
+        }
+    }
+
     /// Path of the on-disk worktree currently checked out at `branch`,
     /// or nil if no on-disk worktree of this repo uses that branch.
     /// `.creating` placeholders are intentionally excluded — git would

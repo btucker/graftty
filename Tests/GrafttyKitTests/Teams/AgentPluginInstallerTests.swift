@@ -763,6 +763,15 @@ struct AgentPluginInstallerTests {
         }
     }
 
+    @Test func preparesBlockerSkillForBothProviders() throws {
+        for skill in try preparedSkillTexts(named: "graftty-blocked") {
+            for step in ["graftty worktree blocked", "--every", "--checked", "--check-failed",
+                         "/compact", "--status", "graftty worktree unblocked", "resume the saved step"] {
+                #expect(skill.contains(step))
+            }
+        }
+    }
+
     @Test("""
     @spec AGENT-6.50: When Graftty prepares provider plugins, the application shall bundle a `graftty-preview` skill for both providers that directs agents to resolve Markdown image references, include Markdown image embeds in responses, show files with graftty preview in a native tray and create self-contained HTML when a visual explains something better, forbid imgcat, kitten icat, direct tty writes, and terminal queries, and report failures or missing previews without claiming delivery before falling back to graftty open.
     """)

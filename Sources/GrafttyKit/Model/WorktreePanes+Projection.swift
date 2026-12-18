@@ -113,6 +113,7 @@ extension WorktreePanes {
         var sidebar = SidebarHostNavigation.metadata(
             for: entry, projectID: inputs.projectID, folders: inputs.folders?.map(\.name) ?? [],
             repositoryPath: repo.path, folderIDs: inputs.folders?.map(\.id))
+        if entry.path == repo.path { sidebar.deletedWorktrees = repo.unmountedDeletions }
         if entry.customName != nil {
             if entry.path == repo.path {
                 sidebar.originalDisplayName = entry.displayBranch

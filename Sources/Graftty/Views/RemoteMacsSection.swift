@@ -651,7 +651,10 @@ struct RemoteMacsSection: View {
                 remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac)
             }
 
-            if status != .none || divergence != nil {
+            if worktree.sidebar?.queue?.blocker != nil || (worktree.sidebar?.queue == .archived && worktree.stats?.hasUncommittedChanges == true) {
+                WorktreeQueueStatus(worktree)
+                    .rightClickMenu { remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac) }
+            } else if status != .none || divergence != nil {
                 Button {
                     if let singleRow {
                         if status.opensPane { singleRow.onOpenPane(context) } else { singleRow.onOpen() }
@@ -877,6 +880,16 @@ struct RemoteMacsSection: View {
         }
         guard !worktree.state.isInFlight else { return menu.droppingTrailingSeparator() }
         if model.connectionState(for: RemoteMacIdentity(remoteMac)) == .connected {
+            if worktree.state.hasOnDiskWorktree && !worktree.isMainCheckout && worktree.sidebar?.entryID != nil {
+                for action in WorktreeQueueAction.menu(for: worktree.sidebar?.queue) {
+                    menu.addItem(ClosureMenuItem(title: action.title) {
+                        Task { @MainActor in
+                            do { try await model.setWorktreeQueue(action, worktree: worktree, on: remoteMac) }
+                            catch { NSAlert(error: error).runModal() }
+                        }
+                    })
+                }
+            }
             menu.addItem(ClosureMenuItem(title: "Rename Worktree…") {
                 DisplayNamePrompt.present(title: "Rename Worktree", name: worktree.displayName, in: NSApp.keyWindow) { name in
                     try await model.renameWorktree(worktree, name: name, on: remoteMac)
