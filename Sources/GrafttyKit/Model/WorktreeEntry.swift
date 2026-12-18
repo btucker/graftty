@@ -681,8 +681,12 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         }
         let shouldRecordProgress: Bool
         if let previousProgress {
+            // A sibling's stop can replace lastAgentStop while this session's notice remains unread.
             shouldRecordProgress = timestamp > previousProgress
-                && (resumedStop?.timestamp ?? -.infinity) > previousProgress
+                && ((resumedStop?.timestamp ?? -.infinity) > previousProgress
+                    || unreadAgentNotices.contains {
+                        $0.providerSessionKey == providerSessionKey && $0.timestamp > previousProgress && $0.timestamp <= timestamp
+                    })
         } else {
             shouldRecordProgress = true
         }

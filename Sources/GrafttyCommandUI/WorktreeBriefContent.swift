@@ -68,7 +68,7 @@ public struct WorktreeBriefContent: View {
                     .font(.callout).foregroundStyle(secondary)
                 if let question = context.question { section("Waiting for you", text: question) }
             }
-            if context.pending.contains(where: { $0.agentStop?.notice != nil }) {
+            if !context.unreadNotices.isEmpty {
                 WorktreeContextNotices(context: context, secondary: secondary)
             }
             let timeline = WorktreeTimeline(context)
