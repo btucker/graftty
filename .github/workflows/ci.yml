@@ -475,17 +475,8 @@ jobs:
           export TEST_ARGUMENTS
           scripts/run-ios-test-shard.sh
 
-      - name: Delete the CI simulator
-        # Hosted VMs discarded leaked simulators; a persistent self-hosted host
-        # would accumulate them when boot or the test step fails before the
-        # shard script's own trap runs. Only this job's UDID is touched.
-        if: always() && env.SIMULATOR_UDID != ''
-        timeout-minutes: 2
-        run: |
-          xcrun simctl shutdown "$SIMULATOR_UDID" >/dev/null 2>&1 || true
-          xcrun simctl delete "$SIMULATOR_UDID" >/dev/null 2>&1 || true
-
       - name: Upload iOS test results
+        # Preserve evidence before asking a potentially stalled simulator to exit.
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -493,6 +484,12 @@ jobs:
           path: .ci-results/ios
           include-hidden-files: true
           retention-days: 7
+
+      - name: Delete the CI simulator
+        # Backstop for a boot failure or a cancelled test step that missed its EXIT trap.
+        if: always() && env.SIMULATOR_UDID != ''
+        timeout-minutes: 2
+        run: python3 scripts/ci/delete-ios-simulator.py "$SIMULATOR_UDID"
 
   # Preserve the original required-check name across both complete runners.
   ios-build-and-test:

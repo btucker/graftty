@@ -1976,6 +1976,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TECH-6.11** When the file preview test fixture opens a native preview window, the fixture shall disable native window animations before displaying the window.
 
+**TECH-6.12** If simulator shutdown or deletion stalls during iOS CI cleanup, the runner shall bound each operation, attempt deletion even after a shutdown timeout, and preserve the test result.
+
+**TECH-6.13** When an iOS test batch runs or retries, the runner shall stream its console output to a separate log beside each result bundle so that interrupted runs retain diagnostics.
+
+**TECH-6.14** If xcodebuild prints its launch banner but no tests start within ten more minutes, the iOS runner shall retry once on a fresh simulator and shall never apply that deadline to running tests.
+
 ## ZMX — zmx Session Backing
 
 ### ZMX-1.x — Bundling
@@ -6579,6 +6585,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.266** When the user selects Add Cloud Connection from Remote Hosts, Agents settings or New Agent, the application shall offer the same connection setup.
 
 **AGENT-6.267** When a cloud chat message is retried, the host shall reuse the previous submission result without sending the message twice.
+
+**AGENT-6.268** When a user configures Codex Cloud, the Mac shall use the Codex CLI login and keep Claude credentials, repositories and memory stores out of Codex requests.
+
+**AGENT-6.269** When starting or resuming a Codex Cloud thread, the application shall send the prompt through standard input, select a configured environment only for new threads and resume only by explicit UUID.
+
+**AGENT-6.270** While Codex Cloud runs a turn, the host shall stream its output into Chat, reject overlapping turns and deduplicate retries from paired viewers.
+
+**AGENT-6.271** When a Mac links an existing Codex Cloud thread, the application shall share follow-ups only with opted-in viewers of its worktree and revoke old connections when sharing is disabled.
+
+**AGENT-6.272** If Codex Cloud fails to confirm the requested thread and turn, then Chat shall preserve the draft and prevent a duplicate submission.
+
+**AGENT-6.273** If the Codex CLI stalls before reporting a cloud thread ID, then the Mac shall cancel the launch wait and warn the user to check Codex before retrying.
+
+**AGENT-6.274** When the user changes cloud providers during setup, the Mac shall reset paired access and provider-specific launch defaults.
 
 ## CLI — CLI
 

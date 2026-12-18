@@ -4,10 +4,17 @@ import GrafttyProtocol
 
 /// Connection metadata only. The Keychain item is indexed by the immutable connection ID.
 public struct CloudConnection: Codable, Sendable, Identifiable, Equatable {
-    public enum Auth: String, Codable, Sendable { case direct, awsKey, profile }
+    public enum Auth: String, Codable, Sendable { case direct, awsKey, profile, codex }
     public let id: UUID
     public var name = ""
-    public var auth: Auth = .profile
+    public var auth: Auth = .profile {
+        didSet {
+            guard auth != oldValue else { return }
+            allowPaired = false
+            agent = ""
+            environment = ""
+        }
+    }
     public var region = "us-west-2"
     public var workspace = ""
     public var profile = "default"
@@ -16,10 +23,14 @@ public struct CloudConnection: Codable, Sendable, Identifiable, Equatable {
     public var allowPaired = false
 
     public init() { id = UUID() }
-    public var platform: String { auth == .direct ? "Claude API" : "Claude Platform on AWS" }
+    public var isCodex: Bool { auth == .codex }
+    public var isAWS: Bool { auth == .profile || auth == .awsKey }
+    public var usesKeychain: Bool { auth == .direct || auth == .awsKey }
+    public var platform: String { isCodex ? "Codex Cloud" : isAWS ? "Claude Platform on AWS" : "Claude API" }
 
     func request(_ resource: String, key: String, query: [String: String] = [:]) throws -> URLRequest {
-        let aws = auth != .direct
+        guard !isCodex else { throw ProviderError("Codex Cloud uses the Codex CLI.") }
+        let aws = isAWS
         if aws {
             try AWSProviderPreferences(profile: auth == .profile ? profile : nil, regions: [region]).validate()
             guard workspace.hasPrefix("wrkspc_"), Self.validID(workspace),
