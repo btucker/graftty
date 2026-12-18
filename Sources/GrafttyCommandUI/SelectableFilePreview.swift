@@ -66,7 +66,11 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
         configuration.preferences.isTextInteractionEnabled = true
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
-        // Keep the viewer's scripts separate from page scripts.
+        // Preserve native Copy before page handlers can cancel it or replace the selection.
+        let nativeCopy = WKUserScript(source: """
+            window.addEventListener('copy', event => event.stopImmediatePropagation(), true);
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
+        configuration.userContentController.addUserScript(nativeCopy)
         let selectionStyle = WKUserScript(source: """
             const sheet = new CSSStyleSheet();
             sheet.replaceSync("@layer { * { -webkit-user-select: text !important; user-select: text !important } }");
