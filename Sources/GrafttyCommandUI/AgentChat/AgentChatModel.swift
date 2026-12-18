@@ -142,6 +142,30 @@ public final class AgentChatModel {
     var canEditQueued: Bool { connection != nil && !isSending && !editingQueue }
     var canRecallQueued: Bool { draft.isEmpty && !hasAttachments && canEditQueued }
 
+    func reviewTeamInbox(_ request: CloudTeamRequest) async -> CloudTeamResponse {
+        await connection?.teamInbox(request) ?? .unavailable
+    }
+
+    public func preparePreview(itemID: String) async throws -> [RemoteOpenOffer] {
+        switch await connection?.preview(.prepare(itemID: itemID)) {
+        case .offers(let offers) where !offers.isEmpty: return offers
+        case .failure(let message): throw PreviewError(message: message)
+        default: throw PreviewError(message: "The preview is unavailable. Reopen this cloud chat and try again.")
+        }
+    }
+
+    public func readPreview(id: UUID, offset: Int) async throws -> Data {
+        guard case .chunk(let data) = await connection?.preview(.read(id: id, offset: offset)) else {
+            throw PreviewError(message: "The preview download was interrupted. Try again.")
+        }
+        return data
+    }
+
+    private struct PreviewError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
     /// Attaches and follows the conversation until the view goes away or the
     /// conversation ends. Re-entering Chat after switching to Terminal sends
     /// `sinceSequence` + `binding` so the host replays only missed updates.
@@ -158,6 +182,13 @@ public final class AgentChatModel {
             let started = ContinuousClock.now
             await attach(connection, onAttach: onAttach)
             guard !Task.isCancelled else { return }
+            // A finished cloud feed still serves snapshots and inbox
+            // reviews. The ended state continues to block new turns.
+            if let snapshot, snapshot.endedReason != nil,
+               snapshot.binding.agentID.hasPrefix(CloudSessionInfo.prefix) {
+                isReconnecting = false
+                return
+            }
             self.connection = nil
             guard let snapshot, snapshot.endedReason == nil else {
                 isReconnecting = false

@@ -1286,7 +1286,8 @@ private enum TeamOutput {
             print(memberLine(m))
             for agent in m.agents {
                 let label = agent.displayName.map { "  name=\($0)" } ?? ""
-                print("  agent=\(agent.address)  runtime=\(agent.runtime.rawValue)  reachable=\(agent.isReachable)\(label)")
+                let delivery = agent.delivery.map { "  delivery=\($0)" } ?? ""
+                print("  agent=\(agent.address)  runtime=\(agent.runtime.rawValue)  reachable=\(agent.isReachable)\(delivery)\(label)")
                 if let pane = agent.paneSessionName {
                     print("    pane=\(pane)")
                 }

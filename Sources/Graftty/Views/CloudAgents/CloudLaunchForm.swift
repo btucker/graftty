@@ -5,7 +5,20 @@ import GrafttyKit
 import GrafttyCommandUI
 import GrafttyProtocol
 
+private struct CloudRoleKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable (String) async -> String?)? = nil
+}
+
+extension EnvironmentValues {
+    var cloudRole: (@MainActor @Sendable (String) async -> String?)? {
+        get { self[CloudRoleKey.self] }
+        set { self[CloudRoleKey.self] = newValue }
+    }
+}
+
 struct CloudLaunchForm: View {
+    @Environment(\.cloudRole) private var loadRole
+    @State private var role: String?
     let config: CloudConnection
     let worktree: WorktreeEntry
     let started: (CloudSession) -> Void
@@ -74,6 +87,9 @@ struct CloudLaunchForm: View {
                                   name.isEmpty || (checkout && (CloudLaunch.githubURL(draft.repository) == nil || draft.branch.isEmpty)))
                 }
             }.padding().disabled(busy)
+        }
+        .task(id: worktree.path) {
+            role = await loadRole?(worktree.path)
         }
         .task {
             if let output = try? await CLIRunner().run(command: "git", args: ["remote","get-url","origin"],
@@ -161,6 +177,12 @@ struct CloudLaunchForm: View {
                     Button("Choose MEMORY.md…", action: importNotes)
                     Spacer()
                     Button("Clear") { local = "" }.disabled(local.isEmpty)
+                }
+                if let role, !role.isEmpty {
+                    Button("Add Shared Role Instructions") {
+                        append("Graftty role instructions for this session:\n" + role)
+                    }
+                    .help("Copy applicable GRAFTTY.md sections above the Private heading for review. This does not register the agent with the team.")
                 }
                 TextField("Optional excerpts to send", text: $local, axis: .vertical).lineLimit(2...8)
             } else {
@@ -256,6 +278,13 @@ struct CloudLaunchForm: View {
 }
 
 struct CloudChatPanel: View {
+    @ObservedObject private var library = CloudLibrary.shared
+    @State private var changingInbox = false
+    @State private var confirmInbox: CloudSession?
+
+    private var currentSession: CloudSession? {
+        library.sessions.first { $0.id == session.id && $0.path == session.path }
+    }
     let config: CloudConnection
     let session: CloudSession
     let back: () -> Void
@@ -263,6 +292,10 @@ struct CloudChatPanel: View {
     @State private var showingFiles = false
     @State private var problem: String?
     @State private var model: AgentChatModel
+    @State private var requestedItem: String?
+    @State private var preview: ImagePreviewStore.Preview?
+    @State private var profile = ""
+    @State private var editingProfile = false
 
     init(config: CloudConnection, session: CloudSession, back: @escaping () -> Void) {
         self.config = config
@@ -277,7 +310,18 @@ struct CloudChatPanel: View {
                 Button("Back", action: back)
                 Label(config.name, systemImage: "cloud")
                 Spacer()
+                if let count = currentSession?.teamInboxCount {
+                    CloudTeamInboxButton(model: model, count: count)
+                }
                 Menu("Session") {
+                    if let address = currentSession?.teamAddress {
+                        Button("Copy Team Address") { copy(address) }
+                    }
+                    Button(currentSession?.teamInboxID == nil ? "Enable Team Inbox…" : "Disable Team Inbox…") {
+                        confirmInbox = currentSession
+                    }
+                    .disabled(changingInbox || currentSession == nil)
+                    Divider()
                     if let lines = session.memory {
                         Section("Memory at launch") {
                             ForEach(lines.indices, id: \.self) { Text(lines[$0]) }
@@ -289,6 +333,10 @@ struct CloudChatPanel: View {
                     }
                 }.fixedSize()
                 if config.isCodex {
+                    Button("Preview SSH…") {
+                        profile = CloudLibrary.shared.sessions.first { $0.id == session.id }?.previewSSHProfile ?? ""
+                        editingProfile = true
+                    }
                     Button("Copy Resume Command") {
                         copy("codex resume --cloud \(session.sessionID)")
                     }.help("Paste in Terminal to review history or answer approvals in Codex.")
@@ -313,6 +361,59 @@ struct CloudChatPanel: View {
             AgentChatView(model: model, tabID: session.id, agentName: session.name,
                           connection: CloudLibrary.shared.chat(path: session.path, id: session.id, paired: false),
                           theme: .fallback, showTerminal: nil)
+                .environment(\.openChatPreview, { requestedItem = $0 })
+                .overlay { if requestedItem != nil { ProgressView("Loading preview…").padding().background(.regularMaterial) } }
+                .task(id: requestedItem) {
+                    guard let id = requestedItem else { return }
+                    defer { if requestedItem == id { requestedItem = nil } }
+                    problem = nil
+                    do {
+                        let offers = try await model.preparePreview(itemID: id)
+                        guard let collection = RemoteOpenOffer.previewCollections(in: offers).first,
+                              collection.offers == offers else { throw RemoteOpenStore.Failure.invalidFile }
+                        let files = try await FilePreviewCollectionLoader.load(collection) { request in
+                            guard case let .read(id, offset) = request else { throw RemoteOpenStore.Failure.invalidFile }
+                            return .chunk(try await model.readPreview(id: id, offset: offset))
+                        }
+                        try Task.checkCancellation()
+                        preview = .init(files: files)
+                    } catch {
+                        if !Task.isCancelled { problem = error.localizedDescription }
+                    }
+                }
+        }
+        .sheet(item: $preview) { item in
+            VStack(spacing: 0) {
+                FilePreviewTray(preview: item, onDismiss: { preview = nil }, onInteraction: { _ in }, isWindowed: true)
+                Button("Done") { preview = nil }.keyboardShortcut(.cancelAction).padding(8)
+            }.frame(minWidth: 640, minHeight: 480)
+        }
+        .confirmationDialog("Team Inbox", isPresented: Binding(
+            get: { confirmInbox != nil }, set: { if !$0 { confirmInbox = nil } }
+        ), titleVisibility: .visible, presenting: confirmInbox) { item in
+            if item.teamInboxID == nil {
+                Button("Enable Team Inbox") { changeInbox(true, for: item) }
+            } else {
+                Button("Disable and Delete Pending Messages", role: .destructive) { changeInbox(false, for: item) }
+            }
+        } message: { item in
+            if item.teamInboxID == nil {
+                Text("Agents in this project can queue messages for this session. You and paired viewers with Chat access can review, dismiss or send them. Sending may start a billable turn.")
+            } else {
+                Text("This retires the team address and removes its pending messages. Messages already sent stay in the cloud conversation.")
+            }
+        }
+        .alert("Codex preview SSH profile", isPresented: $editingProfile) {
+            TextField("Profile name", text: $profile)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                do {
+                    try CloudLibrary.shared.setPreviewProfile(profile, for: session)
+                    problem = nil
+                } catch { problem = error.localizedDescription }
+            }
+        } message: {
+            Text("In Codex Desktop, choose Set up SSH for this task. Enter that profile name to let this Mac fetch previews, including for paired viewers when sharing is on. Clear the name to disconnect.")
         }
         .sheet(isPresented: $showingFiles) {
             VStack {
@@ -327,6 +428,18 @@ struct CloudChatPanel: View {
                 }
                 Button("Done") { showingFiles = false }
             }.padding().frame(width: 460, height: 320)
+        }
+    }
+
+    private func changeInbox(_ enabled: Bool, for item: CloudSession) {
+        guard !changingInbox else { return }
+        changingInbox = true
+        Task {
+            defer { changingInbox = false }
+            do {
+                try await library.setTeamInbox(enabled, for: item)
+                problem = nil
+            } catch { problem = error.localizedDescription }
         }
     }
 

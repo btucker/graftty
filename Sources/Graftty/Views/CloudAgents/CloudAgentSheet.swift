@@ -62,7 +62,9 @@ struct CloudAgentMenuItems: View {
                 Section("Resume cloud chat") {
                     ForEach(sessions) { session in
                         if let config = library.connections.first(where: { $0.id == session.connectionID }) {
-                            Button("\(session.name) · \(config.name)") {
+                            let count = session.teamInboxCount ?? 0
+                            let label = count > 0 ? " · Inbox (\(count))" : ""
+                            Button("\(session.name) · \(config.name)\(label)") {
                                 present(CloudPresentation(config, worktree: worktree, session: session))
                             }
                         }
@@ -87,6 +89,7 @@ struct CloudAgentSheet: View {
     @State private var environments: [CloudResource] = []
     @State private var session: CloudSession?
     @State private var removing = false
+    @State private var forgetting: CloudSession?
 
     init(_ presentation: CloudPresentation) {
         self.presentation = presentation
@@ -140,10 +143,28 @@ struct CloudAgentSheet: View {
         .interactiveDismissDisabled(busy != nil || launching)
         .confirmationDialog("Remove \(config.name) and its saved session links?", isPresented: $removing) {
             Button("Remove Connection", role: .destructive) {
-                do { try library.remove(config); dismiss() }
-                catch { problem = error.localizedDescription }
+                Task {
+                    do { try await library.remove(config); dismiss() }
+                    catch { problem = error.localizedDescription }
+                }
             }
-        } message: { Text("Cloud sessions will keep running and may incur charges.") }
+        } message: {
+            Text("This deletes all team inboxes and pending messages for this connection. Cloud sessions will keep running and may incur charges.")
+        }
+        .confirmationDialog("Forget this session and delete its team inbox?", isPresented: Binding(
+            get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }
+        ), titleVisibility: .visible, presenting: forgetting) { item in
+            Button("Forget and Delete Pending Messages", role: .destructive) { forget(item) }
+        } message: { item in
+            Text("This retires the team address for \(item.name). The cloud session keeps running.")
+        }
+    }
+
+    private func forget(_ item: CloudSession) {
+        Task {
+            do { try await library.forget(item) }
+            catch { problem = error.localizedDescription }
+        }
     }
 
     private var title: String {
@@ -253,8 +274,9 @@ struct CloudAgentSheet: View {
                     HStack {
                         Button(item.name) { session = item }
                         Spacer()
-                        Button("Forget") {
-                            do { try library.forget(item) } catch { problem = error.localizedDescription }
+                        Button(item.teamInboxID == nil ? "Forget" : "Forget…") {
+                            if item.teamInboxID == nil { forget(item) }
+                            else { forgetting = item }
                         }
                     }.help("Forget this link. The cloud session keeps running.")
                 }

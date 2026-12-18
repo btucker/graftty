@@ -280,6 +280,27 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         return try? await request(key, message, onAbort: { [weak self] in self?.close() })
     }
 
+    fileprivate func teamInbox(_ action: CloudTeamRequest) async -> CloudTeamResponse {
+        let id = UUID()
+        guard case .teamInbox(_, let result) = try? await request(
+            "team:\(id)", .teamInbox(id: id, request: action), timeout: .after(.seconds(90))
+        ) else { return .unavailable }
+        return result
+    }
+
+    fileprivate func preview(_ action: CloudPreviewRequest) async -> CloudPreviewResponse {
+        let id = UUID()
+        let timeout: Duration
+        switch action {
+        case .prepare: timeout = CloudPreviewRequest.prepareTimeout + .seconds(10)
+        case .read: timeout = .seconds(120)
+        }
+        guard case .preview(_, let result) = try? await request(
+            "preview:\(id)", .preview(id: id, request: action), timeout: .after(timeout)
+        ) else { return .unavailable }
+        return result
+    }
+
     fileprivate func explain(_ question: AgentChatWhy) async -> AgentChatWhy.Result {
         guard lock.withLock({ supportsWhy }) else { return .unsupported }
         defer { closeIfFinishedViewing() }
@@ -381,6 +402,8 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         case .submitted(let submissionID, _): key = "submit:\(submissionID)"
         case .answered(let requestID, _): key = "answer:\(requestID)"
         case .queueUpdated(let submissionID, _): key = "queue:\(submissionID)"
+        case .teamInbox(let id, _): key = "team:\(id)"
+        case .preview(let id, _): key = "preview:\(id)"
         case .explanation(let id, _): key = "why:\(id)"
         case .interrupted: key = "interrupt"
         }
@@ -425,6 +448,12 @@ extension AgentChatConnection {
     ) -> AgentChatConnection {
         let current = NIOLockedValueBox<AgentChatChannelClient?>(nil)
         return AgentChatConnection(
+            teamInbox: { action in
+                await current.withLockedValue { $0 }?.teamInbox(action) ?? .unavailable
+            },
+            preview: { action in
+                await current.withLockedValue { $0 }?.preview(action) ?? .unavailable
+            },
             openResuming: { resume in
                 guard let client = try? await makeClient() else {
                     return .unavailable(AgentChatChannelClient.unreachable)

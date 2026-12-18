@@ -321,7 +321,7 @@ enum AgentChatPresentation {
             // A user or notice always ends the group, including on providers with no turn IDs.
             // Fold a brief interjection only once further work establishes that it was narration.
             let next = items.index(after: index)
-            let narration = item.kind == .agent && item.isComplete && !group.isEmpty &&
+            let narration = item.kind == .agent && item.cloudPreviews == nil && item.isComplete && !group.isEmpty &&
                 item.text.utf8.count <= 180 && !item.text.contains("\n") &&
                 next < items.endIndex && items[next].turnID == item.turnID && isWork(items[next])
             if isWork(item) || narration {

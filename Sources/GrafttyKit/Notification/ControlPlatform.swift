@@ -103,6 +103,17 @@ public protocol ControlTeamPlatform: AnyObject {
     /// Routes `graftty-mac:` recipients to a paired peer; nil when this host
     /// has no peer transport.
     var remoteTeamRouting: (any ControlRemoteTeamRouting)? { get }
+    var cloudTeamRouting: (any ControlCloudTeamRouting)? { get }
+}
+
+public extension ControlTeamPlatform {
+    var cloudTeamRouting: (any ControlCloudTeamRouting)? { nil }
+}
+
+@MainActor
+public protocol ControlCloudTeamRouting: AnyObject {
+    func cloudAgents(path: String) -> [TeamListAgent]
+    func enqueue(_ request: TeamSendRequest, from team: TeamView) async -> ResponseMessage
 }
 
 @MainActor

@@ -588,6 +588,25 @@ struct AgentChatModelTests {
         #expect(model.unavailable == "Chat lost its connection to the agent.")
     }
 
+    @Test("@spec AGENT-6.310: When a cloud conversation ends, Chat shall retain preview and inbox review access while disabling new turns.")
+    func endedCloudSessionRetainsFileAndInboxAccess() async throws {
+        let binding = AgentChatBinding(agentID: "cloud-demo", assignmentID: "A", conversationID: "T")
+        var snapshot = AgentChatSnapshot(binding: binding)
+        snapshot.endedReason = "The cloud session ended."
+        let host = Host(snapshot)
+        host.push.finish()
+        var connection = host.connection
+        let offer = RemoteOpenOffer(id: UUID(), filename: "final.txt", byteCount: 1)
+        connection.preview = { _ in .offers([offer]) }
+        connection.teamInbox = { _ in .notes([]) }
+        let model = AgentChatModel(allowsSteering: true, retryDelays: [])
+        await model.run(connection)
+        model.draft = "Another turn"
+        #expect(!model.canSend)
+        #expect(await model.reviewTeamInbox(.list) == .notes([]))
+        #expect(try await model.preparePreview(itemID: "final") == [offer])
+    }
+
     @Test func aFeedThatStopsAfterTheConversationEndedKeepsTheTranscript() async {
         let host = idleHost()
         let (model, task) = await attached(host)

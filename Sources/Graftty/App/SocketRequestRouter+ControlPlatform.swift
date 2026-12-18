@@ -12,6 +12,7 @@ extension SocketRequestRouter: ControlPlatform {
 
     var teamPresence: TeamPresenceStorage { TeamPresenceStorage(rootDirectory: TeamPresenceStorage.defaultRoot()) }
     var attentionRecaps: AttentionRecapCoordinator { .shared }
+    var cloudTeamRouting: (any ControlCloudTeamRouting)? { CloudLibrary.shared }
     var remoteTeamRouting: (any ControlRemoteTeamRouting)? { remoteTeamRouter }
     var instructionsDirectory: URL { InstructionStore.defaultApplicationSupportDirectory }
     var drawingThemeContext: String? { terminalManager.drawingThemeContext() }

@@ -83,6 +83,18 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
                     }
                 }
             }
+        case .teamInbox(let id, let request):
+            let connection = connection
+            run(on: channel) { [self] in
+                let response = await connection?.teamInbox(request) ?? .unavailable
+                await send(.teamInbox(id: id, response: response), on: channel)
+            }
+        case .preview(let id, let request):
+            let connection = connection
+            run(on: channel) { [self] in
+                let response = await connection?.preview(request) ?? .unavailable
+                await send(.preview(id: id, response: response), on: channel)
+            }
         case .explain(let id, let question):
             guard features.contains(.why) else { close(context); return }
             let connection = connection
