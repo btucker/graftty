@@ -52,7 +52,9 @@ def producer(key, matching_base):
     return pending
 
 
-def wait(key, matching_base):
+def wait(key, matching_base, consumer_id):
+    """Return a retry delay for the caller to use if the cache still misses."""
+    retry_delay = None
     # Run 50191955744 spent 70 minutes queued before its 41-minute
     # compile, followed by the two gates. Include queue time in the cap.
     deadline = time.monotonic() + 150 * 60
@@ -61,15 +63,20 @@ def wait(key, matching_base):
             run_id = producer(key, matching_base)
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
             print("Main run lookup unavailable. Rechecking the cache.")
-            return
+            return retry_delay
         if not run_id:
-            return
+            return retry_delay
+        retry_delay = 1 + consumer_id % 600
         print(f"Waiting for main CI run {run_id} for {key} ({int(remaining)}s left)", flush=True)
         time.sleep(min(90, remaining))
     print("Main wait expired. Rechecking the cache.")
+    return retry_delay
 
 
 if __name__ == "__main__":
     base = os.environ["BASE_SHA"]
     same = subprocess.run(["git", "diff", "--quiet", base, "HEAD", "--", *INPUTS]).returncode == 0
-    wait(os.environ["NATIVE_KEY"], base if same else None)
+    delay = wait(os.environ["NATIVE_KEY"], base if same else None, int(os.environ["GITHUB_RUN_ID"]))
+    if delay is not None:
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            print(f"retry-delay={delay}", file=output)

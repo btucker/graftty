@@ -30,12 +30,13 @@ class NativeWaitTests(unittest.TestCase):
 
     def wait(self, key=KEY, same_tree=True):
         with patch("builtins.print"), patch.object(native_wait, "api", self.api), patch("time.sleep", self.sleep):
-            native_wait.wait(key, MAIN["head_sha"] if same_tree else None)
+            return native_wait.wait(key, MAIN["head_sha"] if same_tree else None, 123)
 
-    def test_five_independent_misses_follow_one_queued_main_producer(self):
+    def concurrent_misses(self, conclusion):
+        run_ids = [50200433640, 50200570515, 50202336986, 50203900289, 50198632689]
         # Each barrier releases only once all five consumers have observed
         # the same snapshot, including the period before main's lookup.
-        states = iter([[], [job(KEY, "queued")], [job(KEY)], [job(KEY, "completed", "success")]])
+        states = iter([[], [job(KEY, "queued")], [job(KEY)], [job(KEY, "completed", conclusion)]])
         jobs = next(states)
 
         def publish():
@@ -46,10 +47,20 @@ class NativeWaitTests(unittest.TestCase):
         self.api.side_effect = lambda path: ({"jobs": jobs} if "/jobs" in path else {"workflow_runs": [MAIN]})
         with patch("builtins.print"), patch.object(native_wait, "api", self.api), \
                 patch("time.sleep", side_effect=lambda _: barrier.wait()) as sleep, ThreadPoolExecutor(5) as pool:
-            calls = [pool.submit(native_wait.wait, KEY, MAIN["head_sha"]) for _ in range(5)]
-            for call in calls:
-                call.result()
+            calls = [pool.submit(native_wait.wait, KEY, MAIN["head_sha"], i) for i in run_ids]
+            delays = [call.result() for call in calls]
         self.assertEqual(sleep.call_count, 15)
+        return delays
+
+    def test_five_independent_misses_follow_one_queued_main_producer(self):
+        self.concurrent_misses("success")
+
+    def test_failed_main_spreads_five_misses_before_a_final_lookup(self):
+        # Reproduce the 0.5 compatibility failure in 50191955744. No PR
+        # produced an archive visible to its siblings.
+        delays = self.concurrent_misses("failure")
+        self.assertEqual(len(set(delays)), 5)
+        self.assertTrue(all(0 < delay <= 600 for delay in delays))
 
     def test_pending_main_does_not_mask_finished_producer(self):
         pending = dict(MAIN, id=2)
@@ -70,7 +81,7 @@ class NativeWaitTests(unittest.TestCase):
     def test_different_inputs_or_release_do_not_wait(self):
         for jobs in ([], [job(KEY)]):
             self.api.side_effect = [{"workflow_runs": [MAIN]}, {"jobs": jobs}]
-            self.wait(OTHER, same_tree=False)
+            self.assertIsNone(self.wait(OTHER, same_tree=False))
         self.api.side_effect = [{"workflow_runs": [MAIN]}, {"jobs": [job(OTHER)]}]
         self.wait()
         self.sleep.assert_not_called()
@@ -193,8 +204,13 @@ class NativeWaitTests(unittest.TestCase):
             block = next(b for b in build.split("      - name:") if step in b)
             self.assertIn("if: steps.recheck.outputs.cache-hit != 'true'", block)
         self.assertLess(build.index("test-zmx"), build.index("actions/cache/save@"))
-        self.assertEqual((check + build).count("lookup-only: true"), 3)
-        self.assertEqual((check + build).count("enableCrossOsArchive: true"), 4)
+        self.assertIn("steps.recheck.outputs.cache-hit != 'true'", check)
+        self.assertIn("steps.retry.outputs.cache-hit == 'true'", check)
+        self.assertLess(check.index("id: recheck"), check.index('sleep "$DELAY"'))
+        self.assertLess(check.index('sleep "$DELAY"'), check.index("id: retry"))
+        self.assertEqual((check + build).count("lookup-only: true"), 2)
+        self.assertEqual((check + build).count("enableCrossOsArchive: true"), 3)
+        self.assertEqual(check.count("with: *native-lookup"), 2)
         self.assertNotIn("restore-keys:", check + build)
 
 

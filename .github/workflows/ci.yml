@@ -138,11 +138,11 @@ jobs:
     needs: classify
     if: ${{ !cancelled() && needs.classify.outputs.appcast-base == '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 160
+    timeout-minutes: 170
     outputs:
       key: ${{ steps.inputs.outputs.key }}
       tag: ${{ steps.inputs.outputs.tag }}
-      cache-hit: ${{ steps.lookup.outputs.cache-hit == 'true' || steps.recheck.outputs.cache-hit == 'true' }}
+      cache-hit: ${{ steps.lookup.outputs.cache-hit == 'true' || steps.recheck.outputs.cache-hit == 'true' || steps.retry.outputs.cache-hit == 'true' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -162,7 +162,7 @@ jobs:
       - name: Look up verified native archive
         id: lookup
         uses: actions/cache/restore@v4
-        with:
+        with: &native-lookup
           path: .ci-cache/native-deps.tar
           key: ${{ steps.inputs.outputs.key }}
           enableCrossOsArchive: true
@@ -189,11 +189,23 @@ jobs:
         id: recheck
         if: steps.wait.outcome != 'skipped'
         uses: actions/cache/restore@v4
-        with:
-          path: .ci-cache/native-deps.tar
-          key: ${{ steps.inputs.outputs.key }}
-          enableCrossOsArchive: true
-          lookup-only: true
+        with: *native-lookup
+
+      # A failed gate leaves no verified cache. PRs cannot share their own
+      # recoveries. Spread the requests over ten minutes on Ubuntu and give
+      # a main rerun one more chance without delaying successful handoffs.
+      - name: Stagger independent builds after a shared miss
+        id: stagger
+        if: steps.wait.outputs.retry-delay != '' && steps.recheck.outputs.cache-hit != 'true'
+        env:
+          DELAY: ${{ steps.wait.outputs.retry-delay }}
+        run: sleep "$DELAY"
+
+      - name: Recheck after recovery delay
+        id: retry
+        if: steps.stagger.outcome == 'success'
+        uses: actions/cache/restore@v4
+        with: *native-lookup
 
   native-deps:
     name: ${{ github.event_name == 'push' && format('native-deps ({0})', needs.native-deps-check.outputs.key) || 'native-deps' }}
