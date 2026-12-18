@@ -273,13 +273,9 @@ public final class MultiHostFeed {
         if isWakeable, let snapshot = state.snapshot(of: host.id) {
             let localRows = snapshot.rows.filter { ($0.origin?.relayDepth ?? 0) == 0 }
             let projects = snapshot.projects
-            Task.detached(priority: .utility) {
-                try? cache.save(hostID: device, projects: projects, rows: localRows, resumeState: resumeSeed)
-            }
+            cache.enqueueSave(hostID: device, projects: projects, rows: localRows, resumeState: resumeSeed)
         } else if let resumeSeed {
-            Task.detached(priority: .utility) {
-                try? cache.saveResumeState(resumeSeed, for: device)
-            }
+            cache.enqueueSaveResumeState(resumeSeed, for: device)
         }
     }
 

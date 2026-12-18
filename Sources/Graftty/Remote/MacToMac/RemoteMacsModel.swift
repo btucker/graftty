@@ -1355,8 +1355,7 @@ final class RemoteMacsModel: ObservableObject {
         let now = Date()
         guard now.timeIntervalSince(hostSnapshotSavedAt[mac.id] ?? .distantPast) > 30 else { return }
         hostSnapshotSavedAt[mac.id] = now
-        let cache = hostSnapshotCache
-        Task.detached(priority: .utility) { try? cache.save(hostID: mac.id, projects: projects, rows: rows) }
+        hostSnapshotCache.enqueueSave(hostID: mac.id, projects: projects, rows: rows)
     }
 
     func notificationProjectIdentity(

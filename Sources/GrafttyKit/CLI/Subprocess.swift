@@ -93,15 +93,15 @@ struct SubprocessOutput: Sendable {
 enum Subprocess {
     /// Runs the command until exit, cancellation, or its deadline.
     static func run(_ launch: SubprocessLaunch) async throws -> SubprocessOutput {
-        // One serial queue targeting `.global(qos: .utility)` serializes
-        // stdout reads, stderr reads, and child exit handling for this
-        // subprocess, eliminating cross-source mutex contention.
-        let queue = DispatchQueue(label: "com.graftty.subprocess", target: .global(qos: .utility))
+        // Reuse a pooled serial queue targeting `.global(qos: .utility)` so
+        // stdout reads, stderr reads, and child exit handling serialize without
+        // per-launch `DispatchQueue` allocation or cross-source mutex contention.
+        let queue = SubprocessQueuePool.shared.next()
         let process = SpawnedSubprocess(queue: queue, reap: launch.reap)
         process.environment = launch.environment
-        process.executableURL = URL(fileURLWithPath: launch.executable)
+        process.executablePath = launch.executable
         process.arguments = launch.arguments
-        process.currentDirectoryURL = launch.directory.map { URL(fileURLWithPath: $0) }
+        process.currentDirectoryPath = launch.directory
 
         var openedHandles: [FileHandle] = []
         defer { for handle in openedHandles { try? handle.close() } }
@@ -131,12 +131,12 @@ enum Subprocess {
             process.standardError = .pipe(stderr)
         case .files:
             let directory = FileManager.default.temporaryDirectory
-                .appendingPathComponent("graftty-process-\(UUID().uuidString)")
+                .appendingPathComponent("graftty-process-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(
                 at: directory, withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700])
-            let stdoutURL = directory.appendingPathComponent("stdout")
-            let stderrURL = directory.appendingPathComponent("stderr")
+            let stdoutURL = directory.appendingPathComponent("stdout", isDirectory: false)
+            let stderrURL = directory.appendingPathComponent("stderr", isDirectory: false)
             files = (directory, stdoutURL, stderrURL)
             try Data().write(to: stdoutURL)
             try Data().write(to: stderrURL)
@@ -597,6 +597,31 @@ private final class PipeStream: @unchecked Sendable {
     }
 }
 
+/// Fixed pool of serial queues targeting `.global(qos: .utility)` to eliminate
+/// per-launch `DispatchQueue` creation and teardown overhead.
+private final class SubprocessQueuePool: @unchecked Sendable {
+    static let shared = SubprocessQueuePool(count: 16)
+
+    private let queues: [DispatchQueue]
+    private let lock = NSLock()
+    private var nextIndex = 0
+
+    init(count: Int) {
+        queues = (0..<count).map { index in
+            DispatchQueue(label: "com.graftty.subprocess.\(index)", target: .global(qos: .utility))
+        }
+    }
+
+    func next() -> DispatchQueue {
+        let index = lock.withLock { () -> Int in
+            let current = nextIndex
+            nextIndex = (nextIndex + 1) % queues.count
+            return current
+        }
+        return queues[index]
+    }
+}
+
 /// Waits for the command's PID, independently of any descendants that
 /// inherited its pipes. Both platforms spawn with the same signal and fd rules.
 final class SpawnedSubprocess: TerminableSubprocess, @unchecked Sendable {
@@ -612,9 +637,9 @@ final class SpawnedSubprocess: TerminableSubprocess, @unchecked Sendable {
         }
     }
 
-    var executableURL: URL?
+    var executablePath: String?
     var arguments: [String]?
-    var currentDirectoryURL: URL?
+    var currentDirectoryPath: String?
     var environment: [String: String]?
     /// Nil inherits the app's stdin.
     var standardInput: FileHandle?
@@ -633,7 +658,7 @@ final class SpawnedSubprocess: TerminableSubprocess, @unchecked Sendable {
     private let reap: @Sendable (pid_t, UnsafeMutablePointer<Int32>, Int32) -> pid_t
 
     init(
-        queue: DispatchQueue = DispatchQueue(label: "com.graftty.subprocess", target: .global(qos: .utility)),
+        queue: DispatchQueue = SubprocessQueuePool.shared.next(),
         reap: @escaping @Sendable (pid_t, UnsafeMutablePointer<Int32>, Int32) -> pid_t = { waitpid($0, $1, $2) }
     ) {
         self.queue = queue
@@ -655,11 +680,11 @@ final class SpawnedSubprocess: TerminableSubprocess, @unchecked Sendable {
     }
 
     func run() throws {
-        guard let executableURL else { throw POSIXError(.ENOENT) }
+        guard let executablePath else { throw POSIXError(.ENOENT) }
         let spawned = try SpawnedProcessGroup.spawn(
-            executable: executableURL, args: arguments ?? [],
+            executablePath: executablePath, args: arguments ?? [],
             env: environment,
-            directory: currentDirectoryURL?.path, resetsSignals: true,
+            directory: currentDirectoryPath, resetsSignals: true,
             standardInput: standardInput?.fileDescriptor,
             standardOutput: standardOutput?.writeDescriptor ?? STDOUT_FILENO,
             standardError: standardError?.writeDescriptor ?? STDERR_FILENO,
@@ -696,7 +721,8 @@ final class SpawnedSubprocess: TerminableSubprocess, @unchecked Sendable {
 
     func killIfRunning() { signal(SIGKILL) }
 
-    /// The reaper releases the PID under the same lock.
+    /// The reaper clears `running` under the same lock before calling `reap`,
+    /// so no late signal can target a PID released by `waitpid` (`CLI-1.8`).
     private func signal(_ signal: Int32) {
         lock.withLock {
             guard running else { return }
@@ -704,18 +730,27 @@ final class SpawnedSubprocess: TerminableSubprocess, @unchecked Sendable {
         }
     }
 
-    /// The child has exited but still owns its PID until this locked wait.
+    /// Transitions `running` to false under `lock` so concurrent signal calls
+    /// stop before reaping begins (`CLI-1.8`), then releases `lock` across the
+    /// blocking `waitpid` call so `isRunning` and signal checks never stall.
     private func collectExit() {
-        var raw: Int32 = 0
-        lock.withLock {
+        let childPID: pid_t? = lock.withLock {
+            guard running else { return nil }
             running = false
-            var reaped: pid_t
-            repeat { reaped = reap(pid, &raw, 0) } while reaped == -1 && errno == EINTR
-            guard reaped == pid else { return }
+            return pid
+        }
+        guard let childPID else { return }
+        var raw: Int32 = 0
+        var reaped: pid_t
+        repeat { reaped = reap(childPID, &raw, 0) } while reaped == -1 && errno == EINTR
+        if reaped == childPID {
             // Exit code, or the signal number for an uncaught signal, as
             // `Process.terminationStatus` reports them.
             let signal = raw & 0x7F
-            status = signal == 0 ? (raw >> 8) & 0xFF : signal
+            let exitStatus = signal == 0 ? (raw >> 8) & 0xFF : signal
+            lock.withLock {
+                status = exitStatus
+            }
         }
         let handler = terminationHandler
         terminationHandler = nil

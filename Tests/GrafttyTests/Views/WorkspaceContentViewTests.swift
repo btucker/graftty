@@ -53,7 +53,8 @@ struct WorkspaceContentViewTests {
         let shell = PaneSlotID()
         entry.splitTree = entry.splitTree.inserting(shell, at: first, direction: .vertical)
         if content == "completed" {
-            _ = try entry.agents[0].finish(assignment: entry.agents[0].assignmentID, result: "Done")
+            let assignment = entry.agents[0].assignmentID
+            _ = try entry.agents[0].finish(assignment: assignment, result: "Done")
         } else if content == "chat" {
             entry.agents[0].providerSessionID = "chat-session"
             entry.workspaceLayout?.setShowsChat(true, for: first)

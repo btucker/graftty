@@ -7350,6 +7350,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.88** When Graftty configures a macOS window (main workspace, file preview, Settings, Team Activity Log, or dictation hint panel), the application shall disable AppKit persistent UI restoration (`isRestorable == false`) and register `NSQuitAlwaysKeepsWindows` as `false` without affecting saved `WindowFrameTracker` frame restoration or frame-change tracking.
 
+**PERF-1.89** When HostSnapshotCache persists host snapshots and resume seeds, the application shall encode JSON outside the file lock, reuse encoded WorktreePanes bytes across snapshot and resume writes when unchanged, coalesce rapid per-host background writes, and cancel pending writes when the host is removed.
+
+**PERF-1.90** While kqueue vnode monitoring is attached to the team inbox or its parent directory, TeamInboxObserver shall relax its polling backstop cadence while preserving immediate vnode delivery and fast fallback polling whenever vnode monitoring is unavailable.
+
+**PERF-1.91** When multiple callers query ZmxLauncher.liveSessionNames() concurrently or within its short TTL window, the application shall coalesce concurrent probes into a single zmx list invocation, serve fresh cached results without spawning, and immediately invalidate the cache on local session create or kill.
+
+**PERF-1.92** When SidebarAttentionStorage persists attention changes asynchronously, it shall serialize background encodes so at most one encode runs at a time and coalesce mutations that arrive while an encode is in flight into a single trailing persist of the newest state.
+
+**PERF-1.93** When capturing an OriginRefStateFingerprint, the application shall hash refs/remotes/origin (using nested directory traversal), packed-refs, and reftable metadata without walking logs/refs/remotes/origin, and shall fail open (return nil) on transient .lock files or when loose origin refs exceed the fail-open entry threshold.
+
+**PERF-1.94** When SpawnedSubprocess reaps an exited child in collectExit(), it shall clear running under its lock before calling waitpid and release the lock across waitpid so concurrent isRunning and signal checks never block while still preventing signals to a reaped PID.
+
+**PERF-1.95** When saving AppState with cold worktree payloads (ManagedAgent records, WorktreeBrief checkpoints, WorktreeDrawing SVG, or populated WorkspaceLayout), the application shall externalize unchanged cold payloads into sidecar files, seamlessly migrate inline state.json records, preserve inline wire/paired encoding, skip re-encoding unchanged cold sidecars across subsequent saves, and fence saves if a sidecar is unreadable.
+
 ## PORTS — PORTS
 
 ### PORTS-1.x

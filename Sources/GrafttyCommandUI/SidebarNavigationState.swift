@@ -275,7 +275,7 @@ private final class NotificationObserverToken: @unchecked Sendable {
 }
 
 @Observable @MainActor
-private final class SidebarAttentionStorage {
+final class SidebarAttentionStorage {
     private enum PersistenceKind: CaseIterable {
         case workspace, reports, history
     }
@@ -286,20 +286,52 @@ private final class SidebarAttentionStorage {
     private var retainedReports: [SidebarActivityItem] = []
     private(set) var retainedReportIndex = SidebarRetainedReportIndex()
 
+    private struct BackgroundPersistRequest: Sendable {
+        let workspace: (SidebarAttentionWorkspace, UInt64)?
+        let reports: ([SidebarActivityItem], UInt64)?
+        let history: (SidebarRecentHistory, UInt64)?
+    }
+
+    private struct BackgroundPersistResult: Sendable {
+        let workspace: (Data?, UInt64)?
+        let reports: (Data?, UInt64)?
+        let history: (Data?, UInt64)?
+    }
+
     private let prefix: String
     private let defaults: UserDefaults
     private let persistenceDebounce: Duration
+    private let encodeBatch: @Sendable (BackgroundPersistRequest) -> BackgroundPersistResult
     private var dirtyKinds: Set<PersistenceKind> = []
     private var persistenceGenerations: [PersistenceKind: UInt64] = [:]
     private var persistedGenerations: [PersistenceKind: UInt64] = [:]
     private var debounceToken: UInt64 = 0
     private var debounceTask: Task<Void, Never>?
+    private var backgroundPersistInFlight = false
+    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var terminationObserver: NotificationObserverToken?
 
-    init(prefix: String, defaults: UserDefaults, persistenceDebounce: Duration) {
+    convenience init(prefix: String, defaults: UserDefaults, persistenceDebounce: Duration) {
+        self.init(prefix: prefix, defaults: defaults, persistenceDebounce: persistenceDebounce, encodeHook: nil)
+    }
+
+    init(
+        prefix: String,
+        defaults: UserDefaults,
+        persistenceDebounce: Duration,
+        encodeHook: (@Sendable () -> Void)? = nil
+    ) {
         self.prefix = prefix
         self.defaults = defaults
         self.persistenceDebounce = persistenceDebounce
+        self.encodeBatch = { request in
+            encodeHook?()
+            return BackgroundPersistResult(
+                workspace: request.workspace.map { (try? JSONEncoder.shared.encode($0.0), $0.1) },
+                reports: request.reports.map { (try? JSONEncoder.shared.encode($0.0), $0.1) },
+                history: request.history.map { (try? JSONEncoder.shared.encode($0.0), $0.1) }
+            )
+        }
         history = defaults.data(forKey: prefix + ".recent").flatMap { try? JSONDecoder().decode(SidebarRecentHistory.self, from: $0) } ?? .init()
         workspace = defaults.data(forKey: prefix + ".attentionWorkspace").flatMap {
             try? JSONDecoder().decode(SidebarAttentionWorkspace.self, from: $0)
@@ -431,6 +463,7 @@ private final class SidebarAttentionStorage {
             persistSynchronously(kind)
             persistedGenerations[kind] = nextGen
         }
+        resumeIdleWaitersIfIdle()
     }
 
     private func schedulePersist(_ kind: PersistenceKind) {
@@ -459,43 +492,78 @@ private final class SidebarAttentionStorage {
 
     private func dispatchBackgroundPersist() {
         debounceTask = nil
-        let pending = dirtyKinds
-        guard !pending.isEmpty else { return }
+        // Serialize background encodes: if one is already running, keep
+        // `dirtyKinds` pending so its completion drains the newest coalesced
+        // state in a single trailing pass instead of spawning concurrent tasks.
+        guard !backgroundPersistInFlight else { return }
+        let pending = dirtyKinds.filter {
+            persistedGenerations[$0, default: 0] != persistenceGenerations[$0, default: 0]
+        }
         dirtyKinds.removeAll()
+        guard !pending.isEmpty else {
+            resumeIdleWaitersIfIdle()
+            return
+        }
 
-        let workspacePayload = pending.contains(.workspace) ? (workspace, persistenceGenerations[.workspace, default: 0]) : nil
-        let reportsPayload = pending.contains(.reports) ? (retainedReports, persistenceGenerations[.reports, default: 0]) : nil
-        let historyPayload = pending.contains(.history) ? (history, persistenceGenerations[.history, default: 0]) : nil
+        let request = BackgroundPersistRequest(
+            workspace: pending.contains(.workspace) ? (workspace, persistenceGenerations[.workspace, default: 0]) : nil,
+            reports: pending.contains(.reports) ? (retainedReports, persistenceGenerations[.reports, default: 0]) : nil,
+            history: pending.contains(.history) ? (history, persistenceGenerations[.history, default: 0]) : nil
+        )
+        backgroundPersistInFlight = true
+        let encode = encodeBatch
 
-        Task.detached(priority: .utility) {
-            let encodedWorkspace = workspacePayload.map { (try? JSONEncoder().encode($0.0), $0.1) }
-            let encodedReports = reportsPayload.map { (try? JSONEncoder().encode($0.0), $0.1) }
-            let encodedHistory = historyPayload.map { (try? JSONEncoder().encode($0.0), $0.1) }
-            await MainActor.run {
-                if let (data, gen) = encodedWorkspace, self.persistenceGenerations[.workspace, default: 0] == gen {
-                    self.defaults.set(data, forKey: self.prefix + ".attentionWorkspace")
-                    self.persistedGenerations[.workspace] = gen
-                }
-                if let (data, gen) = encodedReports, self.persistenceGenerations[.reports, default: 0] == gen {
-                    self.defaults.set(data, forKey: self.prefix + ".worktreeReports")
-                    self.persistedGenerations[.reports] = gen
-                }
-                if let (data, gen) = encodedHistory, self.persistenceGenerations[.history, default: 0] == gen {
-                    self.defaults.set(data, forKey: self.prefix + ".recent")
-                    self.persistedGenerations[.history] = gen
-                }
+        Task.detached(priority: .utility) { [weak self] in
+            let encoded = encode(request)
+            await MainActor.run { [weak self] in
+                self?.finishBackgroundPersist(encoded)
             }
+        }
+    }
+
+    private func finishBackgroundPersist(_ encoded: BackgroundPersistResult) {
+        backgroundPersistInFlight = false
+        if let (data, gen) = encoded.workspace, persistenceGenerations[.workspace, default: 0] == gen {
+            defaults.set(data, forKey: prefix + ".attentionWorkspace")
+            persistedGenerations[.workspace] = gen
+        }
+        if let (data, gen) = encoded.reports, persistenceGenerations[.reports, default: 0] == gen {
+            defaults.set(data, forKey: prefix + ".worktreeReports")
+            persistedGenerations[.reports] = gen
+        }
+        if let (data, gen) = encoded.history, persistenceGenerations[.history, default: 0] == gen {
+            defaults.set(data, forKey: prefix + ".recent")
+            persistedGenerations[.history] = gen
+        }
+        if !dirtyKinds.isEmpty, debounceTask == nil {
+            dispatchBackgroundPersist()
+        } else {
+            resumeIdleWaitersIfIdle()
+        }
+    }
+
+    private func resumeIdleWaitersIfIdle() {
+        guard !backgroundPersistInFlight, debounceTask == nil, dirtyKinds.isEmpty else { return }
+        let waiters = idleWaiters
+        idleWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+
+    func waitForBackgroundPersistenceForTesting() async {
+        guard backgroundPersistInFlight || debounceTask != nil || !dirtyKinds.isEmpty else { return }
+        await withCheckedContinuation { continuation in
+            idleWaiters.append(continuation)
         }
     }
 
     private func persistSynchronously(_ kind: PersistenceKind) {
         switch kind {
         case .workspace:
-            defaults.set(try? JSONEncoder().encode(workspace), forKey: prefix + ".attentionWorkspace")
+            defaults.set(try? JSONEncoder.shared.encode(workspace), forKey: prefix + ".attentionWorkspace")
         case .reports:
-            defaults.set(try? JSONEncoder().encode(retainedReports), forKey: prefix + ".worktreeReports")
+            defaults.set(try? JSONEncoder.shared.encode(retainedReports), forKey: prefix + ".worktreeReports")
         case .history:
-            defaults.set(try? JSONEncoder().encode(history), forKey: prefix + ".recent")
+            defaults.set(try? JSONEncoder.shared.encode(history), forKey: prefix + ".recent")
         }
     }
 
