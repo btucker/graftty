@@ -64,7 +64,7 @@ enum PreviewBrowserHandoff {
             headers.add(name: "Content-Type", value: contentType)
             headers.add(name: "Cache-Control", value: "no-store")
             headers.add(name: "Referrer-Policy", value: "no-referrer")
-            headers.add(name: "Content-Security-Policy", value: "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; form-action 'none'; base-uri 'none'")
+            headers.add(name: "Content-Security-Policy", value: SelectableFilePreview.htmlContentSecurityPolicy)
             let head = HTTPResponseHead(version: request.version, status: found ? .ok : .notFound, headers: headers)
             context.write(wrapOutboundOut(.head(head)), promise: nil)
             if sendDocument {

@@ -99,10 +99,50 @@ struct FilePreviewTextSelectionTests {
         #expect(tray.quickLook.isHidden)
     }
 
+    @Test("@spec PREVIEW-1.31: When a Mac preview displays HTML, the application shall run inline JavaScript in a sandbox that blocks external scripts, network requests and shared storage.")
+    func sandboxedHTML() async throws {
+        _ = NSApplication.shared
+        let markup = """
+        <button onclick="this.textContent = 'Clicked'">Waiting</button>
+        <script>
+          document.querySelector('button').textContent = 'Ready';
+          try {
+            localStorage.setItem('preview', 'value');
+          } catch (error) {
+            document.body.dataset.storageError = error.name;
+          }
+          document.addEventListener('securitypolicyviolation', event => {
+            if (event.effectiveDirective === 'connect-src') document.body.dataset.blocked = 'yes';
+          });
+          fetch('https://example.invalid/').catch(() => {});
+        </script>
+        <script src="data:text/javascript,document.title='external'"></script>
+        """
+        let html = try FilePreviewFile(.init(filename: "interactive.html", bytes: Data(markup.utf8)))
+        let tray = NativeFilePreviewTray(preview: .init(files: [html]), onDismiss: {}, onInteraction: { _ in })
+        defer { tray.tearDown() }
+        let view = try #require(tray.subviews.compactMap { $0 as? WKWebView }.first)
+        try await waitForText("document.readyState === 'complete' && document.querySelector('button')?.textContent",
+                              in: view, expected: "Ready")
+        let result = try await view.evaluateJavaScript("""
+            document.querySelector('button').click();
+            [document.querySelector('button').textContent, document.body.dataset.storageError, document.title]
+            """) as? [String]
+        #expect(result == ["Clicked", "SecurityError", ""])
+        try await waitForText("document.body.dataset.blocked", in: view, expected: "yes")
+    }
+
     @Test("@spec PREVIEW-1.24: When a Mac preview displays HTML or plain text, the application shall allow the user to select and copy the displayed text in the window or inline tray.", arguments: [true, false])
     func selectDisplayedText(windowed: Bool) async throws {
         _ = NSApplication.shared
-        let markup = "<style>p { user-select: none }</style><p>A <b>short</b> passage.</p><script>document.body.replaceChildren()</script>"
+        let markup = """
+        <style>p { user-select: none }</style>
+        <p>A <b></b> passage.</p>
+        <script>
+          document.querySelector('b').textContent = 'short';
+          window.addEventListener('copy', event => event.preventDefault(), true);
+        </script>
+        """
         let html = try FilePreviewFile(.init(filename: "report.html", bytes: Data(markup.utf8)))
         let plain = try FilePreviewFile(.init(filename: "notes.txt", bytes: Data("<literal> text".utf8)))
         let table = try FilePreviewFile(.init(filename: "table.csv", bytes: Data("a,b".utf8)))
@@ -121,6 +161,11 @@ struct FilePreviewTextSelectionTests {
             view.selectAll(nil)
             let selectedText = "window.getSelection().toString().trim()"
             try await waitForText(selectedText, in: view, expected: expected)
+            // Exercise page interception without changing the system clipboard.
+            let canCopy = try await view.evaluateJavaScript("""
+                document.body.dispatchEvent(new Event('copy', { bubbles: true, cancelable: true }))
+                """) as? Bool
+            #expect(canCopy == true)
             tray.update(preview)
             let selection = try await view.evaluateJavaScript(selectedText) as? String
             #expect(selection == expected)

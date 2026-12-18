@@ -1,4 +1,6 @@
 import Foundation
+import Testing
+@testable import GrafttyKit
 import GrafttyTestSupport
 
 /// Expected argv for the background worktree status poll.
@@ -72,4 +74,60 @@ func shellInRepoOffMain(_ command: String, at dir: URL) async throws -> Int32 {
 
 func makeClonedRepoOffMain(defaultBranch: String = "main") async throws -> (root: URL, clone: URL, upstream: URL) {
     try await Task.detached { try makeClonedRepo(defaultBranch: defaultBranch) }.value
+}
+
+/// Lazily build each seed once per suite. Only copies are handed to tests,
+/// so concurrent checkouts never share locks, refs or writable remotes.
+struct GitFixtureScope: SuiteTrait, TestScoping {
+    @TaskLocal static var template: Template?
+
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
+        try await Self.$template.withValue(Template()) { try await function() }
+    }
+
+    actor Template {
+        private var cloneRoot: URL?
+        private var emptyRoot: URL?
+        private var initialization: Task<Void, Error>?
+
+        deinit {
+            for root in [cloneRoot, emptyRoot].compactMap({ $0 }) {
+                try? FileManager.default.removeItem(at: root)
+            }
+        }
+
+        func checkout() throws -> (root: URL, clone: URL) {
+            if cloneRoot == nil {
+                let (root, clone, _) = try makeClonedRepo()
+                do {
+                    // Resolve each origin relative to its own checkout after copying.
+                    for repo in [clone, root.appendingPathComponent("seed")] {
+                        try #require(try shellInRepo("git remote set-url origin ../upstream.git", at: repo) == 0)
+                    }
+                } catch {
+                    try? FileManager.default.removeItem(at: root)
+                    throw error
+                }
+                cloneRoot = root
+            }
+            let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.copyItem(at: try #require(cloneRoot), to: copy)
+            return (copy, copy.appendingPathComponent("clone"))
+        }
+
+        func initializeEmptyCheckout(at root: URL) async throws {
+            if initialization == nil {
+                let base = try makeTempDir(prefix: "graftty-host-template")
+                emptyRoot = base
+                initialization = Task {
+                    _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: base.path)
+                    _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid",
+                        "commit", "--allow-empty", "-m", "initial"], at: base.path)
+                }
+            }
+            try await initialization?.value
+            let source = try #require(emptyRoot).appendingPathComponent(".git")
+            try FileManager.default.copyItem(at: source, to: root.appendingPathComponent(".git"))
+        }
+    }
 }

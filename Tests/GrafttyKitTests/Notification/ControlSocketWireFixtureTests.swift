@@ -171,6 +171,10 @@ struct ControlSocketWireFixtureTests {
             (.worktreeRemoveCapability, #"{"type":"worktree_remove_capability"}"#),
             (.worktreePinnedRemovalCapability, #"{"type":"worktree_pinned_removal_capability"}"#),
             (.worktreePinCapability, #"{"type":"worktree_pin_capability"}"#),
+            (.worktreeQueue(path: "/r/wt", action: nil, agentID: nil),
+             #"{"type":"worktree_queue","worktree_path":"/r/wt"}"#),
+            (.worktreeQueue(path: "/r/wt", action: .block(reason: "Review", interval: 60, checked: nil), agentID: "codex-1"),
+             #"{"queueAction":{"block":{"interval":60,"reason":"Review"}},"queueAgent":"codex-1","type":"worktree_queue","worktree_path":"/r/wt"}"#),
             (.setWorktreePinned(worktreePath: "/r/wt", isPinned: true),
              #"{"is_pinned":true,"type":"set_worktree_pinned","worktree_path":"/r/wt"}"#),
             (.worktreeRemoveStatus(operationID: "op"), #"{"operation_id":"op","type":"worktree_remove_status"}"#),
@@ -187,6 +191,8 @@ struct ControlSocketWireFixtureTests {
     static func responses() throws -> [(ResponseMessage, String)] {
         [
             (.agents([]), #"{"agents":[],"type":"agents"}"#),
+            (.worktreeQueue(nil), #"{"type":"worktree_queue"}"#),
+            (.worktreeQueue(.archived), #"{"state":{"archived":{}},"type":"worktree_queue"}"#),
             (.mcpConnections([]), #"{"mcpConnections":[],"type":"mcp_connections"}"#),
             (.remoteHosts([]),
              #"{"hosts":[],"type":"remote_hosts"}"#),
@@ -236,12 +242,12 @@ struct ControlSocketWireFixtureTests {
              .providerActivity, .attentionReport, .teamInbox, .teamInboxAdvance, .teamMembers, .teamList,
              .createWorktree, .agentPromptStagingCapability, .worktreeBaseCapability,
              .worktreeCreateIdempotencyCapability, .remoteWorktreeCapability, .worktreeCreateStatus, .removeWorktree,
-             .worktreeRemoveCapability, .worktreePinnedRemovalCapability, .worktreePinCapability, .setWorktreePinned,
+             .worktreeRemoveCapability, .worktreePinnedRemovalCapability, .worktreePinCapability, .setWorktreePinned, .worktreeQueue,
              .worktreeRemoveStatus, .agent, .capabilities, .mcpConnection, .mcpBridge, .hostFile, .remoteSkills, .remotePlacement, .listRemoteHosts,
              .chatPermissionRegister, .chatPermissionPoll, .chatPermissionWithdraw: break
         }
         switch response {
-        case .linuxSetupIdentity, .ok, .error, .serverBusy, .paneList, .paneShow, .teamList, .teamHookOutput,
+        case .linuxSetupIdentity, .ok, .error, .serverBusy, .paneList, .paneShow, .teamList, .teamHookOutput, .worktreeQueue,
              .agents, .teamInbox, .worktreeCreate, .worktreeCreateRetry, .worktreeRemove, .capabilities, .mcpConnections, .mcpProxy, .hostFile, .agentSkills, .placement, .remoteHosts, .chatPermission: break
         }
     }

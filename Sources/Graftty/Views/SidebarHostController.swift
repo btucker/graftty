@@ -823,6 +823,7 @@ final class SidebarLocalWorktreeRowCache {
             liveness: [String: AgentLiveness]
         ) -> Bool {
             guard self.repoID == repo.id,
+                  entry.path != repo.path || row.sidebar?.deletedWorktrees == repo.unmountedDeletions,
                   self.displayName == displayName,
                   self.prBadge == prBadge,
                   self.repoDisplayName == repo.displayName,

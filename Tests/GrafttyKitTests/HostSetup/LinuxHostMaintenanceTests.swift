@@ -182,17 +182,21 @@ struct LinuxHostMaintenanceTests {
         try JSONSerialization.data(withJSONObject: ["version": 2, "privateKeyData": seed]).write(to: identity.appendingPathComponent("host-identity.json"))
         try JSONSerialization.data(withJSONObject: ["version": 1, "deviceID": ["value": deviceID]]).write(to: identity.appendingPathComponent("host-device-id.json"))
         let status = String(decoding: try JSONSerialization.data(withJSONObject: ["running": true, "sshPort": 9001, "stateDirectory": state.path]), as: UTF8.self)
-        let host = bin.appendingPathComponent(installed)
-        try ("#!/bin/sh\nprintf '%s' " + LinuxHostScripts.quote(status)).write(to: host, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: host.path)
+        // Install from the child shell so parallel tests cannot inherit a writable
+        // descriptor for the executable and cause ETXTBSY on Linux.
+        let stub = root.appendingPathComponent("host-stub")
+        try ("#!/bin/sh\nprintf '%s' " + LinuxHostScripts.quote(status)).write(to: stub, atomically: true, encoding: .utf8)
         try "1.0.0".write(to: home.appendingPathComponent(".local/VERSION"), atomically: true, encoding: .utf8)
         let expected = LinuxHostIdentity(deviceID: deviceID, displayName: "Host", publicKey: key.publicKey.rawRepresentation.base64EncodedString(), port: 9001)
         let script = root.appendingPathComponent("check.sh")
         // The fixture executes the same Python, OpenSSL, JSON and shell path on
         // macOS; only the remote operating-system check is substituted.
-        try LinuxHostMaintenanceScripts.guardIdentity(expected)
+        let check = LinuxHostMaintenanceScripts.guardIdentity(expected)
             .replacingOccurrences(of: "if platform.system() != 'Linux':", with: "if False:")
-            .write(to: script, atomically: true, encoding: .utf8)
+        try """
+        install -m 700 ./host-stub "$HOME/.local/bin/\(installed)" || exit 1
+        \(check)
+        """.write(to: script, atomically: true, encoding: .utf8)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = [script.path]

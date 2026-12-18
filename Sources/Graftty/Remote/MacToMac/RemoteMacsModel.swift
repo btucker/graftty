@@ -1039,6 +1039,12 @@ final class RemoteMacsModel: ObservableObject {
             request: .setPinnedRank(repositoryID: repositoryID, worktreeID: worktree.path, rank: rank)))
     }
 
+    func setWorktreeQueue(_ action: WorktreeQueueAction, worktree: WorktreePanes, on remoteMac: RemoteMac) async throws {
+        guard let repositoryID = worktree.repositoryID, let entryID = worktree.sidebar?.entryID else { throw ProjectControlError.unavailable }
+        try expectOK(await sendWorktreeManagement(identity: RemoteMacIdentity(remoteMac),
+            request: .setWorktreeQueue(repositoryID: repositoryID, worktreeID: worktree.path, entryID: entryID, action: action)))
+    }
+
     func setWorktreePinned(_ isPinned: Bool, rank: String?, worktree: WorktreePanes, on remoteMac: RemoteMac) async throws {
         guard let repositoryID = worktree.repositoryID else { throw ProjectControlError.unavailable }
         try expectOK(await sendWorktreeManagement(identity: RemoteMacIdentity(remoteMac),
@@ -1605,6 +1611,13 @@ final class RemoteMacsModel: ObservableObject {
                   let worktree = router.resolveWorktree(worktreeID),
                   repo.identity == worktree.identity else { return nil }
             return await forwardManagement(identity: repo.identity, request: .setPinnedRank(repositoryID: repo.repositoryID, worktreeID: worktree.path, rank: rank))
+
+        case let .setWorktreeQueue(repositoryID, worktreeID, entryID, action):
+            guard let repo = router.resolveRepository(repositoryID),
+                  let worktree = router.resolveWorktree(worktreeID),
+                  repo.identity == worktree.identity else { return nil }
+            return await forwardManagement(identity: repo.identity, request: .setWorktreeQueue(
+                repositoryID: repo.repositoryID, worktreeID: worktree.path, entryID: entryID, action: action))
 
         case let .setWorktreePinned(repositoryID, worktreeID, isPinned, rank):
             guard let repo = router.resolveRepository(repositoryID),

@@ -19,6 +19,26 @@ struct NativeFilePreviewTests {
         #expect(controller.view is WKWebView)
     }
 
+    @Test("@spec PREVIEW-2.18: When a mobile preview displays HTML, the application shall run inline JavaScript in a sandbox with an opaque origin.")
+    func sandboxedHTML() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".html")
+        let html = """
+        <button>Waiting</button>
+        <script>
+          const button = document.querySelector('button');
+          button.onclick = () => button.textContent = 'Clicked';
+        </script>
+        """
+        try Data(html.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let controller = NativeFilePreview.makeController(url: url, dataSource: NativeFilePreview.Coordinator(url: url))
+        let web = try #require(controller.view as? WKWebView)
+        try await waitForValues(in: web, expression: """
+            document.querySelector('button')?.click();
+            [document.querySelector('button')?.textContent, self.origin]
+            """, expected: ["Clicked", "null"])
+    }
+
     @Test("@spec PREVIEW-2.15: When a mobile preview collection includes a Markdown file, the application shall render it as a selectable document using the host's Ghostty colors and font size, use the configured terminal font families for fenced code, and highlight syntax for recognized language tags.")
     func rendersThemedMarkdown() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".markdown")
@@ -45,7 +65,6 @@ struct NativeFilePreviewTests {
         let controller = NativeFilePreview.makeController(url: url, dataSource: NativeFilePreview.Coordinator(url: url),
                                                           collectionTheme: theme)
         let web = try #require(controller.view as? WKWebView)
-        let deadline = ContinuousClock.now + .seconds(45)
         let expression = """
         [document.querySelector('h1')?.textContent,
          getComputedStyle(document.documentElement).backgroundColor,
@@ -58,6 +77,11 @@ struct NativeFilePreviewTests {
         """
         let expected = ["Mobile notes", "rgb(251, 241, 199)", "rgb(60, 56, 54)", "text",
                         "15.5px", "true", "def", "rgb(119, 34, 102)"]
+        try await waitForValues(in: web, expression: expression, expected: expected)
+    }
+
+    private func waitForValues(in web: WKWebView, expression: String, expected: [String]) async throws {
+        let deadline = ContinuousClock.now + .seconds(45)
         var result: [String]?
         repeat {
             result = try await web.evaluateJavaScript(expression) as? [String]

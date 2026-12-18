@@ -50,6 +50,7 @@ public extension HeadlessHostRuntime {
                 let records = await Task.detached(priority: .utility) { (try? storage.listAll()) ?? [] }.value
                 presenceSnapshot.replace(records)
                 let topLevel = records.filter { $0.isSubagent != true }
+                await WorktreeCheck.deliverDue(on: self.controlPlatform, records: topLevel)
                 let needsSessions = !topLevel.isEmpty || self.hasActiveManagedAgents()
                 let names: Set<String>?
                 if needsSessions {

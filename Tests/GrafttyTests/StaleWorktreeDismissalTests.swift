@@ -65,6 +65,7 @@ struct StaleWorktreeDismissalTests {
         )
 
         #expect(dismissed == [expired.id])
+        #expect(box.value.repos[0].deletedWorktrees?.map(\.branch) == [expired.branch])
         #expect(events == ["surfaces", "pr", "stats", "persist"])
         #expect(box.value.repos[0].worktrees.map(\.id) == [recent.id])
         #expect(box.value.selectedWorktreePath == nil)

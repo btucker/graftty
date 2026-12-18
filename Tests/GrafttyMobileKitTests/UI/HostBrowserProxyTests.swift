@@ -13,6 +13,11 @@ import WebKit
 @MainActor
 @Suite(.serialized)
 struct HostBrowserProxyTests {
+    // These serialized loopback navigations model one paired host. Let
+    // WebKit reuse its persistent store across origins. Every case still
+    // configures its own tunnel, loads a fresh document and checks the DOM.
+    private static let loopbackHostID = UUID()
+
     @Test("@spec CHROME-4.8: When Local browser preparation finishes before its presenting view has appeared, the application shall defer Safari presentation until that view has appeared.")
     func safariWaitsForPresentationAppearance() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -81,7 +86,7 @@ struct HostBrowserProxyTests {
         let url = URL(string: "http://\(targetHost):32123/")!
         let network = HostBrowserNetwork()
         defer { network.stop() }
-        let configuration = try await network.start(url: url, dataStoreIdentifier: UUID()) { socket, host, port, reply in
+        let configuration = try await network.start(url: url, dataStoreIdentifier: Self.loopbackHostID) { socket, host, port, reply in
             #expect(host == targetHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]")))
             #expect(port == 32123)
             try await Self.servePage("graftty-tunneled-page", socket: socket, reply: reply)
@@ -166,7 +171,7 @@ struct HostBrowserProxyTests {
 
     @Test("@spec PORTS-5.14: When a host browser sign-in page redirects to its loopback OAuth callback, the application shall load the provider on the phone and forward the unchanged callback path and query through the paired Mac.", .timeLimit(.minutes(10)))
     func signInUsesPhoneNetworkingAndOnlyTunnelsItsCallback() async throws {
-        let provider = try NWListener(using: .tcp, on: 32136)
+        let provider = try NWListener(using: .tcp, on: .any)
         let callback = URL(string: "http://localhost:32137/callback?code=test&state=unchanged")!
         let queue = DispatchQueue(label: "graftty.auth.phone-provider.test")
         provider.newConnectionHandler = { socket in
@@ -201,7 +206,8 @@ struct HostBrowserProxyTests {
         defer { provider.cancel() }
         // This fixture serves the public provider locally on the simulated
         // phone. Production worktree auth rejects loopback provider origins.
-        var authorization = URLComponents(string: "http://127.0.0.1:32136/authorize")!
+        let providerPort = try #require(provider.port)
+        var authorization = URLComponents(string: "http://127.0.0.1:\(providerPort.rawValue)/authorize")!
         authorization.queryItems = [URLQueryItem(name: "redirect_uri", value: "http://localhost:32137/callback")]
         let network = HostBrowserNetwork()
         defer { network.stop() }
@@ -221,7 +227,7 @@ struct HostBrowserProxyTests {
     // Ten minutes leaves room for a WebKit launch stall; see MainThreadStallDeadline.
     @Test("@spec CHROME-4.3: When a Local Safari sign-in redirects to the unchanged localhost callback, the application shall keep its foreground callback leases alive and forward the original request to the authorized host.", .timeLimit(.minutes(10)))
     func safariRedirectUsesOriginalLoopbackCallback() async throws {
-        let provider = try NWListener(using: .tcp, on: 32181)
+        let provider = try NWListener(using: .tcp, on: .any)
         let queue = DispatchQueue(label: "graftty.safari.fixture")
         let callback = URL(string: "http://localhost:32182/callback?code=fixture&state=unchanged")!
         let probe = SafariCallbackProbe()
@@ -248,7 +254,8 @@ struct HostBrowserProxyTests {
             provider.start(queue: queue)
         }
         defer { provider.cancel() }
-        var authorization = URLComponents(string: "http://127.0.0.1:32181/authorize")!
+        let providerPort = try #require(provider.port)
+        var authorization = URLComponents(string: "http://127.0.0.1:\(providerPort.rawValue)/authorize")!
         authorization.queryItems = [URLQueryItem(name: "redirect_uri", value: "http://localhost:32182/callback")]
         let local = LocalBrowserController()
         defer { local.stop() }
@@ -689,7 +696,7 @@ struct HostBrowserProxyTests {
             window.rootViewController = nil
             previousKeyWindow?.makeKey()
         }
-        view.load(URLRequest(url: url))
+        view.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
         // A fresh CI simulator can take over 30 seconds to start WebContent
         // and GPU processes. Finish immediately on navigation or its failure.
         var wait = MainThreadStallDeadline(.seconds(60))
@@ -769,7 +776,7 @@ struct HostBrowserProxyTests {
         let first = HostBrowserNetwork(), second = HostBrowserNetwork()
         defer { first.stop(); second.stop() }
         let url = URL(string: "http://127.0.0.1:32128/")!
-        let hostID = UUID()
+        let hostID = Self.loopbackHostID
         let configuration = try await first.start(url: url, dataStoreIdentifier: hostID) { socket, _, _, reply in
             try await Self.servePage("surviving-window", socket: socket, reply: reply)
         }

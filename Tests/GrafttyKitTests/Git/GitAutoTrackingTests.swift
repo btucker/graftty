@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import GrafttyKit
 
-@Suite("Git auto-tracking")
+@Suite("Git auto-tracking", GitFixtureScope())
 @MainActor
 struct GitAutoTrackingTests {
     @Test("@spec GIT-6.1: When the user enables auto-tracking on a pinned agent or main checkout, the application shall persist the opt-in across relaunches and default older worktrees to disabled.")
@@ -264,7 +264,7 @@ struct GitAutoTrackingTests {
     }
 
     @Test func snapshotPreservesEachTipWhenTheOtherIsMissing() async throws {
-        let (root, clone, _) = try makeClonedRepo()
+        let (root, clone) = try await #require(GitFixtureScope.template).checkout()
         defer { try? FileManager.default.removeItem(at: root) }
         let repo = RepoEntry(path: clone.path, displayName: "Repo", defaultBranchHint: "main")
         let executor = CLIRunner()
@@ -420,7 +420,7 @@ struct GitAutoTrackingTests {
     }
 
     @Test func realPullAdvancesMainAfterFetch() async throws {
-        let (root, clone, _) = try makeClonedRepo()
+        let (root, clone) = try await #require(GitFixtureScope.template).checkout()
         defer { try? FileManager.default.removeItem(at: root) }
         #expect(try shellInRepo("printf 'remote\\n' > remote.txt && git add remote.txt && git commit -m remote && git push", at: root.appendingPathComponent("seed")) == 0)
         let executor = CLIRunner()
@@ -439,7 +439,7 @@ struct GitAutoTrackingTests {
 
     @Test("@spec GIT-6.9: When Auto-Track Remote pulls a main checkout that has uncommitted or untracked changes, the application shall stash them under a unique message, pull with merge reconciliation, reapply that stash by commit ID, and drop it once it reapplies cleanly, leaving nested linked worktrees untouched.")
     func dirtyMainCheckoutStashesPullsAndReapplies() async throws {
-        let (root, clone, _) = try await makeClonedRepoOffMain()
+        let (root, clone) = try await #require(GitFixtureScope.template).checkout()
         defer { try? FileManager.default.removeItem(at: root) }
         try #require(try await shellInRepoOffMain("printf 'ALPHA\\nbeta\\ngamma\\n' > file.txt && git commit -am remote && git push", at: root.appendingPathComponent("seed")) == 0)
         try #require(try await shellInRepoOffMain("""
@@ -458,7 +458,7 @@ struct GitAutoTrackingTests {
     }
 
     @Test func divergedMainCheckoutMergesRemote() async throws {
-        let (root, clone, _) = try await makeClonedRepoOffMain()
+        let (root, clone) = try await #require(GitFixtureScope.template).checkout()
         defer { try? FileManager.default.removeItem(at: root) }
         try #require(try await shellInRepoOffMain("printf 'ALPHA\\nbeta\\ngamma\\n' > file.txt && git commit -am remote && git push", at: root.appendingPathComponent("seed")) == 0)
         // The pull creates a merge commit through the app's own Git runner,
@@ -476,7 +476,7 @@ struct GitAutoTrackingTests {
 
     @Test("@spec GIT-6.12: When Auto-Track Remote reapplies stashed main-checkout changes whose staged part still applies to the pulled commit, the application shall restore those changes as staged.")
     func dirtyPullKeepsStagedChangesStaged() async throws {
-        let (root, clone, _) = try await makeClonedRepoOffMain()
+        let (root, clone) = try await #require(GitFixtureScope.template).checkout()
         defer { try? FileManager.default.removeItem(at: root) }
         try #require(try await shellInRepoOffMain("echo remote > remote.txt && git add remote.txt && git commit -qm remote && git push -q", at: root.appendingPathComponent("seed")) == 0)
         try #require(try await shellInRepoOffMain("git fetch -q origin && echo staged >> file.txt && git add file.txt && echo unstaged >> file.txt", at: clone) == 0)
@@ -489,7 +489,7 @@ struct GitAutoTrackingTests {
 
     @Test("@spec GIT-6.13: While the main checkout has a merge, cherry-pick, or revert waiting to be committed, Auto-Track Remote shall neither stash nor pull it.")
     func pendingMergeIsLeftAlone() async throws {
-        let (root, clone, _) = try await makeClonedRepoOffMain()
+        let (root, clone) = try await #require(GitFixtureScope.template).checkout()
         defer { try? FileManager.default.removeItem(at: root) }
         try #require(try await shellInRepoOffMain("printf 'ALPHA\\nbeta\\ngamma\\n' > file.txt && git commit -qam remote && git push -q", at: root.appendingPathComponent("seed")) == 0)
         try #require(try await shellInRepoOffMain("""
@@ -845,7 +845,7 @@ struct GitAutoTrackingTests {
 
     @Test("@spec GIT-6.17: If the checkout index is locked before an Auto-Track Remote mutation, then the application shall wait briefly within the command deadline and leave a persistent lock untouched without replaying the mutation.", arguments: [true, false])
     func lockedDirtyCheckout(transient: Bool) async throws {
-        let (root, clone, _) = try await makeClonedRepoOffMain()
+        let (root, clone) = try await #require(GitFixtureScope.template).checkout()
         defer { try? FileManager.default.removeItem(at: root) }
         try #require(try await shellInRepoOffMain("""
             git -C ../seed commit --allow-empty -qm remote && git -C ../seed push -q && git fetch -q origin && \
@@ -934,7 +934,7 @@ struct GitAutoTrackingTests {
 
     @Test("@spec GIT-6.10: If an automatic main-checkout pull fails or its stash does not reapply cleanly, then the application shall keep any unapplied stash, restore the changes itself under a fresh time budget when no merge is in progress, and hand off the stash commit ID and everything Git printed about the failure for the main checkout's agent and the user to resolve.")
     func failedReapplyHandsOffStash() async throws {
-        let (root, clone, _) = try await makeClonedRepoOffMain()
+        let (root, clone) = try await #require(GitFixtureScope.template).checkout()
         defer { try? FileManager.default.removeItem(at: root) }
         try #require(try await shellInRepoOffMain("printf 'ALPHA\\nbeta\\ngamma\\n' > file.txt && git commit -am remote && git push", at: root.appendingPathComponent("seed")) == 0)
         try #require(try await shellInRepoOffMain("git fetch origin && printf 'Mine\\nbeta\\ngamma\\n' > file.txt", at: clone) == 0)
@@ -952,7 +952,7 @@ struct GitAutoTrackingTests {
     }
 
     @Test func failedPullRestoresChangesAndHandsOffError() async throws {
-        let (root, clone, _) = try await makeClonedRepoOffMain()
+        let (root, clone) = try await #require(GitFixtureScope.template).checkout()
         defer { try? FileManager.default.removeItem(at: root) }
         try #require(try await shellInRepoOffMain("""
             printf 'ALPHA\\nbeta\\ngamma\\n' > ../seed/file.txt && git -C ../seed commit -qam remote && git -C ../seed push -q && \
@@ -1000,7 +1000,7 @@ struct GitAutoTrackingTests {
 
     @Test("@spec GIT-6.7: While a pinned agent has auto-tracking enabled, the application shall measure its divergence against the local default branch plus its own remote branch when present, so failed merges remain visible before local default commits are pushed.")
     func realConflictRemainsBehindLocalDefault() async throws {
-        let (root, clone, _) = try makeClonedRepo()
+        let (root, clone) = try await #require(GitFixtureScope.template).checkout()
         defer { try? FileManager.default.removeItem(at: root) }
         // GitAutoTracking runs git through CLIRunner with the process
         // environment, so the merge needs a committer identity of its own.

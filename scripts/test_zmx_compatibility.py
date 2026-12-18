@@ -19,6 +19,25 @@ SPEC.loader.exec_module(compatibility)
 
 
 class ListSessionsTests(unittest.TestCase):
+    def test_new_daemon_acknowledges_before_list(self) -> None:
+        # A list probe between bind and listen removes the socket on ECONNREFUSED.
+        owner = mock.Mock()
+        owner.wait_for.return_value = "NEW_GRID:39 112"
+        candidate = Path("/candidate/zmx")
+        with (
+            mock.patch.object(compatibility, "make_scope", return_value=(Path("/unused"), {})),
+            mock.patch.object(compatibility, "Attach", return_value=owner),
+            mock.patch.object(compatibility, "list_sessions", return_value={"compat-new-daemon"}) as probe,
+            mock.patch.object(compatibility, "cleanup_case"),
+        ):
+            events = mock.Mock()
+            events.attach_mock(probe, "probe")
+            events.attach_mock(owner.wait_for, "wait_for")
+            compatibility.new_daemon_old_client(Path("/legacy/zmx"), candidate, False)
+            probe.assert_called_once_with(candidate, {})
+            self.assertLess(events.mock_calls.index(mock.call.wait_for("__SHELL_READY__")),
+                            events.mock_calls.index(mock.call.probe(candidate, {})))
+
     def test_nonzero_list_result_is_not_treated_as_an_empty_session_set(self) -> None:
         failed = subprocess.CompletedProcess(
             args=["zmx", "list", "--short"],

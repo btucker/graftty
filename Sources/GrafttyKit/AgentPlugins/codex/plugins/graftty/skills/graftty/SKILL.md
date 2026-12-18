@@ -156,6 +156,8 @@ If `graftty` is absent from PATH, use
 
 Load these skills when relevant:
 
+- [graftty-blocked](../graftty-blocked/SKILL.md) to register and verify recurring checks for an external blocker and resume the saved task.
+
 - [graftty-team](../graftty-team/SKILL.md) to inspect another agent's work and
   before messaging, delegation, durable roles, or app-control commands.
 - [graftty-preview](../graftty-preview/SKILL.md) for useful visual explanations,
