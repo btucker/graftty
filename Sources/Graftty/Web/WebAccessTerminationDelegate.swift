@@ -17,6 +17,10 @@ final class WebAccessTerminationDelegate: NSObject, NSApplicationDelegate {
         super.init()
     }
 
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
+        true
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let shutdown else { return .terminateNow }
         if terminationTask == nil {

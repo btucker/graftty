@@ -62,14 +62,18 @@ struct FilePreviewToolbarButton: View {
     }
     var isPreviewOpen: Bool { activeInline != nil || windows.selectedEntry(for: worktreePath) != nil }
     var displayTitle: String {
-        activeInline?.value.filename ?? windows.selectedEntry(for: worktreePath)?.title
+        windows.selectedEntry(for: worktreePath)?.title ?? activeInline?.value.filename
             ?? windows.hiddenEntry(for: worktreePath)?.title ?? entries.first?.title ?? catalog.first?.title ?? "Preview"
     }
     func togglePreview() {
-        if let activeInline {
+        if let entry = windows.selectedEntry(for: worktreePath) {
+            if windows.isInFront(worktreePath, event: NSApp.currentEvent) {
+                windows.hide(entry, inlinePane: nil)
+            } else {
+                windows.raise(worktreePath: worktreePath)
+            }
+        } else if let activeInline {
             windows.hide(.init(preview: activeInline.value, pane: activeInline.key, worktreePath: worktreePath), inlinePane: activeInline.key)
-        } else if let entry = windows.selectedEntry(for: worktreePath) {
-            windows.hide(entry, inlinePane: nil)
         } else if windows.restoreHidden(for: worktreePath, inlinePane: inlinePane, resolveWorktree: resolveInlineWorktree) {
             return
         } else if let latest = entries.first { show(latest) }
@@ -99,7 +103,7 @@ struct FilePreviewToolbarButton: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize(horizontal: true, vertical: true)
-            .help("\(displayTitle). Click to toggle; use the menu for recent previews.")
+            .help("\(displayTitle). Click to bring the preview forward or hide it if already in front. Use the menu for recent previews.")
             .accessibilityLabel("Preview")
             .accessibilityValue("Worktree preview history")
             .disabled(loading)

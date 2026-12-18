@@ -55,7 +55,14 @@ private struct MobileCloudChat: View {
     let item: CloudSessionInfo
     @Environment(\.dismiss) private var dismiss
     @Environment(\.remoteConnectionCoordinator) private var coordinator
-    @State private var model = AgentChatModel(allowsSteering: true)
+    @State private var model: AgentChatModel
+
+    init(host: Host, path: String, item: CloudSessionInfo) {
+        self.host = host
+        self.path = path
+        self.item = item
+        _model = State(initialValue: AgentChatModel(allowsSteering: item.allowsSteering ?? true))
+    }
 
     var body: some View {
         NavigationStack {

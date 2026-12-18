@@ -238,8 +238,13 @@ struct WorktreeBlockClickTargetTests {
             }
             let repo = RepoEntry(path: "/repo", displayName: "repo", worktrees: worktrees)
             let hosted = Hosted(harness: WorktreeBlockClickHarness(state: AppState(repos: [repo])))
-            try await hosted.settle()
-            return hosted
+            do {
+                try await hosted.settle()
+                return hosted
+            } catch {
+                hosted.tearDown()
+                throw error
+            }
         }
 
         private init(harness: WorktreeBlockClickHarness) {
@@ -258,9 +263,9 @@ struct WorktreeBlockClickTargetTests {
         func tearDown() { window.orderOut(nil) }
 
         func settle() async throws {
-            for _ in 0..<3 {
-                try await Task.sleep(for: .milliseconds(80))
-                hosting.layoutSubtreeIfNeeded()
+            try await waitForSidebarLayout(hosting) { () -> [[String: CGRect]]? in
+                guard !harness.headingFrames.isEmpty else { return nil }
+                return [harness.headingFrames, harness.blockFrames, harness.questionFrames]
             }
         }
 
@@ -350,7 +355,15 @@ struct WorktreeBlockClickTargetTests {
                     window.sendEvent(up)
                 }
             }
-            try await Task.sleep(for: .milliseconds(40))
+            // AppKit routes drag-source clicks synchronously. SwiftUI gestures
+            // may deliver their selection on the next main queue turn.
+            let deadline = ContinuousClock.now + .seconds(1)
+            while harness.selections.isEmpty && harness.paneSelections.isEmpty && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
             return ClickOutcome(hitView: hitName, selections: harness.selections, paneSelections: harness.paneSelections)
         }
 

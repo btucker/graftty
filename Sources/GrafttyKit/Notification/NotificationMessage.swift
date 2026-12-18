@@ -139,6 +139,7 @@ public enum NotificationMessage: Sendable, Equatable {
     case worktreePinnedRemovalCapability
     case worktreePinCapability
     case renameWorktree(target: String, name: String, remote: String?)
+    case worktreeQueue(path: String, action: WorktreeQueueAction?, agentID: String?)
     case setWorktreePinned(worktreePath: String, isPinned: Bool)
     case worktreeRemoveStatus(operationID: String)
     /// The Claude `PermissionRequest` hook offers a tool call to Chat.
@@ -252,6 +253,7 @@ extension NotificationMessage: Codable {
         case throughID = "through_id"
         case worktreePath = "worktree_path"
         case force, pinned
+        case queueAction, queueAgent
         case isPinned = "is_pinned"
         case operationID = "operation_id"
         case paneSessionName = "pane_session_name"
@@ -443,6 +445,11 @@ extension NotificationMessage: Codable {
             try container.encode(target, forKey: .target)
             try container.encode(name, forKey: .name)
             try container.encodeIfPresent(remote, forKey: .remote)
+        case .worktreeQueue(let path, let action, let agent):
+            try container.encode("worktree_queue", forKey: .type)
+            try container.encode(path, forKey: .worktreePath)
+            try container.encodeIfPresent(action, forKey: .queueAction)
+            try container.encodeIfPresent(agent, forKey: .queueAgent)
         case .setWorktreePinned(let worktreePath, let isPinned):
             try container.encode("set_worktree_pinned", forKey: .type)
             try container.encode(worktreePath, forKey: .worktreePath)
@@ -660,6 +667,10 @@ extension NotificationMessage: Codable {
             self = .renameWorktree(target: try container.decode(String.self, forKey: .target),
                                    name: try container.decode(String.self, forKey: .name),
                                    remote: try container.decodeIfPresent(String.self, forKey: .remote))
+        case "worktree_queue":
+            self = .worktreeQueue(path: try container.decode(String.self, forKey: .worktreePath),
+                                  action: try container.decodeIfPresent(WorktreeQueueAction.self, forKey: .queueAction),
+                                  agentID: try container.decodeIfPresent(String.self, forKey: .queueAgent))
         case "set_worktree_pinned":
             self = .setWorktreePinned(
                 worktreePath: try container.decode(String.self, forKey: .worktreePath),
@@ -966,6 +977,7 @@ public enum ResponseMessage: Sendable, Equatable {
     case error(String)
     case serverBusy
     case paneList([PaneInfo])
+    case worktreeQueue(WorktreeQueue?)
     case paneShow(String)
     case teamList(teamName: String, members: [TeamListMember])
     case teamHookOutput(String)
@@ -993,6 +1005,7 @@ public extension ResponseMessage {
         case .ok: "ok"
         case .error, .serverBusy: "error"
         case .paneList: "pane_list"
+        case .worktreeQueue: "worktree_queue"
         case .paneShow: "pane_show"
         case .teamList: "team_list"
         case .teamHookOutput: "team_hook_output"
@@ -1045,6 +1058,8 @@ extension ResponseMessage: Codable {
             try container.encode(Self.serverBusyMessage, forKey: .message)
         case .paneList(let panes):
             try container.encode(panes, forKey: .panes)
+        case .worktreeQueue(let queue):
+            try container.encodeIfPresent(queue, forKey: .state)
         case .paneShow(let text):
             try container.encode(text, forKey: .text)
         case .teamList(let teamName, let members):
@@ -1103,6 +1118,8 @@ extension ResponseMessage: Codable {
         case "pane_list":
             let panes = try container.decode([PaneInfo].self, forKey: .panes)
             self = .paneList(panes)
+        case "worktree_queue":
+            self = .worktreeQueue(try container.decodeIfPresent(WorktreeQueue.self, forKey: .state))
         case "pane_show":
             let text = try container.decode(String.self, forKey: .text)
             self = .paneShow(text)

@@ -41,10 +41,22 @@ struct ZmxNativeHostManagedIntegrationTests {
 
             var status: Int32 = 0
             let deadline = Date().addingTimeInterval(2.0)
+            // A client can still be writing its initial screen or restoring
+            // terminal modes. Keep draining the nonblocking PTY so it can
+            // finish those writes and exit without hitting the kill timeout.
+            let flags = fcntl(masterFd, F_GETFL)
+            let canDrain = flags >= 0 && flags & O_NONBLOCK != 0
+            var discard = [UInt8](repeating: 0, count: 4096)
             while Date() < deadline {
                 let result = waitpid(pid, &status, WNOHANG)
                 if result == pid || result == -1 { break }
-                Thread.sleep(forTimeInterval: 0.05)
+                if canDrain {
+                    let count = discard.withUnsafeMutableBytes {
+                        GrafttyPOSIX.read(masterFd, $0.baseAddress!, $0.count)
+                    }
+                    if count > 0 { continue }
+                }
+                Thread.sleep(forTimeInterval: 0.01)
             }
 
             if waitpid(pid, &status, WNOHANG) == 0 {
@@ -514,7 +526,7 @@ struct ZmxNativeHostManagedIntegrationTests {
             if let sessions = try? launcher.listSessions(), sessions.contains(name) {
                 return
             }
-            Thread.sleep(forTimeInterval: 0.15)
+            Thread.sleep(forTimeInterval: 0.03)
         }
         throw NSError(
             domain: "ZmxNativeHostManagedIntegrationTests",
@@ -533,7 +545,7 @@ struct ZmxNativeHostManagedIntegrationTests {
             if let sessions = try? launcher.listSessions(), !sessions.contains(name) {
                 return
             }
-            Thread.sleep(forTimeInterval: 0.15)
+            Thread.sleep(forTimeInterval: 0.03)
         }
         let sessions = (try? launcher.listSessions()) ?? []
         throw NSError(
@@ -616,7 +628,11 @@ struct ZmxNativeHostManagedIntegrationTests {
                 output += chunk
                 if output.contains(marker) { return output }
             } else {
-                Thread.sleep(forTimeInterval: 0.05)
+                var descriptor = pollfd(fd: attach.masterFd, events: Int16(POLLIN), revents: 0)
+                let remaining = max(0, end.timeIntervalSinceNow * 1_000)
+                let ready = poll(&descriptor, 1, Int32(remaining.rounded(.up)))
+                if ready < 0 && errno == EINTR { continue }
+                guard ready > 0, descriptor.revents & Int16(POLLIN) != 0 else { break }
             }
         }
         return output

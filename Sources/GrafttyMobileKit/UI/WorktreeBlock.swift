@@ -32,6 +32,7 @@ struct WorktreeBlock: View {
     var onRemove: (() -> Void)? = nil
     var removeConfirmation: WorktreeDeleteConfirmation? = nil
     var onRename: (() -> Void)? = nil
+    var onQueueChange: ((WorktreeQueueAction) -> Void)? = nil
     var moveTargets: [MobileWorktreeMoveTarget] = []
     /// Hides the row's current request on this device (LAYOUT-2.216).
     var onDismissRequest: () -> Void = {}
@@ -58,7 +59,11 @@ struct WorktreeBlock: View {
                     .lineLimit(1)
             }
             worktreeRow
-            statusLine
+            if worktree.sidebar?.queue?.blocker != nil || (worktree.sidebar?.queue == .archived && worktree.stats?.hasUncommittedChanges == true) {
+                WorktreeQueueStatus(worktree)
+            } else {
+                statusLine
+            }
             ForEach((worktree.agents ?? []).filter { $0.recordedStatus == .failed && $0.sessionName == nil }) { agent in
                 Label("\(agent.name) · Failed", systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange)
@@ -79,6 +84,11 @@ struct WorktreeBlock: View {
         )
         .contextMenu {
             if !worktree.state.isInFlight {
+                if let onQueueChange, !worktree.isMainCheckout, worktree.state.hasOnDiskWorktree, worktree.sidebar?.entryID != nil {
+                    ForEach(WorktreeQueueAction.menu(for: worktree.sidebar?.queue), id: \.self) { action in
+                        Button(action.title) { onQueueChange(action) }
+                    }
+                }
                 MobileWorktreeRowMenu(context: context, onReport: onReport, onDismiss: onDismissRequest, onRename: onRename, moveTargets: moveTargets)
             }
         }

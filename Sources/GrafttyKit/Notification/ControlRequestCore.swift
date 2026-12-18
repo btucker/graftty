@@ -145,6 +145,19 @@ public enum ControlRequestCore {
                 return .error("operation is unavailable on this host")
             }
             return .ok
+        case .worktreeQueue(let path, let action, let agentID):
+            guard let row = platform.state.worktree(forPath: path) else { return .error("Unknown worktree.") }
+            guard let action else { return .worktreeQueue(row.queue) }
+            do {
+                if case .block(_, .some, _) = action, agentID == nil && row.queueLead == nil {
+                    throw QueueChangeError.missingAgent
+                }
+                let before = platform.state
+                try platform.state.changeQueue(path, action, agentID: agentID)
+                do { try platform.stateDidChange() }
+                catch { platform.state = before; throw error }
+                return .worktreeQueue(platform.state.worktree(forPath: path)?.queue)
+            } catch { return .error(error.localizedDescription) }
         case .createWorktree(let request):
             return await CLIWorktreeCreationRequestHandler.begin(request, platform: platform.worktreeCreation)
         case .worktreeCreateStatus(let operationID):

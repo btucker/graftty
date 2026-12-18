@@ -38,7 +38,7 @@ public final class SidebarListProjection {
         var counts: [String: Int] = [:]
         var seen: Set<String> = []
         seen.reserveCapacity(live.count)
-        for row in live where seen.insert(MergedWorktreeList.identity(row)).inserted {
+        for row in live where row.sidebar?.queue == nil && seen.insert(MergedWorktreeList.identity(row)).inserted {
             guard Self.canWaitForUser(row) else { continue }
             let rowContext = context(for: row)
             guard SidebarRowStatus.resolve(context: rowContext, worktree: row, isCached: false).waitsForUser else { continue }
@@ -129,7 +129,7 @@ public final class SidebarListProjection {
     private static func workingByProject(in rows: [WorktreePanes]) -> [String: Int] {
         var counts: [String: Int] = [:]
         var seen: Set<String> = []
-        for wt in rows {
+        for wt in rows where wt.sidebar?.queue == nil {
             guard let layout = wt.layout else { continue }
             var projectID: String?
             var stable: String?

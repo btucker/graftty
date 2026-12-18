@@ -49,6 +49,52 @@ struct FilePreviewWindowTests {
         #expect(windows.window(for: "/a") == nil)
     }
 
+    @Test("@spec PREVIEW-1.32: When the user clicks Preview for an open Mac preview window, the application shall hide it only if it was in front at the start of the click and otherwise bring the same window forward without changing its selection.")
+    func toolbarRaisesBackgroundPreviewBeforeHidingIt() throws {
+        _ = NSApplication.shared
+        let history = FilePreviewHistory(), inline = ImagePreviewStore()
+        let windows = makeWindows(history: history, inline: inline)
+        let terminal = UnanimatedTestWindow(contentRect: .init(x: 0, y: 0, width: 800, height: 600),
+                                            styleMask: [.titled], backing: .buffered, defer: false)
+        defer { terminal.orderOut(nil); windows.closeAll() }
+        let entry = history.record(files: try files("selected.txt"), pane: PaneSlotID(), worktreePath: "/a")
+        let latest = history.record(files: try files("latest.txt"), pane: PaneSlotID(), worktreePath: "/a")
+        let button = FilePreviewToolbarButton(worktreePath: "/a", inlinePane: latest.pane,
+            history: history, windows: windows, inline: inline)
+        windows.showInline(latest)
+        windows.show(entry, activate: false)
+        let preview = try #require(windows.window(for: "/a"))
+        terminal.makeKeyAndOrderFront(nil)
+        #expect(button.displayTitle == "selected.txt")
+        button.togglePreview()
+        try #require(windows.window(for: "/a") === preview)
+        #expect(inline.previews[latest.pane]?.id == latest.id)
+        inline.dismiss(latest.pane)
+        #expect(windows.selectedEntry(for: "/a")?.id == entry.id)
+        #expect(windows.isInFront("/a", event: nil))
+
+        // By mouse-up the toolbar's own window can have taken the front position.
+        let release = try NSEvent.syntheticClick(.leftMouseUp, at: .zero, in: terminal)
+        windows.recordMouseDown(in: terminal, appIsActive: true)
+        terminal.makeKeyAndOrderFront(nil)
+        #expect(windows.isInFront("/a", event: release))
+        #expect(!windows.isInFront("/a", event: nil))
+        windows.recordMouseDown(in: terminal, appIsActive: true)
+        #expect(!windows.isInFront("/a", event: release))
+
+        preview.orderOut(nil)
+        button.togglePreview()
+        #expect(preview.isVisible)
+        #expect(windows.window(for: "/a") === preview)
+        windows.recordMouseDown(in: terminal, appIsActive: false)
+        #expect(!windows.isInFront("/a", event: release))
+        button.togglePreview()
+        #expect(windows.window(for: "/a") == nil)
+        #expect(windows.hiddenEntry(for: "/a")?.id == entry.id)
+        button.togglePreview()
+        #expect(windows.selectedEntry(for: "/a")?.id == entry.id)
+    }
+
     @Test("The preview toggle targets the focused pane and honors reassigned worktree ownership.")
     func toolbarTargetsFocusedPreview() throws {
         let history = FilePreviewHistory(), inline = ImagePreviewStore()
