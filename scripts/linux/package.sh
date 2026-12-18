@@ -10,6 +10,8 @@ case "$arch" in x86_64|aarch64) ;; *) echo "Unsupported architecture: $arch" >&2
 cd "$repo"
 build_jobs=${GRAFTTY_LINUX_BUILD_JOBS:-4}
 [[ $build_jobs =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid build job count' >&2; exit 64; }
+build_config=${GRAFTTY_LINUX_BUILD_CONFIG:-release}
+case "$build_config" in debug|release) ;; *) echo 'Invalid build configuration' >&2; exit 64 ;; esac
 # Local builds use the serialized wrapper. CI uses its disposable build tree.
 if [[ ${CI:-} == true ]]; then
     build_command=(swift)
@@ -24,9 +26,12 @@ fi
 # The runner links Tailcat's C archive (a no-op when already prepared).
 scripts/deps prepare ssh
 scripts/deps prepare tailcat
-# SwiftPM takes one --product per build. Share the release graph and job
-# budget without building unrelated library targets or racing the same tree.
-build_command+=(build --jobs "$build_jobs" -c release -Xswiftc -no-toolchain-stdlib-rpath)
+# Match swift test's compiler flags in debug so SwiftPM can reuse its objects.
+# Both executables already link with $ORIGIN/../lib in Package.swift.
+build_command+=(build --jobs "$build_jobs" -c "$build_config")
+if [[ $build_config == release ]]; then
+    build_command+=(-Xswiftc -no-toolchain-stdlib-rpath)
+fi
 "${build_command[@]}" --product graftty-runner
 "${build_command[@]}" --product graftty-cli
 binary_dir=$("${build_command[@]}" --show-bin-path)
@@ -38,6 +43,8 @@ mkdir -p "$bundle/bin" "$bundle/lib" "$bundle/libexec" "$bundle/share"
 install -m 755 "$binary_dir/graftty-runner" "$bundle/libexec/graftty-runner"
 install -m 755 "$binary_dir/graftty-cli" "$bundle/libexec/graftty-cli"
 for resource in "$binary_dir"/*.resources "$binary_dir"/*.bundle; do
+    # The debug directory also contains fixtures built by swift test.
+    case "$resource" in *Tests.resources|*Tests.bundle) continue ;; esac
     [[ ! -d $resource ]] || cp -a "$resource" "$bundle/libexec/"
 done
 if [[ ${CI:-} != true ]]; then
@@ -72,7 +79,7 @@ kit_resources="$bundle/libexec/Graftty_GrafttyKit.resources"
 if [[ -d $kit_resources ]]; then
     for shared in ghostty terminfo; do
         if [[ -d $kit_resources/$shared ]]; then
-            rm -rf -- "$kit_resources/$shared"
+            rm -rf -- "${kit_resources:?}/$shared"
             ln -s "../../share/$shared" "$kit_resources/$shared"
         fi
     done

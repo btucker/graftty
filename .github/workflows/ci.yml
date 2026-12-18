@@ -133,15 +133,15 @@ jobs:
           python3 -B scripts/ci/test_test_plan.py
           python3 -B scripts/ci/test_release_appcast.py
 
-  native-deps:
+  native-deps-check:
     needs: classify
     if: ${{ !cancelled() && needs.classify.outputs.appcast-base == '' }}
-    # Upload from the hosted runner: mini-m1 can pass both native gates but
-    # stall before sending the first artifact chunk.
-    runs-on: macos-26
-    timeout-minutes: 120
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
-      artifact-available: ${{ steps.upload.outcome == 'success' }}
+      key: ${{ steps.inputs.outputs.key }}
+      tag: ${{ steps.inputs.outputs.tag }}
+      cache-hit: ${{ steps.lookup.outputs.cache-hit }}
     steps:
       - uses: actions/checkout@v4
 
@@ -150,88 +150,79 @@ jobs:
         run: scripts/test-deps.sh
 
       - name: Identify native archive inputs
-        id: native-inputs
-        run: |
-          # Git tree IDs cover filenames, modes and patch order as well as contents.
-          key=$( {
-            xcodebuild -version
-            git ls-tree HEAD -- .github/workflows/ci.yml deps scripts/deps scripts/build-tailcat-framework \
-              scripts/zmx scripts/test_zmx_compatibility.py Prototypes/Tailcat/UPSTREAM_COMMIT \
-              Sources/GhosttyKit Sources/GhosttyTerminal appcast.xml
-          } | shasum -a 256 | cut -d ' ' -f 1)
-          echo "key=$key" >> "$GITHUB_OUTPUT"
-
-      - name: Cache verified native archive
-        id: native-cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/native-deps.tar
-          key: native-archive-v1-${{ runner.arch }}-${{ steps.native-inputs.outputs.key }}
-
-      - name: Fetch the previous release's zmx
-        if: steps.native-cache.outputs.cache-hit != 'true'
+        id: inputs
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          tag=$(gh release list --repo btucker/graftty --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
-          test -n "$tag"
-          echo "Checking compatibility with Graftty $tag"
-          gh release download "$tag" --repo btucker/graftty --pattern 'Graftty-*.zip' --output "$RUNNER_TEMP/previous-graftty.zip"
-          unzip -p "$RUNNER_TEMP/previous-graftty.zip" 'Graftty.app/Contents/Helpers/zmx' > "$RUNNER_TEMP/previous-zmx"
-          chmod +x "$RUNNER_TEMP/previous-zmx"
+        run: scripts/ci/build-native-deps.sh inputs
+
+      # Keep the path and cross-OS settings identical on lookup, save and restore.
+      - name: Look up verified native archive
+        id: lookup
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci-cache/native-deps.tar
+          key: ${{ steps.inputs.outputs.key }}
+          enableCrossOsArchive: true
+          lookup-only: true
+
+  native-deps:
+    needs: native-deps-check
+    if: >-
+      !cancelled() && needs.native-deps-check.result == 'success' &&
+      needs.native-deps-check.outputs.cache-hit != 'true'
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the previous release's zmx
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_TAG: ${{ needs.native-deps-check.outputs.tag }}
+        run: scripts/ci/build-native-deps.sh fetch-zmx
 
       - name: Set up Go for Tailcat
-        if: steps.native-cache.outputs.cache-hit != 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: deps/go/VERSION
           cache: false
 
       - name: Build native dependencies
-        if: steps.native-cache.outputs.cache-hit != 'true'
-        run: scripts/deps prepare all --platforms macos,ios
+        run: scripts/ci/build-native-deps.sh build
 
       - name: Run the Ghostty gate for new inputs
-        if: steps.native-cache.outputs.cache-hit != 'true'
         timeout-minutes: 45
-        run: scripts/deps test ghostty
+        run: scripts/ci/build-native-deps.sh test-ghostty
 
       - name: Run the zmx compatibility checks for new inputs
-        if: steps.native-cache.outputs.cache-hit != 'true'
         timeout-minutes: 30
-        run: scripts/zmx/verify.sh --previous "$RUNNER_TEMP/previous-zmx"
+        run: scripts/ci/build-native-deps.sh test-zmx
 
       - name: Package .deps
-        if: steps.native-cache.outputs.cache-hit != 'true'
-        # Dereference the cache links; artifacts drop file modes, tar keeps them.
-        run: tar -chf "$RUNNER_TEMP/native-deps.tar" -C .deps .
+        run: scripts/ci/build-native-deps.sh package
 
-      # The platform jobs can prepare the same pinned inputs locally if the
-      # upload stalls. The build and compatibility checks above must still pass.
-      - name: Upload native dependencies
-        id: upload
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
+      - name: Save verified native archive
+        uses: actions/cache/save@v4
         with:
-          name: native-deps
-          path: ${{ runner.temp }}/native-deps.tar
-          retention-days: 3
-          if-no-files-found: error
+          path: .ci-cache/native-deps.tar
+          key: ${{ needs.native-deps-check.outputs.key }}
+          enableCrossOsArchive: true
 
   macos-build-and-test:
     # Hosted Xcode 27 avoids the single-capacity self-hosted runner queue.
-    needs: [classify, native-deps]
-    # A job skipped because native-deps failed reports as passing to branch
-    # protection, so run anyway and fail this required check explicitly.
+    needs: [classify, native-deps-check, native-deps]
+    # Branch protection treats skipped jobs as passing. Fail explicitly unless
+    # both native gates passed or the lookup found an exact verified hit.
     if: ${{ !cancelled() && needs.classify.outputs.appcast-base == '' }}
     runs-on: xcode-27
     steps:
-      - name: Require native dependencies
-        if: needs.native-deps.result != 'success'
-        env:
-          RESULT: ${{ needs.native-deps.result }}
+      - name: Require verified native dependencies
+        if: >-
+          needs.native-deps-check.result != 'success' ||
+          !(needs.native-deps.result == 'success' ||
+            (needs.native-deps.result == 'skipped' && needs.native-deps-check.outputs.cache-hit == 'true'))
         run: |
-          echo "::error::native-deps did not succeed ($RESULT); libghostty or zmx could not be built or failed the Ghostty gate."
+          echo "::error::Native lookup: ${{ needs.native-deps-check.result }}, build: ${{ needs.native-deps.result }}"
           exit 1
 
       - uses: actions/checkout@v4
@@ -251,8 +242,27 @@ jobs:
         run: scripts/test-swiftpm-shared.sh
 
       - uses: ./.github/actions/native-deps
+        id: native
         with:
-          download: ${{ needs.native-deps.outputs.artifact-available }}
+          cache-key: ${{ needs.native-deps-check.outputs.key }}
+          platforms: ${{ github.ref == 'refs/heads/main' && 'macos,ios' || 'macos' }}
+
+      # xtool-benchmark.yml fetches the artifact from the latest main run.
+      - name: Package locally prepared dependencies for xtool
+        if: github.ref == 'refs/heads/main' && steps.native.outputs.cache-hit != 'true'
+        run: scripts/ci/build-native-deps.sh package
+
+      - name: Publish main native archive for xtool
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-deps
+          path: .ci-cache/native-deps.tar
+          include-hidden-files: true
+          retention-days: 3
+          overwrite: true
+
       - name: Cache SwiftPM dependencies
         uses: actions/cache@v4
         with:
@@ -357,13 +367,15 @@ jobs:
     # Bare-metal self-hosted Mac mini avoids hosted-VM CoreSimulator stalls;
     # keep macos-build-and-test on hosted xcode-27 so iOS does not queue behind
     # Mac, and keep fork PRs on hosted macos-26.
-    needs: native-deps
-    # An ordinary PR skips classify upstream. Check the direct dependency so
-    # that skip does not propagate past a successful native-deps job.
-    if: ${{ !cancelled() && needs.native-deps.result == 'success' }}
+    # ios-build-and-test explicitly fails a skipped shard on ordinary runs.
+    needs: [native-deps-check, native-deps]
+    if: >-
+      !cancelled() && needs.native-deps-check.result == 'success' &&
+      (needs.native-deps.result == 'success' ||
+       (needs.native-deps.result == 'skipped' && needs.native-deps-check.outputs.cache-hit == 'true'))
     runs-on: ${{ github.event.pull_request.head.repo.fork == true && 'macos-26' || fromJSON('["self-hosted","macOS","ARM64"]') }}
-    # Allow extra time to build the native libraries on a cold runner.
-    timeout-minutes: ${{ needs.native-deps.outputs.artifact-available == 'true' && 50 || 120 }}
+    # The cache can be evicted between lookup and restore. Allow a local build.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -386,7 +398,7 @@ jobs:
 
       - uses: ./.github/actions/native-deps
         with:
-          download: ${{ needs.native-deps.outputs.artifact-available }}
+          cache-key: ${{ needs.native-deps-check.outputs.key }}
           platforms: macos,ios
       - name: Install XcodeGen
         run: command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
@@ -482,7 +494,7 @@ jobs:
   # Preserve the original required-check name across both complete runners.
   ios-build-and-test:
     if: ${{ always() }}
-    needs: [classify, ios-test-shards, verify-web]
+    needs: [classify, native-deps-check, native-deps, ios-test-shards, verify-web]
     runs-on: ubuntu-latest
     steps:
       - name: Require successful validation for an appcast-only update
@@ -495,8 +507,10 @@ jobs:
         if: needs.classify.outputs.appcast-base == ''
         env:
           TEST_RESULT: ${{ needs.ios-test-shards.result }}
+          LOOKUP_RESULT: ${{ needs.native-deps-check.result }}
+          NATIVE_RESULT: ${{ needs.native-deps.result }}
         run: |
           if [[ "$TEST_RESULT" != "success" ]]; then
-            echo "::error::iOS build/test matrix result: $TEST_RESULT"
+            echo "::error::iOS build/test matrix: $TEST_RESULT, native lookup: $LOOKUP_RESULT, native build: $NATIVE_RESULT"
             exit 1
           fi
