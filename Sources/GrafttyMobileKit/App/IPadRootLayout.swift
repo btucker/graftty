@@ -14,7 +14,7 @@ public struct IPadRootLayout: View {
 
     @AppStorage(SidebarLayoutPolicy.projectRailSettingKey) private var showsProjectRail = true
     private var projectRailWidth: Double {
-        showsProjectRail ? SidebarLayoutPolicy.railWidth(collapsed: railIsCollapsed, expandedWidth: appState.sidebarNavigation.railExpandedWidth) + 1 : 0
+        showsProjectRail ? SidebarLayoutPolicy.railWidth(collapsed: railIsCollapsed, expandedWidth: appState.sidebarNavigation.railExpandedWidth, isMobile: true) + 1 : 0
     }
 
     @Bindable public var hostStore: HostStore
@@ -95,6 +95,7 @@ public struct IPadRootLayout: View {
                             },
                             navigation: appState.sidebarNavigation,
                             navigationWindowWidth: appState.navigationWindowWidth,
+                            onShowHosts: { showsHosts = true },
                             session: appState.worktreeList
                         )
                     } else {
@@ -102,14 +103,6 @@ public struct IPadRootLayout: View {
                     }
                 }
                 .themedSidebarSurface(appState.theme)
-                // Hosts are managed here. They don't change what the sidebar shows.
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button { showsHosts = true } label: { Image(systemName: "server.rack") }
-                            .accessibilityLabel("Hosts")
-                            .foregroundStyle(appState.theme.foreground)
-                    }
-                }
                 .sheet(isPresented: $showsHosts) {
                     NavigationStack { HostPickerView(store: hostStore) }
                 }

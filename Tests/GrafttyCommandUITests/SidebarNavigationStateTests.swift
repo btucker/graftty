@@ -248,7 +248,7 @@ struct SidebarNavigationStateTests {
     }
 
 
-    @Test("@spec LAYOUT-2.2: When the project rail is collapsed, the application shall retain project icons and attention badges in a 64-point rail and persist the collapse preference independently of recent history.")
+    @Test("@spec LAYOUT-2.2: When the project rail is collapsed, the application shall retain project icons and attention badges in a 64-point Mac rail or a 48-point mobile rail and persist the collapse preference independently of recent history.")
     func collapseAndRenderManyProjects() async throws {
         let suite = "SidebarTests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -261,6 +261,8 @@ struct SidebarNavigationStateTests {
         navigation.railCollapsed = true
         let restored = SidebarNavigationState(prefix: "test", defaults: defaults)
         #expect(restored.railCollapsed)
+        #expect(SidebarLayoutPolicy.railWidth(collapsed: true, expandedWidth: 196, isMobile: true) == 48)
+        #expect(SidebarLayoutPolicy.railWidth(collapsed: true, expandedWidth: 196) == 64)
         #expect(restored.history.entries.isEmpty)
         #if os(macOS)
         for (collapsed, expandedWidth) in [(true, 196.0), (false, 196.0), (false, 128.0)] {

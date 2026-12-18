@@ -16,11 +16,48 @@ import UIKit
 @Suite("@spec IOS-4.8: While a mobile terminal is displayed fullscreen, the application shall extend its background to the screen edges, keep its terminal viewport below top chrome, keep floating controls within the safe area, and reserve the keyboard and its control bar when the keyboard is visible.", .serialized)
 @MainActor
 struct RenderedTerminalViewportTests {
-    @Test("The terminal root stays small enough to construct inside a phone navigation stack")
-    func terminalBodySize() {
-        // A device has about 1 MiB for the main stack. In an unoptimized build
-        // each modifier can require another temporary copy of its input value.
-        #expect(MemoryLayout<SingleSessionView.Body>.size < 16 * 1024)
+    @Test("@spec IOS-4.80: When opening directly into a terminal on iPhone or iPad, the application shall lay out the selected session’s terminal grid on the first presentation in the navigation stack or split view.", arguments: [false, true])
+    func terminalAtLaunch(embedded: Bool) async throws {
+        // The simulator can render the old 32 KiB body even though temporary
+        // copies exhausted the device's main stack. Check before mounting it.
+        try #require(MemoryLayout<SingleSessionView.Body>.size < 16 * 1024)
+
+        let client = SessionClient(sessionName: "viewport", webSocketFactory: { ViewportLegacySocket() })
+        defer { client.stop() }
+        let step = SessionStep(host: Host(label: "Mac", baseURL: URL(string: "https://mac.local")!),
+                               worktreePath: "/repo", sessionName: client.sessionName, title: "Shell")
+        let path = Binding.constant(NavigationPath([step]))
+        let controller = MobileTerminalControllerFactory.make(configText: "font-size = 14")
+        func terminal(_ step: SessionStep) -> SingleSessionView {
+            SingleSessionView(step: step, navigationPath: path, isFullScreen: !embedded,
+                              isEmbeddedPane: embedded, initialClient: client, initialController: controller)
+        }
+
+        // Exercise preference resolution inside the enclosing navigation hierarchy.
+        let sidebarWidth: CGFloat = 260
+        let root: AnyView
+        if embedded {
+            root = AnyView(RegularSplitView(columnVisibility: .constant(.all), minSidebarWidth: sidebarWidth,
+                                            idealSidebarWidth: 320, maxSidebarWidth: 400, isDarkTheme: true) {
+                Color.gray
+            } detail: {
+                terminal(step).modifier(IPadTerminalDetailChrome())
+            })
+        } else {
+            root = AnyView(NavigationStack(path: path) {
+                Color.clear.navigationDestination(for: SessionStep.self) { step in
+                    terminal(step).id(step.paneIdentity)
+                }
+            })
+        }
+        let fixture = makeHostingFixture(content: root, embedded: embedded,
+                                        windowSizeClass: embedded ? .regular : .compact)
+        defer { fixture.window.isHidden = true; fixture.window.rootViewController = nil }
+        let container = try await renderedContainer(in: fixture.host.view)
+        #expect(container.window === fixture.window)
+        if embedded {
+            #expect(container.convert(container.bounds, to: fixture.window).minX >= sidebarWidth)
+        }
     }
 
     @Test("An embedded input request stays below the controls without resizing the mobile terminal")
@@ -556,12 +593,15 @@ struct RenderedTerminalViewportTests {
     }
 
     private func makeHostingFixture(content: AnyView,
-                                    embedded: Bool = false, size: CGSize? = nil) -> (window: UIWindow, host: UIHostingController<AnyView>) {
+                                    embedded: Bool = false, size: CGSize? = nil,
+                                    windowSizeClass: UIUserInterfaceSizeClass = .unspecified) -> (window: UIWindow, host: UIHostingController<AnyView>) {
         let host = UIHostingController(rootView: AnyView(content
             .environment(\.scenePhase, .inactive)
             .environment(\.accessibilityEnabled, true)
             .environment(\.horizontalSizeClass, embedded ? .regular : .compact)))
         let window = UIWindow(frame: CGRect(origin: .zero, size: size ?? CGSize(width: embedded ? 834 : 390, height: 844)))
+        // UISplitViewController uses UIKit traits even when SwiftUI overrides the size class.
+        window.traitOverrides.horizontalSizeClass = windowSizeClass
         window.rootViewController = host
         window.makeKeyAndVisible()
         host.view.layoutIfNeeded()

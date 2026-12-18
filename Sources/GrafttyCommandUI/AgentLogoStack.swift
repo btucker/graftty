@@ -49,7 +49,7 @@ public struct AgentLogo: Identifiable, Equatable, Sendable {
 }
 
 /// @spec LAYOUT-2.254
-/// While a worktree has two or more agents that have not finished, the application shall show one provider logo per such agent beneath its sidebar icon, at most five followed by a count, leave finished agents out, ring a logo in orange while its agent asks for user input and in pulsing blue while it works, and draw a ringed logo above its neighbours with the asking one on top.
+/// While a worktree has two or more agents that have not finished, the application shall show one provider logo per such agent in the sidebar row footer, at most five followed by a count, leave finished agents out, ring a logo in orange while its agent asks for user input and in pulsing blue while it works, and draw a ringed logo above its neighbours with the asking one on top.
 public enum AgentLogoStackModel {
     public static func visible(_ logos: [AgentLogo], limit: Int = 5) -> (shown: [AgentLogo], overflow: Int) {
         let logos = logos.filter { !$0.status.isFinished }

@@ -31,6 +31,18 @@ struct WorktreeQueueSectionTests {
         #expect(list.working.isEmpty)
     }
 
+    @Test("@spec GIT-4.30: When a blocker has a check result, the application shall show it only if it adds information to the condition and replace it with any later check failure without changing the verified time.")
+    func blockerCheckMessage() {
+        var blocker = WorktreeBlocker(reason: "CI is running", interval: 180, now: .now)
+        #expect(blocker.checkMessage == nil)
+        blocker.result = "  CI IS RUNNING "
+        #expect(blocker.checkMessage == nil)
+        blocker.result = "4 jobs passed"
+        #expect(blocker.checkMessage == "4 jobs passed")
+        blocker.failure = "Offline"
+        #expect(blocker.checkMessage == "Check failed · Offline")
+    }
+
     @Test("@spec GIT-4.25: When the user expands Archive below Blocked, the application shall offer overlapping filters for merged requests, open requests, local edits and deleted worktrees.")
     func overlappingFilters() {
         let filters = ArchiveFilter.allCases.filter { $0.includes(pr: .merged, dirty: true, deleted: false) }

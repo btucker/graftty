@@ -1236,15 +1236,17 @@ struct DirectSSHLoopbackTests {
         await server.close()
     }
 
-    @Test("@spec REMOTE-20.11: If direct SSH negotiation fails, then the application shall report the original connection error and retain a failed state until teardown is requested.", .timeLimit(.minutes(1)))
+    @Test("@spec REMOTE-20.11: If direct SSH negotiation fails, then the application shall report the original connection error and retain it in the failed state even when the transport closes before the caller resumes.", .timeLimit(.minutes(1)))
     func negotiationFailureRemainsFailed() async throws {
         let f = Fixture(); defer { f.cleanup() }
         try f.store.add(f.peer(key: f.clientKey))
         let server = f.server()
         let port = try await server.start(host: "127.0.0.1", port: 0)
-        let client = try f.client(fingerprint: RemoteIdentityFingerprint(rawBytes: Data(repeating: 0, count: 32)))
-        await #expect(throws: PinnedHostKeyError.self) { try await client.connect(host: "127.0.0.1", port: port) }
-        if case .failed = await client.state {} else { Issue.record("Negotiation failure became a graceful close") }
+        let pinned = try RemoteIdentityFingerprint(rawBytes: Data(repeating: 0, count: 32))
+        let mismatch = PinnedHostKeyError.hostKeyMismatch(expected: pinned, offered: try f.fingerprint)
+        let client = try f.client(fingerprint: pinned)
+        await #expect(throws: mismatch) { try await client.connect(host: "127.0.0.1", port: port) }
+        #expect(await client.state == .failed(reason: String(describing: mismatch)))
         await client.close(); await server.close()
     }
 

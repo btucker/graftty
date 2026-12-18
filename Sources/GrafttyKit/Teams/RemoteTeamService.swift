@@ -43,7 +43,7 @@ public enum RemoteTeamError: Error, Equatable, CustomStringConvertible {
 /// @spec TEAM-14.1
 /// When a team address names a remote Mac, the application shall preserve its device ID, absolute worktree path, and optional runtime or canonical agent suffix without path-character collisions.
 public struct RemoteTeamAddress: Sendable, Equatable {
-    public static let prefix = "graftty-mac://"
+    public static let prefix = WorktreeReference.remotePrefix
     public let deviceID: RemoteDeviceID
     public let worktreePath: String
     public let suffix: String?
@@ -74,11 +74,7 @@ public struct RemoteTeamAddress: Sendable, Equatable {
     }
 
     public var rawValue: String {
-        let identityCharacters = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-        let pathCharacters = identityCharacters.union(CharacterSet(charactersIn: "/"))
-        let device = deviceID.value.addingPercentEncoding(withAllowedCharacters: identityCharacters)!
-        let path = worktreePath.addingPercentEncoding(withAllowedCharacters: pathCharacters)!
-        return Self.prefix + device + path + (suffix.map { "#" + $0 } ?? "")
+        WorktreeReference.qualifiedAddress(host: deviceID, path: worktreePath) + (suffix.map { "#" + $0 } ?? "")
     }
 
     static func isAbsolutePath(_ path: String) -> Bool {
@@ -111,7 +107,9 @@ public final class RemoteTeamService {
     public func handle(
         _ request: RemoteTeamRequest,
         from deviceID: RemoteDeviceID,
-        repos: [RepoEntry]
+        repos: [RepoEntry],
+        reviews: [String: PRInfo] = [:],
+        branches: [String: RemoteBranchSnapshot] = [:]
     ) -> RemoteTeamResponse {
         do {
             switch request {
@@ -120,7 +118,7 @@ public final class RemoteTeamService {
             case .prepareReconnect:
                 return .error("Reconnect requests must target the viewing Mac's connection")
             case .list:
-                return .members(members(repos: repos))
+                return .members(members(repos: repos, reviews: reviews, branches: branches))
             case .send(let senderWorktree, let senderAgentID, let recipientWorktree, let recipientSuffix, let text, let priority):
                 try receive(
                     senderWorktree: senderWorktree,
@@ -208,11 +206,14 @@ public final class RemoteTeamService {
         return TeamInboxDelivery(recipient: recipient, message: message)
     }
 
-    private func members(repos: [RepoEntry]) -> [TeamListMember] {
+    private func members(repos: [RepoEntry], reviews: [String: PRInfo],
+                         branches: [String: RemoteBranchSnapshot]) -> [TeamListMember] {
         let directory = TeamAgentDirectory(records: agentRecords(), isReachable: agentReachability)
         let agentsByWorktree = Dictionary(grouping: directory.agents, by: \.worktreePath)
         return repos.flatMap { repo in
-            repo.worktrees.map { worktree in
+            let labels = SidebarWorktreeLabel.texts(for: repo.worktrees, inRepoAtPath: repo.path,
+                defaultBranch: branches[repo.path]?.defaultBranch ?? repo.defaultBranchHint)
+            return repo.worktrees.map { worktree in
                 TeamListMember(
                     name: repo.displayName + "/" + WorktreeNameSanitizer.sanitize(worktree.branch),
                     branch: worktree.branch,
@@ -230,7 +231,8 @@ public final class RemoteTeamService {
                         )
                     },
                     projectPath: repo.path,
-                    projectName: repo.displayName
+                    projectName: repo.displayName, worktreeName: labels[worktree.id],
+                    reviewReference: reviews[worktree.path].map { PRBadge(from: $0).referenceText }
                 )
             }
         }

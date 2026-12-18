@@ -6,6 +6,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import GrafttyCommandUI
 import GrafttyKit
+import GrafttyProtocol
 
 /// Drag-payload for reordering worktree rows inside one sidebar repo
 /// section. Kept separate from `TransferablePaneSlotID` so pane moves
@@ -218,11 +219,6 @@ struct WorktreeReorderTarget: ViewModifier {
     private var worktree: WorktreeEntry? {
         appState.repos.first { $0.id == repoID }?.worktrees.first { $0.id == worktreeID }
     }
-    private var canDrag: Bool {
-        guard isEnabled, let repo = appState.repos.first(where: { $0.id == repoID }),
-              let worktree = repo.worktrees.first(where: { $0.id == worktreeID }) else { return false }
-        return Self.canDrag(worktree, in: repo, isEnabled: isEnabled)
-    }
     private var allowsReordering: Bool {
         guard isEnabled, let worktree,
               let repo = appState.repos.first(where: { $0.id == repoID }) else { return false }
@@ -232,7 +228,15 @@ struct WorktreeReorderTarget: ViewModifier {
     private func dragSource(_ content: Content) -> some View {
         // Resolved once per body, not in the geometry closure that every
         // scroll and layout commit re-runs.
-        let payload = canDrag ? TransferableWorktreeMove(repoID: repoID, worktreeID: worktreeID) : nil
+        let repo = appState.repos.first { $0.id == repoID }
+        let entry = repo?.worktrees.first { $0.id == worktreeID }
+        let payload: TransferableWorktreeMove? = if let repo, let entry, Self.canDrag(entry, in: repo, isEnabled: isEnabled) {
+            TransferableWorktreeMove(repoID: repoID, worktreeID: worktreeID)
+        } else { nil }
+        let previewLabel = entry?.customName
+        let reference = entry.flatMap { entry in
+            entry.state.hasOnDiskWorktree ? WorktreeReference(path: entry.path, host: nil) : nil
+        }
         let dragInfo = dragProjectID.map {
             ActiveWorktreeDrag.Info(projectID: $0, rowID: dragRowID ?? worktreeID.uuidString, isPinned: allowsReordering)
         }
@@ -240,6 +244,8 @@ struct WorktreeReorderTarget: ViewModifier {
             GeometryReader { proxy in
                 WorktreeDragSourceOverlay(
                     payload: payload,
+                    reference: reference,
+                    previewLabel: previewLabel,
                     dragInfo: dragInfo,
                     excludedRects: anchors.values.map { proxy[$0] },
                     onClick: onSelect)
@@ -283,9 +289,7 @@ struct WorktreeReorderTarget: ViewModifier {
 }
 
 /// Drop delegate shared by the pinned shelf, pinned tiles, placeholders, and unpin zones.
-/// Uses `.onDrop` with `DropProposal(operation: .move)` because AppKit drag
-/// sessions started by `SidebarRowDragSourceView` advertise `.move` only,
-/// which SwiftUI's `.dropDestination` (`.copy`) rejects on macOS (LAYOUT-2.322).
+/// Explicitly propose a move for sidebar reordering, leaving copy for terminals.
 struct WorktreeMoveDropDelegate: DropDelegate {
     private static let log = Logger(subsystem: "com.graftty.app", category: "sidebar-drag")
     let isEnabled: Bool

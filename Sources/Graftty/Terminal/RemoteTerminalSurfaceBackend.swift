@@ -87,6 +87,7 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
     private var pendingNativeInput: [@MainActor (Bool) -> Void] = []
     private var pendingInputBytes = 0
     @MainActor var isLinuxHost = false
+    @MainActor var hostDeviceID: RemoteDeviceID?
     @MainActor private var supportsFilePaste = false
     private struct ClipboardUpload {
         let id: UUID
