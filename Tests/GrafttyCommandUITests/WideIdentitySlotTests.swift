@@ -7,7 +7,7 @@ import GrafttyProtocol
 
 @MainActor
 struct WideIdentitySlotTests {
-    @Test("@spec LAYOUT-2.241: While a worktree sidebar row is shown on Mac or Mobile, the application shall add six points of top padding above its icon and text.")
+    @Test("@spec LAYOUT-2.241: While a worktree sidebar row is shown on Mac, the application shall add six points of top padding above its icon and text.")
     func rowInsetsIdentityAndTextTogether() throws {
         let row = SidebarWorktreeRowLayout {
             Color.red
@@ -35,7 +35,7 @@ struct WideIdentitySlotTests {
         return try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?.representation(using: .png, properties: [:]))
     }
 
-    @Test("@spec LAYOUT-2.230: While a worktree row is shown, the application shall give its identity a 60 by 40 point slot that a wide drawing fills, start the row's text after that slot, and keep emoji and project icons at most 32 points.")
+    @Test("@spec LAYOUT-2.230: While a Mac worktree row is shown, the application shall give its identity a 60 by 40 point slot that a wide drawing fills, start the row's text after that slot, and keep emoji and project icons at most 32 points.")
     func wideSlotHoldsTheDrawingAndTextFollowsIt() throws {
         let project = SidebarProject(id: "p", repositoryID: "/p", name: "Project")
         let row = SidebarWorktreeRowLayout {

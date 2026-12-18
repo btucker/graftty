@@ -20,7 +20,9 @@ public struct SidebarStatusLine: View {
 
     public let status: SidebarRowStatus
     public let secondary: Color
-    public init(status: SidebarRowStatus, secondary: Color) {
+    private let onCard: Bool
+    public init(status: SidebarRowStatus, secondary: Color, onCard: Bool = false) {
+        self.onCard = onCard
         self.status = status
         self.secondary = secondary
     }
@@ -40,15 +42,21 @@ public struct SidebarStatusLine: View {
         }
     }
 
+    @ViewBuilder
     private func attention(_ text: String, label: String) -> some View {
-        Text(text).font(.caption).lineLimit(2).help(text)
+        let message = Text(text).font(.caption).lineLimit(2).help(text)
             .accessibilityLabel(label)
             .foregroundStyle(SidebarAttentionStyle.text(isDark: colorScheme == .dark))
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(SidebarAttentionStyle.tint(isDark: colorScheme == .dark),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .padding(.top, 2)
+        if onCard {
+            message.frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            message
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(SidebarAttentionStyle.tint(isDark: colorScheme == .dark),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.top, 2)
+        }
     }
 
     private func line(_ text: String) -> some View {

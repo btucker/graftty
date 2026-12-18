@@ -10,6 +10,65 @@ import UIKit
 @Suite("Mobile worktree reports")
 @MainActor
 struct MobileAttentionPaneTests {
+    @Test("@spec IOS-13.38: While a mobile worktree needs attention, the application shall place large artwork at the trailing edge of an icon-tinted card and keep the name and summary on the leading side.", arguments: [true, false])
+    func attentionArtworkTrailsTheText(sidebar: Bool) throws {
+        let bounds = try drawingBounds(attention: true, sidebar: sidebar)
+        #expect(bounds.minX > 180)
+        #expect(bounds.width >= 90)
+        #expect(bounds.height >= 65)
+    }
+
+    @Test("@spec IOS-13.39: While a mobile worktree appears in Recent, the application shall show its drawing at full opacity to the left of its name, sized to 42 by 28 points in the iPad sidebar and 46 by 31 points in the phone list.", arguments: [true, false])
+    func recentArtworkIsCompactAndOpaque(sidebar: Bool) throws {
+        let bounds = try drawingBounds(attention: false, sidebar: sidebar)
+        #expect(bounds.minX < 16)
+        #expect(abs(bounds.width - (sidebar ? 42 : 46)) <= 1)
+        #expect(abs(bounds.height - (sidebar ? 28 : 31)) <= 1)
+    }
+
+    @Test("In the narrowest split the drawing leaves two thirds of the card for text")
+    func narrowSplitReservesSpaceForText() throws {
+        let bounds = try drawingBounds(attention: true, sidebar: true, width: 210)
+        #expect(bounds.minX >= 140)
+        #expect(bounds.width >= 60)
+    }
+
+    // A saturated marker distinguishes the drawing from its translucent wash.
+    private func drawingBounds(attention: Bool, sidebar: Bool, width: CGFloat = 320) throws -> CGRect {
+        let marker = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 64)).pngData { ctx in
+            UIColor.magenta.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 96, height: 64))
+        }
+        var metadata = SidebarWorktreeMetadata(id: "demo", projectID: "project",
+            unseenAgentStop: attention ? worktree().sidebar?.unseenAgentStop : nil)
+        metadata.drawingRevision = "magenta"
+        let row = WorktreePanes(path: "/demo", displayName: "demo", repoDisplayName: "App",
+            displayBranch: "demo", state: .running, isMainCheckout: false, prBadge: nil, stats: nil,
+            attentionText: nil, layout: nil, sidebar: metadata)
+        let renderer = ImageRenderer(content: WorktreeBlock(worktree: row, projectIconData: marker,
+            theme: nil, isActive: false, isOpening: false, isSidebar: sidebar,
+            context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {})
+            .frame(width: width).background(.black).environment(\.colorScheme, .dark))
+        renderer.scale = 1
+        let image = try #require(renderer.cgImage)
+        let pixels = try #require(CGContext(data: nil, width: image.width, height: image.height,
+            bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        pixels.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let bytes = try #require(pixels.data).assumingMemoryBound(to: UInt8.self)
+        var bounds = CGRect.null
+        for y in 0..<image.height {
+            for x in 0..<image.width {
+                let i = y * pixels.bytesPerRow + x * 4
+                if bytes[i] > 240 && bytes[i + 1] < 15 && bytes[i + 2] > 240 {
+                    bounds = bounds.union(CGRect(x: x, y: y, width: 1, height: 1))
+                }
+            }
+        }
+        try #require(!bounds.isNull)
+        return bounds
+    }
+
     /// Pins mobile's per-platform parameters to the shared sidebar row views
     /// (the Mac's are pinned in PaneTitleRowPortsTests).
     @Test("Mobile divergence ahead colour is the 45% sidebar secondary text, or system secondary without a theme")
@@ -18,7 +77,7 @@ struct MobileAttentionPaneTests {
         #expect(DivergenceGutter.aheadColor(nil) == .secondary)
     }
 
-    @Test("@spec IOS-13.11: While a worktree is open on mobile, the application shall show how far it is ahead of and behind its base there, rather than on its list row.")
+    @Test("@spec IOS-13.11: While a worktree is open on mobile, the application shall show how far it is ahead of and behind its base in the workspace.")
     func openWorktreeCarriesDivergence() {
         func worktree(_ stats: WorktreeWireStats?) -> WorktreePanes {
             WorktreePanes(path: "/w", displayName: "w", repoDisplayName: "r", displayBranch: "w", state: .running, isMainCheckout: false,
@@ -96,7 +155,7 @@ struct MobileAttentionPaneTests {
                 attentionText: nil, layout: nil)
             let hosted = UIHostingController(rootView: WorktreeBlock(worktree: row,
                 theme: nil, isActive: false, isOpening: false,
-                projectColumn: true, context: SidebarWorktreeContext(worktree: row),
+                context: SidebarWorktreeContext(worktree: row),
                 onSelect: {}, onReport: {}))
             return hosted.sizeThatFits(in: CGSize(width: width, height: 600))
         }
@@ -155,7 +214,7 @@ struct MobileAttentionPaneTests {
             stats: nil, attentionText: nil, layout: nil)
         func height(onRemove: (() -> Void)?) -> CGFloat {
             UIHostingController(rootView: WorktreeBlock(worktree: row, theme: nil, isActive: false, isOpening: false,
-                projectColumn: true, context: SidebarWorktreeContext(worktree: row), onSelect: {}, eyebrow: "graftty",
+                context: SidebarWorktreeContext(worktree: row), onSelect: {}, eyebrow: "graftty",
                 onReport: {}, onRemove: onRemove)).sizeThatFits(in: CGSize(width: 390, height: 600)).height
         }
         #expect(height(onRemove: {}) == height(onRemove: nil))
@@ -170,7 +229,7 @@ struct MobileAttentionPaneTests {
             stats: nil, attentionText: nil, layout: nil)
         let width = 390
         let renderer = ImageRenderer(content: WorktreeBlock(worktree: row, theme: nil, isActive: false, isOpening: false,
-            projectColumn: true, context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {}, onRemove: {})
+            context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {}, onRemove: {})
             .frame(width: CGFloat(width)).background(Color.white).environment(\.colorScheme, .light))
         renderer.scale = 1
         let image = try #require(renderer.cgImage)
@@ -194,7 +253,7 @@ struct MobileAttentionPaneTests {
             prBadge: nil, stats: nil, attentionText: nil, layout: nil)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
         window.rootViewController = UIHostingController(rootView: WorktreeBlock(worktree: row, theme: nil, isActive: false, isOpening: false,
-            projectColumn: true, context: SidebarWorktreeContext(worktree: row), onSelect: {}, eyebrow: "selkie · mini", onReport: {})
+            context: SidebarWorktreeContext(worktree: row), onSelect: {}, eyebrow: "selkie · mini", onReport: {})
             .frame(width: 320).accessibilityElement(children: .contain).environment(\.accessibilityEnabled, true))
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }

@@ -34,7 +34,7 @@ struct WorktreeListContentTests {
         var railScrollView: UIScrollView?
         func findRail(in view: UIView) -> UIScrollView? {
             if let scroll = view as? UIScrollView,
-               scroll.bounds.width == (collapsed ? 64 : 196) { return scroll }
+               scroll.bounds.width == (collapsed ? 48 : 196) { return scroll }
             return view.subviews.lazy.compactMap { findRail(in: $0) }.first
         }
         // Loading and SwiftUI mounting are asynchronous. Wait for the rail,
@@ -636,7 +636,7 @@ struct WorktreeListContentTests {
         #expect(navigation.query == "first")
     }
 
-    @Test("@spec IOS-13.13: While a mobile worktree list is shown, the application shall offer Edit from a More menu, replace that menu with Done while editing, and reveal search when the list is pulled down.", .timeLimit(.minutes(1)))
+    @Test("@spec IOS-13.13: While a mobile worktree list is shown, the application shall offer Edit from a More menu, replace that menu with Done while editing, and provide pull-down search in the combined list and a compact search button in the project toolbar on iOS 26 or later.", .timeLimit(.minutes(1)))
     func listOffersMoreAndSearch() async throws {
         let suite = "worktree-list-options-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))

@@ -11,8 +11,8 @@ public enum SidebarLayoutPolicy {
         width.isFinite ? min(280, max(128, width)) : 196
     }
 
-    public static func railWidth(collapsed: Bool, expandedWidth: Double) -> Double {
-        collapsed ? 64 : clampedRailWidth(expandedWidth)
+    public static func railWidth(collapsed: Bool, expandedWidth: Double, isMobile: Bool = false) -> Double {
+        collapsed ? (isMobile ? 48 : 64) : clampedRailWidth(expandedWidth)
     }
 
     public static func resizedRail(proposedWidth: Double, expandedWidth: Double) -> (collapsed: Bool, expandedWidth: Double) {

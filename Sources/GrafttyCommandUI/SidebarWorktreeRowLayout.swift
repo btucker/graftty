@@ -1,13 +1,11 @@
 import GrafttyProtocol
 import SwiftUI
 
-/// The shape of a worktree row on every platform: its identity beside the name
-/// and status line, so both lines start at the same edge. Each platform supplies
-/// the interactive parts.
+/// The Mac sidebar and pending mobile creations put the identity beside
+/// the name and status line so both lines start at the same edge.
 public struct SidebarWorktreeRowLayout<Identity: View, Content: View>: View {
     /// @spec LAYOUT-2.230
-    /// A row's identity slot is wide so a worktree's drawing (drawn 3:2) can
-    /// fill it; text starts after the slot and never runs over the drawing.
+    /// While a Mac worktree row is shown, the application shall give its identity a 60 by 40 point slot that a wide drawing fills, start the row's text after that slot, and keep emoji and project icons at most 32 points.
     public static var identityWidth: CGFloat { 60 }
     public static var identityHeight: CGFloat { 40 }
 

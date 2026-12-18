@@ -29,8 +29,7 @@ public enum SidebarRowStatus: Equatable, Sendable {
     }
 
     /// @spec LAYOUT-2.211
-    /// How strongly to draw the row's identity. Emoji wash out faster against
-    /// a light background, so light schemes fade a little less.
+    /// While a Mac worktree row shows its identity, the application shall draw it at full strength while the worktree waits for the user, including a finished turn the user has not opened, or works, and fade it otherwise.
     public func identityOpacity(isDark: Bool) -> Double {
         switch self {
         case .question, .notification, .working: return 1
