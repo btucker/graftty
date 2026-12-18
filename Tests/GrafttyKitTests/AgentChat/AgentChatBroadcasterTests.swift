@@ -38,6 +38,46 @@ struct AgentChatBroadcasterTests {
         #expect(events == [.requestResolved(id: "r"), .ended(reason: "done")])
     }
 
+    @Test func requestsOnlyTakesPrecedenceOverConversationFeatures() {
+        var broadcaster = AgentChatBroadcaster(binding: binding)
+        broadcaster.emit(.item(item(1)))
+        broadcaster.enqueue(submissionID: "next", text: "Later")
+        let (chat, _) = broadcaster.subscribe(features: .fullChat)
+        #expect(chat.items == [item(1)])
+        #expect(chat.queuedMessages?.map(\.id) == ["next"])
+        let (card, _) = broadcaster.subscribe(features: [.fullChat, .requestsOnly])
+        #expect(card.items.isEmpty)
+        #expect(card.queuedMessages == nil)
+    }
+
+    @Test func pairedRequestCardKeepsItsFiltersAndRevocationOnResume() async {
+        var feed = AgentChatBroadcaster(binding: binding)
+        let group = UUID()
+        let features: AgentChatFeatures = [.fullChat, .requestsOnly]
+        let (card, initial) = feed.subscribe(features: features, group: group)
+        #expect(card.sessionToken == group.uuidString)
+        #expect(card.supportsImages == nil)
+        #expect(card.supportsDocuments == nil)
+        feed.emit(.terminalDraft("private draft"))
+        feed.enqueue(submissionID: "q", text: "Follow up")
+        let cursor = AgentChatResumeCursor(binding: binding, sinceSequence: card.sequence, sessionToken: card.sessionToken)
+        guard case .resumed(_, _, let missed, let resumed, let token) =
+            feed.subscribe(features: features, resume: cursor, group: group) else {
+            Issue.record("Expected the paired card to resume")
+            return
+        }
+        #expect(token == card.sessionToken)
+        #expect(missed.isEmpty)
+        #expect(!feed.hasDraftSubscribers)
+        feed.disconnect(group: group, reason: "Sharing disabled")
+        feed.finish(reason: "Session ended")
+        for stream in [initial, resumed] {
+            var events: [AgentChatEvent] = []
+            for await update in stream { events.append(update.event) }
+            #expect(events == [.ended(reason: "Sharing disabled")])
+        }
+    }
+
     @Test func terminalDraftWithheldFromLegacySubscriber() async {
         var broadcaster = AgentChatBroadcaster(binding: binding)
         broadcaster.emit(.terminalDraft("typed"))
@@ -59,6 +99,27 @@ struct AgentChatBroadcasterTests {
         #expect(modernEvents.first == .terminalDraft("more"))
     }
 
+    @Test("@spec AGENT-6.281: When a viewer without the midTurnSteering feature attaches to Agent Chat, the application shall omit queued messages from snapshots and skip queued-message update events.")
+    func queueIsOnlyVisibleToNegotiatedViewers() async {
+        var feed = AgentChatBroadcaster(binding: binding)
+        feed.enqueue(submissionID: "q", text: "Follow up")
+        let (legacy, legacyUpdates) = feed.subscribe(features: .terminalDraft)
+        let (modern, modernUpdates) = feed.subscribe(features: .midTurnSteering)
+        #expect(legacy.queuedMessages == nil)
+        #expect(modern.queuedMessages?.map(\.text) == ["Follow up"])
+        let edited = feed.editQueued(submissionID: "q", text: "Edited")
+        #expect(edited)
+        feed.finish(reason: "done")
+        var legacyIterator = legacyUpdates.makeAsyncIterator()
+        var modernIterator = modernUpdates.makeAsyncIterator()
+        #expect(await legacyIterator.next()?.event == .ended(reason: "done"))
+        if case .queuedMessages(let queue) = await modernIterator.next()?.event {
+            #expect(queue.map(\.text) == ["Edited"])
+        } else {
+            Issue.record("Missing queue update")
+        }
+    }
+
     @Test func finishEndsEveryStream() async {
         var broadcaster = AgentChatBroadcaster(binding: binding)
         let (_, first) = broadcaster.subscribe(features: [])
@@ -72,6 +133,33 @@ struct AgentChatBroadcasterTests {
         }
         #expect(endings == ["The agent exited.", "The agent exited."])
         #expect(broadcaster.snapshot.endedReason == "The agent exited.")
+    }
+
+    @Test func deltaResumeFiltersQueuedEditsAndAdvancesBothViewers() {
+        var feed = AgentChatBroadcaster(binding: binding)
+        feed.enqueue(submissionID: "q", text: "Follow up")
+        let (modern, _) = feed.subscribe(features: .midTurnSteering)
+        let (legacy, _) = feed.subscribe(features: [])
+        let edited = feed.editQueued(submissionID: "q", text: "Edited")
+        #expect(edited)
+
+        let viewers: [(AgentChatSnapshot, AgentChatFeatures)] = [(modern, .midTurnSteering), (legacy, [])]
+        for (base, features) in viewers {
+            let cursor = AgentChatResumeCursor(
+                binding: binding, sinceSequence: base.sequence, sessionToken: base.sessionToken
+            )
+            guard case .resumed(_, let sequence, let missed, _, _) =
+                feed.subscribe(features: features, resume: cursor) else {
+                Issue.record("Expected to replay the queue edit")
+                continue
+            }
+            let current = feed.subscribe(features: features).0
+            var transcript = AgentChatTranscript(snapshot: base)
+            for update in missed { transcript.apply(update) }
+            transcript.advanceSequence(to: sequence)
+            #expect(transcript.snapshot == current)
+            #expect(missed.count == (features.contains(.midTurnSteering) ? 1 : 0))
+        }
     }
 
     @Test func aViewerAttachingAfterTheEndGetsAFinishedStream() async {

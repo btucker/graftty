@@ -978,7 +978,7 @@ final class RemoteMacsModel: ObservableObject {
     }
 
     func agentChatConnection(
-        identity: RemoteMacIdentity, worktreePath: String, agentID: String, features: AgentChatFeatures = .terminalDraft
+        identity: RemoteMacIdentity, worktreePath: String, agentID: String, features: AgentChatFeatures = .fullChat
     ) -> AgentChatConnection {
         connectionRegistry.agentChatConnection(identity: identity, worktreePath: worktreePath, agentID: agentID, features: features)
     }

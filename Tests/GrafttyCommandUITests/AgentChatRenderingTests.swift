@@ -1,12 +1,57 @@
 #if os(macOS)
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import Testing
 import GrafttyProtocol
 @testable import GrafttyCommandUI
 
 @MainActor
 struct AgentChatRenderingTests {
+    @Test func nativeEditorPastesImageBytesAndFallsBackForText() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let view = AgentChatPasteTextView.Editor()
+        var received: [NSItemProvider] = []
+        view.pasteImages = { received = $0 }
+        pasteboard.setData(Data([1, 2, 3]), forType: .png)
+        #expect(view.readSelection(from: pasteboard))
+        #expect(received.count == 1)
+        #expect(view.string.isEmpty)
+        pasteboard.clearContents()
+        pasteboard.setString("plain text", forType: .string)
+        #expect(view.readSelection(from: pasteboard))
+        #expect(view.string == "plain text")
+    }
+
+    @Test func editorPastesFinderFilesAndPDFDataWithoutEatingOrdinaryText() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let view = AgentChatPasteTextView.Editor()
+        var received: [NSItemProvider] = []
+        view.pasteImages = { received = $0 }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Report \(UUID()).txt")
+        let data = Data("Notes".utf8)
+        try data.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        pasteboard.writeObjects([url as NSURL])
+        #expect(view.readSelection(from: pasteboard))
+        let provider = try #require(received.first)
+        let type = try #require(provider.chatDocumentType)
+        let file = await WorktreePromptImages<EmptyView>.document(from: provider, type: type)
+        #expect(file == .init(name: url.lastPathComponent, data: data))
+        pasteboard.clearContents()
+        let pdf = Data("%PDF-1.5".utf8)
+        pasteboard.setData(pdf, forType: .pdf)
+        #expect(view.readSelection(from: pasteboard))
+        let other = try #require(received.first)
+        #expect(other.chatDocumentType == .pdf)
+        let loaded = await WorktreePromptImages<EmptyView>.document(from: other, type: .pdf)
+        #expect(loaded?.data == pdf)
+        #expect(view.string.isEmpty)
+        #expect(NSItemProvider(object: "Hello" as NSString).chatDocumentType == nil)
+    }
+
     @Test("@spec AGENT-6.200: When a viewer opens agent Chat, the application shall render the conversation with the viewer's Ghostty background and foreground and use its readable ANSI blue for links.")
     func conversationFitsWideAndNarrowPanes() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("graftty-agent-chat-renders")
@@ -21,7 +66,9 @@ struct AgentChatRenderingTests {
             for theme in themes {
                 let model = AgentChatModel()
                 let (updates, continuation) = AsyncStream<AgentChatUpdate>.makeStream()
-                let snapshot = Self.snapshot
+                var fixture = Self.snapshot
+                fixture.supportsImages = true
+                let snapshot = fixture
                 let connection = AgentChatConnection(open: { .attached(snapshot, updates) },
                     submit: { _ in .accepted }, answer: { _, _, _ in true })
                 let view = AgentChatView(model: model, tabID: "preview", agentName: "Codex",
@@ -45,7 +92,7 @@ struct AgentChatRenderingTests {
                 // Exercise both supported scroller styles without changing the user's preferences.
                 for scroll in scrollViews { scroll.scrollerStyle = theme.isDark ? .legacy : .overlay }
                 host.layoutSubtreeIfNeeded()
-                let editor = try #require(views.compactMap { $0 as? NSTextView }.first { $0.isEditable }?.enclosingScrollView)
+                let editor = try #require(views.compactMap { $0 as? AgentChatPasteTextView.Editor }.first?.enclosingScrollView)
                 let editorFrame = editor.convert(editor.bounds, to: host)
                 let column = min(width - 40, 760)
                 // The single-row composer places the `/` and Send controls inline beside the editor.
@@ -89,6 +136,16 @@ struct AgentChatRenderingTests {
         }
     }
 
+    private func waitForLayout(in host: NSView, _ stage: String, _ ready: () -> Bool) async throws {
+        // Allow SwiftUI to lay out selectable text and update accessibility after a model change.
+        for _ in 0..<120 {
+            try await Task.sleep(for: .milliseconds(30))
+            host.layoutSubtreeIfNeeded()
+            if ready() { return }
+        }
+        try #require(ready(), "Timed out waiting for \(stage)")
+    }
+
     private struct QuestionList: View {
         let model: AgentChatModel
         var body: some View {
@@ -128,31 +185,21 @@ struct AgentChatRenderingTests {
         window.contentView = host
         window.orderFront(nil)
         defer { continuation.finish(); window.close() }
-        func waitForLayout(_ stage: String, _ ready: () -> Bool) async throws {
-            // An accessibility press can update the model synchronously. Give
-            // SwiftUI a render pass to enable Send before the next press.
-            for _ in 0..<120 {
-                try await Task.sleep(for: .milliseconds(30))
-                host.layoutSubtreeIfNeeded()
-                if ready() { return }
-            }
-            try #require(ready(), "Timed out waiting for \(stage)")
-        }
         let form = store.form(for: request, in: snapshot)
-        try await waitForLayout("the prompt") { accessibilityContainsText(question.text, in: host) }
+        try await waitForLayout(in: host, "the prompt") { accessibilityContainsText(question.text, in: host) }
         #expect(!accessibilityContainsText("Approve", in: host))
         #expect(accessibilityContainsText("Other", in: host))
         // Seed the shared draft as if it were typed in the agent card.
         // Avoid mutating the model underneath an active AppKit field editor.
         form.edit("After lunch", for: question)
-        try await waitForLayout("the written reply") { accessibilityContainsText("After lunch", in: host) }
+        try await waitForLayout(in: host, "the written reply") { accessibilityContainsText("After lunch", in: host) }
         try #require(accessibilityPress("agent.chat.mode.option.Morning", in: host))
-        try await waitForLayout("the selection") { form.decision == .answers(["mode": ["Morning"]]) }
+        try await waitForLayout(in: host, "the selection") { form.decision == .answers(["mode": ["Morning"]]) }
         #expect(form.state == .idle)
         #expect(accessibilityPress("agent.chat.questions.send", in: host))
-        try await waitForLayout("the provider reply") { form.state == .sent }
+        try await waitForLayout(in: host, "the provider reply") { form.state == .sent }
         continuation.yield(.init(sequence: 1, event: .requestResolved(id: request.id)))
-        try await waitForLayout("the host to resolve the prompt") {
+        try await waitForLayout(in: host, "the host to resolve the prompt") {
             model.snapshot?.requests.isEmpty == true && !accessibilityContainsText(question.text, in: host)
         }
     }
@@ -228,6 +275,25 @@ struct AgentChatRenderingTests {
             }
             #expect(readablePixels >= 20, "Expected readable glyphs against \(theme.backgroundRGB)")
         }
+    }
+
+    @Test("@spec AGENT-6.291: When the user expands command or tool output inside Agent Chat, the application shall cap the inline output height and provide copy and full-output inspection controls so long output does not expand the transcript unboundedly.")
+    func longOutputShowsTheTailAndKeepsFullInspectionControls() async throws {
+        let output = (1...200).map { "Output line \($0)" }.joined(separator: "\n")
+        let view = AgentChatOutputView(text: output)
+        let host = NSHostingView(rootView: view.frame(width: 350).fixedSize(horizontal: false, vertical: true)
+            .environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        try await waitForLayout(in: host, "the last line of output") {
+            accessibilityContainsText("Output line 200", in: host)
+        }
+        #expect(host.fittingSize.height <= 200)
+        #expect(accessibilityContainsText("Full output", in: host))
+        #expect(accessibilityContainsText("Copy", in: host))
     }
 
     @Test("@spec AGENT-6.198: When the user expands work details and command output in agent Chat, the application shall reveal the retained activity and output while keeping the conversation within the pane width.")

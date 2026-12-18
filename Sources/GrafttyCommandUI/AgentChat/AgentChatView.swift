@@ -5,6 +5,7 @@ import GrafttyProtocol
 /// the provider is waiting on, and this viewer's draft, in the terminal theme.
 public struct AgentChatView: View {
     @Bindable private var model: AgentChatModel
+    private let worktreePath: String?
     private let tabID: String
     private let theme: GhosttyThemeColors
     private let agentName: String
@@ -13,24 +14,21 @@ public struct AgentChatView: View {
     private let attentionContext: SidebarWorktreeContext?
     private let session: String?
     private let showTerminal: (() -> Void)?
-    @FocusState private var composerFocused: Bool
-    @State private var highlighted = 0
-    /// The draft for which the user dismissed the menu with Escape.
-    @State private var dismissedDraft: String?
     /// Counts the viewer's requests to attach again after a failure.
     @State private var attempt = 0
-
-    private struct FocusTrigger: Equatable {
-        let tabID: String
-        let loaded: Bool
-        let isPaneFocused: Bool
-    }
+    #if os(iOS)
+    @Environment(\.scenePhase) private var scenePhase
+    private var suspended: Bool { scenePhase == .background }
+    #else
+    private var suspended: Bool { false }
+    #endif
 
     public init(
         model: AgentChatModel, tabID: String, agentName: String, connection: AgentChatConnection,
-        theme: GhosttyThemeColors, isPaneFocused: Bool = true,
+        theme: GhosttyThemeColors, worktreePath: String? = nil, isPaneFocused: Bool = true,
         attentionContext: SidebarWorktreeContext? = nil, session: String? = nil, showTerminal: (() -> Void)?
     ) {
+        self.worktreePath = worktreePath
         self.model = model
         self.tabID = tabID
         self.agentName = agentName
@@ -44,51 +42,28 @@ public struct AgentChatView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            if let reason = model.unavailable {
+            if let reason = model.unavailable, model.snapshot == nil {
                 unavailable(reason)
-            } else if let snapshot = model.snapshot {
-                let ask = attentionContext?.chatAsk(session: session, snapshot: snapshot)
-                let hasQuestions = ask != nil || snapshot.requests.contains { $0.questions != nil }
+            } else if let snapshot = model.snapshot, let presentation = model.presentation(worktreePath: worktreePath) {
                 let expanded = model.isDraftExpanded && snapshot.endedReason == nil
-                if expanded { lastReply(snapshot) } else { transcript(snapshot) }
-                if hasQuestions || (showTerminal == nil && !snapshot.requests.isEmpty) {
-                    ScrollView {
-                        VStack(spacing: 12) {
-                            if let ask {
-                                WorktreeContextAsk(context: ask, secondary: theme.chatDisclosureForeground,
-                                                   files: ask.questionFiles)
-                                    .padding(14)
-                            }
-                            ForEach(snapshot.requests) { request in
-                                if request.questions != nil {
-                                    AgentChatQuestionsView(model: model, snapshot: snapshot, request: request)
-                                        .padding(14)
-                                } else {
-                                    requestCard(request)
-                                }
-                            }
-                        }
-                        .frame(maxWidth: 760)
-                        .background(AgentStatusDot.asking.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-                        .padding(.horizontal, Self.composerHorizontalPadding).padding(.bottom, 8)
-                    }
-                    .scrollDismissesKeyboard(.interactively)
-                    .frame(maxHeight: 440)
-                } else {
-                    ForEach(snapshot.requests) { request in requestCard(request) }
-                    if snapshot.requests.isEmpty, snapshot.turnState == .waitingOnRequest, snapshot.endedReason == nil {
-                        // Asked before Chat attached, so only the terminal has it.
-                        requestCard(AgentChatPendingRequest(
-                            id: "unlisted", kind: .other, summary: title(for: .other), canAnswerInChat: false
-                        ))
-                    }
+                if expanded { lastReply(snapshot) } else { transcript(snapshot, presentation) }
+                if model.isReconnecting {
+                    ProgressView("Reconnecting…").controlSize(.small).font(.caption).padding(6)
+                } else if let reason = model.unavailable {
+                    HStack {
+                        Text(reason).foregroundStyle(.secondary)
+                        Button("Try Again") { attempt += 1 }
+                        if let showTerminal { Button("Show Terminal", action: showTerminal) }
+                    }.font(.callout).padding(8)
                 }
+                pendingRequests(snapshot)
+                    .disabled(model.isReconnecting || model.unavailable != nil)
                 if let ended = snapshot.endedReason {
                     Text(ended).font(.callout).foregroundStyle(.secondary).padding(12)
-                } else if expanded {
-                    draftCard
                 } else {
-                    composer
+                    AgentChatComposerView(model: model, tabID: tabID, agentName: agentName,
+                                          theme: theme, isPaneFocused: isPaneFocused, snapshot: snapshot,
+                                          liveLabel: presentation.rows.last?.liveLabel(in: snapshot))
                 }
             } else {
                 ProgressView("Loading conversation…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -98,22 +73,9 @@ public struct AgentChatView: View {
         .tint(theme.chatTint)
         .background(theme.background)
         .environment(\.colorScheme, theme.isDark ? .dark : .light)
-        .task(id: "\(tabID)/\(attempt)") {
+        .task(id: "\(tabID)/\(attempt)/\(suspended)") {
+            guard !suspended else { return }
             await model.run(connection)
-        }
-        .onChange(
-            of: FocusTrigger(tabID: tabID, loaded: model.snapshot != nil, isPaneFocused: isPaneFocused),
-            initial: true
-        ) { _, trigger in
-            guard trigger.isPaneFocused, trigger.loaded,
-                  !model.isBrowsingCommands, model.snapshot?.endedReason == nil else { return }
-            // Defer so the TextEditor inserted by the snapshot swap is mounted before focus moves.
-            Task { composerFocused = true }
-        }
-        .onChange(of: model.isDraftExpanded) { _, _ in
-            // Expanding swaps in another editor. Focus it once it is on
-            // screen, so the keyboard stays up.
-            Task { composerFocused = true }
         }
     }
 
@@ -129,20 +91,57 @@ public struct AgentChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    @ViewBuilder private func transcript(_ snapshot: AgentChatSnapshot) -> some View {
+    @ViewBuilder private func transcript(_ snapshot: AgentChatSnapshot, _ presentation: AgentChatPresentation.Transcript) -> some View {
         if #available(macOS 15, iOS 18, *) {
-            AgentChatModernScrollView(snapshot: snapshot, theme: theme)
+            AgentChatModernScrollView(snapshot: snapshot, presentation: presentation, markdown: model.markdown, theme: theme)
                 .id(tabID)
         } else {
             ScrollView {
                 AgentChatTranscriptView(
-                    snapshot: snapshot,
+                    snapshot: snapshot, presentation: presentation, markdown: model.markdown,
                     disclosureForeground: theme.chatDisclosureForeground
                 )
             }
             .defaultScrollAnchor(.bottom)
             .clipped()
             .id(tabID)
+        }
+    }
+
+    @ViewBuilder private func pendingRequests(_ snapshot: AgentChatSnapshot) -> some View {
+        let ask = attentionContext?.chatAsk(session: session, snapshot: snapshot)
+        let hasQuestions = ask != nil || snapshot.requests.contains { $0.questions != nil }
+        if hasQuestions || (showTerminal == nil && !snapshot.requests.isEmpty) {
+            ScrollView {
+                VStack(spacing: 12) {
+                    if let ask {
+                        WorktreeContextAsk(context: ask, secondary: theme.chatDisclosureForeground,
+                                           files: ask.questionFiles)
+                            .padding(14)
+                    }
+                    ForEach(snapshot.requests) { request in
+                        if request.questions != nil {
+                            AgentChatQuestionsView(model: model, snapshot: snapshot, request: request)
+                                .padding(14)
+                        } else {
+                            requestCard(request)
+                        }
+                    }
+                }
+                .frame(maxWidth: 760)
+                .background(AgentStatusDot.asking.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, AgentChatComposerView.composerHorizontalPadding).padding(.bottom, 8)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .frame(maxHeight: 440)
+        } else {
+            ForEach(snapshot.requests) { request in requestCard(request) }
+            if showTerminal != nil, snapshot.requests.isEmpty, snapshot.turnState == .waitingOnRequest, snapshot.endedReason == nil {
+                // Asked before Chat attached, so only the terminal has it.
+                requestCard(AgentChatPendingRequest(
+                    id: "unlisted", kind: .other, summary: title(for: .other), canAnswerInChat: false
+                ))
+            }
         }
     }
 
@@ -258,13 +257,84 @@ public struct AgentChatView: View {
         Task { await model.answer(request, decision) }
     }
 
+    /// The agent's latest reply, kept in view above an expanded draft.
+    @ViewBuilder private func lastReply(_ snapshot: AgentChatSnapshot) -> some View {
+        if let reply = snapshot.items.last(where: { $0.kind == .agent }) {
+            Button { model.isDraftExpanded = false } label: {
+                HStack(spacing: 6) {
+                    Text(agentName).font(.caption.weight(.semibold))
+                    Text(reply.text.replacingOccurrences(of: "\n", with: " ")).font(.caption).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.up").font(.caption2)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Show conversation")
+        }
+    }
+
+    #if os(macOS)
+    private static let approvalButtonMinHeight: CGFloat = 30
+    #else
+    private static let approvalButtonMinHeight: CGFloat = 44
+    #endif
+}
+
+private struct AgentChatComposerView: View {
+    @Bindable var model: AgentChatModel
+    let tabID: String
+    let agentName: String
+    let theme: GhosttyThemeColors
+    let isPaneFocused: Bool
+    let snapshot: AgentChatSnapshot
+    let liveLabel: String?
+    @State private var composerFocused = false
+    @State private var highlighted = 0
+    /// The draft for which the user dismissed the menu with Escape.
+    @State private var dismissedDraft: String?
+    private struct FocusTrigger: Equatable {
+        let tabID: String
+        let isPaneFocused: Bool
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !model.isReconnecting && model.unavailable == nil { composerStatus(snapshot) }
+            if snapshot.supportsImages == true || snapshot.supportsDocuments == true || model.hasAttachments {
+                WorktreePromptImages(images: $model.draftImages, documents: $model.draftDocuments,
+                                     preparation: $model.attachmentPreparation, acceptsDocuments: snapshot.supportsDocuments == true) {
+                    draftEditor
+                }
+            } else {
+                draftEditor
+            }
+        }
+        .onChange(
+            of: FocusTrigger(tabID: tabID, isPaneFocused: isPaneFocused),
+            initial: true
+        ) { _, trigger in
+            guard trigger.isPaneFocused,
+                  !model.isBrowsingCommands, model.snapshot?.endedReason == nil else { return }
+            // Defer until the native editor is mounted before moving focus.
+            Task { composerFocused = true }
+        }
+        .onChange(of: model.isDraftExpanded) { _, _ in
+            // Expanding swaps in another editor. Focus it once it is on
+            // screen, so the keyboard stays up.
+            Task { composerFocused = true }
+        }
+    }
+
+    @ViewBuilder private var draftEditor: some View {
+        if model.isDraftExpanded { draftCard } else { composer }
+    }
+
     /// The command the typed slash would choose, and how many others match.
     private var matches: [AgentChatCommand] {
         dismissedDraft == model.draft ? [] : model.slashMatches
-    }
-
-    private var hasNonEmptyDraft: Bool {
-        !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// AGENT-6.233: the user's text no longer matches what the terminal holds.
@@ -279,9 +349,6 @@ public struct AgentChatView: View {
             if !model.isBrowsingCommands { matchRow }
             if let notice = model.notice {
                 Label(notice, systemImage: "exclamationmark.circle")
-                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
-            } else if !model.allowsSteering, model.snapshot?.turnState == .active, hasNonEmptyDraft {
-                Text("Working — you can send once this turn finishes.")
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
             } else if model.terminalDraftDiverged {
                 terminalDraftHint.padding(.horizontal, 4)
@@ -319,7 +386,7 @@ public struct AgentChatView: View {
                     }
                     .accessibilityLabel("Expand Draft")
                 }
-                if matches.isEmpty { sendButton }
+                if matches.isEmpty { sendActions }
             }
             .padding(.horizontal, 6).padding(.vertical, 5)
             .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: Self.composerCornerRadius, style: .continuous))
@@ -340,6 +407,91 @@ public struct AgentChatView: View {
         }
     }
 
+    @ViewBuilder private func composerStatus(_ snapshot: AgentChatSnapshot) -> some View {
+        if model.supportsSteering, model.isTurnActive || !model.queuedMessages.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                if !model.queuedMessages.isEmpty { queueTray }
+                if model.isTurnActive {
+                    HStack(spacing: 7) {
+                        ProgressView().controlSize(.small).accessibilityHidden(true)
+                        Text(liveLabel ?? "Working…")
+                            .lineLimit(1)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            Task { await model.interrupt() }
+                        } label: {
+                            Label("Stop", systemImage: "stop.fill").frame(minHeight: Self.controlSize)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.isInterrupting)
+                        .accessibilityLabel("Stop turn")
+                    }
+                    .font(.caption)
+                }
+            }
+            .frame(maxWidth: 748)
+            .padding(.horizontal, Self.composerHorizontalPadding + 6)
+        }
+    }
+
+    private var queueTray: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Queued").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(spacing: 1) {
+                    ForEach(model.queuedMessages) { message in
+                        HStack(spacing: 8) {
+                            Text(message.text).lineLimit(1)
+                            Spacer(minLength: 0)
+                            Button("Send now") { Task { await model.promoteQueued(message.id) } }
+                            Button {
+                                recall(message.id)
+                            } label: {
+                                Image(systemName: "arrow.up")
+                                    .frame(minWidth: Self.controlSize, minHeight: Self.controlSize)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("Edit queued message")
+                            .disabled(!model.canEditQueued)
+                            Button {
+                                Task { await model.cancelQueued(message.id) }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .frame(minWidth: Self.controlSize, minHeight: Self.controlSize)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("Cancel queued message")
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                        .frame(minHeight: Self.controlSize)
+                        .padding(.leading, 8)
+                    }
+                }
+            }
+            .frame(height: Self.controlSize * CGFloat(min(3, model.queuedMessages.count)))
+            .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    @ViewBuilder private var sendActions: some View {
+        if model.supportsSteering, model.isTurnActive {
+            Button(action: send) {
+                Label("Send now", systemImage: "return")
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: Self.controlSize)
+                    .background(.orange.opacity(0.23), in: Capsule())
+            }
+            .font(.caption.weight(.semibold))
+            .disabled(!model.canSend)
+            .opacity(model.canSend ? 1 : 0.45)
+            .help("Send now (↵)")
+        } else if !model.supportsSteering || model.snapshot?.turnState == .idle {
+            sendButton
+        }
+    }
+
     /// The editor at one to five lines. A hidden copy of the draft sets the
     /// height: an editor asked for its own ideal size makes UIKit lay out
     /// without end when the view opens with the keyboard.
@@ -357,17 +509,15 @@ public struct AgentChatView: View {
 
     #if os(macOS)
     private static let controlSize: CGFloat = 32
-    private static let approvalButtonMinHeight: CGFloat = 30
     private static let composerCornerRadius: CGFloat = 16
-    private static let composerHorizontalPadding: CGFloat = 20
+    fileprivate static let composerHorizontalPadding: CGFloat = 20
     private static let composerBottomPadding: CGFloat = 14
     private static let editorInsets = EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4)
     private static let editorMargin: CGFloat = 7
     #else
     private static let controlSize: CGFloat = 44
-    private static let approvalButtonMinHeight: CGFloat = 44
     private static let composerCornerRadius: CGFloat = 22
-    private static let composerHorizontalPadding: CGFloat = 12
+    fileprivate static let composerHorizontalPadding: CGFloat = 12
     private static let composerBottomPadding: CGFloat = 10
     /// The space UIKit's text view keeps around its text.
     private static let editorInsets = EdgeInsets(top: 10, leading: 4, bottom: 10, trailing: 4)
@@ -375,19 +525,16 @@ public struct AgentChatView: View {
     #endif
 
     private var editor: some View {
-        TextEditor(text: $model.draft)
-            .font(.body)
-            .scrollContentBackground(.hidden)
-            .focused($composerFocused)
-            .accessibilityLabel("Message")
-            .onKeyPress(phases: .down) { press in handle(press, matches: matches) }
-            .overlay(alignment: .topLeading) {
-                if model.draft.isEmpty {
-                    Text("Message \(agentName)").foregroundStyle(.secondary)
-                        .padding(Self.editorInsets)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                }
+        AgentChatPasteTextView(text: $model.draft, focus: $composerFocused, foreground: theme.foreground) { key, modifiers in
+            handle(key, modifiers: modifiers, matches: matches)
+        }
+        .overlay(alignment: .topLeading) {
+            if model.draft.isEmpty {
+                Text("Message \(agentName)").foregroundStyle(.secondary)
+                    .padding(Self.editorInsets)
+                    .allowsHitTesting(false).accessibilityHidden(true)
             }
+        }
     }
 
     private var sendButton: some View {
@@ -463,25 +610,6 @@ public struct AgentChatView: View {
         .accessibilityLabel("Commands")
     }
 
-    /// The agent's latest reply, kept in view above an expanded draft.
-    @ViewBuilder private func lastReply(_ snapshot: AgentChatSnapshot) -> some View {
-        if let reply = snapshot.items.last(where: { $0.kind == .agent }) {
-            Button { model.isDraftExpanded = false } label: {
-                HStack(spacing: 6) {
-                    Text(agentName).font(.caption.weight(.semibold))
-                    Text(reply.text.replacingOccurrences(of: "\n", with: " ")).font(.caption).lineLimit(1)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.up").font(.caption2)
-                }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Show conversation")
-        }
-    }
-
     /// The draft at full height, for a message of many lines.
     private var draftCard: some View {
         VStack(spacing: 0) {
@@ -491,7 +619,7 @@ public struct AgentChatView: View {
                     .frame(width: 32, height: 32)
                 Text("Draft to \(agentName)").font(.subheadline.weight(.semibold))
                 Spacer()
-                sendButton
+                sendActions
             }
             .buttonStyle(.plain)
             .padding(.horizontal, 8).padding(.vertical, 6)
@@ -519,33 +647,56 @@ public struct AgentChatView: View {
 
     /// Hardware keys only. On the software keyboard Return adds a line and
     /// the Send button submits.
-    private func handle(_ press: KeyPress, matches: [AgentChatCommand]) -> KeyPress.Result {
+    private func handle(_ key: KeyEquivalent, modifiers: EventModifiers, matches: [AgentChatCommand]) -> Bool {
+        if key == .return, modifiers.contains(.option), !modifiers.contains(.shift) {
+            guard model.supportsSteering else { return false }
+            Task { await model.queue() }
+            return true
+        }
         if !matches.isEmpty {
-            switch press.key {
+            switch key {
             case .downArrow:
                 highlighted = min(highlighted + 1, matches.count - 1)
-                return .handled
+                return true
             case .upArrow:
                 highlighted = max(highlighted - 1, 0)
-                return .handled
-            case .return:
+                return true
+            case .return where !modifiers.contains(.shift):
                 choose(matches[min(highlighted, matches.count - 1)])
-                return .handled
+                return true
             case .escape:
                 dismissedDraft = model.draft
-                return .handled
+                return true
             default:
-                return .ignored
+                return false
             }
         }
-        guard press.key == .return, !press.modifiers.contains(.shift) else { return .ignored }
-        send()
-        return .handled
+        switch key {
+        case .return where !modifiers.contains(.shift):
+            send()
+            return true
+        case .upArrow where !model.isBrowsingCommands && model.canRecallQueued:
+            guard let last = model.queuedMessages.last else { return false }
+            recall(last.id)
+            return true
+        case .escape where !model.isBrowsingCommands && model.draft.isEmpty && !model.hasAttachments && model.isTurnActive && model.supportsSteering:
+            Task { await model.interrupt() }
+            return true
+        default:
+            return false
+        }
     }
 
     private func choose(_ command: AgentChatCommand) {
         model.choose(command)
         composerFocused = true
+    }
+
+    private func recall(_ id: String) {
+        Task {
+            await model.editQueued(id)
+            if !model.draft.isEmpty { composerFocused = true }
+        }
     }
 
     private func send() {
@@ -556,6 +707,8 @@ public struct AgentChatView: View {
 @available(macOS 15, iOS 18, *)
 private struct AgentChatModernScrollView: View {
     let snapshot: AgentChatSnapshot
+    let presentation: AgentChatPresentation.Transcript
+    let markdown: AgentChatMarkdown.Cache
     let theme: GhosttyThemeColors
     @State private var scrollPosition = ScrollPosition(edge: .bottom)
     @State private var isScrolledUp = false
@@ -569,7 +722,7 @@ private struct AgentChatModernScrollView: View {
     var body: some View {
         ScrollView {
             AgentChatTranscriptView(
-                snapshot: snapshot,
+                snapshot: snapshot, presentation: presentation, markdown: markdown,
                 disclosureForeground: theme.chatDisclosureForeground
             )
         }
