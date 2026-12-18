@@ -23,8 +23,13 @@
             addInteraction(UIDropInteraction(delegate: self))
         }
 
+        private func localTextProvider(_ session: any UIDropSession) -> NSItemProvider? {
+            guard session.localDragSession != nil, let type = localTextDrop?.type else { return nil }
+            return session.items.first { $0.itemProvider.hasItemConformingToTypeIdentifier(type) }?.itemProvider
+        }
+
         public func dropInteraction(_: UIDropInteraction, canHandle session: any UIDropSession) -> Bool {
-            session.items.contains { item in
+            localTextProvider(session) != nil || session.items.contains { item in
                 TerminalFileStaging.fileType(among: item.itemProvider.registeredTypeIdentifiers) != nil
             }
                 || session.canLoadObjects(ofClass: NSURL.self)
@@ -36,6 +41,17 @@
         }
 
         public func dropInteraction(_: UIDropInteraction, performDrop session: any UIDropSession) {
+            if let provider = localTextProvider(session), let type = localTextDrop?.type {
+                _ = provider.loadDataRepresentation(forTypeIdentifier: type) { [weak self] data, _ in
+                    guard let data else { return }
+                    Task { @MainActor in
+                        guard let self, let handler = self.localTextDrop, handler.type == type,
+                              let text = handler.decode(data) else { return }
+                        _ = self.surface?.pasteWithProtection(text: text)
+                    }
+                }
+                return
+            }
             let files = session.items.compactMap { item in
                 TerminalFileStaging.fileType(among: item.itemProvider.registeredTypeIdentifiers)
                     .map { TerminalFileStaging.Item(provider: item.itemProvider, type: $0) }

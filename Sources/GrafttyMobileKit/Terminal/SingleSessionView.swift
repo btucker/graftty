@@ -2,6 +2,7 @@ import GrafttyProtocol
 
 #if canImport(UIKit)
 import GhosttyTerminal
+import UniformTypeIdentifiers
 import GrafttyCommandUI
 import SwiftUI
 
@@ -1540,6 +1541,7 @@ struct SingleSessionView: View {
         client: SessionClient,
         controller: TerminalController
     ) -> some View {
+        let terminalHost = paneWorktree?.origin?.deviceID ?? step.host.remoteDeviceID
         let pane = TerminalPaneView(
             session: client.session,
             controller: controller,
@@ -1595,6 +1597,9 @@ struct SingleSessionView: View {
             },
             onBackRequested: terminalBackSwipeAction,
             captureContainer: { [paneContainerBox, client, hostID = step.host.id] view in
+                view.terminalView.localTextDrop = (MobileWorktreeDrag.referenceType.identifier, { data in
+                    MobileWorktreeDrag.address(data, for: terminalHost)
+                })
                 if paneContainerBox.view !== view || paneContainerBox.controlAttachmentID != view.controlAttachmentID {
                     paneContainerBox.view = view
                     paneContainerBox.controlAttachmentID = view.controlAttachmentID

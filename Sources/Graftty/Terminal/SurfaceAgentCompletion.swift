@@ -80,7 +80,12 @@ extension SurfaceNSView {
     private func writeReference(_ text: String) -> Bool {
         guard let surface, !isReadonly else { return false }
         if canTakeDisplayControlNotifier?() == true, takeDisplayControlNotifier?() != true { return false }
-        // Write synchronously so a following terminal key cannot overtake the address.
+        // The registered handle acknowledges wake, ownership and delivery.
+        if let terminalID {
+            guard let handle = terminalManager?.handle(for: terminalID), handle.view === self else { return false }
+            return handle.writeText(text)
+        }
+        // Standalone views have no registered handle.
         if let hostManagedInputWriter {
             hostManagedInputWriter(Data(text.utf8))
             return true

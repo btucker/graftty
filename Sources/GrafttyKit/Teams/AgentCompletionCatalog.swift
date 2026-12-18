@@ -14,12 +14,14 @@ public enum AgentCompletionCatalog {
     public static func local(repos: [RepoEntry], records: [TeamPresenceRecord],
                              isReachable: (TeamPresenceRecord) -> Bool,
                              hostName: String = "This Mac",
-                             reviews: [String: PRInfo] = [:]) -> [AgentCompletionCandidate] {
+                             reviews: [String: PRInfo] = [:],
+                             branches: [String: RemoteBranchSnapshot] = [:]) -> [AgentCompletionCandidate] {
         let directory = TeamAgentDirectory(records: records, isReachable: isReachable)
         let agents = Dictionary(grouping: directory.agents.filter(\.isReachable), by: \.worktreePath)
         var seen = Set<String>()
         return repos.flatMap { repo in
-            let labels = SidebarWorktreeLabel.texts(for: repo.worktrees, inRepoAtPath: repo.path, defaultBranch: repo.defaultBranchHint)
+            let labels = SidebarWorktreeLabel.texts(for: repo.worktrees, inRepoAtPath: repo.path,
+                defaultBranch: branches[repo.path]?.defaultBranch ?? repo.defaultBranchHint)
             return repo.worktrees.flatMap { worktree in
                 (agents[worktree.path] ?? []).compactMap { agent -> AgentCompletionCandidate? in
                     guard agent.teamID == TeamLookup.id(forRepoPath: repo.path) else { return nil }

@@ -1,7 +1,7 @@
 import Foundation
 
 /// The address is relative to the host running the receiving terminal.
-public struct WorktreeReference: Equatable, Sendable {
+public struct WorktreeReference: Codable, Equatable, Sendable {
     public let path: String
     public let host: RemoteDeviceID?
 

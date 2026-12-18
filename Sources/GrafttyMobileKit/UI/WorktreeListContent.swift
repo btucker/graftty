@@ -322,11 +322,9 @@ public struct WorktreeListContent: View {
         Task { await openReportTarget(entry.card.openTarget, worktrees: feed.state.rows) }
     }
 
-    /// Resolve the terminal host only when the drag starts, not for every rendered row.
-    private func dragAddress(for row: MergedWorktreeRow) -> String? {
-        guard isSidebar, row.row.state.hasOnDiskWorktree else { return nil }
-        let target = feed.state.rows.first(where: isSelected)?.origin?.deviceID
-        return WorktreeReference(path: row.row.path, host: row.hostID).address(for: target)
+    private func dragReference(for row: MergedWorktreeRow) -> WorktreeReference? {
+        guard isSidebar, row.row.state.hasOnDiskWorktree, row.row.path.hasPrefix("/") else { return nil }
+        return WorktreeReference(path: row.row.path, host: row.hostID)
     }
 
     private func isSelected(_ worktree: WorktreePanes) -> Bool {
@@ -1293,8 +1291,7 @@ public struct WorktreeListContent: View {
                            context: projection.context(for: row.row))
                     .modifier(OptionalMobileWorktreeDraggable(
                         id: MobileWorktreePinDrop.canDrag(row, searching: false) ? row.id : nil,
-                        canReference: isSidebar && row.row.state.hasOnDiskWorktree && row.row.path.hasPrefix("/"),
-                        address: { dragAddress(for: row) },
+                        reference: dragReference(for: row),
                         onBegin: { activeMobileDrag = .init(projectID: projectID, rowID: row.id, isPinned: true) }
                     ))
                     .modifier(MobilePinnedTileDropTarget(
@@ -1337,8 +1334,7 @@ public struct WorktreeListContent: View {
                 )
                 .modifier(OptionalMobileWorktreeDraggable(
                     id: MobileWorktreePinDrop.canDrag(row, searching: false) ? row.id : nil,
-                    canReference: isSidebar && row.row.state.hasOnDiskWorktree && row.row.path.hasPrefix("/"),
-                    address: { dragAddress(for: row) },
+                    reference: dragReference(for: row),
                     onBegin: { activeMobileDrag = .init(projectID: projectID, rowID: row.id, isPinned: true) }
                 ))
                 .modifier(MobilePinnedTileDropTarget(
@@ -1640,8 +1636,7 @@ public struct WorktreeListContent: View {
         .modifier(deleteConfirmation(wt, anchor: .row))
         .modifier(OptionalMobileWorktreeDraggable(
             id: dragProjectID != nil && MobileWorktreePinDrop.canDrag(row, searching: false) ? row.id : nil,
-            canReference: isSidebar && row.row.state.hasOnDiskWorktree && row.row.path.hasPrefix("/"),
-            address: { dragAddress(for: row) },
+            reference: dragReference(for: row),
             onBegin: {
                 if let dragProjectID {
                     activeMobileDrag = .init(projectID: dragProjectID, rowID: row.id, isPinned: false)
@@ -2099,38 +2094,40 @@ struct WorktreeDeleteConfirmation: ViewModifier {
 
 /// The sidebar identity contains a NUL separator. Keep it out of text drops.
 enum MobileWorktreeDrag {
-    static let moveType = UTType(exportedAs: "com.graftty.mobile-worktree-move", conformingTo: .data)
+    // Dynamic, process-local types keep private move IDs out of file staging.
+    static let moveType = UTType(tag: "graftty-mobile-worktree-move", tagClass: .filenameExtension, conformingTo: .data)!
+    static let referenceType = UTType(tag: "graftty-mobile-worktree-reference", tagClass: .filenameExtension, conformingTo: .data)!
 
-    static func provider(id: String?, address: String?) -> NSItemProvider {
+    static func address(_ data: Data, for host: RemoteDeviceID?) -> String? {
+        let reference = try? JSONDecoder().decode(WorktreeReference.self, from: data)
+        return reference?.address(for: host)
+    }
+
+    static func provider(id: String?, reference: WorktreeReference?) -> NSItemProvider {
         let provider = NSItemProvider()
-        if let id {
-            provider.registerDataRepresentation(forTypeIdentifier: moveType.identifier, visibility: .ownProcess) { completion in
-                completion(Data(id.utf8), nil)
+        func register(_ data: Data, as type: UTType) {
+            provider.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .ownProcess) { completion in
+                completion(data, nil)
                 return nil
             }
         }
-        if let address {
-            provider.registerObject(address as NSString, visibility: .ownProcess)
-        }
+        if let id { register(Data(id.utf8), as: moveType) }
+        if let reference, let data = try? JSONEncoder().encode(reference) { register(data, as: referenceType) }
         return provider
     }
 }
 
 private struct OptionalMobileWorktreeDraggable: ViewModifier {
     let id: String?
-    let canReference: Bool
-    let address: @MainActor () -> String?
+    let reference: WorktreeReference?
     let onBegin: @MainActor () -> Void
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if id != nil || canReference {
+        if id != nil || reference != nil {
             content.onDrag {
-                let text = MainActor.assumeIsolated {
-                    if id != nil { onBegin() }
-                    return address()
-                }
-                return MobileWorktreeDrag.provider(id: id, address: text)
+                if id != nil { MainActor.assumeIsolated { onBegin() } }
+                return MobileWorktreeDrag.provider(id: id, reference: reference)
             }
         } else {
             content

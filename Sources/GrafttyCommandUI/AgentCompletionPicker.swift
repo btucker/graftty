@@ -1,4 +1,5 @@
 import SwiftUI
+import GrafttyProtocol
 
 public struct AgentCompletionPicker: View {
     @ObservedObject private var model: AgentCompletionModel
@@ -39,7 +40,7 @@ public struct AgentCompletionPicker: View {
                                 Button { model.accept(candidate.id) } label: {
                                     VStack(alignment: .leading, spacing: 2) {
                                         HStack {
-                                            Text(candidate.worktreeName).fontWeight(.medium).lineLimit(1)
+                                            Text(BidiOverrides.stripping(candidate.worktreeName)).fontWeight(.medium).lineLimit(1)
                                             if let review = candidate.reviewReference {
                                                 Text(review).monospacedDigit().fixedSize()
                                             }
@@ -47,7 +48,7 @@ public struct AgentCompletionPicker: View {
                                             Text(candidate.runtime).foregroundStyle(.secondary)
                                         }
                                         if let branch = candidate.branch, branch != candidate.worktreeName {
-                                            Text(branch).font(.caption).lineLimit(1).truncationMode(.middle)
+                                            Text(BidiOverrides.stripping(branch)).font(.caption).lineLimit(1).truncationMode(.middle)
                                         }
                                         Text(candidate.projectName + " · " + candidate.hostName)
                                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)

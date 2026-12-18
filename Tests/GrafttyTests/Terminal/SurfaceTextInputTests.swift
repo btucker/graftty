@@ -3,6 +3,7 @@ import GhosttyKit
 import Testing
 import GrafttyCommandUI
 import GrafttyProtocol
+import GrafttyKit
 @testable import Graftty
 
 @MainActor
@@ -121,6 +122,8 @@ struct NativeDictationDeliveryTests {
         fixture.view.cancelTextComposition()
         fixture.window.makeFirstResponder(nil)
         #expect(fixture.view.performDragOperation(drag))
+        fixture.view.terminalID = PaneSlotID()
+        #expect(!fixture.view.performDragOperation(drag), "An unregistered pane cannot accept a drop")
         #expect(fixture.writes == ["/repo/my fix"])
         #expect(fixture.keyCodes.isEmpty)
     }

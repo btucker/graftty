@@ -108,7 +108,8 @@ public final class RemoteTeamService {
         _ request: RemoteTeamRequest,
         from deviceID: RemoteDeviceID,
         repos: [RepoEntry],
-        reviews: [String: PRInfo] = [:]
+        reviews: [String: PRInfo] = [:],
+        branches: [String: RemoteBranchSnapshot] = [:]
     ) -> RemoteTeamResponse {
         do {
             switch request {
@@ -117,7 +118,7 @@ public final class RemoteTeamService {
             case .prepareReconnect:
                 return .error("Reconnect requests must target the viewing Mac's connection")
             case .list:
-                return .members(members(repos: repos, reviews: reviews))
+                return .members(members(repos: repos, reviews: reviews, branches: branches))
             case .send(let senderWorktree, let senderAgentID, let recipientWorktree, let recipientSuffix, let text, let priority):
                 try receive(
                     senderWorktree: senderWorktree,
@@ -205,11 +206,13 @@ public final class RemoteTeamService {
         return TeamInboxDelivery(recipient: recipient, message: message)
     }
 
-    private func members(repos: [RepoEntry], reviews: [String: PRInfo]) -> [TeamListMember] {
+    private func members(repos: [RepoEntry], reviews: [String: PRInfo],
+                         branches: [String: RemoteBranchSnapshot]) -> [TeamListMember] {
         let directory = TeamAgentDirectory(records: agentRecords(), isReachable: agentReachability)
         let agentsByWorktree = Dictionary(grouping: directory.agents, by: \.worktreePath)
         return repos.flatMap { repo in
-            let labels = SidebarWorktreeLabel.texts(for: repo.worktrees, inRepoAtPath: repo.path, defaultBranch: repo.defaultBranchHint)
+            let labels = SidebarWorktreeLabel.texts(for: repo.worktrees, inRepoAtPath: repo.path,
+                defaultBranch: branches[repo.path]?.defaultBranch ?? repo.defaultBranchHint)
             return repo.worktrees.map { worktree in
                 TeamListMember(
                     name: repo.displayName + "/" + WorktreeNameSanitizer.sanitize(worktree.branch),

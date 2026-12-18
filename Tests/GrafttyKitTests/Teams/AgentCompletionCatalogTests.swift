@@ -34,6 +34,11 @@ struct AgentCompletionCatalogTests {
         #expect(entry?.worktreeName == "Payments")
         #expect(entry?.branch == "topic/branch")
         #expect(entry?.reviewReference == "!42")
+        let checkout = RepoEntry(path: "/repo", displayName: "Project", worktrees: [.init(path: "/repo", branch: "release")])
+        let main = AgentCompletionCatalog.local(repos: [checkout], records: [record("main", path: "/repo")],
+            isReachable: { _ in true }, branches: ["/repo": .init(defaultBranch: "develop")])
+        #expect(main.first?.worktreeName == "develop")
+        #expect(main.first?.branch == "release")
         let remoteAgent = TeamListAgent(id: "codex-0123456789ab", address: "graftty-mac://host/repo/fix#codex-0123456789ab", runtime: .codex, displayName: nil, isReachable: true, paneSessionName: nil)
         let remote = TeamListMember(name: "Build Mac/Project/fix", branch: "fix", worktreePath: "graftty-mac://host/repo/fix", isMainWorktree: false, isRunning: true, agents: [remoteAgent], projectPath: "graftty-mac://host/repo", projectName: "Project", worktreeName: "Remote fix", reviewReference: "#32")
         let candidates = AgentCompletionCatalog.remote(members: [remote])
