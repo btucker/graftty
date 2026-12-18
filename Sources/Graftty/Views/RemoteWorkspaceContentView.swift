@@ -396,6 +396,16 @@ struct RemoteWorkspaceContentView: View {
                     return response
                 })
             },
+            terminalWhy: { id in
+                guard let session = layout.sessions.first(where: { slot($0) == id }),
+                      let agent = chatAgent(session), let conversation = agent.chatConversationID else { return nil }
+                return { text in
+                    guard let connection = chatConnection(agent.id) else { return nil }
+                    return TerminalWhyRequest(selection: text, agentID: agent.id, assignmentID: agent.assignmentID,
+                                              conversationID: conversation,
+                                              model: chatModels.model(for: session), connection: connection)
+                }
+            },
             paneDropTarget: headers ? { id, content in AnyView(dropTarget(id, content: content)) } : nil,
             leadingContentInset: WorkspaceContentView.leadingContentInset)
     }
