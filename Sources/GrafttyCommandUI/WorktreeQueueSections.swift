@@ -18,6 +18,15 @@ public enum ArchiveFilter: String, CaseIterable, Hashable {
     }
 }
 
+extension WorktreeBlocker {
+    var checkMessage: String? {
+        if let failure { return "Check failed · \(failure)" }
+        guard let result = result?.trimmingCharacters(in: .whitespacesAndNewlines), !result.isEmpty,
+              result.caseInsensitiveCompare(reason ?? "") != .orderedSame else { return nil }
+        return result
+    }
+}
+
 #if canImport(SwiftUI)
 /// Each project owns its disclosure and filter. Deleted records use their
 /// main checkout's route, never the path of a different host's branch.
@@ -161,6 +170,80 @@ private struct OtherLocalBranches: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var blockedIdentitySize: CGSize?
+}
+
+/// The platform owns the row's buttons and context menu. The shared layout
+/// keeps the waiting condition and latest check clear of the icon column.
+public struct BlockedWorktreeCard<Identity: View, Heading: View, Details: View>: View {
+    private let blocker: WorktreeBlocker
+    private let isActive: Bool
+    private let foreground: Color
+    private let size: CGSize
+    private let identity: Identity
+    private let heading: Heading
+    private let details: Details
+
+    public init(blocker: WorktreeBlocker, isActive: Bool, foreground: Color,
+                size: CGSize = CGSize(width: 42, height: 28),
+                @ViewBuilder identity: () -> Identity, @ViewBuilder heading: () -> Heading,
+                @ViewBuilder details: () -> Details) {
+        self.blocker = blocker
+        self.isActive = isActive
+        self.foreground = foreground
+        self.size = size
+        self.identity = identity()
+        self.heading = heading()
+        self.details = details()
+    }
+
+    public var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                identity.environment(\.blockedIdentitySize, size)
+                    .frame(width: size.width, height: size.height)
+                heading.frame(maxWidth: .infinity, alignment: .leading)
+                freshness
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .lineLimit(1)
+                    .foregroundStyle(foreground.opacity(0.68))
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(foreground.opacity(0.08), in: Capsule())
+                    .fixedSize()
+            }
+            details
+        }
+        .foregroundStyle(foreground.opacity(0.82))
+        .padding(.horizontal, 11).padding(.vertical, 9)
+        .background(isActive ? foreground.opacity(0.14) : Color.black.opacity(0.12), in: shape)
+        .background(foreground.opacity(0.04), in: shape)
+        .overlay {
+            shape.strokeBorder(foreground.opacity(isActive ? 0.28 : 0.18),
+                               style: StrokeStyle(lineWidth: 1, dash: isActive ? [] : [4, 4]))
+                .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private var freshness: some View {
+        if blocker.interval == nil {
+            Text("\(Image(systemName: "pause.fill")) Manual").accessibilityLabel("No automatic checks")
+        } else if let date = blocker.lastChecked {
+            TimelineView(.periodic(from: .now, by: 60)) { tick in
+                let age = WorktreeActivitySections.ageText(since: date, now: tick.date)
+                let label = age == "now" ? "now" : "\(age) ago"
+                Text("\(Image(systemName: "arrow.clockwise")) \(label)")
+                    .fixedSize()
+                    .accessibilityLabel(age == "now" ? "Last checked just now" : "Last checked \(age) ago")
+            }
+        } else {
+            Text("\(Image(systemName: "clock")) Pending").accessibilityLabel("First check pending")
+        }
+    }
+}
+
 public struct WorktreeQueueStatus: View {
     let row: WorktreePanes
 
@@ -168,23 +251,22 @@ public struct WorktreeQueueStatus: View {
 
     public var body: some View {
         if let blocker = row.sidebar?.queue?.blocker {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(blocker.reason ?? "Manually blocked").lineLimit(2)
-                if let date = blocker.lastChecked {
-                    TimelineView(.periodic(from: .now, by: 60)) { tick in
-                        let age = WorktreeActivitySections.ageText(since: date, now: tick.date)
-                        Text(age == "now" ? "Last checked just now" : "Last checked \(age) ago")
+            VStack(alignment: .leading, spacing: 6) {
+                Text(blocker.reason ?? "Manually blocked")
+                    .font(.caption).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                if let message = blocker.checkMessage {
+                    HStack(spacing: 6) {
+                        Circle().frame(width: 5, height: 5).accessibilityHidden(true)
+                        Text(message).lineLimit(1).help(message)
                     }
-                } else if blocker.interval != nil {
-                    Text("First check pending")
+                    .font(.caption2)
+                    .foregroundStyle(blocker.failure == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.orange))
+                    .opacity(blocker.failure == nil ? 0.78 : 1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(Color.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
                 }
-                if blocker.interval == nil { Text("No automatic checks") }
-                if let failure = blocker.failure {
-                    Text("Check failed · \(failure)").foregroundStyle(.orange).lineLimit(2)
-                } else if let result = blocker.result {
-                    Text(result).lineLimit(1)
-                }
-            }.font(.caption).foregroundStyle(.secondary)
+            }
         } else if row.sidebar?.queue == .archived && row.stats?.hasUncommittedChanges == true {
             Text("Local edits").font(.caption).foregroundStyle(.orange)
         }

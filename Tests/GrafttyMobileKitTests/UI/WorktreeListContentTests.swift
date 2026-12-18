@@ -285,7 +285,7 @@ struct WorktreeListContentTests {
         ]
         let window = try hostProjects(rows)
         defer { window.isHidden = true }
-        try await waitUntilRendered(window, ["Needs you · 2", "Which branch?", "Show 1 update"])
+        try await waitUntilRendered(window, ["Needs you · 2", "Needs your input: Which branch?", "Show 1 update"])
         let objects = renderedObjects(in: window)
         #expect(!objects.keys.contains { $0.hasPrefix("Waiting on you") })
         #expect(objects["Ready to review"] == nil)
@@ -329,7 +329,7 @@ struct WorktreeListContentTests {
             stop: stop, paneIDs: ["build": "build-slot"])
         let window = try hostProjects([row])
         defer { window.isHidden = true }
-        try await waitUntilRendered(window, ["Ship it?", "Working · 1", "Test agent"])
+        try await waitUntilRendered(window, ["Needs your input: Ship it?", "Working · 1", "Test agent"])
         #expect(renderedObjects(in: window)["Build agent"] == nil)
     }
 

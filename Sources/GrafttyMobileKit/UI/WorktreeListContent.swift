@@ -278,12 +278,21 @@ public struct WorktreeListContent: View {
             guard row.availability != .wakeable else { return nil }
             let context = projection.context(for: row.row)
             guard let card = AttentionAskCard(context: context) else { return nil }
-            let project = projection.merged.project(id: projection.merged.mergedID(forMember: SidebarProjection.projectID(row.row)))?.name
-            let worktree = row.row.isMainCheckout ? nil : row.row.displayName
-            let source = [project, worktree, SidebarMergedRows.hostText(row, isLocal: false)].compactMap { $0 }.joined(separator: " · ")
+            let wt = row.row
+            let memberID = SidebarProjection.projectID(wt)
+            let project = projection.merged.project(id: projection.merged.mergedID(forMember: memberID))?.name
+            let source = [project, SidebarMergedRows.hostText(row, isLocal: false)].compactMap { $0 }.joined(separator: " · ")
             return .init(row: row, context: context, card: card, source: source,
-                         time: WorktreeActivitySections.rowDate(row.row, context: context))
+                         time: WorktreeActivitySections.rowDate(wt, context: context),
+                         project: feed.state.projects.first { $0.id == memberID },
+                         iconData: MobileWorktreeIdentity.iconData(for: wt, in: projectIcons, drawings: worktreeDrawingCache.images),
+                         report: reportPopover(wt, context: context),
+                         onSelectAgent: { openAgent($0, in: wt) })
         }
+    }
+
+    private func openAgent(_ logo: AgentLogo, in worktree: WorktreePanes) {
+        Task { _ = await openReportTarget(logo.activityItem(in: worktree), worktrees: feed.state.rows) }
     }
 
     private func openQuestion(_ item: SidebarActivityItem) {
@@ -1679,10 +1688,7 @@ public struct WorktreeListContent: View {
             onQueueChange: row.availability == .reachable ? { changeQueue($0, for: wt) } : nil,
             moveTargets: moveTargets(for: wt, in: merged),
             onDismissRequest: { dismissRequest(wt) },
-            onSelectAgent: { logo in
-                // Opening an agent from the logo stack follows the same route as opening its report.
-                Task { _ = await openReportTarget(logo.activityItem(in: wt), worktrees: feed.state.rows) }
-            }
+            onSelectAgent: { openAgent($0, in: wt) }
         )
         .modifier(reportPopover(wt, context: context))
         .modifier(deleteConfirmation(wt, anchor: .row))

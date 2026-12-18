@@ -10,6 +10,61 @@ import UIKit
 @Suite("Mobile worktree reports")
 @MainActor
 struct MobileAttentionPaneTests {
+    private func waitingRow(failed: Bool) -> WorktreePanes {
+        var watch = WorktreeBlocker(reason: "Waiting for the Linux matrix", interval: 300, now: .now)
+        watch.lastChecked = Date().addingTimeInterval(-180)
+        watch.result = "4 of 6 jobs passed"
+        watch.failure = failed ? "Forge unavailable" : nil
+        var metadata = SidebarWorktreeMetadata(id: "ci", projectID: "project", emoji: "🛰️")
+        metadata.queue = .blocked(watch)
+        return WorktreePanes(path: "/repo/ci", displayName: "ci-watch", repoDisplayName: "graftty",
+            displayBranch: "ci", state: .running, isMainCheckout: false, prBadge: nil, stats: nil,
+            attentionText: nil, layout: nil, sidebar: metadata)
+    }
+
+    @Test("@spec IOS-13.41: While a mobile worktree is blocked, the application shall show the last verified check beside the heading, the waiting condition across the card below it, and any check failure or latest result on a separate line.", arguments: [true, false])
+    func blockedCardUsesTheWholeWidth(sidebar: Bool) async throws {
+        let row = waitingRow(failed: sidebar)
+        let width: CGFloat = sidebar ? 230 : 360
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 180))
+        let host = UIHostingController(rootView: WorktreeBlock(worktree: row, theme: nil, isActive: false,
+            isOpening: false, isSidebar: sidebar, context: SidebarWorktreeContext(worktree: row),
+            onSelect: {}, onReport: {}).frame(width: width)
+            .accessibilityElement(children: .contain).environment(\.accessibilityEnabled, true))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        var frames: [String: CGRect] = [:]
+        let result = sidebar ? "Check failed · Forge unavailable" : "4 of 6 jobs passed"
+        for _ in 0..<100 {
+            host.view.layoutIfNeeded()
+            for object in accessibilityObjects(in: host.view) {
+                if let label = object.accessibilityLabel { frames[label] = object.accessibilityFrame }
+            }
+            if frames[result] != nil && frames[row.displayName] != nil { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let name = try #require(frames[row.displayName])
+        let age = try #require(frames["Last checked 3m ago"])
+        let reason = try #require(frames["Waiting for the Linux matrix"])
+        let echo = try #require(frames[result])
+        #expect(age.minX >= name.maxX - 1)
+        #expect(abs(age.midY - name.midY) < 5)
+        #expect(reason.minX < name.minX - 30)
+        #expect(reason.minY >= name.maxY - 1)
+        #expect(echo.minY >= reason.maxY - 1)
+    }
+
+    @Test("@spec IOS-13.42: When a search matches a blocked worktree’s condition or latest check message, the application shall include that worktree in the results.")
+    func searchesBlockedRows() {
+        let normal = SidebarWorktreeContext(worktree: waitingRow(failed: false))
+        #expect(normal.matches(query: "linux MATRIX"))
+        #expect(normal.matches(query: "6 jobs"))
+        #expect(!normal.matches(query: "unavailable"))
+        let failed = SidebarWorktreeContext(worktree: waitingRow(failed: true))
+        #expect(failed.matches(query: "Forge unavailable"))
+    }
+
     @Test("@spec IOS-13.38: While a mobile worktree needs attention, the application shall place large artwork at the trailing edge of an icon-tinted card and keep the name and summary on the leading side.", arguments: [true, false])
     func attentionArtworkTrailsTheText(sidebar: Bool) throws {
         let bounds = try drawingBounds(attention: true, sidebar: sidebar)
@@ -273,7 +328,7 @@ struct MobileAttentionPaneTests {
         #expect(eyebrow.width > 40)
     }
 
-    @Test("@spec IOS-13.12: While a mobile worktree list shows a row, the application shall preserve the name’s letter case, align any PR number beside the name on the same line, and show no time.",
+    @Test("@spec IOS-13.12: While a mobile worktree list shows a row, the application shall preserve the name’s letter case, align any PR number beside the name on the same line, and show no time except the last check in Blocked.",
           arguments: [PRInfo.Checks.success, .pending])
     func rowShowsItsNameThenItsPRAndNoTime(checks: PRInfo.Checks) async throws {
         let time = Date().addingTimeInterval(-300)
@@ -308,14 +363,15 @@ struct MobileAttentionPaneTests {
     }
 
     /// IOS-13.8: an ask card states its time, and with no known time shows none.
-    @Test func askCardShowsItsTimeOnlyWhenKnown() async throws {
+    @Test("@spec IOS-13.43: While All Projects shows a question in Needs you, the application shall include the worktree heading and question alongside its artwork, retaining the age, catch-up, Explain more and Open controls.")
+    func askCardShowsItsTimeOnlyWhenKnown() async throws {
         let asked = worktree()
         let context = SidebarNavigationState(prefix: "mobile-ask-time.\(UUID())").worktreeContext(asked)
         let card = try #require(AttentionAskCard(context: context))
         let row = try #require(MergedWorktreeList.build(rows: [asked], availability: { _ in .reachable },
                                                         projectIsOnSeveralHosts: false).temporary.first)
         func labels(time: Date?) async throws -> [String] {
-            let deck = MobileAskDeck(entries: [.init(row: row, context: context, card: card, source: "graftty · push", time: time)],
+            let deck = MobileAskDeck(entries: [.init(row: row, context: context, card: card, source: "graftty", time: time)],
                                      onExplain: { _ in }, onOpen: { _, _ in }, onDismiss: { _ in })
             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
             window.rootViewController = UIHostingController(rootView: deck.frame(width: 390)
@@ -332,6 +388,9 @@ struct MobileAttentionPaneTests {
             return labels
         }
         let timed = try await labels(time: Date().addingTimeInterval(-300))
+        #expect(timed.contains(asked.displayName))
+        #expect(timed.contains("Explain more"))
+        #expect(timed.contains("Open"))
         #expect(timed.contains { $0.contains(card.question) })
         #expect(timed.contains { $0.contains("5m") })
         let timeless = try await labels(time: nil)

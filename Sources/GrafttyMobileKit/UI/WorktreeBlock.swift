@@ -43,12 +43,27 @@ struct WorktreeBlock: View {
     var body: some View {
         let card = inNeedsYou ?? status.needsAttention
         Group {
-            if card {
+            if let blocker = worktree.sidebar?.queue?.blocker {
+                BlockedWorktreeCard(blocker: blocker, isActive: isActive, foreground: theme?.foreground ?? .primary,
+                                    size: compactSize) {
+                    identity(size: compactSize)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: selectFromCard)
+                } heading: {
+                    worktreeRow
+                } details: {
+                    WorktreeQueueStatus(worktree)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: selectFromCard)
+                    agentLogos
+                }
+                .padding(.vertical, 3)
+            } else if card {
                 attentionCard.padding(.vertical, 3)
             } else {
                 // Keep the heading and trash anchor still when an update adds a line.
                 HStack(alignment: .top, spacing: 10) {
-                    identity(size: isSidebar ? CGSize(width: 42, height: 28) : CGSize(width: 46, height: 31))
+                    identity(size: compactSize)
                     VStack(alignment: .leading, spacing: 0) {
                         details(onCard: false)
                         agentLogos
@@ -76,6 +91,15 @@ struct WorktreeBlock: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private func selectFromCard() {
+        guard editMode?.wrappedValue.isEditing != true, !isOpening, !worktree.state.isInFlight else { return }
+        onSelect()
+    }
+
+    private var compactSize: CGSize {
+        isSidebar ? CGSize(width: 42, height: 28) : CGSize(width: 46, height: 31)
+    }
 
     private var attentionCard: some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -112,10 +136,7 @@ struct WorktreeBlock: View {
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture {
-                guard editMode?.wrappedValue.isEditing != true, !isOpening, !worktree.state.isInFlight else { return }
-                onSelect()
-            }
+            .onTapGesture(perform: selectFromCard)
             .accessibilityHidden(true)
         }
         .clipShape(shape)
@@ -127,10 +148,11 @@ struct WorktreeBlock: View {
                     shape.fill(theme?.sidebarBackground ?? Color(.secondarySystemBackground))
                         .overlay(shape.fill(Color.primary.opacity(0.055)))
                 }
-                shape.fill(LinearGradient(stops: [
-                    .init(color: .clear, location: 0.35),
-                    .init(color: (wash?.primaryColor ?? .clear).opacity(0.20), location: 0.92)
-                ], startPoint: .leading, endPoint: .trailing))
+                if let tint = wash?.primaryColor {
+                    shape.fill(RadialGradient(colors: [tint.opacity(0.20), .clear],
+                                             center: UnitPoint(x: 0.88, y: 0.45),
+                                             startRadius: 24, endRadius: 170))
+                }
                 if isActive {
                     shape.fill(highlightFill)
                     shape.strokeBorder((theme?.foreground ?? .primary).opacity(0.28), lineWidth: 1)
@@ -148,7 +170,7 @@ struct WorktreeBlock: View {
                 .lineLimit(1)
         }
         worktreeRow
-        if worktree.sidebar?.queue?.blocker != nil || (worktree.sidebar?.queue == .archived && worktree.stats?.hasUncommittedChanges == true) {
+        if worktree.sidebar?.queue == .archived && worktree.stats?.hasUncommittedChanges == true {
             WorktreeQueueStatus(worktree)
         } else {
             statusLine(onCard: onCard)
@@ -345,7 +367,7 @@ private func themedOrSecondary(_ themed: Color?) -> AnyShapeStyle {
 }
 
 /// Compact worktree heading with its name and forge reference on one line.
-/// @spec IOS-13.12: While a mobile worktree list shows a row, the application shall preserve the name’s letter case, align any PR number beside the name on the same line, and show no time.
+/// @spec IOS-13.12: While a mobile worktree list shows a row, the application shall preserve the name’s letter case, align any PR number beside the name on the same line, and show no time except the last check in Blocked.
 struct WorktreeRowContent: View {
     let worktree: WorktreePanes
     var project: SidebarProject? = nil

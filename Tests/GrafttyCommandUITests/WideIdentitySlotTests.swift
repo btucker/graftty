@@ -7,7 +7,7 @@ import GrafttyProtocol
 
 @MainActor
 struct WideIdentitySlotTests {
-    @Test("@spec LAYOUT-2.241: While a worktree sidebar row is shown on Mac, the application shall add six points of top padding above its icon and text.")
+    @Test("@spec LAYOUT-2.241: While a worktree sidebar row is shown outside Blocked on Mac, the application shall add six points of top padding above its icon and text.")
     func rowInsetsIdentityAndTextTogether() throws {
         let row = SidebarWorktreeRowLayout {
             Color.red
@@ -19,6 +19,28 @@ struct WideIdentitySlotTests {
         #expect(pixel(80, 3).alphaComponent < 0.1)
         #expect(pixel(30, 8).redComponent > 0.9)
         #expect(pixel(80, 8).blueComponent > 0.9)
+    }
+
+    @Test("@spec GIT-4.29: While a Mac or mobile sidebar shows a blocked worktree, the application shall display a recessed card with full-strength compact artwork, a check indicator beside the title, and the waiting condition across the card below them.")
+    func blockedRowSpansTheIdentityColumn() throws {
+        let project = SidebarProject(id: "p", repositoryID: "/p", name: "Project")
+        let data = try widePNG()
+        let card = BlockedWorktreeCard(blocker: .init(reason: nil, interval: nil, now: .now),
+                                       isActive: false, foreground: .white) {
+            SidebarWorktreeRowIdentity(identity: .drawing(revision: "r", emoji: nil),
+                                       project: project, imageData: data, status: .none)
+        } heading: {
+            Color.blue.frame(height: 20)
+        } details: {
+            Color.green.frame(height: 14)
+        }
+        let pixel = try render(card, width: 300, height: 80)
+        #expect(pixel(15, 22).alphaComponent > 0.95)
+        #expect(pixel(50, 22).redComponent > 0.95)
+        #expect(pixel(58, 22).redComponent < 0.9)
+        #expect(pixel(68, 22).blueComponent > 0.9)
+        #expect(pixel(16, 50).greenComponent > 0.4)
+        #expect(pixel(270, 50).greenComponent > 0.4)
     }
 
     private func render<V: View>(_ view: V, width: CGFloat, height: CGFloat) throws -> (Int, Int) -> NSColor {
@@ -35,7 +57,7 @@ struct WideIdentitySlotTests {
         return try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?.representation(using: .png, properties: [:]))
     }
 
-    @Test("@spec LAYOUT-2.230: While a Mac worktree row is shown, the application shall give its identity a 60 by 40 point slot that a wide drawing fills, start the row's text after that slot, and keep emoji and project icons at most 32 points.")
+    @Test("@spec LAYOUT-2.230: While a Mac worktree row is shown outside Blocked, the application shall give its identity a 60 by 40 point slot that a wide drawing fills, start the row's text after that slot, and keep emoji and project icons at most 32 points.")
     func wideSlotHoldsTheDrawingAndTextFollowsIt() throws {
         let project = SidebarProject(id: "p", repositoryID: "/p", name: "Project")
         let row = SidebarWorktreeRowLayout {

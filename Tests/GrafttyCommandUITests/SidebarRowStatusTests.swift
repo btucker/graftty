@@ -38,7 +38,7 @@ struct SidebarRowStatusTests {
         #expect(!SidebarRowStatus.none.needsAttention)
     }
 
-    @Test("@spec LAYOUT-2.211: While a Mac worktree row shows its identity, the application shall draw it at full strength while the worktree waits for the user, including a finished turn the user has not opened, or works, and fade it otherwise.")
+    @Test("@spec LAYOUT-2.211: While a Mac worktree row outside Blocked shows its identity, the application shall draw it at full strength while the worktree waits for the user, including a finished turn the user has not opened, or works, and fade it otherwise.")
     func identityFadesWhenNothingIsHappening() {
         for live in [SidebarRowStatus.question("q", paneID: nil), .notification("n", paneID: nil), .working("w"),
                      .whereWeAre("w", isUnread: true)] {

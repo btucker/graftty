@@ -618,7 +618,7 @@ struct RemoteMacsSection: View {
         let dragInfo = singleRow?.projectID.map {
             ActiveWorktreeDrag.Info(projectID: $0, rowID: singleRow?.rowID ?? MergedWorktreeList.identity(worktree), isPinned: isPinnedRow)
         }
-        let block = SidebarWorktreeRowLayout {
+        let block = MacWorktreeRowLayout(blocker: worktree.sidebar?.queue?.blocker, theme: theme, isActive: isActive) {
             Button(action: openRow) {
                 identityView.contentShape(Rectangle())
             }
@@ -627,7 +627,7 @@ struct RemoteMacsSection: View {
             .rightClickMenu {
                 remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac)
             }
-        } belowIdentity: {
+        } logos: {
             AgentLogoStack(logos: AgentLogo.logos(in: context, isCached: isCached), background: theme.background, preview: { logo in
                 let hydrated = model.hydrated(context.worktree, identity: identity, cacheWorktreePath: worktree.path)
                 let previewContext = context.replacingWorktree(hydrated)
@@ -641,7 +641,7 @@ struct RemoteMacsSection: View {
                 onSelectRemoteAgent(remoteMac, worktree.path, agentID)
             }
             .anchorPreference(key: WorktreeControlAnchors.self, value: .bounds) { [.agentLogos: $0] }
-        } content: {
+        } heading: {
             Button(action: openRow) {
                 heading
             }
@@ -650,7 +650,7 @@ struct RemoteMacsSection: View {
             .rightClickMenu {
                 remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac)
             }
-
+        } status: {
             if worktree.sidebar?.queue?.blocker != nil || (worktree.sidebar?.queue == .archived && worktree.stats?.hasUncommittedChanges == true) {
                 WorktreeQueueStatus(worktree)
                     .rightClickMenu { remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac) }
@@ -673,12 +673,7 @@ struct RemoteMacsSection: View {
                 }
             }
         }
-        .padding(.leading, 6)
         .opacity(isCached ? 0.55 : 1)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isActive ? theme.highlightedWorktreeBackground : .clear)
-        )
         .overlayPreferenceValue(WorktreeControlAnchors.self) { anchors in
             GeometryReader { proxy in
                 RemoteWorktreeDragSourceOverlay(

@@ -388,7 +388,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.210** While a project has worktrees waiting for the user, pinned or not, with a question, a notification, or an explicit agent notice, the application shall show how many as a count in the attention color rather than a hand.
 
-**LAYOUT-2.211** While a Mac worktree row shows its identity, the application shall draw it at full strength while the worktree waits for the user, including a finished turn the user has not opened, or works, and fade it otherwise.
+**LAYOUT-2.211** While a Mac worktree row outside Blocked shows its identity, the application shall draw it at full strength while the worktree waits for the user, including a finished turn the user has not opened, or works, and fade it otherwise.
 
 **LAYOUT-2.212** While the Mac sidebar shows a project, the application shall keep its pinned tiles above the list and show Needs you, Working, and Recent in the list below them.
 
@@ -426,7 +426,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.229** While the application draws a header watermark, it shall show the tilted icon at uniform opacity without cropping it at the header's bottom edge, extending below the header band into the terminal and right sidebar.
 
-**LAYOUT-2.230** While a Mac worktree row is shown, the application shall give its identity a 60 by 40 point slot that a wide drawing fills, start the row's text after that slot, and keep emoji and project icons at most 32 points.
+**LAYOUT-2.230** While a Mac worktree row is shown outside Blocked, the application shall give its identity a 60 by 40 point slot that a wide drawing fills, start the row's text after that slot, and keep emoji and project icons at most 32 points.
 
 **LAYOUT-2.231** When a sidebar worktree context is projected, the application shall look up retained reports by its exact stable stop identifier or, for older hosts, its project and path, preserving report order without scanning unrelated reports.
 
@@ -436,7 +436,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.240** When a host identifies a launched agent after its pane already appeared as a terminal, the application shall move that session from the terminal drawer into the agent tabs, leaving agents the user started by hand in a shell in place.
 
-**LAYOUT-2.241** While a worktree sidebar row is shown on Mac, the application shall add six points of top padding above its icon and text.
+**LAYOUT-2.241** While a worktree sidebar row is shown outside Blocked on Mac, the application shall add six points of top padding above its icon and text.
 
 **LAYOUT-2.242** While pinned agents are shown as tiles on Mac or mobile, the application shall place them in one shared niche, darker than the sidebar and inset into it, and draw each tile as its icon with its name below, without a fill, band, or frame of its own, raising only the selected tile on a borderless pad concentric with the shelf, and naming a tile's host only when another tile shows the same caption.
 
@@ -1207,6 +1207,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **GIT-4.26** When a user marks a linked worktree blocked or unblocked from its context menu, the host shall update the queue and cancel any superseded check.
 
 **GIT-4.27** When a scheduled check falls due, the host shall request verification from the assigned agent without clearing the blocker based on elapsed time.
+
+**GIT-4.28** When Graftty prepares provider plugins, the application shall direct agents to reserve scheduled blocks for external waits and request user actions through Needs you, including when a scheduled check requires intervention.
+
+**GIT-4.29** While a Mac or mobile sidebar shows a blocked worktree, the application shall display a recessed card with full-strength compact artwork, a check indicator beside the title, and the waiting condition across the card below them.
+
+**GIT-4.30** When a blocker has a check result, the application shall show it only if it adds information to the condition and replace it with any later check failure without changing the verified time.
 
 ### GIT-5.x — Creating a Worktree
 
@@ -3260,7 +3266,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.11** While a worktree is open on mobile, the application shall show how far it is ahead of and behind its base in the workspace.
 
-**IOS-13.12** While a mobile worktree list shows a row, the application shall preserve the name’s letter case, align any PR number beside the name on the same line, and show no time.
+**IOS-13.12** While a mobile worktree list shows a row, the application shall preserve the name’s letter case, align any PR number beside the name on the same line, and show no time except the last check in Blocked.
 
 **IOS-13.13** While a mobile worktree list is shown, the application shall offer Edit from a More menu, replace that menu with Done while editing, and provide pull-down search in the combined list and a compact search button in the project toolbar on iOS 26 or later.
 
@@ -3313,6 +3319,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-13.39** While a mobile worktree appears in Recent, the application shall show its drawing at full opacity to the left of its name, sized to 42 by 28 points in the iPad sidebar and 46 by 31 points in the phone list.
 
 **IOS-13.40** While a mobile project is open, the application shall offer New worktree above the pinned shelf and show the worktree list without row dividers or opaque section bands.
+
+**IOS-13.41** While a mobile worktree is blocked, the application shall show the last verified check beside the heading, the waiting condition across the card below it, and any check failure or latest result on a separate line.
+
+**IOS-13.42** When a search matches a blocked worktree’s condition or latest check message, the application shall include that worktree in the results.
+
+**IOS-13.43** While All Projects shows a question in Needs you, the application shall include the worktree heading and question alongside its artwork, retaining the age, catch-up, Explain more and Open controls.
 
 ## IPAD — iPad Layout
 

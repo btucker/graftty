@@ -5,7 +5,7 @@ import SwiftUI
 /// the name and status line so both lines start at the same edge.
 public struct SidebarWorktreeRowLayout<Identity: View, Content: View>: View {
     /// @spec LAYOUT-2.230
-    /// While a Mac worktree row is shown, the application shall give its identity a 60 by 40 point slot that a wide drawing fills, start the row's text after that slot, and keep emoji and project icons at most 32 points.
+    /// While a Mac worktree row is shown outside Blocked, the application shall give its identity a 60 by 40 point slot that a wide drawing fills, start the row's text after that slot, and keep emoji and project icons at most 32 points.
     public static var identityWidth: CGFloat { 60 }
     public static var identityHeight: CGFloat { 40 }
 
@@ -49,6 +49,7 @@ public struct SidebarWorktreeRowLayout<Identity: View, Content: View>: View {
 /// A worktree's emoji or project image, faded when nothing is happening there.
 public struct SidebarWorktreeRowIdentity: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.blockedIdentitySize) private var blockedSize
     public let identity: WorktreeIconIdentity
     public let project: SidebarProject
     public var imageData: Data?
@@ -63,9 +64,9 @@ public struct SidebarWorktreeRowIdentity: View {
 
     public var body: some View {
         WorktreeIdentityView(identity: identity, project: project, imageData: imageData,
-                             size: SidebarWorktreeRowLayout<EmptyView, EmptyView>.identityHeight,
-                             maxWidth: SidebarWorktreeRowLayout<EmptyView, EmptyView>.identityWidth)
-            .opacity(status.identityOpacity(isDark: colorScheme == .dark))
+                             size: blockedSize?.height ?? SidebarWorktreeRowLayout<EmptyView, EmptyView>.identityHeight,
+                             maxWidth: blockedSize?.width ?? SidebarWorktreeRowLayout<EmptyView, EmptyView>.identityWidth)
+            .opacity(blockedSize == nil ? status.identityOpacity(isDark: colorScheme == .dark) : 1)
     }
 }
 

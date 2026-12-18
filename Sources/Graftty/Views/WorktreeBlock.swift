@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import GrafttyKit
+import GrafttyProtocol
 import GrafttyCommandUI
 
 /// The question owns its click so the block's drag target cannot replace
@@ -43,6 +44,39 @@ enum WorktreeAgentLogoTint {
     }
 }
 
+/// Local and remote Mac rows keep their existing drag, selection and menu
+/// targets when the queue moves the status below the identity column.
+struct MacWorktreeRowLayout<Identity: View, Logos: View, Heading: View, Status: View>: View {
+    let blocker: WorktreeBlocker?
+    let theme: GhosttyTheme
+    let isActive: Bool
+    @ViewBuilder let identity: () -> Identity
+    @ViewBuilder let logos: () -> Logos
+    @ViewBuilder let heading: () -> Heading
+    @ViewBuilder let status: () -> Status
+
+    var body: some View {
+        if let blocker {
+            BlockedWorktreeCard(blocker: blocker, isActive: isActive, foreground: theme.foreground,
+                                identity: identity, heading: heading) {
+                status()
+                logos()
+            }
+            .padding(.horizontal, 6).padding(.vertical, 3)
+        } else {
+            SidebarWorktreeRowLayout(identity: identity, belowIdentity: logos) {
+                heading()
+                status()
+            }
+            .padding(.leading, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isActive ? theme.highlightedWorktreeBackground : .clear)
+            )
+        }
+    }
+}
+
 /// One sidebar worktree block: the heading button, its status line, the active
 /// highlight, and the block-level drag source and drop target. The click-target
 /// tests compose the same block, so hit testing covers the production structure.
@@ -74,30 +108,26 @@ struct WorktreeBlock<Identity: View, Heading: View, Status: View>: View {
     @ViewBuilder let status: () -> Status
 
     var body: some View {
-        SidebarWorktreeRowLayout {
+        MacWorktreeRowLayout(blocker: worktree.queue?.blocker, theme: theme, isActive: isActive) {
             Button(action: onSelect) { identity().contentShape(Rectangle()) }
                 .buttonStyle(.plain)
                 // Fills the identity column, so an emoji's own, smaller menu stays innermost.
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .rightClickMenu(anchored: menu)
-        } belowIdentity: {
+        } logos: {
             // Each logo owns its click; the block's selection target would only select the worktree (LAYOUT-2.256).
             AgentLogoStack(logos: logos, background: theme.background, tint: WorktreeAgentLogoTint.color(hue: WorktreeAgentLogoTint.hue(for: worktree)),
                            preview: agentPreview, onSelect: onSelectAgent)
                 .anchorPreference(key: WorktreeControlAnchors.self, value: .bounds) { [.agentLogos: $0] }
-        } content: {
+        } heading: {
             Button(action: onSelect) { heading() }
                 .buttonStyle(.plain)
                 .id(scrollID ?? worktree.path)
                 .rightClickMenu(anchored: menu)
+        } status: {
             status().rightClickMenu(anchored: menu)
         }
-        .padding(.leading, 6)
         .contentShape(Rectangle())
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isActive ? theme.highlightedWorktreeBackground : .clear)
-        )
         .worktreeReorderTarget(
             repoID: repoID,
             worktreeID: worktree.id,
