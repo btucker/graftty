@@ -871,6 +871,8 @@ public struct TeamListMember: Codable, Sendable, Equatable {
     public internal(set) var agents: [TeamListAgent]
     public let projectPath: String?
     public let projectName: String?
+    public let worktreeName: String?
+    public let reviewReference: String?
 
     public init(
         name: String,
@@ -880,7 +882,9 @@ public struct TeamListMember: Codable, Sendable, Equatable {
         isRunning: Bool,
         agents: [TeamListAgent] = [],
         projectPath: String? = nil,
-        projectName: String? = nil
+        projectName: String? = nil,
+        worktreeName: String? = nil,
+        reviewReference: String? = nil
     ) {
         self.name = name
         self.branch = branch
@@ -890,6 +894,8 @@ public struct TeamListMember: Codable, Sendable, Equatable {
         self.agents = agents
         self.projectPath = projectPath
         self.projectName = projectName
+        self.worktreeName = worktreeName
+        self.reviewReference = reviewReference
     }
 
     enum CodingKeys: String, CodingKey {
@@ -899,6 +905,8 @@ public struct TeamListMember: Codable, Sendable, Equatable {
         case isRunning = "is_running"
         case projectPath = "project_path"
         case projectName = "project_name"
+        case worktreeName = "worktree_name"
+        case reviewReference = "review_reference"
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -935,7 +943,9 @@ public struct TeamListMember: Codable, Sendable, Equatable {
             isRunning: try container.decode(Bool.self, forKey: .isRunning),
             agents: try container.decodeIfPresent([TeamListAgent].self, forKey: .agents) ?? [],
             projectPath: try container.decodeIfPresent(String.self, forKey: .projectPath),
-            projectName: try container.decodeIfPresent(String.self, forKey: .projectName)
+            projectName: try container.decodeIfPresent(String.self, forKey: .projectName),
+            worktreeName: try container.decodeIfPresent(String.self, forKey: .worktreeName),
+            reviewReference: try container.decodeIfPresent(String.self, forKey: .reviewReference)
         )
     }
 }

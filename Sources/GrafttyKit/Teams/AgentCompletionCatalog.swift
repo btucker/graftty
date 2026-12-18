@@ -6,28 +6,32 @@ public enum AgentCompletionCatalog {
                                       worktreePath: String?, repos: [RepoEntry]) -> [AgentCompletionCandidate] {
         let project = repos.first { repo in repo.worktrees.contains { $0.path == worktreePath } }?.path
         return candidates.map { candidate in
-            AgentCompletionCandidate(address: candidate.address, projectPath: candidate.projectPath,
-                projectName: candidate.projectName, worktreePath: candidate.worktreePath,
-                worktreeName: candidate.worktreeName, hostName: candidate.hostName, runtime: candidate.runtime,
-                isCurrentProject: project != nil && candidate.projectPath == project)
+            var result = candidate
+            result.isCurrentProject = project != nil && candidate.projectPath == project
+            return result
         }
     }
     public static func local(repos: [RepoEntry], records: [TeamPresenceRecord],
                              isReachable: (TeamPresenceRecord) -> Bool,
-                             hostName: String = "This Mac") -> [AgentCompletionCandidate] {
+                             hostName: String = "This Mac",
+                             reviews: [String: PRInfo] = [:],
+                             branches: [String: RemoteBranchSnapshot] = [:]) -> [AgentCompletionCandidate] {
         let directory = TeamAgentDirectory(records: records, isReachable: isReachable)
         let agents = Dictionary(grouping: directory.agents.filter(\.isReachable), by: \.worktreePath)
         var seen = Set<String>()
         return repos.flatMap { repo in
-            repo.worktrees.flatMap { worktree in
+            let labels = SidebarWorktreeLabel.texts(for: repo.worktrees, inRepoAtPath: repo.path,
+                defaultBranch: branches[repo.path]?.defaultBranch ?? repo.defaultBranchHint)
+            return repo.worktrees.flatMap { worktree in
                 (agents[worktree.path] ?? []).compactMap { agent -> AgentCompletionCandidate? in
                     guard agent.teamID == TeamLookup.id(forRepoPath: repo.path) else { return nil }
                     let address = worktree.path + "#" + agent.runtime.rawValue
                     guard seen.insert(address).inserted else { return nil }
                     return AgentCompletionCandidate(address: address, projectPath: repo.path,
                         projectName: repo.displayName, worktreePath: worktree.path,
-                        worktreeName: worktree.path == repo.path ? "main" : worktree.branch,
-                        hostName: hostName, runtime: agent.runtime.rawValue)
+                        worktreeName: labels[worktree.id] ?? worktree.branch,
+                        hostName: hostName, runtime: agent.runtime.rawValue,
+                        branch: worktree.branch, reviewReference: reviews[worktree.path].map { PRBadge(from: $0).referenceText })
                 }
             }
         }
@@ -51,8 +55,9 @@ public enum AgentCompletionCatalog {
                       seen.insert(stable.rawValue).inserted else { return nil }
                 return AgentCompletionCandidate(address: stable.rawValue, projectPath: projectPath,
                     projectName: member.projectName ?? components.dropFirst().dropLast().joined(separator: "/"),
-                    worktreePath: member.worktreePath, worktreeName: member.isMainWorktree ? "main" : member.branch,
-                    hostName: components.first ?? "Remote host", runtime: agent.runtime.rawValue)
+                    worktreePath: member.worktreePath, worktreeName: member.worktreeName ?? (member.isMainWorktree ? "main" : member.branch),
+                    hostName: components.first ?? "Remote host", runtime: agent.runtime.rawValue,
+                    branch: member.branch, reviewReference: member.reviewReference)
             }
         }
     }

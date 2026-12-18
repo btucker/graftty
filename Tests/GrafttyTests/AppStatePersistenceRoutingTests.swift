@@ -934,11 +934,29 @@ struct ProjectAddPersistenceTests {
 
     @Test("@spec PROJECT-1.12: When the Mac app registers a Git project, the application shall install repository watchers so external worktree additions update the shared project list without restarting the app.")
     func watchesExternalWorktreeAdditions() async throws {
+        try await checkExternalAddition(alreadyCreating: false)
+    }
+
+    @Test("@spec GIT-2.1: While a repository is in the Mac sidebar, the application shall watch `.git/worktrees/` with FSEvents so an external worktree appears even when Git finishes writing its metadata after the directory was discovered.")
+    func watchesWorktreeRegistrationInProgress() async throws {
+        try await checkExternalAddition(alreadyCreating: true)
+    }
+
+    private func checkExternalAddition(alreadyCreating: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("project-add-watch-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         _ = try await GitRunner.run(args: ["init", "-b", "trunk"], at: root.path)
         _ = try await GitRunner.run(args: ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial"], at: root.path)
+        let add = ["worktree", "add", "-b", "feature", root.appendingPathComponent("linked").path]
+        let admin = root.appendingPathComponent(".git/worktrees/linked")
+        let staged = root.appendingPathComponent("staged")
+        if alreadyCreating {
+            // Reproduce the point after mkdir but before Git publishes gitdir and HEAD.
+            _ = try await GitRunner.run(args: add, at: root.path)
+            try FileManager.default.moveItem(at: admin, to: staged)
+            try FileManager.default.createDirectory(at: admin, withIntermediateDirectories: false)
+        }
         let probe = PersistenceProbe()
         let router = try HeadlessRouter()
         defer { router.worktreeMonitor.stopAll() }
@@ -946,10 +964,18 @@ struct ProjectAddPersistenceTests {
         let bridge = WorktreeMonitorBridge(appState: box.binding, statsStore: WorktreeStatsStore(),
             prStatusStore: PRStatusStore(remoteBranchStore: router.remoteBranchStore), remoteBranchStore: router.remoteBranchStore)
         router.worktreeMonitor.delegate = bridge
+        defer { withExtendedLifetime(bridge) {} }
         try await GrafttyApp.$appStatePersisterOverride.withValue(probe.persister) {
             #expect(await router.route(.addProject(path: root.path), box) == .ok)
             #expect(router.worktreeMonitor.liveFdCountForTesting > 0)
-            _ = try await GitRunner.run(args: ["worktree", "add", "-b", "feature", root.appendingPathComponent("linked").path], at: root.path)
+            #expect(box.state.repos.first?.worktrees.count == 1)
+            if alreadyCreating {
+                for name in try FileManager.default.contentsOfDirectory(atPath: staged.path) {
+                    try FileManager.default.moveItem(at: staged.appendingPathComponent(name), to: admin.appendingPathComponent(name))
+                }
+            } else {
+                _ = try await GitRunner.run(args: add, at: root.path)
+            }
             let deadline = ContinuousClock.now + .seconds(3)
             while box.state.repos.first?.worktrees.map(\.branch).contains("feature") != true,
                   ContinuousClock.now < deadline {

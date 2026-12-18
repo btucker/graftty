@@ -85,11 +85,25 @@ public struct ProjectNavigationRail: View {
         self._collapsed = collapsed; self._expandedWidth = expandedWidth; self.onSelect = onSelect
         self.onMove = onMove; self.menu = menu; self.allowsReordering = allowsReordering; self.canExpand = canExpand; self.selectionColor = selectionColor
     }
+    private var railWidth: Double {
+        SidebarLayoutPolicy.railWidth(collapsed: collapsed, expandedWidth: expandedWidth, isMobile: isMobile)
+    }
+
+    private var isMobile: Bool {
+        #if os(iOS)
+        true
+        #else
+        false
+        #endif
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                if !collapsed { Text("Projects").font(.caption).foregroundStyle(.secondary); Spacer() }
-            }.frame(height: 40).padding(.horizontal, 10)
+            if !isMobile || !collapsed {
+                HStack {
+                    if !collapsed { Text("Projects").font(.caption).foregroundStyle(.secondary); Spacer() }
+                }.frame(height: 40).padding(.horizontal, 10)
+            }
             ScrollView {
                 LazyVStack(spacing: 3) {
                     ForEach(projects) { project in
@@ -100,7 +114,7 @@ public struct ProjectNavigationRail: View {
                                                         allowsReordering: allowsReordering, onMove: onMove)
                                 }))
                     }
-                }.padding(.horizontal, 6)
+                }.padding(.horizontal, isMobile && collapsed ? 2 : 6)
             }
             aboveManagement()
             if collapsed { management() }
@@ -114,9 +128,9 @@ public struct ProjectNavigationRail: View {
                     .disabled(collapsed && !canExpand)
                     .help(collapsed ? "Expand project rail" : "Collapse project rail")
                     .accessibilityLabel(collapsed ? "Expand project rail" : "Collapse project rail")
-            }.padding(.horizontal, 10)
+            }.padding(.horizontal, isMobile && collapsed ? 2 : 10)
         }
-        .frame(width: SidebarLayoutPolicy.railWidth(collapsed: collapsed, expandedWidth: expandedWidth))
+        .frame(width: railWidth)
         .clipped()
         .overlay(alignment: .trailing) {
             if canExpand { resizeHandle }
@@ -132,7 +146,7 @@ public struct ProjectNavigationRail: View {
             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
                 .onChanged { value in
                     if resizeStartWidth == nil {
-                        resizeStartWidth = SidebarLayoutPolicy.railWidth(collapsed: collapsed, expandedWidth: expandedWidth)
+                        resizeStartWidth = railWidth
                     }
                     let size = SidebarLayoutPolicy.resizedRail(
                         proposedWidth: (resizeStartWidth ?? 196) + value.translation.width,
@@ -144,7 +158,7 @@ public struct ProjectNavigationRail: View {
             .accessibilityLabel("Project rail width")
             .accessibilityValue(collapsed ? "Collapsed" : "\(Int(expandedWidth)) points")
             .accessibilityAdjustableAction { direction in
-                let width = SidebarLayoutPolicy.railWidth(collapsed: collapsed, expandedWidth: expandedWidth)
+                let width = railWidth
                 let proposed = direction == .increment ? max(128, width + 20) : width - 20
                 let size = SidebarLayoutPolicy.resizedRail(proposedWidth: proposed, expandedWidth: expandedWidth)
                 expandedWidth = size.expandedWidth

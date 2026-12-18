@@ -18,6 +18,15 @@ public enum ArchiveFilter: String, CaseIterable, Hashable {
     }
 }
 
+extension WorktreeBlocker {
+    var checkMessage: String? {
+        if let failure { return "Check failed · \(failure)" }
+        guard let result = result?.trimmingCharacters(in: .whitespacesAndNewlines), !result.isEmpty,
+              result.caseInsensitiveCompare(reason ?? "") != .orderedSame else { return nil }
+        return result
+    }
+}
+
 #if canImport(SwiftUI)
 /// Each project owns its disclosure and filter. Deleted records use their
 /// main checkout's route, never the path of a different host's branch.
@@ -161,30 +170,115 @@ private struct OtherLocalBranches: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var worktreeIdentitySize: CGSize?
+}
+
+extension SidebarWorktreeListStyle {
+    public static let blockedArtworkSize = CGSize(width: 36, height: 24)
+}
+
+/// The platform owns the row's buttons and context menu. The shared layout
+/// keeps the waiting condition and latest check clear of the icon column.
+public struct BlockedWorktreeCard<Identity: View, Heading: View, Details: View>: View {
+    private let blocker: WorktreeBlocker
+    private let isActive: Bool
+    private let foreground: Color
+    private let identity: Identity
+    private let heading: Heading
+    private let details: Details
+
+    public init(blocker: WorktreeBlocker, isActive: Bool, foreground: Color,
+                @ViewBuilder identity: () -> Identity, @ViewBuilder heading: () -> Heading,
+                @ViewBuilder details: () -> Details) {
+        self.blocker = blocker
+        self.isActive = isActive
+        self.foreground = foreground
+        self.identity = identity()
+        self.heading = heading()
+        self.details = details()
+    }
+
+    public var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let size = SidebarWorktreeListStyle.blockedArtworkSize
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                identity.environment(\.worktreeIdentitySize, size)
+                    .frame(width: size.width, height: size.height)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        // Leave room for a name even with a PR badge and trash button.
+                        heading.frame(minWidth: 72, maxWidth: .infinity, alignment: .leading)
+                        checkBadge
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        heading.frame(maxWidth: .infinity, alignment: .leading)
+                        checkBadge
+                    }
+                }
+            }
+            details
+        }
+        .foregroundStyle(foreground.opacity(0.82))
+        .padding(.horizontal, 9).padding(.vertical, 5)
+        .background(isActive ? foreground.opacity(0.14) : Color.black.opacity(0.08), in: shape)
+        .background(foreground.opacity(0.04), in: shape)
+        .overlay {
+            shape.strokeBorder(foreground.opacity(isActive ? 0.28 : 0.15),
+                               style: StrokeStyle(lineWidth: 1, dash: isActive ? [] : [4, 4]))
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var checkBadge: some View {
+        freshness
+            .font(.system(size: 10, weight: .medium, design: .monospaced))
+            .lineLimit(1)
+            .foregroundStyle(foreground.opacity(0.68))
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .background(foreground.opacity(0.08), in: Capsule())
+            .fixedSize()
+    }
+
+    @ViewBuilder
+    private var freshness: some View {
+        if blocker.interval == nil {
+            Text("\(Image(systemName: "pause.fill")) Manual").accessibilityLabel("No automatic checks")
+        } else if let date = blocker.lastChecked {
+            TimelineView(.periodic(from: .now, by: 60)) { tick in
+                let age = WorktreeActivitySections.ageText(since: date, now: tick.date)
+                let label = age == "now" ? "now" : "\(age) ago"
+                Text("\(Image(systemName: "arrow.clockwise")) \(label)")
+                    .fixedSize()
+                    .accessibilityLabel(age == "now" ? "Last checked just now" : "Last checked \(age) ago")
+            }
+        } else {
+            Text("\(Image(systemName: "clock")) Pending").accessibilityLabel("First check pending")
+        }
+    }
+}
+
 public struct WorktreeQueueStatus: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let row: WorktreePanes
 
     public init(_ row: WorktreePanes) { self.row = row }
 
     public var body: some View {
         if let blocker = row.sidebar?.queue?.blocker {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(blocker.reason ?? "Manually blocked").lineLimit(2)
-                if let date = blocker.lastChecked {
-                    TimelineView(.periodic(from: .now, by: 60)) { tick in
-                        let age = WorktreeActivitySections.ageText(since: date, now: tick.date)
-                        Text(age == "now" ? "Last checked just now" : "Last checked \(age) ago")
-                    }
-                } else if blocker.interval != nil {
-                    Text("First check pending")
+            let reason = blocker.reason ?? "Manually blocked"
+            VStack(alignment: .leading, spacing: 1) {
+                Text(reason).font(.caption).help(reason)
+                if let message = blocker.checkMessage {
+                    Text(message)
+                        .font(.caption2)
+                        .foregroundStyle(blocker.failure == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
+                        .help(message)
                 }
-                if blocker.interval == nil { Text("No automatic checks") }
-                if let failure = blocker.failure {
-                    Text("Check failed · \(failure)").foregroundStyle(.orange).lineLimit(2)
-                } else if let result = blocker.result {
-                    Text(result).lineLimit(1)
-                }
-            }.font(.caption).foregroundStyle(.secondary)
+            }
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            .frame(maxWidth: .infinity, alignment: .leading)
         } else if row.sidebar?.queue == .archived && row.stats?.hasUncommittedChanges == true {
             Text("Local edits").font(.caption).foregroundStyle(.orange)
         }

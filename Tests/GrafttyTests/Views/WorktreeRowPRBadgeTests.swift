@@ -23,7 +23,7 @@ struct WorktreeRowPRBadgeTests {
         #expect(WorktreeRow.leadingSequence(hasEmoji: true, hasPR: true, isInFlight: true) == [.typeIcon, .label, .prBadge])
     }
 
-    @Test("@spec DIVERGE-1.1: Each worktree row in the Mac sidebar shall display its divergence indicator right-aligned on its status line, beneath any PR/MR badge, so the status text truncates before it; while the row offers to remove a merged worktree, that button shall take the indicator's place on the name line.")
+    @Test("@spec DIVERGE-1.1: While a Mac sidebar row shows divergence, the application shall keep it on the status line or below the summary in Needs you and replace it with a heading removal button for a removable merged worktree.")
     func divergenceSitsBeneathThePRBadge() {
         #expect(WorktreeRow.trailingItems(canRemove: false).nameLine.isEmpty)
         #expect(WorktreeRow.trailingItems(canRemove: false).statusLine == [.divergence])

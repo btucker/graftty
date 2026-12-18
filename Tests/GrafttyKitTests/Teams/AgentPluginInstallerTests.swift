@@ -763,10 +763,12 @@ struct AgentPluginInstallerTests {
         }
     }
 
-    @Test func preparesBlockerSkillForBothProviders() throws {
+    @Test("@spec GIT-4.28: When Graftty prepares provider plugins, the application shall direct agents to reserve scheduled blocks for external waits and request user actions through Needs you, including when a scheduled check requires intervention.")
+    func preparesBlockerSkillForBothProviders() throws {
         for skill in try preparedSkillTexts(named: "graftty-blocked") {
             for step in ["graftty worktree blocked", "--every", "--checked", "--check-failed",
-                         "/compact", "--status", "graftty worktree unblocked", "resume the saved step"] {
+                         "/compact", "--status", "graftty worktree unblocked", "resume the saved step",
+                         "Needs you", "unlock a device", "sign in", "approve", "persistent", "user action"] {
                 #expect(skill.contains(step))
             }
         }

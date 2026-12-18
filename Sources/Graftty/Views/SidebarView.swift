@@ -1350,6 +1350,8 @@ struct SidebarView: View {
                 WorktreeDragSourceOverlay(
                     payload: WorktreeReorderTarget.canDrag(worktree, in: repo, isEnabled: navigation.query.isEmpty)
                         ? TransferableWorktreeMove(repoID: repo.id, worktreeID: worktree.id) : nil,
+                    reference: worktree.state.hasOnDiskWorktree ? WorktreeReference(path: worktree.path, host: nil) : nil,
+                    previewLabel: word,
                     dragInfo: .init(projectID: mergedProjectID, rowID: row.id, isPinned: true),
                     onClick: select)
             }
@@ -2025,12 +2027,22 @@ struct SidebarView: View {
             SleepingWorktreeIndicator(state: terminalManager.worktreeSleepState, path: worktree.path)
         }
         .contentShape(Rectangle())
+        let onCard = status.needsAttention && worktree.queue == nil
+        let identityView = WorktreeRowIdentitySlot(entry: worktree, displayName: displayName, isMainCheckout: worktree.path == repo.path, theme: theme,
+                prBadge: prBadge, project: project, projectIconData: iconStore.iconData(for: repo),
+                drawingData: iconStore.drawingData(for: worktree),
+                identityMenu: worktree.path == repo.path ? nil : { anchor in
+                    WorktreeEmojiMenu.build(hasEmoji: worktree.emoji != nil,
+                                            onChange: { editWorktreeEmoji(worktree, anchoredTo: anchor) },
+                                            onClear: { SidebarHostNavigation.clearEmoji(worktreeID: worktree.id, in: &appState.repos) })
+                })
         WorktreeBlock(
             worktree: worktree, repoID: repo.id, isActive: isActive,
             theme: theme, appState: $appState,
             reorderingEnabled: navigation.query.isEmpty,
             onSelect: { onSelect(worktree.path) },
             menu: { anchor in buildWorktreeMenu(worktree, repo: repo, context: reportContext?() ?? context, window: anchor.window) },
+            needsAttention: onCard, wash: onCard ? identityView.wash : nil,
             dragProjectID: dragProjectID,
             dragRowID: dragRowID,
             onDrop: { drop, placement in
@@ -2046,18 +2058,11 @@ struct SidebarView: View {
             },
             onSelectAgent: { onSelectAgent(.init(remoteMac: nil, worktreePath: worktree.path, agentID: $0)) }
         ) {
-            WorktreeRowIdentitySlot(entry: worktree, displayName: displayName, isMainCheckout: worktree.path == repo.path, theme: theme,
-                prBadge: prBadge, status: status, project: project, projectIconData: iconStore.iconData(for: repo),
-                drawingData: iconStore.drawingData(for: worktree),
-                identityMenu: worktree.path == repo.path ? nil : { anchor in
-                    WorktreeEmojiMenu.build(hasEmoji: worktree.emoji != nil,
-                                            onChange: { editWorktreeEmoji(worktree, anchoredTo: anchor) },
-                                            onClear: { SidebarHostNavigation.clearEmoji(worktreeID: worktree.id, in: &appState.repos) })
-                })
+            identityView
         } heading: {
             headingView
         } status: {
-            let target = SidebarWorktreeStatusTarget(status: status, secondary: theme.sidebarSecondaryText) {
+            let target = SidebarWorktreeStatusTarget(status: status, secondary: theme.sidebarSecondaryText, onCard: onCard) {
                 Task { _ = await openReport(reportContext?() ?? context) }
             }
             // An empty stack would still occupy a slot in the block, so only a
@@ -2066,6 +2071,9 @@ struct SidebarView: View {
                 WorktreeQueueStatus(context.worktree)
             } else if worktree.queue == .archived && statsStore.stats[worktree.path]?.hasUncommittedChanges == true {
                 Text("Local edits").font(.caption).foregroundStyle(.orange)
+            } else if onCard {
+                target
+                heading.statusLineDivergence
             } else if let divergence = heading.statusLineDivergence {
                 // DIVERGE-1.1: the status line truncates before the divergence.
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
