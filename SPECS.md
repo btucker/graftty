@@ -2112,6 +2112,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIST-1.13** When reporting CI timings, the report shall count each run once, separate workflow variants and canceled runs, and distinguish queue, dependency, build and test time.
 
+**DIST-1.14** When CI restores compiled dependencies without a verified archive, the native job shall check the build inputs and run the Ghostty and zmx gates before saving a verified archive.
+
 ### DIST-2.x — Release Automation
 
 **DIST-2.1** When a git tag containing valid SemVer after its leading `v` is pushed to origin, the GitHub Actions workflow `.github/workflows/release.yml` shall build the app bundle in release configuration, verify codesigning, zip the bundle as `Graftty-<version>.zip`, rebuild libghostty and zmx from the tag's pins and patches rather than a cached build, ensure a GitHub release tagged `v<version>` has the zip and the native dependency build record `native-deps-record.json` attached, and, for stable versions, ensure the `btucker/homebrew-graftty` cask reflects the new version and sha256.

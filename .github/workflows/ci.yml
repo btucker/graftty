@@ -133,6 +133,7 @@ jobs:
           python3 -B scripts/ci/test_test_plan.py
           python3 -B scripts/ci/test_release_appcast.py
           python3 -B scripts/ci/test_native_wait.py
+          python3 -B scripts/ci/test_native_compile.py
           python3 -B scripts/ci/test_ci_timings.py
 
   native-deps-check:
@@ -243,9 +244,53 @@ jobs:
           go-version-file: deps/go/VERSION
           cache: false
 
+      # Only a main push publishes these inputs. Re-runs bypass them so
+      # a broken compile cache cannot trap a run on an immutable entry.
+      - name: Identify reusable native compilation
+        id: compile-key
+        if: >-
+          steps.recheck.outputs.cache-hit != 'true' &&
+          github.repository == 'btucker/graftty' && github.run_attempt == 1 &&
+          (github.event_name == 'push' ||
+           (github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository))
+        run: bash scripts/ci/native-compile-key.sh >> "$GITHUB_OUTPUT"
+
+      - name: Restore compiled inputs for validation
+        id: compiled
+        if: steps.compile-key.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with: &compiled-inputs
+          key: ${{ steps.compile-key.outputs.key }}
+          path: .ci-cache/native-deps.tar
+          enableCrossOsArchive: true
+
+      - name: Check compiled archive before preparation
+        if: steps.compiled.outputs.cache-hit == 'true'
+        run: |
+          bash scripts/ci/restore-native-deps.sh .ci-cache/native-deps.tar ||
+            echo "::warning::Invalid compiled inputs. Building from source."
+
+      # Always run prepare on a verification miss. It also checks the
+      # producer's Xcode-dependent Tailcat marker and platform coverage.
       - name: Build native dependencies
         if: steps.recheck.outputs.cache-hit != 'true'
         run: scripts/ci/build-native-deps.sh build
+
+      - name: Package main compilation for independent validation
+        id: stage-compiled
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.compile-key.outputs.key != '' && steps.compiled.outputs.cache-hit != 'true'
+        run: scripts/ci/build-native-deps.sh package
+
+      - name: Save compiled inputs before either gate
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.stage-compiled.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with: *compiled-inputs
 
       - name: Run the Ghostty gate for new inputs
         if: steps.recheck.outputs.cache-hit != 'true'

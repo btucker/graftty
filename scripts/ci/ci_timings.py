@@ -41,6 +41,8 @@ def version(run):
     jobs = first(run)
     check = next((j for j in jobs if j["name"] == "native-deps-check"), None)
     if check:
+        if any(s["name"] == "Restore compiled inputs for validation" for j in jobs for s in j.get("steps", [])):
+            return "Ubuntu + compiled inputs"
         if any(s["name"].startswith("Wait for a matching") for s in check.get("steps", [])):
             return "Ubuntu + shared wait"
         return "Ubuntu lookup"

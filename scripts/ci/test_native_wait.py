@@ -199,17 +199,20 @@ class NativeWaitTests(unittest.TestCase):
         self.assertIn("native-deps ({0})", build)
         self.assertIn("runs-on: macos-26", build)
         self.assertNotIn("native_wait.py", build)
+        verified = build.split("      - name: Package .deps")[1]
+        self.assertIn("if: steps.recheck.outputs.cache-hit != 'true'", verified)
+        self.assertIn("actions/cache/save@v4", verified)
         for step in ("fetch-zmx", "actions/setup-go@", "build-native-deps.sh build",
-                     "test-ghostty", "test-zmx", "build-native-deps.sh package", "actions/cache/save@"):
+                     "test-ghostty", "test-zmx", "Save verified native archive"):
             block = next(b for b in build.split("      - name:") if step in b)
             self.assertIn("if: steps.recheck.outputs.cache-hit != 'true'", block)
-        self.assertLess(build.index("test-zmx"), build.index("actions/cache/save@"))
+        self.assertLess(build.index("test-zmx"), build.index("Save verified native archive"))
         self.assertIn("steps.recheck.outputs.cache-hit != 'true'", check)
         self.assertIn("steps.retry.outputs.cache-hit == 'true'", check)
         self.assertLess(check.index("id: recheck"), check.index('sleep "$DELAY"'))
         self.assertLess(check.index('sleep "$DELAY"'), check.index("id: retry"))
         self.assertEqual((check + build).count("lookup-only: true"), 2)
-        self.assertEqual((check + build).count("enableCrossOsArchive: true"), 3)
+        self.assertEqual((check + build).count("enableCrossOsArchive: true"), 4)
         self.assertEqual(check.count("with: *native-lookup"), 2)
         self.assertNotIn("restore-keys:", check + build)
 

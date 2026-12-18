@@ -55,6 +55,11 @@ struct RendererBuildTests {
         try run(["python3", "-B", "scripts/ci/test_ci_timings.py"])
     }
 
+    @Test("@spec DIST-1.14: When CI restores compiled dependencies without a verified archive, the native job shall check the build inputs and run the Ghostty and zmx gates before saving a verified archive.")
+    func nativeCompileReuse() throws {
+        try run(["python3", "-B", "scripts/ci/test_native_compile.py"])
+    }
+
     private func run(_ arguments: [String]) throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
