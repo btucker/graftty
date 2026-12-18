@@ -5,6 +5,7 @@ import GrafttyKit
 enum SettingsKeys {
     static let worktreeAutoSleep = WorktreeSleepPreferences.enabledKey
     static let worktreeAutoSleepMinutes = WorktreeSleepPreferences.minutesKey
+    static let rememberRemoteApprovals = "rememberRemoteApprovals"
     static let keepMacAwake              = "keepMacAwake"
     static let suppressFullDiskAccessPrompt = "suppressFullDiskAccessPrompt"
     static let agentPluginInstallOfferRevision = "agentPluginInstallOfferRevision"
