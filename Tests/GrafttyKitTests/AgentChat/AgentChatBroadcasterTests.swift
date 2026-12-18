@@ -19,6 +19,30 @@ struct AgentChatBroadcasterTests {
         #expect(snapshot.items.first?.text == "m51")
     }
 
+    @Test func trimmingInsideWhyPreservesTheTurnMarker() {
+        var feed = AgentChatBroadcaster(binding: binding)
+        let marker = AgentChatItem(id: "why", turnID: nil, kind: .user, text: AgentChatWhy.invocation(UUID()), isComplete: true)
+        feed.emit(.item(marker))
+        for n in 0...AgentChatBroadcaster.snapshotItemLimit {
+            feed.emit(.item(.init(id: "tool-\(n)", turnID: nil, kind: .tool, text: "step", isComplete: true)))
+        }
+        let (snapshot, _) = feed.subscribe(features: .why)
+        #expect(snapshot.items.count == AgentChatBroadcaster.snapshotItemLimit)
+        #expect(snapshot.items.first?.id == marker.id)
+        #expect(snapshot.items.last?.id == "tool-400")
+    }
+
+    @Test func whyIsAdvertisedOnlyForLiveSessionsAndCompatibleViewers() {
+        var feed = AgentChatBroadcaster(binding: binding)
+        let (modern, _) = feed.subscribe(features: .why)
+        let (legacy, _) = feed.subscribe(features: [])
+        #expect(modern.supportsWhy == true)
+        #expect(legacy.supportsWhy == nil)
+        feed.finish(reason: "done")
+        let (ended, _) = feed.subscribe(features: .why)
+        #expect(ended.supportsWhy == nil)
+    }
+
     @Test("@spec AGENT-6.258: While a Needs Attention card follows provider requests, the host shall send request changes and the end of the session without sending transcript rows or terminal drafts.")
     func requestsOnly() async {
         var broadcaster = AgentChatBroadcaster(binding: binding)
@@ -56,6 +80,7 @@ struct AgentChatBroadcasterTests {
         let features: AgentChatFeatures = [.fullChat, .requestsOnly]
         let (card, initial) = feed.subscribe(features: features, group: group)
         #expect(card.sessionToken == group.uuidString)
+        #expect(card.supportsWhy == nil)
         #expect(card.supportsImages == nil)
         #expect(card.supportsDocuments == nil)
         feed.emit(.terminalDraft("private draft"))

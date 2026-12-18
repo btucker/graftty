@@ -46,7 +46,7 @@ public struct AgentChatView: View {
                 unavailable(reason)
             } else if let snapshot = model.snapshot, let presentation = model.presentation(worktreePath: worktreePath) {
                 let expanded = model.isDraftExpanded && snapshot.endedReason == nil
-                if expanded { lastReply(snapshot) } else { transcript(snapshot, presentation) }
+                if expanded { lastReply(presentation) } else { transcript(snapshot, presentation) }
                 if model.isReconnecting {
                     ProgressView("Reconnecting…").controlSize(.small).font(.caption).padding(6)
                 } else if let reason = model.unavailable {
@@ -93,12 +93,12 @@ public struct AgentChatView: View {
 
     @ViewBuilder private func transcript(_ snapshot: AgentChatSnapshot, _ presentation: AgentChatPresentation.Transcript) -> some View {
         if #available(macOS 15, iOS 18, *) {
-            AgentChatModernScrollView(snapshot: snapshot, presentation: presentation, markdown: model.markdown, theme: theme)
+            AgentChatModernScrollView(snapshot: snapshot, presentation: presentation, markdown: model.markdown, explanations: model.explanations, theme: theme)
                 .id(tabID)
         } else {
             ScrollView {
                 AgentChatTranscriptView(
-                    snapshot: snapshot, presentation: presentation, markdown: model.markdown,
+                    snapshot: snapshot, presentation: presentation, markdown: model.markdown, explanations: model.explanations,
                     disclosureForeground: theme.chatDisclosureForeground
                 )
             }
@@ -258,8 +258,8 @@ public struct AgentChatView: View {
     }
 
     /// The agent's latest reply, kept in view above an expanded draft.
-    @ViewBuilder private func lastReply(_ snapshot: AgentChatSnapshot) -> some View {
-        if let reply = snapshot.items.last(where: { $0.kind == .agent }) {
+    @ViewBuilder private func lastReply(_ presentation: AgentChatPresentation.Transcript) -> some View {
+        if let reply = presentation.rows.last(where: { !$0.isWhy && $0.items.last?.kind == .agent })?.items.last {
             Button { model.isDraftExpanded = false } label: {
                 HStack(spacing: 6) {
                     Text(agentName).font(.caption.weight(.semibold))
@@ -709,6 +709,7 @@ private struct AgentChatModernScrollView: View {
     let snapshot: AgentChatSnapshot
     let presentation: AgentChatPresentation.Transcript
     let markdown: AgentChatMarkdown.Cache
+    let explanations: FiveWhysHistory
     let theme: GhosttyThemeColors
     @State private var scrollPosition = ScrollPosition(edge: .bottom)
     @State private var isScrolledUp = false
@@ -722,7 +723,7 @@ private struct AgentChatModernScrollView: View {
     var body: some View {
         ScrollView {
             AgentChatTranscriptView(
-                snapshot: snapshot, presentation: presentation, markdown: markdown,
+                snapshot: snapshot, presentation: presentation, markdown: markdown, explanations: explanations,
                 disclosureForeground: theme.chatDisclosureForeground
             )
         }

@@ -26,6 +26,7 @@ public enum WorktreePromptContent {
 
     public static func parts(in text: String, runtime: String? = nil,
                              plugins: [any HarnessTimelinePlugin]? = nil) -> [Part] {
+        guard AgentChatWhy.requestID(in: text) == nil else { return [] }
         let selected = HarnessTimelinePlugins.matching(runtime, in: plugins ?? HarnessTimelinePlugins.builtins)
         let opening = plugins == nil ? (builtinOpenings[runtime ?? ""] ?? sharedOpening) : opening(for: selected)
         return parse(text, source: .user, plugins: selected, opening: opening)

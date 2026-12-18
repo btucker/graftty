@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import NIOCore
 import Testing
 @testable import GrafttyHostAgent
 import GrafttyKit
@@ -56,10 +55,16 @@ struct DirectSSHHostServerRevocationTests {
             replacement.lastSeenAt = Date()
         }
         let updatedPeer = replacement
+        let client = DirectSSHHostConnection(clientKey: clientKey, expectedHostFingerprint: hostFingerprint)
         let registry = SSHConnectionRegistry()
-        // Replacing a registry entry awaits its close callback. Mutate trust
-        // during that suspension, after SSH auth captured the earlier peer.
+        // Registration awaits the previous entry's close callback. Hold it
+        // until the client has finished signing in so revocation cannot race
+        // the client's lookup of its authentication handler.
+        let (connected, signal) = AsyncStream<Void>.makeStream()
+        defer { signal.finish() }
         await registry.register(deviceID: peer.id) {
+            guard await connected.first(where: { _ in true }) != nil else { return }
+            #expect(await client.state == .connected)
             do { try store.update(updatedPeer) }
             catch { Issue.record("Could not update trust during registration: \(error)") }
         }
@@ -74,20 +79,15 @@ struct DirectSSHHostServerRevocationTests {
             sshConnectionRegistry: registry
         )
         let port = try await server.start(host: "127.0.0.1", port: 0)
-        let client = DirectSSHHostConnection(clientKey: clientKey, expectedHostFingerprint: hostFingerprint)
         defer { Task { await client.close(); await server.close() } }
 
-        do {
-            try await client.connect(host: "127.0.0.1", port: port)
-        } catch ChannelError.ioOnClosedChannel where change != "metadata" {
-            // Revocation can reach the client before connect returns.
-            let stored = try #require(try store.get(id: peer.id))
-            #expect(stored.kind == updatedPeer.kind)
-            #expect(stored.publicKey == updatedPeer.publicKey)
-            #expect(stored.capabilities == updatedPeer.capabilities)
-        }
+        try await client.connect(host: "127.0.0.1", port: port)
+        signal.yield(())
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         if change == "metadata" {
+            while try store.get(id: peer.id)?.displayName != updatedPeer.displayName, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
             try await Task.sleep(for: .milliseconds(200))
             #expect(await client.state == .connected)
         } else {
@@ -96,6 +96,11 @@ struct DirectSSHHostServerRevocationTests {
             }
             #expect(await client.state.isTerminal)
         }
+        let stored = try #require(try store.get(id: peer.id))
+        #expect(stored.displayName == updatedPeer.displayName)
+        #expect(stored.kind == updatedPeer.kind)
+        #expect(stored.publicKey == updatedPeer.publicKey)
+        #expect(stored.capabilities == updatedPeer.capabilities)
         await client.close()
         await server.close()
     }
