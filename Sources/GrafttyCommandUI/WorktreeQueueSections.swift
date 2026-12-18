@@ -174,43 +174,45 @@ extension EnvironmentValues {
     @Entry var worktreeIdentitySize: CGSize?
 }
 
+extension SidebarWorktreeListStyle {
+    public static let blockedArtworkSize = CGSize(width: 36, height: 24)
+}
+
 /// The platform owns the row's buttons and context menu. The shared layout
 /// keeps the waiting condition and latest check clear of the icon column.
 public struct BlockedWorktreeCard<Identity: View, Heading: View, Details: View>: View {
     private let blocker: WorktreeBlocker
     private let isActive: Bool
     private let foreground: Color
-    private let size: CGSize
     private let identity: Identity
     private let heading: Heading
     private let details: Details
 
     public init(blocker: WorktreeBlocker, isActive: Bool, foreground: Color,
-                size: CGSize = CGSize(width: 42, height: 28),
                 @ViewBuilder identity: () -> Identity, @ViewBuilder heading: () -> Heading,
                 @ViewBuilder details: () -> Details) {
         self.blocker = blocker
         self.isActive = isActive
         self.foreground = foreground
-        self.size = size
         self.identity = identity()
         self.heading = heading()
         self.details = details()
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let size = SidebarWorktreeListStyle.blockedArtworkSize
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
                 identity.environment(\.worktreeIdentitySize, size)
                     .frame(width: size.width, height: size.height)
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         // Leave room for a name even with a PR badge and trash button.
-                        heading.frame(minWidth: 136, idealWidth: 136, maxWidth: .infinity, alignment: .leading)
+                        heading.frame(minWidth: 72, maxWidth: .infinity, alignment: .leading)
                         checkBadge
                     }
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 1) {
                         heading.frame(maxWidth: .infinity, alignment: .leading)
                         checkBadge
                     }
@@ -219,11 +221,11 @@ public struct BlockedWorktreeCard<Identity: View, Heading: View, Details: View>:
             details
         }
         .foregroundStyle(foreground.opacity(0.82))
-        .padding(.horizontal, 11).padding(.vertical, 9)
-        .background(isActive ? foreground.opacity(0.14) : Color.black.opacity(0.12), in: shape)
+        .padding(.horizontal, 9).padding(.vertical, 5)
+        .background(isActive ? foreground.opacity(0.14) : Color.black.opacity(0.08), in: shape)
         .background(foreground.opacity(0.04), in: shape)
         .overlay {
-            shape.strokeBorder(foreground.opacity(isActive ? 0.28 : 0.18),
+            shape.strokeBorder(foreground.opacity(isActive ? 0.28 : 0.15),
                                style: StrokeStyle(lineWidth: 1, dash: isActive ? [] : [4, 4]))
                 .allowsHitTesting(false)
         }
@@ -234,7 +236,7 @@ public struct BlockedWorktreeCard<Identity: View, Heading: View, Details: View>:
             .font(.system(size: 10, weight: .medium, design: .monospaced))
             .lineLimit(1)
             .foregroundStyle(foreground.opacity(0.68))
-            .padding(.horizontal, 6).padding(.vertical, 3)
+            .padding(.horizontal, 5).padding(.vertical, 2)
             .background(foreground.opacity(0.08), in: Capsule())
             .fixedSize()
     }
@@ -258,28 +260,25 @@ public struct BlockedWorktreeCard<Identity: View, Heading: View, Details: View>:
 }
 
 public struct WorktreeQueueStatus: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let row: WorktreePanes
 
     public init(_ row: WorktreePanes) { self.row = row }
 
     public var body: some View {
         if let blocker = row.sidebar?.queue?.blocker {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(blocker.reason ?? "Manually blocked")
-                    .font(.caption).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+            let reason = blocker.reason ?? "Manually blocked"
+            VStack(alignment: .leading, spacing: 1) {
+                Text(reason).font(.caption).help(reason)
                 if let message = blocker.checkMessage {
-                    HStack(spacing: 6) {
-                        Circle().frame(width: 5, height: 5).accessibilityHidden(true)
-                        Text(message).lineLimit(1).help(message)
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(blocker.failure == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.orange))
-                    .opacity(blocker.failure == nil ? 0.78 : 1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 8).padding(.vertical, 5)
-                    .background(Color.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+                    Text(message)
+                        .font(.caption2)
+                        .foregroundStyle(blocker.failure == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
+                        .help(message)
                 }
             }
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            .frame(maxWidth: .infinity, alignment: .leading)
         } else if row.sidebar?.queue == .archived && row.stats?.hasUncommittedChanges == true {
             Text("Local edits").font(.caption).foregroundStyle(.orange)
         }

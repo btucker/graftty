@@ -25,6 +25,16 @@ struct MobileAttentionPaneTests {
             agents: failed ? [.init(id: "review", name: "Review", provider: "codex", status: "failed", sessionName: nil)] : nil)
     }
 
+    @Test("@spec IOS-13.45: While a Blocked row shows a wait and a distinct check result at the default text size without extra controls, the application shall fit it in 72 points on both iPad and iPhone.", arguments: [true, false])
+    func passiveWaitStaysCompact(sidebar: Bool) {
+        let row = waitingRow(failed: false)
+        let card = WorktreeBlock(worktree: row, theme: nil, isActive: false, isOpening: false,
+            isSidebar: sidebar, context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {})
+            .dynamicTypeSize(.large)
+        let size = UIHostingController(rootView: card).sizeThatFits(in: CGSize(width: sidebar ? 210 : 360, height: 240))
+        #expect(size.height <= 72)
+    }
+
     @Test("@spec IOS-13.41: While a mobile worktree is blocked, the application shall show the last verified check beside the heading or beneath it on narrow screens, the waiting condition across the card below it, and any check failure or latest result on a separate line.", arguments: [true, false])
     func blockedCardUsesTheWholeWidth(sidebar: Bool) async throws {
         let row = waitingRow(failed: sidebar, merged: sidebar)

@@ -1212,7 +1212,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-4.28** When Graftty prepares provider plugins, the application shall direct agents to reserve scheduled blocks for external waits and request user actions through Needs you, including when a scheduled check requires intervention.
 
-**GIT-4.29** While a Mac or mobile sidebar shows a blocked worktree, the application shall display a recessed card with full-strength compact artwork, a check indicator near the title, and the waiting condition across the card below them.
+**GIT-4.29** While a Mac or mobile sidebar shows a blocked worktree, the application shall display a compact dashed card with full-strength artwork, a check indicator near the title, and one line for the waiting condition across the card.
 
 **GIT-4.30** When a blocker has a check result, the application shall show it only if it adds information to the condition and replace it with any later check failure without changing the verified time.
 
@@ -3330,6 +3330,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.44** When the user chooses Show report on an All Projects question, the application shall present that worktree’s report.
 
+**IOS-13.45** While a Blocked row shows a wait and a distinct check result at the default text size without extra controls, the application shall fit it in 72 points on both iPad and iPhone.
+
 ## IPAD — iPad Layout
 
 ### IPAD-1.x — Root Layout and Sidebar
@@ -3366,7 +3368,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-1.18** While an iPad detail `SingleSessionView` renders with `isFullScreen == false` to preserve the split-view sidebar toggle, ownership controls shall remain independent of that visual mode. A fullscreen-role mobile client that is currently a follower or ownerless shall still expose Take Control in the detail column.
 
-**IPAD-1.19** While rendering iPad sidebar worktree rows, the application shall use a tight trailing inset so a row's trailing content sits near the sidebar edge.
+**IPAD-1.19** While the iPad sidebar shows worktree rows, the application shall align both edges of the Needs you and Blocked cards with the pinned tray, leaving six points on each side.
 
 **IPAD-1.20** While `IPadRootLayout` is presented, iPad shall paint the terminal theme background behind the sidebar while keeping terminal content bounded to the detail column.
 

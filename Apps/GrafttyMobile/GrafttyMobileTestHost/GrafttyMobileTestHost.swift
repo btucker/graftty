@@ -683,6 +683,11 @@ private final class WorktreeDeleteFixtureModel {
         defaults.set(true, forKey: SidebarLayoutPolicy.projectRailSettingKey)
         self.suite = suite
         self.defaults = defaults
+        var blocked = SidebarWorktreeMetadata(id: "studio:repo:ci", projectID: project.id, emoji: "🛰️")
+        var check = WorktreeBlocker(reason: "Waiting for CI", interval: 300, now: .now)
+        check.lastChecked = Date().addingTimeInterval(-180)
+        check.result = "Four of six jobs passed"
+        blocked.queue = .blocked(check)
         let rows: [WorktreePanes] = [
             WorktreePanes(path: "/repo", displayName: "graftty", repoDisplayName: "graftty", repositoryID: "/repo",
                 displayBranch: "main", state: .running, isMainCheckout: true, prBadge: nil, stats: nil,
@@ -702,6 +707,9 @@ private final class WorktreeDeleteFixtureModel {
                 displayBranch: "stale-wt", state: .stale, isMainCheckout: false, prBadge: nil, stats: nil,
                 attentionText: nil, layout: nil,
                 sidebar: .init(id: "studio:repo:stale", projectID: project.id, isPinned: false)),
+            WorktreePanes(path: "/repo/ci", displayName: "ci-watch", repoDisplayName: "graftty", repositoryID: "/repo",
+                displayBranch: "ci", state: .running, isMainCheckout: false, prBadge: nil, stats: nil,
+                attentionText: nil, layout: nil, sidebar: blocked),
         ]
         let frames = AsyncStream<RemoteWorktreeUpdate>.makeStream()
         frames.continuation.yield(.frame(.snapshot(rows, sidebar: SidebarSnapshot(projects: [project]))))

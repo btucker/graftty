@@ -679,10 +679,12 @@ struct WorktreeListContentTests {
     }
 
     @Test("""
-@spec IPAD-1.19: While rendering iPad sidebar worktree rows, the application shall use a tight trailing inset so a row's trailing content sits near the sidebar edge.
+@spec IPAD-1.19: While the iPad sidebar shows worktree rows, the application shall align both edges of the Needs you and Blocked cards with the pinned tray, leaving six points on each side.
 """)
-    func tightTrailingInset() {
-        #expect(WorktreeListContent.iPadRowTrailingInset <= 4)
+    func cardInsetsMatchThePinnedTray() {
+        let tray = SidebarWorktreeListStyle.projectRowInsets
+        #expect(tray.leading == 6)
+        #expect(tray.trailing == tray.leading)
     }
 
     @Test("""

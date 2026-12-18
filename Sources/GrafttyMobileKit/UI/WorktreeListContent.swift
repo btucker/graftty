@@ -6,7 +6,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 public struct WorktreeListContent: View {
-    public static let iPadRowTrailingInset: CGFloat = 4
     /// The system's default row padding makes a single line about 74 points tall.
     private static let projectsCardRowInsets = EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16)
 
@@ -1754,7 +1753,7 @@ public struct WorktreeListContent: View {
             }
         }
         // Apply the row traits after swipe and drop wrappers, on the List's direct child.
-        .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: isSidebar ? Self.iPadRowTrailingInset : 6))
+        .listRowInsets(SidebarWorktreeListStyle.projectRowInsets)
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
     }

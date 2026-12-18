@@ -44,9 +44,8 @@ struct WorktreeBlock: View {
         let card = inNeedsYou ?? status.needsAttention
         Group {
             if let blocker = worktree.sidebar?.queue?.blocker {
-                BlockedWorktreeCard(blocker: blocker, isActive: isActive, foreground: theme?.foreground ?? .primary,
-                                    size: compactSize) {
-                    identity(size: compactSize)
+                BlockedWorktreeCard(blocker: blocker, isActive: isActive, foreground: theme?.foreground ?? .primary) {
+                    identity(size: SidebarWorktreeListStyle.blockedArtworkSize)
                         .contentShape(Rectangle())
                         .onTapGesture(perform: selectFromCard)
                 } heading: {
@@ -58,7 +57,7 @@ struct WorktreeBlock: View {
                     failedAgents
                     agentLogos
                 }
-                .padding(.vertical, 3)
+                .padding(.vertical, 1)
             } else if card {
                 attentionCard.padding(.vertical, 3)
             } else {

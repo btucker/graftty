@@ -21,7 +21,7 @@ struct WideIdentitySlotTests {
         #expect(pixel(80, 8).blueComponent > 0.9)
     }
 
-    @Test("@spec GIT-4.29: While a Mac or mobile sidebar shows a blocked worktree, the application shall display a recessed card with full-strength compact artwork, a check indicator near the title, and the waiting condition across the card below them.")
+    @Test("@spec GIT-4.29: While a Mac or mobile sidebar shows a blocked worktree, the application shall display a compact dashed card with full-strength artwork, a check indicator near the title, and one line for the waiting condition across the card.")
     func blockedRowSpansTheIdentityColumn() throws {
         let project = SidebarProject(id: "p", repositoryID: "/p", name: "Project")
         let data = try widePNG()
@@ -34,13 +34,15 @@ struct WideIdentitySlotTests {
         } details: {
             Color.green.frame(height: 14)
         }
+        let host = NSHostingView(rootView: card.frame(width: 300))
+        #expect(host.fittingSize.height <= 54)
         let pixel = try render(card, width: 300, height: 80)
         #expect(pixel(15, 22).alphaComponent > 0.95)
-        #expect(pixel(50, 22).redComponent > 0.95)
-        #expect(pixel(58, 22).redComponent < 0.9)
+        #expect(pixel(43, 22).redComponent > 0.95)
+        #expect(pixel(47, 22).redComponent < 0.9)
         #expect(pixel(68, 22).blueComponent > 0.9)
-        #expect(pixel(16, 50).greenComponent > 0.4)
-        #expect(pixel(270, 50).greenComponent > 0.4)
+        #expect(pixel(16, 38).greenComponent > 0.4)
+        #expect(pixel(270, 38).greenComponent > 0.4)
     }
 
     @Test("@spec LAYOUT-2.211: While the Mac sidebar shows a Recent worktree on a connected host, the application shall display its artwork at full opacity.")
@@ -58,12 +60,12 @@ struct WideIdentitySlotTests {
                                        isActive: false, foreground: .white) {
             Color.red
         } heading: {
-            Color.blue.frame(height: 20)
+            Color.blue.frame(minWidth: 136, minHeight: 20, maxHeight: 20)
         } details: {
             Color.green.frame(height: 14)
         }
         let pixel = try render(card, width: 208, height: 100)
-        #expect(pixel(180, 22).blueComponent > 0.9)
+        #expect(pixel(180, 15).blueComponent > 0.9)
     }
 
     private func render<V: View>(_ view: V, width: CGFloat, height: CGFloat) throws -> (Int, Int) -> NSColor {

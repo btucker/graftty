@@ -67,7 +67,7 @@ struct MacWorktreeRowLayout<Identity: View, Logos: View, Heading: View, Status: 
                 logos()
             }
             .rightClickMenu(anchored: menu)
-            .padding(.horizontal, 6).padding(.vertical, 3)
+            .padding(.horizontal, 6).padding(.vertical, 1)
         } else if needsAttention {
             SidebarAttentionCard(wash: wash, isSidebar: true, isActive: isActive,
                                  foreground: theme.foreground, background: theme.sidebarBackground) { _ in
