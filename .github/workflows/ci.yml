@@ -139,6 +139,7 @@ jobs:
           python3 -B scripts/ci/test_native_compile.py
           python3 -B scripts/ci/test_ci_timings.py
           python3 -B scripts/ci/test_ci_cache_tools.py
+          python3 -B scripts/ci/test_zmx_verify.py
 
   native-deps-check:
     needs: classify

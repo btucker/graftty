@@ -301,14 +301,18 @@ elif args[0] == 'build':
     if mode == 'safe-tests' and '-Doptimize=ReleaseSafe' not in args:
         print('Tests and shipped binary must use ReleaseSafe', file=sys.stderr)
         sys.exit(44)
-    if mode in ('compiler', 'compiler-http', 'test'):
+    if mode in ('compiler', 'compiler-http', 'compiler-git', 'test'):
         diagnostics = {'compiler': 'src/main.zig:1:1: error: invalid syntax',
                        'compiler-http': 'src/main.zig:1:1: error: HTTP response read failure: ConnectionResetByPeer',
+                       'compiler-git': 'src/main.zig:1:1: error: unable to discover remote git server capabilities: ProtocolError',
                        'test': '1/1 example.test...FAIL'}
         print(diagnostics[mode], file=sys.stderr)
         sys.exit(42)
     if mode == 'permanent' or (mode == 'transient' and step not in previous):
         print('build.zig.zon:14:20: error: HTTP response read failure: ConnectionResetByPeer', file=sys.stderr)
+        sys.exit(43)
+    if mode == 'permanent-git' or (mode == 'transient-git' and step not in previous):
+        print('./build.zig.zon:12:20: error: unable to discover remote git server capabilities: ProtocolError', file=sys.stderr)
         sys.exit(43)
     if step == 'release':
         version = next(arg for arg in args if arg.startswith('-Dversion='))
@@ -360,6 +364,25 @@ elif args[0] == 'build':
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls.read_text().splitlines(), ["test", "test", "release", "release"])
         self.assertTrue(self.output.exists())
+
+    def test_transient_git_protocol_error_is_retried_in_both_steps(self):
+        result = self.run_build("transient-git")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls.read_text().splitlines(), ["test", "test", "release", "release"])
+        self.assertTrue(self.output.exists())
+
+    def test_permanent_git_protocol_error_is_bounded_and_preserves_failure(self):
+        result = self.run_build("permanent-git")
+        self.assertEqual(result.returncode, 43, result.stderr)
+        self.assertEqual(self.calls.read_text().splitlines(), ["test", "test", "test"])
+        self.assertIn("ProtocolError", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_compiler_diagnostic_with_git_protocol_text_is_not_retried(self):
+        result = self.run_build("compiler-git")
+        self.assertEqual(result.returncode, 42, result.stderr)
+        self.assertEqual(self.calls.read_text().splitlines(), ["test"])
+        self.assertFalse(self.output.exists())
 
     def test_dependency_retries_are_bounded_and_preserve_failure(self):
         result = self.run_build("permanent")
