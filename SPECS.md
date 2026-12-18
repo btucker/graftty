@@ -5786,6 +5786,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-1.30** When a tracked pane on a headless runner requests a file preview, the runner shall publish the ordered collection for paired clients to list and read in that worktree and address automatic delivery to its mobile owner.
 
+**PREVIEW-1.31** When a Mac preview displays HTML, the application shall run inline JavaScript in a sandbox that blocks external scripts, network requests and shared storage.
+
+**PREVIEW-1.32** When the user clicks Preview for an open Mac preview window, the application shall hide it only if it was in front at the start of the click and otherwise bring the same window forward without changing its selection.
+
 ### PREVIEW-2.x
 
 **PREVIEW-2.1** When file preview offers arrive on mobile, the application shall select the latest preview for its owning pane and device, recognize legacy image intent, and exclude both from Browser resources.
@@ -5821,6 +5825,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PREVIEW-2.16** When retaining preview history, the host shall expire collections after seven days, retain at most 32 per worktree and 128 globally within 256 MiB, and remove a deleted worktree's offers and files.
 
 **PREVIEW-2.17** While an iPad preview is open, the application shall offer controls to expand the selected file to full screen, return to the sheet, and open the file in the default browser for HTML or a compatible app for other file types.
+
+**PREVIEW-2.18** When a mobile preview displays HTML, the application shall run inline JavaScript in a sandbox with an opaque origin.
 
 ### PREVIEW-3.x
 

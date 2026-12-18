@@ -23,6 +23,30 @@ final class FilePreviewWindows: ObservableObject {
     private var hiddenPreviews: [HiddenPreview] = []
     private var syncing: Set<UUID> = []
 
+    // Capture window order before AppKit raises the toolbar's window on mouse-down.
+    // An agent can order a preview in front without making it key.
+    private var clickMonitor: Any?
+    private weak var clickSource: NSWindow?
+    private weak var frontAtMouseDown: NSWindow?
+
+    private var frontWindow: NSWindow? {
+        NSApp.orderedWindows.first { $0.isVisible && !$0.isMiniaturized && $0.isOnActiveSpace }
+    }
+
+    func recordMouseDown(in source: NSWindow?, appIsActive: Bool) {
+        clickSource = source
+        frontAtMouseDown = appIsActive ? frontWindow : nil
+    }
+
+    func isInFront(_ path: String, event: NSEvent?) -> Bool {
+        guard let window = window(for: path), window.isVisible, !window.isMiniaturized, window.isOnActiveSpace else { return false }
+        if let event, event.type == .leftMouseDown || event.type == .leftMouseUp,
+           let clickSource, event.window === clickSource {
+            return frontAtMouseDown === window
+        }
+        return frontWindow === window
+    }
+
     func hiddenEntry(for path: String) -> FilePreviewHistory.Entry? {
         hiddenPreviews.first { $0.entry.worktreePath == path }?.entry
     }
@@ -61,6 +85,16 @@ final class FilePreviewWindows: ObservableObject {
         self.history = history
         self.inline = inline
         self.windowAnimationBehavior = windowAnimationBehavior
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            if let self, !self.controllers.isEmpty {
+                self.recordMouseDown(in: event.window, appIsActive: NSApp.isActive)
+            }
+            return event
+        }
+    }
+
+    isolated deinit {
+        if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
     }
 
     func updateTheme(_ theme: GhosttyTheme) {
@@ -74,8 +108,9 @@ final class FilePreviewWindows: ObservableObject {
     }
 
     func raise(worktreePath: String) {
-        if let controller = controllers[worktreePath] {
-            controller.window?.makeKeyAndOrderFront(nil)
+        if let window = window(for: worktreePath) {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
         } else if let entry = hiddenEntry(for: worktreePath) ?? history.entries(for: worktreePath).first {
             show(entry)
         }

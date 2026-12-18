@@ -5,8 +5,12 @@ import WebKit
 /// Displays the snapshot without granting the document access to its file system or the network.
 @MainActor
 public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
-    private static let documentURL = URL(string: "graftty-preview://snapshot/document")!
+    private static let htmlURL = URL(string: "graftty-preview://snapshot/document")!
+    private static let textURL = URL(string: "graftty-preview://snapshot/text")!
     private static let markdownURL = URL(string: "graftty-preview://snapshot/markdown")!
+    private nonisolated static let staticContentPolicy = "default-src 'none'; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; base-uri 'none'; form-action 'none'"
+    // Both the native viewer and mobile browser handoff render one self-contained snapshot.
+    public nonisolated static let htmlContentSecurityPolicy = "sandbox allow-scripts; script-src 'unsafe-inline'; " + staticContentPolicy
     private var loadedDocumentURL: URL?
     private var installedSyntaxHighlighting = false
 
@@ -62,7 +66,11 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
         configuration.preferences.isTextInteractionEnabled = true
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
-        // Use an isolated world so the document can stay script-disabled.
+        // Preserve native Copy before page handlers can cancel it or replace the selection.
+        let nativeCopy = WKUserScript(source: """
+            window.addEventListener('copy', event => event.stopImmediatePropagation(), true);
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
+        configuration.userContentController.addUserScript(nativeCopy)
         let selectionStyle = WKUserScript(source: """
             const sheet = new CSSStyleSheet();
             sheet.replaceSync("@layer { * { -webkit-user-select: text !important; user-select: text !important } }");
@@ -87,18 +95,20 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
               let bytes = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
         let contents: Data
         let contentType: String
+        let document: URL
         if isMarkdown {
             guard let html = MarkdownPreview.document(from: bytes, theme: markdownTheme) else { return nil }
+            document = markdownURL
             contents = html
             contentType = "text/html; charset=utf-8"
         } else {
+            document = mime == "text/html" ? htmlURL : textURL
             contents = bytes
             contentType = textContentType(mime, bytes: bytes)
         }
-        let document = isMarkdown ? markdownURL : documentURL
         let response = HTTPURLResponse(url: document, statusCode: 200, httpVersion: nil, headerFields: [
             "Content-Type": contentType,
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; base-uri 'none'; form-action 'none'",
+            "Content-Security-Policy": document == htmlURL ? htmlContentSecurityPolicy : staticContentPolicy,
             "X-DNS-Prefetch-Control": "off"
         ])!
         let view = existing ?? SelectableFilePreview()
@@ -114,14 +124,16 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-                        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                        preferences: WKWebpagePreferences,
+                        decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
         // Allow the initial document and its fragment links. A preview is not a browser.
         let url = navigationAction.request.url?.absoluteString.components(separatedBy: "#").first
         guard let loadedDocumentURL, navigationAction.targetFrame?.isMainFrame == true,
               url == loadedDocumentURL.absoluteString else {
-            decisionHandler(.cancel)
+            decisionHandler(.cancel, preferences)
             return
         }
-        decisionHandler(.allow)
+        preferences.allowsContentJavaScript = loadedDocumentURL == Self.htmlURL
+        decisionHandler(.allow, preferences)
     }
 }
