@@ -51,18 +51,18 @@ func makeClonedRepo(defaultBranch: String = "main") throws -> (root: URL, clone:
     let upstream = root.appendingPathComponent("upstream.git")
     let clone = root.appendingPathComponent("clone")
     try FileManager.default.createDirectory(at: upstream, withIntermediateDirectories: true)
-    try shellInRepo("git init --bare -b \(defaultBranch)", at: upstream)
+    try shellInRepo("git init --bare -b \(defaultBranch) && git config gc.auto 0 && git config maintenance.auto false && git config receive.autogc false", at: upstream)
     let seed = root.appendingPathComponent("seed")
     try FileManager.default.createDirectory(at: seed, withIntermediateDirectories: true)
     try shellInRepo("""
         git init -b \(defaultBranch) && \
         printf 'alpha\\nbeta\\ngamma\\n' > file.txt && \
         git add file.txt && \
-        git commit -m init && \
+        git -c gc.auto=0 -c maintenance.auto=false commit -m init && \
         git remote add origin \(upstream.path) && \
-        git push -u origin \(defaultBranch)
+        git -c gc.auto=0 -c maintenance.auto=false push -u origin \(defaultBranch)
         """, at: seed)
-    try shellInRepo("git clone \(upstream.path) \(clone.path)", at: root)
+    try shellInRepo("git -c gc.auto=0 -c maintenance.auto=false clone \(upstream.path) \(clone.path)", at: root)
     return (root, clone, upstream)
 }
 
@@ -121,10 +121,15 @@ struct GitFixtureScope: SuiteTrait, TestScoping {
                 emptyRoot = base
                 initialization = Task {
                     _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: base.path)
-                    // Detached maintenance can remove objects/maintenance.lock while
-                    // the first test is copying the freshly committed template.
-                    _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid",
-                        "-c", "maintenance.auto=false", "commit", "--allow-empty", "-m", "initial"], at: base.path)
+                    // Disable detached auto-maintenance so FileManager.copyItem never races
+                    // with a transient .git/objects/maintenance.lock disappearing mid-copy.
+                    _ = try await GitRunner.run(args: [
+                        "-c", "gc.auto=0",
+                        "-c", "maintenance.auto=false",
+                        "-c", "user.name=Host Test",
+                        "-c", "user.email=host@example.invalid",
+                        "commit", "--allow-empty", "-m", "initial",
+                    ], at: base.path)
                 }
             }
             try await initialization?.value

@@ -92,7 +92,14 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     /// Nil for pre-migration state. Current identities record their source.
     public var emojiSource: WorktreeEmojiSource?
     /// An agent drawing that identifies this linked worktree ahead of its agent emoji.
-    public var drawing: WorktreeDrawing?
+    private var drawingSnapshot: WorktreeColdSnapshot<WorktreeDrawing>?
+    public var drawing: WorktreeDrawing? {
+        get { drawingSnapshot?.value }
+        set {
+            if newValue == drawingSnapshot?.value { return }
+            drawingSnapshot = newValue.map { WorktreeColdSnapshot($0) }
+        }
+    }
     /// The OKLCH hue assigned with the first drawing; it never changes afterwards.
     public var drawingHue: Double?
     /// True only for an emoji the user picked after drawings shipped. Legacy
@@ -143,7 +150,14 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     /// Last stop remains available after the user views its card, so its
     /// first subsequent progress event can retire that viewed occurrence.
     public private(set) var lastAgentStop: SidebarAgentStop?
-    public private(set) var brief: WorktreeBrief?
+    private var briefSnapshot: WorktreeColdSnapshot<WorktreeBrief>?
+    public private(set) var brief: WorktreeBrief? {
+        get { briefSnapshot?.value }
+        set {
+            if newValue == briefSnapshot?.value { return }
+            briefSnapshot = newValue.map { WorktreeColdSnapshot($0) }
+        }
+    }
     private var historySnapshot: WorktreeHistorySnapshot?
     public var history: WorktreeHistory? { historySnapshot?.value }
 
@@ -178,7 +192,17 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     public var paneAttention: [PaneSlotID: Attention]
     public var paneSessions: [PaneSlotID: PaneSessionID]
     /// Retained after terminal teardown so results and parent obligations survive.
-    public var agents: [ManagedAgent] = []
+    private var agentsSnapshot: WorktreeColdSnapshot<[ManagedAgent]>?
+    public var agents: [ManagedAgent] {
+        get { agentsSnapshot?.value ?? [] }
+        set {
+            if newValue.isEmpty {
+                agentsSnapshot = nil
+            } else if newValue != agentsSnapshot?.value {
+                agentsSnapshot = WorktreeColdSnapshot(newValue)
+            }
+        }
+    }
     /// A native writer handed to a destination may only be retried there.
     public var conversationDestinations: [String: UUID]?
     public var conversationGrantSigners: [String: RemoteIdentityFingerprint]?
@@ -187,7 +211,16 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     /// The signed handoff identifies the source's paired SSH client key for recurring backups.
     public var runnerClaudeRevision: String?
     public var conversationParents: [String: RemoteIdentityFingerprint]?
-    public var workspaceLayout: WorkspaceLayout<PaneSlotID>?
+    private var workspaceLayoutSnapshot: WorktreeColdSnapshot<WorkspaceLayout<PaneSlotID>>?
+    public var workspaceLayout: WorkspaceLayout<PaneSlotID>? {
+        get { workspaceLayoutSnapshot?.value }
+        set {
+            if newValue == workspaceLayoutSnapshot?.value { return }
+            workspaceLayoutSnapshot = newValue.map {
+                WorktreeColdSnapshot($0, externalize: Self.shouldExternalizeWorkspaceLayout($0))
+            }
+        }
+    }
     /// Native agent ID to the history input that started its current turn; only agents mid user-started turn appear.
     public private(set) var activeTurnInputs: [String: UUID]?
     /// Last title and PWD for running panes, saved at application quit.
@@ -236,14 +269,18 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         self.attention = attention
         self.unseenAgentStop = nil
         self.lastAgentStop = nil
-        self.brief = nil
+        self.briefSnapshot = nil
+        self.drawingSnapshot = nil
+        self.agentsSnapshot = nil
         self.agentProgressTimes = [:]
         self.consumedAgentReports = [:]
         self.paneAttention = [:]
         self.paneSessions = [:]
         self.paneTitleMetadata = [:]
         self.splitTree = splitTree
-        self.workspaceLayout = splitTree.root == nil ? WorkspaceLayout() : nil
+        self.workspaceLayoutSnapshot = splitTree.root == nil
+            ? WorktreeColdSnapshot(WorkspaceLayout(), externalize: false)
+            : nil
         self.focusedPaneSlotID = nil
         self.primaryPaneSlotID = nil
     }
@@ -255,9 +292,49 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     // everything.
     private enum CodingKeys: String, CodingKey {
         case historySnapshot = "history"
-        case id, path, branch, customName, emoji, emojiSource, drawing, drawingHue, emojiChosenByUser, queue, queueDelivery, isPinned, pinnedRank, autoTrackEnabled, autoTrackLastAttempt, createdAt, creationProgress, state, staleSince, attention, unseenAgentStop, unreadAgentNotices, lastAgentStop, brief, agentProgressTimes, consumedAgentReports, paneAttention,
-             paneSessions, paneTitleMetadata, splitTree, primaryPaneSlotID, agents, conversationDestinations, conversationGrantSigners, conversationWriterHosts, conversationEpochs, conversationParents, runnerClaudeRevision, workspaceLayout, activeTurnInputs
+        case briefSnapshot = "brief"
+        case agentsSnapshot = "agents"
+        case drawingSnapshot = "drawing"
+        case workspaceLayoutSnapshot = "workspaceLayout"
+        case id, path, branch, customName, emoji, emojiSource, drawingHue, emojiChosenByUser, queue, queueDelivery, isPinned, pinnedRank, autoTrackEnabled, autoTrackLastAttempt, createdAt, creationProgress, state, staleSince, attention, unseenAgentStop, unreadAgentNotices, lastAgentStop, agentProgressTimes, consumedAgentReports, paneAttention,
+             paneSessions, paneTitleMetadata, splitTree, primaryPaneSlotID, conversationDestinations, conversationGrantSigners, conversationWriterHosts, conversationEpochs, conversationParents, runnerClaudeRevision, activeTurnInputs
         case focusedPaneSlotID = "focusedTerminalID"
+    }
+
+    private static func shouldExternalizeWorkspaceLayout(_ layout: WorkspaceLayout<PaneSlotID>) -> Bool {
+        layout.root != nil || !layout.groups.isEmpty || !layout.terminals.isEmpty
+            || layout.selectedTerminal != nil || layout.lastAgent != nil || layout.focusedSession != nil
+            || layout.drawerVisible || layout.drawerHeight != 240
+            || layout.chatSessions?.isEmpty == false || layout.galleryVisible != nil
+    }
+
+    private enum ColdDecodeResult<Value: Codable & Sendable & Equatable> {
+        case absent
+        case skippedSidecar
+        case value(WorktreeColdSnapshot<Value>)
+    }
+
+    private static func decodeColdSnapshot<Value: Codable & Sendable & Equatable>(
+        _ type: Value.Type,
+        from container: KeyedDecodingContainer<CodingKeys>,
+        forKey key: CodingKeys,
+        decoder: Decoder,
+        externalize: (Value) -> Bool = { _ in true }
+    ) throws -> ColdDecodeResult<Value> {
+        guard container.contains(key) else { return .absent }
+        if try container.decodeNil(forKey: key) { return .absent }
+        if let nested = try? container.nestedContainer(keyedBy: WorktreeColdSidecarKey.self, forKey: key),
+           let id = try nested.decodeIfPresent(UUID.self, forKey: .sidecar) {
+            guard let store = decoder.userInfo[WorktreeColdStore.key] as? WorktreeColdStore else {
+                return .skippedSidecar
+            }
+            guard let value = store.read(Value.self, revision: id) else {
+                return .skippedSidecar
+            }
+            return .value(WorktreeColdSnapshot(value, revision: id, externalize: externalize(value)))
+        }
+        let value = try container.decode(Value.self, forKey: key)
+        return .value(WorktreeColdSnapshot(value, externalize: externalize(value)))
     }
 
     public init(from decoder: Decoder) throws {
@@ -270,14 +347,35 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         conversationParents = try container.decodeIfPresent([String: RemoteIdentityFingerprint].self, forKey: .conversationParents)
         conversationDestinations = try container.decodeIfPresent([String: UUID].self, forKey: .conversationDestinations)
         activeTurnInputs = try container.decodeIfPresent([String: UUID].self, forKey: .activeTurnInputs)
-        self.agents = try container.decodeIfPresent([ManagedAgent].self, forKey: .agents) ?? []
-        self.workspaceLayout = try container.decodeIfPresent(WorkspaceLayout<PaneSlotID>.self, forKey: .workspaceLayout)
+        switch try Self.decodeColdSnapshot([ManagedAgent].self, from: container, forKey: .agentsSnapshot, decoder: decoder) {
+        case .value(let snapshot) where !snapshot.value.isEmpty:
+            self.agentsSnapshot = snapshot
+        case .absent, .skippedSidecar, .value:
+            self.agentsSnapshot = nil
+        }
+        switch try Self.decodeColdSnapshot(
+            WorkspaceLayout<PaneSlotID>.self,
+            from: container,
+            forKey: .workspaceLayoutSnapshot,
+            decoder: decoder,
+            externalize: Self.shouldExternalizeWorkspaceLayout
+        ) {
+        case .value(let snapshot):
+            self.workspaceLayoutSnapshot = snapshot
+        case .absent, .skippedSidecar:
+            self.workspaceLayoutSnapshot = nil
+        }
         self.path = try container.decode(String.self, forKey: .path)
         self.branch = try container.decode(String.self, forKey: .branch)
         self.customName = try container.decodeIfPresent(String.self, forKey: .customName)
         self.emoji = try container.decodeIfPresent(String.self, forKey: .emoji)
         self.emojiSource = try container.decodeIfPresent(WorktreeEmojiSource.self, forKey: .emojiSource)
-        self.drawing = try container.decodeIfPresent(WorktreeDrawing.self, forKey: .drawing)
+        switch try Self.decodeColdSnapshot(WorktreeDrawing.self, from: container, forKey: .drawingSnapshot, decoder: decoder) {
+        case .value(let snapshot):
+            self.drawingSnapshot = snapshot
+        case .absent, .skippedSidecar:
+            self.drawingSnapshot = nil
+        }
         self.drawingHue = try container.decodeIfPresent(Double.self, forKey: .drawingHue)
         self.emojiChosenByUser = try container.decodeIfPresent(Bool.self, forKey: .emojiChosenByUser) ?? false
         self.queue = try container.decodeIfPresent(WorktreeQueue.self, forKey: .queue)
@@ -299,8 +397,16 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         self.lastAgentStop = try container.decodeIfPresent(SidebarAgentStop.self, forKey: .lastAgentStop)
         let legacyReport = [lastAgentStop, unseenAgentStop].compactMap { $0 }
             .filter { $0.recap != nil && $0.recap?.contextUpdate == nil }.max { $0.timestamp < $1.timestamp }
-        self.brief = try container.decodeIfPresent(WorktreeBrief.self, forKey: .brief)
-            ?? legacyReport.flatMap { stop in stop.recap.map { WorktreeBrief(recap: $0, at: stop.stoppedAt) } }
+        switch try Self.decodeColdSnapshot(WorktreeBrief.self, from: container, forKey: .briefSnapshot, decoder: decoder) {
+        case .value(let snapshot):
+            self.briefSnapshot = snapshot
+        case .skippedSidecar:
+            self.briefSnapshot = nil
+        case .absent:
+            self.briefSnapshot = legacyReport.flatMap { stop in
+                stop.recap.map { WorktreeColdSnapshot(WorktreeBrief(recap: $0, at: stop.stoppedAt)) }
+            }
+        }
         self.agentProgressTimes = try container.decodeIfPresent([String: Double].self, forKey: .agentProgressTimes) ?? [:]
         self.consumedAgentReports = try container.decodeIfPresent([String: ConsumedAgentReport].self, forKey: .consumedAgentReports) ?? [:]
         self.paneAttention = try container.decodeIfPresent(

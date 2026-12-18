@@ -30,20 +30,35 @@ public final class TeamInboxObserver: @unchecked Sendable {
         public func cancel() { onCancel() }
     }
 
+    /// Default fallback poll cadence when kqueue vnode monitoring is unavailable
+    /// (Linux, disabled in tests, or descriptor open failure).
+    static let defaultFallbackPollInterval: DispatchTimeInterval = .milliseconds(900)
+    static let defaultFallbackPollLeeway: DispatchTimeInterval = .milliseconds(100)
+    /// Relaxed safety backstop cadence while kqueue vnode monitoring is attached.
+    static let defaultVnodeBackstopPollInterval: DispatchTimeInterval = .seconds(15)
+    static let defaultVnodeBackstopPollLeeway: DispatchTimeInterval = .seconds(2)
+
+    private enum PollCadence: Equatable {
+        case fallback
+        case vnodeBackstop
+    }
+
     private let messagesURL: URL
     private let messagesPath: [CChar]
     private let readMessages: () throws -> [TeamInboxMessage]?
     private let queue: DispatchQueue
-    /// Backstop poll cadence. kqueue `NOTE_WRITE` events can be dropped under
-    /// system load, and the observer's queue can be starved past any fixed
-    /// deadline; a periodic change-gated re-read guarantees the observer
-    /// converges on the on-disk state even when a vnode event never arrives.
+    /// Backstop poll cadence when kqueue vnode monitoring is unavailable.
     private let pollInterval: DispatchTimeInterval
     private let pollLeeway: DispatchTimeInterval
+    /// Relaxed safety poll cadence when kqueue vnode monitoring is attached.
+    private let vnodeBackstopPollInterval: DispatchTimeInterval
+    private let vnodeBackstopPollLeeway: DispatchTimeInterval
     /// Test seam: when false, `attach` skips the kqueue sources so a test can
     /// verify the polling backstop alone detects a late-created file. Always
     /// true in production.
     private let installEventSources: Bool
+    /// Test seam for opening vnode descriptors (`O_EVTONLY`).
+    private let openEventDescriptor: @Sendable (String) -> (fd: Int32, error: Int32)
     /// Dispatch sources own their descriptors through their cancel handlers.
     /// The injectable closer lets tests verify that reattachment never closes
     /// the same descriptor twice.
@@ -55,6 +70,7 @@ public final class TeamInboxObserver: @unchecked Sendable {
     private var dirSource: DispatchSourceFileSystemObject?
     #endif
     private var pollTimer: DispatchSourceTimer?
+    private var activePollCadence: PollCadence?
     private var fileFD: Int32 = -1
     private var dirFD: Int32 = -1
     /// Size signature of the file at the last emit, or `.absent` when the file
@@ -68,9 +84,16 @@ public final class TeamInboxObserver: @unchecked Sendable {
     }
 
     public convenience init(rootDirectory: URL, teamID: String) {
-        // Leave room for timer coalescing within the one-second delivery budget.
-        self.init(rootDirectory: rootDirectory, teamID: teamID,
-                  pollInterval: .milliseconds(900), pollLeeway: .milliseconds(100))
+        // Leave room for timer coalescing within the one-second fallback budget,
+        // and relax to a 15-second safety backstop while kqueue vnode monitoring is active.
+        self.init(
+            rootDirectory: rootDirectory,
+            teamID: teamID,
+            pollInterval: Self.defaultFallbackPollInterval,
+            pollLeeway: Self.defaultFallbackPollLeeway,
+            vnodeBackstopPollInterval: Self.defaultVnodeBackstopPollInterval,
+            vnodeBackstopPollLeeway: Self.defaultVnodeBackstopPollLeeway
+        )
     }
 
     init(
@@ -78,7 +101,10 @@ public final class TeamInboxObserver: @unchecked Sendable {
         teamID: String,
         pollInterval: DispatchTimeInterval,
         pollLeeway: DispatchTimeInterval = .nanoseconds(0),
+        vnodeBackstopPollInterval: DispatchTimeInterval? = nil,
+        vnodeBackstopPollLeeway: DispatchTimeInterval? = nil,
         installEventSources: Bool = true,
+        openEventDescriptor: (@Sendable (String) -> (fd: Int32, error: Int32))? = nil,
         closeDescriptor: @escaping @Sendable (Int32) -> Int32 = { close($0) },
         readMessages: (() throws -> [TeamInboxMessage]?)? = nil
     ) {
@@ -89,7 +115,17 @@ public final class TeamInboxObserver: @unchecked Sendable {
         self.queue = DispatchQueue(label: "com.btucker.graftty.TeamInboxObserver", qos: .utility)
         self.pollInterval = pollInterval
         self.pollLeeway = pollLeeway
+        self.vnodeBackstopPollInterval = vnodeBackstopPollInterval ?? pollInterval
+        self.vnodeBackstopPollLeeway = vnodeBackstopPollLeeway ?? pollLeeway
         self.installEventSources = installEventSources
+        self.openEventDescriptor = openEventDescriptor ?? { path in
+            #if !os(Linux)
+            let fd = open(path, O_EVTONLY)
+            return (fd, fd >= 0 ? 0 : errno)
+            #else
+            return (-1, ENOTSUP)
+            #endif
+        }
         self.closeDescriptor = closeDescriptor
     }
 
@@ -129,11 +165,12 @@ public final class TeamInboxObserver: @unchecked Sendable {
         )
 
         #if !os(Linux)
+        var fileAbsentAtAttach = false
         if installEventSources {
             // Watch parent directory: a new entry (the messages.jsonl file
             // appearing for the first time) fires `.write`, at which point
             // we reattach the per-file source.
-            dirFD = open(parentURL.path, O_EVTONLY)
+            dirFD = openEventDescriptor(parentURL.path).fd
             if dirFD >= 0 {
                 let src = DispatchSource.makeFileSystemObjectSource(
                     fileDescriptor: dirFD,
@@ -156,25 +193,26 @@ public final class TeamInboxObserver: @unchecked Sendable {
                 dirSource = src
             }
 
-            attachFileSource(callback: callback)
+            fileAbsentAtAttach = attachFileSource(callback: callback)
         }
-
+        #else
+        let fileAbsentAtAttach = false
         #endif
         // Polling backstop: a change-gated re-read on a repeating timer so a
-        // dropped kqueue `NOTE_WRITE` (which the kernel may coalesce/drop under
-        // load) or a starved queue can't leave the observer permanently stale.
-        // A healthy vnode-driven run records the signature first, so the poll
-        // emits nothing redundant.
+        // dropped kqueue `NOTE_WRITE` or a starved queue can't leave the
+        // observer permanently stale. Uses the relaxed cadence while kqueue
+        // vnode monitoring is attached and the fast fallback cadence otherwise.
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + pollInterval, repeating: pollInterval, leeway: pollLeeway)
         timer.setEventHandler { [weak self] in
             self?.maybeEmit(callback: callback, force: false)
         }
-        timer.resume()
         pollTimer = timer
+        updatePollCadence(fileAbsent: fileAbsentAtAttach)
+        timer.resume()
     }
 
-    private func attachFileSource(callback: @escaping ([TeamInboxMessage]) -> Void) {
+    @discardableResult
+    private func attachFileSource(callback: @escaping ([TeamInboxMessage]) -> Void) -> Bool {
         #if !os(Linux)
         // Tear down any existing file source — covers both the
         // first-time attach (no-op) and the inode-replaced-by-truncate
@@ -182,14 +220,17 @@ public final class TeamInboxObserver: @unchecked Sendable {
         // handler is the sole owner of closing the old descriptor. Closing it
         // here as well creates a delayed double-close: the descriptor can be
         // reused by an unrelated subprocess before the cancel handler runs.
-        #if !os(Linux)
         fileSource?.cancel()
         fileSource = nil
-        #endif
         fileFD = -1
 
-        fileFD = open(messagesPath, O_EVTONLY)
-        guard fileFD >= 0 else { return }
+        let opened = openEventDescriptor(messagesURL.path)
+        fileFD = opened.fd
+        guard fileFD >= 0 else {
+            let fileAbsent = opened.error == ENOENT
+            updatePollCadence(fileAbsent: fileAbsent)
+            return fileAbsent
+        }
 
         let src = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fileFD,
@@ -214,7 +255,32 @@ public final class TeamInboxObserver: @unchecked Sendable {
         }
         src.resume()
         fileSource = src
+        updatePollCadence(fileAbsent: false)
+        return false
+        #else
+        return false
         #endif
+    }
+
+    private func updatePollCadence(fileAbsent: Bool) {
+        guard let pollTimer else { return }
+        #if !os(Linux)
+        let desired: PollCadence = (fileSource != nil || (dirSource != nil && fileAbsent)) ? .vnodeBackstop : .fallback
+        guard desired != activePollCadence else { return }
+        activePollCadence = desired
+        let (interval, leeway) = desired == .vnodeBackstop
+            ? (vnodeBackstopPollInterval, vnodeBackstopPollLeeway)
+            : (pollInterval, pollLeeway)
+        #else
+        guard activePollCadence != .fallback else { return }
+        activePollCadence = .fallback
+        let (interval, leeway) = (pollInterval, pollLeeway)
+        #endif
+        pollTimer.schedule(
+            deadline: .now() + interval,
+            repeating: interval,
+            leeway: leeway
+        )
     }
 
 #if DEBUG
@@ -238,6 +304,24 @@ public final class TeamInboxObserver: @unchecked Sendable {
             }
         }
     }
+
+    /// Reports the currently scheduled backstop poll interval on the observer's queue.
+    func activePollIntervalForTesting() async -> DispatchTimeInterval? {
+        await withCheckedContinuation { continuation in
+            queue.async { [weak self] in
+                guard let self, let cadence = self.activePollCadence else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                switch cadence {
+                case .vnodeBackstop:
+                    continuation.resume(returning: self.vnodeBackstopPollInterval)
+                case .fallback:
+                    continuation.resume(returning: self.pollInterval)
+                }
+            }
+        }
+    }
 #endif
 
     /// Emit when `force` (a vnode/initial event, preserving per-event
@@ -249,6 +333,15 @@ public final class TeamInboxObserver: @unchecked Sendable {
         initial: Bool = false
     ) {
         let signature = currentSignature()
+        #if !os(Linux)
+        if installEventSources {
+            if case .present = signature, fileSource == nil {
+                attachFileSource(callback: callback)
+            } else if case .absent = signature, fileSource == nil {
+                updatePollCadence(fileAbsent: true)
+            }
+        }
+        #endif
         guard force || signature != lastSignature else { return }
         if case .absent = signature, !initial {
             lastSignature = .absent
@@ -284,6 +377,7 @@ public final class TeamInboxObserver: @unchecked Sendable {
             guard let self else { return }
             self.pollTimer?.cancel()
             self.pollTimer = nil
+            self.activePollCadence = nil
             #if !os(Linux)
             self.fileSource?.cancel()
             self.fileSource = nil

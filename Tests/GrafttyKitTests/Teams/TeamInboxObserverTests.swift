@@ -283,6 +283,83 @@ struct TeamInboxObserverTests {
         #expect(capture.count() == 1)
     }
 
+    @Test("""
+    @spec PERF-1.90: While kqueue vnode monitoring is attached to the team inbox or its parent directory, TeamInboxObserver shall relax its polling backstop cadence while preserving immediate vnode delivery and fast fallback polling whenever vnode monitoring is unavailable.
+    """)
+    func relaxesBackstopPollWhenVnodeAttachedAndFallsBackWhenUnavailable() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let inbox = TeamInbox(rootDirectory: root)
+        let teamID = "team-vnode-cadence"
+        try inbox.appendMessage(
+            teamID: teamID, teamName: "t", repoPath: "/r",
+            from: TeamInboxEndpoint(member: "a", worktree: "/r", runtime: nil),
+            to: TeamInboxEndpoint(member: "b", worktree: "/r/x", runtime: nil),
+            priority: .normal, body: "initial"
+        )
+
+        #if !os(Linux)
+        // 1. With kqueue vnode attached, production observer uses the relaxed 15s backstop.
+        let vnodeObserver = TeamInboxObserver(rootDirectory: root, teamID: teamID)
+        let vnodeCapture = LockedMessageBatches()
+        let vnodeCancel = vnodeObserver.start { vnodeCapture.append($0) }
+        defer { vnodeCancel.cancel() }
+        try await waitForAppend(capture: vnodeCapture)
+        #expect(await vnodeObserver.activePollIntervalForTesting() == TeamInboxObserver.defaultVnodeBackstopPollInterval)
+
+        // Appends still deliver promptly via vnode even with the 15s backstop.
+        try inbox.appendMessage(
+            teamID: teamID, teamName: "t", repoPath: "/r",
+            from: TeamInboxEndpoint(member: "a", worktree: "/r", runtime: nil),
+            to: TeamInboxEndpoint(member: "b", worktree: "/r/x", runtime: nil),
+            priority: .normal, body: "vnode-fast"
+        )
+        let deadline = Date().addingTimeInterval(5)
+        while vnodeCapture.last()?.count != 2 && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(vnodeCapture.last()?.count == 2)
+
+        // 2. When opening the file descriptor for vnode monitoring fails (e.g. EMFILE),
+        //    the observer immediately uses the fast fallback cadence.
+        let fallbackTeamID = "team-vnode-fallback"
+        try inbox.appendMessage(
+            teamID: fallbackTeamID, teamName: "t", repoPath: "/r",
+            from: TeamInboxEndpoint(member: "a", worktree: "/r", runtime: nil),
+            to: TeamInboxEndpoint(member: "b", worktree: "/r/x", runtime: nil),
+            priority: .normal, body: "fallback-initial"
+        )
+        let fallbackObserver = TeamInboxObserver(
+            rootDirectory: root,
+            teamID: fallbackTeamID,
+            pollInterval: .milliseconds(30),
+            pollLeeway: .milliseconds(5),
+            vnodeBackstopPollInterval: .seconds(15),
+            vnodeBackstopPollLeeway: .seconds(2),
+            openEventDescriptor: { path in
+                if path.hasSuffix("messages.jsonl") {
+                    return (-1, EMFILE)
+                }
+                let fd = open(path, O_EVTONLY)
+                return (fd, fd >= 0 ? 0 : errno)
+            }
+        )
+        let fallbackCapture = LockedMessageBatches()
+        let fallbackCancel = fallbackObserver.start { fallbackCapture.append($0) }
+        defer { fallbackCancel.cancel() }
+        try await waitForAppend(capture: fallbackCapture)
+        #expect(await fallbackObserver.activePollIntervalForTesting() == .milliseconds(30))
+        #else
+        // On Linux (no kqueue vnode), the observer keeps the fast fallback cadence.
+        let linuxObserver = TeamInboxObserver(rootDirectory: root, teamID: teamID)
+        let linuxCapture = LockedMessageBatches()
+        let linuxCancel = linuxObserver.start { linuxCapture.append($0) }
+        defer { linuxCancel.cancel() }
+        try await waitForAppend(capture: linuxCapture)
+        #expect(await linuxObserver.activePollIntervalForTesting() == TeamInboxObserver.defaultFallbackPollInterval)
+        #endif
+    }
+
     private func waitForAppend(capture: LockedMessageBatches) async throws {
         // 30s deadline (was 5s): under macos-26 CI parallelism, FSEvents
         // callback delivery for `messages.jsonl` append can take several

@@ -131,7 +131,8 @@ final class RemoteTeamRouter {
 
     func worktree(
         target: String, request: RemoteWorktreeRequest, repos: [RepoEntry],
-        readOrigin: GitRepositoryOrigin.Loader? = nil
+        readOrigin: GitRepositoryOrigin.Loader? = nil,
+        authorize: (@MainActor (RemoteDeviceID, UUID, String, RemoteWorktreeRequest) async -> ResponseMessage?)? = nil
     ) async -> ResponseMessage {
         let cutoff = Date().addingTimeInterval(-60 * 60)
         worktreeTargets = worktreeTargets.filter { $0.value.lastUsed > cutoff }
@@ -164,6 +165,14 @@ final class RemoteTeamRouter {
         guard let route = preferredRoute(for: device) else {
             return .error("Destination Mac \(device.value) is disconnected; operation \(request.operationID) may still finish. Check that Mac before creating another worktree")
         }
+        // Authorize the pinned device and resolved project, never a mutable nickname.
+        if let authorize {
+            let refusal = await authorize(device, route.id, savedHostName(device) ?? route.label, outgoing)
+            guard isPreferredConnection(route.id, for: device) else {
+                return .error("The destination connection changed. Retry the request.")
+            }
+            if let refusal { return refusal }
+        }
         do {
             let data = try await route.send(JSONEncoder().encode(RemoteTeamRequest.worktree(outgoing)))
             switch try JSONDecoder().decode(RemoteTeamResponse.self, from: data) {
@@ -183,6 +192,10 @@ final class RemoteTeamRouter {
         } catch {
             return .error("Remote worktree operation \(request.operationID) was not acknowledged and may still finish. Check the destination before creating another worktree. Both Macs must support remote worktree creation: \(error)")
         }
+    }
+
+    func isPreferredConnection(_ id: UUID, for device: RemoteDeviceID) -> Bool {
+        preferredRoute(for: device)?.id == id
     }
 
     private func preferredRoute(for device: RemoteDeviceID) -> Route? {
