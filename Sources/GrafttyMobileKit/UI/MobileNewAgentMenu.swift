@@ -56,6 +56,9 @@ private struct MobileCloudChat: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.remoteConnectionCoordinator) private var coordinator
     @State private var model: AgentChatModel
+    @State private var preview: DownloadedPreview?
+    @State private var requestedItem: String?
+    @State private var previewError: String?
 
     init(host: Host, path: String, item: CloudSessionInfo) {
         self.host = host
@@ -70,6 +73,32 @@ private struct MobileCloudChat: View {
                 connection: coordinator?.agentChatConnection(worktreePath: path, agentID: item.id, on: host)
                     ?? .unavailable("Reconnect the paired Mac to continue."),
                 theme: .fallback, showTerminal: nil)
+                .environment(\.openChatPreview, { requestedItem = $0 })
+                .overlay { if requestedItem != nil { ProgressView("Loading preview…").padding().background(.regularMaterial) } }
+                .task(id: requestedItem) {
+                    guard let id = requestedItem else { return }
+                    defer { if requestedItem == id { requestedItem = nil } }
+                    do {
+                        let offers = try await model.preparePreview(itemID: id)
+                        let files = try await FilePreviewDownload.download(offers) { offer, offset in
+                            try await model.readPreview(id: offer.id, offset: offset)
+                        }
+                        let downloaded = DownloadedPreview(files: files, offer: offers[0])
+                        try Task.checkCancellation()
+                        guard files.allSatisfy(MobilePreviewCollection.canPreview) else {
+                            throw FilePreviewDownload.Failure.invalidOffer
+                        }
+                        preview = downloaded
+                    } catch {
+                        if !Task.isCancelled { previewError = error.localizedDescription }
+                    }
+                }
+                .sheet(item: $preview) { file in
+                    MobilePreviewCollection(urls: file.files, snapshot: file, theme: .fallback, dismiss: { preview = nil })
+                }
+                .alert("Could not open preview", isPresented: Binding(get: { previewError != nil },
+                    set: { if !$0 { previewError = nil } })) { Button("OK") {} }
+                    message: { Text(previewError ?? "") }
                 .navigationTitle(item.name)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

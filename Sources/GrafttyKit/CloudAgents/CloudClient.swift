@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import GrafttyProtocol
 import Security
 
 public struct CloudResource: Identifiable, Sendable, Hashable {
@@ -176,6 +177,19 @@ public struct CloudClient: Sendable {
                   CloudConnection.validID(id), $0["downloadable"] as? Bool != false else { return nil }
             return CloudResource(id: id, name: (name as NSString).lastPathComponent)
         }
+    }
+
+    func previewBytes(_ file: CloudResource) async throws -> Data {
+        let path = "files/\(file.id)/content"
+        let (bytes, response) = try await CloudTransport.session.bytes(for: request(path))
+        try check(response, path: path)
+        guard response.expectedContentLength <= RemoteOpenOffer.maxBytes else { throw FilePreviewLoader.Failure.tooLarge }
+        var result = Data()
+        for try await byte in bytes {
+            guard result.count < RemoteOpenOffer.maxBytes else { throw FilePreviewLoader.Failure.tooLarge }
+            result.append(byte)
+        }
+        return result
     }
 
     public func download(_ file: CloudResource, to destination: URL) async throws {

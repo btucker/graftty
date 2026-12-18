@@ -368,6 +368,15 @@ struct GrafttyApp: App {
                 .environment(\.localSetupChannel, localSetupChannel)
                 .environment(\.agentWorkspaceRequest, agentWorkspaceRequest)
                 .environment(\.agentChatService, services.agentChatService)
+                .environment(\.cloudRole, { path in
+                    guard let repo = appState.repos.first(where: { $0.worktrees.contains { $0.path == path } }) else { return nil }
+                    let branch = services.remoteBranchStore.resolvedDefaultBranch(forRepoAt: repo.path, hint: repo.defaultBranchHint)
+                    let key = InstructionKey.key(worktreePath: path, repoPath: repo.path, defaultBranch: branch)
+                    let paths = InstructionChain.paths(forKey: key ?? "")
+                    guard let set = await InstructionStore.load(repoPath: repo.path, worktreePath: path,
+                                                              preferredPaths: paths) else { return nil }
+                    return CloudLaunch.sharedRole(in: set, key: key)
+                })
                 .environment(\.localAttentionAnswer, localAttentionAnswer)
                 .environmentObject(webController)
                 .environmentObject(updaterController)

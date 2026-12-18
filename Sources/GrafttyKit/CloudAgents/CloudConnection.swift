@@ -86,6 +86,7 @@ public struct CloudSession: Identifiable, Codable, Sendable, Equatable {
     public let path: String
     public let name: String
     public var memory: [String]?
+    public var previewSSHProfile: String?
     public var id: String { CloudSessionInfo.prefix + connectionID.uuidString + "-" + sessionID }
     public var binding: AgentChatBinding {
         .init(agentID: id, assignmentID: connectionID.uuidString, conversationID: sessionID)
@@ -109,6 +110,11 @@ public struct CloudLaunch: Sendable {
     public init(connectionID: UUID, task: String = "") {
         self.connectionID = connectionID
         self.task = task
+    }
+
+    public static func sharedRole(in set: InstructionSet, key: String?) -> String {
+        InstructionChain.paths(forKey: key ?? "").compactMap { set.documents[$0]?.shared }
+            .filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     public var sharesWithWritableStore: Bool { !excerpts.isEmpty && stores.values.contains(.write) }
@@ -164,7 +170,7 @@ public struct CloudLaunch: Sendable {
     }
 
     static func message(_ text: String) -> [String: Any] {
-        ["type": "user.message", "content": [["type":"text", "text":text]]]
+        ["type": "user.message", "content": [["type":"text", "text":text + "\n\n" + CloudPreview.instructions(codex: false)]]]
     }
 }
 #endif

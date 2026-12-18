@@ -6678,6 +6678,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.301** When a live Chat feed drops, the viewer shall keep the transcript and draft visible, suspend sends, and automatically resume from the last sequence without resending a message.
 
+**AGENT-6.302** When a hosted agent marks preview files in a completed reply, the host shall offer only well-formed snapshot references and keep ordinary messages intact.
+
+**AGENT-6.303** When opening a Codex Cloud preview, the Mac shall use a locally selected SSH profile and accept only bounded bytes matching the offered digest.
+
+**AGENT-6.304** While a hosted preview is transferring, the host shall limit reads to the originating Chat connection and reject further reads after revocation.
+
+**AGENT-6.305** When a Claude Managed Agent offers a preview, the Mac shall resolve one matching downloadable output within that session and verify its content.
+
+**AGENT-6.306** When adding role instructions to a cloud launch, the Mac shall offer only the shared sections applying to the selected worktree for review.
+
 ## CLI — CLI
 
 ### CLI-1.x

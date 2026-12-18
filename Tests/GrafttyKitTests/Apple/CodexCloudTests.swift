@@ -124,6 +124,13 @@ struct CodexCloudTests {
         }
         #expect(snapshot.items.map(\.text) == ["hello"])
         runner.output.yield(.message("item_0", "reply"))
+        let marker = "graftty-preview: " + String(repeating: "a", count: 32) + " " + String(repeating: "b", count: 64)
+        let text = String(repeating: "a", count: 32_001) + "\n" + marker + " demo file.html"
+        let data = try JSONSerialization.data(withJSONObject: [
+            "type": "item.completed", "item": ["id": "item_1", "type": "agent_message", "text": text]
+        ])
+        let parsed = try CodexCloudEvent.parse(data)
+        runner.output.yield(try #require(parsed))
         runner.output.yield(.completed)
         runner.output.finish()
         var transcript = AgentChatTranscript(snapshot: snapshot)
@@ -131,7 +138,10 @@ struct CodexCloudTests {
             transcript.apply(update)
             if transcript.snapshot.turnState == .idle { break }
         }
-        #expect(transcript.snapshot.items.map(\.text) == ["hello","reply"])
+        #expect(transcript.snapshot.items.prefix(2).map(\.text) == ["hello","reply"])
+        let reply = try #require(transcript.snapshot.items.last)
+        #expect(reply.text.count == 32_000)
+        #expect(chat.previews(for: reply.id)?.first?.filename == "demo file.html")
         #expect(runner.calls.count == 1)
         chat.stop()
     }
@@ -144,7 +154,9 @@ struct CodexCloudTests {
         let script = #"""
         #!/bin/sh
         test "$*" = "exec --cloud --json -" || exit 1
-        test "$(cat)" = "private prompt" || exit 2
+        input="$(cat)"
+        test "$(printf '%s' "$input" | head -1)" = "private prompt" || exit 2
+        printf '%s' "$input" | grep -q '/tmp/graftty-preview-' || exit 3
         echo '{"type":"turn.failed"}' >&2
         echo '{"type":"thread.started","thread_id":"\#(thread)"}'
         printf '%s' '{"type":"item.completed","item":{"type":"agent_message",'

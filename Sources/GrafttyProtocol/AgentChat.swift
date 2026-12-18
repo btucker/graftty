@@ -31,6 +31,7 @@ public struct AgentChatItem: Codable, Sendable, Equatable, Identifiable {
     public let submissionID: String?
     public var isComplete: Bool
     public var isSteer: Bool?
+    public var cloudPreviews: [CloudPreviewReference]?
 
     public init(
         id: String, turnID: String?, kind: Kind, text: String, detail: String? = nil,
@@ -561,6 +562,7 @@ public enum AgentChatClientMessage: Codable, Sendable, Equatable {
         sessionToken: String? = nil
     )
     case submit(AgentChatSubmission)
+    case preview(id: UUID, request: CloudPreviewRequest)
     case explain(id: UUID, question: AgentChatWhy)
     case answer(binding: AgentChatBinding, requestID: String, decision: AgentChatDecision)
 
@@ -588,6 +590,7 @@ public enum AgentChatServerMessage: Codable, Sendable, Equatable {
     /// and `binding` matching an active host session with intact ring history.
     case resumed(binding: AgentChatBinding, sequence: Int, updates: [AgentChatUpdate], sessionToken: String? = nil)
     case update(AgentChatUpdate)
+    case preview(id: UUID, response: CloudPreviewResponse)
     case explanation(id: UUID, result: AgentChatWhy.Result)
     case submitted(submissionID: String, result: AgentChatSubmissionResult)
     case answered(requestID: String, accepted: Bool)
@@ -614,6 +617,7 @@ public struct AgentChatConnection: Sendable {
     public var promoteQueued: @Sendable (AgentChatBinding, String) async -> Bool
     public var editQueued: @Sendable (AgentChatBinding, String, String) async -> Bool
     public var explain: @Sendable (AgentChatWhy) async -> AgentChatWhy.Result
+    public var preview: @Sendable (CloudPreviewRequest) async -> CloudPreviewResponse = { _ in .unavailable }
     public var interrupt: @Sendable (AgentChatBinding) async -> Bool
 
     public init(
@@ -638,6 +642,7 @@ public struct AgentChatConnection: Sendable {
     }
 
     public init(
+        preview: @escaping @Sendable (CloudPreviewRequest) async -> CloudPreviewResponse = { _ in .unavailable },
         openResuming: @escaping @Sendable (AgentChatResumeCursor?) async -> AgentChatFeed,
         submit: @escaping @Sendable (AgentChatSubmission) async -> AgentChatSubmissionResult,
         answer: @escaping @Sendable (AgentChatBinding, String, AgentChatDecision) async -> Bool,
@@ -647,6 +652,7 @@ public struct AgentChatConnection: Sendable {
         explain: @escaping @Sendable (AgentChatWhy) async -> AgentChatWhy.Result = { _ in .unsupported },
         interrupt: @escaping @Sendable (AgentChatBinding) async -> Bool = { _ in false }
     ) {
+        self.preview = preview
         self.open = { await openResuming(nil) }
         self.openResuming = openResuming
         self.submit = submit

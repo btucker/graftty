@@ -1,6 +1,7 @@
 #if os(macOS)
 import Darwin
 import Foundation
+import GrafttyProtocol
 
 struct CodexCloudCommand: Sendable {
     let arguments: [String]
@@ -39,7 +40,7 @@ enum CodexCloudEvent: Equatable, Sendable {
     static let maximumBytes = 16 * 1024 * 1024
     case thread(String)
     case turnStarted
-    case message(String, String)
+    case message(String, String, [CloudPreviewReference]? = nil)
     case activity(String, String, Bool)
     case completed
     case failed
@@ -62,7 +63,9 @@ enum CodexCloudEvent: Equatable, Sendable {
             switch item["type"] as? String {
             case "agent_message":
                 guard complete, let text = item["text"] as? String else { return nil }
-                return .message(id, String(text.prefix(32000)))
+                var row = AgentChatItem(id: id, turnID: nil, kind: .agent, text: text, isComplete: true)
+                CloudPreview.parse(&row)
+                return .message(id, String(row.text.prefix(32000)), row.cloudPreviews)
             case "command_execution": return .activity(id, "Cloud command", complete)
             case "file_change": return .activity(id, "Cloud file changes", complete)
             case "mcp_tool_call": return .activity(id, "Tool call", complete)
@@ -125,7 +128,8 @@ public enum CodexCloudCLI {
         guard let temporary = tmpfile() else { throw ProviderError("Couldn’t prepare the Codex prompt.") }
         defer { fclose(temporary) }
         let input = FileHandle(fileDescriptor: fileno(temporary), closeOnDealloc: false)
-        try input.write(contentsOf: Data(command.prompt.utf8))
+        let prompt = command.prompt + "\n\n" + CloudPreview.instructions(codex: true)
+        try input.write(contentsOf: Data(prompt.utf8))
         try input.seek(toOffset: 0)
         let (stream, bytes) = AsyncStream<Data>.makeStream()
         let launch = SubprocessLaunch(executable: binary, arguments: command.arguments, directory: command.path,

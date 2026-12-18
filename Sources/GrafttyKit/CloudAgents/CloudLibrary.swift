@@ -12,6 +12,7 @@ public final class CloudLibrary: ObservableObject {
     @Published public private(set) var sessions: [CloudSession]
     private var chats: [String:CloudChat] = [:]
     private var codexChats: [String:CodexCloudChat] = [:]
+    private var previewGenerations: [String: UUID] = [:]
     private let defaults: UserDefaults
     private static let profilesKey = "claudePlatformConnections.v1"
     private static let sessionsKey = "claudePlatformSessions.v1"
@@ -43,6 +44,7 @@ public final class CloudLibrary: ObservableObject {
             updated[index] = config
             if !config.allowPaired && prior.allowPaired {
                 for item in sessions where item.connectionID == config.id {
+                    previewGenerations[item.id] = UUID()
                     if let chat = codexChats[item.id] { chat.revokeViewers() }
                     else { stop(item) }
                 }
@@ -68,6 +70,7 @@ public final class CloudLibrary: ObservableObject {
     }
 
     private func stop(_ item: CloudSession) {
+        previewGenerations.removeValue(forKey: item.id)
         codexChats.removeValue(forKey: item.id)?.stop()
         if let chat = chats.removeValue(forKey: item.id) {
             Task { await chat.stop() }
@@ -127,6 +130,18 @@ public final class CloudLibrary: ObservableObject {
         return item
     }
 
+    public func setPreviewProfile(_ profile: String, for session: CloudSession) throws {
+        let name = profile.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name.isEmpty || CloudPreview.validProfile(name),
+              let index = sessions.firstIndex(where: { $0.id == session.id && $0.path == session.path }),
+              connections.contains(where: { $0.id == session.connectionID && $0.isCodex }) else {
+            throw ProviderError("Enter the Codex SSH profile name using letters, numbers, hyphens or underscores.")
+        }
+        var revised = sessions
+        revised[index].previewSSHProfile = name.isEmpty ? nil : name
+        try saveSessions(revised)
+    }
+
     public func sharedSessions(path: String) -> [CloudSessionInfo]? {
         let matches = sessions.compactMap { session -> CloudSessionInfo? in
             guard session.path == path, let config = connections.first(where: { $0.id == session.connectionID }),
@@ -143,21 +158,44 @@ public final class CloudLibrary: ObservableObject {
               !paired || item.isShared(on: config, path: path) else {
             return .unavailable("Cloud Chat is unavailable for this worktree or device.")
         }
+        var connection: AgentChatConnection
         if config.isCodex {
-            if let existing = codexChats[id] { return existing.connection(paired: paired) }
-            let chat = CodexCloudChat(session: item)
+            let chat = codexChats[id] ?? CodexCloudChat(session: item)
             codexChats[id] = chat
-            return chat.connection(paired: paired)
+            connection = chat.connection(paired: paired)
+        } else {
+            let client = CloudClient(config)
+            let chat = chats[id] ?? CloudChat(session: item, aws: config.auth != .direct, read: {
+                try await client.events(item.sessionID, after: $0)
+            }, send: {
+                try await client.send($0, to: item.sessionID)
+            })
+            chats[id] = chat
+            connection = chat.connection
         }
-        if let existing = chats[id] { return existing.connection }
-        let client = CloudClient(config)
-        let chat = CloudChat(session: item, aws: config.auth != .direct, read: {
-            try await client.events(item.sessionID, after: $0)
-        }, send: {
-            try await client.send($0, to: item.sessionID)
-        })
-        chats[id] = chat
-        return chat.connection
+        let transfer = CloudPreviewTransfer()
+        let codex = codexChats[id]
+        let claude = chats[id]
+        let generation = previewGenerations[id] ?? UUID()
+        previewGenerations[id] = generation
+        connection.preview = { @MainActor [weak self] request in
+            guard let self, let session = self.sessions.first(where: { $0.id == id && $0.path == path }) else {
+                return .unavailable
+            }
+            return await transfer.respond(request, profile: session.previewSSHProfile, allowed: {
+                guard self.sessions.contains(session), self.codexChats[id] === codex, self.chats[id] === claude else { return false }
+                return !paired || (self.previewGenerations[id] == generation && self.connections.contains {
+                    session.isShared(on: $0, path: path)
+                })
+            }) { itemID in
+                let references: [CloudPreviewReference]?
+                if let codex { references = codex.previews(for: itemID) }
+                else { references = await claude?.previews(for: itemID) }
+                guard let references else { return [] }
+                return try await CloudPreview.fetch(references, config: config, session: session)
+            }
+        }
+        return connection
     }
 }
 #endif

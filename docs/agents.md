@@ -69,6 +69,37 @@ Cloud sessions use billable tokens and runtime. Closing Chat, forgetting a link,
 or removing a connection leaves the provider session intact. **Interrupt** asks
 Claude to stop the current work. Manage the session lifecycle in Claude Console.
 
+### Preview a file in Cloud Chat
+
+Ask the agent to show a file, then choose **Preview** below its reply on
+the Mac or a paired iPhone or iPad. The cloud environment needs Python 3.
+
+- **Claude Managed Agents** uses [session outputs](https://platform.claude.com/docs/en/managed-agents/files).
+  If the upload is still in progress, wait a few seconds and try again.
+- **Codex Cloud** needs an [SSH profile for the task](https://learn.chatgpt.com/docs/environments/cloud-environments).
+  In the desktop app, choose **Set up SSH** and create a profile.
+  On the host Mac, open that thread in Graftty and choose **Preview SSH…**.
+  Enter the profile name and choose **Save**. To disconnect the profile,
+  clear the name and save again. If the task lost its temporary files,
+  ask Codex to send a new preview.
+
+Each reply can include up to 20 files, 20 MiB per file and 50 MiB total.
+The Mac verifies each file against the checksum in the reply. Previews
+stay in the chat and follow its paired access setting. To see edits,
+ask the agent to publish another snapshot.
+
+### Give a cloud agent role instructions
+
+When you start a new cloud session, choose **Add Shared Role Instructions**
+if the worktree has shared instructions. Review and edit the text under
+**Local memory** before starting the session. Graftty copies the applicable
+`GRAFTTY.md` sections above each `Private` heading. Later edits to the
+files do not update the conversation.
+
+The cloud session can follow the instructions you send. For a role that
+needs a team inbox, delegation, or Graftty Context updates, use a local
+agent in a pinned worktree.
+
 ## Pinned agents
 
 The sidebar lists temporary worktrees below a collapsible **Pinned Agents**

@@ -35,8 +35,17 @@ struct CloudHistory {
         switch type {
         case "user.message", "agent.message":
             let parts = event["content"] as? [[String:Any]] ?? []
-            let text = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
-            return [item(type == "user.message" ? .user : .agent, text.isEmpty ? "Non-text message" : text)]
+            var text = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
+            if type == "user.message" {
+                let suffix = "\n\n" + CloudPreview.instructions(codex: false)
+                if text.hasSuffix(suffix) { text.removeLast(suffix.count) }
+                return [item(.user, text.isEmpty ? "Non-text message" : text)]
+            }
+            var row = AgentChatItem(id: id, turnID: nil, kind: .agent,
+                                    text: text.isEmpty ? "Non-text message" : text, isComplete: true)
+            CloudPreview.parse(&row)
+            row.text = String(row.text.prefix(32000))
+            return [.item(row)]
         case "agent.tool_use", "agent.mcp_tool_use":
             let name = event["name"] as? String ?? "Tool"
             let input = event["input"] ?? [:]
@@ -114,6 +123,11 @@ actor CloudChat {
         self.read = read
         self.send = send
         broadcaster = AgentChatBroadcaster(binding: session.binding)
+    }
+
+    func previews(for id: String) -> [CloudPreviewReference]? {
+        guard !stopped else { return nil }
+        return broadcaster.snapshot.items.first { $0.id == id }?.cloudPreviews
     }
 
     nonisolated var connection: AgentChatConnection {

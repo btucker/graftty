@@ -142,6 +142,26 @@ public final class AgentChatModel {
     var canEditQueued: Bool { connection != nil && !isSending && !editingQueue }
     var canRecallQueued: Bool { draft.isEmpty && !hasAttachments && canEditQueued }
 
+    public func preparePreview(itemID: String) async throws -> [RemoteOpenOffer] {
+        switch await connection?.preview(.prepare(itemID: itemID)) {
+        case .offers(let offers) where !offers.isEmpty: return offers
+        case .failure(let message): throw PreviewError(message: message)
+        default: throw PreviewError(message: "The preview is unavailable. Reopen this cloud chat and try again.")
+        }
+    }
+
+    public func readPreview(id: UUID, offset: Int) async throws -> Data {
+        guard case .chunk(let data) = await connection?.preview(.read(id: id, offset: offset)) else {
+            throw PreviewError(message: "The preview download was interrupted. Try again.")
+        }
+        return data
+    }
+
+    private struct PreviewError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
     /// Attaches and follows the conversation until the view goes away or the
     /// conversation ends. Re-entering Chat after switching to Terminal sends
     /// `sinceSequence` + `binding` so the host replays only missed updates.

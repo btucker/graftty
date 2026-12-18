@@ -148,7 +148,7 @@ struct WorktreePreviewMenu: View {
     }
 }
 
-private final class DownloadedPreview: Identifiable, Sendable {
+final class DownloadedPreview: Identifiable, Sendable {
     let id: UUID
     let files: [URL]
     let offer: RemoteOpenOffer
