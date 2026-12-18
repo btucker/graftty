@@ -860,11 +860,12 @@ struct GrafttyApp: App {
         )
         tm.agentCompletionLoader = { currentWorktreePath, update in
             let repos = binding.wrappedValue.repos
+            let reviews = services.prStatusStore.infos
             async let remote = remoteTeamRouter.members()
             let local = await OffMainIO.run {
                 AgentCompletionCatalog.local(repos: repos,
                     records: AppServices.presenceRecords(),
-                    isReachable: TeamAgentReachability.isReachable)
+                    isReachable: TeamAgentReachability.isReachable, reviews: reviews)
             }
             update?(AgentCompletionCatalog.contextualized(local, worktreePath: currentWorktreePath, repos: repos))
             return AgentCompletionCatalog.contextualized(local + AgentCompletionCatalog.remote(members: await remote),
@@ -893,6 +894,7 @@ struct GrafttyApp: App {
                     return try JSONEncoder().encode(response)
                 }
                 let repos = binding.wrappedValue.repos
+                let reviews = services.prStatusStore.infos
                 let handler = RemoteTeamService(
                     inbox: teamInbox,
                     agentRecords: {
@@ -901,7 +903,7 @@ struct GrafttyApp: App {
                     agentReachability: { TeamAgentReachability.isReachable($0) }
                 )
                 let response = await OffMainIO.run {
-                    handler.handle(request, from: deviceID, repos: repos)
+                    handler.handle(request, from: deviceID, repos: repos, reviews: reviews)
                 }
                 return try JSONEncoder().encode(response)
             } catch {

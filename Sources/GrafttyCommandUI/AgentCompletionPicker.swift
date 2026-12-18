@@ -7,7 +7,7 @@ public struct AgentCompletionPicker: View {
 
     private var queryLabel: String {
         guard model.isSearch else { return "%" + model.query }
-        return model.query.isEmpty ? "Search worktrees…" : model.query
+        return model.query.isEmpty ? "Name, branch, #PR or !MR…" : model.query
     }
 
     private var emptyMessage: String {
@@ -40,8 +40,14 @@ public struct AgentCompletionPicker: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         HStack {
                                             Text(candidate.worktreeName).fontWeight(.medium).lineLimit(1)
+                                            if let review = candidate.reviewReference {
+                                                Text(review).monospacedDigit().fixedSize()
+                                            }
                                             Spacer()
                                             Text(candidate.runtime).foregroundStyle(.secondary)
+                                        }
+                                        if let branch = candidate.branch, branch != candidate.worktreeName {
+                                            Text(branch).font(.caption).lineLimit(1).truncationMode(.middle)
                                         }
                                         Text(candidate.projectName + " · " + candidate.hostName)
                                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)

@@ -1350,6 +1350,8 @@ struct SidebarView: View {
                 WorktreeDragSourceOverlay(
                     payload: WorktreeReorderTarget.canDrag(worktree, in: repo, isEnabled: navigation.query.isEmpty)
                         ? TransferableWorktreeMove(repoID: repo.id, worktreeID: worktree.id) : nil,
+                    reference: worktree.state.hasOnDiskWorktree ? WorktreeReference(path: worktree.path, host: nil) : nil,
+                    previewLabel: word,
                     dragInfo: .init(projectID: mergedProjectID, rowID: row.id, isPinned: true),
                     onClick: select)
             }

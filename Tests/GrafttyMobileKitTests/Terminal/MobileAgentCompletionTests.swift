@@ -5,11 +5,32 @@ import GrafttyProtocol
 import SwiftUI
 import Testing
 import UIKit
+import UniformTypeIdentifiers
 @testable import GrafttyMobileKit
 
 @Suite
 @MainActor
 struct MobileAgentCompletionTests {
+    @Test("A terminal gets the worktree address while mobile reordering retains the private row ID")
+    func dragRepresentations() async {
+        let id = "mac\u{0}row"
+        let provider = MobileWorktreeDrag.provider(id: id, address: "/repo/fix")
+        let text: String = await withCheckedContinuation { continuation in
+            provider.loadObject(ofClass: NSString.self) { value, _ in
+                continuation.resume(returning: (value as? NSString).map(String.init) ?? "")
+            }
+        }
+        #expect(text == "/repo/fix")
+        let data: Data? = await withCheckedContinuation { continuation in
+            provider.loadDataRepresentation(forTypeIdentifier: MobileWorktreeDrag.moveType.identifier) { data, _ in
+                continuation.resume(returning: data)
+            }
+        }
+        #expect(data == Data(id.utf8))
+        #expect(!MobileWorktreeDrag.provider(id: nil, address: "/repo")
+            .hasItemConformingToTypeIdentifier(MobileWorktreeDrag.moveType.identifier))
+    }
+
     private func setup() -> (TerminalInputContainerView, AgentCompletionModel, CompletionOutput) {
         let output = CompletionOutput()
         let container = TerminalInputContainerView(frame: .zero)

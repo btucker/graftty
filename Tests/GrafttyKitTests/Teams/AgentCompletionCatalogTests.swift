@@ -17,19 +17,30 @@ struct AgentCompletionCatalogTests {
     }
     @Test("@spec TEAM-15.5: When native agent completion loads the catalog, the application shall include reachable top-level agents from every tracked project, omit stale and untracked agents, and use stable worktree/provider addresses with canonical host routing for remote candidates.")
     func onlyRoutableAgents() {
-        let repo = RepoEntry(path: "/repo", displayName: "Project", worktrees: [.init(path: "/repo/fix", branch: "fix")])
+        var worktree = WorktreeEntry(path: "/repo/fix", branch: "topic/branch")
+        worktree.customName = "Payments"
+        let repo = RepoEntry(path: "/repo", displayName: "Project", worktrees: [worktree])
         func record(_ session: String, subagent: Bool = false, path: String = "/repo/fix") -> TeamPresenceRecord {
             .init(teamID: TeamLookup.id(forRepoPath: "/repo"), worktree: path, runtime: .codex,
                   paneSessionName: nil, pid: 123, registeredAt: Date(), runtimeSessionID: session, isSubagent: subagent)
         }
-        let entries = AgentCompletionCatalog.local(repos: [repo], records: [record("live"), record("stale"), record("child", subagent: true), record("outside", path: "/untracked")], isReachable: { $0.runtimeSessionID != "stale" })
+        let review = PRInfo(number: 42, title: "Refunds", url: URL(string: "https://example.com/project/-/merge_requests/42")!,
+                            state: .open, checks: .success, fetchedAt: Date())
+        let entries = AgentCompletionCatalog.local(repos: [repo], records: [record("live"), record("stale"), record("child", subagent: true), record("outside", path: "/untracked")], isReachable: { $0.runtimeSessionID != "stale" }, reviews: [worktree.path: review])
         #expect(entries.count == 1)
         #expect(entries.first?.address == "/repo/fix#codex")
         #expect(entries.first?.projectPath == "/repo")
+        let entry = AgentCompletionCatalog.contextualized(entries, worktreePath: repo.path, repos: [repo]).first
+        #expect(entry?.worktreeName == "Payments")
+        #expect(entry?.branch == "topic/branch")
+        #expect(entry?.reviewReference == "!42")
         let remoteAgent = TeamListAgent(id: "codex-0123456789ab", address: "graftty-mac://host/repo/fix#codex-0123456789ab", runtime: .codex, displayName: nil, isReachable: true, paneSessionName: nil)
-        let remote = TeamListMember(name: "Build Mac/Project/fix", branch: "fix", worktreePath: "graftty-mac://host/repo/fix", isMainWorktree: false, isRunning: true, agents: [remoteAgent], projectPath: "graftty-mac://host/repo", projectName: "Project")
+        let remote = TeamListMember(name: "Build Mac/Project/fix", branch: "fix", worktreePath: "graftty-mac://host/repo/fix", isMainWorktree: false, isRunning: true, agents: [remoteAgent], projectPath: "graftty-mac://host/repo", projectName: "Project", worktreeName: "Remote fix", reviewReference: "#32")
         let candidates = AgentCompletionCatalog.remote(members: [remote])
         #expect(candidates.first?.address == "graftty-mac://host/repo/fix#codex")
+        #expect(candidates.first?.worktreeName == "Remote fix")
+        #expect(candidates.first?.branch == "fix")
+        #expect(candidates.first?.reviewReference == "#32")
         #expect(candidates.first?.hostName == "Build Mac")
         #expect(candidates.first?.projectPath == "graftty-mac://host/repo")
     }

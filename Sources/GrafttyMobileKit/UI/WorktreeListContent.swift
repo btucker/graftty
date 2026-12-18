@@ -322,6 +322,13 @@ public struct WorktreeListContent: View {
         Task { await openReportTarget(entry.card.openTarget, worktrees: feed.state.rows) }
     }
 
+    /// Resolve the terminal host only when the drag starts, not for every rendered row.
+    private func dragAddress(for row: MergedWorktreeRow) -> String? {
+        guard isSidebar, row.row.state.hasOnDiskWorktree else { return nil }
+        let target = feed.state.rows.first(where: isSelected)?.origin?.deviceID
+        return WorktreeReference(path: row.row.path, host: row.hostID).address(for: target)
+    }
+
     private func isSelected(_ worktree: WorktreePanes) -> Bool {
         worktree.path == selectedWorktreePath && feed.state.hostID(for: worktree) == selectedHostID
     }
@@ -1286,6 +1293,8 @@ public struct WorktreeListContent: View {
                            context: projection.context(for: row.row))
                     .modifier(OptionalMobileWorktreeDraggable(
                         id: MobileWorktreePinDrop.canDrag(row, searching: false) ? row.id : nil,
+                        canReference: isSidebar && row.row.state.hasOnDiskWorktree && row.row.path.hasPrefix("/"),
+                        address: { dragAddress(for: row) },
                         onBegin: { activeMobileDrag = .init(projectID: projectID, rowID: row.id, isPinned: true) }
                     ))
                     .modifier(MobilePinnedTileDropTarget(
@@ -1328,6 +1337,8 @@ public struct WorktreeListContent: View {
                 )
                 .modifier(OptionalMobileWorktreeDraggable(
                     id: MobileWorktreePinDrop.canDrag(row, searching: false) ? row.id : nil,
+                    canReference: isSidebar && row.row.state.hasOnDiskWorktree && row.row.path.hasPrefix("/"),
+                    address: { dragAddress(for: row) },
                     onBegin: { activeMobileDrag = .init(projectID: projectID, rowID: row.id, isPinned: true) }
                 ))
                 .modifier(MobilePinnedTileDropTarget(
@@ -1364,7 +1375,7 @@ public struct WorktreeListContent: View {
             }
         )
         .pinnedTileShelf()
-        .onDrop(of: [.utf8PlainText], delegate: MobileWorktreeDropDelegate(
+        .onDrop(of: [MobileWorktreeDrag.moveType], delegate: MobileWorktreeDropDelegate(
             isEnabled: !orderMutationInFlight,
             acceptsActiveDrag: { activeMobileDrag == nil || activeMobileDrag?.projectID == projectID },
             onHover: { _ in
@@ -1629,6 +1640,8 @@ public struct WorktreeListContent: View {
         .modifier(deleteConfirmation(wt, anchor: .row))
         .modifier(OptionalMobileWorktreeDraggable(
             id: dragProjectID != nil && MobileWorktreePinDrop.canDrag(row, searching: false) ? row.id : nil,
+            canReference: isSidebar && row.row.state.hasOnDiskWorktree && row.row.path.hasPrefix("/"),
+            address: { dragAddress(for: row) },
             onBegin: {
                 if let dragProjectID {
                     activeMobileDrag = .init(projectID: dragProjectID, rowID: row.id, isPinned: false)
@@ -2084,16 +2097,40 @@ struct WorktreeDeleteConfirmation: ViewModifier {
     }
 }
 
+/// The sidebar identity contains a NUL separator. Keep it out of text drops.
+enum MobileWorktreeDrag {
+    static let moveType = UTType(exportedAs: "com.graftty.mobile-worktree-move", conformingTo: .data)
+
+    static func provider(id: String?, address: String?) -> NSItemProvider {
+        let provider = NSItemProvider()
+        if let id {
+            provider.registerDataRepresentation(forTypeIdentifier: moveType.identifier, visibility: .ownProcess) { completion in
+                completion(Data(id.utf8), nil)
+                return nil
+            }
+        }
+        if let address {
+            provider.registerObject(address as NSString, visibility: .ownProcess)
+        }
+        return provider
+    }
+}
+
 private struct OptionalMobileWorktreeDraggable: ViewModifier {
     let id: String?
+    let canReference: Bool
+    let address: @MainActor () -> String?
     let onBegin: @MainActor () -> Void
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if let id {
+        if id != nil || canReference {
             content.onDrag {
-                MainActor.assumeIsolated { onBegin() }
-                return NSItemProvider(object: id as NSString)
+                let text = MainActor.assumeIsolated {
+                    if id != nil { onBegin() }
+                    return address()
+                }
+                return MobileWorktreeDrag.provider(id: id, address: text)
             }
         } else {
             content
@@ -2109,7 +2146,7 @@ private struct MobileWorktreeDropDelegate: DropDelegate {
     let onDrop: @MainActor (String, CGPoint) -> Void
 
     private func isValid(_ info: DropInfo) -> Bool {
-        guard isEnabled, info.hasItemsConforming(to: [.utf8PlainText]) else { return false }
+        guard isEnabled, info.hasItemsConforming(to: [MobileWorktreeDrag.moveType]) else { return false }
         return MainActor.assumeIsolated { acceptsActiveDrag() }
     }
 
@@ -2135,11 +2172,11 @@ private struct MobileWorktreeDropDelegate: DropDelegate {
 
     func performDrop(info: DropInfo) -> Bool {
         guard isValid(info),
-              let provider = info.itemProviders(for: [.utf8PlainText]).first else { return false }
+              let provider = info.itemProviders(for: [MobileWorktreeDrag.moveType]).first else { return false }
         let location = info.location
         let onDrop = self.onDrop
-        _ = provider.loadTransferable(type: String.self) { result in
-            guard case .success(let id) = result else { return }
+        _ = provider.loadDataRepresentation(forTypeIdentifier: MobileWorktreeDrag.moveType.identifier) { data, _ in
+            guard let data, let id = String(data: data, encoding: .utf8) else { return }
             Task { @MainActor in onDrop(id, location) }
         }
         return true
@@ -2157,7 +2194,7 @@ private struct MobilePinnedTileDropTarget: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-            .onDrop(of: [.utf8PlainText], delegate: MobileWorktreeDropDelegate(
+            .onDrop(of: [MobileWorktreeDrag.moveType], delegate: MobileWorktreeDropDelegate(
                 isEnabled: isEnabled,
                 acceptsActiveDrag: acceptsActiveDrag,
                 onHover: { location in onHover(location.x > width / 2) },
@@ -2178,7 +2215,7 @@ private struct MobileUnpinRowDropTarget: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
-            .onDrop(of: [.utf8PlainText], delegate: MobileWorktreeDropDelegate(
+            .onDrop(of: [MobileWorktreeDrag.moveType], delegate: MobileWorktreeDropDelegate(
                 isEnabled: isEnabled,
                 acceptsActiveDrag: acceptsActiveDrag,
                 onHover: { location in onHover(location.y >= height / 2) },

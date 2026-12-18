@@ -97,7 +97,35 @@ struct NativeDictationDeliveryTests {
         #expect(takeovers == 1)
     }
 
-    @Test("@spec TEAM-15.19: When a user invokes Complete Worktree with the native Mac Cmd+Shift+K menu shortcut in an input-eligible terminal, the application shall open fuzzy search independently of the cursor boundary, retain terminal focus through modifier release, favor the current project while offering other projects, and leave ordinary percent input unchanged.")
+    @Test("@spec TERM-10.4: When a sidebar worktree is dropped on a writable Mac terminal, the application shall insert its team address without submitting it, even in an unfocused pane, and reject read-only or composing targets.")
+    func worktreeDrop() throws {
+        let fixture = TextInputFixture()
+        let source = WorktreeDragSourceView(frame: NSRect(x: 0, y: 0, width: 120, height: 30))
+        source.reference = WorktreeReference(path: "/repo/my fix", host: nil)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let writer = try #require(source.dragWriter)
+        #expect(board.writeObjects([writer]))
+        _ = source.dragImage()
+        // A shelf relayout can rebind the source view during the drag.
+        source.reference = WorktreeReference(path: "/repo/different", host: nil)
+        let drag = SyntheticWorktreeDraggingInfo(window: fixture.window, location: .zero, pasteboard: board,
+                                                 sourceOperationMask: .copy, source: source)
+        #expect(fixture.view.registeredDraggedTypes.contains(WorktreeReferenceDragView.marker))
+        #expect(fixture.view.draggingEntered(drag) == .copy)
+        fixture.view.isReadonly = true
+        #expect(!fixture.view.performDragOperation(drag))
+        fixture.view.isReadonly = false
+        fixture.view.setMarkedText("pending", selectedRange: .init(location: 7, length: 0), replacementRange: noReplacement)
+        #expect(!fixture.view.performDragOperation(drag))
+        fixture.view.cancelTextComposition()
+        fixture.window.makeFirstResponder(nil)
+        #expect(fixture.view.performDragOperation(drag))
+        #expect(fixture.writes == ["/repo/my fix"])
+        #expect(fixture.keyCodes.isEmpty)
+    }
+
+    @Test("@spec TEAM-15.19: When a user invokes Complete Worktree with the native Mac Cmd+Option+K menu shortcut in an input-eligible terminal, the application shall open fuzzy search independently of the cursor boundary, retain terminal focus through modifier release, favor the current project while offering other projects, and leave ordinary percent input unchanged.")
     func nativeWorktreeSearchCommand() async throws {
         let fixture = TextInputFixture()
         let current = AgentCompletionCandidate(address: "/repo/fix#codex", projectPath: "/repo", projectName: "Repo", worktreePath: "/repo/fix", worktreeName: "fix", hostName: "Mac", runtime: "codex")
@@ -108,11 +136,11 @@ struct NativeDictationDeliveryTests {
         #expect(fixture.keyCodes == [23])
         fixture.view.agentCompletion.invalidateBoundary()
         let menu = NSMenu()
-        let item = menu.addItem(withTitle: "Complete Worktree…", action: #selector(SurfaceNSView.completeWorktree(_:)), keyEquivalent: "K")
-        item.keyEquivalentModifierMask = .command
+        let item = menu.addItem(withTitle: "Complete Worktree…", action: #selector(SurfaceNSView.completeWorktree(_:)), keyEquivalent: "k")
+        item.keyEquivalentModifierMask = [.command, .option]
         item.target = fixture.view
-        #expect(menu.performKeyEquivalent(with: try fixture.keyEvent(40, text: "K", modifiers: [.command, .shift])))
-        fixture.view.flagsChanged(with: try fixture.keyEvent(56, text: "", type: .flagsChanged, modifiers: .command))
+        #expect(menu.performKeyEquivalent(with: try fixture.keyEvent(40, text: "k", modifiers: [.command, .option])))
+        fixture.view.flagsChanged(with: try fixture.keyEvent(58, text: "", type: .flagsChanged, modifiers: .command))
         fixture.view.flagsChanged(with: try fixture.keyEvent(55, text: "", type: .flagsChanged))
         #expect(fixture.view.agentCompletion.isActive)
         #expect(fixture.window.firstResponder === fixture.view)
