@@ -8,6 +8,11 @@ import CryptoKit
 #else
 import Crypto
 #endif
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 @MainActor
 struct ConversationHandoffTests {
@@ -166,16 +171,21 @@ struct ConversationHandoffTests {
         process.executableURL = URL(fileURLWithPath: "/bin/sleep")
         process.arguments = ["60"]
         try process.run()
-        defer {
-            if process.isRunning { process.terminate(); process.waitUntilExit() }
-        }
         let pid = process.processIdentifier
+        defer {
+            if process.isRunning {
+                // Swift/Foundation on Linux can spawn children with SIGTERM blocked,
+                // which would otherwise make /bin/sleep wait out the full 60s.
+                _ = kill(pid, SIGKILL)
+                process.waitUntilExit()
+            }
+        }
         let birth = try #require(ProcessIdentityReader.startTimeMicroseconds(ofPID: pid))
         try platform.teamPresence.write(.init(teamID: "/repo", worktree: "/repo", runtime: .codex, paneSessionName: pane,
             pid: pid, processStartTimeMicroseconds: birth, registeredAt: Date(), runtimeSessionID: session, agentID: routing))
         platform.beforeAgentClose = { [weak platform] in
             #expect(platform?.state.repos[0].worktrees[0].conversationEpochs?.isEmpty != false)
-            process.terminate()
+            _ = kill(pid, SIGKILL)
             process.waitUntilExit()
         }
         let target = UUID()

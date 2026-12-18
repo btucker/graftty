@@ -65,6 +65,8 @@ jobs:
             download_packages
           }
           timeout -k 10 180 apt-get "${apt_options[@]}" install -y --no-install-recommends --no-download "${packages[@]}"
+      - name: Normalize tracked source mtimes for incremental builds
+        run: python3 -B scripts/ci/normalize-git-mtimes.py
       - name: Cache pinned Zig toolchain
         id: zig-cache
         uses: actions/cache@v4

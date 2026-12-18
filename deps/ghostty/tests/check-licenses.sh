@@ -1,4 +1,4 @@
-#!/bin/zsh
+#!/usr/bin/env bash
 # Refuses GPL-family license text in the absorbed Ghostty Swift sources and
 # their resources.
 #
@@ -26,7 +26,7 @@ for pattern in "${patterns[@]}"; do
     hits="$(git grep -I -n -i -E -- "$pattern" -- "${scope[@]}" ':(exclude)deps/ghostty/tests/check-licenses.sh' || true)"
     if [[ -n "$hits" ]]; then
         echo "[-] GPL license text matched /$pattern/:"
-        print -r -- "$hits" | sed 's/^/    /'
+        printf '%s\n' "$hits" | sed 's/^/    /'
         failed=1
     fi
 done
@@ -40,10 +40,10 @@ expected_integration=(
 )
 integration_dir=Sources/GhosttyTerminal/Resources/Ghostty/shell-integration
 if ! diff_output="$(diff \
-    <(print -l -- "${expected_integration[@]}" | LC_ALL=C sort) \
+    <(printf '%s\n' "${expected_integration[@]}" | LC_ALL=C sort) \
     <(git ls-files "$integration_dir" | sed "s|^$integration_dir/||" | LC_ALL=C sort))"; then
     echo "[-] $integration_dir holds files other than the MIT set (< expected, > found):"
-    print -r -- "$diff_output" | sed 's/^/    /'
+    printf '%s\n' "$diff_output" | sed 's/^/    /'
     failed=1
 fi
 
