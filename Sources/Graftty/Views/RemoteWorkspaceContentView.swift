@@ -398,11 +398,11 @@ struct RemoteWorkspaceContentView: View {
             },
             terminalWhy: { id in
                 guard let session = layout.sessions.first(where: { slot($0) == id }),
-                      let agent = chatAgent(session) else { return nil }
+                      let agent = chatAgent(session), let conversation = agent.chatConversationID else { return nil }
                 return { text in
                     guard let connection = chatConnection(agent.id) else { return nil }
                     return TerminalWhyRequest(selection: text, agentID: agent.id, assignmentID: agent.assignmentID,
-                                              conversationID: agent.chatConversationID,
+                                              conversationID: conversation,
                                               model: chatModels.model(for: session), connection: connection)
                 }
             },

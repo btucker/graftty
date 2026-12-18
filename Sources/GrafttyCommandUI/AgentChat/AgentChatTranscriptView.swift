@@ -28,18 +28,16 @@ struct AgentChatTranscriptView: View {
         let currentStep = rows.last?.currentStep(in: snapshot)
         LazyVStack(alignment: .leading, spacing: 10) {
             ForEach(rows) { row in
-                if row.isWhy { EmptyView() }
+                if row.isHidden { EmptyView() }
                 else if row.isActivity {
                     AgentChatActivityRow(row: row, disclosureForeground: disclosureForeground,
                                          currentStep: row.id == rows.last?.id ? currentStep : nil)
                         .equatable()
-                        .environment(\.chatExplainActivity, { item, passage in
-                            explain(item, passage: passage)
-                        })
+                        .environment(\.chatExplainActivity, snapshot.canAskWhy ? explain : nil)
                 } else if let item = row.items.first {
-                    AgentChatMessageRow(item: item, markdown: markdown) { passage in
+                    AgentChatMessageRow(item: item, markdown: markdown, explain: snapshot.canAskWhy ? { passage in
                         explain(item, passage: passage)
-                    }
+                    } : nil)
                         .padding(.top, item.kind == .user && item.id != rows.first?.id ? 16 : 0)
                 }
             }
@@ -70,7 +68,7 @@ struct AgentChatTranscriptView: View {
 private struct AgentChatMessageRow: View {
     let item: AgentChatItem
     let markdown: AgentChatMarkdown.Cache
-    let explain: (String?) -> Void
+    let explain: ((String?) -> Void)?
 
     var body: some View {
         switch item.kind {

@@ -53,6 +53,8 @@ enum AgentChatPresentation {
         // Retain internal rows for incremental indexing and terminal history.
         // They are shown by the depth stack, outside the normal conversation.
         let isWhy: Bool
+        // Notices can arrive independently while the skill is running.
+        var isHidden: Bool { isWhy && items.first?.kind != .notice }
         let isActivity: Bool
         /// Precomputed factual summary so historical collapsed rows skip string
         /// work while later replies stream.

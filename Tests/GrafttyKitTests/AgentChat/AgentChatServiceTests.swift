@@ -96,6 +96,57 @@ struct AgentChatServiceTests {
         return nil
     }
 
+    @Test func whyDiscardsExpiredRequestsLeftByARestart() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? files.removeItem(at: root) }
+        let question = AgentChatWhy(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"),
+                                    passage: "Result", evidence: [], previous: [])
+        struct SavedRequest: Encodable {
+            let worktree = "/repo"
+            let question: AgentChatWhy
+            let expires: Date
+        }
+        func mailbox(expires: Date) throws -> URL {
+            let path = root.appendingPathComponent("why-\(UUID().uuidString)", isDirectory: true)
+            try files.createDirectory(at: path, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let data = try JSONEncoder().encode(SavedRequest(question: question, expires: expires))
+            try data.write(to: path.appendingPathComponent("request"))
+            return path
+        }
+        try files.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let expired = try mailbox(expires: .distantPast)
+        let active = try mailbox(expires: .distantFuture)
+        let result = await WhyHandoff(id: UUID(), root: root).request(question, worktree: "/repo") { .rejected(.busy) }
+        #expect(result == .busy)
+        #expect(!files.fileExists(atPath: expired.path))
+        #expect(files.fileExists(atPath: active.path))
+    }
+
+    @Test func whyTimeoutIncludesSubmissionAndRemovesTheMailbox() async {
+        let handoff = WhyHandoff(id: UUID())
+        let question = AgentChatWhy(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"),
+                                    passage: "Result", evidence: [], previous: [])
+        let result = await handoff.request(question, worktree: "/repo", timeout: 0.05) {
+            try? await Task.sleep(for: .seconds(2))
+            return .rejected(.unavailable)
+        }
+        #expect(result == .timedOut)
+        #expect(throws: (any Error).self) { try handoff.question(worktree: "/repo", environment: [:]) }
+    }
+
+    @Test func whyDoesNotWaitForAnAcknowledgementAfterTheCLIAnswers() async {
+        let handoff = WhyHandoff(id: UUID())
+        let question = AgentChatWhy(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"),
+                                    passage: "Result", evidence: [], previous: [])
+        let response = await handoff.request(question, worktree: "/repo") {
+            try? handoff.answer("Cause", nextQuestion: "Why this?", worktree: "/repo", environment: [:])
+            try? await Task.sleep(for: .seconds(2))
+            return .rejected(.unavailable)
+        }
+        #expect(response == .answer("Cause", nextQuestion: "Why this?"))
+    }
+
     @Test func whyCallsTheBoundSkillAndReturnsOnlyItsCLIAnswer() async throws {
         let fixture = try Fixture()
         let binding = fixture.binding()
@@ -115,6 +166,12 @@ struct AgentChatServiceTests {
         let handoff = WhyHandoff(id: id)
         #expect(throws: (any Error).self) { try handoff.question(worktree: "/other", environment: [:]) }
         #expect(try handoff.question(worktree: fixture.path, environment: [:]) == question)
+        #expect(throws: (any Error).self) {
+            try handoff.question(worktree: fixture.path, environment: ["CODEX_THREAD_ID": "another-thread"])
+        }
+        #expect(try handoff.question(worktree: fixture.path, environment: [
+            "CODEX_THREAD_ID": binding.conversationID, "CLAUDE_SESSION_ID": "inherited"
+        ]) == question)
         #expect(throws: (any Error).self) {
             try handoff.answer("Other", nextQuestion: "Why?", worktree: fixture.path, environment: ["GRAFTTY_ASSIGNMENT_ID": "other"])
         }

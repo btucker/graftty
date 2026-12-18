@@ -232,7 +232,7 @@ struct SingleSessionView: View {
     /// in-flight keyboard presentation if Hide keyboard was chosen before
     /// its frame notification arrived.
     private func dismissKeyboardIfDisallowed() {
-        guard Self.shouldDismissKeyboard(
+        guard whyRequest == nil, Self.shouldDismissKeyboard(
             isKeyboardVisible: isKeyboardVisible,
             keyboardAllowed: keyboardAllowed,
             isPaneFocused: isPaneFocused,
@@ -461,13 +461,14 @@ struct SingleSessionView: View {
             .chatAgent(session: step.sessionName)
     }
     private var explainSelection: ((String) -> Void)? {
-        guard let agent = chatAgent, let path = step.worktreePath, let coordinator else { return nil }
+        guard let agent = chatAgent, let conversation = agent.chatConversationID,
+              let path = step.worktreePath, let coordinator else { return nil }
         let model = embeddedChatModel ?? chatModel
         let host = step.host
         return { text in
             whyRequest = TerminalWhyRequest(
                 selection: text, agentID: agent.id, assignmentID: agent.assignmentID,
-                conversationID: agent.chatConversationID, model: model,
+                conversationID: conversation, model: model,
                 connection: coordinator.agentChatConnection(worktreePath: path, agentID: agent.id, on: host))
         }
     }

@@ -273,6 +273,7 @@ public struct AgentChatSnapshot: Codable, Sendable, Equatable {
     public var supportsImages: Bool?
     public var supportsDocuments: Bool?
     public var supportsWhy: Bool?
+    public var canAskWhy: Bool { supportsWhy == true && endedReason == nil }
     /// Ephemeral host session token distinguishing recreated backend instances
     /// that share the same `AgentChatBinding`. Older peers omit it.
     public var sessionToken: String?

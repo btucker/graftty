@@ -7,7 +7,16 @@ struct AgentChatWhyTests {
     let reply = AgentChatItem(id: "answer", turnID: "this", kind: .agent, text: "Two changes", isComplete: true)
     let file = AgentChatItem(id: "edit", turnID: "this", kind: .fileChange, text: "Sources/Widgets.swift", detail: "+updated", isComplete: true)
 
-    @Test("@spec AGENT-6.295: When the user holds or secondary-clicks a completed passage, the application shall offer Select and Why in a menu and show explanations in a navigable Time Machine stack without persistent transcript buttons.")
+    @Test func onlyLiveCapableSessionsOfferWhy() {
+        var snapshot = AgentChatSnapshot(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"))
+        #expect(!snapshot.canAskWhy)
+        snapshot.supportsWhy = true
+        #expect(snapshot.canAskWhy)
+        snapshot.endedReason = "ended"
+        #expect(!snapshot.canAskWhy)
+    }
+
+    @Test("@spec AGENT-6.295: When the user holds or secondary-clicks a completed passage in a live conversation that supports explanations, the application shall offer Select and Why in a menu and show explanations in a navigable Time Machine stack without persistent transcript buttons.")
     func passage() throws {
         let why = try #require(FiveWhysContext(reply: reply, passage: "changes", items: [file, reply]))
         #expect(why.passage == "changes")
@@ -87,6 +96,7 @@ struct AgentChatWhyTests {
         var presentation = AgentChatPresentation.Transcript(initial, worktreePath: nil)
         let events: [AgentChatEvent] = [
             .item(.init(id: "ask", turnID: "skill", kind: .user, text: AgentChatWhy.invocation(UUID()), isComplete: true)),
+            .item(.init(id: "notice", turnID: nil, kind: .notice, text: "Connection interrupted", isComplete: true)),
             .item(.init(id: "cli", turnID: "skill", kind: .command, text: "graftty why show", isComplete: true)),
             .textDelta(itemID: "ack", turnID: "skill", kind: .agent, delta: "Explanation"),
             .textDelta(itemID: "ack", turnID: "skill", kind: .agent, delta: " ready."),
@@ -98,8 +108,8 @@ struct AgentChatWhyTests {
             presentation = try #require(presentation.updating(update, snapshot: transcript.snapshot))
             #expect(presentation.rows == AgentChatPresentation.rows(transcript.snapshot.items))
         }
-        #expect(presentation.rows.filter { !$0.isWhy }.map(\.id) == ["answer", "next"])
-        #expect(transcript.snapshot.items.count == 5)
+        #expect(presentation.rows.filter { !$0.isHidden }.map(\.id) == ["answer", "notice", "next"])
+        #expect(transcript.snapshot.items.count == 6)
     }
 
     @MainActor @Test("@spec AGENT-6.280: While the user edits the specific follow-up question returned with a CLI answer, the application shall wait for Go deeper before asking the session, retain the question on its card and include the previous answer.")

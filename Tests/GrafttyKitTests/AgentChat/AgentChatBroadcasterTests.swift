@@ -19,6 +19,19 @@ struct AgentChatBroadcasterTests {
         #expect(snapshot.items.first?.text == "m51")
     }
 
+    @Test func trimmingInsideWhyPreservesTheTurnMarker() {
+        var feed = AgentChatBroadcaster(binding: binding)
+        let marker = AgentChatItem(id: "why", turnID: nil, kind: .user, text: AgentChatWhy.invocation(UUID()), isComplete: true)
+        feed.emit(.item(marker))
+        for n in 0...AgentChatBroadcaster.snapshotItemLimit {
+            feed.emit(.item(.init(id: "tool-\(n)", turnID: nil, kind: .tool, text: "step", isComplete: true)))
+        }
+        let (snapshot, _) = feed.subscribe(features: .why)
+        #expect(snapshot.items.count == AgentChatBroadcaster.snapshotItemLimit)
+        #expect(snapshot.items.first?.id == marker.id)
+        #expect(snapshot.items.last?.id == "tool-400")
+    }
+
     @Test func whyIsAdvertisedOnlyForLiveSessionsAndCompatibleViewers() {
         var feed = AgentChatBroadcaster(binding: binding)
         let (modern, _) = feed.subscribe(features: .why)
