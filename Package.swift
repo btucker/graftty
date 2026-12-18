@@ -59,9 +59,10 @@ let tailcatTargets: [Target] = {
 // deps/ghostty by `scripts/deps prepare`, which links it into .deps/ and
 // records its input key (see deps/README.md). scripts/swiftpm and bundle.sh
 // prepare it automatically; Xcode users run `scripts/deps prepare --platforms
-// macos,ios` once. The key plus the header's modification time also form a
-// compiler definition that changes Clang's module context hash, so a rebuilt
-// header never meets a stale libghostty.pcm.
+// macos,ios` once. The key plus the header's content hash also form a compiler
+// definition that changes Clang's module context hash, so a changed header
+// never meets a stale libghostty.pcm while repackaging identical headers keeps
+// incremental CI builds warm.
 let rendererSettings: [SwiftSetting] = {
     guard !isLinux else { return [] }
     let deps = repositoryRoot.appendingPathComponent(".deps")
@@ -71,8 +72,22 @@ let rendererSettings: [SwiftSetting] = {
     }
     let slice = isDarwinCrossBuild ? "ios-arm64" : "macos-arm64_x86_64"
     let header = deps.appendingPathComponent("GhosttyKit.xcframework/\(slice)/Headers/libghostty/ghostty.h")
-    let modified = (try? header.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-    let rendererIdentity = key.prefix(32) + "_" + String(Int(modified?.timeIntervalSince1970 ?? 0))
+    let headerDigest: String = {
+        guard let bytes = try? Data(contentsOf: header) else { return "0" }
+        var h1: UInt64 = 0xcbf29ce484222325
+        var h2: UInt64 = 0x84222325cbf29ce4
+        for byte in bytes {
+            h1 ^= UInt64(byte)
+            h1 &*= 0x100000001b3
+            h2 &*= 0x100000001b3
+            h2 ^= UInt64(byte)
+        }
+        let hex1 = String(h1, radix: 16)
+        let hex2 = String(h2, radix: 16)
+        return String(repeating: "0", count: max(0, 16 - hex1.count)) + hex1
+            + String(repeating: "0", count: max(0, 16 - hex2.count)) + hex2
+    }()
+    let rendererIdentity = key.prefix(32) + "_" + headerDigest
     return [
         .unsafeFlags(["-Xcc", "-DGRAFTTY_RENDERER_" + rendererIdentity]),
         .define("GRAFTTY_PAGED_HISTORY"),

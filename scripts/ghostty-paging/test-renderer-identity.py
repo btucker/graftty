@@ -31,12 +31,12 @@ class RendererIdentityTests(unittest.TestCase):
         shutil.copy(ROOT / "Package.swift", self.root)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GRAFTTY_")}
 
-    def prepare(self, key=KEY, mtime=1_700_000_000):
+    def prepare(self, key=KEY, mtime=1_700_000_000, header_text="// renderer header\n"):
         (self.root / ".deps").mkdir(exist_ok=True)
         (self.root / ".deps/ghostty.key").write_text(f"{key} ios,macos\n")
         header = self.root / HEADER
         header.parent.mkdir(parents=True, exist_ok=True)
-        header.write_text("// renderer header\n")
+        header.write_text(header_text)
         os.utime(header, (mtime, mtime))
 
     def dump(self):
@@ -69,11 +69,14 @@ class RendererIdentityTests(unittest.TestCase):
     def test_key_or_header_change_changes_signature(self):
         self.prepare()
         _, original = self.context()
+        self.prepare(mtime=1_700_000_001)
+        _, retouched = self.context()
+        self.assertEqual(original, retouched)
         self.prepare(key="b" * 64)
         _, rekeyed = self.context()
-        self.prepare(mtime=1_700_000_001)
-        _, rebuilt = self.context()
-        self.assertEqual(len({original, rekeyed, rebuilt}), 3)
+        self.prepare(header_text="// renderer header v2\n")
+        _, edited_header = self.context()
+        self.assertEqual(len({original, rekeyed, edited_header}), 3)
 
     def test_swiftpm_wrapper_prepares_then_forwards_context(self):
         self.prepare()

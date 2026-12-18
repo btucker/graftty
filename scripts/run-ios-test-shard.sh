@@ -8,7 +8,8 @@ set -euo pipefail
 SIMULATOR_DEVICE_TYPE="${SIMULATOR_DEVICE_TYPE:-iPhone 17}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-XCTESTRUN_PATHS=(.derivedData/Build/Products/*.xctestrun)
+DERIVED_DATA_DIR="${DERIVED_DATA_DIR:-.derivedData}"
+XCTESTRUN_PATHS=("$DERIVED_DATA_DIR"/Build/Products/*.xctestrun)
 if [[ ! -e "${XCTESTRUN_PATHS[0]}" ]]; then
   echo "::error::build-for-testing did not produce an .xctestrun file"
   exit 1
