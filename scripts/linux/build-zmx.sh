@@ -70,7 +70,7 @@ zig_build_with_download_retry() {
         # Only failed dependency transfers are retryable. Compiler errors,
         # test failures, and checksum mismatches retain their original status.
         [[ $status -ne 0 ]] || return 1
-        if [[ $attempt -eq 3 ]] || ! grep -Eq '^.*\.zon:[0-9]+:[0-9]+: error: HTTP response read failure: (ConnectionResetByPeer|ConnectionTimedOut|TemporaryNameServerFailure)[[:space:]]*$' "$stage/zig-build.log"; then
+        if [[ $attempt -eq 3 ]] || ! grep -Eq '^.*\.zon:[0-9]+:[0-9]+: error: (HTTP response read failure|unable to discover remote git server capabilities|unable to connect to server): (ConnectionResetByPeer|ConnectionTimedOut|TemporaryNameServerFailure|ProtocolError|UnexpectedEof|EndOfStream|HttpConnectionClosing)[[:space:]]*$' "$stage/zig-build.log"; then
             return "$status"
         fi
         echo "Retrying Zig dependency download after attempt $attempt/3" >&2
