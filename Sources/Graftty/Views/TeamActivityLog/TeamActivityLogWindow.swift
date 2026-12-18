@@ -71,6 +71,7 @@ struct TeamActivityLogWindow: View {
             }
         }
         .frame(minWidth: 480, minHeight: 360)
+        .disableWindowRestoration()
         .onAppear { viewModel.start() }
         .onDisappear { viewModel.stop() }
     }

@@ -38,7 +38,11 @@ struct WindowFrameTracker: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if let window = nsView.window {
+            WindowRestorationPolicy.disableRestoration(on: window)
+        }
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -82,6 +86,7 @@ struct WindowFrameTracker: NSViewRepresentable {
             detach()
             self.window = window
             window.tabbingMode = .disallowed
+            let restorationObservers = WindowRestorationPolicy.observeAndDisableRestoration(on: window)
 
             if onAttach(window) { applyInitialFrameIfNeeded(to: window) }
 
@@ -110,7 +115,7 @@ struct WindowFrameTracker: NSViewRepresentable {
                     self?.detach()
                 }
             }
-            observers = [resize, move, close]
+            observers = [resize, move, close] + restorationObservers
         }
 
         func detach() {
@@ -130,7 +135,7 @@ struct WindowFrameTracker: NSViewRepresentable {
             didApplyInitialFrame = true
             guard Self.frameIsVisibleOnAnyScreen(frame) else {
                 // Saved frame is on a monitor that's no longer attached.
-                // Leave the window where SwiftUI/NSWindowRestoration put it.
+                // Leave the window where SwiftUI/AppKit placed it.
                 return
             }
             window.setFrame(frame, display: true)

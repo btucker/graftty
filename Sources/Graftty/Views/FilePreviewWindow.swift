@@ -248,6 +248,7 @@ private final class FilePreviewWindowController: NSWindowController, NSWindowDel
         window.animationBehavior = windows.windowAnimationBehavior
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
+        WindowRestorationPolicy.disableRestoration(on: window)
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.title = "\(URL(fileURLWithPath: entry.worktreePath).lastPathComponent) Previews"

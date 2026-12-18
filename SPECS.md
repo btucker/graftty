@@ -7246,6 +7246,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.87** While an AgentStatusPulse view's content and environment are unchanged, the application shall reuse its hosted root for Equatable content and cache measured sizes across repeated identical layout proposals.
 
+**PERF-1.88** When Graftty configures a macOS window (main workspace, file preview, Settings, Team Activity Log, or dictation hint panel), the application shall disable AppKit persistent UI restoration (`isRestorable == false`) and register `NSQuitAlwaysKeepsWindows` as `false` without affecting saved `WindowFrameTracker` frame restoration or frame-change tracking.
+
 ## PORTS — PORTS
 
 ### PORTS-1.x
