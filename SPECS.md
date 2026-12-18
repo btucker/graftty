@@ -5762,6 +5762,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-1.31** When a Mac preview displays HTML, the application shall run inline JavaScript in a sandbox that blocks external scripts, network requests and shared storage.
 
+**PREVIEW-1.32** When the user clicks Preview for an open Mac preview window, the application shall hide it only if it was in front at the start of the click and otherwise bring the same window forward without changing its selection.
+
 ### PREVIEW-2.x
 
 **PREVIEW-2.1** When file preview offers arrive on mobile, the application shall select the latest preview for its owning pane and device, recognize legacy image intent, and exclude both from Browser resources.
