@@ -6588,15 +6588,19 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.267** When a cloud chat message is retried, the host shall reuse the previous submission result without sending the message twice.
 
-**AGENT-6.269** While Agent Chat is visible, the application shall use plain wording for mid-turn actions, status, tooltips and accessibility labels.
+**AGENT-6.268** When a user configures Codex Cloud, the Mac shall use the Codex CLI login and keep Claude credentials, repositories and memory stores out of Codex requests.
 
-**AGENT-6.271** When a viewer pastes images in the chat composer, the application shall keep them in the draft until submission, allow an image-only message, and retain the images if the host rejects the message.
+**AGENT-6.269** When starting or resuming a Codex Cloud thread, the application shall send the prompt through standard input, select a configured environment only for new threads and resume only by explicit UUID.
 
-**AGENT-6.272** When a viewer sends pasted images, the chat host shall deliver the images on the agent's machine and reject an unsupported or invalid attachment before starting a turn.
+**AGENT-6.270** While Codex Cloud runs a turn, the host shall stream its output into Chat, reject overlapping turns and deduplicate retries from paired viewers.
 
-**AGENT-6.273** When a turn includes peer notes and a human request, the application shall fold the notes under their sender and show only the human request as the user’s message.
+**AGENT-6.271** When a Mac links an existing Codex Cloud thread, the application shall share follow-ups only with opted-in viewers of its worktree and revoke old connections when sharing is disabled.
 
-**AGENT-6.274** When a live Chat feed drops, the viewer shall keep the transcript and draft visible, suspend sends, and automatically resume from the last sequence without resending a message.
+**AGENT-6.272** If Codex Cloud fails to confirm the requested thread and turn, then Chat shall preserve the draft and prevent a duplicate submission.
+
+**AGENT-6.273** If the Codex CLI stalls before reporting a cloud thread ID, then the Mac shall cancel the launch wait and warn the user to check Codex before retrying.
+
+**AGENT-6.274** When the user changes cloud providers during setup, the Mac shall reset paired access and provider-specific launch defaults.
 
 **AGENT-6.275** When a viewer pastes documents into Chat, the composer shall preserve attachments on rejection, support a document-only message, and remove sent attachments on acceptance.
 
@@ -6641,6 +6645,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.295** When the user holds or secondary-clicks a completed passage, the application shall offer Select and Why in a menu and show explanations in a navigable Time Machine stack without persistent transcript buttons.
 
 **AGENT-6.296** When the user asks for a new depth, the application shall show loading progress, request one explanation from the bound session through the Why skill and CLI, and reuse completed levels when navigating or reopening.
+
+**AGENT-6.297** While Agent Chat is visible, the application shall use plain wording for mid-turn actions, status, tooltips and accessibility labels.
+
+**AGENT-6.298** When a viewer pastes images in the chat composer, the application shall keep them in the draft until submission, allow an image-only message, and retain the images if the host rejects the message.
+
+**AGENT-6.299** When a viewer sends pasted images, the chat host shall deliver the images on the agent's machine and reject an unsupported or invalid attachment before starting a turn.
+
+**AGENT-6.300** When a turn includes peer notes and a human request, the application shall fold the notes under their sender and show only the human request as the user’s message.
+
+**AGENT-6.301** When a live Chat feed drops, the viewer shall keep the transcript and draft visible, suspend sends, and automatically resume from the last sequence without resending a message.
 
 ## CLI — CLI
 

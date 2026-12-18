@@ -15,6 +15,7 @@ struct AgentChatBroadcaster {
     private struct Subscriber {
         let continuation: AsyncStream<AgentChatUpdate>.Continuation
         let features: AgentChatFeatures
+        let group: UUID?
     }
 
     let sessionToken: String
@@ -72,12 +73,13 @@ struct AgentChatBroadcaster {
     /// call `removeSubscriber`.
     mutating func subscribe(
         features: AgentChatFeatures,
+        group: UUID? = nil,
         onTermination: (@Sendable (UUID) -> Void)? = nil
     ) -> (AgentChatSnapshot, AsyncStream<AgentChatUpdate>) {
         let features = Self.subscriptionFeatures(features)
-        let stream = makeSubscriberStream(features: features, onTermination: onTermination)
+        let stream = makeSubscriberStream(features: features, group: group, onTermination: onTermination)
         var snapshot = transcript.snapshot
-        snapshot.sessionToken = sessionToken
+        snapshot.sessionToken = group?.uuidString ?? sessionToken
         snapshot.supportsDocuments = !isEnded && features.contains(.documents) ? true : nil
         snapshot.supportsWhy = !isEnded && features.contains(.why) ? true : nil
         snapshot.supportsImages = !isEnded && features.contains(.images) ? true : nil
@@ -102,11 +104,13 @@ struct AgentChatBroadcaster {
     mutating func subscribe(
         features: AgentChatFeatures,
         resume: AgentChatResumeCursor?,
+        group: UUID? = nil,
         onTermination: (@Sendable (UUID) -> Void)? = nil
     ) -> AgentChatFeed {
+        let token = group?.uuidString ?? sessionToken
         if let resume,
            resume.binding == transcript.snapshot.binding,
-           resume.sessionToken == sessionToken,
+           resume.sessionToken == token,
            resume.sinceSequence >= 0,
            resume.sinceSequence <= transcript.snapshot.sequence {
             let currentSequence = transcript.snapshot.sequence
@@ -120,19 +124,20 @@ struct AgentChatBroadcaster {
             }
             if canReplay {
                 let features = Self.subscriptionFeatures(features)
-                let stream = makeSubscriberStream(features: features, onTermination: onTermination)
+                let stream = makeSubscriberStream(features: features, group: group, onTermination: onTermination)
                 let missed = history.filter {
                     $0.sequence > resume.sinceSequence && Self.delivers($0.event, to: features)
                 }
-                return .resumed(transcript.snapshot.binding, sequence: currentSequence, missed, stream, sessionToken: sessionToken)
+                return .resumed(transcript.snapshot.binding, sequence: currentSequence, missed, stream, sessionToken: token)
             }
         }
-        let (snapshot, stream) = subscribe(features: features, onTermination: onTermination)
+        let (snapshot, stream) = subscribe(features: features, group: group, onTermination: onTermination)
         return .attached(snapshot, stream)
     }
 
     private mutating func makeSubscriberStream(
         features: AgentChatFeatures,
+        group: UUID?,
         onTermination: (@Sendable (UUID) -> Void)?
     ) -> AsyncStream<AgentChatUpdate> {
         let id = UUID()
@@ -141,7 +146,7 @@ struct AgentChatBroadcaster {
             // Nothing follows the end: a late viewer gets the final state alone.
             continuation.finish()
         } else {
-            subscribers[id] = Subscriber(continuation: continuation, features: features)
+            subscribers[id] = Subscriber(continuation: continuation, features: features, group: group)
             if let onTermination {
                 continuation.onTermination = { _ in onTermination(id) }
             }
@@ -166,6 +171,17 @@ struct AgentChatBroadcaster {
         if !isEnded { emit(.ended(reason: reason)) }
         subscribers.values.forEach { $0.continuation.finish() }
         subscribers = [:]
+    }
+
+    /// Only the revoked group sees the terminal event. A new group gets its
+    /// own resume token, so it cannot replay from this synthetic sequence.
+    mutating func disconnect(group: UUID, reason: String) {
+        let end = AgentChatUpdate(sequence: transcript.snapshot.sequence + 1, event: .ended(reason: reason))
+        for (id, subscriber) in subscribers where subscriber.group == group {
+            subscriber.continuation.yield(end)
+            subscriber.continuation.finish()
+            subscribers[id] = nil
+        }
     }
 
     func rememberedResult(for submissionID: String) -> AgentChatSubmissionResult? {

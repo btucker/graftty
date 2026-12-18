@@ -17,16 +17,15 @@ def delete_simulator(udid, timeout):
         except OSError as error:
             print(f"::warning::Could not start simctl {action}: {error}", flush=True)
             continue
-        with process:
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
             try:
-                process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                # Kill helpers too, without touching any other simulator's processes.
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                print(f"::warning::simctl {action} timed out after {timeout:g}s for {udid}", flush=True)
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            print(f"::warning::simctl {action} timed out after {timeout}s for {udid}", flush=True)
 
 
 if __name__ == "__main__":

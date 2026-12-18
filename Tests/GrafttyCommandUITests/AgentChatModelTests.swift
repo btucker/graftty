@@ -133,7 +133,7 @@ struct AgentChatModelTests {
         #expect(model.presentation(worktreePath: "/other") !== initial)
     }
 
-    @Test("@spec AGENT-6.271: When a viewer pastes images in the chat composer, the application shall keep them in the draft until submission, allow an image-only message, and retain the images if the host rejects the message.")
+    @Test("@spec AGENT-6.298: When a viewer pastes images in the chat composer, the application shall keep them in the draft until submission, allow an image-only message, and retain the images if the host rejects the message.")
     func pastedImagesArePartOfTheSubmittedDraft() async {
         let host = idleHost()
         host.snapshot.supportsImages = true
@@ -525,7 +525,7 @@ struct AgentChatModelTests {
         #expect(model.snapshot?.requests.isEmpty == true)
     }
 
-    @Test("@spec AGENT-6.274: When a live Chat feed drops, the viewer shall keep the transcript and draft visible, suspend sends, and automatically resume from the last sequence without resending a message.")
+    @Test("@spec AGENT-6.301: When a live Chat feed drops, the viewer shall keep the transcript and draft visible, suspend sends, and automatically resume from the last sequence without resending a message.")
     func reconnectsWithoutClearingTheDraft() async throws {
         let host = idleHost()
         host.snapshot.sessionToken = "live"

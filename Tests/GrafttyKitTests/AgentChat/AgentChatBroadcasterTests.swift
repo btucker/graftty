@@ -61,6 +61,35 @@ struct AgentChatBroadcasterTests {
         #expect(card.queuedMessages == nil)
     }
 
+    @Test func pairedRequestCardKeepsItsFiltersAndRevocationOnResume() async {
+        var feed = AgentChatBroadcaster(binding: binding)
+        let group = UUID()
+        let features: AgentChatFeatures = [.fullChat, .requestsOnly]
+        let (card, initial) = feed.subscribe(features: features, group: group)
+        #expect(card.sessionToken == group.uuidString)
+        #expect(card.supportsWhy == nil)
+        #expect(card.supportsImages == nil)
+        #expect(card.supportsDocuments == nil)
+        feed.emit(.terminalDraft("private draft"))
+        feed.enqueue(submissionID: "q", text: "Follow up")
+        let cursor = AgentChatResumeCursor(binding: binding, sinceSequence: card.sequence, sessionToken: card.sessionToken)
+        guard case .resumed(_, _, let missed, let resumed, let token) =
+            feed.subscribe(features: features, resume: cursor, group: group) else {
+            Issue.record("Expected the paired card to resume")
+            return
+        }
+        #expect(token == card.sessionToken)
+        #expect(missed.isEmpty)
+        #expect(!feed.hasDraftSubscribers)
+        feed.disconnect(group: group, reason: "Sharing disabled")
+        feed.finish(reason: "Session ended")
+        for stream in [initial, resumed] {
+            var events: [AgentChatEvent] = []
+            for await update in stream { events.append(update.event) }
+            #expect(events == [.ended(reason: "Sharing disabled")])
+        }
+    }
+
     @Test func terminalDraftWithheldFromLegacySubscriber() async {
         var broadcaster = AgentChatBroadcaster(binding: binding)
         broadcaster.emit(.terminalDraft("typed"))

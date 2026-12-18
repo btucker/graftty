@@ -5,7 +5,7 @@ import GrafttyProtocol
 @testable import GrafttyCommandUI
 
 struct AgentChatPresentationTests {
-    @Test("@spec AGENT-6.269: While Agent Chat is visible, the application shall use plain wording for mid-turn actions, status, tooltips and accessibility labels.")
+    @Test("@spec AGENT-6.297: While Agent Chat is visible, the application shall use plain wording for mid-turn actions, status, tooltips and accessibility labels.")
     func plainWording() throws {
         let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Sources/GrafttyCommandUI/AgentChat")
@@ -24,7 +24,7 @@ struct AgentChatPresentationTests {
         #expect(AgentChatMarkdown.blocks("[Site](https://example.org)").first?.kind == .paragraph)
     }
 
-    @Test("@spec AGENT-6.273: When a turn includes peer notes and a human request, the application shall fold the notes under their sender and show only the human request as the user’s message.")
+    @Test("@spec AGENT-6.300: When a turn includes peer notes and a human request, the application shall fold the notes under their sender and show only the human request as the user’s message.")
     func peerNotes() {
         let input = """
         <graftty-peer-message agent="/work/reviewer#claude-123">

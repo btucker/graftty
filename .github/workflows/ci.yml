@@ -488,13 +488,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Delete the CI simulator
-        # Backstop for a boot failure or a cancelled test step that missed its EXIT trap.
-        if: always() && env.SIMULATOR_UDID != ''
-        timeout-minutes: 2
-        run: python3 scripts/ci/delete-ios-simulator.py "$SIMULATOR_UDID"
-
       - name: Upload iOS test results
+        # Preserve evidence before asking a potentially stalled simulator to exit.
         if: always()
         timeout-minutes: 6
         uses: actions/upload-artifact@v4
@@ -503,6 +498,12 @@ jobs:
           path: .ci-results/ios
           include-hidden-files: true
           retention-days: 7
+
+      - name: Delete the CI simulator
+        # Backstop for a boot failure or a cancelled test step that missed its EXIT trap.
+        if: always() && env.SIMULATOR_UDID != ''
+        timeout-minutes: 2
+        run: python3 scripts/ci/delete-ios-simulator.py "$SIMULATOR_UDID"
 
   # Preserve the original required-check name across both complete runners.
   ios-build-and-test:

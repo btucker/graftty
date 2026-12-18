@@ -58,7 +58,7 @@ struct AgentChatHostTests {
     }
 
 
-    @Test("@spec AGENT-6.272: When a viewer sends pasted images, the chat host shall deliver the images on the agent's machine and reject an unsupported or invalid attachment before starting a turn.")
+    @Test("@spec AGENT-6.299: When a viewer sends pasted images, the chat host shall deliver the images on the agent's machine and reject an unsupported or invalid attachment before starting a turn.")
     func deliversPastedImageToTheProvider() async throws {
         let servers = Servers()
         let host = host(servers)

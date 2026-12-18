@@ -11,6 +11,7 @@ public final class CloudLibrary: ObservableObject {
     @Published public private(set) var connections: [CloudConnection]
     @Published public private(set) var sessions: [CloudSession]
     private var chats: [String:CloudChat] = [:]
+    private var codexChats: [String:CodexCloudChat] = [:]
     private let defaults: UserDefaults
     private static let profilesKey = "claudePlatformConnections.v1"
     private static let sessionsKey = "claudePlatformSessions.v1"
@@ -23,6 +24,11 @@ public final class CloudLibrary: ObservableObject {
 
     public func save(_ config: CloudConnection, key: String, replacing original: CloudConnection?) throws {
         var updated = connections
+        if config.isCodex {
+            guard key.isEmpty, CodexCloudCommand.validEnvironment(config.environment) else {
+                throw ProviderError("Check the Codex Cloud environment ID.")
+            }
+        }
         // Settings and Remote Hosts may edit the same connection at once.
         // A stale sheet must never re-enable sharing after a revocation.
         guard updated.first(where: { $0.id == config.id }) == original else {
@@ -35,11 +41,14 @@ public final class CloudLibrary: ObservableObject {
                 throw ProviderError("Use a new connection to switch credentials or workspaces.")
             }
             updated[index] = config
-            if config.allowPaired != prior.allowPaired {
-                for item in sessions where item.connectionID == config.id { stop(item) }
+            if !config.allowPaired && prior.allowPaired {
+                for item in sessions where item.connectionID == config.id {
+                    if let chat = codexChats[item.id] { chat.revokeViewers() }
+                    else { stop(item) }
+                }
             }
         } else {
-            if config.auth != .profile {
+            if config.usesKeychain {
                 guard !key.isEmpty else { throw ProviderError("Add a new connection with an API key.") }
                 try CloudKeychain.add(key, id: config.id)
             }
@@ -50,7 +59,7 @@ public final class CloudLibrary: ObservableObject {
     }
 
     public func remove(_ config: CloudConnection) throws {
-        if config.auth != .profile { try CloudKeychain.delete(config.id) }
+        if config.usesKeychain { try CloudKeychain.delete(config.id) }
         for session in sessions where session.connectionID == config.id { stop(session) }
         try saveSessions(sessions.filter { $0.connectionID != config.id })
         let remaining = connections.filter { $0.id != config.id }
@@ -59,6 +68,7 @@ public final class CloudLibrary: ObservableObject {
     }
 
     private func stop(_ item: CloudSession) {
+        codexChats.removeValue(forKey: item.id)?.stop()
         if let chat = chats.removeValue(forKey: item.id) {
             Task { await chat.stop() }
         }
@@ -76,8 +86,21 @@ public final class CloudLibrary: ObservableObject {
 
     public func launch(_ input: CloudLaunch, config: CloudConnection, path: String, name: String,
                        stores: [CloudResource]) async throws -> CloudSession {
-        try await AnthropicCLI.shared.ensureInstalled()
+        if config.isCodex { try await CodexCloudCLI.check(environment: config.environment) }
+        else { try await AnthropicCLI.shared.ensureInstalled() }
         guard connections.contains(config) else { throw ProviderError("The connection changed. Reopen the launch sheet.") }
+        if config.isCodex {
+            let command = try CodexCloudCommand(config: config, input: input, path: path)
+            let chat = try await CodexCloudChat.launch(command, config: config, name: String(name.prefix(80)),
+                                                       memory: [input.excerpts.isEmpty ? "No local excerpts" : "Local excerpts included"])
+            guard connections.contains(where: { $0.id == config.id }) else {
+                chat.stop()
+                throw ProviderError("Connection removed. Check thread \(chat.session.sessionID) in Codex Cloud.")
+            }
+            try saveSessions([chat.session] + sessions)
+            codexChats[chat.session.id] = chat
+            return chat.session
+        }
         let id = try await CloudClient(config).launch(input)
         let session = CloudSession(connectionID: config.id, sessionID: id, path: path, name: String(name.prefix(80)),
                                    memory: input.memorySummary(stores: stores))
@@ -88,11 +111,28 @@ public final class CloudLibrary: ObservableObject {
         return session
     }
 
+    public func linkCodexThread(_ thread: String, config: CloudConnection, path: String, name: String) throws -> CloudSession {
+        guard config.isCodex, connections.contains(config), let uuid = UUID(uuidString: thread) else {
+            throw ProviderError("Check the connection and enter a Codex Cloud thread UUID.")
+        }
+        let id = uuid.uuidString.lowercased()
+        if let existing = sessions.first(where: { $0.sessionID == id }) {
+            guard existing.connectionID == config.id, existing.path == path else {
+                throw ProviderError("This thread is already linked to another worktree or connection.")
+            }
+            return existing
+        }
+        let item = CloudSession(connectionID: config.id, sessionID: id, path: path, name: String(name.prefix(80)))
+        try saveSessions([item] + sessions)
+        return item
+    }
+
     public func sharedSessions(path: String) -> [CloudSessionInfo]? {
         let matches = sessions.compactMap { session -> CloudSessionInfo? in
             guard session.path == path, let config = connections.first(where: { $0.id == session.connectionID }),
                   session.isShared(on: config, path: path) else { return nil }
-            return CloudSessionInfo(id: session.id, name: session.name, connection: config.name, memory: session.memory)
+            return CloudSessionInfo(id: session.id, name: session.name, connection: config.name,
+                                    memory: session.memory, allowsSteering: config.isCodex ? false : nil)
         }
         return matches.isEmpty ? nil : matches
     }
@@ -102,6 +142,12 @@ public final class CloudLibrary: ObservableObject {
               let config = connections.first(where: { $0.id == item.connectionID }),
               !paired || item.isShared(on: config, path: path) else {
             return .unavailable("Cloud Chat is unavailable for this worktree or device.")
+        }
+        if config.isCodex {
+            if let existing = codexChats[id] { return existing.connection(paired: paired) }
+            let chat = CodexCloudChat(session: item)
+            codexChats[id] = chat
+            return chat.connection(paired: paired)
         }
         if let existing = chats[id] { return existing.connection }
         let client = CloudClient(config)
