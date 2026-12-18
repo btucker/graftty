@@ -1,0 +1,75 @@
+"""Give a main push time to populate the native cache, never authorize a hit."""
+import json
+import os
+import subprocess
+import time
+
+
+# Before main's Ubuntu lookup runs there is no keyed job yet. Compare the
+# merge tree to its base for that case only. test_native_wait checks this
+# list against build-native-deps.sh, whose own bytes are part of the v1 key.
+INPUTS = (
+    "scripts/ci/build-native-deps.sh", "deps", "scripts/deps", "scripts/build-tailcat-framework",
+    "scripts/zmx", "scripts/test_zmx_compatibility.py", "Prototypes/Tailcat/UPSTREAM_COMMIT",
+    "Sources/GhosttyKit", "Sources/GhosttyTerminal",
+)
+
+
+def api(path):
+    return json.loads(subprocess.check_output(
+        ["gh", "api", f"repos/btucker/graftty/actions/{path}"], timeout=15,
+    ))
+
+
+def producer(key, matching_base):
+    # Main runs are already serialized by CI's per-ref concurrency group.
+    # Re-list to notice replaced pending runs, including runs with no jobs.
+    runs = api("workflows/ci.yml/runs?branch=main&event=push&per_page=20")
+    pending = None
+    for run in runs["workflow_runs"]:
+        if run["event"] != "push" or run["head_branch"] != "main" or run["status"] == "completed":
+            continue
+        jobs = api(f"runs/{run['id']}/jobs?per_page=100")["jobs"]
+        native = next((j for j in jobs if j["name"].startswith("native-deps (")), None)
+        if native:
+            # Includes the actual release tag, even if it changed after queueing.
+            if native["name"] == f"native-deps ({key})":
+                # Recheck immediately on completion, even if another matching
+                # push is pending behind the rest of this workflow.
+                return None if native["status"] == "completed" else run["id"]
+            continue
+
+        if run["head_sha"] != matching_base:
+            continue
+        # No keyed job yet, or main is still running the previous workflow.
+        # A matching tree is only a reason to wait. Never consume its outputs.
+        legacy = next((j for j in jobs if j["name"] == "native-deps"), None)
+        if legacy:
+            return None if legacy["status"] == "completed" else run["id"]
+        check = next((j for j in jobs if j["name"] == "native-deps-check"), None)
+        if not check or check["conclusion"] in (None, "success"):
+            pending = run["id"]
+    return pending
+
+
+def wait(key, matching_base):
+    # Run 50191955744 spent 70 minutes queued before its 41-minute
+    # compile, followed by the two gates. Include queue time in the cap.
+    deadline = time.monotonic() + 150 * 60
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            run_id = producer(key, matching_base)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            print("Main run lookup unavailable. Rechecking the cache.")
+            return
+        if not run_id:
+            return
+        print(f"Waiting for main CI run {run_id} for {key} ({int(remaining)}s left)", flush=True)
+        time.sleep(min(90, remaining))
+    print("Main wait expired. Rechecking the cache.")
+
+
+if __name__ == "__main__":
+    base = os.environ["BASE_SHA"]
+    same = subprocess.run(["git", "diff", "--quiet", base, "HEAD", "--", *INPUTS]).returncode == 0
+    wait(os.environ["NATIVE_KEY"], base if same else None)

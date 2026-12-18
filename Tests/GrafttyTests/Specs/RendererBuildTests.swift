@@ -45,6 +45,11 @@ struct RendererBuildTests {
         """)
     }
 
+    @Test("@spec DIST-1.12: When a same-repository pull request misses the native archive during a matching main build, CI shall wait on Linux for a bounded time, recheck the exact cache key before building, and run both native gates on a persistent miss.")
+    func nativeArchiveSharing() throws {
+        try run(["python3", "-B", "scripts/ci/test_native_wait.py"])
+    }
+
     private func run(_ arguments: [String]) throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
