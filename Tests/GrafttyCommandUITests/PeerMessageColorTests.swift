@@ -149,10 +149,15 @@ struct PeerMessageColorTests {
             window.rootViewController = nil
             previousKeyWindow?.makeKeyAndVisible()
         }
-        try await Task.sleep(for: .milliseconds(100))
+        window.layoutIfNeeded()
         host.view.layoutIfNeeded()
         if let activate {
-            let link = try #require(accessibilityObjects(in: host.view).first { $0.accessibilityLabel == activate })
+            let deadline = ContinuousClock.now + .seconds(2)
+            func target() -> NSObject? { accessibilityObjects(in: host.view).first { $0.accessibilityLabel == activate } }
+            while target() == nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let link = try #require(target())
             #expect(link.accessibilityActivate())
         }
         let format = UIGraphicsImageRendererFormat()
@@ -223,14 +228,27 @@ struct PeerMessageColorTests {
                 Pixel(r: Double(bytes[i]) / 255, g: Double(bytes[i + 1]) / 255, b: Double(bytes[i + 2]) / 255)
             }
         }
+        private func visit(_ columns: Range<Int>?, _ body: (Pixel) -> Void) {
+            let range = (columns ?? 0..<width).clamped(to: 0..<width)
+            for row in stride(from: 0, to: pixels.count, by: width) {
+                for x in range { body(pixels[row + x]) }
+            }
+        }
+
         func count(in columns: Range<Int>? = nil, matching predicate: (Pixel) -> Bool) -> Int {
-            pixels.enumerated().filter { (columns?.contains($0.offset % width) ?? true) && predicate($0.element) }.count
+            var count = 0
+            visit(columns) { if predicate($0) { count += 1 } }
+            return count
         }
         func maximumPurpleContrast(in columns: Range<Int>? = nil) -> Double {
-            pixels.enumerated().filter { (columns?.contains($0.offset % width) ?? true)
-                && $0.element.r > $0.element.g + 0.08 && $0.element.b > $0.element.r + 0.06 }.map { $0.element }.map {
-                (max($0.luminance, background.luminance) + 0.05) / (min($0.luminance, background.luminance) + 0.05)
-            }.max() ?? 0
+            let base = background.luminance
+            var best = 0.0
+            visit(columns) { pixel in
+                guard pixel.r > pixel.g + 0.08 && pixel.b > pixel.r + 0.06 else { return }
+                let value = pixel.luminance
+                best = max(best, (max(value, base) + 0.05) / (min(value, base) + 0.05))
+            }
+            return best
         }
     }
 }

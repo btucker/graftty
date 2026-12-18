@@ -1596,7 +1596,7 @@ struct SessionClientTests {
     private func waitUntil(
         _ stage: String,
         timeout: Duration = .seconds(5),
-        interval: Duration = .milliseconds(10),
+        interval: Duration = .milliseconds(2),
         condition: () -> Bool
     ) async throws {
         do {
@@ -2826,7 +2826,8 @@ struct SessionClientTests {
         let first = DelayedReceiveWS()
         let second = FakeWS()
         let sequence = WebSocketSequence([first, second])
-        let client = SessionClient(sessionName: "s", webSocketFactory: { try sequence.next() })
+        let clock = VirtualClock()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { try sequence.next() }, clock: clock)
         client.start()
         defer { client.stop(); first.fail(CancellationError()) }
         try await waitUntil("initial connection") { first.receiveCalls == 1 }
@@ -2840,6 +2841,8 @@ struct SessionClientTests {
         client.handleTextFrame(WebControlEnvelope.ownership(initial).encoded())
         #expect(client.isOwner)
         first.fail(URLError(.networkConnectionLost))
+        try await waitUntil("reconnect backoff") { clock.hasPendingSleep(for: 1) }
+        clock.advance(by: 1)
         let newID = try await waitForHelloClientID(second)
         #expect(first.closed)
         #expect(newID != firstID)
@@ -2882,10 +2885,21 @@ struct SessionClientTests {
         #expect(!binaryFrames(ws).contains(Data("\u{1b}[1;1R".utf8)))
     }
 
+    private func checkForExtraResizes(clock: VirtualClock, ws: FakeWS) async throws {
+        // Advancing the clock removes due sleepers before their writes run.
+        #expect(!clock.hasPendingSleep(for: SessionClient.ownerResizeQuietWindow))
+        clock.advance(by: SessionClient.ownerResizeQuietWindow * 3)
+        try await expectNever("a second owner resize") {
+            clock.hasPendingSleep(for: SessionClient.ownerResizeQuietWindow) ||
+                envelopes(ws).filter { if case .ownerResize = $0 { return true }; return false }.count > 1
+        }
+    }
+
     @Test("@spec IOS-4.39: While this iOS client owns the display and its viewport changes repeatedly within one quiet window (keyboard animation, rotation), the application shall coalesce those changes and send at most one trailing ownerResize carrying the latest grid, so the remote PTY is not resized once per layout tick.")
     func rapidOwnerViewportChangesCoalesceIntoOneTrailingOwnerResize() async throws {
         let ws = FakeWS()
-        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        let clock = VirtualClock()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws }, clock: clock)
         client.start()
         defer { client.stop() }
         let clientID = try await confirmOwner(client, ws: ws, cols: 80, rows: 24, epoch: 42)
@@ -2897,6 +2911,8 @@ struct SessionClientTests {
         for rows in [40, 36, 31, 28, 26, 25] {
             primeViewport(client, columns: 47, rows: UInt16(rows))
         }
+        try await waitUntil("scheduled trailing resize") { clock.hasPendingSleep(for: SessionClient.ownerResizeQuietWindow) }
+        clock.advance(by: SessionClient.ownerResizeQuietWindow)
         try await waitUntil("the trailing owner resize") {
             envelopes(ws).contains {
                 if case .ownerResize = $0 { return true }
@@ -2904,7 +2920,7 @@ struct SessionClientTests {
             }
         }
         // Give a further quiet window to prove nothing else trails it.
-        try await Task.sleep(for: .seconds(SessionClient.ownerResizeQuietWindow * 3))
+        try await checkForExtraResizes(clock: clock, ws: ws)
 
         let resizes = envelopes(ws).filter {
             if case .ownerResize = $0 { return true }
@@ -2916,7 +2932,8 @@ struct SessionClientTests {
     @Test("@spec IOS-4.41: When owner promotion's confirmed physical viewport is followed within the quiet window by further viewport changes (the software keyboard sliding in), the application shall send one ownerResize carrying the latest grid and then the queued input, preserving the IOS-4.24 ordering without an intermediate resize.")
     func promotionViewportAndKeyboardBurstCollapseIntoOneResizeAheadOfQueuedInput() async throws {
         let ws = FakeWS()
-        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        let clock = VirtualClock()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws }, clock: clock)
         client.start()
         defer { client.stop() }
         let clientID = try await waitForHelloClientID(ws)
@@ -2943,8 +2960,10 @@ struct SessionClientTests {
         for rows in [36, 31, 28, 26, 25] {
             primeViewport(client, columns: 47, rows: UInt16(rows))
         }
+        try await waitUntil("scheduled trailing resize") { clock.hasPendingSleep(for: SessionClient.ownerResizeQuietWindow) }
+        clock.advance(by: SessionClient.ownerResizeQuietWindow)
         try await waitUntil("the queued input") { !binaryFrames(ws).isEmpty }
-        try await Task.sleep(for: .seconds(SessionClient.ownerResizeQuietWindow * 3))
+        try await checkForExtraResizes(clock: clock, ws: ws)
 
         let resizes = envelopes(ws).filter {
             if case .ownerResize = $0 { return true }
