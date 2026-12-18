@@ -3,22 +3,6 @@
 import PackageDescription
 import Foundation
 
-#if os(Windows)
-// Bootstrap the native terminal without the Apple renderer or POSIX host.
-// Native SSH is pending: upstream NIOSSH has no supported Windows CSPRNG.
-let package = Package(
-    name: "Graftty",
-    products: [
-        .library(name: "GrafttyWindowsTerminal", targets: ["GrafttyWindowsTerminal"]),
-    ],
-    targets: [
-        .target(name: "CGrafttyConPTY", linkerSettings: [.linkedLibrary("kernel32")]),
-        .target(name: "GrafttyWindowsTerminal", dependencies: ["CGrafttyConPTY"]),
-        .testTarget(name: "GrafttyWindowsTerminalTests", dependencies: ["GrafttyWindowsTerminal"]),
-    ],
-    swiftLanguageModes: [.v5]
-)
-#else
 let repositoryRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 #if os(Linux)
 // xtool evaluates the manifest on the build host even when targeting iOS.
@@ -172,7 +156,6 @@ let package = Package(
         .executable(name: "appcast-updater", targets: ["appcast-updater"]),
         .library(name: "GrafttyKit", targets: ["GrafttyKit"]),
         .library(name: "GrafttyHostAgent", targets: ["GrafttyHostAgent"]),
-        .library(name: "GrafttyWindowsTerminal", targets: ["GrafttyWindowsTerminal"]),
         .library(name: "GrafttyRemoteClient", targets: ["GrafttyRemoteClient"]),
         .library(name: "GrafttyCommandUI", targets: ["GrafttyCommandUI"]),
         .library(name: "GrafttyPushReceiver", targets: ["GrafttyPushReceiver"]),
@@ -197,24 +180,6 @@ let package = Package(
     targets: ([
         .target(name: "GrafttyWatchKit", swiftSettings: strictWarnings),
         .testTarget(name: "GrafttyWatchKitTests", dependencies: ["GrafttyWatchKit"], swiftSettings: strictWarnings),
-        .target(name: "CGrafttyConPTY"),
-        .target(
-            name: "GrafttyWindowsTerminal",
-            dependencies: [.target(name: "CGrafttyConPTY", condition: .when(platforms: [.windows]))],
-            swiftSettings: strictWarnings
-        ),
-        .testTarget(
-            name: "GrafttyWindowsTerminalTests",
-            dependencies: ["GrafttyWindowsTerminal"],
-            swiftSettings: strictWarnings
-        ),
-        .testTarget(name: "GrafttyWindowsTransportTests", dependencies: [
-            "GrafttyTunnel",
-            .product(name: "NIOCore", package: "swift-nio"),
-            .product(name: "NIOPosix", package: "swift-nio"),
-            .product(name: "NIOSSH", package: "swift-nio-ssh"),
-            .product(name: "Crypto", package: "swift-crypto"),
-        ], swiftSettings: strictWarnings),
         .target(
             name: "CGrafttyZlib",
             linkerSettings: [.linkedLibrary("z")]
@@ -502,4 +467,3 @@ let package = Package(
     ] : []),
     swiftLanguageModes: [.v5]
 )
-#endif
