@@ -57,6 +57,6 @@ package enum RemoteTeamRoster {
             worktreePath: address.rawValue, isMainWorktree: member.isMainWorktree, isRunning: member.isRunning,
             agents: agents, projectPath: member.projectPath.flatMap {
                 try? RemoteTeamAddress(deviceID: peer.deviceID, worktreePath: $0).rawValue
-            }, projectName: member.projectName)
+            }, projectName: member.projectName, worktreeName: member.worktreeName, reviewReference: member.reviewReference)
     }
 }

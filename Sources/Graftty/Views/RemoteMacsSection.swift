@@ -683,6 +683,8 @@ struct RemoteMacsSection: View {
             GeometryReader { proxy in
                 RemoteWorktreeDragSourceOverlay(
                     payload: dragPayload,
+                    reference: worktree.state.hasOnDiskWorktree ? WorktreeReference(path: worktree.path, host: identity.id) : nil,
+                    previewLabel: resolvedDisplayName,
                     dragInfo: dragInfo,
                     excludedRects: anchors.values.map { proxy[$0] },
                     onClick: openRow
@@ -754,6 +756,8 @@ struct RemoteMacsSection: View {
             .overlay {
                 RemoteWorktreeDragSourceOverlay(
                     payload: payload,
+                    reference: worktree.state.hasOnDiskWorktree ? WorktreeReference(path: worktree.path, host: identity.id) : nil,
+                    previewLabel: tile.tileWord ?? tile.displayName,
                     dragInfo: tile.projectID.map {
                         ActiveWorktreeDrag.Info(projectID: $0, rowID: tile.rowID ?? MergedWorktreeList.identity(worktree), isPinned: true)
                     },

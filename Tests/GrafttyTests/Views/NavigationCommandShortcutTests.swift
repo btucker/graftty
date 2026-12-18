@@ -6,11 +6,11 @@ import Testing
 
 @Suite("Navigation command shortcut policy")
 struct NavigationCommandShortcutTests {
-    @Test("Native worktree completion reserves Cmd+Shift+K over host keybindings")
+    @Test("Native worktree completion reserves Cmd+Option+K over host keybindings")
     func worktreeCompletionWinsHostCollision() {
         let command = GhosttyCommandRegistry[.nextTab]!
-        let bridge = GhosttyKeybindBridge(chords: [.nextTab: ShortcutChord(key: "k", modifiers: [.command, .shift])])
-        #expect(WorktreeCompletionCommandButton.shortcut == KeyboardShortcut("k", modifiers: [.command, .shift]))
+        let bridge = GhosttyKeybindBridge(chords: [.nextTab: ShortcutChord(key: "k", modifiers: [.command, .option])])
+        #expect(WorktreeCompletionCommandButton.shortcut == KeyboardShortcut("k", modifiers: [.command, .option]))
         #expect(NavigationCommandShortcutPolicy.hostShortcutWinners(commands: [command], bridge: bridge)[.nextTab] == nil)
     }
 

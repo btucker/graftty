@@ -927,6 +927,7 @@ final class RemoteWorktreeViewerController: ObservableObject {
                         displayClientID: displayClientID,
                         initialVisibility: initialVisibility,
                         onBackendCreated: { [weak controller = self] backend in
+                            backend.hostDeviceID = identity.id
                             backend.isLinuxHost = controller?.model.pairedKind(for: remoteMac) == .linux
                             controller?.remoteBackends[terminalID] = WeakRemoteBackend(backend)
                         },
@@ -1592,6 +1593,7 @@ extension TerminalManager: RemoteWorktreeViewerSurfaces {
         }
         onBackendCreated(backend)
         if let view = handle(for: terminalID)?.view as? SurfaceNSView {
+            view.terminalHostID = backend.hostDeviceID
             view.remoteImagePaste = { [weak backend, weak view] in
                 backend?.pasteClipboardImage(from: .general, canPaste: { [weak view] in
                     view?.surface != nil && view?.isReadonly == false

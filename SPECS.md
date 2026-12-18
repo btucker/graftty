@@ -206,7 +206,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.99** When the native macOS emoji palette inserts text into the worktree identity capture, the application shall deliver only the first insertion and release the capture responder.
 
-**LAYOUT-2.100** When a user drags a worktree heading, the application shall begin an AppKit drag session that lifts the whole worktree block and whose pasteboard payload the worktree row drop destination decodes as that worktree move.
+**LAYOUT-2.100** When a user drags a worktree heading, the application shall begin an AppKit drag session after four points of movement with a labeled preview that avoids redrawing the window and whose pasteboard payload the worktree row drop destination decodes as that worktree move.
 
 **LAYOUT-2.101** When a user drops a worktree onto another worktree's block, the application shall place it before that whole worktree from the block's upper half and after it from the lower half, never between its pane rows.
 
@@ -823,6 +823,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TERM-10.2** When the user presses Ctrl+V in a remote Linux terminal on Mac, the application shall consume the press, repeats and release for a clipboard image and preserve normal key handling otherwise.
 
 **TERM-10.3** When a Mac uploads a clipboard image to a Linux pane, the application shall send a named PNG through file upload and release queued input only after the matching host confirmation.
+
+**TERM-10.4** When a sidebar worktree is dropped on a writable Mac terminal, the application shall insert its team address without submitting it, even in an unfocused pane, and reject read-only or composing targets.
 
 ### TERM-11.x
 
@@ -3990,11 +3992,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TEAM-15.18** When a user searches native completion, the application shall fuzzy-match ordered characters case-insensitively across worktree, project, host, provider and address fields, require every space-separated term, and prefer exact names and addresses before fuzzy scores within each project-priority group.
 
-**TEAM-15.19** When a user invokes Complete Worktree with the native Mac Cmd+Shift+K menu shortcut in an input-eligible terminal, the application shall open fuzzy search independently of the cursor boundary, retain terminal focus through modifier release, favor the current project while offering other projects, and leave ordinary percent input unchanged.
+**TEAM-15.19** When a user invokes Complete Worktree with the native Mac Cmd+Option+K menu shortcut in an input-eligible terminal, the application shall open fuzzy search independently of the cursor boundary, retain terminal focus through modifier release, favor the current project while offering other projects, and leave ordinary percent input unchanged.
 
 **TEAM-15.20** While native Mac worktree search is open, the application shall support multiword queries, keep an empty query open on Backspace, preserve the query on repeated invocation, consume Enter when no candidate matches, and discard the query on Escape without inserting terminal text.
 
 **TEAM-15.21** When a native Mac worktree search query or catalog changes, the application shall select the highest-ranked match while preserving a valid manual selection across catalog updates.
+
+**TEAM-15.22** When a user searches for a worktree, the application shall match its sidebar name, branch and bare or prefixed PR or MR number and rank exact references ahead of fuzzy matches within a project.
+
+**TEAM-15.23** When a worktree is dragged into a terminal on Mac or mobile, the application shall use its absolute path on the same host and a host-qualified team address across hosts, excluding opaque routes and control characters.
 
 ## INSTR — Agent Instruction Files
 

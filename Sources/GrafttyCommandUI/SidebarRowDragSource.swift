@@ -5,6 +5,7 @@ import SwiftUI
 /// Shared native click and drag handling for sidebar rows.
 open class SidebarRowDragSourceView: NSView, NSDraggingSource {
     public var pasteboardWriter: (any NSPasteboardWriting)?
+    open var dragWriter: (any NSPasteboardWriting)? { pasteboardWriter }
     /// Controls that must receive their own clicks, in this view's coordinates.
     public var excludedRects: [CGRect] = []
     public var onClick: (() -> Void)?
@@ -41,13 +42,14 @@ open class SidebarRowDragSourceView: NSView, NSDraggingSource {
     }
 
     public override func mouseDragged(with event: NSEvent) {
-        guard let press, let writer = pasteboardWriter else { return }
+        guard let press else { return }
         let point = convert(event.locationInWindow, from: nil)
-        guard hypot(point.x - press.origin.x, point.y - press.origin.y) >= Self.dragThreshold else { return }
+        guard hypot(point.x - press.origin.x, point.y - press.origin.y) >= Self.dragThreshold,
+              let writer = dragWriter else { return }
         self.press = nil
         let lifted = bounds
         let item = NSDraggingItem(pasteboardWriter: writer)
-        item.setDraggingFrame(lifted, contents: snapshot(of: lifted))
+        item.setDraggingFrame(lifted, contents: dragImage())
         beginDraggingSession(with: [item], event: press.event, source: self)
             .animatesToStartingPositionsOnCancelOrFail = true
     }
@@ -59,7 +61,8 @@ open class SidebarRowDragSourceView: NSView, NSDraggingSource {
     }
 
     /// The block as currently drawn, for the drag image.
-    private func snapshot(of localRect: CGRect) -> NSImage {
+    open func dragImage() -> NSImage {
+        let localRect = bounds
         let image = NSImage(size: localRect.size)
         guard let contentView = window?.contentView else { return image }
         let rect = convert(localRect, to: contentView)
@@ -79,7 +82,7 @@ open class SidebarRowDragSourceView: NSView, NSDraggingSource {
         onDragStateChange?(false)
     }
 
-    public func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+    open func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         context == .withinApplication ? .move : []
     }
 

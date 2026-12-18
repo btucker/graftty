@@ -6,15 +6,18 @@ public struct AgentCompletionCandidate: Codable, Equatable, Identifiable, Sendab
     public let address: String
     public let projectPath: String
     public let projectName: String
-    public let worktreePath: String
+    public var worktreePath: String
     public let worktreeName: String
     public let hostName: String
     public let runtime: String
     /// Explicit request context also covers quiet and externally located worktrees.
-    public let isCurrentProject: Bool?
+    public var isCurrentProject: Bool?
+    public let branch: String?
+    public let reviewReference: String?
 
     public init(address: String, projectPath: String, projectName: String, worktreePath: String,
-                worktreeName: String, hostName: String, runtime: String, isCurrentProject: Bool? = nil) {
+                worktreeName: String, hostName: String, runtime: String, isCurrentProject: Bool? = nil,
+                branch: String? = nil, reviewReference: String? = nil) {
         self.address = address
         self.projectPath = projectPath
         self.projectName = projectName
@@ -23,6 +26,8 @@ public struct AgentCompletionCandidate: Codable, Equatable, Identifiable, Sendab
         self.hostName = hostName
         self.runtime = runtime
         self.isCurrentProject = isCurrentProject
+        self.branch = branch
+        self.reviewReference = reviewReference
     }
 
     public static func matching(_ candidates: [Self], query: String, currentWorktreePath: String?) -> [Self] {
@@ -40,9 +45,17 @@ public struct AgentCompletionCandidate: Codable, Equatable, Identifiable, Sendab
             guard !words.isEmpty else { return (candidate, false, 0) }
             let name = normalized(candidate.worktreeName)
             let address = normalized(candidate.address)
-            if name == exactQuery || address == exactQuery { return (candidate, true, 0) }
-            let fields = [name, normalized(candidate.projectName), normalized(candidate.hostName),
-                          normalized(candidate.runtime), address]
+            var fields = [name, address]
+            if let branch = candidate.branch, branch != candidate.worktreeName { fields.append(normalized(branch)) }
+            if let review = candidate.reviewReference {
+                let reference = normalized(review)
+                if reference == exactQuery || reference.dropFirst().elementsEqual(exactQuery) {
+                    return (candidate, true, 0)
+                }
+                fields.append(reference)
+            }
+            if fields.contains(exactQuery) { return (candidate, true, 0) }
+            fields += [normalized(candidate.projectName), normalized(candidate.hostName), normalized(candidate.runtime)]
             var total = 0
             for word in words {
                 guard let best = fields.compactMap({ fuzzyScore(word, in: $0) }).max() else { return nil }
