@@ -39,6 +39,9 @@
         /// from then on, including their removal.
         public var onStagedFiles: (@MainActor ([URL]) -> Void)?
 
+        /// Private local drag data whose text depends on the receiving terminal.
+        public var localTextDrop: (type: String, decode: @MainActor (Data) -> String?)?
+
         lazy var selectionContextMenuInteraction = UIContextMenuInteraction(delegate: self)
         lazy var inputHandler = TerminalTextInputHandler(view: self)
 

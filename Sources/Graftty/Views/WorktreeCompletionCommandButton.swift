@@ -3,7 +3,7 @@ import SwiftUI
 
 /// A native menu shortcut routes to the terminal that is actually first responder.
 struct WorktreeCompletionCommandButton: View {
-    static let shortcut = KeyboardShortcut("k", modifiers: [.command, .shift])
+    static let shortcut = KeyboardShortcut("k", modifiers: [.command, .option])
 
     var body: some View {
         Button("Complete Worktree…") {

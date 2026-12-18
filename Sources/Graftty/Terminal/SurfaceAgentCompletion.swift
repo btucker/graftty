@@ -61,16 +61,39 @@ extension SurfaceNSView {
     }
 
     private func insertAgentCompletionText(_ text: String) {
-        guard let surface, !isReadonly, acceptsCompositionCallbacks else { return }
-        if canTakeDisplayControlNotifier?() == true, takeDisplayControlNotifier?() != true { return }
-        // Write synchronously so a following terminal key cannot overtake the address.
+        guard acceptsCompositionCallbacks else { return }
+        _ = writeReference(text)
+    }
+
+    func insertWorktreeDrop(_ reference: WorktreeReference) -> Bool {
+        guard !hasMarkedText(), !isReadonly, surface != nil else { return false }
+        // A nil source or destination denotes this Mac. Qualify a local path
+        // when the receiving agent is on a different machine.
+        let source = reference.host == nil && terminalHostID != nil
+            ? WorktreeReference(path: reference.path, host: SidebarHostController.shared.owner.deviceID)
+            : reference
+        guard let text = source.address(for: terminalHostID) else { return false }
+        agentCompletion.invalidateBoundary()
+        return writeReference(text)
+    }
+
+    private func writeReference(_ text: String) -> Bool {
+        guard let surface, !isReadonly else { return false }
+        if canTakeDisplayControlNotifier?() == true, takeDisplayControlNotifier?() != true { return false }
+        // The registered handle acknowledges wake, ownership and delivery.
+        if let terminalID {
+            guard let handle = terminalManager?.handle(for: terminalID), handle.view === self else { return false }
+            return handle.writeText(text)
+        }
+        // Standalone views have no registered handle.
         if let hostManagedInputWriter {
             hostManagedInputWriter(Data(text.utf8))
-            return
+            return true
         }
         let deliver = { self.surfaceOperations.text(surface, text) }
         if let hostManagedUserInputScope { hostManagedUserInputScope(deliver) }
         else { deliver() }
+        return true
     }
 }
 

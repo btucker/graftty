@@ -104,10 +104,12 @@ public extension HeadlessHostRuntime {
                 let repos = state.repos
                 let presence = presence
                 let readPresence = Self.presenceRecordsReader
+                let reviews = prStatusStore.infos
                 let hostName = origin?.deviceLabel ?? "Host"
                 return await OffMainIO.run {
                     let candidates = AgentCompletionCatalog.local(repos: repos,
-                        records: (try? readPresence(presence)) ?? [], isReachable: TeamAgentReachability.isReachable, hostName: hostName)
+                        records: (try? readPresence(presence)) ?? [], isReachable: TeamAgentReachability.isReachable,
+                        hostName: hostName, reviews: reviews)
                     if case .worktreeAgentCompletions(let worktreeID) = request {
                         return .agentCompletions(AgentCompletionCatalog.contextualized(
                             candidates, worktreePath: worktreeID, repos: repos))
@@ -376,10 +378,11 @@ public extension HeadlessHostRuntime {
         let inbox = inbox
         let presence = presence
         let readPresence = Self.presenceRecordsReader
+        let reviews = prStatusStore.infos
         return await OffMainIO.run {
             RemoteTeamService(inbox: inbox, agentRecords: { (try? readPresence(presence)) ?? [] },
                 agentReachability: { TeamAgentReachability.isReachable($0) })
-                .handle(request, from: deviceID, repos: repos)
+                .handle(request, from: deviceID, repos: repos, reviews: reviews)
         }
     }
 }
