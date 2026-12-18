@@ -125,6 +125,7 @@ final class NativeTeamDelivery {
         self.lifecycleTicker = lifecycleTicker
         // Each pass can newly record providers that a host stop ended; restart those conversations.
         let reconcile: @MainActor () async -> Void = {
+            await WorktreeCheck.deliverDue(on: lifecycleRouter, records: presenceIndex.allRecords())
             await AgentControl.reconcileOutbox(platform: lifecycleRouter)
             await AgentControl.resumeHostStoppedConversations(platform: lifecycleRouter)
         }

@@ -1,0 +1,1 @@
+../../../../../codex/plugins/graftty/skills/graftty-blocked/SKILL.md

@@ -39,13 +39,7 @@ struct WorktreeUnpin: ParsableCommand {
 }
 
 enum WorktreePinCommand {
-    static func run(
-        target: String?, isPinned: Bool,
-        stateDirectory: URL = AppState.defaultDirectory,
-        resolveCurrent: () throws -> String = { try CLIEnv.resolveWorktree() },
-        send: (NotificationMessage) throws -> ResponseMessage = { try SocketClient.sendExpectingResponse($0) },
-        writeLine: (String) -> Void = { print($0) }
-    ) throws {
+    static func resolve(target: String?, stateDirectory: URL, resolveCurrent: () throws -> String) throws -> String {
         let path: String
         if let name = target, name != "." {
             switch WorktreeResolver.resolveWorktreeName(name, stateDirectory: stateDirectory) {
@@ -58,7 +52,17 @@ enum WorktreePinCommand {
         } else {
             path = try resolveCurrent()
         }
+        return path
+    }
 
+    static func run(
+        target: String?, isPinned: Bool,
+        stateDirectory: URL = AppState.defaultDirectory,
+        resolveCurrent: () throws -> String = { try CLIEnv.resolveWorktree() },
+        send: (NotificationMessage) throws -> ResponseMessage = { try SocketClient.sendExpectingResponse($0) },
+        writeLine: (String) -> Void = { print($0) }
+    ) throws {
+        let path = try resolve(target: target, stateDirectory: stateDirectory, resolveCurrent: resolveCurrent)
         try CapabilityProbe.require([.worktreePin], send: send)
         let response = try CLIEnv.sendRequest(
             .setWorktreePinned(worktreePath: path, isPinned: isPinned), using: send, writeError: CLIEnv.printError
