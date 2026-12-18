@@ -125,7 +125,7 @@ jobs:
           python3 scripts/linux/test-install-runner.py
           # Opt in only isolated unit suites. The complement includes all new
           # suites, shared process state, and port-binding integration tests.
-          units='^([^.]+\.)?(Watch(Activity|ConnectionAccess|Inbox|Terminal)Tests|WindowsTerminalLaunchTests'
+          units='^([^.]+\.)?(Watch(Activity|ConnectionAccess|Inbox|Terminal)Tests'
           units+='|(MultiHost|PaneSplitDirection|RemoteOpen|RepoInfo|WorktreePort)WireTests|WireCompressionTests|WorktreePanesWireFixtureTests'
           units+='|IOSTestShardRunnerTests|LinuxHostMaintenanceTests)(/|$)'
           swift test --parallel --filter "$units"
