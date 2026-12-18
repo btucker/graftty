@@ -31,9 +31,13 @@ public struct SidebarWorktreeContext: Equatable {
     public let hasUnseenStop: Bool
     public let brief: WorktreeBrief?
 
-    /// An unread stop takes precedence over stale pane liveness.
+    /// An unread stop overrides lagging liveness in its own pane.
     var workingPanes: [PaneLayoutNode.Leaf] {
-        hasUnseenStop ? [] : (worktree.layout?.leaves ?? []).filter(\.isBusy)
+        let busy = (worktree.layout?.leaves ?? []).filter(\.isBusy)
+        guard hasUnseenStop else { return busy }
+        guard let stoppedSlot = worktree.sidebar?.unseenAgentStop?.paneSlotID,
+              let slots = worktree.sidebar?.paneIDs else { return [] }
+        return busy.filter { slots[$0.sessionName].map { $0 != stoppedSlot } ?? false }
     }
 
     /// A retained report can outlive its pane, such as after closing a reviewer tab.
@@ -122,8 +126,9 @@ public struct SidebarWorktreeContext: Equatable {
                 // Progress can outlive a turn, and pane liveness can lag a stop.
                 // Require both signals from the reporting agent before hiding its notice.
                 guard candidateResumed, worktree.state == .running,
+                      stop?.providerSessionKey != candidate.agentStop?.providerSessionKey || resumed,
                       let pane = SidebarProjection.attentionPaneRoute(for: candidate, in: worktree) else { return true }
-                return worktree.layout?.leaves.contains { $0.sessionName == pane && $0.isBusy } != true
+                return !live.contains { $0.paneID == pane && $0.isBusy }
             }
             let superseded = candidate.agentStop.map { request in
                 request.timestamp < (stop?.timestamp ?? -.infinity)
@@ -218,7 +223,7 @@ public struct SidebarWorktreeContext: Equatable {
         } ?? []
         return SidebarInteractionPolicy.matches(worktree, query: query)
             || !SidebarActivityFilter.all.apply(to: [item] + pending, query: query).isEmpty
-            || unreadNotices.contains { $0.title.localizedCaseInsensitiveContains(query) }
+            || !SidebarActivityFilter.all.apply(to: unreadNotices, query: query).isEmpty
             || briefFields.joined(separator: " ").localizedCaseInsensitiveContains(query)
     }
 

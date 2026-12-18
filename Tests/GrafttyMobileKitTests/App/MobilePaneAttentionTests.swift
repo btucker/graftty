@@ -71,9 +71,11 @@ struct MobilePaneAttentionTests {
         metadata.unreadAgentNotices = [notice]
         let busy = PaneLayoutNode.leaf(sessionName: "busy", title: "Building", attentionText: nil, isBusy: true, attentionSource: nil)
         let resumed = worktree("other").with(layout: busy, sidebar: metadata)
+        #expect(!IPadWorktreeNavigation.hasAttention(resumed))
         #expect(MobilePaneAttention.pendingCount(worktrees: [resumed], currentWorktree: nil, navigation: navigation) == 0)
         let ask = PaneLayoutNode.leaf(sessionName: "ask", title: "Review", attentionText: "Allow?", isBusy: false, attentionSource: .agentStop)
         let shared = resumed.with(layout: .split(direction: .horizontal, ratio: 0.5, left: busy, right: ask))
+        #expect(IPadWorktreeNavigation.hasAttention(shared))
         #expect(MobilePaneAttention.pendingCount(worktrees: [shared], currentWorktree: nil, navigation: navigation) == 1)
         #expect(MobilePaneAttention.openTarget(for: navigation.worktreeContext(shared)).paneID == "ask")
     }

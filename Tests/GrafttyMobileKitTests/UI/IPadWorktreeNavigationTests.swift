@@ -1,4 +1,3 @@
-#if canImport(UIKit)
 import Testing
 import Foundation
 import GrafttyProtocol
@@ -111,4 +110,3 @@ struct IPadWorktreeNavigationTests {
         ) == "/b")
     }
 }
-#endif

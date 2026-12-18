@@ -309,7 +309,7 @@ struct WorktreeActivitySectionsTests {
     func resumedAgentWorksWithItsEarlierNoticeStillUnread() {
         let notice = SidebarAgentStop(agentName: "Codex", stoppedAt: Date(timeIntervalSinceReferenceDate: 10),
             recap: .init(update: .init(attention: .init(kind: .notice, message: "Review the design."))),
-            paneSlotID: "slot", providerSessionKey: "agent")
+            paneTitle: "Prototype", paneSlotID: "slot", providerSessionKey: "agent")
         var metadata = SidebarWorktreeMetadata(id: "wt", projectID: "p", paneIDs: ["wt-pane": "slot"],
             unseenAgentStop: notice, lastAgentStop: notice, agentProgressTimes: ["agent": 11])
         metadata.unreadAgentNotices = [notice]
@@ -325,6 +325,21 @@ struct WorktreeActivitySectionsTests {
         #expect(context.matches(query: "Review the design"))
         let idle = PaneLayoutNode.leaf(sessionName: "wt-pane", title: "Idle", attentionText: nil, isBusy: false, attentionSource: nil)
         #expect(names(make(temporary: [resumed.with(layout: idle)]).needsYou) == ["wt"])
+
+        var later = metadata
+        later.lastAgentStop = .init(agentName: "Codex", stoppedAt: Date(timeIntervalSinceReferenceDate: 12), providerSessionKey: "agent")
+        later.unseenAgentStop = later.lastAgentStop
+        #expect(names(make(temporary: [resumed.with(sidebar: later)]).needsYou) == ["wt"])
+        later.agentProgressTimes = ["agent": 13]
+        let workingAgain = SidebarWorktreeContext(worktree: resumed.with(sidebar: later))
+        #expect(workingAgain.pending.isEmpty)
+        #expect(workingAgain.matches(query: "Prototype"))
+
+        // A sibling's routine stop can arrive before the notice owner resumes.
+        later.lastAgentStop = .init(agentName: "Claude", stoppedAt: Date(timeIntervalSinceReferenceDate: 12),
+                                    paneSlotID: "other", providerSessionKey: "reviewer")
+        later.unseenAgentStop = later.lastAgentStop
+        #expect(names(make(temporary: [resumed.with(sidebar: later)]).working) == ["wt"])
 
         var other = notice
         other.providerSessionKey = "reviewer"
