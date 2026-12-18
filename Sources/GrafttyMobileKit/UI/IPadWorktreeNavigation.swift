@@ -1,4 +1,4 @@
-#if canImport(UIKit)
+import GrafttyCommandUI
 import GrafttyProtocol
 
 public enum IPadWorktreeNavigation {
@@ -42,8 +42,9 @@ public enum IPadWorktreeNavigation {
     }
 
     static func hasAttention(_ wt: WorktreePanes) -> Bool {
-        if wt.attentionText != nil || wt.sidebar?.unseenAgentStop != nil { return true }
-        return wt.layout?.leaves.contains { $0.attentionText != nil } ?? false
+        if wt.attentionText != nil || wt.layout?.leaves.contains(where: { $0.attentionText != nil }) == true { return true }
+        if let stop = wt.sidebar?.unseenAgentStop, stop.notice == nil { return true }
+        guard wt.sidebar?.unseenAgentStop != nil || wt.sidebar?.unreadAgentNotices?.isEmpty == false else { return false }
+        return !SidebarWorktreeContext(worktree: wt).pending.isEmpty
     }
 }
-#endif

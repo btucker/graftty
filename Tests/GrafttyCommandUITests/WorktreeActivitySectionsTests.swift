@@ -305,6 +305,55 @@ struct WorktreeActivitySectionsTests {
         #expect(sections.working.isEmpty)
     }
 
+    @Test("@spec CONTEXT-124: While an agent has resumed work on Mac or mobile, the sidebar shall exclude its earlier notices from Needs you and the waiting count, keep them available in Context, and continue to show other agents' requests and notices.")
+    func resumedAgentWorksWithItsEarlierNoticeStillUnread() {
+        let notice = SidebarAgentStop(agentName: "Codex", stoppedAt: Date(timeIntervalSinceReferenceDate: 10),
+            recap: .init(update: .init(attention: .init(kind: .notice, message: "Review the design."))),
+            paneTitle: "Prototype", paneSlotID: "slot", providerSessionKey: "agent")
+        var metadata = SidebarWorktreeMetadata(id: "wt", projectID: "p", paneIDs: ["wt-pane": "slot"],
+            unseenAgentStop: notice, lastAgentStop: notice, agentProgressTimes: ["agent": 11])
+        metadata.unreadAgentNotices = [notice]
+        let resumed = worktree("wt", busy: true).with(sidebar: metadata)
+        let sections = make(temporary: [resumed])
+        #expect(names(sections.working) == ["wt"])
+        #expect(sections.needsYou.isEmpty)
+        let counts = SidebarWaitingCounts.byProject([resumed]) { SidebarWorktreeContext(worktree: $0) }
+        #expect(counts.isEmpty)
+        let context = SidebarWorktreeContext(worktree: resumed)
+        #expect(context.pending.isEmpty)
+        #expect(context.notices(session: "wt-pane").first?.agentStop == notice)
+        #expect(context.matches(query: "Review the design"))
+        let idle = PaneLayoutNode.leaf(sessionName: "wt-pane", title: "Idle", attentionText: nil, isBusy: false, attentionSource: nil)
+        #expect(names(make(temporary: [resumed.with(layout: idle)]).needsYou) == ["wt"])
+
+        var later = metadata
+        later.lastAgentStop = .init(agentName: "Codex", stoppedAt: Date(timeIntervalSinceReferenceDate: 12), providerSessionKey: "agent")
+        later.unseenAgentStop = later.lastAgentStop
+        #expect(names(make(temporary: [resumed.with(sidebar: later)]).needsYou) == ["wt"])
+        later.agentProgressTimes = ["agent": 13]
+        let workingAgain = SidebarWorktreeContext(worktree: resumed.with(sidebar: later))
+        #expect(workingAgain.pending.isEmpty)
+        #expect(workingAgain.matches(query: "Prototype"))
+
+        // A sibling's routine stop can arrive before the notice owner resumes.
+        later.lastAgentStop = .init(agentName: "Claude", stoppedAt: Date(timeIntervalSinceReferenceDate: 12),
+                                    paneSlotID: "other", providerSessionKey: "reviewer")
+        later.unseenAgentStop = later.lastAgentStop
+        #expect(names(make(temporary: [resumed.with(sidebar: later)]).working) == ["wt"])
+
+        var other = notice
+        other.providerSessionKey = "reviewer"
+        other.paneSlotID = "other"
+        other.timestamp = 9
+        metadata.unreadAgentNotices = [notice, other]
+        let shared = resumed.with(sidebar: metadata)
+        #expect(names(make(temporary: [shared]).needsYou) == ["wt"])
+        #expect(SidebarWorktreeContext(worktree: shared).pending.compactMap(\.agentStop) == [other])
+        metadata.unreadAgentNotices = [notice]
+        metadata.agentProgressTimes = ["reviewer": 11, "agent": 8]
+        #expect(names(make(temporary: [resumed.with(sidebar: metadata)]).needsYou) == ["wt"])
+    }
+
     @Test("@spec IOS-13.4: When a temporary worktree finishes a routine turn, the application shall list it under Recent and reserve Needs you for explicit requests and notices.")
     func routineStopStaysInRecent() {
         let sections = make(temporary: [worktree("a", unreadStop: true, activity: 5), worktree("b", asked: 9, activity: 4)])

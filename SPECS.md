@@ -410,7 +410,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.221** While a project is on several hosts, the application shall show its temporary worktrees as one flat list by recent activity across hosts and its pinned agents as one flat grid by shared rank, naming the host on every pinned agent and on every temporary row that is on another host.
 
-**LAYOUT-2.222** While the sidebar displays a worktree, the application shall show at most one status line, choosing in order an agent question, notification text, a working agent, the where-we-are text, or nothing.
+**LAYOUT-2.222** While the sidebar displays a worktree, the application shall show at most one status line, choosing in order an agent question, a notification excluding earlier notices from agents currently working again, a working agent, the where-we-are text, or nothing.
 
 **LAYOUT-2.223** When a host loads repositories and pinned worktrees without ranks, the application shall assign ranks from their current order without a change time and keep existing ranks.
 
@@ -7219,6 +7219,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-123.x
 
 **CONTEXT-123** When a question accepts a typed answer, Mac and mobile shall show a three-line reply field that grows with the text, inside an Other option if the agent supplied choices and on its own otherwise.
+
+### CONTEXT-124.x
+
+**CONTEXT-124** While an agent has resumed work on Mac or mobile, the sidebar shall exclude its earlier notices from Needs you and the waiting count, keep them available in Context, and continue to show other agents' requests and notices.
 
 ## MEM — MEM
 

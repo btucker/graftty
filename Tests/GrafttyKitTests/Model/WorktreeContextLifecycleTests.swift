@@ -25,6 +25,20 @@ struct WorktreeContextLifecycleTests {
         #expect(!entry.hasAttention)
     }
 
+    @Test func noticeOwnerResumesAfterAnotherSessionStops() {
+        var entry = WorktreeEntry(path: "/wt", branch: "fix")
+        entry.clearAgentStopAttention(providerSessionKey: "one", progressedAt: start)
+        entry.recordAgentStop(.init(agentName: "Codex", stoppedAt: start.addingTimeInterval(1),
+            recap: .init(update: .init(attention: .init(kind: .notice, message: "Ready."))), providerSessionKey: "one"))
+        let other = SidebarAgentStop(agentName: "Claude", stoppedAt: start.addingTimeInterval(2), providerSessionKey: "two")
+        entry.recordAgentStop(other)
+        entry.clearAgentStopAttention(providerSessionKey: "one", progressedAt: start.addingTimeInterval(3))
+        entry.clearAgentStopAttention(providerSessionKey: "one", progressedAt: start.addingTimeInterval(4))
+        #expect(entry.agentProgressTimes["one"] == start.timeIntervalSinceReferenceDate + 3)
+        #expect(entry.unseenAgentStop == other)
+        #expect(entry.unreadAgentNotices.count == 1)
+    }
+
     @Test("@spec CONTEXT-103: When the user submits a prompt to an agent, the application shall dismiss that agent's unread notices from before the prompt and keep other agents' notices.")
     func aPromptToAnAgentDismissesItsNotices() {
         var entry = WorktreeEntry(path: "/wt", branch: "fix")

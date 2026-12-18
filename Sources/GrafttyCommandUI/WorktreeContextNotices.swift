@@ -15,7 +15,7 @@ struct WorktreeContextNotices: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            ForEach(items ?? paneID.map(context.notices(session:)) ?? context.pending.filter { $0.agentStop?.notice != nil }) { item in
+            ForEach(items ?? paneID.map(context.notices(session:)) ?? context.unreadNotices) { item in
                 VStack(alignment: .leading, spacing: 8) {
                     Text("For review").font(.caption).foregroundStyle(secondary)
                         .worktreeHeaderWashText()

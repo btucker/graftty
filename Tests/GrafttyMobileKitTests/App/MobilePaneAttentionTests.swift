@@ -60,6 +60,26 @@ struct MobilePaneAttentionTests {
             currentWorktree: current.path, navigation: navigation) == 0)
     }
 
+    @Test("Back skips a working agent's old notice but still counts a question in another pane")
+    func resumedNoticeDoesNotCountAsPending() {
+        let navigation = SidebarNavigationState(prefix: "pane-attention.\(UUID())")
+        let notice = SidebarAgentStop(agentName: "Codex", stoppedAt: Date(timeIntervalSinceReferenceDate: 10),
+            recap: .init(update: .init(attention: .init(kind: .notice, message: "Ready."))),
+            paneSlotID: "slot", providerSessionKey: "agent")
+        var metadata = SidebarWorktreeMetadata(id: "other", projectID: "project", paneIDs: ["busy": "slot"],
+            unseenAgentStop: notice, lastAgentStop: notice, agentProgressTimes: ["agent": 11])
+        metadata.unreadAgentNotices = [notice]
+        let busy = PaneLayoutNode.leaf(sessionName: "busy", title: "Building", attentionText: nil, isBusy: true, attentionSource: nil)
+        let resumed = worktree("other").with(layout: busy, sidebar: metadata)
+        #expect(!IPadWorktreeNavigation.hasAttention(resumed))
+        #expect(MobilePaneAttention.pendingCount(worktrees: [resumed], currentWorktree: nil, navigation: navigation) == 0)
+        let ask = PaneLayoutNode.leaf(sessionName: "ask", title: "Review", attentionText: "Allow?", isBusy: false, attentionSource: .agentStop)
+        let shared = resumed.with(layout: .split(direction: .horizontal, ratio: 0.5, left: busy, right: ask))
+        #expect(IPadWorktreeNavigation.hasAttention(shared))
+        #expect(MobilePaneAttention.pendingCount(worktrees: [shared], currentWorktree: nil, navigation: navigation) == 1)
+        #expect(MobilePaneAttention.openTarget(for: navigation.worktreeContext(shared)).paneID == "ask")
+    }
+
     @Test("A new input request at a previously viewed worktree counts again")
     func newerOccurrenceCounts() {
         let navigation = SidebarNavigationState(prefix: "pane-attention.\(UUID())")
