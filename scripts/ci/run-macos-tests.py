@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Run disjoint Swift Testing batches and target-qualified XCTest processes."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import re
 import select
+import shutil
 import signal
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 
-from test_plan import mac_filters, verify_swift_results, verify_xctest_results
+from test_plan import mac_batches, verify_swift_results, verify_xctest_results
 
 
 def swift_testing_runners(test_ids):
@@ -41,8 +44,8 @@ def swift_testing_runners(test_ids):
                        ("DYLD_LIBRARY_PATH", (products, platform / "Developer/usr/lib"))):
         value = ":".join(filter(None, (os.environ.get(key), *(str(path) for path in paths))))
         environment[key] = value
-    # /usr/bin/script strips inherited DYLD_* under SIP. Set these in its
-    # child, after creating the PTY, as SwiftPM does before starting the helper.
+    # Set DYLD_* in the launcher immediately before starting the helper.
+    # The helper always gets SwiftPM's closed stdin pipe and captured output.
     return {module: [sys.executable, str(Path(__file__).resolve()), "--swift-testing-batch", json.dumps(environment),
                      str(helper), "--test-bundle-path", str(binary), "--testing-library", "swift-testing"]
             for module, binary in binaries.items()}
@@ -63,21 +66,47 @@ def capture_timeout_sample(pid, command):
             path.write_text(f"Could not sample timed-out helper: {error}\n")
 
 
+def terminate(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+@contextmanager
+def termination_handler(handler):
+    previous = {sig: signal.signal(sig, handler) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        yield
+    finally:
+        for sig, original in previous.items():
+            signal.signal(sig, original)
+
+
+@contextmanager
+def registering_child():
+    """Defer cancellation until Popen's result is available to the reaper."""
+    pending = []
+
+    def defer(signum, _frame):
+        pending.append(signum)
+
+    with termination_handler(defer):
+        yield
+    if pending:
+        raise SystemExit(128 + pending[0])
+
+
+@termination_handler(terminate)
 def run_swift_testing_batch(command, environment, *, timeout_seconds=180):
     """Bound native hangs independently of Swift's cooperative test deadlines."""
-    def terminate(signum, _frame):
-        raise SystemExit(128 + signum)
-
     process = None
     completed = False
     output_fd = sys.stdout.fileno()
     output_was_blocking = os.get_blocking(output_fd)
-    previous_sigterm = signal.signal(signal.SIGTERM, terminate)
     try:
-        process = subprocess.Popen(command, env={**os.environ, **environment},
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   start_new_session=True)
-        process.stdin.close()
+        with registering_child():
+            process = subprocess.Popen(command, env={**os.environ, **environment},
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                       start_new_session=True)
+            process.stdin.close()
         os.set_blocking(output_fd, False)
         deadline = time.monotonic() + timeout_seconds
         pending = b""
@@ -98,10 +127,10 @@ def run_swift_testing_batch(command, environment, *, timeout_seconds=180):
                 pending = os.read(process.stdout.fileno(), 65536)
                 ended = not pending
         status = process.wait(timeout=max(0, deadline - time.monotonic()))
-        completed = True
+        completed = status == 0
         return status if status >= 0 else 128 - status
     except subprocess.TimeoutExpired:
-        # stderr may share the same full PTY as stdout. Diagnostics must not
+        # stderr may share the same full pipe as stdout. Diagnostics must not
         # wait behind a blocked logger before sampling and killing the helper.
         error_fd = sys.stderr.fileno()
         error_was_blocking = os.get_blocking(error_fd)
@@ -115,18 +144,68 @@ def run_swift_testing_batch(command, environment, *, timeout_seconds=180):
         capture_timeout_sample(process.pid, command)
         return 124
     finally:
-        if process is not None:
-            # A helper may leave children holding stdout open after it exits.
-            # Only this helper's fresh process group belongs to this launcher.
-            if not completed:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+        with termination_handler(signal.SIG_IGN):
+            if process is not None:
+                # A failed helper may leave children even after closing stdout.
+                if not completed:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                process.wait()
+                process.stdout.close()
+            os.set_blocking(output_fd, output_was_blocking)
+
+
+class SwiftBatch(NamedTuple):
+    name: str
+    command: list[str]
+    isolated: bool
+
+
+def stop_batches(running):
+    # Each launcher's SIGTERM handler kills its own helper process group.
+    with termination_handler(signal.SIG_IGN):
+        for process in running:
+            process.terminate()
+        for process in running:
             process.wait()
-            process.stdout.close()
-        signal.signal(signal.SIGTERM, previous_sigterm)
-        os.set_blocking(output_fd, output_was_blocking)
+        running.clear()
+
+
+@termination_handler(terminate)
+def run_batches(jobs, evidence, max_workers=4):
+    """Supervise launchers directly so cancellation reaches every helper."""
+    running = {}
+    index = 0
+    try:
+        while index < len(jobs) or running:
+            while index < len(jobs) and len(running) < max_workers:
+                job = jobs[index]
+                if running and (job.isolated or any(active.isolated for active in running.values())):
+                    break
+                print(f"Starting {job.name} ({index + 1}/{len(jobs)})", flush=True)
+                with (evidence / f"{job.name}.log").open("wb") as log, registering_child():
+                    process = subprocess.Popen(job.command, stdin=subprocess.DEVNULL,
+                                               stdout=log, stderr=subprocess.STDOUT)
+                    running[process] = job
+                index += 1
+
+            finished = [(process, status) for process in running if (status := process.poll()) is not None]
+            if not finished:
+                time.sleep(0.05)
+            for process, status in finished:
+                job = running.pop(process)
+                if status:
+                    stop_batches(running)
+                print(f"::group::Swift Testing {job.name} (exit {status})", flush=True)
+                with (evidence / f"{job.name}.log").open("rb") as log:
+                    shutil.copyfileobj(log, sys.stdout.buffer)
+                print("\n::endgroup::", flush=True)
+                if status:
+                    raise subprocess.CalledProcessError(status, job.command)
+    finally:
+        stop_batches(running)
 
 
 def main():
@@ -135,7 +214,7 @@ def main():
         ["swift", "test", "list", "-Xcc", os.environ["GRAFTTY_RENDERER_CONTEXT"],
          "--skip-build", "--disable-xctest"], text=True).splitlines()
     inventory = [line.strip() for line in inventory if line.strip()]
-    filters = mac_filters(inventory)
+    batches = mac_batches(inventory)
     xctest_inventory = subprocess.check_output(
         ["swift", "test", "list", "-Xcc", os.environ["GRAFTTY_RENDERER_CONTEXT"],
          "--skip-build", "--disable-swift-testing"], text=True).splitlines()
@@ -145,29 +224,26 @@ def main():
     evidence = Path(".ci-results/macos")
     evidence.mkdir(parents=True, exist_ok=True)
     (evidence / "test-plan.json").write_text(json.dumps(
-        {"discoveredSwiftTests": inventory, "swiftFilters": filters,
+        {"discoveredSwiftTests": inventory, "swiftFilters": [batch.pattern for batch in batches],
          "discoveredXCTests": xctest_inventory, "xctestTargets": targets}, indent=2) + "\n")
     testing_runners = swift_testing_runners(inventory)
     result_paths = []
+    jobs = []
+    for index, batch in enumerate(batches, 1):
+        for module in (batch.modules if None not in testing_runners else [None]):
+            name = f"swift-{index}" + (f"-{module}" if module is not None else "")
+            result = evidence / f"{name}.xml"
+            result.unlink(missing_ok=True)
+            attachments = evidence / "attachments" / name
+            attachments.mkdir(parents=True, exist_ok=True)
+            command = [*testing_runners[module], "--no-parallel", "--filter", batch.pattern,
+                       "--attachments-path", str(attachments), "--xunit-output", str(result)]
+            jobs.append(SwiftBatch(name, command, batch.isolated))
+            result_paths.append(result)
+    run_batches(jobs, evidence)
+    verified = verify_swift_results(inventory, result_paths)
+    (evidence / "verified-swift-tests.json").write_text(json.dumps(verified, indent=2) + "\n")
     with open(os.devnull) as stdin:
-        for index, pattern in enumerate(filters, 1):
-            print(f"::group::Swift Testing batch {index}/{len(filters)}", flush=True)
-            for module, command in testing_runners.items():
-                if module is not None and not any(identifier.startswith(module + ".") and re.search(pattern, identifier)
-                                                  for identifier in inventory):
-                    continue
-                name = f"swift-{index}" + (f"-{module}" if module is not None else "")
-                result = evidence / f"{name}.xml"
-                attachments = evidence / "attachments" / name
-                attachments.mkdir(parents=True, exist_ok=True)
-                subprocess.run(["/usr/bin/script", "-q", str(evidence / f"{name}.log"), *command,
-                                "--no-parallel", "--filter", pattern,
-                                "--attachments-path", str(attachments),
-                                "--xunit-output", str(result)], stdin=stdin, check=True)
-                result_paths.append(result)
-            print("::endgroup::", flush=True)
-        verified = verify_swift_results(inventory, result_paths)
-        (evidence / "verified-swift-tests.json").write_text(json.dumps(verified, indent=2) + "\n")
         for target in targets:
             print(f"::group::XCTest {target}", flush=True)
             subprocess.run(["/usr/bin/script", "-q", str(evidence / f"xctest-{target}.log"), *swift,

@@ -161,7 +161,7 @@ struct SubprocessTerminationTests {
     }
 
     @Test("""
-    @spec PERF-1.90: When SpawnedSubprocess reaps an exited child in collectExit(), it shall clear running under its lock before calling waitpid and release the lock across waitpid so concurrent isRunning and signal checks never block while still preventing signals to a reaped PID.
+    @spec PERF-1.94: When SpawnedSubprocess reaps an exited child in collectExit(), it shall clear running under its lock before calling waitpid and release the lock across waitpid so concurrent isRunning and signal checks never block while still preventing signals to a reaped PID.
     """)
     func collectExitReleasesLockAcrossBlockingWaitpid() async throws {
         try Self.verifyCollectExitReleasesLockAcrossBlockingWaitpid()

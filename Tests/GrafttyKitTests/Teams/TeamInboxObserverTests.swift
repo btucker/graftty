@@ -284,7 +284,7 @@ struct TeamInboxObserverTests {
     }
 
     @Test("""
-    @spec PERF-1.86: While kqueue vnode monitoring is attached to the team inbox or its parent directory, TeamInboxObserver shall relax its polling backstop cadence while preserving immediate vnode delivery and fast fallback polling whenever vnode monitoring is unavailable.
+    @spec PERF-1.90: While kqueue vnode monitoring is attached to the team inbox or its parent directory, TeamInboxObserver shall relax its polling backstop cadence while preserving immediate vnode delivery and fast fallback polling whenever vnode monitoring is unavailable.
     """)
     func relaxesBackstopPollWhenVnodeAttachedAndFallsBackWhenUnavailable() async throws {
         let root = try makeTempDir()

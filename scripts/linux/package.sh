@@ -24,9 +24,12 @@ fi
 # The runner links Tailcat's C archive (a no-op when already prepared).
 scripts/deps prepare ssh
 scripts/deps prepare tailcat
-"${build_command[@]}" build --jobs "$build_jobs" -c release -Xswiftc -no-toolchain-stdlib-rpath --product graftty-runner
-"${build_command[@]}" build --jobs "$build_jobs" -c release -Xswiftc -no-toolchain-stdlib-rpath --product graftty-cli
-binary_dir=$("${build_command[@]}" build --jobs "$build_jobs" -c release -Xswiftc -no-toolchain-stdlib-rpath --show-bin-path)
+# SwiftPM takes one --product per build. Share the release graph and job
+# budget without building unrelated library targets or racing the same tree.
+build_command+=(build --jobs "$build_jobs" -c release -Xswiftc -no-toolchain-stdlib-rpath)
+"${build_command[@]}" --product graftty-runner
+"${build_command[@]}" --product graftty-cli
+binary_dir=$("${build_command[@]}" --show-bin-path)
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 name="graftty-linux-$version-$arch"
@@ -49,7 +52,12 @@ ln -s ../bin/graftty "$bundle/libexec/graftty"
 for command in graftty graftty-runner graftty-host; do
     install -m 755 "$repo/scripts/linux/launcher.sh" "$bundle/bin/$command"
 done
-"$repo/scripts/linux/build-zmx.sh" "$arch" "$bundle/bin/zmx"
+if [[ ${CI:-} == true && -n ${GRAFTTY_LINUX_ZMX:-} ]]; then
+    # The Linux workflow already built and tested this binary in this job.
+    install -m 755 "$GRAFTTY_LINUX_ZMX" "$bundle/bin/zmx"
+else
+    "$repo/scripts/linux/build-zmx.sh" "$arch" "$bundle/bin/zmx"
+fi
 swift_lib_dir=""
 if swift_bin=$(command -v swift 2>/dev/null); then
     candidate="$(dirname "$(dirname "$(readlink -f -- "$swift_bin")")")/lib/swift/linux"

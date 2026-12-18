@@ -7238,19 +7238,27 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.83** When sequential Codex activity queries target the same verified Unix socket, the Mac shall reuse the initialized WebSocket connection after re-verifying socket identity and permissions, and shall reconnect transparently if the pooled connection closes.
 
-**PERF-1.84** When saving AppState with cold worktree payloads (ManagedAgent records, WorktreeBrief checkpoints, WorktreeDrawing SVG, or populated WorkspaceLayout), the application shall externalize unchanged cold payloads into sidecar files, seamlessly migrate inline state.json records, preserve inline wire/paired encoding, skip re-encoding unchanged cold sidecars across subsequent saves, and fence saves if a sidecar is unreadable.
+**PERF-1.84** While ProjectWorktreeColumn displays more rows than fit in its scroll viewport, the application shall virtualize off-screen rows via LazyVStack rather than materializing every row, while preserving empty-space double-click and right-click behavior below short lists.
 
-**PERF-1.85** When HostSnapshotCache persists host snapshots and resume seeds, the application shall encode JSON outside the file lock, reuse encoded WorktreePanes bytes across snapshot and resume writes when unchanged, coalesce rapid per-host background writes, and cancel pending writes when the host is removed.
+**PERF-1.85** On macOS, ProjectNavigationRail shall construct each project's context menu lazily at right-click time rather than evaluating it during SwiftUI view rendering, while preserving Move Up, Move Down, and project actions.
 
-**PERF-1.86** While kqueue vnode monitoring is attached to the team inbox or its parent directory, TeamInboxObserver shall relax its polling backstop cadence while preserving immediate vnode delivery and fast fallback polling whenever vnode monitoring is unavailable.
+**PERF-1.86** While computing sidebar waiting and working counts or projecting incremental row updates with unchanged attention state, SidebarListProjection shall skip context construction for non-waiting rows, compute working counts directly without full activity-item allocations, and reuse unchanged row contexts from the previous projection.
 
-**PERF-1.87** When multiple callers query ZmxLauncher.liveSessionNames() concurrently or within its short TTL window, the application shall coalesce concurrent probes into a single zmx list invocation, serve fresh cached results without spawning, and immediately invalidate the cache on local session create or kill.
+**PERF-1.87** While an AgentStatusPulse view's content and environment are unchanged, the application shall reuse its hosted root for Equatable content and cache measured sizes across repeated identical layout proposals.
 
-**PERF-1.88** When SidebarAttentionStorage persists attention changes asynchronously, it shall serialize background encodes so at most one encode runs at a time and coalesce mutations that arrive while an encode is in flight into a single trailing persist of the newest state.
+**PERF-1.88** When saving AppState with cold worktree payloads (ManagedAgent records, WorktreeBrief checkpoints, WorktreeDrawing SVG, or populated WorkspaceLayout), the application shall externalize unchanged cold payloads into sidecar files, seamlessly migrate inline state.json records, preserve inline wire/paired encoding, skip re-encoding unchanged cold sidecars across subsequent saves, and fence saves if a sidecar is unreadable.
 
-**PERF-1.89** When capturing an OriginRefStateFingerprint, the application shall hash refs/remotes/origin (using nested directory traversal), packed-refs, and reftable metadata without walking logs/refs/remotes/origin, and shall fail open (return nil) on transient .lock files or when loose origin refs exceed the fail-open entry threshold.
+**PERF-1.89** When HostSnapshotCache persists host snapshots and resume seeds, the application shall encode JSON outside the file lock, reuse encoded WorktreePanes bytes across snapshot and resume writes when unchanged, coalesce rapid per-host background writes, and cancel pending writes when the host is removed.
 
-**PERF-1.90** When SpawnedSubprocess reaps an exited child in collectExit(), it shall clear running under its lock before calling waitpid and release the lock across waitpid so concurrent isRunning and signal checks never block while still preventing signals to a reaped PID.
+**PERF-1.90** While kqueue vnode monitoring is attached to the team inbox or its parent directory, TeamInboxObserver shall relax its polling backstop cadence while preserving immediate vnode delivery and fast fallback polling whenever vnode monitoring is unavailable.
+
+**PERF-1.91** When multiple callers query ZmxLauncher.liveSessionNames() concurrently or within its short TTL window, the application shall coalesce concurrent probes into a single zmx list invocation, serve fresh cached results without spawning, and immediately invalidate the cache on local session create or kill.
+
+**PERF-1.92** When SidebarAttentionStorage persists attention changes asynchronously, it shall serialize background encodes so at most one encode runs at a time and coalesce mutations that arrive while an encode is in flight into a single trailing persist of the newest state.
+
+**PERF-1.93** When capturing an OriginRefStateFingerprint, the application shall hash refs/remotes/origin (using nested directory traversal), packed-refs, and reftable metadata without walking logs/refs/remotes/origin, and shall fail open (return nil) on transient .lock files or when loose origin refs exceed the fail-open entry threshold.
+
+**PERF-1.94** When SpawnedSubprocess reaps an exited child in collectExit(), it shall clear running under its lock before calling waitpid and release the lock across waitpid so concurrent isRunning and signal checks never block while still preventing signals to a reaped PID.
 
 ## PORTS — PORTS
 

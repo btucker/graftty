@@ -5,7 +5,7 @@ import Testing
 @Suite("ZmxLauncher — liveSessionNames single-flight and short-TTL cache")
 struct ZmxLiveSessionCacheTests {
     @Test("""
-    @spec PERF-1.87: When multiple callers query ZmxLauncher.liveSessionNames() concurrently or within its short TTL window, the application shall coalesce concurrent probes into a single zmx list invocation, serve fresh cached results without spawning, and immediately invalidate the cache on local session create or kill.
+    @spec PERF-1.91: When multiple callers query ZmxLauncher.liveSessionNames() concurrently or within its short TTL window, the application shall coalesce concurrent probes into a single zmx list invocation, serve fresh cached results without spawning, and immediately invalidate the cache on local session create or kill.
     """)
     func coalescesConcurrentProbesCachesShortTTLAndInvalidatesOnCreateAndKill() async throws {
         let clock = MutableClock()
