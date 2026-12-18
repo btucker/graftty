@@ -121,8 +121,10 @@ struct GitFixtureScope: SuiteTrait, TestScoping {
                 emptyRoot = base
                 initialization = Task {
                     _ = try await GitRunner.run(args: ["init", "--initial-branch=main"], at: base.path)
+                    // Detached maintenance can remove objects/maintenance.lock while
+                    // the first test is copying the freshly committed template.
                     _ = try await GitRunner.run(args: ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid",
-                        "commit", "--allow-empty", "-m", "initial"], at: base.path)
+                        "-c", "maintenance.auto=false", "commit", "--allow-empty", "-m", "initial"], at: base.path)
                 }
             }
             try await initialization?.value
