@@ -10,9 +10,13 @@ struct MobileAskDeck: View {
         let row: MergedWorktreeRow
         let context: SidebarWorktreeContext
         let card: AttentionAskCard
-        /// Where the question comes from, e.g. `graftty · design-mobile`.
+        /// Project and host. The card supplies the worktree name.
         let source: String
         let time: Date?
+        var project: SidebarProject?
+        var iconData: Data?
+        var report: ReportPopover?
+        var onSelectAgent: ((AgentLogo) -> Void)?
         var id: String { row.id }
     }
 
@@ -151,9 +155,16 @@ private struct MobileAskCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
-            Text(card.question)
-                .font(.system(size: 18, weight: .semibold))
-                .fixedSize(horizontal: false, vertical: true)
+            let preview = WorktreeBlock(worktree: entry.row.row, project: entry.project,
+                projectIconData: entry.iconData, theme: nil, isActive: false, isOpening: false,
+                inNeedsYou: true, context: entry.context, onSelect: onOpen,
+                onReport: { entry.report?.isPresented = true },
+                onDismissRequest: onDismiss, onSelectAgent: entry.onSelectAgent)
+            if let report = entry.report {
+                preview.modifier(report)
+            } else {
+                preview
+            }
             if let catchUp = card.catchUp {
                 context(label: "Catch-up", text: catchUp)
             } else if let completed = card.lastCompleted {

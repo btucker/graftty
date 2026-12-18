@@ -50,7 +50,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.1** While project navigation is visible, the application shall display an ordered project rail beside the selected project's worktrees and offer a global attention queue.
 
-**LAYOUT-2.2** When the project rail is collapsed, the application shall retain project icons and attention badges in a 64-point rail and persist the collapse preference independently of recent history.
+**LAYOUT-2.2** When the project rail is collapsed, the application shall retain project icons and attention badges in a 64-point Mac rail or a 48-point mobile rail and persist the collapse preference independently of recent history.
 
 **LAYOUT-2.3** When a repository is expanded, the sidebar shall display the repository's own working directory as the first child entry, labeled by its current branch name.
 
@@ -382,17 +382,17 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.207** While a worktree is open, the application shall name its host when it's remote, and name this Mac only when the project also lives on another host.
 
-**LAYOUT-2.208** While a worktree row's status line asks for input, the application shall show that line on a soft tint in the attention color and shall show no hand on the row, because the color already says so.
+**LAYOUT-2.208** While a Mac worktree needs attention, the application shall show its question or notification in the attention color on a tinted card.
 
 **LAYOUT-2.209** While a status line asks for input, the application shall keep its text at 4.5:1 or better against its tint on both light and dark backgrounds.
 
 **LAYOUT-2.210** While a project has worktrees waiting for the user, pinned or not, with a question, a notification, or an explicit agent notice, the application shall show how many as a count in the attention color rather than a hand.
 
-**LAYOUT-2.211** While a worktree row shows its identity, the application shall draw it at full strength while the worktree waits for the user, including a finished turn the user has not opened, or works, and fade it otherwise.
+**LAYOUT-2.211** While the Mac sidebar shows a Recent worktree on a connected host, the application shall display its artwork at full opacity.
 
 **LAYOUT-2.212** While the Mac sidebar shows a project, the application shall keep its pinned tiles above the list and show Needs you, Working, and Recent in the list below them.
 
-**LAYOUT-2.213** While a selected sidebar row shows its question on a tint, the application shall leave the same space between the tint and the selection's bottom edge as between the tint and its trailing edge.
+**LAYOUT-2.213** While a Mac Needs you card is selected, the application shall highlight the whole card including the space beside its artwork.
 
 **LAYOUT-2.214** While the sidebar lists worktrees with status lines, the application shall leave at least twice as much space between a status line and the next worktree's name as between a name and its own status line, so each row reads as one group.
 
@@ -426,7 +426,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.229** While the application draws a header watermark, it shall show the tilted icon at uniform opacity without cropping it at the header's bottom edge, extending below the header band into the terminal and right sidebar.
 
-**LAYOUT-2.230** While a worktree row is shown, the application shall give its identity a 60 by 40 point slot that a wide drawing fills, start the row's text after that slot, and keep emoji and project icons at most 32 points.
+**LAYOUT-2.230** While a Mac worktree appears in Recent, the application shall give its identity a 42 by 28 point slot that a wide drawing fills, start the row's text after that slot, and keep emoji and project icons at most 32 points.
 
 **LAYOUT-2.231** When a sidebar worktree context is projected, the application shall look up retained reports by its exact stable stop identifier or, for older hosts, its project and path, preserving report order without scanning unrelated reports.
 
@@ -436,7 +436,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.240** When a host identifies a launched agent after its pane already appeared as a terminal, the application shall move that session from the terminal drawer into the agent tabs, leaving agents the user started by hand in a shell in place.
 
-**LAYOUT-2.241** While a worktree sidebar row is shown on Mac or Mobile, the application shall add six points of top padding above its icon and text.
+**LAYOUT-2.241** While a compact worktree row is shown in Recent on Mac, the application shall add six points of top padding above its icon and text.
 
 **LAYOUT-2.242** While pinned agents are shown as tiles on Mac or mobile, the application shall place them in one shared niche, darker than the sidebar and inset into it, and draw each tile as its icon with its name below, without a fill, band, or frame of its own, raising only the selected tile on a borderless pad concentric with the shelf, and naming a tile's host only when another tile shows the same caption.
 
@@ -456,11 +456,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.252** While a worktree on iPad has one agent, the application shall keep the gallery collapsed so the terminal keeps its full width, and when a second agent starts, the application shall open the gallery without changing what is on stage.
 
-**LAYOUT-2.254** While a worktree has two or more agents that have not finished, the application shall show one provider logo per such agent beneath its sidebar icon, at most five followed by a count, leave finished agents out, ring a logo in orange while its agent asks for user input and in pulsing blue while it works, and draw a ringed logo above its neighbours with the asking one on top.
+**LAYOUT-2.254** While a worktree has two or more agents that have not finished, the application shall show one provider logo per such agent in the sidebar row footer, at most five followed by a count, leave finished agents out, ring a logo in orange while its agent asks for user input and in pulsing blue while it works, and draw a ringed logo above its neighbours with the asking one on top.
 
 **LAYOUT-2.255** When a stage change would hide a shell, such as removing its pane from a split stage or putting an agent on stage in its place, the application shall return the shell to the terminal drawer, because a shell has no gallery tile.
 
-**LAYOUT-2.256** When the user clicks an agent's logo beneath a Mac worktree row's icon, the application shall deliver the click to that logo, so the agent goes on stage, rather than to the row, which only selects the worktree.
+**LAYOUT-2.256** When the user clicks an agent's logo in a Mac worktree row, the application shall deliver the click to that logo, so the agent goes on stage, rather than to the row, which only selects the worktree.
 
 **LAYOUT-2.257** While the stage shows one pane on Mac, the application shall show no pane header, so the terminal keeps the row, and shall offer that pane's Chat / Terminal switch on its agent's card.
 
@@ -474,7 +474,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.263** While an agent is shown as a card in the sidebar or as a row under Finished, the application shall show its provider's logo before its name.
 
-**LAYOUT-2.264** While a worktree in the Mac sidebar has a drawing colour, the application shall fill the agent logos beneath its icon with that drawing's primary colour and draw the logos in white, and shall keep the neutral fill for a worktree with no drawing colour.
+**LAYOUT-2.264** While a worktree in the Mac sidebar has a drawing colour, the application shall fill the agent logos in its sidebar row with that drawing's primary colour and draw the logos in white, and shall keep the neutral fill for a worktree with no drawing colour.
 
 **LAYOUT-2.265** While the selected worktree has a header wash and its right-hand column is open, the application shall continue the header's predominant-color wash down the top of that column from the colours at the header's bottom edge, fading into the column's background, anchor the header watermark near the column's top-left edge so it moves as the column resizes, and carry any overhanging lower portion of the header watermark behind the column's content.
 
@@ -569,6 +569,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **LAYOUT-2.323** When a user drags an eligible temporary worktree into the pinned section or drags a pinned linked worktree out on Mac or mobile, the application shall plan a set-worktree-pinned change with any target rank for the owning host and keep the default-branch checkout always pinned.
 
 **LAYOUT-2.324** While the user drags a worktree across the pinned tile shelf or into the temporary worktree list on Mac or mobile, the application shall open a live placeholder slot at the pointer's insertion position, lift a dragged pinned tile out of its original slot while keeping default-branch checkouts first, and land the worktree in that slot on drop.
+
+**LAYOUT-2.325** While a local or remote worktree appears in Needs you on Mac, the application shall display its heading and summary on the leading side of a tinted card with large trailing artwork.
 
 ### LAYOUT-3.x — Adding Repositories
 
@@ -1082,7 +1084,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### GIT-2.x — Filesystem Monitoring
 
-**GIT-2.1** While a repository is in the sidebar, the application shall watch the repository's `.git/worktrees/` directory for changes using FSEvents.
+**GIT-2.1** While a repository is in the Mac sidebar, the application shall watch `.git/worktrees/` with FSEvents so an external worktree appears even when Git finishes writing its metadata after the directory was discovered.
 
 **GIT-2.2** When a change is detected in `.git/worktrees/`, the application shall re-run `git worktree list --porcelain` and reconcile the results against the current model.
 
@@ -1092,7 +1094,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-2.5** While a repository is in the sidebar, the application shall watch `<repoPath>/.git/logs/refs/remotes/origin/` using FSEvents so that any operation which advances a remote-tracking ref — `git push` (the common `gh pr create` path), `git fetch`, and prune — surfaces as an origin-ref change. One watch per repository covers all linked worktrees, since they share the main checkout's git directory.
 
-**GIT-2.6** While a worktree is non-stale and its monitor was created with content watching enabled (`GIT-2.13`), the application shall recursively watch the worktree's directory with `FSEventStreamCreate` (coalescing latency 0.5s) so that working-tree edits, stages / unstages via `.git/index`, and untracked-file creation surface as content-change events. Events for the worktree root, the bare `.git` directory, and the `.git/objects/` subtree shall be filtered out: the root and `.git` are coarse parent-mtime bumps that fire alongside more specific descendant events and carry no additional signal, and `.git/objects/` is pure pack-churn noise from `git gc` / pack writes. The watched path shall be resolved via `realpath(3)` before use because FSEvents always reports canonical paths (e.g. `/private/var/...` rather than `/var/...`) and an unresolved root makes the filter's `hasPrefix` comparison miss every event. The membership, path, and HEAD watchers in GIT-2.1–GIT-2.4 use kqueue vnode sources (`DispatchSourceFileSystemObject`), which cannot watch a subtree recursively; the origin-ref watcher in GIT-2.5 and this working-tree watcher use FSEvents because both must observe changes below a directory.
+**GIT-2.6** While a worktree is non-stale and its monitor was created with content watching enabled (`GIT-2.13`), the application shall recursively watch the worktree's directory with `FSEventStreamCreate` (coalescing latency 0.5s) so that working-tree edits, stages / unstages via `.git/index`, and untracked-file creation surface as content-change events. Events for the worktree root, the bare `.git` directory, and the `.git/objects/` subtree shall be filtered out: the root and `.git` are coarse parent-mtime bumps that fire alongside more specific descendant events and carry no additional signal, and `.git/objects/` is pure pack-churn noise from `git gc` / pack writes. The watched path shall be resolved via `realpath(3)` before use because FSEvents always reports canonical paths (e.g. `/private/var/...` rather than `/var/...`) and an unresolved root makes the filter's `hasPrefix` comparison miss every event. The membership, origin-ref and working-tree watchers use FSEvents to observe changes below a directory.
 
 **GIT-2.8** While repositories are in the sidebar, the application shall scan local `refs/remotes/origin/*` for at most four repositories per ten-second tick without contacting the network and advance a round-robin cursor so every repository is scanned within `ceil(repoCount / 4)` ticks. The scan shall maintain repo-scoped locally-known remote branch names and shall not replace the repo-level fetch cadence that discovers branches created from another clone.
 
@@ -1130,7 +1132,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-3.10** When the user triggers "Dismiss" on a stale worktree whose surfaces are still alive per `GIT-3.4` (stale-while-running), the application shall tear down every terminal surface in the entry's split tree before removing the entry from the model, and shall clear `selectedWorktreePath` if the dismissed worktree was currently selected. Skipping the surface teardown is the same orphan-surfaces shape as `GIT-3.9` (different entry point) and has the same crash signature.
 
-**GIT-3.11** `WorktreeMonitor`'s `DispatchSource` watchers (one per watched worktree-directory, worktree-path, and HEAD reflog; origin refs and content use `FSEventStream`) shall release their underlying file descriptors on cancel. Specifically: `createFileWatcher` installs `source.setCancelHandler { close(fd) }`, and no `watch*` method shall override that handler — DispatchSource allows only one cancel handler per source, and an override silently leaks the fd. A long-running session that churns repos (add/remove, stale/resurrect) would otherwise monotonically grow its open-fd count and eventually hit macOS's 256-fd ulimit, failing every subsequent `open` (including socket accepts, terminal PTYs, and config reloads).
+**GIT-3.11** `WorktreeMonitor`'s `DispatchSource` watchers (worktree paths, HEAD reflogs and the membership fallback) shall release their underlying file descriptors on cancel. Specifically: `createFileWatcher` installs `source.setCancelHandler { close(fd) }`, and no `watch*` method shall override that handler — DispatchSource allows only one cancel handler per source, and an override silently leaks the fd. A long-running session that churns repos (add/remove, stale/resurrect) would otherwise monotonically grow its open-fd count and eventually hit macOS's 256-fd ulimit, failing every subsequent `open` (including socket accepts, terminal PTYs, and config reloads).
 
 **GIT-3.12** When `GitWorktreeDiscovery.discover(repoPath:)` throws (missing `git` binary, non-repo path passed due to a stale state.json entry, subprocess exceeding the timeout, transient FS glitch), the application shall log the failure via `NSLog` at every call site in `GrafttyApp` — `reconcileOnLaunch`, `worktreeMonitorDidDetectChange`, and `worktreeMonitorDidDetectBranchChange` — rather than swallow via `try?`. Analogue of `ATTN-2.7` / `PERSIST-2.2`. Without this, a transient discovery failure silently skips that repo's reconcile tick: Andy creates a new worktree, FSEvents fires, discover throws once, and the worktree never appears in the sidebar with no trail of why.
 
@@ -1207,6 +1209,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **GIT-4.26** When a user marks a linked worktree blocked or unblocked from its context menu, the host shall update the queue and cancel any superseded check.
 
 **GIT-4.27** When a scheduled check falls due, the host shall request verification from the assigned agent without clearing the blocker based on elapsed time.
+
+**GIT-4.28** When Graftty prepares provider plugins, the application shall direct agents to reserve scheduled blocks for external waits and request user actions through Needs you, including when a scheduled check requires intervention.
+
+**GIT-4.29** While a Mac or mobile sidebar shows a blocked worktree, the application shall display a compact dashed card with full-strength artwork, a check indicator near the title, and one line for the waiting condition across the card.
+
+**GIT-4.30** When a blocker has a check result, the application shall show it only if it adds information to the condition and replace it with any later check failure without changing the verified time.
 
 ### GIT-5.x — Creating a Worktree
 
@@ -1862,7 +1870,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### DIVERGE-1.x — Display
 
-**DIVERGE-1.1** Each worktree row in the Mac sidebar shall display its divergence indicator right-aligned on its status line, beneath any PR/MR badge, so the status text truncates before it; while the row offers to remove a merged worktree, that button shall take the indicator's place on the name line.
+**DIVERGE-1.1** While a Mac sidebar row shows divergence, the application shall keep it on the status line or below the summary in Needs you and replace it with a heading removal button for a removable merged worktree.
 
 **DIVERGE-1.2** The indicator shall display zero, one, or both of the following on a single line, separated by a single space when both are present:
 
@@ -1874,7 +1882,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIVERGE-1.6** While a worktree is in the stale state, the indicator shall render no text.
 
-**DIVERGE-1.7** While an iPad sidebar row has Git divergence or uncommitted changes, the application shall show the ahead, behind and dirty indicators at the trailing edge of its status line unless the row offers to remove a merged worktree.
+**DIVERGE-1.7** While an ordinary iPad sidebar row outside Needs you has Git divergence or uncommitted changes, the application shall show the ahead, behind and dirty indicators at the trailing edge of its status line unless the row offers to remove a merged worktree.
 
 ### DIVERGE-2.x — Origin Default Branch Resolution
 
@@ -3260,11 +3268,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.10** While a finger is on a mobile worktree list, the application shall report it held without claiming the touch, so scrolling, tapping, and swiping keep working.
 
-**IOS-13.11** While a worktree is open on mobile, the application shall show how far it is ahead of and behind its base there, rather than on its list row.
+**IOS-13.11** While a worktree is open on mobile, the application shall show how far it is ahead of and behind its base in the workspace.
 
-**IOS-13.12** While a mobile worktree list shows a row, the application shall preserve the name’s letter case, align any PR number beside the name on the same line, and show no time.
+**IOS-13.12** While a mobile worktree list shows a row, the application shall preserve the name’s letter case, align any PR number beside the name on the same line, and show no time except the last check in Blocked.
 
-**IOS-13.13** While a mobile worktree list is shown, the application shall offer Edit from a More menu, replace that menu with Done while editing, and reveal search when the list is pulled down.
+**IOS-13.13** While a mobile worktree list is shown, the application shall offer Edit from a More menu, replace that menu with Done while editing, and provide pull-down search in the combined list and a compact search button in the project toolbar on iOS 26 or later.
 
 **IOS-13.14** When the compact Projects screen appears, the application shall clear any worktree search, because a list opened afterwards would filter by it with its search field hidden.
 
@@ -3310,13 +3318,29 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.37** When the user triggers delete or dismiss from a mobile worktree row's trailing swipe action, the application shall keep the confirmation popover presented until the user confirms or cancels it.
 
+**IOS-13.38** While a mobile worktree needs attention, the application shall place large artwork at the trailing edge of an icon-tinted card and keep the name and summary on the leading side.
+
+**IOS-13.39** While a mobile worktree appears in Recent, the application shall show its drawing at full opacity to the left of its name, sized to 42 by 28 points in the iPad sidebar and 46 by 31 points in the phone list.
+
+**IOS-13.40** While a mobile project is open, the application shall offer New worktree above the pinned shelf and show the worktree list without row dividers or opaque section bands.
+
+**IOS-13.41** While a mobile worktree is blocked, the application shall show the last verified check beside the heading or beneath it on narrow screens, the waiting condition across the card below it, and any check failure or latest result on a separate line.
+
+**IOS-13.42** When a search matches a blocked worktree’s condition or latest check message, the application shall include that worktree in the results.
+
+**IOS-13.43** While All Projects shows a question in Needs you, the application shall include the worktree heading and question alongside its artwork, retaining the age, catch-up, Explain more and Open controls.
+
+**IOS-13.44** When the user chooses Show report on an All Projects question, the application shall present that worktree’s report.
+
+**IOS-13.45** While a Blocked row shows a wait and a distinct check result at the default text size without extra controls, the application shall fit it in 72 points on both iPad and iPhone.
+
 ## IPAD — iPad Layout
 
 ### IPAD-1.x — Root Layout and Sidebar
 
 **IPAD-1.1** When `horizontalSizeClass == .regular`, the iPad application shall render `IPadRootLayout` (two-column tiled split view) in place of the compact-width `NavigationStack`.
 
-**IPAD-1.3** While `IPadRootLayout` is presented, the sidebar shall render `WorktreeListContent` extracted from `WorktreePickerView`, preserving `WorktreePickerGrouping`, swipe actions, PR badges, and attention pills.
+**IPAD-1.3** While `IPadRootLayout` is presented, the sidebar shall render `WorktreeListContent` extracted from `WorktreePickerView`, preserving `WorktreePickerGrouping`, swipe actions, PR badges, and attention cards.
 
 **IPAD-1.4** When the user opens a pane from an attention request at iPad regular width, the application shall set `MobileAppModel.focusedPaneId` to that leafs `sessionName` without pushing a new navigation stack frame.
 
@@ -3346,7 +3370,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-1.18** While an iPad detail `SingleSessionView` renders with `isFullScreen == false` to preserve the split-view sidebar toggle, ownership controls shall remain independent of that visual mode. A fullscreen-role mobile client that is currently a follower or ownerless shall still expose Take Control in the detail column.
 
-**IPAD-1.19** While rendering iPad sidebar worktree rows, the application shall use a tight trailing inset so a row's trailing content sits near the sidebar edge.
+**IPAD-1.19** While the iPad sidebar shows worktree rows, the application shall align both edges of the Needs you and Blocked cards with the pinned tray, leaving six points on each side.
 
 **IPAD-1.20** While `IPadRootLayout` is presented, iPad shall paint the terminal theme background behind the sidebar while keeping terminal content bounded to the detail column.
 
@@ -3396,7 +3420,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-1.45** When the regular-width mobile split layout mounts cold, the application shall settle its committed split geometry within a bounded layout pass budget without detaching the root controller.
 
-**IPAD-1.46** While the iPad sidebar displays worktree rows, the application shall show the host's sidebar background through each row and its insets.
+**IPAD-1.46** While the iPad sidebar displays unselected Recent rows, the application shall show the host's sidebar background through each row and its insets.
 
 ### IPAD-2.x — Multi-Pane Detail View
 
@@ -4552,7 +4576,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-20.10** While a peer is authenticated over direct SSH, the application shall enforce its worktree management and port tunnel capabilities for each channel.
 
-**REMOTE-20.11** If direct SSH negotiation fails, then the application shall report the original connection error and retain a failed state until teardown is requested.
+**REMOTE-20.11** If direct SSH negotiation fails, then the application shall report the original connection error and retain it in the failed state even when the transport closes before the caller resumes.
 
 **REMOTE-20.12** When a direct SSH hostname resolves to IPv4 and IPv6, the application shall authenticate the successful connection without failed address attempts closing its authentication waiter.
 

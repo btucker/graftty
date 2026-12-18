@@ -98,7 +98,7 @@ struct WorktreeMonitorTests {
     // monotonically. Uses `/dev/fd/` — the macOS-visible enumeration of
     // a process's open file descriptors.
     @Test("""
-    @spec GIT-3.11: `WorktreeMonitor`'s `DispatchSource` watchers (one per watched worktree-directory, worktree-path, and HEAD reflog; origin refs and content use `FSEventStream`) shall release their underlying file descriptors on cancel. Specifically: `createFileWatcher` installs `source.setCancelHandler { close(fd) }`, and no `watch*` method shall override that handler — DispatchSource allows only one cancel handler per source, and an override silently leaks the fd. A long-running session that churns repos (add/remove, stale/resurrect) would otherwise monotonically grow its open-fd count and eventually hit macOS's 256-fd ulimit, failing every subsequent `open` (including socket accepts, terminal PTYs, and config reloads).
+    @spec GIT-3.11: `WorktreeMonitor`'s `DispatchSource` watchers (worktree paths, HEAD reflogs and the membership fallback) shall release their underlying file descriptors on cancel. Specifically: `createFileWatcher` installs `source.setCancelHandler { close(fd) }`, and no `watch*` method shall override that handler — DispatchSource allows only one cancel handler per source, and an override silently leaks the fd. A long-running session that churns repos (add/remove, stale/resurrect) would otherwise monotonically grow its open-fd count and eventually hit macOS's 256-fd ulimit, failing every subsequent `open` (including socket accepts, terminal PTYs, and config reloads).
     """)
     func watchersCloseTheirFdsWhenCancelled() async throws {
         let tmp = FileManager.default.temporaryDirectory
@@ -167,11 +167,15 @@ struct WorktreeMonitorTests {
         let monitor = WorktreeMonitor()
         monitor.watchWorktreeDirectory(repoPath: foo.path)
         monitor.watchWorktreeDirectory(repoPath: foobar.path)
+        monitor.watchWorktreePath(foo.path)
+        monitor.watchWorktreePath(foobar.path)
+        #expect(monitor.membershipStreamCountForTesting == 2)
         #expect(monitor.liveFdCountForTesting == 2)
 
         // Stop the shorter-prefix repo. With the substring bug, this
         // ALSO cancels the foobar watcher; with the fix, foobar remains.
         monitor.stopWatching(repoPath: foo.path)
+        #expect(monitor.membershipStreamCountForTesting == 1)
 
         // Let the DispatchSource cancel handler drain; liveFdCount drops
         // by the count actually cancelled.

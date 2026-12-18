@@ -205,6 +205,9 @@ public struct SidebarWorktreeContext: Equatable {
         let briefFields = brief.map { brief in
             [brief.title, brief.context, brief.completed, brief.next].compactMap { $0 } + brief.decisions
         } ?? []
+        if let blocker = worktree.sidebar?.queue?.blocker,
+           blocker.reason?.localizedCaseInsensitiveContains(query) == true
+            || blocker.checkMessage?.localizedCaseInsensitiveContains(query) == true { return true }
         return SidebarInteractionPolicy.matches(worktree, query: query)
             || !SidebarActivityFilter.all.apply(to: [item] + pending, query: query).isEmpty
             || briefFields.joined(separator: " ").localizedCaseInsensitiveContains(query)
