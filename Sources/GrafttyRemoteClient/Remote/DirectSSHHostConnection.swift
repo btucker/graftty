@@ -88,7 +88,7 @@ public actor DirectSSHHostConnection {
         let fingerprint = expectedHostFingerprint
         let username = username
         do {
-            let initialize: @Sendable (Channel) -> EventLoopFuture<Void> = { channel in
+            let initialize: @Sendable (Channel) -> EventLoopFuture<(Channel, DirectSSHAuthenticationHandler)> = { channel in
                 // TCP Happy Eyeballs may initialize several channels. Each
                 // transport owns its authentication state until it wins.
                 let waiter = SSHReplyWaiter<Void>()
@@ -99,18 +99,23 @@ public actor DirectSSHHostConnection {
                     onAuthenticationRejected: { waiter.finish(.failure(ConnectionError.authenticationRejected)) })
                 channel.closeFuture.whenComplete { _ in waiter.finish(.failure(ChannelError.ioOnClosedChannel)) }
                 return channel.eventLoop.makeCompletedFuture {
+                    // A fast rejection can tear down the pipeline before connect resumes.
+                    // Return the winning channel's waiter with it to preserve that error.
+                    let authentication = DirectSSHAuthenticationHandler(waiter: waiter, handlerBox: DirectSSHHandlerBox(handler), exchange: exchange)
                     try channel.pipeline.syncOperations.addHandler(handler)
-                    try channel.pipeline.syncOperations.addHandler(DirectSSHAuthenticationHandler(waiter: waiter, handlerBox: DirectSSHHandlerBox(handler), exchange: exchange))
+                    try channel.pipeline.syncOperations.addHandler(authentication)
+                    return (channel, authentication)
                 }
             }
             let channel: Channel
+            let authentication: DirectSSHAuthenticationHandler
             switch transport {
             case .tcp(let host, let port):
-                channel = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                (channel, authentication) = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
                     .connectTimeout(.seconds(10))
                     .channelOption(ChannelOptions.socketOption(.so_keepalive), value: 1)
                     .channelOption(ChannelOptions.tcpOption(.tcp_nodelay), value: 1)
-                    .channelInitializer(initialize).connect(host: host, port: port).get()
+                    .connect(host: host, port: port, channelInitializer: initialize)
             case .pipes(let input, let output):
                 let reader = fcntl(input.fileDescriptor, F_DUPFD_CLOEXEC, 0)
                 guard reader >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -118,16 +123,15 @@ public actor DirectSSHHostConnection {
                 guard writer >= 0 else { closeDescriptor(reader); throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
                 let initialized = NIOLockedValueBox(false)
                 do {
-                    channel = try await NIOPipeBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                    (channel, authentication) = try await NIOPipeBootstrap(group: MultiThreadedEventLoopGroup.singleton)
                         .channelOption(
                             ChannelOptions.recvAllocator,
                             value: AdaptiveRecvByteBufferAllocator(minimum: 4096, initial: 65536, maximum: 262144)
                         )
-                        .channelInitializer { channel in
+                        .takingOwnershipOfDescriptors(input: reader, output: writer) { channel in
                             initialized.withLockedValue { $0 = true }
                             return initialize(channel)
                         }
-                        .takingOwnershipOfDescriptors(input: reader, output: writer).get()
                 } catch {
                     // Descriptor validation/construction failures retain caller
                     // ownership. Once initialized, NIO closes the channel on a
@@ -140,7 +144,6 @@ public actor DirectSSHHostConnection {
             }
             self.channel = channel
             guard !state.isTerminal else { throw CancellationError() }
-            let authentication = try await channel.pipeline.handler(type: DirectSSHAuthenticationHandler.self).get()
             handlerBox = authentication.handlerBox
             channel.closeFuture.whenComplete { [weak self] _ in Task { await self?.transportClosed() } }
             try await authentication.waiter.wait(timeout: authenticationTimeout, timeoutError: ConnectionError.timedOut,
