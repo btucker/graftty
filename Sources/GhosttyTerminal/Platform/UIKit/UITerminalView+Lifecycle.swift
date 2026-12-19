@@ -132,13 +132,11 @@
             )
             updateDisplayScale()
             if window != nil {
-                // Re-read the application state on every attach. The
-                // did-become-active notification can slip past a view whose
-                // registration races cold launch — the view then believes
-                // the app inactive forever, its surface is born occluded,
-                // the renderer skips every draw, and the first terminal of a
-                // cold launch sits blank. The attach is the moment we
-                // reliably know the answer matters.
+                // Re-read the application state on every attach BEFORE
+                // un-occluding the window. The did-become-active notification
+                // can slip past a view whose registration races cold launch,
+                // and a retained view detached in a backgrounded iPad scene
+                // must not briefly wake the renderer on reattach.
                 syncApplicationActiveState()
                 // UIKit detaches the hierarchy temporarily all the time — a
                 // full-screen cover (tab switcher) pulls the presenter's view
@@ -147,11 +145,16 @@
                 // exists is kept and only re-measured, matching the AppKit
                 // twin's reattach guard.
                 if core.surface == nil {
+                    core.setWindowVisible(true)
                     core.rebuildIfReady()
+                    if core.surface != nil {
+                        updateColorScheme()
+                    }
                 } else {
                     core.synchronizeMetrics()
+                    updateColorScheme()
+                    core.setWindowVisible(true)
                 }
-                updateColorScheme()
                 core.requestImmediateTick()
                 // Defer sublayer frame and metrics sync to the next runloop
                 // so that AutoLayout has resolved final bounds.
@@ -177,6 +180,7 @@
                 // The momentum link retains this view and would keep
                 // scrolling a detached surface until the fling decays.
                 stopMomentumScrolling(sendTerminalEndEvent: false)
+                core.setWindowVisible(false)
                 core.stopDisplayLink()
                 core.setFocus(false)
                 core.retainThroughCurrentTransaction()

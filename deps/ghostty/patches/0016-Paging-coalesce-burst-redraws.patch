@@ -1,0 +1,833 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ben Tucker <ben@btucker.net>
+Date: Sat, 19 Dec 2026 09:24:40 -0600
+Subject: Paging: coalesce burst redraws
+
+
+diff --git a/include/ghostty.h b/include/ghostty.h
+index a9c7b6432f9504ad055793edfda8fdd87764bea2..9100c3b3d1ef66c0e106a8660f4818731b631176 100644
+--- a/include/ghostty.h
++++ b/include/ghostty.h
+@@ -1265,6 +1265,7 @@ GHOSTTY_API bool ghostty_surface_grid_matches(ghostty_surface_t, uint16_t column
+ GHOSTTY_API void ghostty_surface_refresh(ghostty_surface_t);
+ GHOSTTY_API void ghostty_surface_draw(ghostty_surface_t);
+ GHOSTTY_API void ghostty_surface_draw_latest(ghostty_surface_t);
++GHOSTTY_API void ghostty_surface_note_user_input(ghostty_surface_t);
+ GHOSTTY_API void ghostty_surface_set_content_scale(ghostty_surface_t, double, double);
+ GHOSTTY_API void ghostty_surface_set_focus(ghostty_surface_t, bool);
+ GHOSTTY_API void ghostty_surface_set_occlusion(ghostty_surface_t, bool);
+diff --git a/pkg/macos/video/display_link.zig b/pkg/macos/video/display_link.zig
+index dc984422d016f25d04758a035fb5563241cf0f2f..6bc1ffb2c9e8c1b2e661f2d3d5e3f23dd8b39164 100644
+--- a/pkg/macos/video/display_link.zig
++++ b/pkg/macos/video/display_link.zig
+@@ -16,6 +16,37 @@ pub const DisplayLink = opaque {
+         return result orelse error.CreationFailed;
+     }
+ 
++    pub fn createWithCGDisplay(display_id: c.CGDirectDisplayID) Error!*DisplayLink {
++        var result: ?*DisplayLink = null;
++        if (c.CVDisplayLinkCreateWithCGDisplay(
++            display_id,
++            @ptrCast(&result),
++        ) != c.kCVReturnSuccess)
++            return error.CreationFailed;
++
++        return result orelse error.CreationFailed;
++    }
++
++    pub fn createWithMainCGDisplay() Error!*DisplayLink {
++        const display_id = c.CGMainDisplayID();
++        if (display_id == 0) return error.CreationFailed;
++        return createWithCGDisplay(display_id);
++    }
++
++    /// Returns the display's nominal refresh period in microseconds, or null
++    /// if CoreVideo reports an indefinite or invalid period.
++    pub fn nominalRefreshPeriodUs(self: *DisplayLink) ?i64 {
++        const period = c.CVDisplayLinkGetNominalOutputVideoRefreshPeriod(@ptrCast(self));
++        if ((period.flags & c.kCVTimeIsIndefinite) != 0) return null;
++        if (period.timeScale <= 0 or period.timeValue <= 0) return null;
++        const us = @divTrunc(
++            @as(i128, period.timeValue) * 1_000_000,
++            @as(i128, period.timeScale),
++        );
++        if (us < 4_000 or us > 34_000) return null;
++        return @intCast(us);
++    }
++
+     pub fn release(self: *DisplayLink) void {
+         c.CVDisplayLinkRelease(@ptrCast(self));
+     }
+diff --git a/src/Surface.zig b/src/Surface.zig
+index 99612733faf6fdce0cdf825e2e5408907030e7d5..a269412794da1dc80da2d46ce923148a7aa6bccb 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -2597,11 +2597,11 @@ pub fn setFontSize(self: *Surface, size: font.face.DesiredSize) !void {
+     self.queueRender() catch unreachable;
+ }
+ 
+-/// This queues a render operation with the renderer thread. The render
+-/// isn't guaranteed to happen immediately but it will happen as soon as
+-/// practical.
++/// This queues a render operation with the renderer thread. UI-driven
++/// surface mutations (scroll, selection, resize, visibility, focus, refresh)
++/// bypass burst output coalescing so interactive feedback stays immediate.
+ fn queueRender(self: *Surface) !void {
+-    try self.renderer_thread.wakeup.notify();
++    try self.renderer_thread.requestImmediateRender();
+ }
+ 
+ /// Called by the apprt when the surface's display is realized.
+@@ -2977,6 +2977,7 @@ pub fn keyCallback(
+             return .closed;
+         }
+ 
++        self.renderer_thread.noteUserInput();
+         self.queueIo(switch (write_req) {
+             .small => |v| .{ .write_small = v },
+             .stable => |v| .{ .write_stable = v },
+@@ -4107,6 +4108,7 @@ pub fn mouseButtonCallback(
+                 .release => .release,
+             };
+ 
++            self.renderer_thread.noteUserInput();
+             self.mouseReport(
+                 button,
+                 report_action,
+@@ -6299,6 +6301,7 @@ fn completeClipboardPaste(
+     allow_unsafe: bool,
+ ) !void {
+     if (data.len == 0) return;
++    self.renderer_thread.noteUserInput();
+ 
+     const encode_opts: input.paste.Options = encode_opts: {
+         self.renderer_state.mutex.lockUncancelable(global.io());
+diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
+index a09ffc4b55216ca4805e887fd36658d0e273fc70..4d6908f8b65bfec2755dd5dac2d7bdd9ddedd245 100644
+--- a/src/apprt/embedded.zig
++++ b/src/apprt/embedded.zig
+@@ -2102,7 +2102,7 @@ pub const CAPI = struct {
+         io.terminal.flags.dirty.clear = true;
+         io.terminal.flags.dirty.palette = true;
+         io.mailbox.notify();
+-        io.terminal_stream.handler.queueRender() catch {};
++        core.renderer_thread.requestImmediateRender() catch {};
+         return true;
+     }
+ 
+@@ -2136,7 +2136,7 @@ pub const CAPI = struct {
+             io.mailbox.send(.{ .size_report = .mode_2048 }, core.renderer_state.mutex);
+         io.terminal.flags.dirty.clear = true;
+         io.mailbox.notify();
+-        io.renderer_wakeup.notify() catch {};
++        core.renderer_thread.requestImmediateRender() catch {};
+         return true;
+     }
+ 
+@@ -2165,7 +2165,7 @@ pub const CAPI = struct {
+             io.mailbox.send(.{ .size_report = .mode_2048 }, core.renderer_state.mutex);
+         io.terminal.flags.dirty.clear = true;
+         io.mailbox.notify();
+-        io.renderer_wakeup.notify() catch {};
++        core.renderer_thread.requestImmediateRender() catch {};
+         return true;
+     }
+ 
+@@ -2222,7 +2222,7 @@ pub const CAPI = struct {
+         surface.snapshot_attachment.?.boundaries.put(key, .{ .generation = screen.pages.history_discard_generation });
+         surface.history_prepend_generation +%= 1;
+         t.flags.dirty.clear = true;
+-        core.io.terminal_stream.handler.queueRender() catch {};
++        core.renderer_thread.requestImmediateRender() catch {};
+         return 1;
+     }
+ 
+@@ -2495,6 +2495,13 @@ pub const CAPI = struct {
+         surface.drawLatest();
+     }
+ 
++    /// Record host-dispatched user input (e.g. hardware control keys written
++    /// directly to a host-managed backend) so echoes render immediately even
++    /// during a burst of output.
++    export fn ghostty_surface_note_user_input(surface: *Surface) void {
++        surface.core_surface.renderer_thread.noteUserInput();
++    }
++
+     /// Update the size of a surface. This will trigger resize notifications
+     /// to the pty and the renderer.
+     export fn ghostty_surface_set_size(surface: *Surface, w: u32, h: u32) void {
+diff --git a/src/renderer/DisplayLink.zig b/src/renderer/DisplayLink.zig
+index a8da31899bace516d2d97eea6c56cf0fe30108c2..49fb13f4a537e48ef463fd13d40e6c1c8740cc1a 100644
+--- a/src/renderer/DisplayLink.zig
++++ b/src/renderer/DisplayLink.zig
+@@ -92,11 +92,28 @@ const Requested = packed struct(u64) {
+ /// without vsync and try again later.
+ pub fn create(
+     alloc: Allocator,
++    display_id: ?u32,
+     comptime Userdata: type,
+     comptime callbackFn: *const fn (*macos.video.DisplayLink, ?*Userdata) void,
+     userdata: ?*Userdata,
+ ) !*DisplayLink {
+-    const link = try macos.video.DisplayLink.createWithActiveCGDisplays();
++    const Created = struct {
++        link: *macos.video.DisplayLink,
++        display: u32,
++    };
++    const created: Created = created: {
++        if (display_id) |id| {
++            if (id != 0) {
++                if (macos.video.DisplayLink.createWithCGDisplay(id)) |dl|
++                    break :created .{ .link = dl, .display = id }
++                else |_| {}
++            }
++        }
++        const dl = macos.video.DisplayLink.createWithActiveCGDisplays() catch
++            try macos.video.DisplayLink.createWithMainCGDisplay();
++        break :created .{ .link = dl, .display = 0 };
++    };
++    const link = created.link;
+     errdefer link.release();
+     try link.setOutputCallback(Userdata, callbackFn, userdata);
+ 
+@@ -105,6 +122,8 @@ pub fn create(
+     self.* = .{
+         .alloc = alloc,
+         .link = link,
++        .display = created.display,
++        .requested = .init(.{ .display = created.display }),
+     };
+ 
+     return self;
+@@ -156,6 +175,11 @@ pub fn isRunning(self: *DisplayLink) bool {
+     return self.link.isRunning();
+ }
+ 
++/// Returns the link's nominal refresh period in microseconds, if known.
++pub fn refreshPeriodUs(self: *DisplayLink) ?i64 {
++    return self.link.nominalRefreshPeriodUs();
++}
++
+ /// Request that the link run, or stop running. Never blocks.
+ ///
+ /// The change is applied shortly after on the main thread. Until then
+diff --git a/src/renderer/Thread.zig b/src/renderer/Thread.zig
+index ed9131baf85fb63748ac21dc2661899be9a93044..920b22ca8cb76cb1b1458a972199992436d9e8d6 100644
+--- a/src/renderer/Thread.zig
++++ b/src/renderer/Thread.zig
+@@ -22,6 +22,25 @@ const CURSOR_BLINK_INTERVAL = 600;
+ /// The longest `waitForFrameUpdate` blocks its caller.
+ const FRAME_UPDATE_WAIT_NS = 4 * std.time.ns_per_ms;
+ 
++/// Fallback frame coalescing interval when no display link refresh period is
++/// available: 8 ms (~120 Hz) on iOS to match ProMotion CADisplayLink, and
++/// 16.667 ms (~60 Hz) on macOS / other platforms.
++const DEFAULT_COALESCE_INTERVAL_US: i64 = if (builtin.os.tag == .ios)
++    8_000
++else
++    16_667;
++
++/// Duration after user input (key/text/mouse) during which incoming output
++/// renders immediately so interactive echo stays low-latency even during a
++/// high-rate background output burst.
++const INTERACTIVE_WINDOW_US: i64 = 12_000;
++
++/// Extra slack beyond the nominal display refresh period before the safety
++/// coalesce timer flushes a pending update when a display link is active.
++/// Keeps DisplayLink ticks as the primary pacer while still guaranteeing a
++/// final flush if the display link stalls or stops.
++const VSYNC_FALLBACK_SLACK_US: i64 = 8_000;
++
+ /// Whether calls to `drawFrame` must be done from the app thread.
+ ///
+ /// The type used for sending messages to the IO thread. For now this is
+@@ -66,6 +85,20 @@ cursor_h: xev.Timer,
+ cursor_c: xev.Completion = .{},
+ cursor_c_cancel: xev.Completion = .{},
+ 
++/// Timer used to coalesce burst output frame updates and guarantee the final
++/// frame flushes when output stops or when no display link tick arrives.
++coalesce_h: xev.Timer,
++coalesce_c: xev.Completion = .{},
++coalesce_c_cancel: xev.Completion = .{},
++
++/// True while output arrived inside the current frame pacing window and an
++/// `updateFrame` (+ draw) is still owed. Renderer-thread only.
++render_pending: bool = false,
++
++/// Monotonic timestamp (microseconds) of the last completed frame rebuild
++/// (`updateFrame` not skipped for synchronized output). Renderer-thread only.
++last_render_us: ?i64 = null,
++
+ /// Incremental scrollback compression scheduling.
+ compression: Compression = undefined,
+ 
+@@ -111,6 +144,15 @@ frame_update_completed: std.atomic.Value(u64) = .init(0),
+ /// The request a host thread is waiting in `waitForFrameUpdate` for, or 0.
+ frame_update_waiting: std.atomic.Value(u64) = .init(0),
+ 
++/// Set by UI/host callers (scroll, resize, refresh, visibility, checkpoint,
++/// `waitForFrameUpdate`) when the next wakeup must render immediately rather
++/// than deferring behind burst output coalescing.
++immediate_render: std.atomic.Value(bool) = .init(false),
++
++/// Monotonic deadline (microseconds) until which incoming output renders
++/// immediately following user input (key/text/mouse).
++interactive_until_us: std.atomic.Value(i64) = .init(0),
++
+ pub const DerivedConfig = struct {
+     scrollback_compression: bool,
+ 
+@@ -155,6 +197,10 @@ pub fn init(
+     var cursor_timer = try xev.Timer.init();
+     errdefer cursor_timer.deinit();
+ 
++    // Timer for burst output frame coalescing
++    var coalesce_timer = try xev.Timer.init();
++    errdefer coalesce_timer.deinit();
++
+     // The mailbox for messaging this thread
+     var mailbox = try Mailbox.create(alloc);
+     errdefer mailbox.destroy(alloc);
+@@ -168,6 +214,7 @@ pub fn init(
+         .render_h = render_h,
+         .draw_now = draw_now,
+         .cursor_h = cursor_timer,
++        .coalesce_h = coalesce_timer,
+         .surface = surface,
+         .renderer = renderer_impl,
+         .state = state,
+@@ -191,6 +238,7 @@ pub fn deinit(self: *Thread) void {
+     self.render_h.deinit();
+     self.draw_now.deinit();
+     self.cursor_h.deinit();
++    self.coalesce_h.deinit();
+     if (comptime terminalpkg.compression_enabled)
+         self.compression.deinit();
+     self.loop.deinit();
+@@ -297,8 +345,9 @@ fn setQosClass(self: *const Thread) void {
+     }
+ }
+ 
+-/// Drain the mailbox.
+-fn drainMailbox(self: *Thread) !void {
++/// Drain the mailbox. Returns true if any processed message changed visual
++/// state that should render immediately rather than wait for burst coalescing.
++fn drainMailbox(self: *Thread) !bool {
+     // There's probably a more elegant way to do this...
+     //
+     // This is effectively an @autoreleasepool{} block, which we need in
+@@ -309,6 +358,7 @@ fn drainMailbox(self: *Thread) !void {
+         void;
+     defer if (builtin.target.os.tag.isDarwin()) pool.deinit();
+ 
++    var needs_immediate = false;
+     while (self.mailbox.pop(global.io())) |message| {
+         log.debug("mailbox message={}", .{message});
+         switch (message) {
+@@ -324,16 +374,20 @@ fn drainMailbox(self: *Thread) !void {
+                 // Visibility affects our QoS class
+                 self.setQosClass();
+ 
+-                // If we became visible then we immediately rebuild cells
+-                // (renderCallback skips updateFrame while invisible) and
+-                // draw. Going through renderCallback also reschedules
+-                // any Kitty graphics animation wakeup that lapsed
+-                // while we were invisible.
+-                if (v) _ = renderCallback(self, undefined, undefined, {});
+-
+-                // Notify the renderer so it can update any state.
++                // Notify the renderer before rebuilding so its visibility flag
++                // and display link state reflect the new visibility.
+                 self.renderer.setVisible(v);
+ 
++                if (v) {
++                    // Becoming visible immediately rebuilds cells from the
++                    // latest terminal state and draws, and reschedules any
++                    // Kitty graphics animation wakeup that lapsed while hidden.
++                    needs_immediate = true;
++                } else {
++                    self.render_pending = false;
++                    self.renderer.setPendingUpdate(false);
++                }
++
+                 // Note that we're explicitly today not stopping any
+                 // cursor timers, draw timers, etc. These things have very
+                 // little resource cost and properly maintaining their active
+@@ -358,6 +412,7 @@ fn drainMailbox(self: *Thread) !void {
+                 // Focus gates custom shader animation, so re-arm
+                 // the animation timer for the new state.
+                 self.armAnimationTimer();
++                needs_immediate = true;
+ 
+                 if (!v) {
+                     // If we're not focused, then we stop the cursor blink
+@@ -392,7 +447,10 @@ fn drainMailbox(self: *Thread) !void {
+             },
+ 
+             .reset_cursor_blink => {
+-                self.flags.cursor_blink_visible = true;
++                if (!self.flags.cursor_blink_visible) {
++                    self.flags.cursor_blink_visible = true;
++                    needs_immediate = true;
++                }
+                 // Only a focused surface blinks. An unfocused one's timer may
+                 // still be cancelling, and a reset would take that cancel
+                 // over and re-arm it (see xev.Loop.timer_reset).
+@@ -412,11 +470,15 @@ fn drainMailbox(self: *Thread) !void {
+             .font_grid => |grid| {
+                 self.renderer.setFontGrid(grid.grid);
+                 grid.set.deref(grid.old_key);
++                needs_immediate = true;
+             },
+ 
+             .presentation_health => |v| self.renderer.setPresentationHealth(v),
+ 
+-            .resize => |v| self.renderer.setScreenSize(v),
++            .resize => |v| {
++                self.renderer.setScreenSize(v);
++                needs_immediate = true;
++            },
+ 
+             .change_config => |config| {
+                 defer config.alloc.destroy(config.thread);
+@@ -427,6 +489,7 @@ fn drainMailbox(self: *Thread) !void {
+                 // The config affects what animation wakes the
+                 // renderer needs (custom shaders, animation mode).
+                 self.armAnimationTimer();
++                needs_immediate = true;
+             },
+ 
+             .search_viewport_matches => |v| {
+@@ -435,6 +498,7 @@ fn drainMailbox(self: *Thread) !void {
+                 if (self.renderer.search_matches) |*m| m.arena.deinit();
+                 self.renderer.search_matches = v;
+                 self.renderer.search_matches_dirty = true;
++                needs_immediate = true;
+             },
+ 
+             .search_selected_match => |v| {
+@@ -443,10 +507,12 @@ fn drainMailbox(self: *Thread) !void {
+                 if (self.renderer.search_selected_match) |*m| m.arena.deinit();
+                 self.renderer.search_selected_match = v;
+                 self.renderer.search_matches_dirty = true;
++                needs_immediate = true;
+             },
+ 
+             .inspector => |v| {
+                 self.flags.has_inspector = v;
++                needs_immediate = true;
+             },
+ 
+             .macos_display_id => |v| {
+@@ -456,6 +522,7 @@ fn drainMailbox(self: *Thread) !void {
+             },
+         }
+     }
++    return needs_immediate;
+ }
+ 
+ fn changeConfig(self: *Thread, config: *const DerivedConfig) !void {
+@@ -502,6 +569,47 @@ fn drawFrame(self: *Thread, now: bool) void {
+         log.warn("error drawing err={}", .{err});
+ }
+ 
++fn nowMicros() i64 {
++    const ts: std.Io.Timestamp = .now(global.io(), .awake);
++    return @intCast(@divTrunc(ts.nanoseconds, std.time.ns_per_us));
++}
++
++/// Request an immediate frame rebuild and draw, bypassing burst output
++/// coalescing. Safe to call from any thread (scroll, resize, visibility,
++/// focus, refresh, checkpoint/page installation, `waitForFrameUpdate`).
++pub fn requestImmediateRender(self: *Thread) !void {
++    self.immediate_render.store(true, .release);
++    try self.wakeup.notify();
++}
++
++/// Record interactive user input (key/text/mouse) so echoes arriving shortly
++/// afterward render immediately instead of waiting for a burst coalesce window.
++/// Safe to call from any thread.
++pub fn noteUserInput(self: *Thread) void {
++    const deadline = nowMicros() + INTERACTIVE_WINDOW_US;
++    _ = self.interactive_until_us.fetchMax(deadline, .release);
++}
++
++fn coalesceIntervalUs(self: *const Thread) i64 {
++    if (comptime builtin.os.tag == .macos) {
++        if (self.renderer.refreshIntervalUs()) |period_us| return period_us;
++    }
++    return DEFAULT_COALESCE_INTERVAL_US;
++}
++
++fn armCoalesceTimer(self: *Thread, delay_us: i64) void {
++    const delay_ms: u64 = @intCast(@max(@as(i64, 1), @divTrunc(delay_us + 999, 1_000)));
++    self.coalesce_h.reset(
++        &self.loop,
++        &self.coalesce_c,
++        &self.coalesce_c_cancel,
++        delay_ms,
++        Thread,
++        self,
++        coalesceTimerCallback,
++    );
++}
++
+ fn wakeupCallback(
+     self_: ?*Thread,
+     _: *xev.Loop,
+@@ -517,32 +625,60 @@ fn wakeupCallback(
+ 
+     // When we wake up, we check the mailbox. Mailbox producers should
+     // wake up our thread after publishing.
+-    t.drainMailbox() catch |err|
++    const mailbox_immediate = t.drainMailbox() catch |err| blk: {
+         log.err("error draining mailbox err={}", .{err});
+-
+-    // Render immediately
+-    _ = renderCallback(t, undefined, undefined, {});
++        break :blk false;
++    };
+ 
+     // PageList mutations maintain their own compression dirty state. Checking
+     // it here covers output, resize, and viewport scrolling uniformly.
+     t.compression.wake(t);
+ 
+-    // The below is not used anymore but if we ever want to introduce
+-    // a configuration to introduce a delay to coalesce renders, we can
+-    // use this.
+-    //
+-    // // If the timer is already active then we don't have to do anything.
+-    // if (t.render_c.state() == .active) return .rearm;
+-    //
+-    // // Timer is not active, let's start it
+-    // t.render_h.run(
+-    //     &t.loop,
+-    //     &t.render_c,
+-    //     10,
+-    //     Thread,
+-    //     t,
+-    //     renderCallback,
+-    // );
++    // If the display is unrealized or hidden, handle cleanup via performRender
++    // (when unrealized) or skip rendering and coalescing entirely (when hidden).
++    if (!t.renderer.display_realized) {
++        t.performRender(false);
++        return .rearm;
++    }
++    if (!t.flags.visible) {
++        if (t.render_pending) {
++            t.render_pending = false;
++            t.renderer.setPendingUpdate(false);
++        }
++        return .rearm;
++    }
++
++    const urgent_flag = t.immediate_render.swap(false, .acq_rel);
++    const host_waiting = t.frame_update_requested.load(.seq_cst) >
++        t.frame_update_completed.load(.seq_cst);
++    const now_us = nowMicros();
++    const interactive = now_us < t.interactive_until_us.load(.acquire);
++    const elapsed_us: i64 = if (t.last_render_us) |last|
++        now_us - last
++    else
++        std.math.maxInt(i64);
++    const interval_us = t.coalesceIntervalUs();
++    const has_vsync = t.renderer.hasVsync();
++    const leading_threshold_us = if (has_vsync)
++        interval_us + VSYNC_FALLBACK_SLACK_US
++    else
++        interval_us;
++    const leading_edge = elapsed_us >= leading_threshold_us;
++
++    if (urgent_flag or host_waiting or mailbox_immediate or interactive or leading_edge) {
++        const draw_immediately = urgent_flag or mailbox_immediate or interactive or leading_edge or !has_vsync;
++        t.performRender(draw_immediately);
++        return .rearm;
++    }
++
++    // Output arrived during an active burst within the current frame window.
++    // Defer `updateFrame` and drawing until the next display link tick (macOS)
++    // or coalesce timer deadline (guaranteed final flush / iOS / non-vsync).
++    t.render_pending = true;
++    t.renderer.setPendingUpdate(true);
++    if (t.coalesce_c.state() != .active) {
++        t.armCoalesceTimer(leading_threshold_us - elapsed_us);
++    }
+ 
+     return .rearm;
+ }
+@@ -558,69 +694,119 @@ fn drawNowCallback(
+         return .rearm;
+     };
+ 
+-    // Draw immediately
+     const t = self_.?;
+-    t.drawFrame(true);
++    if (!t.flags.visible) return .rearm;
++
++    if (t.render_pending) {
++        t.performRender(true);
++    } else {
++        t.drawFrame(true);
++    }
+ 
+     return .rearm;
+ }
+ 
+-fn renderCallback(
++fn coalesceTimerCallback(
+     self_: ?*Thread,
+     _: *xev.Loop,
+     _: *xev.Completion,
+     r: xev.Timer.RunError!void,
+ ) xev.CallbackAction {
+     _ = r catch |err| switch (err) {
+-        // Sent when a scheduled animation wakeup is superseded by a
+-        // newer one (Timer.reset cancels the pending run). Nothing to
+-        // do; the replacement timer carries on.
+         error.Canceled => return .disarm,
+         else => unreachable,
+     };
+-    const t: *Thread = self_ orelse {
+-        // This shouldn't happen so we log it.
+-        log.warn("render callback fired without data set", .{});
++    const t: *Thread = self_ orelse return .disarm;
++    if (!t.flags.visible or !t.render_pending) return .disarm;
++
++    const now_us = nowMicros();
++    const elapsed_us: i64 = if (t.last_render_us) |last|
++        now_us - last
++    else
++        std.math.maxInt(i64);
++    const threshold_us = if (t.renderer.hasVsync())
++        t.coalesceIntervalUs() + VSYNC_FALLBACK_SLACK_US
++    else
++        t.coalesceIntervalUs();
++    if (elapsed_us < threshold_us) {
++        t.armCoalesceTimer(threshold_us - elapsed_us);
+         return .disarm;
+-    };
++    }
++
++    t.performRender(true);
++    return .disarm;
++}
++
++fn performRender(self: *Thread, draw_immediately: bool) void {
++    self.render_pending = false;
++    self.renderer.clearPendingUpdate();
+ 
+     // If the display is now unrealized, release GPU resources now
+     // we're on the render thread, and do not try to update and draw
+     // this frame.
+-    if (!t.renderer.display_realized) {
+-        t.renderer.draw_mutex.lockUncancelable(global.io());
+-        defer t.renderer.draw_mutex.unlock(global.io());
++    if (!self.renderer.display_realized) {
++        self.renderer.draw_mutex.lockUncancelable(global.io());
++        defer self.renderer.draw_mutex.unlock(global.io());
+ 
+-        t.renderer.releaseGpuResources();
+-        return .disarm;
++        self.renderer.releaseGpuResources();
++        return;
+     }
+ 
+     // If we're not visible there's no point spending CPU rebuilding cells —
+     // we'll catch up when the .visible mailbox message flips us back on.
+     // Kitty graphics animations pause with us and resume on visibility.
+-    if (!t.flags.visible) return .disarm;
++    if (!self.flags.visible) return;
+ 
+     // Update our frame data
+-    const update_request = t.frame_update_requested.load(.seq_cst);
+-    t.renderer.updateFrame(
+-        t.state,
+-        t.flags.cursor_blink_visible,
+-    ) catch |err|
++    const update_request = self.frame_update_requested.load(.seq_cst);
++    const updated = self.renderer.updateFrame(
++        self.state,
++        self.flags.cursor_blink_visible,
++    ) catch |err| blk: {
+         log.warn("error rendering err={}", .{err});
+-    t.frame_update_completed.store(update_request, .seq_cst);
++        break :blk false;
++    };
++    self.frame_update_completed.store(update_request, .seq_cst);
++    if (!updated) {
++        self.armAnimationTimer();
++        return;
++    }
++
++    self.last_render_us = nowMicros();
+ 
+     // Draw, unless (iOS) a host thread waits for this update: it draws as
+     // soon as its wait returns, so a host draw request would only repeat
+     // that frame. If the wait gives up first, it stops waiting only after
+     // this check, and so draws after this update completed.
+-    const waiting = t.frame_update_waiting.load(.seq_cst);
++    const waiting = self.frame_update_waiting.load(.seq_cst);
+     const host_draws = builtin.os.tag == .ios and
+         waiting != 0 and waiting <= update_request;
+-    if (!host_draws) t.drawFrame(false);
++    if (!host_draws) self.drawFrame(draw_immediately);
+ 
+     // Schedule the next animation wake, if the renderer needs one.
+-    t.armAnimationTimer();
++    self.armAnimationTimer();
++}
++
++fn renderCallback(
++    self_: ?*Thread,
++    _: *xev.Loop,
++    _: *xev.Completion,
++    r: xev.Timer.RunError!void,
++) xev.CallbackAction {
++    _ = r catch |err| switch (err) {
++        // Sent when a scheduled animation wakeup is superseded by a
++        // newer one (Timer.reset cancels the pending run). Nothing to
++        // do; the replacement timer carries on.
++        error.Canceled => return .disarm,
++        else => unreachable,
++    };
++    const t: *Thread = self_ orelse {
++        // This shouldn't happen so we log it.
++        log.warn("render callback fired without data set", .{});
++        return .disarm;
++    };
+ 
++    t.performRender(false);
+     return .disarm;
+ }
+ 
+@@ -743,7 +929,7 @@ fn cursorTimerCallback(
+     // A cursor that doesn't blink looks the same in both phases, so waking
+     // the renderer would only redraw an identical frame.
+     t.flags.cursor_blink_visible = !t.flags.cursor_blink_visible;
+-    if (t.renderer.terminal_state.cursor.blinking) t.wakeup.notify() catch {};
++    if (t.renderer.terminal_state.cursor.blinking) t.requestImmediateRender() catch {};
+ 
+     t.cursor_h.run(
+         &t.loop,
+diff --git a/src/renderer/generic.zig b/src/renderer/generic.zig
+index 8b44ba1afa3cc68ad56b7fa84e1e9d4e822a9223..c173cb3bce599a5fdc696c78f3b7c202db9eeee1 100644
+--- a/src/renderer/generic.zig
++++ b/src/renderer/generic.zig
+@@ -185,6 +185,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+         /// when a program places an image.
+         images_rebuilt: bool = false,
+ 
++        /// True while the renderer thread has coalesced terminal output waiting
++        /// to run `updateFrame` on the next display refresh. Kept on the render
++        /// thread so `syncDisplayLink` keeps vsync running until it flushes.
++        pending_update: bool = false,
++
+         /// The current GPU uniform values.
+         uniforms: shaderpkg.Uniforms,
+ 
+@@ -1189,6 +1194,30 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+             return display_link.isRunning();
+         }
+ 
++        /// Nominal display refresh period in microseconds when a macOS
++        /// display link is available, or null otherwise.
++        pub fn refreshIntervalUs(self: *const Self) ?i64 {
++            if (comptime DisplayLink == void) return null;
++            const display_link = self.display_link orelse return null;
++            return display_link.refreshPeriodUs();
++        }
++
++        /// Track whether the renderer thread owes a coalesced frame rebuild
++        /// on the next display refresh, keeping the display link running.
++        /// Must be called on the render thread.
++        pub fn setPendingUpdate(self: *Self, pending: bool) void {
++            if (self.pending_update == pending) return;
++            self.pending_update = pending;
++            self.syncDisplayLink(null, null);
++        }
++
++        /// Clear the pending-update flag without immediately stopping the
++        /// display link, for callers that are about to run `updateFrame`
++        /// (which will sync the display link once `cells_rebuilt` is known).
++        pub fn clearPendingUpdate(self: *Self) void {
++            self.pending_update = false;
++        }
++
+         /// Callback when the focus changes for the terminal this is rendering.
+         ///
+         /// Must be called on the render thread.
+@@ -1277,11 +1306,13 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+         ) void {
+             if (comptime DisplayLink == void) return;
+ 
++            var newly_created_bound = false;
+             const display_link = self.display_link orelse display_link: {
+                 if (!self.config.vsync) return;
+                 const callback = draw_now orelse return;
+                 const result = DisplayLink.create(
+                     self.alloc,
++                    display_id,
+                     xev.Async,
+                     &displayLinkCallback,
+                     callback,
+@@ -1294,18 +1325,23 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+                 };
+ 
+                 self.display_link = result;
++                newly_created_bound = display_id != null and display_id.? != 0 and result.display == display_id.?;
+                 log.info("created display link", .{});
+                 break :display_link result;
+             };
+ 
+-            if (display_id) |id| display_link.setDisplay(id);
++            if (display_id) |id| {
++                if (!newly_created_bound) display_link.setDisplay(id);
++            }
+ 
+             const should_run =
+                 // Non-visible windows never vsync
+                 self.visible and
+-                // Only vsync if we have cell or image changes or animation
++                // Only vsync if we have cell/image changes, a coalesced update,
++                // or a running animation.
+                 (self.cells_rebuilt or
+                     self.images_rebuilt or
++                    self.pending_update or
+                     self.animationWake() != null);
+ 
+             display_link.setRunning(should_run);
+@@ -1367,12 +1403,13 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+             };
+         }
+ 
+-        /// Update the frame data.
++        /// Update the frame data. Returns false if rendering was skipped
++        /// because synchronized output (DEC mode 2026) is active.
+         pub fn updateFrame(
+             self: *Self,
+             state: *renderer.State,
+             cursor_blink_visible: bool,
+-        ) Allocator.Error!void {
++        ) Allocator.Error!bool {
+             // CoreText shaping accumulates objects for deferred release over
+             // the course of a frame. Always flush those objects, including
+             // when rebuilding the frame fails due to memory pressure.
+@@ -1423,7 +1460,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+                 // If we're in a synchronized output state, we pause all rendering.
+                 if (state.terminal.modes.get(.synchronized_output)) {
+                     log.debug("synchronized output started, skipping render", .{});
+-                    return;
++                    return false;
+                 }
+ 
+                 // If scroll-to-bottom on output is enabled, check if the final line
+@@ -1707,6 +1744,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+ 
+             // Start the display link now that the rebuilt frame is ready.
+             self.syncDisplayLink(null, null);
++            return true;
+         }
+ 
+         /// Draw the frame to the screen.
