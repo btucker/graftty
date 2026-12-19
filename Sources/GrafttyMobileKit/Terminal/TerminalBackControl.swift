@@ -16,7 +16,8 @@ struct TerminalBackControl: View {
         let attention: UUID
     }
 
-    @State private var feedState: MultiHostFeedState?
+    @Environment(\.multiHostFeed) private var feed
+    @State private var feedCount: Int?
     @State private var counts = SidebarProjectionCache<CountInputs, Int>()
     let step: SessionStep
     let hostRows: [WorktreePanes]
@@ -27,29 +28,32 @@ struct TerminalBackControl: View {
     let open: (MobileRecentPanes.Entry) -> Void
 
     var body: some View {
-        let count = pendingCount
+        let count = feed == nil ? pendingCount(in: nil) : feedCount ?? 0
         MobileTerminalBackButton(accessibilityLabel: label(for: count), pendingCount: count,
                                  entries: entries, back: back, open: open)
-            .modifier(FollowsFeed(isFollowing: navigation != nil, read: { $0.state }, apply: { feedState = $0 }))
+            .modifier(FollowsFeed(isFollowing: navigation != nil, read: { pendingCount(in: $0.state) },
+                                  apply: { feedCount = $0 }))
     }
 
-    var accessibilityLabel: String { label(for: pendingCount) }
+    var hostAccessibilityLabel: String {
+        label(for: navigation.map { pendingCount(navigation: $0, feedState: nil) } ?? 0)
+    }
 
     private func label(for count: Int) -> String {
         guard count > 0 else { return "Back to worktrees" }
         return "Back to worktrees, \(count) pending \(count == 1 ? "worktree" : "worktrees")"
     }
 
-    private var pendingCount: Int {
+    private func pendingCount(in feedState: MultiHostFeedState?) -> Int {
         guard let navigation else { return 0 }
         // Keyboard layout can evaluate this control repeatedly in one UIKit
         // transaction. Merge and count only when the Back list changes.
         let inputs = CountInputs(feed: feedState, hostRows: hostRows, step: step, showsProjectRail: showsProjectRail,
                                  query: navigation.query, attention: navigation.contextVersion)
-        return counts.value(for: inputs) { pendingCount(navigation: navigation) }
+        return counts.value(for: inputs) { pendingCount(navigation: navigation, feedState: feedState) }
     }
 
-    private func pendingCount(navigation: SidebarNavigationState) -> Int {
+    private func pendingCount(navigation: SidebarNavigationState, feedState: MultiHostFeedState?) -> Int {
         let current = step.worktreePath ?? hostRows.first {
             $0.layout?.leaves.contains { $0.sessionName == step.sessionName } == true
         }?.path

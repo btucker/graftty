@@ -1255,7 +1255,7 @@ struct SingleSessionView: View {
     /// but undiscoverable).
     private var backButton: some View { backControl }
 
-    var backAccessibilityLabel: String { backControl.accessibilityLabel }
+    var backAccessibilityLabel: String { backControl.hostAccessibilityLabel }
 
     private var backControl: TerminalBackControl {
         TerminalBackControl(

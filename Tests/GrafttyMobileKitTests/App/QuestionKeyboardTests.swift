@@ -54,7 +54,9 @@ struct QuestionKeyboardTests {
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
-        try await awaitCommittedLayout("question sheet") { host.presentedViewController?.view.window != nil && host.presentedViewController?.isBeingPresented == false }
+        try await awaitCommittedLayout("question sheet") {
+            host.presentedViewController?.view.window != nil && host.presentedViewController?.isBeingPresented == false
+        }
         let sheet = try #require(host.presentedViewController)
         let container = try #require(descendants(of: host.view).compactMap { $0 as? TerminalInputContainerView }.first)
         let bounds = container.bounds
@@ -73,12 +75,24 @@ struct QuestionKeyboardTests {
         #expect(!container.terminalView.isFirstResponder)
         try #require(reply.becomeFirstResponder())
         try await awaitCommittedLayout("focused reply") { reply.isFirstResponder }
-        #expect(container.bounds == bounds)
+        // Hardware keyboards may give the reply focus without a software keyboard frame.
+        func postKeyboardFrame(height: CGFloat) {
+            let screen = scene.screen.bounds
+            let frame = CGRect(x: 0, y: screen.maxY - height, width: screen.width, height: 300)
+            NotificationCenter.default.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil,
+                userInfo: [UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: frame)])
+        }
+        postKeyboardFrame(height: 300)
+        defer { postKeyboardFrame(height: 0) }
+        let heights = try await observeNaturalLayouts { Int(container.bounds.height) }
+        #expect(heights.allSatisfy { $0 == Int(bounds.height) })
+        #expect(reply.isFirstResponder)
 
         // Dismissing a second sheet asks UIKit to restore the reply keyboard.
         let cover = UIViewController()
         cover.modalPresentationStyle = .pageSheet
         await withCheckedContinuation { done in sheet.present(cover, animated: true) { done.resume() } }
+        // UIKit can retain the reply as first responder while hiding its input views.
         await withCheckedContinuation { done in cover.dismiss(animated: true) { done.resume() } }
         try await awaitCommittedLayout("restored reply") { reply.isFirstResponder }
         #expect(container.bounds == bounds)
@@ -87,6 +101,10 @@ struct QuestionKeyboardTests {
         sheet.dismiss(animated: true)
         try await awaitCommittedLayout("terminal keyboard eligibility") {
             host.presentedViewController == nil && container.terminalView.isKeyboardInputEnabled
+        }
+        postKeyboardFrame(height: 300)
+        try await awaitCommittedLayout("terminal reserves the keyboard again") {
+            container.bounds.height < bounds.height - 250
         }
     }
 
