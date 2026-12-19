@@ -94,6 +94,7 @@ struct SingleSessionView: View {
     private let parentPaneFocused: Bool
     private var isPaneFocused: Bool { parentPaneFocused && !terminalSheet.isPresented }
     private let isTerminalSheet: Bool
+    @State private var decision = WorktreeDecisionPresentation()
     @State private var terminalSheet = CompactTerminalPresentation()
     @State private var terminalSheetWorktree: WorktreePanes?
     @State private var agentLaunchSelection = CompactAgentLaunchSelection()
@@ -372,7 +373,7 @@ struct SingleSessionView: View {
         // Embedded panes share the iPad workspace decision. An explicit shell
         // sheet already represents a request to see the terminal.
         .worktreeDecision(isTerminalSheet || isCompactShellRoute ? nil : worktreeContext,
-                          automaticallyPresent: !step.continuesWorktreeVisit)
+                          automaticallyPresent: !step.continuesWorktreeVisit, presentation: decision)
         .alert("Could not open link", isPresented: Binding(
             get: { terminalBrowserError != nil }, set: { if !$0 { terminalBrowserError = nil } }
         )) { Button("OK") { terminalBrowserError = nil } } message: { Text(terminalBrowserError ?? "") }
@@ -760,7 +761,13 @@ struct SingleSessionView: View {
             .onPreferenceChange(WorkspaceInputRequestHeightKey.self) { inputRequestHeight = $0 }
             .animation(.easeInOut(duration: 0.25), value: keyboardBottomInset)
             .animation(.easeInOut(duration: 0.15), value: keyboardAllowed)
+            .onChange(of: decision.isPresented) { _, presented in
+                if presented { observedKeyboardBottomInset = 0 }
+            }
             .onKeyboardBottomInsetChange(isEnabled: !isEmbeddedPane) { newInset in
+                // UIKit lays out both hosting views synchronously during sheet keyboard
+                // changes. Do not resize the covered terminal or dismiss the reply.
+                guard !decision.isPresented else { return }
                 if newInset != observedKeyboardBottomInset {
                     observedKeyboardBottomInset = newInset
                 }
@@ -1547,7 +1554,7 @@ struct SingleSessionView: View {
             controller: controller,
             authoritativeGrid: client.snapshotCanvasGrid,
             showsAdditionalHistory: true,
-            pendingFocusRequests:
+            pendingFocusRequests: decision.isPresented ? 0 :
                 max(0, focusRequestCount - consumedFocusRequestCount)
                 + externalPendingFocusRequests,
             onFocusRequestsConsumed: {
@@ -1557,7 +1564,7 @@ struct SingleSessionView: View {
             committedSoftwareInput: Self.isTerminalKeyboardEligible(
                 clientIsOwner: client.isOwner,
                 isPaneFocused: isPaneFocused,
-                keyboardAllowed: keyboardAllowed
+                keyboardAllowed: keyboardAllowed && !decision.isPresented
             ) ? .init(
                 insertText: { text in
                     // A focus/eligibility update can flush the pending token
@@ -1696,7 +1703,7 @@ struct SingleSessionView: View {
                 if Self.shouldFocusKeyboardOnOwnerTransition(
                     wasOwner: wasOwner,
                     isOwner: isOwner,
-                    keyboardAllowed: keyboardAllowed
+                    keyboardAllowed: keyboardAllowed && !decision.isPresented
                 ), isPaneFocused {
                     focusRequestCount += 1
                 }

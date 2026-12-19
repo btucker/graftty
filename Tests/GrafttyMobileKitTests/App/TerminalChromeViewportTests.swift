@@ -584,12 +584,19 @@ struct RenderedTerminalViewportTests {
             initialClient: client, initialController: MobileTerminalControllerFactory.make(configText: "font-size = 14"))
         let fixture = makeHostingFixture(content: AnyView(terminal.environment(\.multiHostFeed, feed)))
         defer { fixture.window.isHidden = true }
-        try await waitForLayout("Back badge counting the other host's pending worktree") {
-            fixture.host.view.layoutIfNeeded()
-            return accessibilityObjects(in: fixture.host.view).contains {
-                $0.accessibilityLabel == "Back to worktrees, 1 pending worktree"
+        func expectLabel(_ label: String) async throws {
+            try await waitForLayout(label) {
+                fixture.host.view.layoutIfNeeded()
+                return accessibilityObjects(in: fixture.host.view).contains { $0.accessibilityLabel == label }
             }
         }
+        try await expectLabel("Back to worktrees, 1 pending worktree")
+        navigation.query = "no matching worktree"
+        try await expectLabel("Back to worktrees")
+        navigation.query = ""
+        try await expectLabel("Back to worktrees, 1 pending worktree")
+        feed.receive(.frame(.snapshot([], sidebar: SidebarSnapshot(projects: [laptopProject]))), from: laptop)
+        try await expectLabel("Back to worktrees")
     }
 
     private func makeHostingFixture(content: AnyView,

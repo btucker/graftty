@@ -4,7 +4,9 @@ import SwiftUI
 /// Only entering a worktree opens its question automatically. A refresh or a
 /// new stop while the person is working must not take the keyboard away.
 @MainActor @Observable
-final class WorktreeDecisionPresentation {
+package final class WorktreeDecisionPresentation {
+    package init() {}
+
     struct Visit: Equatable {
         let host: RemoteDeviceID?
         let worktree: SidebarActivityItem.WorktreeIdentity
@@ -18,7 +20,7 @@ final class WorktreeDecisionPresentation {
     private var visit: Visit?
     private var store = WorktreeDecisionStore()
     private var request: WorkspaceInputRequestDismissals.Request?
-    private(set) var isPresented = false
+    package private(set) var isPresented = false
 
     func update(_ context: SidebarWorktreeContext?, automaticallyPresent: Bool = true,
                 store: WorktreeDecisionStore? = nil) {
@@ -103,6 +105,14 @@ extension View {
     public func worktreeDecision(_ context: SidebarWorktreeContext?, automaticallyPresent: Bool = true) -> some View {
         modifier(WorktreeDecisionModifier(context: context, automaticallyPresent: automaticallyPresent))
     }
+
+    /// The phone terminal needs the same presentation state as the banner and sheet
+    /// to yield keyboard input even when the user reopens a question.
+    package func worktreeDecision(_ context: SidebarWorktreeContext?, automaticallyPresent: Bool,
+                                  presentation: WorktreeDecisionPresentation) -> some View {
+        modifier(WorktreeDecisionModifier(context: context, automaticallyPresent: automaticallyPresent,
+                                         presentation: presentation))
+    }
 }
 
 private struct WorktreeDecisionModifier: ViewModifier {
@@ -110,7 +120,7 @@ private struct WorktreeDecisionModifier: ViewModifier {
     let automaticallyPresent: Bool
     @Environment(WorktreeDecisionStore.self) private var store: WorktreeDecisionStore?
     @Environment(WorktreeDecisionPresentation.self) private var inherited: WorktreeDecisionPresentation?
-    @State private var presentation = WorktreeDecisionPresentation()
+    @State var presentation = WorktreeDecisionPresentation()
 
     func body(content: Content) -> some View {
         let request = context.flatMap(WorkspaceInputRequestDismissals.Request.init)

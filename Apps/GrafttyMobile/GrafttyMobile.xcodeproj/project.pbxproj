@@ -140,6 +140,7 @@
 		D256A6F8EEB8775B351FE00E /* RemotePreviewAutoOpenTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5295F0CF36E096E97D94E4ED /* RemotePreviewAutoOpenTests.swift */; };
 		D2F9102B1C652022D55987A7 /* MobileContextDrawerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 863BD16B62BADBF8744D136F /* MobileContextDrawerTests.swift */; };
 		D51C1E9C417EC6CC1180FE22 /* LocalBrowserSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 155F14C63B4E8CCBE4A2885A /* LocalBrowserSessionTests.swift */; };
+		D6719D039954AE3CAE64D94A /* QuestionKeyboardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A8EA8C63ADB0F23DB68CA6A /* QuestionKeyboardTests.swift */; };
 		D6E07827478D558EA22701E3 /* MobileNavigationDecisionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9F5598DDE610D5D1567DBB2 /* MobileNavigationDecisionTests.swift */; };
 		D7F58C38889D48E34A565C3C /* WorktreeListContentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 467A322DC90A1B2460F86C93 /* WorktreeListContentTests.swift */; };
 		D98894DD5ECC63CC4040CCC8 /* PeerMessageColorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CFDB857E5AA67BA1595B7CF /* PeerMessageColorTests.swift */; };
@@ -328,6 +329,7 @@
 		98C28B7B9FD4CB73021407F1 /* KeyboardFrameInsetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardFrameInsetTests.swift; sourceTree = "<group>"; };
 		9921D790A6A82071FF565D5D /* DownstreamHostConnectionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownstreamHostConnectionsTests.swift; sourceTree = "<group>"; };
 		99771B12128F23B7C9F3AB99 /* MobileNotificationDeduplicationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileNotificationDeduplicationTests.swift; sourceTree = "<group>"; };
+		9A8EA8C63ADB0F23DB68CA6A /* QuestionKeyboardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = QuestionKeyboardTests.swift; path = ../../Tests/GrafttyMobileKitTests/App/QuestionKeyboardTests.swift; sourceTree = "<group>"; };
 		9BC9CD23B5D3CA7F71AF6EDC /* SessionRenderPaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRenderPaceTests.swift; sourceTree = "<group>"; };
 		9EE4B20F3DAFB771A60100B3 /* WorktreePickerRefreshContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorktreePickerRefreshContractTests.swift; sourceTree = "<group>"; };
 		A3F859A510953425E04054E5 /* GrafttyRemoteClientExportsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrafttyRemoteClientExportsTests.swift; sourceTree = "<group>"; };
@@ -653,6 +655,7 @@
 				F5748380A8C491DC269B570B /* ChromeTabViewerTests.swift */,
 				2CB56C09547732A7C94AAB02 /* HostBrowserProxyTests.swift */,
 				0EBD33190F7D4128236D0E28 /* IPadRootLayoutLandscapeTests.swift */,
+				9A8EA8C63ADB0F23DB68CA6A /* QuestionKeyboardTests.swift */,
 				2A2E2CD7C1629DD4B74B5A5E /* RemoteBrowserButtonTests.swift */,
 				6B94DE02ACCEEF83FF1A0CB8 /* WorktreeRowAlignmentTests.swift */,
 			);
@@ -1268,6 +1271,7 @@
 				3138F25737D902148EBC6862 /* IPadRootLayoutLandscapeTests.swift in Sources */,
 				132AF2CB2F76CA9F44FB7DB4 /* LayoutPassProbe.swift in Sources */,
 				D98894DD5ECC63CC4040CCC8 /* PeerMessageColorTests.swift in Sources */,
+				D6719D039954AE3CAE64D94A /* QuestionKeyboardTests.swift in Sources */,
 				D180563748C10B8F2CFCE625 /* RemoteBrowserButtonTests.swift in Sources */,
 				0F2A43BE2D2FA71D6A91E745 /* VirtualClock.swift in Sources */,
 				7FE46156489D47CAFE34312C /* WorktreeRowAlignmentTests.swift in Sources */,
