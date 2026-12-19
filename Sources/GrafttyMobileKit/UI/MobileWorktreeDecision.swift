@@ -22,6 +22,7 @@ struct MobileWorktreeDecision: View {
     @State private var initialIndex = 0
     @State private var compact = false
     @State private var failure: String?
+    @State private var failedRefresh: DecisionPreview?
 
     private var ready: Bool {
         LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked)
@@ -35,10 +36,10 @@ struct MobileWorktreeDecision: View {
 
     var body: some View {
         let source = self.source
-        let offers = source.flatMap { $0.coordinator.resourceOfferPolls.snapshot(for: $0.pollKey)?.offers }
-        let match = offers.flatMap { DecisionPreview.match(in: $0, context: context, device: coordinator?.localDeviceID) }
+        let snapshot = source.flatMap { $0.coordinator.resourceOfferPolls.snapshot(for: $0.pollKey) }
+        let match = snapshot.flatMap { DecisionPreview.match(in: $0.offers, context: context, device: coordinator?.localDeviceID) }
         let checking = source != nil && DecisionPreview.hasReference(in: context)
-        let download = ready && mode == .preview ? match : nil
+        let download = ready && mode == .preview && failedRefresh != match ? match : nil
         let form = MobileDecisionForm(context: context, hide: hide, onAnswered: onAnswered, openTerminal: openTerminal,
             showPreview: match != nil || preview != nil ? { failure = nil; mode = .preview } : nil)
         ZStack {
@@ -64,16 +65,20 @@ struct MobileWorktreeDecision: View {
         .task(id: ready) {
             if ready { await source?.watch() }
         }
-        .onChange(of: offers, initial: true) {
+        // The terminal may have cached an earlier listing. Wait for a new response.
+        .onChange(of: snapshot?.responses) { _, response in
+            guard response != nil else { return }
+            failedRefresh = nil
             // Once the question is visible a late listing must never steal focus.
-            if mode == .checking, offers != nil || !checking {
-                mode = match?.opensFirst == true ? .preview : .question
-            } else if mode == .preview, preview == nil, offers != nil, match == nil {
+            if mode == .checking {
+                mode = checking && match?.opensFirst == true ? .preview : .question
+            } else if mode == .preview, preview == nil, match == nil {
                 mode = .question
             }
         }
         .task {
             guard mode == .checking else { return }
+            guard checking else { mode = .question; return }
             try? await Task.sleep(for: .seconds(1))
             if !Task.isCancelled, mode == .checking { mode = .question }
         }
@@ -81,10 +86,16 @@ struct MobileWorktreeDecision: View {
             guard let source, let download, let offer = download.collection.offers.last,
                   let session = offer.paneSessionName else { return }
             if let preview, preview.offer.id != offer.id || preview.offer.contentRevision == offer.contentRevision { return }
+            let scope = TerminalBrowserRequest.Scope(hostID: host.id, worktree: context.worktree.path,
+                                                     sessionName: session, ownerDeviceID: offer.previewOwnerDeviceID)
+            if let cached = source.coordinator.previewHistory.latest(in: scope),
+               cached.offer.id == offer.id, cached.offer.contentRevision == offer.contentRevision {
+                initialIndex = download.index
+                preview = cached
+                return
+            }
             do {
                 let files = try await source.download(download.collection.offers)
-                let scope = TerminalBrowserRequest.Scope(hostID: host.id, worktree: context.worktree.path,
-                                                         sessionName: session, ownerDeviceID: offer.previewOwnerDeviceID)
                 let result = RemotePreviewHistory.Entry(offer: offer, scope: scope, files: files,
                     byteCount: download.collection.offers.reduce(0) { $0 + $1.byteCount })
                 try Task.checkCancellation()
@@ -96,7 +107,9 @@ struct MobileWorktreeDecision: View {
                     source.coordinator.completePreviewAutoOpen(offer.id)
                 }
             } catch {
-                guard !Task.isCancelled, preview == nil else { return }
+                guard !Task.isCancelled else { return }
+                // Keep the last good document and retry only after another listing.
+                if preview != nil { failedRefresh = download; return }
                 if offer.previewOwnerDeviceID != nil { source.coordinator.completePreviewAutoOpen(offer.id) }
                 failure = "Could not open preview. " + error.localizedDescription
                 mode = .question

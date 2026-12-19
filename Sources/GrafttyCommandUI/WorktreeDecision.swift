@@ -99,6 +99,7 @@ public final class WorktreeDecisionStore {
     }
 }
 
+@MainActor
 extension View {
     /// A sheet gives the decision its own keyboard focus while keeping every
     /// terminal attached at its current grid size.
@@ -111,10 +112,10 @@ extension View {
     /// The phone terminal shares this presentation state to yield keyboard
     /// input even when the user reopens a question.
     package func worktreeDecision<Sheet: View>(_ context: SidebarWorktreeContext?, automaticallyPresent: Bool = true,
-        presentation: WorktreeDecisionPresentation = WorktreeDecisionPresentation(),
+        presentation: WorktreeDecisionPresentation? = nil,
         @ViewBuilder sheet: @escaping (SidebarWorktreeContext, @escaping () -> Void) -> Sheet) -> some View {
         modifier(WorktreeDecisionModifier(context: context, automaticallyPresent: automaticallyPresent,
-                                         sheet: sheet, presentation: presentation))
+                                         sheet: sheet, presentation: presentation ?? WorktreeDecisionPresentation()))
     }
 }
 

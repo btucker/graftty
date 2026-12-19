@@ -4482,7 +4482,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.66** While an explicitly selected remote worktree resolves its route, the application shall show a connecting screen, and shall remove that screen when the route resolves, when resolving fails for a pane, or when any other navigation supersedes the selection.
 
-**REMOTE-13.67** When a Mac relays a worktree to a paired viewer, the application shall map live and retained agent session names to the same aliases as pane inventory so agents remain identifiable.
+**REMOTE-13.67** When a Mac relays a worktree to a paired viewer, the application shall map live and retained agent sessions and their native previews to the same aliases as pane inventory.
 
 **REMOTE-13.68** When the user picks another host in Add Worktree, the application shall replace the sheet with that host's sheet once its branches load, without waiting out a dismissal, and a sheet that finishes or cancels after being replaced shall not close its replacement.
 

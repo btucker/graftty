@@ -31,7 +31,7 @@ struct MobilePreviewCollection: View {
         let page = MobilePreviewPage(urls: urls, snapshot: snapshot, theme: theme, dismiss: dismiss,
                                      selection: $selection, expanded: expanded, toggleSize: { fullScreen = !expanded },
                                      compactQuestion: panel?.$compact)
-        if let panel, expanded || !fullScreen { page.modifier(panel) }
+        if let panel { page.modifier(panel) }
         else { page }
     }
 }

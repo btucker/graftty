@@ -32,15 +32,22 @@ struct RemoteBrowserButtonTests {
         try #require(DecisionPreview.hasReference(in: context))
         try #require(DecisionPreview.match(in: [offer], context: context, device: nil)?.opensFirst == true)
         let host = Host(label: "Mac", baseURL: URL(string: "https://fixture.invalid")!)
+        let key = ResourceOfferPolls.key(hostID: host.id, worktree: row.path)
+        let warm = Task { await coordinator.resourceOfferPolls.watch(key) { [] } }
+        defer { warm.cancel() }
+        try await waitUntil("cached listing") { coordinator.resourceOfferPolls.snapshot(for: key) != nil }
         var reads = 0
+        var revised = false
         let sheet = MobileWorktreeDecision(host: host, context: context,
             hide: {}, managementTransport: { request, _ in
                 if case .openResource(_, .read) = request {
                     reads += 1
-                    if failFirstDownload && reads == 1 { throw FilePreviewDownload.Failure.invalidChunk }
+                    if (failFirstDownload && reads == 1) || (revised && reads == 2) {
+                        throw FilePreviewDownload.Failure.invalidChunk
+                    }
                     return .openResource(.chunk(bytes))
                 }
-                return .openResource(.offers([offer]))
+                return .openResource(.offers([revised ? offer.revised(byteCount: bytes.count, contentRevision: 1) : offer]))
             })
             .environment(\.scenePhase, .active)
             .environment(\.remoteConnectionCoordinator, coordinator)
@@ -94,6 +101,11 @@ struct RemoteBrowserButtonTests {
         try #require(control("Show question")?.accessibilityActivate() == true)
         try await waitUntil("restored answer") { find(UITextView.self, in: window)?.text == "Use the second layout" }
         #expect(reads == (failFirstDownload ? 2 : 1))
+        if !failFirstDownload {
+            try #require(control("Preview")?.accessibilityActivate() == true)
+            revised = true
+            try await waitUntil("retry after a failed live refresh") { reads == 3 }
+        }
     }
 
     @Test("The phone header smear preserves terminal gestures below the floating controls.")
