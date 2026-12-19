@@ -76,6 +76,13 @@ public extension WorktreeEntry {
         return slots
     }
 
+    /// Pane slots currently presenting a live terminal surface (excludes
+    /// hidden tabs, zoomed-out siblings, closed drawer, and slots showing
+    /// Chat or completed-agent content).
+    var visibleTerminalSlots: Set<PaneSlotID> {
+        visiblePaneSlots.filter { !showsNonTerminalContent(in: $0) }
+    }
+
     func ownsManagedAgent(in slot: PaneSlotID) -> Bool {
         agents.contains { $0.paneSlotID == slot && $0.status != .closed }
     }

@@ -7392,6 +7392,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.95** When saving AppState with cold worktree payloads (ManagedAgent records, WorktreeBrief checkpoints, WorktreeDrawing SVG, or populated WorkspaceLayout), the application shall externalize unchanged cold payloads into sidecar files, seamlessly migrate inline state.json records, preserve inline wire/paired encoding, skip re-encoding unchanged cold sidecars across subsequent saves, and fence saves if a sidecar is unreadable.
 
+**PERF-1.96** When Mac worktrees present hidden tabs, zoomed-out splits, Chat tabs, or minimized or occluded windows, the application shall exclude hidden and non-terminal slots from visible terminal rendering and suppress minimized or occluded window renderers while keeping unfocused visible splits rendering.
+
+**PERF-1.97** When a GrafttyMobile UITerminalView detaches from its window while retained in memory, the application shall mark the native surface occluded so libghostty pauses rendering while continuing to parse incoming bytes, and when the view reattaches it shall restore visibility and present the latest frame promptly.
+
+**PERF-1.98** While a terminal surface receives burst output, libghostty shall coalesce redundant frame rebuilds and layer updates while keeping parsing immediate, guaranteeing the final frame appears when output stops, preserving synchronized updates (DEC mode 2026), suppressing draws while hidden, and rendering immediately for interactive input and reveal.
+
 ## PORTS — PORTS
 
 ### PORTS-1.x

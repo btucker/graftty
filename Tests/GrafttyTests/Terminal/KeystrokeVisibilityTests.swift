@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import GhosttyKit
 import GrafttyKit
+import GrafttyProtocol
 import Testing
 @testable import Graftty
 
@@ -195,5 +196,115 @@ struct KeystrokeVisibilityTests {
             let expected = "graftty-" + uuid.uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(8)
             #expect(ZmxLauncher.sessionName(for: uuid) == expected)
         }
+    }
+
+    @Test("@spec PERF-1.96: When Mac worktrees present hidden tabs, zoomed-out splits, Chat tabs, or minimized or occluded windows, the application shall exclude hidden and non-terminal slots from visible terminal rendering and suppress minimized or occluded window renderers while keeping unfocused visible splits rendering.")
+    func hiddenTabsChatZoomedSplitsAndMinimizedWindowsSuppressRendering() throws {
+        // 1. visibleTerminalSlots includes unfocused visible splits, but excludes
+        //    hidden tabs, closed drawer terminals, zoomed-out splits, and Chat tabs.
+        let leftFocused = PaneSlotID()
+        let leftHiddenTab = PaneSlotID()
+        let rightUnfocused = PaneSlotID()
+        let drawerSlot = PaneSlotID()
+        let splitTree = SplitTree(root: .split(.init(
+            direction: .horizontal,
+            ratio: 0.5,
+            left: .split(.init(direction: .vertical, ratio: 0.5, left: .leaf(leftFocused), right: .leaf(leftHiddenTab))),
+            right: .split(.init(direction: .vertical, ratio: 0.5, left: .leaf(rightUnfocused), right: .leaf(drawerSlot)))
+        )))
+        var worktree = WorktreeEntry(path: "/repo/vis", branch: "vis", state: .running, splitTree: splitTree)
+        var chatAgent = ManagedAgent(name: "Agent", provider: .codex, parent: nil)
+        chatAgent.paneSlotID = leftFocused
+        chatAgent.providerSessionID = "thread-vis"
+        worktree.agents = [chatAgent]
+        for slot in splitTree.allLeaves {
+            worktree.paneSessions[slot] = PaneSessionID()
+        }
+        let leftGroup = WorkspaceLayout<PaneSlotID>.Group(sessions: [leftFocused, leftHiddenTab], selected: leftFocused)
+        let rightGroup = WorkspaceLayout<PaneSlotID>.Group(sessions: [rightUnfocused], selected: rightUnfocused)
+        var layout = WorkspaceLayout(
+            root: .split(vertical: false, ratio: 0.5, first: .group(leftGroup.id), second: .group(rightGroup.id)),
+            groups: [leftGroup, rightGroup]
+        )
+        layout.addTerminal(drawerSlot)
+        _ = layout.hideDrawer()
+        worktree.workspaceLayout = layout
+        worktree.focusedPaneSlotID = leftFocused
+
+        // Both focused and unfocused visible splits are included; hidden tab and closed drawer excluded.
+        #expect(worktree.visibleTerminalSlots == [leftFocused, rightUnfocused])
+
+        // Zooming leftFocused hides the unfocused sibling split.
+        worktree.splitTree = worktree.splitTree.withZoom(leftFocused)
+        #expect(worktree.visibleTerminalSlots == [leftFocused])
+        worktree.splitTree = worktree.splitTree.withZoom(nil)
+
+        // Switching leftFocused to Chat excludes leftFocused while keeping the unfocused terminal split visible.
+        WorkspaceChatSwitch.setView(chat: true, slot: leftFocused, in: &worktree)
+        #expect(worktree.visibleTerminalSlots == [rightUnfocused])
+
+        // 2. Minimized and occluded NSWindows suppress SurfaceNSView visibility;
+        //    deminiaturize/expose restores it, and display ID syncs on window attach.
+        final class FakeVisibilityWindow: NSWindow {
+            var fakeVisible = true
+            var fakeMiniaturized = false
+            var fakeOccluded = false
+            override var isVisible: Bool { fakeVisible }
+            override var isMiniaturized: Bool { fakeMiniaturized }
+            override var occlusionState: NSWindow.OcclusionState { fakeOccluded ? [] : [.visible] }
+        }
+        let window = FakeVisibilityWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let harness = SurfaceHandleTestHarness(surface: fakeSurface())
+        let slot = PaneSlotID()
+        let handle = try #require(SurfaceHandle(
+            terminalID: slot,
+            app: fakeApp(),
+            worktreePath: "/repo/vis",
+            socketPath: "/tmp/graftty-test.sock",
+            surfaceFactory: harness.factory
+        ))
+        let surfaceView = try #require(handle.view as? SurfaceNSView)
+        var reportedDisplayIDs: [UInt32] = []
+        surfaceView.surfaceOperations.setDisplayID = { _, id in reportedDisplayIDs.append(id) }
+        surfaceView.surfaceOperations.setContentScale = { _, _, _ in }
+        surfaceView.surfaceOperations.setFocus = { _, _ in }
+        surfaceView.surfaceOperations.setSize = { _, _, _ in }
+        surfaceView.surfaceOperations.size = { _ in
+            ghostty_surface_size_s(columns: 80, rows: 24, width_px: 800, height_px: 600, cell_width_px: 10, cell_height_px: 25)
+        }
+        surfaceView.surfaceOperations.refresh = { _ in }
+
+        window.contentView = surfaceView
+        handle.setVisible(true)
+        #expect(handle.isVisible == true)
+        #expect(!reportedDisplayIDs.isEmpty)
+
+        // Minimize suppresses rendering immediately.
+        window.fakeMiniaturized = true
+        NotificationCenter.default.post(name: NSWindow.didMiniaturizeNotification, object: window)
+        #expect(handle.isVisible == false)
+        #expect(harness.setOcclusionCalls.last == false)
+
+        // Deminiaturize restores rendering promptly.
+        window.fakeMiniaturized = false
+        NotificationCenter.default.post(name: NSWindow.didDeminiaturizeNotification, object: window)
+        #expect(handle.isVisible == true)
+        #expect(harness.setOcclusionCalls.last == true)
+
+        // Occlusion suppresses rendering; detachment also suppresses rendering.
+        window.fakeOccluded = true
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        #expect(handle.isVisible == false)
+        window.fakeOccluded = false
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        #expect(handle.isVisible == true)
+        window.contentView = nil
+        #expect(handle.isVisible == false)
     }
 }

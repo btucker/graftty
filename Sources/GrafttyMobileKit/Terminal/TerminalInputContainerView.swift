@@ -205,16 +205,19 @@ public final class TerminalInputContainerView: UIView,
                 storedCommittedSoftwareInput = .init(
                     insertText: { [weak self] text in
                         self?.cancelPendingApplicationScroll()
+                        self?.terminalView.surface?.noteUserInput()
                         newValue.insertText(text)
                     },
                     insertControlByte: newValue.insertControlByte.map { insert in
                         { [weak self] byte in
                             self?.cancelPendingApplicationScroll()
+                            self?.terminalView.surface?.noteUserInput()
                             insert(byte)
                         }
                     },
                     deleteBackward: { [weak self] in
                         self?.cancelPendingApplicationScroll()
+                        self?.terminalView.surface?.noteUserInput()
                         newValue.deleteBackward()
                     }
                 )
