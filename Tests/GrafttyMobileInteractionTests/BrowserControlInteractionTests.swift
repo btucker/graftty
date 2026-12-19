@@ -830,7 +830,7 @@ final class WorktreeDeleteInteractionTests: XCTestCase {
         start.press(forDuration: 0.05, thenDragTo: end)
     }
 
-    /// @spec IOS-13.46: When the user swipes left on a waiting mobile worktree row and taps Clear, the application shall dismiss its current attention without opening, deleting, or unpinning the worktree.
+    /// @spec IOS-13.50: When the user swipes left on a waiting mobile worktree row and taps Clear, the application shall dismiss its current attention without opening, deleting, or unpinning the worktree.
     func testClearAttentionKeepsPinnedTile() {
         if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
         defer { XCUIDevice.shared.orientation = .portrait }

@@ -3282,9 +3282,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.22** While a mobile worktree row shows a status line, the application shall place it directly under the name, with no padding between them.
 
-**IOS-13.23** While iPhone Projects has questions or unread updates, the application shall show one Needs you section with a combined count and keep updates accessible from that section.
+**IOS-13.23** While iPhone Home has live decisions or unread updates, the application shall group live decisions under each project card in Ready to decide and Needs terminal tiers, fold updates into that project's footer, and keep updates accessible and clearable from the footer.
 
-**IOS-13.24** While agents are working across projects on iPhone, the application shall list them in a Working section above All projects, including agents in pinned worktrees and multiple working agents in one worktree.
+**IOS-13.24** While agents are working across projects on iPhone, the application shall list them in a dedicated Working tab rather than above projects, including agents in pinned worktrees and multiple working agents in one worktree.
 
 **IOS-13.25** While the iPhone picker displays pinned agents, the application shall use wider tiles with four across at typical phone widths and at most five across on wider layouts.
 
@@ -3324,7 +3324,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.45** While a Blocked row shows a wait and a distinct check result at the default text size without extra controls, the application shall fit it in 72 points on both iPad and iPhone.
 
-**IOS-13.46** When the user swipes left on a waiting mobile worktree row and taps Clear, the application shall dismiss its current attention without opening, deleting, or unpinning the worktree.
+**IOS-13.46** While the mobile Home hub classifies waiting worktrees, the application shall separate structured or preview-referenced stopped-turn decisions into Ready to decide, place open-ended and harness prompts in Needs terminal, fold asks older than six hours into Older, and exclude non-blocking notices from the live decision count.
+
+**IOS-13.47** While the mobile Home hub lists projects, the application shall preserve pinned project order, cap each project to three live decisions in All mode while prioritizing Ready to decide and pinned worktrees, and filter to matching projects and uncapped matching items when Quick, Preview, or Terminal is selected.
+
+**IOS-13.48** When the user snoozes a mobile Home decision, the application shall persist the snooze across reloads until its deadline and shall immediately unsnooze the worktree if a newer question occurrence arrives.
+
+**IOS-13.49** When a compact iPhone terminal is opened directly from Home, navigating back shall return to Home rather than to that project's worktree list.
+
+**IOS-13.50** When the user swipes left on a waiting mobile worktree row and taps Clear, the application shall dismiss its current attention without opening, deleting, or unpinning the worktree.
 
 ## IPAD — iPad Layout
 
