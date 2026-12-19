@@ -3234,9 +3234,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### IOS-13.x
 
-**IOS-13.1** While a worktree list shows a project, the application shall show its pinned agents as tiles, then group its temporary worktrees into Needs you, Working, and Recent, in that order, with Needs you holding rows that ask a question, carry a notification, or finished a turn the user has not opened, newest first.
+**IOS-13.1** While a worktree list shows a project, the application shall show pinned tiles above Needs you, Working, and Recent, with Needs you listing questions and notifications newest first.
 
-**IOS-13.2** While a pinned worktree waits for the user, the application shall keep its tile in its pinned place in that project's list rather than also listing it under Needs you.
+**IOS-13.2** While a pinned worktree needs attention on Mac or mobile, the application shall keep its tile in place and also list it in Needs you until attention clears.
 
 **IOS-13.3** While a pinned worktree has a working agent, the application shall keep it in Pinned, so Working holds only temporary worktrees.
 

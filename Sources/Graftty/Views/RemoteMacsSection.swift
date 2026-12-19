@@ -351,7 +351,7 @@ struct RemoteMacsSection: View {
         var onHover: (@MainActor (Bool) -> Void)? = nil
         var onExit: (@MainActor () -> Void)? = nil
         let onDrop: @MainActor (WorktreeRowDrop, Bool) -> Bool
-        /// Live hover and drop when a pinned worktree is dragged over this temporary row.
+        /// Live hover and drop when a pinned worktree is dragged over this list row.
         var onUnpinHover: (@MainActor (Bool) -> Void)? = nil
         var onUnpinExit: (@MainActor () -> Void)? = nil
         var onUnpinDrop: (@MainActor (WorktreeRowDrop) -> Bool)? = nil
@@ -613,9 +613,10 @@ struct RemoteMacsSection: View {
         let openRow = {
             if let singleRow { singleRow.onOpen() } else { onSelectRemoteWorktree(remoteMac, worktree.path) }
         }
-        let dragPayload: RemoteWorktreeDragPayload? = canDrag(worktree, on: remoteMac)
-            ? .init(identity: identity, path: worktree.path) : nil
         let isPinnedRow = worktree.isMainCheckout || worktree.sidebar?.isPinned == true
+        let isPinnedCard = isPinnedRow && singleRow?.onUnpinDrop != nil
+        let dragPayload: RemoteWorktreeDragPayload? = !isPinnedCard && canDrag(worktree, on: remoteMac)
+            ? .init(identity: identity, path: worktree.path) : nil
         let dragInfo = singleRow?.projectID.map {
             ActiveWorktreeDrag.Info(projectID: $0, rowID: singleRow?.rowID ?? MergedWorktreeList.identity(worktree), isPinned: isPinnedRow)
         }

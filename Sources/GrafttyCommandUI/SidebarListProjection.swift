@@ -98,7 +98,7 @@ public final class SidebarListProjection {
             parts = (projects.flatMap(\.pinned), projects.flatMap(\.temporary))
         }
         let sections = WorktreeActivitySections.make(pinned: parts.pinned, temporary: parts.temporary,
-            context: { context(for: placementRow($0)) }, holding: hold, pullsWaitingPins: projectID == nil)
+            context: { context(for: placementRow($0)) }, holding: hold)
         activity[projectID] = (hold, sections)
         return sections
     }
@@ -107,7 +107,7 @@ public final class SidebarListProjection {
     /// status (`question` or `notification`). Rows without unseen stops, unread
     /// notices, worktree attention, or pane attention cannot wait for the user,
     /// so `waiting` skips building their `SidebarWorktreeContext` (PERF-1.86).
-    static func canWaitForUser(_ row: WorktreePanes) -> Bool {
+    nonisolated static func canWaitForUser(_ row: WorktreePanes) -> Bool {
         if row.sidebar?.unseenAgentStop != nil { return true }
         if let notices = row.sidebar?.unreadAgentNotices, !notices.isEmpty { return true }
         if row.attention != nil { return true }
@@ -115,7 +115,7 @@ public final class SidebarListProjection {
         return false
     }
 
-    private static func hasLeafAttention(_ node: PaneLayoutNode) -> Bool {
+    private nonisolated static func hasLeafAttention(_ node: PaneLayoutNode) -> Bool {
         switch node {
         case let .leaf(_, _, attentionText, _, _, _):
             return attentionText != nil
