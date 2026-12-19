@@ -157,10 +157,22 @@ index a09ffc4b55216ca4805e887fd36658d0e273fc70..4d6908f8b65bfec2755dd5dac2d7bdd9
      /// to the pty and the renderer.
      export fn ghostty_surface_set_size(surface: *Surface, w: u32, h: u32) void {
 diff --git a/src/renderer/DisplayLink.zig b/src/renderer/DisplayLink.zig
-index a8da31899bace516d2d97eea6c56cf0fe30108c2..49fb13f4a537e48ef463fd13d40e6c1c8740cc1a 100644
+index a8da31899bace516d2d97eea6c56cf0fe30108c2..4bda103b83498a79c972e43a3baba955c9a20778 100644
 --- a/src/renderer/DisplayLink.zig
 +++ b/src/renderer/DisplayLink.zig
-@@ -92,11 +92,28 @@ const Requested = packed struct(u64) {
+@@ -62,6 +62,11 @@ requested: std.atomic.Value(Requested) = .init(.{}),
+ /// `close` to know whether a queued sync still needs this struct.
+ sync_queued: std.atomic.Value(bool) = .init(false),
+ 
++/// Cached nominal refresh period in microseconds (0 when unknown), updated
++/// on creation and whenever the bound display changes so the render thread
++/// avoids calling into CoreVideo on every output wakeup.
++cached_refresh_period_us: std.atomic.Value(i64) = .init(0),
++
+ /// The state the owner wants the link in. This is a single 64-bit
+ /// value so that it can be read and written atomically as a whole.
+ const Requested = packed struct(u64) {
+@@ -92,11 +97,28 @@ const Requested = packed struct(u64) {
  /// without vsync and try again later.
  pub fn create(
      alloc: Allocator,
@@ -190,29 +202,42 @@ index a8da31899bace516d2d97eea6c56cf0fe30108c2..49fb13f4a537e48ef463fd13d40e6c1c
      errdefer link.release();
      try link.setOutputCallback(Userdata, callbackFn, userdata);
  
-@@ -105,6 +122,8 @@ pub fn create(
+@@ -105,6 +127,9 @@ pub fn create(
      self.* = .{
          .alloc = alloc,
          .link = link,
 +        .display = created.display,
 +        .requested = .init(.{ .display = created.display }),
++        .cached_refresh_period_us = .init(link.nominalRefreshPeriodUs() orelse 0),
      };
  
      return self;
-@@ -156,6 +175,11 @@ pub fn isRunning(self: *DisplayLink) bool {
+@@ -156,6 +181,12 @@ pub fn isRunning(self: *DisplayLink) bool {
      return self.link.isRunning();
  }
  
-+/// Returns the link's nominal refresh period in microseconds, if known.
-+pub fn refreshPeriodUs(self: *DisplayLink) ?i64 {
-+    return self.link.nominalRefreshPeriodUs();
++/// Returns the link's cached nominal refresh period in microseconds, if known.
++pub fn refreshPeriodUs(self: *const DisplayLink) ?i64 {
++    const period = self.cached_refresh_period_us.load(.monotonic);
++    return if (period > 0) period else null;
 +}
 +
  /// Request that the link run, or stop running. Never blocks.
  ///
  /// The change is applied shortly after on the main thread. Until then
+@@ -236,6 +267,10 @@ fn sync(self: *DisplayLink) void {
+         self.link.setCurrentCGDisplay(requested.display) catch |err| {
+             log.warn("error setting display link display id err={}", .{err});
+         };
++        self.cached_refresh_period_us.store(
++            self.link.nominalRefreshPeriodUs() orelse 0,
++            .monotonic,
++        );
+     }
+ 
+     const running = self.link.isRunning();
 diff --git a/src/renderer/Thread.zig b/src/renderer/Thread.zig
-index ed9131baf85fb63748ac21dc2661899be9a93044..920b22ca8cb76cb1b1458a972199992436d9e8d6 100644
+index ed9131baf85fb63748ac21dc2661899be9a93044..18772b503e74d18cb441e668ef2c3e4c74885297 100644
 --- a/src/renderer/Thread.zig
 +++ b/src/renderer/Thread.zig
 @@ -22,6 +22,25 @@ const CURSOR_BLINK_INTERVAL = 600;
@@ -428,10 +453,17 @@ index ed9131baf85fb63748ac21dc2661899be9a93044..920b22ca8cb76cb1b1458a9721999924
  }
  
  fn changeConfig(self: *Thread, config: *const DerivedConfig) !void {
-@@ -502,6 +569,47 @@ fn drawFrame(self: *Thread, now: bool) void {
-         log.warn("error drawing err={}", .{err});
- }
+@@ -498,8 +565,51 @@ fn drawFrame(self: *Thread, now: bool) void {
+     // when we're forced to via `now`.
+     if (!now and self.renderer.hasVsync()) return;
  
+-    self.renderer.drawFrame(false) catch |err|
++    self.renderer.drawFrame(false) catch |err| {
+         log.warn("error drawing err={}", .{err});
++        self.renderer.syncDisplayLinkNow();
++    };
++}
++
 +fn nowMicros() i64 {
 +    const ts: std.Io.Timestamp = .now(global.io(), .awake);
 +    return @intCast(@divTrunc(ts.nanoseconds, std.time.ns_per_us));
@@ -471,12 +503,10 @@ index ed9131baf85fb63748ac21dc2661899be9a93044..920b22ca8cb76cb1b1458a9721999924
 +        self,
 +        coalesceTimerCallback,
 +    );
-+}
-+
+ }
+ 
  fn wakeupCallback(
-     self_: ?*Thread,
-     _: *xev.Loop,
-@@ -517,32 +625,60 @@ fn wakeupCallback(
+@@ -517,32 +627,65 @@ fn wakeupCallback(
  
      // When we wake up, we check the mailbox. Mailbox producers should
      // wake up our thread after publishing.
@@ -541,7 +571,12 @@ index ed9131baf85fb63748ac21dc2661899be9a93044..920b22ca8cb76cb1b1458a9721999924
 +    const leading_edge = elapsed_us >= leading_threshold_us;
 +
 +    if (urgent_flag or host_waiting or mailbox_immediate or interactive or leading_edge) {
-+        const draw_immediately = urgent_flag or mailbox_immediate or interactive or leading_edge or !has_vsync;
++        // Non-interactive leading-edge output with an active display link
++        // updates frame data immediately and lets the vsync tick present it
++        // (matching uncoalesced Ghostty and avoiding off-vsync draws + wasted
++        // display-link start/stop cycles at low output rates). Interactive
++        // echoes, host mutations, and non-vsync fallbacks still draw now.
++        const draw_immediately = urgent_flag or mailbox_immediate or interactive or !has_vsync;
 +        t.performRender(draw_immediately);
 +        return .rearm;
 +    }
@@ -557,7 +592,7 @@ index ed9131baf85fb63748ac21dc2661899be9a93044..920b22ca8cb76cb1b1458a9721999924
  
      return .rearm;
  }
-@@ -558,69 +694,119 @@ fn drawNowCallback(
+@@ -558,69 +701,120 @@ fn drawNowCallback(
          return .rearm;
      };
  
@@ -650,6 +685,7 @@ index ed9131baf85fb63748ac21dc2661899be9a93044..920b22ca8cb76cb1b1458a9721999924
 +    const updated = self.renderer.updateFrame(
 +        self.state,
 +        self.flags.cursor_blink_visible,
++        !draw_immediately,
 +    ) catch |err| blk: {
          log.warn("error rendering err={}", .{err});
 -    t.frame_update_completed.store(update_request, .seq_cst);
@@ -702,7 +738,7 @@ index ed9131baf85fb63748ac21dc2661899be9a93044..920b22ca8cb76cb1b1458a9721999924
      return .disarm;
  }
  
-@@ -743,7 +929,7 @@ fn cursorTimerCallback(
+@@ -743,7 +937,7 @@ fn cursorTimerCallback(
      // A cursor that doesn't blink looks the same in both phases, so waking
      // the renderer would only redraw an identical frame.
      t.flags.cursor_blink_visible = !t.flags.cursor_blink_visible;
@@ -712,7 +748,7 @@ index ed9131baf85fb63748ac21dc2661899be9a93044..920b22ca8cb76cb1b1458a9721999924
      t.cursor_h.run(
          &t.loop,
 diff --git a/src/renderer/generic.zig b/src/renderer/generic.zig
-index 8b44ba1afa3cc68ad56b7fa84e1e9d4e822a9223..c173cb3bce599a5fdc696c78f3b7c202db9eeee1 100644
+index 8b44ba1afa3cc68ad56b7fa84e1e9d4e822a9223..84c42d58226a3b24483057488d770a70ce5024f0 100644
 --- a/src/renderer/generic.zig
 +++ b/src/renderer/generic.zig
 @@ -185,6 +185,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
@@ -727,7 +763,7 @@ index 8b44ba1afa3cc68ad56b7fa84e1e9d4e822a9223..c173cb3bce599a5fdc696c78f3b7c202
          /// The current GPU uniform values.
          uniforms: shaderpkg.Uniforms,
  
-@@ -1189,6 +1194,30 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -1189,6 +1194,36 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
              return display_link.isRunning();
          }
  
@@ -755,10 +791,16 @@ index 8b44ba1afa3cc68ad56b7fa84e1e9d4e822a9223..c173cb3bce599a5fdc696c78f3b7c202
 +            self.pending_update = false;
 +        }
 +
++        /// Re-sync the display link state with the current renderer flags.
++        /// Must be called on the render thread.
++        pub fn syncDisplayLinkNow(self: *Self) void {
++            self.syncDisplayLink(null, null);
++        }
++
          /// Callback when the focus changes for the terminal this is rendering.
          ///
          /// Must be called on the render thread.
-@@ -1277,11 +1306,13 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -1277,11 +1312,13 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
          ) void {
              if (comptime DisplayLink == void) return;
  
@@ -772,7 +814,7 @@ index 8b44ba1afa3cc68ad56b7fa84e1e9d4e822a9223..c173cb3bce599a5fdc696c78f3b7c202
                      xev.Async,
                      &displayLinkCallback,
                      callback,
-@@ -1294,18 +1325,23 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -1294,18 +1331,23 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                  };
  
                  self.display_link = result;
@@ -798,23 +840,28 @@ index 8b44ba1afa3cc68ad56b7fa84e1e9d4e822a9223..c173cb3bce599a5fdc696c78f3b7c202
                      self.animationWake() != null);
  
              display_link.setRunning(should_run);
-@@ -1367,12 +1403,13 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -1367,12 +1409,18 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
              };
          }
  
 -        /// Update the frame data.
 +        /// Update the frame data. Returns false if rendering was skipped
 +        /// because synchronized output (DEC mode 2026) is active.
++        ///
++        /// Pass `sync_display_link = false` when the caller will draw
++        /// immediately on the render thread, avoiding a redundant display-link
++        /// start/stop cycle when no animation is active.
          pub fn updateFrame(
              self: *Self,
              state: *renderer.State,
              cursor_blink_visible: bool,
 -        ) Allocator.Error!void {
++            sync_display_link: bool,
 +        ) Allocator.Error!bool {
              // CoreText shaping accumulates objects for deferred release over
              // the course of a frame. Always flush those objects, including
              // when rebuilding the frame fails due to memory pressure.
-@@ -1423,7 +1460,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -1423,7 +1471,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                  // If we're in a synchronized output state, we pause all rendering.
                  if (state.terminal.modes.get(.synchronized_output)) {
                      log.debug("synchronized output started, skipping render", .{});
@@ -823,10 +870,16 @@ index 8b44ba1afa3cc68ad56b7fa84e1e9d4e822a9223..c173cb3bce599a5fdc696c78f3b7c202
                  }
  
                  // If scroll-to-bottom on output is enabled, check if the final line
-@@ -1707,6 +1744,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+@@ -1705,8 +1753,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+                 self.updateCustomShaderUniformsFromState();
+             }
  
-             // Start the display link now that the rebuilt frame is ready.
-             self.syncDisplayLink(null, null);
+-            // Start the display link now that the rebuilt frame is ready.
+-            self.syncDisplayLink(null, null);
++            if (sync_display_link or self.animationWake() != null) {
++                // Start the display link now that the rebuilt frame is ready.
++                self.syncDisplayLink(null, null);
++            }
 +            return true;
          }
  
