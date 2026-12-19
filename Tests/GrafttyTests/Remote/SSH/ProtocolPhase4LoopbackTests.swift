@@ -609,51 +609,7 @@ struct ProtocolPhase4LoopbackTests {
         // Spy wrapper around the relay's upstream WebSocketClient to capture the exact
         // compressed PagedTerminalBinary wire bytes emitted by upstreamServer and prove
         // Mac A forwards those exact opaque bytes without inflating or re-encoding.
-        final class WireSpyClient: WebSocketClient, @unchecked Sendable {
-            private let base: TerminalSessionClient
-            private let lock = NSLock()
-            private var _capturedRawWires: [Data] = []
-            var capturedRawWires: [Data] { lock.withLock { _capturedRawWires } }
-
-            init(base: TerminalSessionClient) { self.base = base }
-            var supportsWebControlTextFrames: Bool { base.supportsWebControlTextFrames }
-            var supportsPagedHistory: Bool { base.supportsPagedHistory }
-            var supportsPipelinedPaging: Bool { base.supportsPipelinedPaging }
-            var didBundleHello: Bool { base.didBundleHello }
-            func send(_ frame: WebSocketFrame) async throws { try await base.send(frame) }
-            func receive() async throws -> WebSocketFrame {
-                let frame = try await base.receive()
-                if case .rawPaged(let raw) = frame {
-                    lock.withLock { _capturedRawWires.append(raw.wire) }
-                }
-                return frame
-            }
-            func close() { base.close() }
-            func resize(cols: Int, rows: Int) async { await base.resize(cols: cols, rows: rows) }
-            func sendHello(clientID: DisplayClientID, kind: DisplayClientKind, role: DisplayClientRole, visible: Bool, cols: Int, rows: Int) async {
-                await base.sendHello(clientID: clientID, kind: kind, role: role, visible: visible, cols: cols, rows: rows)
-            }
-            func takeControl(clientID: DisplayClientID, kind: DisplayClientKind, cols: Int, rows: Int) async {
-                await base.takeControl(clientID: clientID, kind: kind, cols: cols, rows: rows)
-            }
-            func ownerResize(clientID: DisplayClientID, epoch: UInt64, cols: Int, rows: Int) async {
-                await base.ownerResize(clientID: clientID, epoch: epoch, cols: cols, rows: rows)
-            }
-            func sendVisibility(_ visibility: TerminalVisibility) async { await base.sendVisibility(visibility) }
-            func sendPause() async { await base.sendPause() }
-            func sendResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async {
-                await base.sendResume(incarnation: incarnation, mutationEpoch: mutationEpoch, lastSeq: lastSeq)
-            }
-        }
-        final class SpyBox: @unchecked Sendable {
-            private let lock = NSLock()
-            private var _spy: WireSpyClient?
-            var spy: WireSpyClient? {
-                get { lock.withLock { _spy } }
-                set { lock.withLock { _spy = newValue } }
-            }
-        }
-        let spyBox = SpyBox()
+        let spyBox = SpyBox<ForwardingWebSocketSpy>()
 
         // Relay host (Mac A) using passThroughBinaryPaging: true -> RelayedPagedTerminalStream
         let relayServer = DirectSSHHostServer(
@@ -667,8 +623,8 @@ struct ProtocolPhase4LoopbackTests {
                     initialGrid: grid,
                     passThroughBinaryPaging: true
                 )
-                let spy = WireSpyClient(base: downstreamClient)
-                spyBox.spy = spy
+                let spy = ForwardingWebSocketSpy(base: downstreamClient)
+                spyBox.value = spy
                 return try RelayedPagedTerminalStream(client: spy)
             },
             panesStateSubscribe: { _ in .init {} },
@@ -704,7 +660,7 @@ struct ProtocolPhase4LoopbackTests {
                     forwardedWire = raw.wire
                 }
             }
-            let upstreamWire = try #require(spyBox.spy?.capturedRawWires.first)
+            let upstreamWire = try #require(spyBox.value?.capturedRawWires.first)
             // Exact byte-for-byte identity with upstreamServer's compressed wire bytes proves
             // zero decode/re-encode occurred through Mac A!
             #expect(forwardedWire == upstreamWire)
@@ -800,6 +756,331 @@ struct ProtocolPhase4LoopbackTests {
         }
         await cleanup()
     }
+
+    @Test("""
+    @spec REMOTE-36.35: When a peer sends an in-channel resume cursor behind the host's last sent sequence on an open terminal channel, the host shall clamp replay to the last sent sequence so in-flight bytes are not duplicated, and if the cursor exceeds the last sent sequence, the host shall request a fresh checkpoint or close a non-paged channel.
+    """, .timeLimit(.minutes(1)))
+    func inChannelResumeClampsLaggingCursorAndRejectsAheadCursor() async throws {
+        await TerminalWarmSessionStore.shared.evictAll()
+        let fx = try makeFixtureKeys()
+        let stream = ScriptablePagedStream()
+        let server = DirectSSHHostServer(
+            hostKey: fx.hostKey,
+            trustedPeerStore: fx.store,
+            streamFactory: { _, _ in DummyByteStream() },
+            pagedFactory: { _, _ in stream },
+            panesStateSubscribe: { _ in .init {} },
+            paneControlMutator: { _ in .ok },
+            displayOwnershipStore: .init()
+        )
+        let client = DirectSSHHostConnection(clientKey: fx.clientKey, expectedHostFingerprint: fx.hostFP)
+        let cleanup = {
+            await client.close()
+            await server.close()
+            await TerminalWarmSessionStore.shared.evictAll()
+            try? FileManager.default.removeItem(at: fx.tempDir)
+        }
+        do {
+            let port = try await server.start(host: "127.0.0.1", port: 0)
+            try await client.connect(host: "127.0.0.1", port: port)
+
+            let hello = TerminalAttachHello(
+                clientID: DisplayClientID("relay-same-channel"),
+                kind: .mac,
+                role: .interactive,
+                visible: true,
+                cols: 80,
+                rows: 24
+            )
+            let channel = try await client.openTerminalSession(sessionName: "s-clamp", preferPaged: true, hello: hello)
+            let ready = Data([0x47, 0x54, 0x53, 0x4E, 0x01, 0x00, 0x00, 0x00])
+            stream.yield(.checkpoint(.init(
+                incarnation: 91, id: 1, cols: 80, rows: 24,
+                ready: ready, hasPrimaryHistory: false, hasAlternateHistory: false
+            )))
+            let deliveredBeforePause = Data("FIRST-".utf8)
+            let inFlightBeforePause = Data("INFLIGHT-".utf8)
+            let totalBeforePause = deliveredBeforePause + inFlightBeforePause
+            // Flush immediately with sync-output-end marker so host writes all bytes before pause.
+            let flushMarker = Data("\u{1b}[?2026l".utf8)
+            stream.yield(.output(totalBeforePause + flushMarker))
+
+            var incarnation: UInt64 = 0
+            var mutationEpoch: UInt64 = 0
+            var receivedBeforePause = Data()
+            while receivedBeforePause.count < (totalBeforePause + flushMarker).count || incarnation == 0 {
+                let frame = try await channel.receive()
+                switch frame {
+                case .text(let text):
+                    if case .streamSync(let inc, let epoch, _) = try? WebControlEnvelope.parse(Data(text.utf8)) {
+                        incarnation = inc
+                        mutationEpoch = epoch
+                    }
+                case .binary(let data):
+                    receivedBeforePause.append(data)
+                default:
+                    break
+                }
+            }
+            let lastSentSeq = UInt64(receivedBeforePause.count)
+            let laggingCursorSeq = UInt64(deliveredBeforePause.count)
+            #expect(laggingCursorSeq < lastSentSeq)
+
+            // 1. Pause, emit new output while paused, then send a lagging in-channel resume cursor
+            // (modeling a relay whose parked hub had not yet drained in-flight bytes from upstream).
+            await channel.sendPause()
+            try await Task.sleep(for: .milliseconds(50))
+            let missedWhilePaused = Data("POST-PAUSE".utf8)
+            stream.yield(.output(missedWhilePaused))
+            try await Task.sleep(for: .milliseconds(50))
+            await channel.sendResume(incarnation: incarnation, mutationEpoch: mutationEpoch, lastSeq: laggingCursorSeq)
+
+            var sawAck = false
+            var resumedBytes = Data()
+            while !sawAck || resumedBytes.count < missedWhilePaused.count {
+                let frame = try await channel.receive()
+                switch frame {
+                case .text(let text):
+                    if case .resumeAck(let inc, let epoch, let fromSeq, let currentSeq) = try? WebControlEnvelope.parse(Data(text.utf8)) {
+                        #expect(inc == incarnation && epoch == mutationEpoch)
+                        #expect(fromSeq == lastSentSeq)
+                        #expect(currentSeq == lastSentSeq + UInt64(missedWhilePaused.count))
+                        sawAck = true
+                    }
+                case .binary(let data):
+                    resumedBytes.append(data)
+                case .paged(.checkpoint):
+                    Issue.record("Lagging in-channel resume must clamp to lastSentCursor rather than sending a checkpoint")
+                default:
+                    break
+                }
+            }
+            #expect(resumedBytes == missedWhilePaused)
+
+            // 2. Ahead/drifted cursor (> lastSentCursor.lastSeq) must NOT silently skip bytes;
+            // the host must request a fresh checkpoint instead.
+            let currentLastSent = lastSentSeq + UInt64(missedWhilePaused.count)
+            await channel.sendPause()
+            try await Task.sleep(for: .milliseconds(100))
+            stream.yield(.output(Data("NEVER-SKIP-THESE-BYTES".utf8)))
+            try await Task.sleep(for: .milliseconds(50))
+            await channel.sendResume(incarnation: incarnation, mutationEpoch: mutationEpoch, lastSeq: currentLastSent + 5)
+
+            for _ in 0..<100 where stream.checkpointRequestCount == 0 {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(stream.checkpointRequestCount == 1)
+            channel.close()
+
+            // 3. On a non-paged channel, an ahead/drifted in-channel resume cursor closes the channel cleanly.
+            let nonPaged = try await client.openTerminalSession(sessionName: "s-clamp-nonpaged", preferPaged: false, hello: hello)
+            await nonPaged.sendPause()
+            try await Task.sleep(for: .milliseconds(50))
+            await nonPaged.sendResume(incarnation: 1, mutationEpoch: 0, lastSeq: 999)
+            await #expect(throws: (any Error).self) {
+                while true {
+                    _ = try await nonPaged.receive()
+                }
+            }
+            nonPaged.close()
+        } catch {
+            await cleanup()
+            throw error
+        }
+        await cleanup()
+    }
+
+    @Test("""
+    @spec REMOTE-36.36: When an upstream host sends streamSync after advancing its mutation epoch ahead of a Mac relay, the relay shall adopt the upstream stream cursor and propagate streamSync downstream so subsequent fast-resumes remain aligned.
+    """, .timeLimit(.minutes(1)))
+    func relayAdoptsUpstreamStreamSyncMutationEpochForFastResume() async throws {
+        await TerminalWarmSessionStore.shared.evictAll()
+        let fx = try makeFixtureKeys()
+        let upstreamStream = ScriptablePagedStream()
+        let upstreamServer = DirectSSHHostServer(
+            hostKey: fx.hostKey,
+            trustedPeerStore: fx.store,
+            streamFactory: { _, _ in DummyByteStream() },
+            pagedFactory: { _, _ in upstreamStream },
+            panesStateSubscribe: { _ in .init {} },
+            paneControlMutator: { _ in .ok },
+            displayOwnershipStore: .init()
+        )
+        let relayUpstreamConn = DirectSSHHostConnection(clientKey: fx.clientKey, expectedHostFingerprint: fx.hostFP)
+        let pauseSpyBox = SpyBox<ForwardingWebSocketSpy>()
+        let relayServer = DirectSSHHostServer(
+            hostKey: fx.hostKey,
+            trustedPeerStore: fx.store,
+            streamFactory: { _, _ in DummyByteStream() },
+            pagedFactory: { name, grid in
+                let upstreamClient = try await relayUpstreamConn.openTerminalSession(
+                    sessionName: name,
+                    preferPaged: true,
+                    initialGrid: grid,
+                    passThroughBinaryPaging: true
+                )
+                let spy = ForwardingWebSocketSpy(base: upstreamClient)
+                pauseSpyBox.value = spy
+                return try RelayedPagedTerminalStream(
+                    client: spy,
+                    initialGrid: grid ?? .daemonFallback
+                )
+            },
+            validateWarmTarget: { _ in },
+            panesStateSubscribe: { _ in .init {} },
+            paneControlMutator: { _ in .ok },
+            displayOwnershipStore: .init()
+        )
+        let downstreamConn = DirectSSHHostConnection(clientKey: fx.clientKey, expectedHostFingerprint: fx.hostFP)
+        let cleanup = {
+            await downstreamConn.close()
+            await relayServer.close()
+            await relayUpstreamConn.close()
+            await upstreamServer.close()
+            await TerminalWarmSessionStore.shared.evictAll()
+            try? FileManager.default.removeItem(at: fx.tempDir)
+        }
+        do {
+            let upstreamPort = try await upstreamServer.start(host: "127.0.0.1", port: 0)
+            try await relayUpstreamConn.connect(host: "127.0.0.1", port: upstreamPort)
+            let relayPort = try await relayServer.start(host: "127.0.0.1", port: 0)
+            try await downstreamConn.connect(host: "127.0.0.1", port: relayPort)
+
+            let hello = TerminalAttachHello(
+                clientID: DisplayClientID("ios-relayed-epoch"),
+                kind: .ios,
+                role: .interactive,
+                visible: true,
+                cols: 80,
+                rows: 24
+            )
+            let first = try await downstreamConn.openTerminalSession(sessionName: "s-relay-epoch", preferPaged: true, hello: hello)
+            let ready = Data([0x47, 0x54, 0x53, 0x4E, 0x01, 0x00, 0x00, 0x00])
+            upstreamStream.yield(.checkpoint(.init(
+                incarnation: 88, id: 1, cols: 80, rows: 24,
+                ready: ready, hasPrimaryHistory: false, hasAlternateHistory: false
+            )))
+            let chunkA = Data("ALPHA\u{1b}[?2026l".utf8)
+            upstreamStream.yield(.output(chunkA))
+
+            var cursor = TerminalResumeCursor(incarnation: 0, mutationEpoch: 0, lastSeq: 0)
+            var gotA = Data()
+            while gotA.count < chunkA.count || cursor.incarnation == 0 {
+                let frame = try await first.receive()
+                switch frame {
+                case .text(let text):
+                    if case .streamSync(let inc, let epoch, let seq) = try? WebControlEnvelope.parse(Data(text.utf8)) {
+                        cursor = TerminalResumeCursor(incarnation: inc, mutationEpoch: epoch, lastSeq: seq)
+                    }
+                case .binary(let data):
+                    gotA.append(data)
+                default:
+                    break
+                }
+            }
+            cursor = TerminalResumeCursor(
+                incarnation: cursor.incarnation,
+                mutationEpoch: cursor.mutationEpoch,
+                lastSeq: cursor.lastSeq + UInt64(gotA.count)
+            )
+            #expect(cursor.incarnation == 88)
+            #expect(cursor.mutationEpoch == 0)
+
+            // Pause downstream so relay parks its hub and pauses upstream.
+            await first.sendPause()
+            for _ in 0..<200 where (pauseSpyBox.value?.pauseCount ?? 0) == 0 {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect((pauseSpyBox.value?.pauseCount ?? 0) >= 1)
+            // Allow upstream's SSH event loop to process the forwarded .pause before yielding .grid.
+            try await Task.sleep(for: .milliseconds(100))
+            first.close()
+            for _ in 0..<100 where await TerminalWarmSessionStore.shared.parkedCount == 0 {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(await TerminalWarmSessionStore.shared.parkedCount == 1)
+
+            // Emit a grid change on upstream while paused -> upstream bumps mutationEpoch 0 -> 1 and suppresses .grid.
+            upstreamStream.yield(.grid(cols: 90, rows: 30))
+            try await Task.sleep(for: .milliseconds(100))
+
+            // Reconnect downstream with (88, 0, seq) -> relay reclaims and sends .resume(88, 0, seq) upstream
+            // -> upstream detects epoch mismatch and requests a fresh checkpoint!
+            let second = try await downstreamConn.openTerminalSession(
+                sessionName: "s-relay-epoch", preferPaged: true, hello: hello, resume: cursor
+            )
+            for _ in 0..<100 where upstreamStream.checkpointRequestCount == 0 {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(upstreamStream.checkpointRequestCount == 1)
+
+            // Upstream delivers replacement checkpoint (epoch 1 -> 2) + output B.
+            upstreamStream.yield(.checkpoint(.init(
+                incarnation: 88, id: 2, cols: 90, rows: 30,
+                ready: ready, hasPrimaryHistory: false, hasAlternateHistory: false
+            )))
+            let chunkB = Data("BRAVO\u{1b}[?2026l".utf8)
+            upstreamStream.yield(.output(chunkB))
+
+            var syncedEpoch: UInt64 = 0
+            var gotB = Data()
+            while gotB.count < chunkB.count || syncedEpoch < 2 {
+                let frame = try await second.receive()
+                switch frame {
+                case .text(let text):
+                    if case .streamSync(let inc, let epoch, _) = try? WebControlEnvelope.parse(Data(text.utf8)),
+                       inc == 88 {
+                        syncedEpoch = epoch
+                    }
+                case .binary(let data):
+                    gotB.append(data)
+                default:
+                    break
+                }
+            }
+            #expect(syncedEpoch == 2)
+            let cursorAfterB = TerminalResumeCursor(incarnation: 88, mutationEpoch: syncedEpoch, lastSeq: UInt64(gotB.count))
+
+            // Second pause/resume cycle with NO grid change must hit BOTH relay and upstream delta buffers
+            // without triggering a second checkpoint on upstream!
+            await second.sendPause()
+            for _ in 0..<200 where (pauseSpyBox.value?.pauseCount ?? 0) < 2 {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect((pauseSpyBox.value?.pauseCount ?? 0) >= 2)
+            try await Task.sleep(for: .milliseconds(100))
+            second.close()
+            for _ in 0..<100 where await TerminalWarmSessionStore.shared.parkedCount == 0 {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let chunkC = Data("CHARLIE\u{1b}[?2026l".utf8)
+            upstreamStream.yield(.output(chunkC))
+            try await Task.sleep(for: .milliseconds(50))
+
+            let third = try await downstreamConn.openTerminalSession(
+                sessionName: "s-relay-epoch", preferPaged: true, hello: hello, resume: cursorAfterB
+            )
+            var gotC = Data()
+            while gotC.count < chunkC.count {
+                let frame = try await third.receive()
+                switch frame {
+                case .binary(let data):
+                    gotC.append(data)
+                case .paged(.checkpoint):
+                    Issue.record("Aligned relay fast-resume must not trigger a replacement checkpoint")
+                default:
+                    break
+                }
+            }
+            #expect(gotC == chunkC)
+            #expect(upstreamStream.checkpointRequestCount == 1)
+            third.close()
+        } catch {
+            await cleanup()
+            throw error
+        }
+        await cleanup()
+    }
 }
 
 private final class DummyByteStream: GrafttyKit.TerminalByteStream, @unchecked Sendable {
@@ -839,4 +1120,56 @@ private final class ScriptablePagedStream: PagedTerminalStream, @unchecked Senda
         lock.withLock { _checkpointRequests += 1 }
     }
     func close() async { lock.withLock { closed = true }; cont.finish() }
+}
+
+private final class SpyBox<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: Value?
+    var value: Value? {
+        get { lock.withLock { _value } }
+        set { lock.withLock { _value = newValue } }
+    }
+}
+
+private final class ForwardingWebSocketSpy: WebSocketClient, @unchecked Sendable {
+    private let base: TerminalSessionClient
+    private let lock = NSLock()
+    private var _capturedRawWires: [Data] = []
+    private var _pauseCount = 0
+
+    var capturedRawWires: [Data] { lock.withLock { _capturedRawWires } }
+    var pauseCount: Int { lock.withLock { _pauseCount } }
+
+    init(base: TerminalSessionClient) { self.base = base }
+    var supportsWebControlTextFrames: Bool { base.supportsWebControlTextFrames }
+    var supportsPagedHistory: Bool { base.supportsPagedHistory }
+    var supportsPipelinedPaging: Bool { base.supportsPipelinedPaging }
+    var didBundleHello: Bool { base.didBundleHello }
+    func send(_ frame: WebSocketFrame) async throws { try await base.send(frame) }
+    func receive() async throws -> WebSocketFrame {
+        let frame = try await base.receive()
+        if case .rawPaged(let raw) = frame {
+            lock.withLock { _capturedRawWires.append(raw.wire) }
+        }
+        return frame
+    }
+    func close() { base.close() }
+    func resize(cols: Int, rows: Int) async { await base.resize(cols: cols, rows: rows) }
+    func sendHello(clientID: DisplayClientID, kind: DisplayClientKind, role: DisplayClientRole, visible: Bool, cols: Int, rows: Int) async {
+        await base.sendHello(clientID: clientID, kind: kind, role: role, visible: visible, cols: cols, rows: rows)
+    }
+    func takeControl(clientID: DisplayClientID, kind: DisplayClientKind, cols: Int, rows: Int) async {
+        await base.takeControl(clientID: clientID, kind: kind, cols: cols, rows: rows)
+    }
+    func ownerResize(clientID: DisplayClientID, epoch: UInt64, cols: Int, rows: Int) async {
+        await base.ownerResize(clientID: clientID, epoch: epoch, cols: cols, rows: rows)
+    }
+    func sendVisibility(_ visibility: TerminalVisibility) async { await base.sendVisibility(visibility) }
+    func sendPause() async {
+        await base.sendPause()
+        lock.withLock { _pauseCount += 1 }
+    }
+    func sendResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async {
+        await base.sendResume(incarnation: incarnation, mutationEpoch: mutationEpoch, lastSeq: lastSeq)
+    }
 }

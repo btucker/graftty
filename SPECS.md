@@ -3046,6 +3046,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-7.16** When a host reports a terminal exit, mobile shall retain the status for diagnosis and prevent automatic reconnection even after a signal exit.
 
+**IOS-7.17** When a paged mobile terminal receives streamSync or resumeAck while earlier binary output is still queued behind the parser backlog, applying those pre-sync bytes shall not inflate streamSeq past the synchronized cursor, and forceReconnectNow shall reset any active binary output pump.
+
 ### IOS-8.x — Non-goals (recorded for future specs)
 
 **IOS-8.1** The v1 iOS app shall not support connecting to non-Graftty SSH/mosh hosts.
@@ -5447,6 +5449,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-36.33** When a host revokes a peer, it shall evict warm streams registered while closing that peer's transport.
 
 **REMOTE-36.34** When a peer resumes a parked terminal, the host shall require the pane or outward relay alias to remain registered.
+
+**REMOTE-36.35** When a peer sends an in-channel resume cursor behind the host's last sent sequence on an open terminal channel, the host shall clamp replay to the last sent sequence so in-flight bytes are not duplicated, and if the cursor exceeds the last sent sequence, the host shall request a fresh checkpoint or close a non-paged channel.
+
+**REMOTE-36.36** When an upstream host sends streamSync after advancing its mutation epoch ahead of a Mac relay, the relay shall adopt the upstream stream cursor and propagate streamSync downstream so subsequent fast-resumes remain aligned.
+
+**REMOTE-36.37** When RemoteTerminalSurfaceBackend closes for fast-resume while a terminal output write is executing on the surface, it shall wait for the in-flight write and include those committed bytes in the returned resume cursor so fast-resume does not replay them.
 
 ### REMOTE-37.x
 

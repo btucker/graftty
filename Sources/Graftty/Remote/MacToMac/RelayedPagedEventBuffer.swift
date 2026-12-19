@@ -99,6 +99,8 @@ final class RelayedPagedEventBuffer: @unchecked Sendable {
                 if let decoded = try? raw.decodeEvent() {
                     return decoded
                 }
+            case .streamSync:
+                continue
             }
         }
         return nil
@@ -214,6 +216,8 @@ final class RelayedPagedEventBuffer: @unchecked Sendable {
             }
         case .rawBinary(let raw):
             return raw.wire.count
+        case .streamSync:
+            return 0
         }
     }
 }

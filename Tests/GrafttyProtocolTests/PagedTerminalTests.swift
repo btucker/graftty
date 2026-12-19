@@ -54,4 +54,33 @@ struct PagedTerminalTests {
             #expect(!PagedTerminalEnvelope.looksLikePagingFrame(payload))
         }
     }
+
+    @Test func streamCursorTrackerAndOpenChannelClamping() {
+        var tracker = TerminalStreamCursorTracker()
+        #expect(tracker.current == nil)
+
+        tracker.recordCheckpoint(incarnation: 7)
+        tracker.advance(bytes: 12)
+        #expect(tracker.current == TerminalResumeCursor(incarnation: 7, mutationEpoch: 0, lastSeq: 12))
+
+        tracker.sync(incarnation: 7, mutationEpoch: 3, seq: 50)
+        tracker.advance(bytes: 5)
+        #expect(tracker.current == TerminalResumeCursor(incarnation: 7, mutationEpoch: 3, lastSeq: 55))
+
+        // Same incarnation preserves mutationEpoch; new incarnation resets mutationEpoch to 0.
+        tracker.recordCheckpoint(incarnation: 7)
+        #expect(tracker.current == TerminalResumeCursor(incarnation: 7, mutationEpoch: 3, lastSeq: 0))
+        tracker.recordCheckpoint(incarnation: 8)
+        #expect(tracker.current == TerminalResumeCursor(incarnation: 8, mutationEpoch: 0, lastSeq: 0))
+        tracker.reset()
+        #expect(tracker.current == nil)
+
+        let lastSent = TerminalResumeCursor(incarnation: 7, mutationEpoch: 3, lastSeq: 55)
+        #expect(TerminalResumeCursor(incarnation: 7, mutationEpoch: 3, lastSeq: 40).clampedForOpenChannel(lastSent: lastSent) == lastSent)
+        #expect(TerminalResumeCursor(incarnation: 7, mutationEpoch: 3, lastSeq: 55).clampedForOpenChannel(lastSent: lastSent) == lastSent)
+        #expect(TerminalResumeCursor(incarnation: 7, mutationEpoch: 3, lastSeq: 56).clampedForOpenChannel(lastSent: lastSent) == nil)
+        #expect(TerminalResumeCursor(incarnation: 7, mutationEpoch: 2, lastSeq: 40).clampedForOpenChannel(lastSent: lastSent) == nil)
+        #expect(TerminalResumeCursor(incarnation: 9, mutationEpoch: 3, lastSeq: 40).clampedForOpenChannel(lastSent: lastSent) == nil)
+        #expect(lastSent.clampedForOpenChannel(lastSent: TerminalResumeCursor(incarnation: 0, mutationEpoch: 0, lastSeq: 0)) == nil)
+    }
 }

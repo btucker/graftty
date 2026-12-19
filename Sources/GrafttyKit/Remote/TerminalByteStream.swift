@@ -63,6 +63,7 @@ public protocol PagedTerminalStream: TerminalIO {
 public enum PagedTerminalRelayItem: Sendable {
     case event(PagedTerminalEvent)
     case rawBinary(PagedTerminalBinary.RawFrame)
+    case streamSync(TerminalResumeCursor)
 }
 
 /// Optional capability on a `PagedTerminalStream` (implemented by Mac relays)

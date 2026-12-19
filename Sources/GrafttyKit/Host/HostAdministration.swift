@@ -59,6 +59,7 @@ public final class HostAdministrationServer {
     private let readTimeout: TimeAmount
     private var group: MultiThreadedEventLoopGroup?
     private var channel: Channel?
+    private var clients: ClientLimit?
     public convenience init(configuration: HostConfiguration, handler: @escaping Handler) {
         self.init(configuration: configuration, maxClients: 32, readTimeout: .seconds(5), handler: handler)
     }
@@ -92,11 +93,12 @@ public final class HostAdministrationServer {
                             throw HostRuntimeError.busy("Host administration connection rejected")
                         }
                         try pipeline.addHandler(ByteToMessageHandler(HostLineDecoder(maxLength: 65536)))
-                        try pipeline.addHandler(RequestHandler(handler: handler, lease: lease, readTimeout: readTimeout))
+                        try pipeline.addHandler(RequestHandler(handler: handler, clients: clients, lease: lease, readTimeout: readTimeout))
                     }
                 }
                 .withBoundSocket(fd).wait()
             self.group = group
+            self.clients = clients
         } catch {
             try? group.syncShutdownGracefully()
             unlink(socketPath)
@@ -106,10 +108,18 @@ public final class HostAdministrationServer {
 
     public func stop() {
         guard let channel else { return }
-        try? channel.close().wait()
         self.channel = nil
+        let clients = self.clients
+        self.clients = nil
+        let group = self.group
+        self.group = nil
+        try? channel.close().wait()
+        if let clients {
+            let (activeChannels, activeTasks) = clients.beginShutdown()
+            for task in activeTasks { task.cancel() }
+            for child in activeChannels { try? child.close().wait() }
+        }
         try? group?.syncShutdownGracefully()
-        group = nil
         unlink(socketPath)
     }
 
@@ -123,14 +133,64 @@ public final class HostAdministrationServer {
         private let lock = NSLock()
         private let maxClients: Int
         private var active = 0
+        private var stopped = false
+        private var channels: [ObjectIdentifier: Channel] = [:]
+        private var tasks: [UUID: Task<Void, Never>] = [:]
 
         init(maxClients: Int) { self.maxClients = maxClients }
 
         func acquire() -> Lease? {
             lock.withLock {
-                guard active < maxClients else { return nil }
+                guard !stopped, active < maxClients else { return nil }
                 active += 1
                 return Lease(limit: self)
+            }
+        }
+
+        func registerChannel(_ channel: Channel) -> Bool {
+            lock.withLock {
+                guard !stopped else { return false }
+                channels[ObjectIdentifier(channel)] = channel
+                return true
+            }
+        }
+
+        func unregisterChannel(_ channel: Channel) {
+            lock.withLock {
+                _ = channels.removeValue(forKey: ObjectIdentifier(channel))
+            }
+        }
+
+        func registerTask(id: UUID, _ task: Task<Void, Never>) -> Bool {
+            lock.withLock {
+                guard !stopped else { return false }
+                tasks[id] = task
+                return true
+            }
+        }
+
+        func unregisterTask(id: UUID) {
+            lock.withLock {
+                _ = tasks.removeValue(forKey: id)
+            }
+        }
+
+        /// Runs `body` while holding the shutdown gate so off-loop response tasks
+        /// cannot enqueue onto an EventLoop once `stop()` begins shutting it down.
+        func withOpenEventLoop(_ body: () -> Void) {
+            lock.withLock {
+                guard !stopped else { return }
+                body()
+            }
+        }
+
+        func beginShutdown() -> (channels: [Channel], tasks: [Task<Void, Never>]) {
+            lock.withLock {
+                stopped = true
+                let activeChannels = Array(channels.values)
+                let activeTasks = Array(tasks.values)
+                tasks.removeAll()
+                return (activeChannels, activeTasks)
             }
         }
     }
@@ -222,24 +282,47 @@ public final class HostAdministrationServer {
         typealias InboundIn = ByteBuffer
         private enum Mode { case initial, awaitingHTTPHeaders(count: Int), dispatched }
         private let handler: Handler
+        private let clients: ClientLimit
         private let lease: ClientLimit.Lease
         private let readTimeout: TimeAmount
         private var readDeadline: Scheduled<Void>?
+        private var responseDeadline: Scheduled<Void>?
+        private var writeDeadline: Scheduled<Void>?
         private var mode: Mode = .initial
 
-        init(handler: @escaping Handler, lease: ClientLimit.Lease, readTimeout: TimeAmount) {
+        init(handler: @escaping Handler, clients: ClientLimit, lease: ClientLimit.Lease, readTimeout: TimeAmount) {
             self.handler = handler
+            self.clients = clients
             self.lease = lease
             self.readTimeout = readTimeout
         }
 
         func handlerAdded(context: ChannelHandlerContext) {
             let channel = context.channel
+            guard clients.registerChannel(channel) else {
+                channel.close(promise: nil)
+                return
+            }
             readDeadline = channel.eventLoop.scheduleTask(in: readTimeout) { channel.close(promise: nil) }
         }
 
         func handlerRemoved(context: ChannelHandlerContext) {
+            clients.unregisterChannel(context.channel)
+            cancelDeadlines()
+        }
+
+        private func cancelDeadlines() {
             readDeadline?.cancel()
+            readDeadline = nil
+            responseDeadline?.cancel()
+            responseDeadline = nil
+            writeDeadline?.cancel()
+            writeDeadline = nil
+        }
+
+        private func finishResponse(channel: Channel) {
+            cancelDeadlines()
+            channel.close(promise: nil)
         }
 
         private func respond(
@@ -248,19 +331,44 @@ public final class HostAdministrationServer {
             encode: @escaping @Sendable (HostAdminResponse) throws -> ByteBuffer
         ) {
             readDeadline?.cancel()
+            readDeadline = nil
             let channel = context.channel
-            let responseDeadline = channel.eventLoop.scheduleTask(in: .seconds(40)) { channel.close(promise: nil) }
-            Task { [handler, lease] in
+            let bound = NIOLoopBound(self, eventLoop: channel.eventLoop)
+            responseDeadline = channel.eventLoop.scheduleTask(in: .seconds(40)) { channel.close(promise: nil) }
+            let taskID = UUID()
+            let clients = self.clients
+            let task = Task { [handler, lease] in
                 defer {
-                    responseDeadline.cancel()
-                    channel.close(promise: nil)
+                    clients.unregisterTask(id: taskID)
                     withExtendedLifetime(lease) {}
                 }
                 let response = await handler(request)
-                guard let bytes = try? encode(response) else { return }
-                let writeDeadline = channel.eventLoop.scheduleTask(in: .seconds(5)) { channel.close(promise: nil) }
-                defer { writeDeadline.cancel() }
-                try? await channel.writeAndFlush(bytes).get()
+                guard !Task.isCancelled, let bytes = try? encode(response) else {
+                    clients.withOpenEventLoop {
+                        channel.eventLoop.execute {
+                            bound.value.finishResponse(channel: channel)
+                        }
+                    }
+                    return
+                }
+                clients.withOpenEventLoop {
+                    channel.eventLoop.execute {
+                        let handler = bound.value
+                        guard channel.isActive else {
+                            handler.finishResponse(channel: channel)
+                            return
+                        }
+                        handler.writeDeadline = channel.eventLoop.scheduleTask(in: .seconds(5)) {
+                            channel.close(promise: nil)
+                        }
+                        channel.writeAndFlush(bytes).whenComplete { _ in
+                            bound.value.finishResponse(channel: channel)
+                        }
+                    }
+                }
+            }
+            if !clients.registerTask(id: taskID, task) {
+                task.cancel()
             }
         }
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {

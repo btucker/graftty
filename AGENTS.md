@@ -176,6 +176,10 @@ redundant exclude entry.
 
 Before opening a PR, run `/code-review xhigh --fix` to review the changed code for correctness bugs plus reuse, quality, and efficiency cleanups, and apply the findings to the working tree. This catches bugs, dead code, duplicated helpers, and over-complicated branches that are easier to clean up before review than after.
 
+## Commit, push, and open a draft PR at stopping places
+
+Whenever you reach a natural stopping place with changes on a branch, commit and push; if no PR exists for the branch yet, open a draft PR (`gh pr create --draft`).
+
 ## Cutting a release
 
 Releases are tag-driven. No source changes are needed to bump the version.

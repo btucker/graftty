@@ -251,6 +251,8 @@ public final class TerminalStreamHub: @unchecked Sendable {
                 if case .checkpoint(let cp) = raw.metadata.event {
                     deltaBuffer.reset(incarnation: cp.incarnation, bumpEpoch: deltaBuffer.incarnation == cp.incarnation)
                 }
+            case .streamSync(let synced):
+                guard deltaBuffer.adoptUpstreamSync(synced) else { return .none }
             case .event(.ended):
                 ended = true
             case .event(.page), .event(.unavailable):
@@ -271,7 +273,7 @@ public final class TerminalStreamHub: @unchecked Sendable {
                 case .event(.ended):
                     sink = .closed
                     return .closeStream
-                case .rawBinary, .event(.page), .event(.unavailable):
+                case .rawBinary, .streamSync, .event(.page), .event(.unavailable):
                     break
                 }
                 sink = .parked(pendingEvents: pending)

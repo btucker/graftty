@@ -73,9 +73,7 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
     private let initialVisibility: TerminalVisibility
     private var desiredVisibility: TerminalVisibility
     private var lastSentVisibility: TerminalVisibility?
-    private var streamIncarnation: UInt64 = 0
-    private var streamMutationEpoch: UInt64 = 0
-    private var streamSeq: UInt64 = 0
+    private var streamCursor = TerminalStreamCursorTracker()
     private var hasInstalledCheckpoint = false
     private var ownershipSnapshot: DisplayOwnershipSnapshot?
     private var ownershipLost: (() -> Void)?
@@ -183,14 +181,7 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
     }
 
     var currentResumeCursor: TerminalResumeCursor? {
-        lock.withLock {
-            guard streamIncarnation != 0 else { return nil }
-            return TerminalResumeCursor(
-                incarnation: streamIncarnation,
-                mutationEpoch: streamMutationEpoch,
-                lastSeq: streamSeq
-            )
-        }
+        lock.withLock { streamCursor.current }
     }
 
     deinit {
@@ -453,7 +444,6 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
 
     private func closeInternal(pauseForFastResume: Bool) -> TerminalResumeCursor? {
         let task: Task<Void, Never>?
-        let cursor: TerminalResumeCursor?
         lock.lock()
         if case .closed = lifecycle {
             let access = surfaceAccess
@@ -461,13 +451,6 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             access?.close()
             return nil
         }
-        cursor = pauseForFastResume && streamIncarnation != 0
-            ? TerminalResumeCursor(
-                incarnation: streamIncarnation,
-                mutationEpoch: streamMutationEpoch,
-                lastSeq: streamSeq
-            )
-            : nil
         lifecycle = .closed
         surface = nil
         let surfaceAccess = self.surfaceAccess
@@ -486,7 +469,12 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             Task { @MainActor in for complete in nativeInput { complete(false) } }
         }
         task?.cancel()
+        // Stop surface admission and join any in-flight writeBuffer + onWrite
+        // before snapshotting streamCursor so committed bytes are never replayed.
         surfaceAccess?.close()
+        let cursor: TerminalResumeCursor? = pauseForFastResume
+            ? lock.withLock { streamCursor.current }
+            : nil
         if pauseForFastResume && client.supportsWebControlTextFrames {
             client.closeAfterPause()
         } else {
@@ -666,7 +654,6 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
                 try Task.checkCancellation()
                 switch frame {
                 case .binary(let data) where !data.isEmpty:
-                    lock.withLock { streamSeq &+= UInt64(data.count) }
                     deliver(data, to: surface)
                 case .text(let text):
                     await handleTextFrame(text)
@@ -723,8 +710,9 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
                 switch frame {
                 case .binary(let bytes):
                     if !bytes.isEmpty {
-                        try await native.writeAndWait(bytes)
-                        lock.withLock { streamSeq &+= UInt64(bytes.count) }
+                        try await native.writeAndWait(bytes) { [weak self] in
+                            self?.lock.withLock { self?.streamCursor.advance(bytes: bytes.count) }
+                        }
                     }
                 case .text(let text):
                     if let envelope = try? PagedTerminalEnvelope.parse(text), let event = envelope.event {
@@ -756,8 +744,8 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         try await attachment.handle(event)
         if case .checkpoint(let checkpoint) = event {
             lock.withLock {
-                streamIncarnation = checkpoint.incarnation
-                streamSeq = 0
+                guard lifecycle == .running else { return }
+                streamCursor.recordCheckpoint(incarnation: checkpoint.incarnation)
                 hasInstalledCheckpoint = true
             }
         }
@@ -823,7 +811,9 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         refresh = requestRefresh
         lock.unlock()
 
-        access?.write(data)
+        access?.write(data) {
+            self.lock.withLock { self.streamCursor.advance(bytes: data.count) }
+        }
 
         let shouldRefresh = lock.withLock { () -> Bool in
             if case .running = lifecycle { return true }
@@ -938,17 +928,13 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         case .streamSync(let incarnation, let mutationEpoch, let seq):
             lock.withLock {
                 guard lifecycle == .running else { return }
-                streamIncarnation = incarnation
-                streamMutationEpoch = mutationEpoch
-                streamSeq = seq
+                streamCursor.sync(incarnation: incarnation, mutationEpoch: mutationEpoch, seq: seq)
             }
             return
         case .resumeAck(let incarnation, let mutationEpoch, let fromSeq, _):
             let completeFastResume: Bool? = lock.withLock {
                 guard lifecycle == .running else { return nil }
-                streamIncarnation = incarnation
-                streamMutationEpoch = mutationEpoch
-                streamSeq = fromSeq
+                streamCursor.sync(incarnation: incarnation, mutationEpoch: mutationEpoch, seq: fromSeq)
                 if hasInstalledCheckpoint || !client.supportsPagedHistory {
                     awaitingInitialCheckpoint = false
                     return true
