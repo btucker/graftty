@@ -564,7 +564,8 @@ public struct RootView: View {
                             worktreePath: step.worktree.path,
                             sessionName: sessionName,
                             title: step.worktree.layout?.title(for: sessionName) ?? sessionName,
-                            worktreeProject: step.project ?? SidebarProjection.projects([step.worktree]).first
+                            worktreeProject: step.project ?? SidebarProjection.projects([step.worktree]).first,
+                            returnsToHome: step.project == nil
                         )
                         Self.applyCompactSession(session, to: iPadAppState)
                         navigationPath.append(session)
@@ -680,7 +681,8 @@ public struct RootView: View {
         switch decision {
         case let .session(sessionName, title):
             navigationPath.append(SessionStep(host: host, worktreePath: wt.path, sessionName: sessionName, title: title,
-                worktreeProject: project ?? SidebarProjection.projects([wt]).first))
+                worktreeProject: project ?? SidebarProjection.projects([wt]).first,
+                returnsToHome: project == nil))
         case .worktreeDetail:
             navigationPath.append(WorktreeStep(host: host, worktree: wt, project: project))
         }
@@ -694,7 +696,7 @@ public struct RootView: View {
         if case let .session(sessionName, title) = MobileNavigationDecision.decide(paneRow: leaf) {
             navigationPath.append(SessionStep(host: host, worktreePath: worktree.path, sessionName: sessionName,
                 title: title, worktreeProject: project ?? SidebarProjection.projects([worktree]).first,
-                takesControl: takesControl))
+                takesControl: takesControl, returnsToHome: project == nil))
         }
     }
 
@@ -723,7 +725,7 @@ public struct RootView: View {
         appState.worktreePickerProject = step.worktreeProject
         if let project = step.worktreeProject {
             appState.sidebarNavigation.selectedProjectID = project.id
-            appState.sidebarNavigation.compactShowsProjects = false
+            appState.sidebarNavigation.compactShowsProjects = step.returnsToHome
         }
         navigationPath = step.worktreePickerPath(showsProjectRail: showsProjectRail)
     }
@@ -827,6 +829,8 @@ struct SessionStep: Hashable {
     let takesControl: Bool
     /// Switching agents replaces the destination but continues the current worktree visit.
     let continuesWorktreeVisit: Bool
+    /// Opened directly from the compact Home hub: Back returns to Home instead of the project list (IOS-13.49).
+    let returnsToHome: Bool
 
     // Replacing a NavigationPath destination can reuse its SwiftUI state.
     // Keep the mounted client scoped to the same identity as retained panes.
@@ -839,7 +843,8 @@ struct SessionStep: Hashable {
         title: String,
         worktreeProject: SidebarProject? = nil,
         takesControl: Bool = false,
-        continuesWorktreeVisit: Bool = false
+        continuesWorktreeVisit: Bool = false,
+        returnsToHome: Bool = false
     ) {
         self.host = host
         self.worktreePath = worktreePath
@@ -848,11 +853,12 @@ struct SessionStep: Hashable {
         self.worktreeProject = worktreeProject
         self.takesControl = takesControl
         self.continuesWorktreeVisit = continuesWorktreeVisit
+        self.returnsToHome = returnsToHome
     }
 
     func worktreePickerPath(showsProjectRail: Bool) -> NavigationPath {
         var path = NavigationPath()
-        if showsProjectRail, let project = worktreeProject {
+        if !returnsToHome, showsProjectRail, let project = worktreeProject {
             path.append(ProjectStep(project: project))
         }
         return path

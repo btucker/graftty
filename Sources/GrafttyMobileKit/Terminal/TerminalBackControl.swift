@@ -57,7 +57,7 @@ struct TerminalBackControl: View {
         let current = step.worktreePath ?? hostRows.first {
             $0.layout?.leaves.contains { $0.sessionName == step.sessionName } == true
         }?.path
-        let projectID = showsProjectRail ? step.worktreeProject?.id : nil
+        let projectID = (showsProjectRail && !step.returnsToHome) ? step.worktreeProject?.id : nil
         // With the rail, Back opens the merged project, whose rows can come
         // from every host that has a checkout of it.
         let merged = projectID == nil || !navigation.query.isEmpty ? nil : feedState?.merged(localDeviceID: nil)
