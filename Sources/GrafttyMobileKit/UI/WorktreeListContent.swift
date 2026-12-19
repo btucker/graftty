@@ -49,8 +49,12 @@ public struct WorktreeListContent: View {
     private var worktreeDrawingCache: WorktreeDrawingCache { sharedWorktreeDrawingCache ?? localWorktreeDrawingCache }
     private var projectIcons: [ProjectIconCache.Key: Data] { projectIconCache.icons }
     @State private var listEditMode: EditMode = .inactive
-    /// A row's merged identity: paths alone can repeat across hosts.
-    @State private var reportWorktreeID: String?
+    /// A waiting worktree can have both a tile and a row on screen.
+    private struct ReportTarget: Equatable {
+        let worktreeID: String
+        let fromTile: Bool
+    }
+    @State private var reportTarget: ReportTarget?
     /// Holds rows still while someone is reaching for one, so a row doesn't
     /// move out from under a finger, report, or delete confirmation when activity arrives.
     @State private var rowHold: WorktreeActivitySections.Hold?
@@ -90,7 +94,7 @@ public struct WorktreeListContent: View {
     /// The iPad sidebar paints a themed background that system colors don't follow.
     var sectionTitleColor: Color { theme?.sidebarSecondaryText ?? .secondary }
     private var isHoldingRows: Bool {
-        isTouchingList || reportWorktreeID != nil || pendingDelete != nil || listEditMode.isEditing
+        isTouchingList || reportTarget != nil || pendingDelete != nil || listEditMode.isEditing
             || dragPreview.pinned != nil || dragPreview.unpin != nil
     }
     // NavigationSplitView gives its narrow sidebar a compact size class even
@@ -113,11 +117,11 @@ public struct WorktreeListContent: View {
         }
     }
 
-    private func requestDelete(_ wt: WorktreePanes, action: WorktreePickerSwipeAction, hasRemoveButton: Bool) {
+    private func requestDelete(_ wt: WorktreePanes, action: WorktreePickerSwipeAction, fromTile: Bool) {
         pendingDelete = PendingWorktreeDelete(
             worktree: wt,
             action: action,
-            anchor: PendingWorktreeDelete.anchor(for: wt, hasRemoveButton: hasRemoveButton)
+            anchor: PendingWorktreeDelete.anchor(for: wt, fromTile: fromTile)
         )
     }
 
@@ -626,7 +630,9 @@ public struct WorktreeListContent: View {
 
     private func rowsChanged() {
         let list = feed.state.rows
-        if let reportWorktreeID, !list.contains(where: { MergedWorktreeList.identity($0) == reportWorktreeID }) { closeReport() }
+        if let reportTarget, !list.contains(where: {
+            MergedWorktreeList.identity($0) == reportTarget.worktreeID && (!reportTarget.fromTile || $0.hasPinnedTile)
+        }) { closeReport() }
         pendingDelete = PendingWorktreeDelete.reconciled(pendingDelete, in: list)
         syncNavigation()
         if let created = worktreeCreation.takeReadySelection(in: list, generation: selectionIntentGeneration) {
@@ -1082,16 +1088,16 @@ public struct WorktreeListContent: View {
         }
     }
 
-    private func showReport(_ worktree: WorktreePanes) {
-        guard reportWorktreeID == nil, case .loaded = state else { return }
+    private func showReport(_ target: ReportTarget) {
+        guard reportTarget == nil, case .loaded = state else { return }
         selectionIntentGeneration &+= 1
-        reportWorktreeID = MergedWorktreeList.identity(worktree)
+        reportTarget = target
     }
 
     private func closeReport() {
-        guard reportWorktreeID != nil else { return }
+        guard reportTarget != nil else { return }
         selectionIntentGeneration &+= 1
-        reportWorktreeID = nil
+        reportTarget = nil
     }
 
     private func openReportTarget(_ item: SidebarActivityItem, worktrees: [WorktreePanes],
@@ -1579,6 +1585,7 @@ public struct WorktreeListContent: View {
                 onDidSelect?()
             }
         }
+        let report = reportPopover(wt, context: context, fromTile: true)
         return PinnedTileFace(identity: wt.iconIdentity, project: project,
                               imageData: MobileWorktreeIdentity.iconData(for: wt, in: projectIcons, drawings: worktreeDrawingCache.images),
                               word: word,
@@ -1591,21 +1598,21 @@ public struct WorktreeListContent: View {
                             Button(action.title) { changeQueue(action, for: wt) }
                         }
                     }
-                    MobileWorktreeRowMenu(context: context, onReport: { showReport(wt) }, onDismiss: { dismissRequest(wt) },
+                    MobileWorktreeRowMenu(context: context, onReport: { report.isPresented = true }, onDismiss: { dismissRequest(wt) },
                                           onRename: row.availability == .reachable ? { rename(wt) } : nil,
                                           moveTargets: moveTargets(for: wt, in: merged))
                 }
                 // A tile has no swipe, so the row's swipe action lives here.
                 if let action = WorktreePickerGrouping.swipeAction(for: wt) {
                     Button(role: .destructive) {
-                        requestDelete(wt, action: action, hasRemoveButton: false)
+                        requestDelete(wt, action: action, fromTile: true)
                     } label: {
                         Label(action.buttonLabel, systemImage: action == .dismiss ? "eye.slash" : "trash")
                     }
                 }
             }
-            .modifier(reportPopover(wt, context: context))
-            .modifier(deleteConfirmation(wt, anchor: .row))
+            .modifier(report)
+            .modifier(deleteConfirmation(wt, anchor: .tile))
             .pinnedTileAccessibility(name: row.relativeName, host: host, state: state, isSelected: isSelected(wt), open: open)
             .accessibilityValue(opening ? "Opening" : "")
             .id(row.id)
@@ -1642,13 +1649,13 @@ public struct WorktreeListContent: View {
         ))
     }
 
-    private func reportPopover(_ wt: WorktreePanes, context: SidebarWorktreeContext) -> ReportPopover {
-        let reportID = MergedWorktreeList.identity(wt)
+    private func reportPopover(_ wt: WorktreePanes, context: SidebarWorktreeContext, fromTile: Bool = false) -> ReportPopover {
+        let target = ReportTarget(worktreeID: MergedWorktreeList.identity(wt), fromTile: fromTile)
         return ReportPopover(isPresented: Binding(
-            get: { reportWorktreeID == reportID },
+            get: { reportTarget == target },
             set: { presented in
-                if presented { showReport(wt) }
-                else if reportWorktreeID == reportID { closeReport() }
+                if presented { showReport(target) }
+                else if reportTarget == target { closeReport() }
             }
         )) {
             MobileWorktreeReportContent(context: context, onOpen: {
@@ -1657,7 +1664,7 @@ public struct WorktreeListContent: View {
                 dismissRequest(wt)
                 closeReport()
             },
-            onClose: { if reportWorktreeID == reportID { closeReport() } },
+            onClose: { if reportTarget == target { closeReport() } },
             host: feed.host(for: wt), remoteConnectionProvider: feed.host(for: wt).map { feed.provider(for: $0) })
         }
     }
@@ -1678,6 +1685,7 @@ public struct WorktreeListContent: View {
         let wt = row.row
         let memberID = SidebarProjection.projectID(wt)
         let member = feed.state.projects.first { $0.id == memberID }
+        let report = reportPopover(wt, context: context)
         WorktreeBlock(
             worktree: wt,
             project: member,
@@ -1696,8 +1704,8 @@ public struct WorktreeListContent: View {
                 ? [merged.project(id: merged.mergedID(forMember: memberID))?.name, SidebarMergedRows.hostText(row, isLocal: false)]
                     .compactMap { $0 }.joined(separator: " · ")
                 : nil,
-            onReport: { showReport(wt) },
-            onRemove: { requestDelete(wt, action: .delete, hasRemoveButton: true) },
+            onReport: { report.isPresented = true },
+            onRemove: { requestDelete(wt, action: .delete, fromTile: false) },
             removeConfirmation: deleteConfirmation(wt, anchor: .removeButton),
             onRename: row.availability == .reachable ? { rename(wt) } : nil,
             onQueueChange: row.availability == .reachable ? { changeQueue($0, for: wt) } : nil,
@@ -1705,10 +1713,11 @@ public struct WorktreeListContent: View {
             onDismissRequest: { dismissRequest(wt) },
             onSelectAgent: { openAgent($0, in: wt) }
         )
-        .modifier(reportPopover(wt, context: context))
+        .modifier(report)
         .modifier(deleteConfirmation(wt, anchor: .row))
         .modifier(OptionalMobileWorktreeDraggable(
-            id: dragProjectID != nil && MobileWorktreePinDrop.canDrag(row, searching: false) ? row.id : nil,
+            // A waiting pin moves from its tile. Its card can still supply a terminal reference.
+            id: dragProjectID != nil && !wt.hasPinnedTile && MobileWorktreePinDrop.canDrag(row, searching: false) ? row.id : nil,
             reference: dragReference(for: row),
             onBegin: {
                 if let dragProjectID {
@@ -1753,7 +1762,7 @@ public struct WorktreeListContent: View {
                 // action as an immediate row deletion and dismisses the confirmation
                 // popover as the swipe closes (IOS-13.37).
                 Button {
-                    requestDelete(wt, action: action, hasRemoveButton: true)
+                    requestDelete(wt, action: action, fromTile: false)
                 } label: {
                     Label(action.buttonLabel, systemImage: action == .dismiss ? "eye.slash" : "trash")
                 }
@@ -2097,8 +2106,15 @@ public struct WorktreeListContent: View {
 
 }
 
+private extension WorktreePanes {
+    var hasPinnedTile: Bool {
+        sidebar?.queue == nil && (isMainCheckout || sidebar?.isPinned == true)
+    }
+}
+
 struct PendingWorktreeDelete: Equatable {
     enum Anchor: Equatable {
+        case tile
         case row
         case removeButton
     }
@@ -2107,8 +2123,9 @@ struct PendingWorktreeDelete: Equatable {
     let action: WorktreePickerSwipeAction
     let anchor: Anchor
 
-    static func anchor(for worktree: WorktreePanes, hasRemoveButton: Bool) -> Anchor {
-        hasRemoveButton && SidebarMergedWorktreeRemoval.isAvailable(
+    static func anchor(for worktree: WorktreePanes, fromTile: Bool) -> Anchor {
+        if fromTile { return .tile }
+        return SidebarMergedWorktreeRemoval.isAvailable(
             prState: worktree.prBadge?.state,
             isMainCheckout: worktree.isMainCheckout,
             state: worktree.state
@@ -2123,14 +2140,10 @@ struct PendingWorktreeDelete: Equatable {
               WorktreePickerGrouping.swipeAction(for: current) == pending.action else {
             return nil
         }
+        if pending.anchor == .tile && !current.hasPinnedTile { return nil }
         if pending.anchor == .removeButton {
-            let keepsRemoveButton = current.sidebar?.isPinned != true
-                && SidebarMergedWorktreeRemoval.isAvailable(
-                    prState: current.prBadge?.state,
-                    isMainCheckout: current.isMainCheckout,
-                    state: current.state
-                )
-            guard keepsRemoveButton else { return nil }
+            guard current.hasPinnedTile == pending.worktree.hasPinnedTile,
+                  anchor(for: current, fromTile: false) == .removeButton else { return nil }
         }
         return pending
     }
