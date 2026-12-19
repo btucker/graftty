@@ -609,51 +609,7 @@ struct ProtocolPhase4LoopbackTests {
         // Spy wrapper around the relay's upstream WebSocketClient to capture the exact
         // compressed PagedTerminalBinary wire bytes emitted by upstreamServer and prove
         // Mac A forwards those exact opaque bytes without inflating or re-encoding.
-        final class WireSpyClient: WebSocketClient, @unchecked Sendable {
-            private let base: TerminalSessionClient
-            private let lock = NSLock()
-            private var _capturedRawWires: [Data] = []
-            var capturedRawWires: [Data] { lock.withLock { _capturedRawWires } }
-
-            init(base: TerminalSessionClient) { self.base = base }
-            var supportsWebControlTextFrames: Bool { base.supportsWebControlTextFrames }
-            var supportsPagedHistory: Bool { base.supportsPagedHistory }
-            var supportsPipelinedPaging: Bool { base.supportsPipelinedPaging }
-            var didBundleHello: Bool { base.didBundleHello }
-            func send(_ frame: WebSocketFrame) async throws { try await base.send(frame) }
-            func receive() async throws -> WebSocketFrame {
-                let frame = try await base.receive()
-                if case .rawPaged(let raw) = frame {
-                    lock.withLock { _capturedRawWires.append(raw.wire) }
-                }
-                return frame
-            }
-            func close() { base.close() }
-            func resize(cols: Int, rows: Int) async { await base.resize(cols: cols, rows: rows) }
-            func sendHello(clientID: DisplayClientID, kind: DisplayClientKind, role: DisplayClientRole, visible: Bool, cols: Int, rows: Int) async {
-                await base.sendHello(clientID: clientID, kind: kind, role: role, visible: visible, cols: cols, rows: rows)
-            }
-            func takeControl(clientID: DisplayClientID, kind: DisplayClientKind, cols: Int, rows: Int) async {
-                await base.takeControl(clientID: clientID, kind: kind, cols: cols, rows: rows)
-            }
-            func ownerResize(clientID: DisplayClientID, epoch: UInt64, cols: Int, rows: Int) async {
-                await base.ownerResize(clientID: clientID, epoch: epoch, cols: cols, rows: rows)
-            }
-            func sendVisibility(_ visibility: TerminalVisibility) async { await base.sendVisibility(visibility) }
-            func sendPause() async { await base.sendPause() }
-            func sendResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async {
-                await base.sendResume(incarnation: incarnation, mutationEpoch: mutationEpoch, lastSeq: lastSeq)
-            }
-        }
-        final class SpyBox: @unchecked Sendable {
-            private let lock = NSLock()
-            private var _spy: WireSpyClient?
-            var spy: WireSpyClient? {
-                get { lock.withLock { _spy } }
-                set { lock.withLock { _spy = newValue } }
-            }
-        }
-        let spyBox = SpyBox()
+        let spyBox = SpyBox<ForwardingWebSocketSpy>()
 
         // Relay host (Mac A) using passThroughBinaryPaging: true -> RelayedPagedTerminalStream
         let relayServer = DirectSSHHostServer(
@@ -667,8 +623,8 @@ struct ProtocolPhase4LoopbackTests {
                     initialGrid: grid,
                     passThroughBinaryPaging: true
                 )
-                let spy = WireSpyClient(base: downstreamClient)
-                spyBox.spy = spy
+                let spy = ForwardingWebSocketSpy(base: downstreamClient)
+                spyBox.value = spy
                 return try RelayedPagedTerminalStream(client: spy)
             },
             panesStateSubscribe: { _ in .init {} },
@@ -704,7 +660,7 @@ struct ProtocolPhase4LoopbackTests {
                     forwardedWire = raw.wire
                 }
             }
-            let upstreamWire = try #require(spyBox.spy?.capturedRawWires.first)
+            let upstreamWire = try #require(spyBox.value?.capturedRawWires.first)
             // Exact byte-for-byte identity with upstreamServer's compressed wire bytes proves
             // zero decode/re-encode occurred through Mac A!
             #expect(forwardedWire == upstreamWire)
@@ -951,48 +907,7 @@ struct ProtocolPhase4LoopbackTests {
             displayOwnershipStore: .init()
         )
         let relayUpstreamConn = DirectSSHHostConnection(clientKey: fx.clientKey, expectedHostFingerprint: fx.hostFP)
-        final class PauseSpyClient: WebSocketClient, @unchecked Sendable {
-            private let base: TerminalSessionClient
-            private let lock = NSLock()
-            private var _pauseCount = 0
-            var pauseCount: Int { lock.withLock { _pauseCount } }
-
-            init(base: TerminalSessionClient) { self.base = base }
-            var supportsWebControlTextFrames: Bool { base.supportsWebControlTextFrames }
-            var supportsPagedHistory: Bool { base.supportsPagedHistory }
-            var supportsPipelinedPaging: Bool { base.supportsPipelinedPaging }
-            var didBundleHello: Bool { base.didBundleHello }
-            func send(_ frame: WebSocketFrame) async throws { try await base.send(frame) }
-            func receive() async throws -> WebSocketFrame { try await base.receive() }
-            func close() { base.close() }
-            func resize(cols: Int, rows: Int) async { await base.resize(cols: cols, rows: rows) }
-            func sendHello(clientID: DisplayClientID, kind: DisplayClientKind, role: DisplayClientRole, visible: Bool, cols: Int, rows: Int) async {
-                await base.sendHello(clientID: clientID, kind: kind, role: role, visible: visible, cols: cols, rows: rows)
-            }
-            func takeControl(clientID: DisplayClientID, kind: DisplayClientKind, cols: Int, rows: Int) async {
-                await base.takeControl(clientID: clientID, kind: kind, cols: cols, rows: rows)
-            }
-            func ownerResize(clientID: DisplayClientID, epoch: UInt64, cols: Int, rows: Int) async {
-                await base.ownerResize(clientID: clientID, epoch: epoch, cols: cols, rows: rows)
-            }
-            func sendVisibility(_ visibility: TerminalVisibility) async { await base.sendVisibility(visibility) }
-            func sendPause() async {
-                await base.sendPause()
-                lock.withLock { _pauseCount += 1 }
-            }
-            func sendResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async {
-                await base.sendResume(incarnation: incarnation, mutationEpoch: mutationEpoch, lastSeq: lastSeq)
-            }
-        }
-        final class PauseSpyBox: @unchecked Sendable {
-            private let lock = NSLock()
-            private var _spy: PauseSpyClient?
-            var spy: PauseSpyClient? {
-                get { lock.withLock { _spy } }
-                set { lock.withLock { _spy = newValue } }
-            }
-        }
-        let pauseSpyBox = PauseSpyBox()
+        let pauseSpyBox = SpyBox<ForwardingWebSocketSpy>()
         let relayServer = DirectSSHHostServer(
             hostKey: fx.hostKey,
             trustedPeerStore: fx.store,
@@ -1004,8 +919,8 @@ struct ProtocolPhase4LoopbackTests {
                     initialGrid: grid,
                     passThroughBinaryPaging: true
                 )
-                let spy = PauseSpyClient(base: upstreamClient)
-                pauseSpyBox.spy = spy
+                let spy = ForwardingWebSocketSpy(base: upstreamClient)
+                pauseSpyBox.value = spy
                 return try RelayedPagedTerminalStream(
                     client: spy,
                     initialGrid: grid ?? .daemonFallback
@@ -1073,10 +988,10 @@ struct ProtocolPhase4LoopbackTests {
 
             // Pause downstream so relay parks its hub and pauses upstream.
             await first.sendPause()
-            for _ in 0..<200 where (pauseSpyBox.spy?.pauseCount ?? 0) == 0 {
+            for _ in 0..<200 where (pauseSpyBox.value?.pauseCount ?? 0) == 0 {
                 try await Task.sleep(for: .milliseconds(10))
             }
-            #expect((pauseSpyBox.spy?.pauseCount ?? 0) >= 1)
+            #expect((pauseSpyBox.value?.pauseCount ?? 0) >= 1)
             // Allow upstream's SSH event loop to process the forwarded .pause before yielding .grid.
             try await Task.sleep(for: .milliseconds(100))
             first.close()
@@ -1129,10 +1044,10 @@ struct ProtocolPhase4LoopbackTests {
             // Second pause/resume cycle with NO grid change must hit BOTH relay and upstream delta buffers
             // without triggering a second checkpoint on upstream!
             await second.sendPause()
-            for _ in 0..<200 where (pauseSpyBox.spy?.pauseCount ?? 0) < 2 {
+            for _ in 0..<200 where (pauseSpyBox.value?.pauseCount ?? 0) < 2 {
                 try await Task.sleep(for: .milliseconds(10))
             }
-            #expect((pauseSpyBox.spy?.pauseCount ?? 0) >= 2)
+            #expect((pauseSpyBox.value?.pauseCount ?? 0) >= 2)
             try await Task.sleep(for: .milliseconds(100))
             second.close()
             for _ in 0..<100 where await TerminalWarmSessionStore.shared.parkedCount == 0 {
@@ -1205,4 +1120,56 @@ private final class ScriptablePagedStream: PagedTerminalStream, @unchecked Senda
         lock.withLock { _checkpointRequests += 1 }
     }
     func close() async { lock.withLock { closed = true }; cont.finish() }
+}
+
+private final class SpyBox<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: Value?
+    var value: Value? {
+        get { lock.withLock { _value } }
+        set { lock.withLock { _value = newValue } }
+    }
+}
+
+private final class ForwardingWebSocketSpy: WebSocketClient, @unchecked Sendable {
+    private let base: TerminalSessionClient
+    private let lock = NSLock()
+    private var _capturedRawWires: [Data] = []
+    private var _pauseCount = 0
+
+    var capturedRawWires: [Data] { lock.withLock { _capturedRawWires } }
+    var pauseCount: Int { lock.withLock { _pauseCount } }
+
+    init(base: TerminalSessionClient) { self.base = base }
+    var supportsWebControlTextFrames: Bool { base.supportsWebControlTextFrames }
+    var supportsPagedHistory: Bool { base.supportsPagedHistory }
+    var supportsPipelinedPaging: Bool { base.supportsPipelinedPaging }
+    var didBundleHello: Bool { base.didBundleHello }
+    func send(_ frame: WebSocketFrame) async throws { try await base.send(frame) }
+    func receive() async throws -> WebSocketFrame {
+        let frame = try await base.receive()
+        if case .rawPaged(let raw) = frame {
+            lock.withLock { _capturedRawWires.append(raw.wire) }
+        }
+        return frame
+    }
+    func close() { base.close() }
+    func resize(cols: Int, rows: Int) async { await base.resize(cols: cols, rows: rows) }
+    func sendHello(clientID: DisplayClientID, kind: DisplayClientKind, role: DisplayClientRole, visible: Bool, cols: Int, rows: Int) async {
+        await base.sendHello(clientID: clientID, kind: kind, role: role, visible: visible, cols: cols, rows: rows)
+    }
+    func takeControl(clientID: DisplayClientID, kind: DisplayClientKind, cols: Int, rows: Int) async {
+        await base.takeControl(clientID: clientID, kind: kind, cols: cols, rows: rows)
+    }
+    func ownerResize(clientID: DisplayClientID, epoch: UInt64, cols: Int, rows: Int) async {
+        await base.ownerResize(clientID: clientID, epoch: epoch, cols: cols, rows: rows)
+    }
+    func sendVisibility(_ visibility: TerminalVisibility) async { await base.sendVisibility(visibility) }
+    func sendPause() async {
+        await base.sendPause()
+        lock.withLock { _pauseCount += 1 }
+    }
+    func sendResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async {
+        await base.sendResume(incarnation: incarnation, mutationEpoch: mutationEpoch, lastSeq: lastSeq)
+    }
 }

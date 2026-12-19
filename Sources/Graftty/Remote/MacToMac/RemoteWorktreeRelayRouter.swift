@@ -782,20 +782,7 @@ final class RelayedTerminalByteStream:
                     case .binary(let data) where !data.isEmpty:
                         guard await self.enqueuePagedEvent(.output(data)) else { await self.close(); return }
                     case .text(let text):
-                        if paged, let event = try? PagedTerminalEnvelope.parse(text).event {
-                            guard await self.enqueuePagedEvent(event) else { await self.close(); return }
-                        } else if paged,
-                                  let envelope = try? WebControlEnvelope.parse(Data(text.utf8)),
-                                  case .streamSync(let incarnation, let mutationEpoch, let seq) = envelope {
-                            let cursor = TerminalResumeCursor(
-                                incarnation: incarnation,
-                                mutationEpoch: mutationEpoch,
-                                lastSeq: seq
-                            )
-                            guard await self.enqueueRelayItem(.streamSync(cursor)) else { await self.close(); return }
-                        } else {
-                            self.handleTextFrame(text)
-                        }
+                        guard await self.handleTextFrame(text, paged: paged) else { await self.close(); return }
                     case .binary:
                         break
                     case .paged(let event):
@@ -883,18 +870,29 @@ final class RelayedTerminalByteStream:
         await enqueueRelayItem(.event(event))
     }
 
-    private func handleTextFrame(_ text: String) {
+    private func handleTextFrame(_ text: String, paged: Bool) async -> Bool {
+        if paged, let event = try? PagedTerminalEnvelope.parse(text).event {
+            return await enqueuePagedEvent(event)
+        }
         guard let envelope = try? WebControlEnvelope.parse(Data(text.utf8))
-        else { return }
+        else { return true }
         switch envelope {
         case .ownership(let snapshot):
             handleOwnershipSnapshot(snapshot)
         case .grid(let cols, let rows):
             reportPTYSize(cols: cols, rows: rows)
+        case .streamSync(let incarnation, let mutationEpoch, let seq) where paged:
+            let cursor = TerminalResumeCursor(
+                incarnation: incarnation,
+                mutationEpoch: mutationEpoch,
+                lastSeq: seq
+            )
+            return await enqueueRelayItem(.streamSync(cursor))
         case .resize, .hello, .takeControl, .ownerResize, .imagePaste,
              .visibility, .pause, .resume, .streamSync, .resumeAck:
             break
         }
+        return true
     }
 
     private func handleOwnershipSnapshot(

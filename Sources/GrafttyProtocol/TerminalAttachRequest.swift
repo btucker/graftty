@@ -24,6 +24,64 @@ public struct TerminalResumeCursor: Codable, Sendable, Equatable {
         self.mutationEpoch = mutationEpoch
         self.lastSeq = lastSeq
     }
+
+    /// Validates an in-channel `.resume` cursor against the last position
+    /// already written to that open channel. Returns `lastSent` when the peer's
+    /// cursor matches `(incarnation, mutationEpoch)` and is at or behind
+    /// `lastSent` (clamping away in-flight bytes so they are not duplicated),
+    /// or `nil` when the cursor drifted ahead or mismatched.
+    public func clampedForOpenChannel(lastSent: TerminalResumeCursor) -> TerminalResumeCursor? {
+        guard lastSent.incarnation != 0,
+              incarnation == lastSent.incarnation,
+              mutationEpoch == lastSent.mutationEpoch,
+              lastSeq <= lastSent.lastSeq else {
+            return nil
+        }
+        return lastSent
+    }
+}
+
+/// Shared client-side tracker for a terminal stream's `(incarnation,
+/// mutationEpoch, seq)` fast-resume cursor across Mac and iOS viewers.
+public struct TerminalStreamCursorTracker: Sendable, Equatable {
+    public private(set) var incarnation: UInt64 = 0
+    public private(set) var mutationEpoch: UInt64 = 0
+    public private(set) var seq: UInt64 = 0
+
+    public init() {}
+
+    public var current: TerminalResumeCursor? {
+        guard incarnation != 0 else { return nil }
+        return TerminalResumeCursor(
+            incarnation: incarnation,
+            mutationEpoch: mutationEpoch,
+            lastSeq: seq
+        )
+    }
+
+    public mutating func advance(bytes count: Int) {
+        seq &+= UInt64(count)
+    }
+
+    public mutating func recordCheckpoint(incarnation: UInt64) {
+        if incarnation != self.incarnation {
+            mutationEpoch = 0
+        }
+        self.incarnation = incarnation
+        seq = 0
+    }
+
+    public mutating func sync(incarnation: UInt64, mutationEpoch: UInt64, seq: UInt64) {
+        self.incarnation = incarnation
+        self.mutationEpoch = mutationEpoch
+        self.seq = seq
+    }
+
+    public mutating func reset() {
+        incarnation = 0
+        mutationEpoch = 0
+        seq = 0
+    }
 }
 
 /// Optional ownership greeting bundled into `TerminalAttachRequest` so direct

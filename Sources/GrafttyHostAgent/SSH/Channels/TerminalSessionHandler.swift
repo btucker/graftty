@@ -662,6 +662,11 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         }
     }
 
+    private enum ForwardingMode {
+        case paged(hub: TerminalStreamHub, binaryPaging: Bool, compressedPaging: Bool, deflate: WireDeflateStream?)
+        case raw(readerTask: Task<Void, Never>)
+    }
+
     private func startInboundForwarding(
         stream: any TerminalIO,
         hub: TerminalStreamHub?,
@@ -672,44 +677,67 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         channel: Channel,
         loop: EventLoop
     ) {
-        if let paged = stream as? any PagedTerminalStream, let hub {
-            startPagedForwarding(
-                stream: paged,
+        let mode: ForwardingMode
+        if stream is any PagedTerminalStream, let hub {
+            let deflate: WireDeflateStream?
+            if compressedOutput {
+                do {
+                    deflate = try WireDeflateStream()
+                } catch {
+                    channel.close(promise: nil)
+                    return
+                }
+            } else {
+                deflate = nil
+            }
+            if reclaimed == nil {
+                hub.attach(backpressureGate: backpressureGate) { event in
+                    switch event {
+                    case .item(let item, let cursor): continuation.yield(.pagedItem(item, cursor))
+                    case .finished: continuation.yield(.streamFinished)
+                    }
+                }
+            }
+            mode = .paged(
                 hub: hub,
-                reclaimed: reclaimed,
-                commandStream: commandStream,
-                continuation: continuation,
-                backpressureGate: backpressureGate,
-                channel: channel,
-                loop: loop
+                binaryPaging: usesBinaryPaging,
+                compressedPaging: usesCompressedPaging,
+                deflate: deflate
             )
-            return
-        }
-        guard let byteStream = stream as? any TerminalByteStream else {
+        } else if let byteStream = stream as? any TerminalByteStream {
+            let readerTask = Task {
+                for await chunk in byteStream.inboundBytes {
+                    guard !Task.isCancelled else { return }
+                    await backpressureGate.acquire(chunk.count)
+                    guard !Task.isCancelled else { return }
+                    continuation.yield(.rawBytes(chunk))
+                }
+                continuation.yield(.streamFinished)
+            }
+            mode = .raw(readerTask: readerTask)
+        } else {
             channel.close(promise: nil)
             return
         }
+
         let credit = outputCredit
-        let isRelayedStream = stream is any TerminalStreamControlForwarding
+        let isRelayedStream = (stream is any PagedTerminalRawForwardingStream) || (stream is any TerminalStreamControlForwarding)
         let effectiveCoalesceWindow: Duration = isRelayedStream ? .zero : self.coalesceWindow
         let previewRefreshInterval = self.previewRefreshInterval
         let startVisibility = self.initialVisibility
         let relayControl = self.relayControlContinuation
 
-        let readerTask = Task {
-            for await chunk in byteStream.inboundBytes {
-                guard !Task.isCancelled else { return }
-                await backpressureGate.acquire(chunk.count)
-                guard !Task.isCancelled else { return }
-                continuation.yield(.rawBytes(chunk))
-            }
-            continuation.yield(.streamFinished)
-        }
-
         inboundForwardingTask = Task { [weak self] in
             defer {
                 backpressureGate.cancel()
-                readerTask.cancel()
+                if case .raw(let readerTask) = mode {
+                    readerTask.cancel()
+                }
+            }
+            let deflate: WireDeflateStream? = if case .paged(_, _, _, let streamDeflate) = mode {
+                streamDeflate
+            } else {
+                nil
             }
             var coalescer = TerminalOutputCoalescer(window: effectiveCoalesceWindow)
             var coalesceTimer: Task<Void, Never>?
@@ -718,9 +746,14 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
             var previewDirty = false
             var visibility = startVisibility
             var paused = false
-            var deltaBuffer = TerminalOutputDeltaBuffer(incarnation: UInt64.random(in: 1...UInt64.max))
-            var lastSentSeq: UInt64 = 0
-            var lastSentEpoch: UInt64 = 0
+            var rawDeltaBuffer = TerminalOutputDeltaBuffer(incarnation: UInt64.random(in: 1...UInt64.max))
+            var lastSentCursor: TerminalResumeCursor = switch mode {
+            case .paged:
+                reclaimed?.cursor ?? TerminalResumeCursor(incarnation: 0, mutationEpoch: 0, lastSeq: 0)
+            case .raw:
+                rawDeltaBuffer.cursor
+            }
+            var latestCursor = lastSentCursor
             defer {
                 coalesceTimer?.cancel()
                 previewTimer?.cancel()
@@ -729,6 +762,11 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
             func cancelCoalesceTimer() {
                 coalesceTimer?.cancel()
                 coalesceTimer = nil
+            }
+            func cancelPreviewTimer() {
+                previewTimer?.cancel()
+                previewTimer = nil
+                previewDirty = false
             }
             func scheduleCoalesceTimer() {
                 guard coalesceTimer == nil else { return }
@@ -751,41 +789,214 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
             func flushCoalesced() async throws {
                 cancelCoalesceTimer()
                 if let batch = coalescer.flush(now: .now) {
-                    try await Self.writeOutput(batch, to: channel, credit: credit)
-                    lastSentSeq = deltaBuffer.currentSeq
-                    lastSentEpoch = deltaBuffer.mutationEpoch
+                    try await Self.writeOutput(batch, to: channel, credit: credit, deflate: deflate)
+                    lastSentCursor = latestCursor
+                }
+            }
+            func forwardLiveOutput(_ bytes: Data, cursor: TerminalResumeCursor) async throws {
+                latestCursor = cursor
+                if paused || visibility == .hidden {
+                    return
+                }
+                if visibility == .preview {
+                    previewDirty = true
+                    schedulePreviewTimer()
+                    return
+                }
+                if effectiveCoalesceWindow <= .zero {
+                    try await Self.writeOutput(bytes, to: channel, credit: credit, deflate: deflate)
+                    lastSentCursor = latestCursor
+                } else {
+                    switch coalescer.append(bytes, now: .now, lastInputInstant: self?.lastPTYInputInstant) {
+                    case .flushNow(let batch):
+                        cancelCoalesceTimer()
+                        try await Self.writeOutput(batch, to: channel, credit: credit, deflate: deflate)
+                        lastSentCursor = latestCursor
+                    case .buffered:
+                        scheduleCoalesceTimer()
+                    }
+                }
+            }
+            func queryDelta(from start: TerminalResumeCursor, maxBytes: Int? = nil) -> Data? {
+                switch mode {
+                case .paged(let hub, _, _, _):
+                    return hub.delta(for: start, upTo: latestCursor, maxBytes: maxBytes)
+                case .raw:
+                    return rawDeltaBuffer.delta(for: start, maxBytes: maxBytes)
+                }
+            }
+            func requestCheckpoint() async throws {
+                try await loop.submit { [weak self] in
+                    self?.handlePagingRequest(.checkpoint, channel: channel)
+                }.get()
+            }
+            func emitStreamSyncIfAllowed(cursor: TerminalResumeCursor) async throws {
+                guard self?.receivedHello == true, cursor.incarnation != 0 else { return }
+                try await Self.writeControlEnvelope(
+                    .streamSync(
+                        incarnation: cursor.incarnation,
+                        mutationEpoch: cursor.mutationEpoch,
+                        seq: cursor.lastSeq
+                    ),
+                    to: channel
+                )
+            }
+            func sendEventFrame(
+                _ event: PagedTerminalEvent,
+                cursor: TerminalResumeCursor,
+                binaryPaging: Bool,
+                compressedPaging: Bool
+            ) async throws {
+                let payload: Data
+                switch event {
+                case .checkpoint where binaryPaging, .page where binaryPaging:
+                    payload = try PagedTerminalBinary.encode(event, compressed: compressedPaging)
+                default:
+                    payload = try PagedTerminalEnvelope(event: event).encodedData()
+                }
+                guard let framed = StdErrControlFraming.encode(payload) else {
+                    throw PagedTerminalEnvelope.Error.tooLarge
+                }
+                try await loop.submit { [weak self] in
+                    self?.pagingReplyArrived(event, channel: channel)
+                }.get()
+                let data = SSHChannelData(type: .stdErr, data: .byteBuffer(channel.allocator.buffer(bytes: framed)))
+                try await channel.writeAndFlush(data).get()
+                if case .checkpoint = event {
+                    lastSentCursor = cursor
+                    try await emitStreamSyncIfAllowed(cursor: cursor)
+                } else if case .grid(let cols, let rows) = event {
+                    lastSentCursor = cursor
+                    try await loop.submit { [weak self] in
+                        self?.coordinator?.handlePTYSize(cols: cols, rows: rows)
+                    }.get()
+                    try await emitStreamSyncIfAllowed(cursor: cursor)
                 }
             }
 
             do {
+                if case .paged(_, let binaryPaging, let compressedPaging, _) = mode, let reclaimed {
+                    let fromSeq = reclaimed.cursor.lastSeq &- UInt64(reclaimed.delta.count)
+                    try await Self.writeControlEnvelope(
+                        .resumeAck(
+                            incarnation: reclaimed.cursor.incarnation,
+                            mutationEpoch: reclaimed.cursor.mutationEpoch,
+                            fromSeq: fromSeq,
+                            currentSeq: reclaimed.cursor.lastSeq
+                        ),
+                        to: channel
+                    )
+                    if !reclaimed.delta.isEmpty {
+                        try await Self.writeOutput(reclaimed.delta, to: channel, credit: credit, deflate: deflate)
+                    }
+                    for pending in reclaimed.pendingEvents {
+                        try await sendEventFrame(
+                            pending,
+                            cursor: latestCursor,
+                            binaryPaging: binaryPaging,
+                            compressedPaging: compressedPaging
+                        )
+                    }
+                    lastSentCursor = latestCursor
+                }
+
                 for await command in commandStream {
                     guard !Task.isCancelled else { return }
                     switch command {
                     case .rawBytes(let chunk):
+                        guard case .raw = mode else { continue }
                         defer { backpressureGate.release(chunk.count) }
-                        deltaBuffer.append(chunk)
-                        if paused || visibility == .hidden {
-                            continue
-                        }
-                        if visibility == .preview {
-                            previewDirty = true
-                            schedulePreviewTimer()
-                            continue
-                        }
-                        if effectiveCoalesceWindow <= .zero {
-                            try await Self.writeOutput(chunk, to: channel, credit: credit)
-                            lastSentSeq = deltaBuffer.currentSeq
-                            lastSentEpoch = deltaBuffer.mutationEpoch
-                        } else {
-                            switch coalescer.append(chunk, now: .now, lastInputInstant: self?.lastPTYInputInstant) {
-                            case .flushNow(let batch):
-                                cancelCoalesceTimer()
-                                try await Self.writeOutput(batch, to: channel, credit: credit)
-                                lastSentSeq = deltaBuffer.currentSeq
-                                lastSentEpoch = deltaBuffer.mutationEpoch
-                            case .buffered:
-                                scheduleCoalesceTimer()
+                        rawDeltaBuffer.append(chunk)
+                        try await forwardLiveOutput(chunk, cursor: rawDeltaBuffer.cursor)
+                    case .pagedItem(let item, let itemCursor):
+                        guard case .paged(_, let binaryPaging, let compressedPaging, _) = mode else { continue }
+                        switch item {
+                        case .event(let event):
+                            switch event {
+                            case .output(let bytes):
+                                defer { backpressureGate.release(bytes.count) }
+                                try await forwardLiveOutput(bytes, cursor: itemCursor)
+                            case .grid(let cols, let rows):
+                                if paused || visibility != .visible {
+                                    // Advance latestCursor without advancing lastSentCursor so returning
+                                    // to visible/resumed (or firing a preview tick) sees the epoch mismatch
+                                    // and requests a fresh checkpoint instead of dropping pre-grid output.
+                                    latestCursor = itemCursor
+                                    try await loop.submit { [weak self] in
+                                        self?.coordinator?.handlePTYSize(cols: cols, rows: rows)
+                                    }.get()
+                                    if !paused, visibility == .preview {
+                                        previewDirty = true
+                                        schedulePreviewTimer()
+                                    }
+                                    continue
+                                }
+                                try await flushCoalesced()
+                                latestCursor = itemCursor
+                                try await sendEventFrame(
+                                    event,
+                                    cursor: itemCursor,
+                                    binaryPaging: binaryPaging,
+                                    compressedPaging: compressedPaging
+                                )
+                            case .checkpoint, .page, .unavailable:
+                                if !paused, visibility == .visible {
+                                    try await flushCoalesced()
+                                }
+                                latestCursor = itemCursor
+                                try await sendEventFrame(
+                                    event,
+                                    cursor: itemCursor,
+                                    binaryPaging: binaryPaging,
+                                    compressedPaging: compressedPaging
+                                )
+                            case .ended(let status):
+                                if !paused, visibility == .visible {
+                                    try await flushCoalesced()
+                                }
+                                latestCursor = itemCursor
+                                try await channel.triggerUserOutboundEvent(SSHChannelRequestEvent.ExitStatus(exitStatus: Int(status))).get()
+                                channel.close(promise: nil)
+                                return
                             }
+                        case .rawBinary(let rawFrame):
+                            if !paused, visibility == .visible {
+                                try await flushCoalesced()
+                            }
+                            latestCursor = itemCursor
+                            if rawFrame.matches(binaryPaging: binaryPaging, compressedPaging: compressedPaging) {
+                                // Zero-copy relay forwarding: write pre-encoded binary
+                                // checkpoint/page directly without inflate or re-deflate.
+                                guard let framed = StdErrControlFraming.encode(rawFrame.wire) else {
+                                    throw PagedTerminalEnvelope.Error.tooLarge
+                                }
+                                try await loop.submit { [weak self] in
+                                    self?.pagingReplyArrived(rawFrame.metadata.event, channel: channel)
+                                }.get()
+                                let data = SSHChannelData(type: .stdErr, data: .byteBuffer(channel.allocator.buffer(bytes: framed)))
+                                try await channel.writeAndFlush(data).get()
+                                if case .checkpoint = rawFrame.metadata.event {
+                                    lastSentCursor = itemCursor
+                                    try await emitStreamSyncIfAllowed(cursor: itemCursor)
+                                }
+                            } else {
+                                // Version mismatch fallback: lazily decode and re-encode for older peer.
+                                let decoded = try rawFrame.decodeEvent()
+                                try await sendEventFrame(
+                                    decoded,
+                                    cursor: itemCursor,
+                                    binaryPaging: binaryPaging,
+                                    compressedPaging: compressedPaging
+                                )
+                            }
+                        case .streamSync:
+                            guard lastSentCursor == latestCursor else {
+                                latestCursor = itemCursor
+                                continue
+                            }
+                            latestCursor = itemCursor
+                            lastSentCursor = itemCursor
+                            try await emitStreamSyncIfAllowed(cursor: itemCursor)
                         }
                     case .coalesceTimeout(let gen):
                         guard gen == coalesceGen else { continue }
@@ -797,26 +1008,25 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                         previewTimer = nil
                         guard !paused, visibility == .preview, previewDirty else { continue }
                         previewDirty = false
-                        let cursor = TerminalResumeCursor(
-                            incarnation: deltaBuffer.incarnation,
-                            mutationEpoch: lastSentEpoch,
-                            lastSeq: lastSentSeq
-                        )
-                        if let delta = deltaBuffer.delta(for: cursor) {
+                        let previewLimit: Int? = if case .paged = mode { Self.previewDeltaThresholdBytes } else { nil }
+                        if let delta = queryDelta(from: lastSentCursor, maxBytes: previewLimit) {
                             if !delta.isEmpty {
-                                try await Self.writeOutput(delta, to: channel, credit: credit)
+                                try await Self.writeOutput(delta, to: channel, credit: credit, deflate: deflate)
                             }
-                            lastSentSeq = deltaBuffer.currentSeq
-                            lastSentEpoch = deltaBuffer.mutationEpoch
+                            lastSentCursor = latestCursor
                         } else {
-                            // Overflowed > 256 KiB between preview ticks: send retained tail
-                            // so the preview tile advances instead of freezing permanently.
-                            let tail = deltaBuffer.bufferedBytes
-                            if !tail.isEmpty {
-                                try await Self.writeOutput(tail, to: channel, credit: credit)
+                            switch mode {
+                            case .paged:
+                                try await requestCheckpoint()
+                            case .raw:
+                                // Overflowed > 256 KiB between preview ticks: send retained tail
+                                // so the preview tile advances instead of freezing permanently.
+                                let tail = rawDeltaBuffer.bufferedBytes
+                                if !tail.isEmpty {
+                                    try await Self.writeOutput(tail, to: channel, credit: credit)
+                                }
+                                lastSentCursor = latestCursor
                             }
-                            lastSentSeq = deltaBuffer.currentSeq
-                            lastSentEpoch = deltaBuffer.mutationEpoch
                         }
                     case .setVisibility(let nextMode):
                         let previous = visibility
@@ -825,34 +1035,28 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                             cancelCoalesceTimer()
                             coalescer.reset()
                             if nextMode == .hidden {
-                                previewTimer?.cancel()
-                                previewTimer = nil
-                                previewDirty = false
-                            } else if !paused,
-                                      lastSentSeq != deltaBuffer.currentSeq || lastSentEpoch != deltaBuffer.mutationEpoch {
+                                cancelPreviewTimer()
+                            } else if !paused, lastSentCursor != latestCursor {
                                 previewDirty = true
                                 schedulePreviewTimer()
                             }
                         } else if !paused, previous != .visible {
-                            previewTimer?.cancel()
-                            previewTimer = nil
-                            previewDirty = false
-                            let cursor = TerminalResumeCursor(
-                                incarnation: deltaBuffer.incarnation,
-                                mutationEpoch: lastSentEpoch,
-                                lastSeq: lastSentSeq
-                            )
-                            if let delta = deltaBuffer.delta(for: cursor) {
+                            cancelPreviewTimer()
+                            if let delta = queryDelta(from: lastSentCursor) {
                                 if !delta.isEmpty {
-                                    try await Self.writeOutput(delta, to: channel, credit: credit)
+                                    try await Self.writeOutput(delta, to: channel, credit: credit, deflate: deflate)
                                 }
-                                lastSentSeq = deltaBuffer.currentSeq
-                                lastSentEpoch = deltaBuffer.mutationEpoch
+                                lastSentCursor = latestCursor
                             } else {
-                                // Non-paged delta overflowed while hidden/preview: close so
-                                // the client reconnects cleanly with a fresh replay.
-                                channel.close(promise: nil)
-                                return
+                                switch mode {
+                                case .paged:
+                                    try await requestCheckpoint()
+                                case .raw:
+                                    // Non-paged delta overflowed while hidden/preview: close so
+                                    // the client reconnects cleanly with a fresh replay.
+                                    channel.close(promise: nil)
+                                    return
+                                }
                             }
                         }
                     case .pause:
@@ -864,66 +1068,62 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                     case .resume(let cursor):
                         paused = false
                         visibility = .visible
-                        previewTimer?.cancel()
-                        previewTimer = nil
-                        previewDirty = false
-                        // On an open channel, bytes up to lastSentSeq were already written
-                        // ahead of this resume. Clamp lagging cursors to lastSentSeq so
-                        // in-flight bytes are never duplicated, and close on ahead cursors.
-                        let sameChannelCursorMatch = deltaBuffer.incarnation != 0
-                            && cursor.incarnation == deltaBuffer.incarnation
-                            && cursor.mutationEpoch == lastSentEpoch
-                            && cursor.lastSeq <= lastSentSeq
-                        let effectiveCursor = TerminalResumeCursor(
-                            incarnation: deltaBuffer.incarnation,
-                            mutationEpoch: lastSentEpoch,
-                            lastSeq: lastSentSeq
-                        )
-                        if sameChannelCursorMatch, let delta = deltaBuffer.delta(for: effectiveCursor) {
+                        cancelPreviewTimer()
+                        if let effective = cursor.clampedForOpenChannel(lastSent: lastSentCursor),
+                           let delta = queryDelta(from: effective) {
                             if self?.receivedHello == true {
                                 try await Self.writeControlEnvelope(
                                     .resumeAck(
-                                        incarnation: deltaBuffer.incarnation,
-                                        mutationEpoch: deltaBuffer.mutationEpoch,
-                                        fromSeq: effectiveCursor.lastSeq,
-                                        currentSeq: deltaBuffer.currentSeq
+                                        incarnation: latestCursor.incarnation,
+                                        mutationEpoch: latestCursor.mutationEpoch,
+                                        fromSeq: effective.lastSeq,
+                                        currentSeq: latestCursor.lastSeq
                                     ),
                                     to: channel
                                 )
                             }
                             if !delta.isEmpty {
-                                try await Self.writeOutput(delta, to: channel, credit: credit)
+                                try await Self.writeOutput(delta, to: channel, credit: credit, deflate: deflate)
                             }
-                            lastSentSeq = deltaBuffer.currentSeq
-                            lastSentEpoch = deltaBuffer.mutationEpoch
-                            relayControl?.yield(.resume(deltaBuffer.cursor))
+                            lastSentCursor = latestCursor
+                            // Forward the relay's post-delta cursor upstream so bytes already
+                            // buffered and delivered by this relay are not replayed a second time.
+                            relayControl?.yield(.resume(latestCursor))
                         } else {
-                            // Non-paged cursor missed or drifted: close so client reconnects cleanly.
-                            channel.close(promise: nil)
-                            return
+                            switch mode {
+                            case .paged:
+                                relayControl?.yield(.resume(latestCursor.incarnation != 0 ? latestCursor : cursor))
+                                try await requestCheckpoint()
+                            case .raw:
+                                // Non-paged cursor missed or drifted: close so client reconnects cleanly.
+                                channel.close(promise: nil)
+                                return
+                            }
                         }
-                    case .pagedItem:
-                        break
                     case .streamFinished:
                         if !paused, visibility == .visible {
                             try await flushCoalesced()
                         }
-                        loop.execute { [weak self] in
-                            guard let self, !self.isShuttingDown else { return }
-                            let exit = SSHChannelRequestEvent.ExitStatus(exitStatus: 0)
-                            let sent = loop.makePromise(of: Void.self)
-                            sent.futureResult.whenComplete { _ in
-                                channel.close(promise: nil)
+                        switch mode {
+                        case .paged:
+                            channel.close(promise: nil)
+                            return
+                        case .raw:
+                            loop.execute { [weak self] in
+                                guard let self, !self.isShuttingDown else { return }
+                                let exit = SSHChannelRequestEvent.ExitStatus(exitStatus: 0)
+                                let sent = loop.makePromise(of: Void.self)
+                                sent.futureResult.whenComplete { _ in
+                                    channel.close(promise: nil)
+                                }
+                                channel.pipeline.triggerUserOutboundEvent(exit, promise: sent)
                             }
-                            channel.pipeline.triggerUserOutboundEvent(exit, promise: sent)
+                            return
                         }
-                        return
                     }
                 }
-            } catch {
-                channel.close(promise: nil)
-                return
-            }
+            } catch { }
+            channel.close(promise: nil)
         }
     }
 
@@ -981,357 +1181,6 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         }
     }
 
-    private func startPagedForwarding(
-        stream: any PagedTerminalStream,
-        hub: TerminalStreamHub,
-        reclaimed: TerminalWarmSessionStore.ReclaimedSession?,
-        commandStream: AsyncStream<ForwardCommand>,
-        continuation: AsyncStream<ForwardCommand>.Continuation,
-        backpressureGate: OutputBackpressureGate,
-        channel: Channel,
-        loop: EventLoop
-    ) {
-        let credit = outputCredit
-        let binaryPaging = usesBinaryPaging
-        let compressedPaging = usesCompressedPaging
-        let isRelayedStream = (stream is any PagedTerminalRawForwardingStream) || (stream is any TerminalStreamControlForwarding)
-        let effectiveCoalesceWindow: Duration = isRelayedStream ? .zero : self.coalesceWindow
-        let previewRefreshInterval = self.previewRefreshInterval
-        let startVisibility = self.initialVisibility
-        let relayControl = self.relayControlContinuation
-        let deflate: WireDeflateStream?
-        if compressedOutput {
-            do {
-                deflate = try WireDeflateStream()
-            } catch {
-                channel.close(promise: nil)
-                return
-            }
-        } else {
-            deflate = nil
-        }
-
-        if reclaimed == nil {
-            hub.attach(backpressureGate: backpressureGate) { event in
-                switch event {
-                case .item(let item, let cursor): continuation.yield(.pagedItem(item, cursor))
-                case .finished: continuation.yield(.streamFinished)
-                }
-            }
-        }
-
-        inboundForwardingTask = Task { [weak self] in
-            defer { backpressureGate.cancel() }
-            var coalescer = TerminalOutputCoalescer(window: effectiveCoalesceWindow)
-            var coalesceTimer: Task<Void, Never>?
-            var coalesceGen: UInt64 = 0
-            var previewTimer: Task<Void, Never>?
-            var previewDirty = false
-            var visibility = startVisibility
-            var paused = false
-            var lastSentCursor = reclaimed?.cursor ?? TerminalResumeCursor(incarnation: 0, mutationEpoch: 0, lastSeq: 0)
-            var latestCursor = lastSentCursor
-            defer {
-                coalesceTimer?.cancel()
-                previewTimer?.cancel()
-            }
-
-            func cancelCoalesceTimer() {
-                coalesceTimer?.cancel()
-                coalesceTimer = nil
-            }
-            func scheduleCoalesceTimer() {
-                guard coalesceTimer == nil else { return }
-                coalesceGen &+= 1
-                let gen = coalesceGen
-                coalesceTimer = Task {
-                    try? await Task.sleep(for: effectiveCoalesceWindow)
-                    guard !Task.isCancelled else { return }
-                    continuation.yield(.coalesceTimeout(gen))
-                }
-            }
-            func schedulePreviewTimer() {
-                guard previewTimer == nil else { return }
-                previewTimer = Task {
-                    try? await Task.sleep(for: previewRefreshInterval)
-                    guard !Task.isCancelled else { return }
-                    continuation.yield(.previewTick)
-                }
-            }
-            func flushCoalesced() async throws {
-                cancelCoalesceTimer()
-                if let batch = coalescer.flush(now: .now) {
-                    try await Self.writeOutput(batch, to: channel, credit: credit, deflate: deflate)
-                    lastSentCursor = latestCursor
-                }
-            }
-            func emitStreamSyncIfAllowed(cursor: TerminalResumeCursor) async throws {
-                guard self?.receivedHello == true, cursor.incarnation != 0 else { return }
-                try await Self.writeControlEnvelope(
-                    .streamSync(
-                        incarnation: cursor.incarnation,
-                        mutationEpoch: cursor.mutationEpoch,
-                        seq: cursor.lastSeq
-                    ),
-                    to: channel
-                )
-            }
-            func sendEventFrame(_ event: PagedTerminalEvent, cursor: TerminalResumeCursor) async throws {
-                let payload: Data
-                switch event {
-                case .checkpoint where binaryPaging, .page where binaryPaging:
-                    payload = try PagedTerminalBinary.encode(event, compressed: compressedPaging)
-                default:
-                    payload = try PagedTerminalEnvelope(event: event).encodedData()
-                }
-                guard let framed = StdErrControlFraming.encode(payload) else {
-                    throw PagedTerminalEnvelope.Error.tooLarge
-                }
-                try await loop.submit { [weak self] in
-                    self?.pagingReplyArrived(event, channel: channel)
-                }.get()
-                let data = SSHChannelData(type: .stdErr, data: .byteBuffer(channel.allocator.buffer(bytes: framed)))
-                try await channel.writeAndFlush(data).get()
-                if case .checkpoint = event {
-                    lastSentCursor = cursor
-                    try await emitStreamSyncIfAllowed(cursor: cursor)
-                } else if case .grid(let cols, let rows) = event {
-                    lastSentCursor = cursor
-                    try await loop.submit { [weak self] in
-                        self?.coordinator?.handlePTYSize(cols: cols, rows: rows)
-                    }.get()
-                    try await emitStreamSyncIfAllowed(cursor: cursor)
-                }
-            }
-
-            do {
-                if let reclaimed {
-                    let fromSeq = reclaimed.cursor.lastSeq &- UInt64(reclaimed.delta.count)
-                    try await Self.writeControlEnvelope(
-                        .resumeAck(
-                            incarnation: reclaimed.cursor.incarnation,
-                            mutationEpoch: reclaimed.cursor.mutationEpoch,
-                            fromSeq: fromSeq,
-                            currentSeq: reclaimed.cursor.lastSeq
-                        ),
-                        to: channel
-                    )
-                    if !reclaimed.delta.isEmpty {
-                        try await Self.writeOutput(reclaimed.delta, to: channel, credit: credit, deflate: deflate)
-                    }
-                    for pending in reclaimed.pendingEvents {
-                        try await sendEventFrame(pending, cursor: latestCursor)
-                    }
-                    lastSentCursor = latestCursor
-                }
-
-                for await command in commandStream {
-                    guard !Task.isCancelled else { return }
-                    switch command {
-                    case .pagedItem(.event(let event), let itemCursor):
-                        switch event {
-                        case .output(let bytes):
-                            defer { backpressureGate.release(bytes.count) }
-                            latestCursor = itemCursor
-                            if paused || visibility == .hidden {
-                                continue
-                            }
-                            if visibility == .preview {
-                                previewDirty = true
-                                schedulePreviewTimer()
-                                continue
-                            }
-                            if effectiveCoalesceWindow <= .zero {
-                                try await Self.writeOutput(bytes, to: channel, credit: credit, deflate: deflate)
-                                lastSentCursor = latestCursor
-                            } else {
-                                switch coalescer.append(bytes, now: .now, lastInputInstant: self?.lastPTYInputInstant) {
-                                case .flushNow(let batch):
-                                    cancelCoalesceTimer()
-                                    try await Self.writeOutput(batch, to: channel, credit: credit, deflate: deflate)
-                                    lastSentCursor = latestCursor
-                                case .buffered:
-                                    scheduleCoalesceTimer()
-                                }
-                            }
-                        case .grid(let cols, let rows):
-                            if paused || visibility != .visible {
-                                // Advance latestCursor without advancing lastSentCursor so returning
-                                // to visible/resumed (or firing a preview tick) sees the epoch mismatch
-                                // and requests a fresh checkpoint instead of dropping pre-grid output.
-                                latestCursor = itemCursor
-                                try await loop.submit { [weak self] in
-                                    self?.coordinator?.handlePTYSize(cols: cols, rows: rows)
-                                }.get()
-                                if !paused, visibility == .preview {
-                                    previewDirty = true
-                                    schedulePreviewTimer()
-                                }
-                                continue
-                            }
-                            try await flushCoalesced()
-                            latestCursor = itemCursor
-                            try await sendEventFrame(event, cursor: itemCursor)
-                        case .checkpoint, .page, .unavailable:
-                            if !paused, visibility == .visible {
-                                try await flushCoalesced()
-                            }
-                            latestCursor = itemCursor
-                            try await sendEventFrame(event, cursor: itemCursor)
-                        case .ended(let status):
-                            if !paused, visibility == .visible {
-                                try await flushCoalesced()
-                            }
-                            latestCursor = itemCursor
-                            try await channel.triggerUserOutboundEvent(SSHChannelRequestEvent.ExitStatus(exitStatus: Int(status))).get()
-                            channel.close(promise: nil)
-                            return
-                        }
-                    case .pagedItem(.rawBinary(let rawFrame), let itemCursor):
-                        if !paused, visibility == .visible {
-                            try await flushCoalesced()
-                        }
-                        latestCursor = itemCursor
-                        if rawFrame.matches(binaryPaging: binaryPaging, compressedPaging: compressedPaging) {
-                            // Zero-copy relay forwarding: write pre-encoded binary
-                            // checkpoint/page directly without inflate or re-deflate.
-                            guard let framed = StdErrControlFraming.encode(rawFrame.wire) else {
-                                throw PagedTerminalEnvelope.Error.tooLarge
-                            }
-                            try await loop.submit { [weak self] in
-                                self?.pagingReplyArrived(rawFrame.metadata.event, channel: channel)
-                            }.get()
-                            let data = SSHChannelData(type: .stdErr, data: .byteBuffer(channel.allocator.buffer(bytes: framed)))
-                            try await channel.writeAndFlush(data).get()
-                            if case .checkpoint = rawFrame.metadata.event {
-                                lastSentCursor = itemCursor
-                                try await emitStreamSyncIfAllowed(cursor: itemCursor)
-                            }
-                        } else {
-                            // Version mismatch fallback: lazily decode and re-encode for older peer.
-                            let decoded = try rawFrame.decodeEvent()
-                            try await sendEventFrame(decoded, cursor: itemCursor)
-                        }
-                    case .pagedItem(.streamSync, let itemCursor):
-                        guard lastSentCursor == latestCursor else {
-                            latestCursor = itemCursor
-                            continue
-                        }
-                        latestCursor = itemCursor
-                        lastSentCursor = itemCursor
-                        try await emitStreamSyncIfAllowed(cursor: itemCursor)
-                    case .coalesceTimeout(let gen):
-                        guard gen == coalesceGen else { continue }
-                        coalesceTimer = nil
-                        if !paused, visibility == .visible {
-                            try await flushCoalesced()
-                        }
-                    case .previewTick:
-                        previewTimer = nil
-                        guard !paused, visibility == .preview, previewDirty else { continue }
-                        previewDirty = false
-                        if let delta = hub.delta(
-                            for: lastSentCursor,
-                            upTo: latestCursor,
-                            maxBytes: Self.previewDeltaThresholdBytes
-                        ) {
-                            if !delta.isEmpty {
-                                try await Self.writeOutput(delta, to: channel, credit: credit, deflate: deflate)
-                            }
-                            lastSentCursor = latestCursor
-                        } else {
-                            try await loop.submit { [weak self] in
-                                self?.handlePagingRequest(.checkpoint, channel: channel)
-                            }.get()
-                        }
-                    case .setVisibility(let nextMode):
-                        let previous = visibility
-                        visibility = nextMode
-                        if nextMode == .hidden || nextMode == .preview {
-                            cancelCoalesceTimer()
-                            coalescer.reset()
-                            if nextMode == .hidden {
-                                previewTimer?.cancel()
-                                previewTimer = nil
-                                previewDirty = false
-                            } else if !paused, lastSentCursor != latestCursor {
-                                previewDirty = true
-                                schedulePreviewTimer()
-                            }
-                        } else if !paused, previous != .visible {
-                            previewTimer?.cancel()
-                            previewTimer = nil
-                            previewDirty = false
-                            if let delta = hub.delta(for: lastSentCursor, upTo: latestCursor) {
-                                if !delta.isEmpty {
-                                    try await Self.writeOutput(delta, to: channel, credit: credit, deflate: deflate)
-                                }
-                                lastSentCursor = latestCursor
-                            } else {
-                                try await loop.submit { [weak self] in
-                                    self?.handlePagingRequest(.checkpoint, channel: channel)
-                                }.get()
-                            }
-                        }
-                    case .pause:
-                        paused = true
-                        cancelCoalesceTimer()
-                        coalescer.reset()
-                        previewTimer?.cancel()
-                        previewTimer = nil
-                    case .resume(let cursor):
-                        paused = false
-                        visibility = .visible
-                        previewTimer?.cancel()
-                        previewTimer = nil
-                        previewDirty = false
-                        // On an open channel, bytes up to lastSentCursor were already written
-                        // ahead of this resume. Clamp lagging cursors to lastSentCursor so
-                        // in-flight bytes are never duplicated, and reject ahead cursors
-                        // (which indicate sequence drift) with a fresh checkpoint.
-                        let sameChannelCursorMatch = lastSentCursor.incarnation != 0
-                            && cursor.incarnation == lastSentCursor.incarnation
-                            && cursor.mutationEpoch == lastSentCursor.mutationEpoch
-                            && cursor.lastSeq <= lastSentCursor.lastSeq
-                        if sameChannelCursorMatch, let delta = hub.delta(for: lastSentCursor, upTo: latestCursor) {
-                            if self?.receivedHello == true {
-                                try await Self.writeControlEnvelope(
-                                    .resumeAck(
-                                        incarnation: latestCursor.incarnation,
-                                        mutationEpoch: latestCursor.mutationEpoch,
-                                        fromSeq: lastSentCursor.lastSeq,
-                                        currentSeq: latestCursor.lastSeq
-                                    ),
-                                    to: channel
-                                )
-                            }
-                            if !delta.isEmpty {
-                                try await Self.writeOutput(delta, to: channel, credit: credit, deflate: deflate)
-                            }
-                            lastSentCursor = latestCursor
-                            // Forward the relay's post-delta cursor upstream so bytes already
-                            // buffered and delivered by this relay are not replayed a second time.
-                            relayControl?.yield(.resume(latestCursor))
-                        } else {
-                            relayControl?.yield(.resume(latestCursor.incarnation != 0 ? latestCursor : cursor))
-                            try await loop.submit { [weak self] in
-                                self?.handlePagingRequest(.checkpoint, channel: channel)
-                            }.get()
-                        }
-                    case .rawBytes:
-                        break
-                    case .streamFinished:
-                        if !paused, visibility == .visible {
-                            try await flushCoalesced()
-                        }
-                        channel.close(promise: nil)
-                        return
-                    }
-                }
-            } catch { }
-            channel.close(promise: nil)
-        }
-    }
 
     private func pagingReplyArrived(_ event: PagedTerminalEvent, channel: Channel) {
         switch event {
