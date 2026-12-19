@@ -37,6 +37,7 @@ public struct WorktreeListContent: View {
 
     @Bindable private var navigation: SidebarNavigationState
     @Environment(WorktreeDecisionStore.self) private var decisionStore: WorktreeDecisionStore?
+    @Environment(\.remoteConnectionCoordinator) private var coordinator
     /// The project New worktree was tapped in, so the sheet starts there.
     @State private var newWorktreeProjectID: String?
     /// Shared with the screens pushed above the list, so their headers draw
@@ -317,12 +318,37 @@ public struct WorktreeListContent: View {
     /// Types the catch-up prompt into a stopped agent, then opens its terminal
     /// at once so the explanation is read as it arrives (IOS-13.20, IOS-13.21).
     private func explainAsk(_ entry: MobileAskDeck.Entry) {
-        guard !explainingAsks.contains(entry.id) else { return }
-        if case .sendPrompt(let paneID) = entry.card.explain, let provider = route(for: entry.row.row)?.provider {
-            let request = WorktreeManagementRequest.explainRequest(worktreeID: entry.row.row.path, paneID: paneID)
-            explainingAsks.insert(entry.id)
+        explainAsk(id: entry.id, worktree: entry.row.row, card: entry.card)
+    }
+
+    private func explainHomeDecision(_ item: MobileHomeDecisionItem) {
+        explainAsk(id: item.id, worktree: item.row.row, card: item.card)
+    }
+
+    private func openHomeDecision(_ item: MobileHomeDecisionItem) {
+        openQuestion(item.card.openTarget)
+    }
+
+    private func openHomeTerminalOnly(_ item: MobileHomeDecisionItem) {
+        Task { _ = await openReportTarget(item.card.openTarget, worktrees: feed.state.rows) }
+    }
+
+    /// Zero-poll check of cached preview offers on this host for a confirmed filename badge.
+    /// Invoked lazily by `MobileHomeHub.build` only after a preview hint already matched.
+    private func confirmedPreviewFilename(for host: Host, context: SidebarWorktreeContext) -> String? {
+        guard let coordinator else { return nil }
+        let key = ResourceOfferPolls.key(hostID: host.id, worktree: context.worktree.path)
+        guard let offers = coordinator.resourceOfferPolls.snapshot(for: key)?.offers else { return nil }
+        return RemoteOpenOffer.previewCollections(in: offers).first?.offers.first?.filename
+    }
+
+    private func explainAsk(id: String, worktree: WorktreePanes, card: AttentionAskCard) {
+        guard !explainingAsks.contains(id) else { return }
+        if case .sendPrompt(let paneID) = card.explain, let provider = route(for: worktree)?.provider {
+            let request = WorktreeManagementRequest.explainRequest(worktreeID: worktree.path, paneID: paneID)
+            explainingAsks.insert(id)
             Task {
-                defer { explainingAsks.remove(entry.id) }
+                defer { explainingAsks.remove(id) }
                 do {
                     if case .error(let code, let message, _, _) = try await RelayedWorktreeManagementClient.send(request, using: provider) {
                         // A host from before explain_request can't decode it.
@@ -333,7 +359,7 @@ public struct WorktreeListContent: View {
                 }
             }
         }
-        Task { await openReportTarget(entry.card.openTarget, worktrees: feed.state.rows) }
+        Task { await openReportTarget(card.openTarget, worktrees: feed.state.rows) }
     }
 
     private func dragReference(for row: MergedWorktreeRow) -> WorktreeReference? {
@@ -703,16 +729,45 @@ public struct WorktreeListContent: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .frame(minWidth: 220, maxWidth: .infinity)
             }
+        } else if isPhone {
+            let runningAgents = heldWorkingAgents ?? mobile.workingAgents
+            let projectWorking = heldWorkingAgents.map {
+                merged.rekeyed(Dictionary(grouping: $0, by: \.item.projectID).mapValues(\.count))
+            } ?? mobile.workingCounts
+            MobileHomeHubView(
+                projection: projection,
+                projects: projects,
+                icons: icons,
+                needingYou: projection.sections(holding: rowHold).needsYou,
+                workingAgents: runningAgents.map { .init(id: $0.id, item: $0.item, worktree: $0.worktree) },
+                projectWorkingCounts: projectWorking,
+                listEditMode: listEditMode,
+                orderMutationInFlight: orderMutationInFlight,
+                isTouchingList: $isTouchingList,
+                hostForWorktree: { feed.host(for: $0) },
+                confirmedPreviewFilename: confirmedPreviewFilename,
+                reportPopover: { reportPopover($0, context: $1) },
+                onOpenAsk: openHomeDecision,
+                onOpenTerminalOnly: openHomeTerminalOnly,
+                onExplainAsk: explainHomeDecision,
+                onDismissWorktree: dismissRequest,
+                onOpenWorktree: beginSelectingWorktree,
+                onOpenWorkingAgent: { agent in
+                    Task { await openReportTarget(agent.item, worktrees: [agent.worktree]) }
+                },
+                onMoveProject: moveProject,
+                pendingCreationRows: { pendingCreationRows() }
+            )
+            .toolbar { listOptions() }
+            // This screen has no search of its own. A query left behind would
+            // filter the next list opened, with that list's search field hidden.
+            .onAppear { if !navigation.query.isEmpty { navigation.query = "" } }
         } else {
-            let runningAgents = isPhone ? (heldWorkingAgents ?? mobile.workingAgents) : []
-            let projectWorking = isPhone
-                ? (heldWorkingAgents.map { merged.rekeyed(Dictionary(grouping: $0, by: \.item.projectID).mapValues(\.count)) } ?? mobile.workingCounts)
-                : working
             List {
                 pendingCreationRows()
                 let needingYou = projection.sections(holding: rowHold).needsYou
                 let askEntries = askDeckEntries(needingYou, projection: projection)
-                if !isPhone, !askEntries.isEmpty {
+                if !askEntries.isEmpty {
                     Section {
                         projectAskDeck(askEntries)
                     } header: {
@@ -722,35 +777,20 @@ public struct WorktreeListContent: View {
                 }
                 let askIDs = Set(askEntries.map(\.id))
                 let notices = needingYou.filter { !askIDs.contains($0.id) }
-                let showsDeckInSection = isPhone && !askEntries.isEmpty
-                if showsDeckInSection || !notices.isEmpty {
-                    let preview = WorktreeActivitySections.preview(notices, showsAll: showsAllProjectsNeedingYou,
-                                                                    limit: showsDeckInSection ? 0 : 2)
+                if !notices.isEmpty {
+                    let preview = WorktreeActivitySections.preview(notices, showsAll: showsAllProjectsNeedingYou, limit: 2)
                     Section {
-                        if showsDeckInSection { projectAskDeck(askEntries) }
                         ForEach(preview.rows) { row in worktreeRow(row, projection: projection, namesProject: true) }
                         if preview.hidden > 0 {
-                            let title = showsDeckInSection
-                                ? (preview.hidden == 1 ? "Show 1 update" : "Show \(preview.hidden) updates")
-                                : "\(preview.hidden) more"
-                            Button(title) { showsAllProjectsNeedingYou = true }
+                            Button("\(preview.hidden) more") { showsAllProjectsNeedingYou = true }
                                 .font(.caption).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                                 .listRowInsets(Self.projectsCardRowInsets)
                                 .listRowSeparator(.hidden)
                         }
                     } header: {
-                        WorktreeListSectionTitle("Needs you", count: isPhone ? needingYou.count : notices.count,
+                        WorktreeListSectionTitle("Needs you", count: notices.count,
                                                  tone: .attention).padding(.bottom, 4)
-                    }
-                    .listSectionSeparator(.hidden)
-                }
-                if !runningAgents.isEmpty {
-                    Section {
-                        ForEach(runningAgents) { agent in workingAgentRow(agent) }
-                    } header: {
-                        WorktreeListSectionTitle("Working", count: runningAgents.count,
-                                                 tone: .standard(sectionTitleColor)).padding(.bottom, 4)
                     }
                     .listSectionSeparator(.hidden)
                 }
@@ -763,7 +803,7 @@ public struct WorktreeListContent: View {
                                 Spacer()
                                 if let status = project.ownerSubtitle(localDeviceID: nil) { Text(status).font(.caption) }
                                 HStack(spacing: 4) {
-                                    SidebarActivityBadge(projectWorking[project.id, default: 0], kind: .working)
+                                    SidebarActivityBadge(working[project.id, default: 0], kind: .working)
                                     SidebarActivityBadge(counts[project.id, default: 0])
                                 }
                             }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
@@ -777,7 +817,7 @@ public struct WorktreeListContent: View {
                         moveProject(projects[source].id, projects[target].id, destination > source)
                     }.moveDisabled(orderMutationInFlight)
                 } header: {
-                    if !needingYou.isEmpty || !runningAgents.isEmpty {
+                    if !needingYou.isEmpty {
                         WorktreeListSectionTitle("All projects", tone: .standard(sectionTitleColor)).padding(.bottom, 4)
                     }
                 }
@@ -819,28 +859,6 @@ public struct WorktreeListContent: View {
                 return WorkingAgent(item: target, worktree: worktree)
             }
         }
-    }
-
-    private func workingAgentRow(_ agent: WorkingAgent) -> some View {
-        let item = agent.item
-        let source = [item.projectName, item.worktreeName, agent.worktree.origin?.deviceLabel]
-            .compactMap { $0 }.joined(separator: " · ")
-        return Button {
-            Task { await openReportTarget(item, worktrees: [agent.worktree]) }
-        } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.title).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
-                Text(source).font(.caption).foregroundStyle(.secondary)
-            }
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .accessibilityLabel(item.title)
-        .accessibilityValue(source)
-        .listRowInsets(Self.projectsCardRowInsets)
-        .listRowSeparator(.hidden)
-        .moveDisabled(true)
     }
 
     private func sectionTitle(_ title: String, count: Int? = nil, tone: WorktreeListSectionTitle.Tone,

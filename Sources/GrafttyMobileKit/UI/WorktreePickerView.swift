@@ -52,7 +52,7 @@ public struct WorktreePickerView: View {
             onSelectPaneTakingControl: onSelectPaneTakingControl,
             session: session
         )
-        .navigationTitle(project?.name ?? "Projects")
+        .navigationTitle(project?.name ?? (UIDevice.current.userInterfaceIdiom == .phone ? "Home" : "Projects"))
         .navigationBarTitleDisplayMode(.inline)
     }
 }
