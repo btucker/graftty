@@ -169,6 +169,7 @@ targets:
           - UI/WorktreeRowAlignmentTests.swift
           - Auth/VirtualClock.swift
           - App/IPadRootLayoutLandscapeTests.swift
+          - App/QuestionKeyboardTests.swift
           - App/LayoutPassProbe.swift
       - path: ../../Tests/GrafttyMobileKitTests/App/LayoutPassProbe.swift
         group: SharedTestSupport
@@ -193,6 +194,8 @@ targets:
     sources:
       - path: ../../Tests/GrafttyCommandUITests/PeerMessageColorTests.swift
         group: SharedCommandUITests
+      - path: ../../Tests/GrafttyMobileKitTests/App/QuestionKeyboardTests.swift
+        group: GrafttyMobileBrowserTests
       - path: ../../Tests/GrafttyMobileKitTests/App/IPadRootLayoutLandscapeTests.swift
         group: GrafttyMobileBrowserTests
       - path: ../../Tests/GrafttyMobileKitTests/App/LayoutPassProbe.swift
