@@ -1,0 +1,174 @@
+#if canImport(UIKit)
+import GrafttyCommandUI
+import GrafttyProtocol
+import SwiftUI
+
+/// Sheet content shared by a worktree visit and a standalone decision on Home.
+struct MobileWorktreeDecision: View {
+    let host: Host
+    let context: SidebarWorktreeContext
+    let hide: () -> Void
+    var onAnswered: (() -> Void)? = nil
+    var openTerminal: (() -> Void)? = nil
+    var theme: GhosttyThemeColors = .fallback
+    var managementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)? = nil
+
+    @Environment(\.remoteConnectionCoordinator) private var coordinator
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.biometricGate) private var gate
+    private enum Mode { case checking, preview, question }
+    @State private var mode = Mode.checking
+    @State private var preview: RemotePreviewHistory.Entry?
+    @State private var initialIndex = 0
+    @State private var compact = false
+    @State private var failure: String?
+
+    private var ready: Bool {
+        LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked)
+    }
+
+    private var source: MobilePreviewSource? {
+        guard let coordinator, context.questionPaneID != nil else { return nil }
+        return MobilePreviewSource(host: host, worktree: context.worktree.path, coordinator: coordinator,
+                                   managementTransport: managementTransport)
+    }
+
+    var body: some View {
+        let source = self.source
+        let offers = source.flatMap { $0.coordinator.resourceOfferPolls.snapshot(for: $0.pollKey)?.offers }
+        let match = offers.flatMap { DecisionPreview.match(in: $0, context: context, device: coordinator?.localDeviceID) }
+        let checking = source != nil && DecisionPreview.hasReference(in: context)
+        let download = ready && mode == .preview ? match : nil
+        let form = MobileDecisionForm(context: context, hide: hide, onAnswered: onAnswered, openTerminal: openTerminal,
+            showPreview: match != nil || preview != nil ? { failure = nil; mode = .preview } : nil)
+        ZStack {
+            if let preview {
+                MobilePreviewCollection(urls: preview.files, snapshot: preview, theme: theme,
+                    dismiss: { mode = .question }, selection: initialIndex,
+                    panel: PreviewDecisionPanel(form: form, expanded: mode == .question, compact: $compact,
+                                                expand: { mode = .question }))
+            } else if mode == .preview || (mode == .checking && checking) {
+                VStack(spacing: 20) {
+                    ProgressView("Opening preview…")
+                    Button("Go to question") { mode = .question }
+                }
+            } else {
+                form
+                    .safeAreaInset(edge: .bottom) {
+                        if let failure {
+                            Text(failure).font(.footnote).foregroundStyle(.secondary).padding()
+                        }
+                    }
+            }
+        }
+        .task(id: ready) {
+            if ready { await source?.watch() }
+        }
+        .onChange(of: offers, initial: true) {
+            // Once the question is visible a late listing must never steal focus.
+            if mode == .checking, offers != nil || !checking {
+                mode = match?.opensFirst == true ? .preview : .question
+            } else if mode == .preview, preview == nil, offers != nil, match == nil {
+                mode = .question
+            }
+        }
+        .task {
+            guard mode == .checking else { return }
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled, mode == .checking { mode = .question }
+        }
+        .task(id: download) {
+            guard let source, let download, let offer = download.collection.offers.last,
+                  let session = offer.paneSessionName else { return }
+            if let preview, preview.offer.id != offer.id || preview.offer.contentRevision == offer.contentRevision { return }
+            do {
+                let files = try await source.download(download.collection.offers)
+                let scope = TerminalBrowserRequest.Scope(hostID: host.id, worktree: context.worktree.path,
+                                                         sessionName: session, ownerDeviceID: offer.previewOwnerDeviceID)
+                let result = RemotePreviewHistory.Entry(offer: offer, scope: scope, files: files,
+                    byteCount: download.collection.offers.reduce(0) { $0 + $1.byteCount })
+                try Task.checkCancellation()
+                guard files.allSatisfy(MobilePreviewCollection.canPreview) else { throw FilePreviewDownload.Failure.invalidOffer }
+                initialIndex = download.index
+                preview = result
+                if offer.previewOwnerDeviceID != nil {
+                    source.coordinator.previewHistory.record(result)
+                    source.coordinator.completePreviewAutoOpen(offer.id)
+                }
+            } catch {
+                guard !Task.isCancelled, preview == nil else { return }
+                if offer.previewOwnerDeviceID != nil { source.coordinator.completePreviewAutoOpen(offer.id) }
+                failure = "Could not open preview. " + error.localizedDescription
+                mode = .question
+            }
+        }
+        .onChange(of: gate.isUnlocked) { _, unlocked in
+            if !unlocked { preview = nil }
+        }
+    }
+}
+
+struct MobileDecisionForm: View {
+    let context: SidebarWorktreeContext
+    let hide: () -> Void
+    let onAnswered: (() -> Void)?
+    let openTerminal: (() -> Void)?
+    let showPreview: (() -> Void)?
+
+    var body: some View {
+        WorktreeDecisionView(context: context, hide: hide, showPreview: showPreview, onAnswered: onAnswered)
+            .safeAreaInset(edge: .bottom) {
+                if let openTerminal {
+                    Button("Open terminal", systemImage: "terminal", action: openTerminal)
+                        .frame(minHeight: 44)
+                }
+            }
+    }
+}
+
+/// Keep the document mounted under the answer form, including in iPad full screen.
+struct PreviewDecisionPanel: ViewModifier {
+    let form: MobileDecisionForm
+    let expanded: Bool
+    @Binding var compact: Bool
+    let expand: () -> Void
+
+    func body(content: Content) -> some View {
+        VStack(spacing: 0) {
+            content
+            Button(action: expand) {
+                VStack(spacing: 6) {
+                    if !compact { Capsule().fill(.tertiary).frame(width: 36, height: 4) }
+                    HStack(spacing: 12) {
+                        Image(systemName: "bubble.left.and.text.bubble.right").foregroundStyle(.tint)
+                        Text(compact ? "Answer question" : (form.context.question ?? "Question"))
+                            .font(.subheadline.weight(.semibold)).lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "chevron.up").font(.footnote.bold()).foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: compact ? 28 : 40)
+                }
+                .padding(.horizontal, 18).padding(.vertical, 8)
+                .background(.bar)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .animation(.easeInOut(duration: 0.18), value: compact)
+            .simultaneousGesture(DragGesture().onEnded { if $0.translation.height < -20 { expand() } })
+            .accessibilityLabel("Show question")
+            .accessibilityValue(form.context.question ?? "")
+        }
+        .accessibilityElement(children: .contain)
+        .allowsHitTesting(!expanded)
+        .accessibilityHidden(expanded)
+        .overlay {
+            if expanded {
+                form.background(Color(uiColor: .systemBackground).ignoresSafeArea())
+                    .transition(.move(edge: .bottom))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: expanded)
+    }
+}
+#endif

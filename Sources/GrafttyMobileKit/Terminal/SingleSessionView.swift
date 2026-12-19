@@ -373,7 +373,10 @@ struct SingleSessionView: View {
         // Embedded panes share the iPad workspace decision. An explicit shell
         // sheet already represents a request to see the terminal.
         .worktreeDecision(isTerminalSheet || isCompactShellRoute ? nil : worktreeContext,
-                          automaticallyPresent: !step.continuesWorktreeVisit, presentation: decision)
+                          automaticallyPresent: !step.continuesWorktreeVisit, presentation: decision) { context, hide in
+            MobileWorktreeDecision(host: step.host, context: context, hide: hide, theme: terminalTheme,
+                                   managementTransport: previewManagementTransport)
+        }
         .alert("Could not open link", isPresented: Binding(
             get: { terminalBrowserError != nil }, set: { if !$0 { terminalBrowserError = nil } }
         )) { Button("OK") { terminalBrowserError = nil } } message: { Text(terminalBrowserError ?? "") }

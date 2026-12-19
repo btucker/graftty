@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import Combine
 import GrafttyCommandUI
 import GrafttyProtocol
 import QuickLook
@@ -8,6 +9,7 @@ import UIKit
 /// One browser resource opens directly; multiple resources retain a selection menu.
 struct RemoteOpenButton: View {
     @Environment(\.openWorktreeContext) private var openWorktreeContext
+    @Environment(WorktreeDecisionPresentation.self) private var decision: WorktreeDecisionPresentation?
     let host: Host
     let worktree: String
     let coordinator: RemoteConnectionCoordinator
@@ -40,7 +42,7 @@ struct RemoteOpenButton: View {
     private var imageScopeReady: Bool {
         isPaneFocused && hasOwnershipSnapshot && isPaneOwner() && ownerDeviceID != nil
     }
-    private var imageReady: Bool { isActive && browserConnectionReady && imageScopeReady }
+    private var imageReady: Bool { isActive && browserConnectionReady && imageScopeReady && decision?.isPresented != true }
     private var imagePresentationReady: Bool { chromePresentation.isMounted ? imageScopeReady : imageReady }
     @State private var download: Task<Void, Never>?
     @State private var isDownloading = false
@@ -705,6 +707,7 @@ private struct MountedResourceContent<Content: View>: View {
 struct NativeFilePreview: UIViewControllerRepresentable {
     let url: URL
     var collectionTheme: GhosttyThemeColors? = nil
+    var onScroll: ((Bool) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         let coordinator = Coordinator(url: url)
@@ -713,7 +716,15 @@ struct NativeFilePreview: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> UIViewController {
-        Self.makeController(url: url, dataSource: context.coordinator, collectionTheme: collectionTheme)
+        let controller = Self.makeController(url: url, dataSource: context.coordinator, collectionTheme: collectionTheme)
+        if let onScroll, let web = controller.view as? SelectableFilePreview {
+            context.coordinator.scroll = web.scrollView.publisher(for: \.contentOffset)
+                .map { $0.y > 64 }
+                .removeDuplicates()
+                .receive(on: DispatchQueue.main)
+                .sink(receiveValue: onScroll)
+        }
+        return controller
     }
 
     static func makeController(url: URL, dataSource: any QLPreviewControllerDataSource,
@@ -750,6 +761,7 @@ struct NativeFilePreview: UIViewControllerRepresentable {
 
     final class Coordinator: NSObject, QLPreviewControllerDataSource {
         var urls: [URL]
+        var scroll: AnyCancellable?
         var collectionTheme: GhosttyThemeColors?
         init(url: URL) { self.urls = [url] }
         init(urls: [URL]) { self.urls = urls }

@@ -10,11 +10,92 @@ import SafariServices
 import SwiftUI
 import Testing
 import UIKit
+import WebKit
 @testable import GrafttyMobileKit
 
 @Suite(.serialized)
 @MainActor
 struct RemoteBrowserButtonTests {
+    @Test("@spec PREVIEW-2.20: While reviewing a preview for a mobile decision, the application shall keep the question at the bottom, compact it as the document scrolls, and let the user switch between the answer and the same document without losing their place.", arguments: [false, true])
+    func reviewAndAnswerInPlace(failFirstDownload: Bool) async throws {
+        let bytes = Data("<meta name=viewport content=width=device-width><p style=height:3000px>Layout</p>".utf8)
+        let offer = RemoteOpenOffer(id: UUID(), filename: "layout.html", byteCount: bytes.count,
+                                    paneSessionName: "agent", previewKind: "file", createdAt: Date())
+        let stop = SidebarAgentStop(agentName: "Codex", stoppedAt: Date(), recap: .init(
+            title: "Layout", completed: "Ready", next: "Review", need: "Approve layout.html?"))
+        let row = WorktreePanes(path: "/tree", displayName: "Layout", repoDisplayName: "App", displayBranch: "design",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+            layout: .leaf(sessionName: "agent", title: "Codex", attentionText: nil, isBusy: false, attentionSource: nil),
+            sidebar: .init(id: "/tree", projectID: "app", unseenAgentStop: stop, lastAgentStop: stop))
+        let coordinator = RemoteConnectionCoordinator(connectionsAllowedInitially: false)
+        let context = SidebarWorktreeContext(worktree: row)
+        try #require(DecisionPreview.hasReference(in: context))
+        try #require(DecisionPreview.match(in: [offer], context: context, device: nil)?.opensFirst == true)
+        let host = Host(label: "Mac", baseURL: URL(string: "https://fixture.invalid")!)
+        var reads = 0
+        let sheet = MobileWorktreeDecision(host: host, context: context,
+            hide: {}, managementTransport: { request, _ in
+                if case .openResource(_, .read) = request {
+                    reads += 1
+                    if failFirstDownload && reads == 1 { throw FilePreviewDownload.Failure.invalidChunk }
+                    return .openResource(.chunk(bytes))
+                }
+                return .openResource(.offers([offer]))
+            })
+            .environment(\.scenePhase, .active)
+            .environment(\.remoteConnectionCoordinator, coordinator)
+            .environment(WorktreeDecisionStore())
+            .environment(\.worktreeContextActions, WorktreeContextActions(openWorktree: { _, _ in false },
+                answerQuestion: { _ in nil }))
+            .environment(\.accessibilityEnabled, true)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        let controller = UIHostingController(rootView: sheet)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        func find<T: UIView>(_ type: T.Type, in view: UIView) -> T? {
+            if let match = view as? T { return match }
+            for child in view.subviews {
+                if let match = find(type, in: child) { return match }
+            }
+            return nil
+        }
+        func control(_ label: String) -> NSObject? {
+            window.layoutIfNeeded()
+            return accessibilityObjects(in: controller.view).first { $0.accessibilityLabel == label }
+        }
+        if failFirstDownload {
+            try await waitUntil("question after failed download") { control("Preview") != nil }
+            #expect(find(WKWebView.self, in: window) == nil)
+            try #require(control("Preview")?.accessibilityActivate() == true)
+        }
+        try await waitUntil("question bar") { control("Show question") != nil }
+        let document = try #require(find(WKWebView.self, in: window))
+        try await waitUntil("document layout") { document.scrollView.contentSize.height > 2000 }
+        let bar = try #require(control("Show question"))
+        let height = bar.accessibilityFrame.height
+        document.scrollView.contentOffset.y = 180
+        try await waitUntil("compact question bar") {
+            guard let compact = control("Show question") else { return false }
+            return compact.accessibilityFrame.height >= 44 && compact.accessibilityFrame.height < height
+        }
+        try #require(control("Show question")?.accessibilityActivate() == true)
+        try await waitUntil("answer controls") { control("Preview") != nil && find(UITextView.self, in: window) != nil }
+        let reply = try #require(find(UITextView.self, in: window))
+        reply.insertText("Use the second layout")
+        try #require(control("Preview")?.accessibilityActivate() == true)
+        try await waitUntil("return to preview") { control("Show question") != nil && control("Preview") == nil }
+        #expect(find(WKWebView.self, in: window) === document)
+        #expect(abs(document.scrollView.contentOffset.y - 180) < 1)
+        try #require(control("Show question")?.accessibilityActivate() == true)
+        try await waitUntil("restored answer") { find(UITextView.self, in: window)?.text == "Use the second layout" }
+        #expect(reads == (failFirstDownload ? 2 : 1))
+    }
+
     @Test("The phone header smear preserves terminal gestures below the floating controls.")
     func hostedCompactHeaderRender() async throws {
         let client = SessionClient(sessionName: "phone-header", webSocketFactory: { PreviewLifecycleSocket() })

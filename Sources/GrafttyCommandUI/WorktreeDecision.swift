@@ -103,24 +103,28 @@ extension View {
     /// A sheet gives the decision its own keyboard focus while keeping every
     /// terminal attached at its current grid size.
     public func worktreeDecision(_ context: SidebarWorktreeContext?, automaticallyPresent: Bool = true) -> some View {
-        modifier(WorktreeDecisionModifier(context: context, automaticallyPresent: automaticallyPresent))
+        worktreeDecision(context, automaticallyPresent: automaticallyPresent) { context, hide in
+            WorktreeDecisionView(context: context, hide: hide)
+        }
     }
 
-    /// The phone terminal needs the same presentation state as the banner and sheet
-    /// to yield keyboard input even when the user reopens a question.
-    package func worktreeDecision(_ context: SidebarWorktreeContext?, automaticallyPresent: Bool,
-                                  presentation: WorktreeDecisionPresentation) -> some View {
+    /// The phone terminal shares this presentation state to yield keyboard
+    /// input even when the user reopens a question.
+    package func worktreeDecision<Sheet: View>(_ context: SidebarWorktreeContext?, automaticallyPresent: Bool = true,
+        presentation: WorktreeDecisionPresentation = WorktreeDecisionPresentation(),
+        @ViewBuilder sheet: @escaping (SidebarWorktreeContext, @escaping () -> Void) -> Sheet) -> some View {
         modifier(WorktreeDecisionModifier(context: context, automaticallyPresent: automaticallyPresent,
-                                         presentation: presentation))
+                                         sheet: sheet, presentation: presentation))
     }
 }
 
-private struct WorktreeDecisionModifier: ViewModifier {
+private struct WorktreeDecisionModifier<Sheet: View>: ViewModifier {
     let context: SidebarWorktreeContext?
     let automaticallyPresent: Bool
+    let sheet: (SidebarWorktreeContext, @escaping () -> Void) -> Sheet
     @Environment(WorktreeDecisionStore.self) private var store: WorktreeDecisionStore?
     @Environment(WorktreeDecisionPresentation.self) private var inherited: WorktreeDecisionPresentation?
-    @State var presentation = WorktreeDecisionPresentation()
+    @State var presentation: WorktreeDecisionPresentation
 
     func body(content: Content) -> some View {
         let request = context.flatMap(WorkspaceInputRequestDismissals.Request.init)
@@ -132,23 +136,39 @@ private struct WorktreeDecisionModifier: ViewModifier {
             .onChange(of: store?.sidebarOpen) { update() }
             .sheet(isPresented: Binding(get: { presentation.isPresented }, set: { if !$0 { presentation.hide() } })) {
                 if let context, context.questionIsStoppedTurn {
-                    WorktreeDecisionView(context: context, hide: { presentation.hide() })
+                    sheet(context, presentation.hide)
                         .id(request)
                 }
             }
     }
 }
 
-struct WorktreeDecisionView: View {
+package struct WorktreeDecisionView: View {
     let context: SidebarWorktreeContext
     let hide: () -> Void
+    let showPreview: (() -> Void)?
+    let onAnswered: (() -> Void)?
     @State private var showsContext = false
 
-    var body: some View {
+    package init(context: SidebarWorktreeContext, hide: @escaping () -> Void,
+                 showPreview: (() -> Void)? = nil, onAnswered: (() -> Void)? = nil) {
+        self.context = context
+        self.hide = hide
+        self.showPreview = showPreview
+        self.onAnswered = onAnswered
+    }
+
+    package var body: some View {
         VStack(spacing: 0) {
             HStack {
                 Text(context.worktree.displayName).font(.headline).lineLimit(1)
                 Spacer(minLength: 8)
+                if let showPreview {
+                    Button("Preview", systemImage: "doc.richtext", action: showPreview)
+                        .fixedSize()
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("worktree.decision.preview")
+                }
                 if context.brief != nil {
                     Button(showsContext ? "Hide context" : "Context", systemImage: "clock.arrow.circlepath") {
                         showsContext.toggle()
@@ -191,7 +211,7 @@ struct WorktreeDecisionView: View {
                     WorktreeContextAsk(context: context, secondary: .secondary, files: context.questionFiles,
                         evidence: AgentAskEvidenceView(files: [],
                             source: AgentAskEvidence.launchSource(context: context, session: context.questionPaneID),
-                            secondary: .secondary))
+                            secondary: .secondary), onAnswered: onAnswered)
                 }
                 .padding(20)
                 .frame(maxWidth: 600, alignment: .leading)
