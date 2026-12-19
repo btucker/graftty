@@ -66,7 +66,7 @@ struct CompactSelectionFocusTests {
                                            navigationPath: &path, takesControl: true)
         var expected = NavigationPath()
         expected.append(SessionStep(host: host, worktreePath: row.path, sessionName: leaf.sessionName,
-            title: leaf.displayTitle, worktreeProject: SidebarProjection.projects([row]).first, takesControl: true))
+            title: leaf.displayTitle, worktreeProject: SidebarProjection.projects([row]).first, takesControl: true, returnsToHome: true))
         #expect(path == expected)
         #expect(state.focusedPaneId == leaf.sessionName)
     }

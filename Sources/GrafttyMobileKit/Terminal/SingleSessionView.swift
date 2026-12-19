@@ -498,7 +498,7 @@ struct SingleSessionView: View {
         }
         let destination = SessionStep(host: step.host, worktreePath: step.worktreePath, sessionName: target,
             title: workspace.agents?.first { $0.presentationSessionName == target }?.name ?? workspace.layout?.title(for: target) ?? "Terminal",
-            worktreeProject: step.worktreeProject, continuesWorktreeVisit: true)
+            worktreeProject: step.worktreeProject, continuesWorktreeVisit: true, returnsToHome: step.returnsToHome)
         agentLaunchSelection.invalidate()
         if !navigationPath.isEmpty { navigationPath.removeLast() }
         navigationPath.append(destination)
