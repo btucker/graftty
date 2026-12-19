@@ -867,14 +867,25 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                         previewTimer?.cancel()
                         previewTimer = nil
                         previewDirty = false
-                        relayControl?.yield(.resume(cursor))
-                        if let delta = deltaBuffer.delta(for: cursor) {
+                        // On an open channel, bytes up to lastSentSeq were already written
+                        // ahead of this resume. Clamp lagging cursors to lastSentSeq so
+                        // in-flight bytes are never duplicated, and close on ahead cursors.
+                        let sameChannelCursorMatch = deltaBuffer.incarnation != 0
+                            && cursor.incarnation == deltaBuffer.incarnation
+                            && cursor.mutationEpoch == lastSentEpoch
+                            && cursor.lastSeq <= lastSentSeq
+                        let effectiveCursor = TerminalResumeCursor(
+                            incarnation: deltaBuffer.incarnation,
+                            mutationEpoch: lastSentEpoch,
+                            lastSeq: lastSentSeq
+                        )
+                        if sameChannelCursorMatch, let delta = deltaBuffer.delta(for: effectiveCursor) {
                             if self?.receivedHello == true {
                                 try await Self.writeControlEnvelope(
                                     .resumeAck(
                                         incarnation: deltaBuffer.incarnation,
                                         mutationEpoch: deltaBuffer.mutationEpoch,
-                                        fromSeq: cursor.lastSeq,
+                                        fromSeq: effectiveCursor.lastSeq,
                                         currentSeq: deltaBuffer.currentSeq
                                     ),
                                     to: channel
@@ -885,8 +896,9 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                             }
                             lastSentSeq = deltaBuffer.currentSeq
                             lastSentEpoch = deltaBuffer.mutationEpoch
+                            relayControl?.yield(.resume(deltaBuffer.cursor))
                         } else {
-                            // Non-paged cursor missed: close so client reconnects cleanly.
+                            // Non-paged cursor missed or drifted: close so client reconnects cleanly.
                             channel.close(promise: nil)
                             return
                         }
@@ -1200,6 +1212,14 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                             let decoded = try rawFrame.decodeEvent()
                             try await sendEventFrame(decoded, cursor: itemCursor)
                         }
+                    case .pagedItem(.streamSync, let itemCursor):
+                        guard lastSentCursor == latestCursor else {
+                            latestCursor = itemCursor
+                            continue
+                        }
+                        latestCursor = itemCursor
+                        lastSentCursor = itemCursor
+                        try await emitStreamSyncIfAllowed(cursor: itemCursor)
                     case .coalesceTimeout(let gen):
                         guard gen == coalesceGen else { continue }
                         coalesceTimer = nil
@@ -1265,13 +1285,21 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                         previewTimer?.cancel()
                         previewTimer = nil
                         previewDirty = false
-                        if let delta = hub.delta(for: cursor, upTo: latestCursor) {
+                        // On an open channel, bytes up to lastSentCursor were already written
+                        // ahead of this resume. Clamp lagging cursors to lastSentCursor so
+                        // in-flight bytes are never duplicated, and reject ahead cursors
+                        // (which indicate sequence drift) with a fresh checkpoint.
+                        let sameChannelCursorMatch = lastSentCursor.incarnation != 0
+                            && cursor.incarnation == lastSentCursor.incarnation
+                            && cursor.mutationEpoch == lastSentCursor.mutationEpoch
+                            && cursor.lastSeq <= lastSentCursor.lastSeq
+                        if sameChannelCursorMatch, let delta = hub.delta(for: lastSentCursor, upTo: latestCursor) {
                             if self?.receivedHello == true {
                                 try await Self.writeControlEnvelope(
                                     .resumeAck(
                                         incarnation: latestCursor.incarnation,
                                         mutationEpoch: latestCursor.mutationEpoch,
-                                        fromSeq: cursor.lastSeq,
+                                        fromSeq: lastSentCursor.lastSeq,
                                         currentSeq: latestCursor.lastSeq
                                     ),
                                     to: channel

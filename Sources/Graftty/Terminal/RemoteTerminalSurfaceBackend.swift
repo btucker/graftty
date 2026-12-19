@@ -453,7 +453,6 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
 
     private func closeInternal(pauseForFastResume: Bool) -> TerminalResumeCursor? {
         let task: Task<Void, Never>?
-        let cursor: TerminalResumeCursor?
         lock.lock()
         if case .closed = lifecycle {
             let access = surfaceAccess
@@ -461,13 +460,6 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             access?.close()
             return nil
         }
-        cursor = pauseForFastResume && streamIncarnation != 0
-            ? TerminalResumeCursor(
-                incarnation: streamIncarnation,
-                mutationEpoch: streamMutationEpoch,
-                lastSeq: streamSeq
-            )
-            : nil
         lifecycle = .closed
         surface = nil
         let surfaceAccess = self.surfaceAccess
@@ -486,7 +478,20 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
             Task { @MainActor in for complete in nativeInput { complete(false) } }
         }
         task?.cancel()
+        // Stop surface admission and join any in-flight writeBuffer + onWrite
+        // before snapshotting streamSeq so committed bytes are never replayed.
         surfaceAccess?.close()
+        let cursor: TerminalResumeCursor? = pauseForFastResume
+            ? lock.withLock {
+                streamIncarnation != 0
+                    ? TerminalResumeCursor(
+                        incarnation: streamIncarnation,
+                        mutationEpoch: streamMutationEpoch,
+                        lastSeq: streamSeq
+                    )
+                    : nil
+            }
+            : nil
         if pauseForFastResume && client.supportsWebControlTextFrames {
             client.closeAfterPause()
         } else {
@@ -666,7 +671,6 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
                 try Task.checkCancellation()
                 switch frame {
                 case .binary(let data) where !data.isEmpty:
-                    lock.withLock { streamSeq &+= UInt64(data.count) }
                     deliver(data, to: surface)
                 case .text(let text):
                     await handleTextFrame(text)
@@ -723,8 +727,9 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
                 switch frame {
                 case .binary(let bytes):
                     if !bytes.isEmpty {
-                        try await native.writeAndWait(bytes)
-                        lock.withLock { streamSeq &+= UInt64(bytes.count) }
+                        try await native.writeAndWait(bytes) { [weak self] in
+                            self?.lock.withLock { self?.streamSeq &+= UInt64(bytes.count) }
+                        }
                     }
                 case .text(let text):
                     if let envelope = try? PagedTerminalEnvelope.parse(text), let event = envelope.event {
@@ -756,6 +761,10 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         try await attachment.handle(event)
         if case .checkpoint(let checkpoint) = event {
             lock.withLock {
+                guard lifecycle == .running else { return }
+                if checkpoint.incarnation != streamIncarnation {
+                    streamMutationEpoch = 0
+                }
                 streamIncarnation = checkpoint.incarnation
                 streamSeq = 0
                 hasInstalledCheckpoint = true
@@ -823,7 +832,9 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         refresh = requestRefresh
         lock.unlock()
 
-        access?.write(data)
+        access?.write(data) {
+            self.lock.withLock { self.streamSeq &+= UInt64(data.count) }
+        }
 
         let shouldRefresh = lock.withLock { () -> Bool in
             if case .running = lifecycle { return true }

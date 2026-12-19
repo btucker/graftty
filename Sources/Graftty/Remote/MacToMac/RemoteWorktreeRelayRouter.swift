@@ -784,6 +784,15 @@ final class RelayedTerminalByteStream:
                     case .text(let text):
                         if paged, let event = try? PagedTerminalEnvelope.parse(text).event {
                             guard await self.enqueuePagedEvent(event) else { await self.close(); return }
+                        } else if paged,
+                                  let envelope = try? WebControlEnvelope.parse(Data(text.utf8)),
+                                  case .streamSync(let incarnation, let mutationEpoch, let seq) = envelope {
+                            let cursor = TerminalResumeCursor(
+                                incarnation: incarnation,
+                                mutationEpoch: mutationEpoch,
+                                lastSeq: seq
+                            )
+                            guard await self.enqueueRelayItem(.streamSync(cursor)) else { await self.close(); return }
                         } else {
                             self.handleTextFrame(text)
                         }

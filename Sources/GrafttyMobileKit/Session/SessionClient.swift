@@ -205,9 +205,15 @@ public final class SessionClient {
     /// Bounded at `maxQueuedBinaryBytes` so sustained floods still apply
     /// backpressure to `TerminalSessionClient`'s output-credit window.
     private static let maxQueuedBinaryBytes = 2 * 1024 * 1024
-    @ObservationIgnored private var binaryOutputQueue: [Data] = []
+    private struct QueuedBinaryOutput {
+        let data: Data
+        let syncGeneration: UInt64
+    }
+    @ObservationIgnored private var binaryOutputQueue: [QueuedBinaryOutput] = []
+    @ObservationIgnored private var binaryOutputInFlightSyncGeneration: UInt64?
     @ObservationIgnored private var binaryOutputQueuedBytes: Int = 0
     @ObservationIgnored private var binaryOutputPumpTask: Task<Void, Never>?
+    @ObservationIgnored private var binaryOutputPumpGeneration: UInt64 = 0
     @ObservationIgnored private var binaryOutputCapacityWaiter: CheckedContinuation<Void, Never>?
     @ObservationIgnored private var binaryOutputDrainWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var currentVisibility: TerminalVisibility = .visible
@@ -216,6 +222,7 @@ public final class SessionClient {
     @ObservationIgnored private var streamIncarnation: UInt64 = 0
     @ObservationIgnored private var streamMutationEpoch: UInt64 = 0
     @ObservationIgnored private var streamSeq: UInt64 = 0
+    @ObservationIgnored private var streamSyncGeneration: UInt64 = 0
     @ObservationIgnored private var pendingResumeCursor: TerminalResumeCursor?
     /// Exposed for tests verifying fast-resume cursor continuity.
     internal var lastResumeCursorForTesting: TerminalResumeCursor? {
@@ -653,6 +660,7 @@ public final class SessionClient {
         }
         resetImagePaste()
         resetTerminalWrites()
+        resetBinaryOutputPump()
         transportGeneration &+= 1
         let generation = transportGeneration
         lastActivityAt = clock.now
@@ -865,23 +873,27 @@ public final class SessionClient {
             }
         }
         guard isCurrentTransport(generation), !Task.isCancelled else { return }
-        binaryOutputQueue.append(data)
+        binaryOutputQueue.append(QueuedBinaryOutput(data: data, syncGeneration: streamSyncGeneration))
         binaryOutputQueuedBytes += data.count
         guard binaryOutputPumpTask == nil else { return }
+        binaryOutputPumpGeneration &+= 1
+        let pumpGeneration = binaryOutputPumpGeneration
         binaryOutputPumpTask = Task { @MainActor [weak self] in
-            defer { self?.finishBinaryOutputPump(generation: generation) }
-            while let next = self?.dequeuePagedBinaryOutput(generation: generation) {
+            defer { self?.finishBinaryOutputPump(generation: generation, pumpGeneration: pumpGeneration) }
+            while let next = self?.dequeuePagedBinaryOutput(generation: generation, pumpGeneration: pumpGeneration) {
                 if let (gate, pendingBytes) = self?.parserBacklogSnapshot() {
                     gate.holdIfPendingBytes(pendingBytes, highWater: Self.parserBacklogHighWater)
                     await gate.waitUntilClear(timeout: Self.parserBacklogWait)
                     self?.clearStaleParserBacklogIfBelowLowWater(gate)
                 }
-                guard self?.isCurrentTransport(generation) == true, !Task.isCancelled else { return }
+                guard self?.isCurrentBinaryOutputPump(generation: generation, pumpGeneration: pumpGeneration) == true,
+                      !Task.isCancelled else { return }
                 self?.applyPagedBinaryOutput(next)
                 if self?.paging?.status == .requiresRecovery {
                     let renderer = self?.terminalRenderer
                     try? await renderer?.flushOutput()
-                    guard self?.isCurrentTransport(generation) == true, !Task.isCancelled else { return }
+                    guard self?.isCurrentBinaryOutputPump(generation: generation, pumpGeneration: pumpGeneration) == true,
+                          !Task.isCancelled else { return }
                     let paging = self?.paging
                     await paging?.viewportDidChange(requestHistory: false)
                 }
@@ -889,12 +901,18 @@ public final class SessionClient {
         }
     }
 
-    private func dequeuePagedBinaryOutput(generation: UInt64) -> Data? {
-        guard isCurrentTransport(generation), !Task.isCancelled, !binaryOutputQueue.isEmpty else {
+    private func isCurrentBinaryOutputPump(generation: UInt64, pumpGeneration: UInt64) -> Bool {
+        isCurrentTransport(generation) && binaryOutputPumpGeneration == pumpGeneration
+    }
+
+    private func dequeuePagedBinaryOutput(generation: UInt64, pumpGeneration: UInt64) -> QueuedBinaryOutput? {
+        guard isCurrentBinaryOutputPump(generation: generation, pumpGeneration: pumpGeneration),
+              !Task.isCancelled, !binaryOutputQueue.isEmpty else {
             return nil
         }
         let next = binaryOutputQueue.removeFirst()
-        binaryOutputQueuedBytes = max(0, binaryOutputQueuedBytes - next.count)
+        binaryOutputInFlightSyncGeneration = next.syncGeneration
+        binaryOutputQueuedBytes = max(0, binaryOutputQueuedBytes - next.data.count)
         if binaryOutputQueuedBytes < Self.maxQueuedBinaryBytes {
             resumeBinaryOutputCapacityWaiter()
         }
@@ -911,13 +929,24 @@ public final class SessionClient {
         }
     }
 
-    private func applyPagedBinaryOutput(_ data: Data) {
-        session.receive(data)
-        streamSeq &+= UInt64(data.count)
+    private func applyPagedBinaryOutput(_ entry: QueuedBinaryOutput) {
+        binaryOutputInFlightSyncGeneration = nil
+        session.receive(entry.data)
+        if entry.syncGeneration == streamSyncGeneration {
+            streamSeq &+= UInt64(entry.data.count)
+        }
     }
 
-    private func finishBinaryOutputPump(generation: UInt64) {
-        guard isCurrentTransport(generation) else { return }
+    private var hasUnappliedPreSyncBinaryOutput: Bool {
+        if let inFlight = binaryOutputInFlightSyncGeneration, inFlight != streamSyncGeneration {
+            return true
+        }
+        return binaryOutputQueue.contains { $0.syncGeneration != streamSyncGeneration }
+    }
+
+    private func finishBinaryOutputPump(generation: UInt64, pumpGeneration: UInt64) {
+        guard isCurrentBinaryOutputPump(generation: generation, pumpGeneration: pumpGeneration) else { return }
+        binaryOutputInFlightSyncGeneration = nil
         binaryOutputPumpTask = nil
         resumeBinaryOutputDrainWaiters()
         resumeBinaryOutputCapacityWaiter()
@@ -945,8 +974,10 @@ public final class SessionClient {
     }
 
     private func resetBinaryOutputPump() {
+        binaryOutputPumpGeneration &+= 1
         binaryOutputPumpTask?.cancel()
         binaryOutputPumpTask = nil
+        binaryOutputInFlightSyncGeneration = nil
         binaryOutputQueue.removeAll()
         binaryOutputQueuedBytes = 0
         resumeBinaryOutputCapacityWaiter()
@@ -1611,7 +1642,7 @@ public final class SessionClient {
         guard !stopped else { return }
         stopped = true
         pendingPauseFlush = nil
-        if preserveForFastResume, streamIncarnation != 0 {
+        if preserveForFastResume, streamIncarnation != 0, !hasUnappliedPreSyncBinaryOutput {
             pendingResumeCursor = TerminalResumeCursor(
                 incarnation: streamIncarnation,
                 mutationEpoch: streamMutationEpoch,
@@ -1660,6 +1691,10 @@ public final class SessionClient {
         if case .checkpoint(let checkpoint) = event, appliedGrid != nil {
             self.pendingResumeCursor = nil
             self.hasPagedCheckpoint = true
+            self.streamSyncGeneration &+= 1
+            if checkpoint.incarnation != self.streamIncarnation {
+                self.streamMutationEpoch = 0
+            }
             self.streamIncarnation = checkpoint.incarnation
             self.streamSeq = 0
             self.didFastResumeForTesting = false
@@ -2002,12 +2037,14 @@ public final class SessionClient {
                 }
             }
         case .streamSync(let incarnation, let mutationEpoch, let seq):
+            streamSyncGeneration &+= 1
             streamIncarnation = incarnation
             streamMutationEpoch = mutationEpoch
             streamSeq = seq
         case .resumeAck(let incarnation, let mutationEpoch, let fromSeq, _):
             pendingResumeCursor = nil
             paging?.completeFastResume()
+            streamSyncGeneration &+= 1
             streamIncarnation = incarnation
             streamMutationEpoch = mutationEpoch
             streamSeq = fromSeq

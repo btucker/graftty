@@ -3443,5 +3443,138 @@ struct SessionClientTests {
             client.session.pendingOutputByteCount > before
         }
     }
+
+    @Test("@spec IOS-7.17: When a paged mobile terminal receives streamSync or resumeAck while earlier binary output is still queued behind the parser backlog, applying those pre-sync bytes shall not inflate streamSeq past the synchronized cursor, and forceReconnectNow shall reset any active binary output pump.")
+    func pagedStreamSyncDoesNotInflateSeqAndForceReconnectResetsPump() async throws {
+        final class SocketBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _sockets: [DelayedReceiveWS] = []
+            private var _options: [SessionClient.AttachOptions] = []
+            func append(_ ws: DelayedReceiveWS, options: SessionClient.AttachOptions) {
+                lock.withLock {
+                    _sockets.append(ws)
+                    _options.append(options)
+                }
+            }
+            var all: [DelayedReceiveWS] { lock.withLock { _sockets } }
+            var options: [SessionClient.AttachOptions] { lock.withLock { _options } }
+        }
+        let socketBox = SocketBox()
+        let renderer = PagingRenderer()
+        let client = SessionClient(
+            sessionName: "s",
+            webSocketFactory: { DelayedReceiveWS(paged: true) },
+            pagedRenderer: renderer,
+            webSocketFactoryWithAttachOptions: { options in
+                let ws = DelayedReceiveWS(paged: true)
+                socketBox.append(ws, options: options)
+                return ws
+            }
+        )
+        client.seedInitialViewport(cols: 80, rows: 24)
+        client.start()
+        defer {
+            client.outputBacklog.setBacklogged(false)
+            client.stop()
+            for ws in socketBox.all { ws.fail(CancellationError()) }
+        }
+        try await waitUntil("first socket opened") {
+            let sockets = socketBox.all
+            return sockets.count == 1 && sockets[0].receiveCalls == 1
+        }
+        let ws1 = socketBox.all[0]
+        let cp1 = PagedTerminalCheckpoint(
+            incarnation: 1, id: 1, cols: 80, rows: 24,
+            ready: Data([1]), hasPrimaryHistory: false, hasAlternateHistory: false
+        )
+        ws1.deliver(.paged(.checkpoint(cp1)))
+        try await waitUntil("first checkpoint installed") { renderer.installed == [1] && ws1.receiveCalls == 2 }
+
+        // 1. Hold binary output behind parser backlog, then deliver streamSync(seq: 99).
+        client.outputBacklog.setBacklogged(true)
+        let before = client.session.pendingOutputByteCount
+        ws1.deliver(.binary(Data("held-before-sync".utf8)))
+        try await waitUntil("binary output queued behind backlog") { ws1.receiveCalls == 3 }
+
+        ws1.deliver(.text(WebControlEnvelope.streamSync(incarnation: 1, mutationEpoch: 2, seq: 99).encoded()))
+        try await waitUntil("streamSync applied") {
+            client.lastResumeCursorForTesting == TerminalResumeCursor(incarnation: 1, mutationEpoch: 2, lastSeq: 99)
+                && ws1.receiveCalls == 4
+        }
+
+        // Release backlog: the pre-sync chunk must be delivered to the terminal WITHOUT adding to streamSeq.
+        client.outputBacklog.setBacklogged(false)
+        try await waitUntil("pre-sync output delivered") { client.session.pendingOutputByteCount > before }
+        #expect(client.lastResumeCursorForTesting == TerminalResumeCursor(incarnation: 1, mutationEpoch: 2, lastSeq: 99))
+
+        // Post-sync binary output advances streamSeq normally from 99.
+        let postSync = Data("post".utf8)
+        ws1.deliver(.binary(postSync))
+        try await waitUntil("post-sync output advances streamSeq") {
+            client.lastResumeCursorForTesting == TerminalResumeCursor(incarnation: 1, mutationEpoch: 2, lastSeq: 99 + UInt64(postSync.count))
+        }
+
+        // 2. Hold binary output behind parser backlog, then deliver resumeAck(fromSeq: 200):
+        // draining the pre-ack chunk must not inflate streamSeq past 200.
+        client.outputBacklog.setBacklogged(true)
+        let beforeAck = client.session.pendingOutputByteCount
+        ws1.deliver(.binary(Data("held-before-ack".utf8)))
+        try await waitUntil("pre-ack binary output queued") { ws1.receiveCalls == 6 }
+        ws1.deliver(.text(WebControlEnvelope.resumeAck(
+            incarnation: 1, mutationEpoch: 3, fromSeq: 200, currentSeq: 200
+        ).encoded()))
+        try await waitUntil("resumeAck applied") {
+            client.lastResumeCursorForTesting == TerminalResumeCursor(incarnation: 1, mutationEpoch: 3, lastSeq: 200)
+                && ws1.receiveCalls == 7
+        }
+        client.outputBacklog.setBacklogged(false)
+        try await waitUntil("pre-ack output delivered") { client.session.pendingOutputByteCount > beforeAck }
+        #expect(client.lastResumeCursorForTesting == TerminalResumeCursor(incarnation: 1, mutationEpoch: 3, lastSeq: 200))
+
+        // 3. Hold a chunk in the pump and trigger forceReconnectNow(): the replacement transport
+        // must still pump new binary output cleanly and reset mutationEpoch on a new incarnation.
+        client.outputBacklog.setBacklogged(true)
+        ws1.deliver(.binary(Data("stale-before-reconnect".utf8)))
+        try await waitUntil("pre-reconnect output queued") { ws1.receiveCalls == 8 }
+
+        client.forceReconnectNow()
+        ws1.fail(CancellationError())
+        client.outputBacklog.setBacklogged(false)
+        try await waitUntil("second socket opened") {
+            let sockets = socketBox.all
+            return sockets.count == 2 && sockets[1].receiveCalls == 1
+        }
+        let ws2 = socketBox.all[1]
+        let cp2 = PagedTerminalCheckpoint(
+            incarnation: 2, id: 2, cols: 80, rows: 24,
+            ready: Data([1]), hasPrimaryHistory: false, hasAlternateHistory: false
+        )
+        ws2.deliver(.paged(.checkpoint(cp2)))
+        try await waitUntil("second checkpoint installed") { renderer.installed == [1, 2] && ws2.receiveCalls == 2 }
+        let afterReconnect = Data("after-reconnect".utf8)
+        ws2.deliver(.binary(afterReconnect))
+        try await waitUntil("post-reconnect output delivered") {
+            client.lastResumeCursorForTesting == TerminalResumeCursor(incarnation: 2, mutationEpoch: 0, lastSeq: UInt64(afterReconnect.count))
+        }
+
+        // 4. Suspending while unapplied pre-sync output is still queued must drop pendingResumeCursor
+        // so resuming requests a fresh checkpoint instead of skipping dropped pre-sync bytes.
+        client.outputBacklog.setBacklogged(true)
+        ws2.deliver(.binary(Data("unapplied-pre-sync".utf8)))
+        try await waitUntil("pre-suspend output queued") { ws2.receiveCalls == 4 }
+        ws2.deliver(.text(WebControlEnvelope.streamSync(incarnation: 2, mutationEpoch: 1, seq: 300).encoded()))
+        try await waitUntil("pre-suspend streamSync applied") {
+            client.lastResumeCursorForTesting == TerminalResumeCursor(incarnation: 2, mutationEpoch: 1, lastSeq: 300)
+                && ws2.receiveCalls == 5
+        }
+        client.suspend()
+        ws2.fail(CancellationError())
+        client.outputBacklog.setBacklogged(false)
+        client.resume()
+        try await waitUntil("third socket opened without stale resume cursor") {
+            socketBox.all.count == 3
+        }
+        #expect(socketBox.options[2].resume == nil)
+    }
 }
 #endif

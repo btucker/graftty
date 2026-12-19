@@ -268,18 +268,24 @@ final class MacPagedSurface: @unchecked Sendable {
 
     /// Await each live frame before reading the next event. This bounds the
     /// writer to one frame and fences checkpoint, grid, page and exit events.
-    func writeAndWait(_ data: Data) async throws {
+    func writeAndWait(_ data: Data, onWrite: (@Sendable () -> Void)? = nil) async throws {
         try Task.checkCancellation()
-        guard await perform({ [writeBuffer] in writeBuffer($0, data) }) != nil else {
+        guard await perform({ [writeBuffer] surface -> Void in
+            writeBuffer(surface, data)
+            onWrite?()
+        }) != nil else {
             throw CancellationError()
         }
         try Task.checkCancellation()
     }
 
     /// The legacy PTY reader already supplies ordering and backpressure.
-    func write(_ data: Data) {
+    func write(_ data: Data, onWrite: (() -> Void)? = nil) {
         precondition(!Thread.isMainThread)
-        withSurface { writeBuffer($0, data) }
+        withSurface { surface in
+            writeBuffer(surface, data)
+            onWrite?()
+        }
     }
 
     /// Stop admission before joining C calls. Queued work checks admission

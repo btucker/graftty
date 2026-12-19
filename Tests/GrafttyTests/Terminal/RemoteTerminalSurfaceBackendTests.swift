@@ -885,6 +885,76 @@ struct RemoteTerminalSurfaceBackendTests {
         #expect(client.closeAfterPauseCount() == 1)
     }
 
+    @Test("@spec REMOTE-36.37: When RemoteTerminalSurfaceBackend closes for fast-resume while a terminal output write is executing on the surface, it shall wait for the in-flight write and include those committed bytes in the returned resume cursor so fast-resume does not replay them.")
+    func closeForFastResumeIncludesInFlightSurfaceWriteBytes() async throws {
+        let client = FakeRemoteTerminalWebSocketClient(
+            supportsWebControlTextFrames: true,
+            supportsPagedHistory: true,
+            didBundleHello: true
+        )
+        let writeEntered = DispatchSemaphore(value: 0)
+        let releaseWrite = DispatchSemaphore(value: 0)
+        let closeStarted = DispatchSemaphore(value: 0)
+        let payload = Data("in-flight-line\n".utf8)
+
+        let backend = RemoteTerminalSurfaceBackend(
+            client: client,
+            displayClientID: DisplayClientID("mac-inflight-close"),
+            initialVisibility: .visible,
+            writeBuffer: { _, _ in
+                writeEntered.signal()
+                _ = releaseWrite.wait(timeout: .now() + .seconds(5))
+            },
+            requestRefresh: {},
+            pagedRendererFactory: { _, prepare in RemotePagedRenderer(prepare: prepare) }
+        )
+        defer { backend.close(); backend.surfaceWasFreed() }
+        defer { releaseWrite.signal() }
+        try backend.start(surface: fakeSurface())
+
+        client.deliver(.paged(.checkpoint(.init(
+            incarnation: 55, id: 1, cols: 80, rows: 24, ready: Data([1]),
+            hasPrimaryHistory: false, hasAlternateHistory: false
+        ))))
+        client.deliver(.text(WebControlEnvelope.streamSync(incarnation: 55, mutationEpoch: 1, seq: 100).encoded()))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while backend.currentResumeCursor != TerminalResumeCursor(incarnation: 55, mutationEpoch: 1, lastSeq: 100) {
+            guard ContinuousClock.now < deadline else { throw TestTimeout() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        // Deliver binary output whose writeBuffer blocks mid-call on the surface queue.
+        client.deliver(.binary(payload))
+        let entered = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: writeEntered.wait(timeout: .now() + .seconds(2)) == .success)
+            }
+        }
+        #expect(entered, "writeBuffer should begin executing on the surface")
+
+        // Invoke closeForFastResume() while writeBuffer is actively running, then release writeBuffer
+        // once closeForFastResume() has begun joining the in-flight write.
+        let closeTask = Task.detached {
+            closeStarted.signal()
+            return backend.closeForFastResume()
+        }
+        let startedClose = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: closeStarted.wait(timeout: .now() + .seconds(2)) == .success)
+            }
+        }
+        #expect(startedClose)
+        try await Task.sleep(for: .milliseconds(30))
+        releaseWrite.signal()
+
+        let cursor = await closeTask.value
+        #expect(cursor == TerminalResumeCursor(
+            incarnation: 55,
+            mutationEpoch: 1,
+            lastSeq: 100 + UInt64(payload.count)
+        ))
+    }
+
     @MainActor
     @Test("Receiving resumeAck on a fresh paged surface without an installed checkpoint requests a checkpoint from the reclaimed stream")
     func resumeAckOnFreshPagedSurfaceRequestsCheckpoint() async throws {
