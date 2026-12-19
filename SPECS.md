@@ -572,6 +572,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.325** While a local or remote worktree appears in Needs you on Mac, the application shall display its heading and summary on the leading side of a tinted card with large trailing artwork.
 
+**LAYOUT-2.326** When the user clicks Clear attention on a Mac worktree card, the application shall dismiss the current request without selecting the worktree or opening the requesting pane.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Repository", the application shall present a standard macOS open panel for selecting a directory.
@@ -3070,7 +3072,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-9.5** When a valid mobile Add Worktree form is submitted, the application shall dismiss the form immediately and display a creating row in the target repository while creation runs, allowing inspection once host progress arrives.
 
-**IOS-9.6** When the user swipes a worktree row in `WorktreePickerView` that is neither the repo's main checkout nor in an in-flight state (`.creating` / `.deleting`), the application shall reveal a trailing destructive action labeled "Delete" for non-stale rows and "Dismiss" for `.stale` rows. Rows for the main checkout or for in-flight worktrees shall expose no swipe action.
+**IOS-9.6** When the user swipes a worktree row in `WorktreePickerView`, the application shall offer worktree removal as "Delete" for non-stale rows and "Dismiss" for stale rows, except for main checkouts and in-flight worktrees where removal is unavailable.
 
 **IOS-9.7** When the user taps the trailing destructive action revealed by `IOS-9.6`, the application shall present a SwiftUI confirmation dialog before issuing any delete request. The dialog title shall be "Delete Worktree?" for non-stale rows and "Dismiss Worktree?" for `.stale` rows; the dialog body shall mirror the Mac's NSAlert copy ("This will delete the worktree but not the branch." / "This will remove this stale entry from Graftty."). On cancel, no request shall be issued.
 
@@ -3304,7 +3306,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.36** When the user deletes a merged mobile worktree whose row shows the trailing trash icon, the application shall anchor the confirmation popover to that trash icon rather than the whole row.
 
-**IOS-13.37** When the user triggers delete or dismiss from a mobile worktree row's trailing swipe action, the application shall keep the confirmation popover presented until the user confirms or cancels it.
+**IOS-13.37** When the user triggers worktree deletion or stale entry removal from a mobile row's trailing swipe action, the application shall keep the confirmation popover presented until the user confirms or cancels it.
 
 **IOS-13.38** While a mobile worktree needs attention, the application shall place large artwork at the trailing edge of an icon-tinted card and keep the name and summary on the leading side.
 
@@ -3321,6 +3323,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-13.44** When the user chooses Show report on an All Projects question, the application shall present that worktree’s report.
 
 **IOS-13.45** While a Blocked row shows a wait and a distinct check result at the default text size without extra controls, the application shall fit it in 72 points on both iPad and iPhone.
+
+**IOS-13.46** When the user swipes left on a waiting mobile worktree row and taps Clear, the application shall dismiss its current attention without opening, deleting, or unpinning the worktree.
 
 ## IPAD — iPad Layout
 

@@ -261,9 +261,9 @@ public struct WorktreeListContent: View {
     private func dismissRequest(_ worktree: WorktreePanes) {
         let context = navigation.worktreeContext(worktree)
         navigation.dismissRequest(in: context)
-        let supportsExact = feed.state.projects
+        let supportsEditing = feed.state.projects
             .first { $0.id == SidebarProjection.projectID(worktree) }?.supportsWorktreeEditing == true
-        let requests = SidebarAttentionDismissal.requests(for: context, supportsExactAcknowledgement: supportsExact)
+        let requests = SidebarAttentionDismissal.remoteRequests(for: context, supportsWorktreeEditing: supportsEditing)
         guard !requests.isEmpty, let provider = route(for: worktree)?.provider else { return }
         Task {
             do {
@@ -1757,6 +1757,16 @@ public struct WorktreeListContent: View {
             ])
         })
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if !isOpening(wt), !wt.state.isInFlight, !inQueue,
+               SidebarRowStatus.resolve(context: context, worktree: wt, isCached: row.availability == .wakeable).waitsForUser {
+                Button {
+                    dismissRequest(wt)
+                } label: {
+                    Label("Clear", systemImage: "checkmark.circle")
+                }
+                .accessibilityLabel("Clear attention")
+                .tint(.blue)
+            }
             if !isOpening(wt), let action = WorktreePickerGrouping.swipeAction(for: wt) {
                 // Avoid `role: .destructive` here: UIKit treats a destructive swipe
                 // action as an immediate row deletion and dismisses the confirmation

@@ -136,7 +136,7 @@ public enum WorktreePickerSwipeAction: Equatable {
 }
 
 extension WorktreePickerGrouping {
-    /// IOS-9.6 rule: main checkout and in-flight rows have no swipe
+    /// IOS-9.6 rule: main checkout and in-flight rows have no removal
     /// affordance — the first can't be deleted; the latter are
     /// mid-flight on the server. `.stale` rows offer Dismiss;
     /// everything else offers Delete.

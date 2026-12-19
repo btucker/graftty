@@ -54,6 +54,7 @@ struct MacWorktreeRowLayout<Identity: View, Logos: View, Heading: View, Status: 
     let menu: (NSView) -> NSMenu
     let theme: GhosttyTheme
     let isActive: Bool
+    var onClearAttention: (() -> Void)? = nil
     @ViewBuilder let identity: () -> Identity
     @ViewBuilder let logos: () -> Logos
     @ViewBuilder let heading: () -> Heading
@@ -74,7 +75,21 @@ struct MacWorktreeRowLayout<Identity: View, Logos: View, Heading: View, Status: 
                 identity()
             } content: {
                 VStack(alignment: .leading, spacing: 3) {
-                    heading()
+                    HStack(spacing: 0) {
+                        heading()
+                        if let onClearAttention {
+                            Button(action: onClearAttention) {
+                                Image(systemName: "checkmark.circle")
+                                    .frame(width: 24, height: 24)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(theme.sidebarSecondaryText)
+                            .help("Clear attention")
+                            .accessibilityLabel("Clear attention")
+                            .anchorPreference(key: WorktreeControlAnchors.self, value: .bounds) { [.clearAttention: $0] }
+                        }
+                    }
                     status()
                     logos()
                 }
@@ -109,6 +124,7 @@ struct WorktreeBlock<Identity: View, Heading: View, Status: View>: View {
     let onSelect: () -> Void
     let menu: (NSView) -> NSMenu
     var needsAttention = false
+    var onClearAttention: (() -> Void)? = nil
     var wash: WorktreeHeaderWash? = nil
     var dragProjectID: String? = nil
     var dragRowID: String? = nil
@@ -130,7 +146,8 @@ struct WorktreeBlock<Identity: View, Heading: View, Status: View>: View {
 
     var body: some View {
         MacWorktreeRowLayout(blocker: worktree.queue?.blocker, needsAttention: needsAttention,
-                             wash: wash, menu: menu, theme: theme, isActive: isActive) {
+                             wash: wash, menu: menu, theme: theme, isActive: isActive,
+                             onClearAttention: onClearAttention) {
             Button(action: onSelect) { identity().contentShape(Rectangle()) }
                 .buttonStyle(.plain)
                 // Fills the identity column, so an emoji's own, smaller menu stays innermost.

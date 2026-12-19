@@ -824,7 +824,35 @@ final class WorktreeSidebarInteractionTests: XCTestCase {
 
 @MainActor
 final class WorktreeDeleteInteractionTests: XCTestCase {
-    /// @spec IOS-13.37: When the user triggers delete or dismiss from a mobile worktree row's trailing swipe action, the application shall keep the confirmation popover presented until the user confirms or cancels it.
+    private func revealSwipeActions(on target: XCUIElement) {
+        let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
+        let end = target.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: end)
+    }
+
+    /// @spec IOS-13.46: When the user swipes left on a waiting mobile worktree row and taps Clear, the application shall dismiss its current attention without opening, deleting, or unpinning the worktree.
+    func testClearAttentionKeepsPinnedTile() {
+        if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = XCUIApplication()
+        app.launchArguments = ["--worktree-delete-fixture", "--waiting-pin"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["feature-wt, waiting for you"].waitForExistence(timeout: 10))
+        let row = app.cells.containing(.button, identifier: "Needs your input: Ship this?").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), app.debugDescription)
+        revealSwipeActions(on: row)
+        let clear = app.buttons["Clear attention"].firstMatch
+        XCTAssertTrue(clear.waitForExistence(timeout: 4), app.debugDescription)
+        XCTAssertTrue(app.buttons["Delete"].exists)
+        clear.tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["feature-wt"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts["Worktree opened"].exists)
+        XCTAssertFalse(app.staticTexts["Delete Worktree?"].exists)
+    }
+
+    /// @spec IOS-13.37: When the user triggers worktree deletion or stale entry removal from a mobile row's trailing swipe action, the application shall keep the confirmation popover presented until the user confirms or cancels it.
     func testWorktreeDeleteConfirmationStaysPresented() throws {
         if UIDevice.current.userInterfaceIdiom == .pad {
             XCUIDevice.shared.orientation = .landscapeLeft
@@ -853,9 +881,7 @@ final class WorktreeDeleteInteractionTests: XCTestCase {
             let cell = app.cells.containing(.button, identifier: name).firstMatch
             let target = cell.waitForExistence(timeout: 10) ? cell : app.buttons[name].firstMatch
             XCTAssertTrue(target.waitForExistence(timeout: 5), app.debugDescription)
-            let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
-            let end = target.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
-            start.press(forDuration: 0.05, thenDragTo: end)
+            revealSwipeActions(on: target)
             let actionButton = app.buttons[button].firstMatch
             XCTAssertTrue(actionButton.waitForExistence(timeout: 5), app.debugDescription)
             return actionButton
