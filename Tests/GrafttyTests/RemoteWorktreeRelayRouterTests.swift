@@ -45,7 +45,7 @@ struct RemoteWorktreeRelayRouterTests {
         #expect(list.waiting.isEmpty)
         let expected = merged.sections(for: "p")
         #expect(list.sections(projectID: "p") == WorktreeActivitySections.make(pinned: expected.pinned, temporary: expected.temporary,
-            context: navigation.worktreeContext, holding: nil, pullsWaitingPins: false))
+            context: navigation.worktreeContext, holding: nil))
         #expect(list.context(for: routes.reportRow(for: raw)) == navigation.worktreeContext(alias))
         #expect(builds == (stablePane ? 1 : 2))
     }

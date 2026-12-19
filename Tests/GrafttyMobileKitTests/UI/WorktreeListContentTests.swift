@@ -210,11 +210,11 @@ struct WorktreeListContentTests {
             state: .stale, isMainCheckout: false, prBadge: merged.prBadge, stats: nil, attentionText: nil, layout: nil)
         let mainMerged = WorktreePanes(path: "/repo", displayName: "repo", repoDisplayName: "repo", displayBranch: "main",
             state: .running, isMainCheckout: true, prBadge: merged.prBadge, stats: nil, attentionText: nil, layout: nil)
-        #expect(PendingWorktreeDelete.anchor(for: merged, hasRemoveButton: true) == .removeButton)
-        #expect(PendingWorktreeDelete.anchor(for: merged, hasRemoveButton: false) == .row)
-        #expect(PendingWorktreeDelete.anchor(for: nonMerged, hasRemoveButton: true) == .row)
-        #expect(PendingWorktreeDelete.anchor(for: staleMerged, hasRemoveButton: true) == .row)
-        #expect(PendingWorktreeDelete.anchor(for: mainMerged, hasRemoveButton: true) == .row)
+        #expect(PendingWorktreeDelete.anchor(for: merged, fromTile: false) == .removeButton)
+        #expect(PendingWorktreeDelete.anchor(for: merged, fromTile: true) == .tile)
+        #expect(PendingWorktreeDelete.anchor(for: nonMerged, fromTile: false) == .row)
+        #expect(PendingWorktreeDelete.anchor(for: staleMerged, fromTile: false) == .row)
+        #expect(PendingWorktreeDelete.anchor(for: mainMerged, fromTile: false) == .row)
 
         // Reconciliation clears orphaned confirmations when the row vanishes, changes action, or loses its trash button.
         let pendingMerged = PendingWorktreeDelete(worktree: merged, action: .delete, anchor: .removeButton)
@@ -227,6 +227,8 @@ struct WorktreeListContentTests {
             displayBranch: merged.displayBranch, state: .running, isMainCheckout: false, prBadge: merged.prBadge, stats: nil, attentionText: nil, layout: nil,
             sidebar: .init(id: merged.path, projectID: "repo", isPinned: true))
         #expect(PendingWorktreeDelete.reconciled(pendingMerged, in: [pinnedSamePath]) == nil)
+        let fromPinnedRow = PendingWorktreeDelete(worktree: pinnedSamePath, action: .delete, anchor: .removeButton)
+        #expect(PendingWorktreeDelete.reconciled(fromPinnedRow, in: [pinnedSamePath]) == fromPinnedRow)
         let deletingSamePath = WorktreePanes(path: merged.path, displayName: merged.displayName, repoDisplayName: merged.repoDisplayName,
             displayBranch: merged.displayBranch, state: .deleting, isMainCheckout: false, prBadge: merged.prBadge, stats: nil, attentionText: nil, layout: nil)
         #expect(PendingWorktreeDelete.reconciled(pendingMerged, in: [deletingSamePath]) == nil)
@@ -390,6 +392,20 @@ struct WorktreeListContentTests {
                                          predicted: CGSize(width: 200, height: 150)) == nil)
         #expect(MobileAskDeck.swipeAction(translation: CGSize(width: 100, height: 0),
                                          predicted: CGSize(width: -200, height: 0)) == nil)
+    }
+
+    @Test func pinnedNoticeAppearsBelowItsTile() async throws {
+        // A working tile has a distinct accessibility label from the row heading.
+        let row = activityWorktree("build", pinned: true, notice: "Ready to review",
+            layout: .leaf(sessionName: "build", title: "Build", attentionText: nil, isBusy: true, attentionSource: nil))
+        let window = try hostProjects([row], project: SidebarProjection.projects([row]).first)
+        defer { window.isHidden = true }
+        let tile = PinnedTile.accessibilityLabel(name: row.displayName, host: nil, state: .working)
+        try await waitUntilRendered(window, [tile, "Ready to review"])
+        let objects = renderedObjects(in: window)
+        let tileFrame = try #require(objects[tile]).accessibilityFrame
+        let noticeFrame = try #require(objects["Ready to review"]).accessibilityFrame
+        #expect(tileFrame.maxY <= noticeFrame.minY)
     }
 
     @Test("@spec IOS-13.25: While the iPhone picker displays pinned agents, the application shall use wider tiles with four across at typical phone widths and at most five across on wider layouts.", .timeLimit(.minutes(1)), arguments: [(400.0, 4), (440.0, 5), (700.0, 5)])
