@@ -64,6 +64,26 @@ public struct TerminalOutputDeltaBuffer: Sendable {
         clearRing()
     }
 
+    /// Synchronizes `(incarnation, mutationEpoch, currentSeq)` to an upstream
+    /// host's authoritative `.streamSync` cursor (for example, on a relay after
+    /// an upstream-suppressed `.grid` advanced `mutationEpoch` ahead of the
+    /// relay's local counter). Returns `true` when the cursor changed.
+    @discardableResult
+    public mutating func adoptUpstreamSync(_ synced: TerminalResumeCursor) -> Bool {
+        guard synced.incarnation != 0 else { return false }
+        if incarnation == synced.incarnation,
+           mutationEpoch == synced.mutationEpoch,
+           currentSeq == synced.lastSeq {
+            return false
+        }
+        incarnation = synced.incarnation
+        mutationEpoch = synced.mutationEpoch
+        clearRing()
+        startSeq = synced.lastSeq
+        currentSeq = synced.lastSeq
+        return true
+    }
+
     /// Records uncompressed live PTY bytes into the bounded circular tail window
     /// in O(chunk.count) time with zero byte shifting.
     public mutating func append(_ chunk: Data) {

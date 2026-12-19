@@ -72,6 +72,23 @@ struct LocalIPCPrivacyTests {
         #expect(try await HostAdministrationServer.request(.status, configuration: configuration) == .ok)
     }
 
+    @Test("Stopping HostAdministrationServer right after a response does not schedule on a shut-down EventLoop or leak deadline promises")
+    func administrationImmediateStopAfterResponseDoesNotLeakPromises() async throws {
+        let root = URL(fileURLWithPath: "/tmp/graftty-admin-stop-\(UUID().uuidString.prefix(8))")
+        let configuration = HostConfiguration(stateDirectory: root, runtimeDirectory: root.appendingPathComponent("run"))
+        try configuration.prepareDirectories()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        for _ in 0..<25 {
+            let server = HostAdministrationServer(configuration: configuration, maxClients: 2, readTimeout: .seconds(2)) {
+                _ in .ok
+            }
+            try server.start()
+            #expect(try await HostAdministrationServer.request(.status, configuration: configuration) == .ok)
+            server.stop()
+        }
+    }
+
     private func connectAdmin(_ path: String) throws -> Int32 {
         var address = try LocalIPC.unixAddress(path)
         let fd = GrafttyPOSIX.socket(AF_UNIX, GrafttyPOSIX.streamSocket, 0)
