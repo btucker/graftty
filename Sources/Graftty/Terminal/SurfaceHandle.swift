@@ -193,6 +193,7 @@ struct SurfaceHandleGhosttySurfaceFactory {
     var setSize: (ghostty_surface_t, UInt32, UInt32) -> Void
     var setOcclusion: (ghostty_surface_t, Bool) -> Void
     var refresh: (ghostty_surface_t) -> Void
+    var noteUserInput: ((ghostty_surface_t) -> Void)? = nil
     var requestClose: (ghostty_surface_t) -> Void
 
     static let live = SurfaceHandleGhosttySurfaceFactory(
@@ -207,6 +208,7 @@ struct SurfaceHandleGhosttySurfaceFactory {
         setSize: { surface, w, h in ghostty_surface_set_size(surface, w, h) },
         setOcclusion: { surface, visible in ghostty_surface_set_occlusion(surface, visible) },
         refresh: { surface in ghostty_surface_refresh(surface) },
+        noteUserInput: { surface in ghostty_surface_note_user_input(surface) },
         requestClose: { surface in ghostty_surface_request_close(surface) }
     )
 }
@@ -360,8 +362,12 @@ final class SurfaceHandle {
             }
             let wake = wakeBeforeInput
             let admitInteraction = wakeBeforeInteraction
-            surfaceView.hostManagedInputWriter = { [weak backend] data in
+            let noteUserInput = surfaceFactory.noteUserInput
+            surfaceView.hostManagedInputWriter = { [weak backend, weak surfaceView] data in
                 guard wake() else { return }
+                if let surface = surfaceView?.surface {
+                    noteUserInput?(surface)
+                }
                 try? backend?.write(data)
             }
             backend.bindOwnershipLoss { [weak surfaceView] in
@@ -1015,6 +1021,9 @@ final class SurfaceHandle {
         guard wakeBeforeInput() else { return false }
         guard let data = text.data(using: .utf8) else { return false }
         if let zmxBackend {
+            if claimEngagement {
+                surfaceFactory.noteUserInput?(surface)
+            }
             do {
                 return try zmxBackend.writeWithDeliveryResult(
                     data,
@@ -1109,6 +1118,7 @@ struct SurfaceNSViewGhosttySurfaceOperations {
     var size: (ghostty_surface_t) -> ghostty_surface_size_s
     var refresh: (ghostty_surface_t) -> Void
     var setContentScale: ((ghostty_surface_t, Double, Double) -> Void)? = nil
+    var setDisplayID: ((ghostty_surface_t, UInt32) -> Void)? = nil
     var readScrollbar: (ghostty_surface_t) -> ghostty_action_scrollbar_s? = { _ in nil }
     var text: (ghostty_surface_t, String) -> Void = { surface, text in
         text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
@@ -1146,6 +1156,9 @@ struct SurfaceNSViewGhosttySurfaceOperations {
         },
         setContentScale: { surface, x, y in
             ghostty_surface_set_content_scale(surface, x, y)
+        },
+        setDisplayID: { surface, displayID in
+            ghostty_surface_set_display_id(surface, displayID)
         },
         readScrollbar: { surface in
             #if GRAFTTY_PAGED_HISTORY
@@ -1299,27 +1312,45 @@ final class SurfaceNSView: NSView {
     /// which case we respect that. Without this, the window's first
     /// responder stays the content view / sidebar button and keystrokes
     /// never reach libghostty until the user clicks into the terminal.
+    private var isWindowExposed: Bool {
+        window?.isExposedForTerminalRendering == true
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
-        windowVisibilityChanged?(window?.occlusionState.contains(.visible) == true)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didMiniaturizeNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didDeminiaturizeNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeScreenNotification, object: nil)
         if let window {
             NotificationCenter.default.addObserver(self, selector: #selector(updateWindowVisibility(_:)),
                                                   name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            NotificationCenter.default.addObserver(self, selector: #selector(updateWindowVisibility(_:)),
+                                                  name: NSWindow.didMiniaturizeNotification, object: window)
+            NotificationCenter.default.addObserver(self, selector: #selector(updateWindowVisibility(_:)),
+                                                  name: NSWindow.didDeminiaturizeNotification, object: window)
+            NotificationCenter.default.addObserver(self, selector: #selector(windowDidChangeScreen(_:)),
+                                                  name: NSWindow.didChangeScreenNotification, object: window)
             NotificationCenter.default.addObserver(self, selector: #selector(windowLostTextInputFocus(_:)),
                                                   name: NSWindow.didResignKeyNotification, object: window)
             NotificationCenter.default.addObserver(self, selector: #selector(windowGainedTextInputFocus(_:)),
                                                   name: NSWindow.didBecomeKeyNotification, object: window)
+            if surface != nil {
+                // Sync display ID and backing pixel size BEFORE exposing the
+                // surface so DisplayLink binds to the new screen and the
+                // first show-time grid resync uses the settled window size.
+                synchronizeDisplayID()
+                synchronizeSurfaceSize(frame.size)
+            }
+            windowVisibilityChanged?(isWindowExposed)
         } else {
+            windowVisibilityChanged?(false)
             agentCompletion.cancel(preserveLiteral: true)
             cancelTextComposition()
         }
         guard let window, surface != nil else { return }
-        // The view can receive its final point size before it joins a window.
-        // Resolve backing pixels again now that AppKit knows the window's scale.
-        synchronizeSurfaceSize(frame.size)
         markVisibleForLayout()
         if !(window.firstResponder is SurfaceNSView) {
             window.makeFirstResponder(self)
@@ -1327,7 +1358,19 @@ final class SurfaceNSView: NSView {
     }
 
     @objc private func updateWindowVisibility(_ notification: Notification) {
-        windowVisibilityChanged?(window?.occlusionState.contains(.visible) == true)
+        windowVisibilityChanged?(isWindowExposed)
+    }
+
+    @objc private func windowDidChangeScreen(_ notification: Notification) {
+        synchronizeDisplayID()
+    }
+
+    private func synchronizeDisplayID() {
+        guard let surface,
+              let screenNumber = window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+            return
+        }
+        surfaceOperations.setDisplayID?(surface, screenNumber.uint32Value)
     }
 
     override func viewDidChangeBackingProperties() {
@@ -2066,5 +2109,11 @@ final class SurfaceNSView: NSView {
             forClasses: [NSURL.self],
             options: options
         ) as? [URL] ?? []
+    }
+}
+
+extension NSWindow {
+    var isExposedForTerminalRendering: Bool {
+        isVisible && !isMiniaturized && occlusionState.contains(.visible)
     }
 }

@@ -285,6 +285,11 @@ public final class TerminalSurface {
         ghostty_surface_set_occlusion(s, visible)
     }
 
+    public func noteUserInput() {
+        guard let s = surface else { return }
+        ghostty_surface_note_user_input(s)
+    }
+
     // MARK: - Size Query
 
     func size() -> TerminalGridMetrics? {

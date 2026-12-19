@@ -629,6 +629,7 @@ struct GrafttyApp: App {
             prepareRunningWorktree: { worktree in
                 terminalManager.createSurfaces(
                     for: worktree.splitTree,
+                    slots: worktree.visibleTerminalSlots,
                     paneSessions: worktree.paneSessions,
                     worktreePath: worktree.path
                 )
@@ -678,9 +679,11 @@ struct GrafttyApp: App {
         appState.wrappedValue.selectedWorktreePath = path
         if let worktree = appState.wrappedValue.worktree(forPath: path),
            worktree.state == .running {
-            prepareRunningWorktree(worktree)
             if let paneSlot, worktree.paneSessions[paneSlot] != nil {
                 appState.wrappedValue.setFocusedTerminal(paneSlot, forWorktreePath: path)
+            }
+            if let updated = appState.wrappedValue.worktree(forPath: path) {
+                prepareRunningWorktree(updated)
             }
         }
         return true

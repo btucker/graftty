@@ -13,3 +13,4 @@
 0013-Paging-cursor-timer.patch
 0014-Paging-synchronous-ios-presentation.patch
 0015-Paging-plain-history-and-state.patch
+0016-Paging-coalesce-burst-redraws.patch

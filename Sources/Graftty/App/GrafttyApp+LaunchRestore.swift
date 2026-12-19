@@ -110,10 +110,15 @@ extension GrafttyApp {
                 )
                 recoveredPaths.append(worktree.path)
                 guard appState.wrappedValue.selectedWorktreePath == worktree.path else { continue }
-                terminalManager.createSurfaces(for: worktree.splitTree,
-                    paneSessions: worktree.paneSessions, worktreePath: worktree.path,
+                let restored = appState.wrappedValue.repos[repoIndex].worktrees[worktreeIndex]
+                terminalManager.createSurfaces(for: restored.splitTree,
+                    slots: restored.visibleTerminalSlots,
+                    paneSessions: restored.paneSessions, worktreePath: restored.path,
                     confirmedLiveSessions: liveSessions)
-                if let pane = worktree.firstPane { terminalManager.setFocus(pane) }
+                if let pane = restored.presentationPane,
+                   !restored.showsNonTerminalContent(in: pane) {
+                    terminalManager.setFocus(pane)
+                }
             }
         }
         return recoveredPaths
@@ -162,6 +167,7 @@ extension GrafttyApp {
                 guard wt.path == selectedPath else { continue }
                 terminalManager.createSurfaces(
                     for: wt.splitTree,
+                    slots: wt.visibleTerminalSlots,
                     paneSessions: wt.paneSessions,
                     worktreePath: wt.path
                 )
@@ -175,7 +181,8 @@ extension GrafttyApp {
         if let path = appState.selectedWorktreePath,
            let wt = appState.worktree(forPath: path),
            wt.state == .running,
-           let target = wt.firstPane {
+           let target = wt.presentationPane,
+           !wt.showsNonTerminalContent(in: target) {
             terminalManager.setFocus(target)
         }
 
