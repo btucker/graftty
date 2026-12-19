@@ -102,6 +102,7 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
     var outputWindowForTesting: Int? { lock.withLock { outputPacing?.windowBytes } }
     private var didFailReceive: (any Error)?
     private var closed = false
+    private var closedByCaller = false
 
     public var supportsWebControlTextFrames: Bool { true }
     public private(set) var usesPagedHistory = false
@@ -292,13 +293,10 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
             usesPagedHistory = true
             supportsPipelinedPaging = true
             didBundleHello = (hello != nil)
-            let accepted = lock.withLock {
-                guard !closed else { return false }
-                childChannel = child
-                if openingChannel === child { openingChannel = nil }
-                return true
+            guard lock.withLock({ acceptOpenedChildLocked(child) }) else {
+                child.close(promise: nil)
+                throw ClientError.channelClosed
             }
-            guard accepted else { child.close(promise: nil); throw ClientError.channelClosed }
             return
         }
 
@@ -364,13 +362,26 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
         }
 
         usesPagedHistory = paged
-        let accepted = lock.withLock {
-            guard !closed else { return false }
+        guard lock.withLock({ acceptOpenedChildLocked(child) }) else {
+            child.close(promise: nil)
+            throw ClientError.channelClosed
+        }
+    }
+
+    private func acceptOpenedChildLocked(_ child: Channel) -> Bool {
+        if !closed {
             childChannel = child
             if openingChannel === child { openingChannel = nil }
             return true
         }
-        guard accepted else { child.close(promise: nil); throw ClientError.channelClosed }
+        // If the remote session exited cleanly right after attach succeeded,
+        // keep the buffered output and exit status for receive() rather than
+        // failing open() with .channelClosed.
+        if !closedByCaller, let error = didFailReceive as? ClientError, case .sessionEnded = error {
+            if openingChannel === child { openingChannel = nil }
+            return true
+        }
+        return false
     }
 
     private func requestPagedSubsystem(_ subsystem: String, on child: Channel) async throws {
@@ -441,11 +452,11 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
     }
 
     public func close() {
-        _ = terminate(discardOutput: true)
+        _ = terminate(discardOutput: true, byCaller: true)
     }
 
     public func closeAfterPause() {
-        _ = terminate(discardOutput: true, sendPauseBeforeClose: true)
+        _ = terminate(discardOutput: true, sendPauseBeforeClose: true, byCaller: true)
     }
 
     /// Synchronously marks this channel closed, queues `.pause` followed by
@@ -458,7 +469,8 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
         guard let activeChild = terminate(
             discardOutput: true,
             sendPauseBeforeClose: true,
-            pauseFlushSignal: signal
+            pauseFlushSignal: signal,
+            byCaller: true
         ) else {
             signal.complete()
             return { _ in }
@@ -483,10 +495,12 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
         discardOutput: Bool,
         error: any Error = ClientError.channelClosed,
         sendPauseBeforeClose: Bool = false,
-        pauseFlushSignal: PauseFlushSignal? = nil
+        pauseFlushSignal: PauseFlushSignal? = nil,
+        byCaller: Bool = false
     ) -> Channel? {
         let result = lock.withLock {
             closed = true
+            if byCaller { closedByCaller = true }
             if didFailReceive == nil { didFailReceive = error }
             if discardOutput { receiveBuffer.removeAll() }
             let pending = pendingReceivers
