@@ -27,10 +27,12 @@ struct MacDisplayControlReclaimTests {
         let view: SurfaceNSView
     }
 
-    private static func makeFixture() throws -> Fixture {
+    private static func makeFixture(noteUserInput: ((ghostty_surface_t) -> Void)? = nil) throws -> Fixture {
         let backend = FakeSurfaceHandleZmxBackend()
         let store = SessionDisplayOwnershipStore()
         let harness = SurfaceHandleTestHarness(surface: fakeSurface())
+        var factory = harness.factory
+        factory.noteUserInput = noteUserInput
         let handle = try #require(SurfaceHandle(
             terminalID: PaneSlotID(id: UUID()),
             app: fakeApp(),
@@ -39,7 +41,7 @@ struct MacDisplayControlReclaimTests {
             zmxSpawnConfiguration: testSurfaceHandleSpawnConfiguration(),
             displayOwnershipStore: store,
             displayClientID: macClientID,
-            surfaceFactory: harness.factory,
+            surfaceFactory: factory,
             zmxBackendFactory: { _, _, _, _ in backend }
         ))
         let view = try #require(handle.view as? SurfaceNSView)
@@ -138,13 +140,15 @@ struct MacDisplayControlReclaimTests {
     @spec OWN-2.2: When a non-command key press reaches a zmx-backed Mac pane that can take display control (OWN-2.1), the application shall reclaim display ownership at the key event itself — synchronously, before dispatching the key — rather than relying on the asynchronous emitted-bytes classification, which runs on libghostty's IO thread after the user-input scope has already exited.
     """)
     func keyDownReclaimsDisplayControlBeforeDispatch() throws {
-        let fixture = try Self.makeFixture()
+        var notifiedSurfaces: [ghostty_surface_t] = []
+        let fixture = try Self.makeFixture { notifiedSurfaces.append($0) }
         Self.attachAndClaimMac(fixture)
         Self.remoteTakesControl(fixture)
 
         fixture.view.keyDown(with: try Self.backspaceKeyEvent())
 
         #expect(fixture.backend.takeControlCount == 1)
+        #expect(notifiedSurfaces == [fixture.handle.surface])
         // The keystroke itself is still delivered after the reclaim.
         #expect(fixture.backend.writes == [Data([0x7F])])
     }

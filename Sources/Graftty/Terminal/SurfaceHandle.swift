@@ -362,10 +362,11 @@ final class SurfaceHandle {
             }
             let wake = wakeBeforeInput
             let admitInteraction = wakeBeforeInteraction
+            let noteUserInput = surfaceFactory.noteUserInput
             surfaceView.hostManagedInputWriter = { [weak backend, weak surfaceView] data in
                 guard wake() else { return }
                 if let surface = surfaceView?.surface {
-                    surfaceView?.surfaceOperations.noteUserInput?(surface)
+                    noteUserInput?(surface)
                 }
                 try? backend?.write(data)
             }
@@ -1118,7 +1119,6 @@ struct SurfaceNSViewGhosttySurfaceOperations {
     var refresh: (ghostty_surface_t) -> Void
     var setContentScale: ((ghostty_surface_t, Double, Double) -> Void)? = nil
     var setDisplayID: ((ghostty_surface_t, UInt32) -> Void)? = nil
-    var noteUserInput: ((ghostty_surface_t) -> Void)? = nil
     var readScrollbar: (ghostty_surface_t) -> ghostty_action_scrollbar_s? = { _ in nil }
     var text: (ghostty_surface_t, String) -> Void = { surface, text in
         text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
@@ -1159,9 +1159,6 @@ struct SurfaceNSViewGhosttySurfaceOperations {
         },
         setDisplayID: { surface, displayID in
             ghostty_surface_set_display_id(surface, displayID)
-        },
-        noteUserInput: { surface in
-            ghostty_surface_note_user_input(surface)
         },
         readScrollbar: { surface in
             #if GRAFTTY_PAGED_HISTORY
