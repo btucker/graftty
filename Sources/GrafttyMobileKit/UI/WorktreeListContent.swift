@@ -630,7 +630,9 @@ public struct WorktreeListContent: View {
 
     private func rowsChanged() {
         let list = feed.state.rows
-        if let reportTarget, !list.contains(where: { MergedWorktreeList.identity($0) == reportTarget.worktreeID }) { closeReport() }
+        if let reportTarget, !list.contains(where: {
+            MergedWorktreeList.identity($0) == reportTarget.worktreeID && (!reportTarget.fromTile || $0.hasPinnedTile)
+        }) { closeReport() }
         pendingDelete = PendingWorktreeDelete.reconciled(pendingDelete, in: list)
         syncNavigation()
         if let created = worktreeCreation.takeReadySelection(in: list, generation: selectionIntentGeneration) {
@@ -1714,11 +1716,12 @@ public struct WorktreeListContent: View {
         .modifier(report)
         .modifier(deleteConfirmation(wt, anchor: .row))
         .modifier(OptionalMobileWorktreeDraggable(
-            id: dragProjectID != nil && MobileWorktreePinDrop.canDrag(row, searching: false) ? row.id : nil,
+            // A waiting pin moves from its tile. Its card can still supply a terminal reference.
+            id: dragProjectID != nil && !wt.hasPinnedTile && MobileWorktreePinDrop.canDrag(row, searching: false) ? row.id : nil,
             reference: dragReference(for: row),
             onBegin: {
                 if let dragProjectID {
-                    activeMobileDrag = .init(projectID: dragProjectID, rowID: row.id, isPinned: wt.sidebar?.isPinned == true)
+                    activeMobileDrag = .init(projectID: dragProjectID, rowID: row.id, isPinned: false)
                 }
             }
         ))
@@ -2103,6 +2106,12 @@ public struct WorktreeListContent: View {
 
 }
 
+private extension WorktreePanes {
+    var hasPinnedTile: Bool {
+        sidebar?.queue == nil && (isMainCheckout || sidebar?.isPinned == true)
+    }
+}
+
 struct PendingWorktreeDelete: Equatable {
     enum Anchor: Equatable {
         case tile
@@ -2131,10 +2140,9 @@ struct PendingWorktreeDelete: Equatable {
               WorktreePickerGrouping.swipeAction(for: current) == pending.action else {
             return nil
         }
-        let pinned = current.sidebar?.isPinned == true
-        if pending.anchor == .tile && !pinned { return nil }
+        if pending.anchor == .tile && !current.hasPinnedTile { return nil }
         if pending.anchor == .removeButton {
-            guard pinned == (pending.worktree.sidebar?.isPinned == true),
+            guard current.hasPinnedTile == pending.worktree.hasPinnedTile,
                   anchor(for: current, fromTile: false) == .removeButton else { return nil }
         }
         return pending

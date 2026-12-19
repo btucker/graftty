@@ -243,6 +243,30 @@ final class SidebarScrollLayoutTests: XCTestCase {
         XCTAssertEqual(emptyTasksHosted.harness.state.worktree(forPath: pinned0.path)?.isPinned, false, "empty task column drop should unpin pinned-0")
     }
 
+    func testWaitingPinCardAcceptsUnpinDropsAndOnlyItsTileMoves() async throws {
+        let hosted = try await Hosted.make(pinnedCount: 2, taskCount: 0, rail: true)
+        defer { hosted.tearDown() }
+        let repo = hosted.harness.state.repos[0]
+        let waiting = repo.worktrees[1]
+        let dragged = repo.worktrees[2]
+        hosted.harness.state.repos[0].worktrees[1].attention = .init(text: "Review", timestamp: Date())
+        func copies() -> [WorktreeDragSourceView] {
+            hosted.visibleRows.filter { $0.reference?.path == waiting.path }
+        }
+        try await hosted.settle { copies().count == 2 }
+        let card = try XCTUnwrap(copies().min { $0.convert($0.bounds, to: nil).midY < $1.convert($1.bounds, to: nil).midY })
+        XCTAssertNil(card.payload)
+        XCTAssertEqual(copies().compactMap { $0.payload?.worktreeID }, [waiting.id])
+        try await performAppKitMoveDrop(
+            payload: TransferableWorktreeMove(repoID: repo.id, worktreeID: dragged.id),
+            at: card.convert(CGPoint(x: card.bounds.midX, y: card.bounds.midY), to: nil),
+            in: hosted,
+            until: { hosted.harness.state.worktree(forPath: dragged.path)?.isPinned == false }
+        )
+        XCTAssertEqual(hosted.harness.state.worktree(forPath: dragged.path)?.isPinned, false)
+        XCTAssertEqual(hosted.harness.state.worktree(forPath: waiting.path)?.isPinned, true)
+    }
+
     private func waitUntil(
         in hosted: Hosted,
         timeout: Duration = .seconds(4),

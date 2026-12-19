@@ -394,6 +394,16 @@ struct WorktreeListContentTests {
                                          predicted: CGSize(width: -200, height: 0)) == nil)
     }
 
+    @Test func tileConfirmationClosesWhenItsTileDisappears() throws {
+        let pinned = activityWorktree("build", pinned: true)
+        let pending = PendingWorktreeDelete(worktree: pinned, action: .delete, anchor: .tile)
+        #expect(PendingWorktreeDelete.reconciled(pending, in: [pinned]) == pending)
+        #expect(PendingWorktreeDelete.reconciled(pending, in: [activityWorktree("build")]) == nil)
+        var metadata = try #require(pinned.sidebar)
+        metadata.queue = .archived
+        #expect(PendingWorktreeDelete.reconciled(pending, in: [pinned.with(sidebar: metadata)]) == nil)
+    }
+
     @Test func pinnedNoticeAppearsBelowItsTile() async throws {
         // A working tile has a distinct accessibility label from the row heading.
         let row = activityWorktree("build", pinned: true, notice: "Ready to review",
