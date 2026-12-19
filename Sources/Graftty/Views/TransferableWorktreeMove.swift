@@ -209,7 +209,7 @@ struct WorktreeReorderTarget: ViewModifier {
     /// to the local path, which pins a temporary row.
     var onDrop: ((WorktreeRowDrop, WorktreeDropPlacement) -> Bool)? = nil
     /// Handles live hover and drop when a pinned worktree is dragged over this
-    /// temporary row to unpin it.
+    /// list row to unpin it, including a pinned agent's Needs you card.
     var onUnpinHover: (@MainActor (Bool) -> Void)? = nil
     var onUnpinExit: (@MainActor () -> Void)? = nil
     var onUnpinDrop: (@MainActor (WorktreeRowDrop) -> Bool)? = nil
@@ -230,7 +230,9 @@ struct WorktreeReorderTarget: ViewModifier {
         // scroll and layout commit re-runs.
         let repo = appState.repos.first { $0.id == repoID }
         let entry = repo?.worktrees.first { $0.id == worktreeID }
-        let payload: TransferableWorktreeMove? = if let repo, let entry, Self.canDrag(entry, in: repo, isEnabled: isEnabled) {
+        // The tile owns moves for a waiting pin. Its card still offers a terminal reference.
+        let payload: TransferableWorktreeMove? = if let repo, let entry,
+            onUnpinDrop == nil || !entry.isPinned, Self.canDrag(entry, in: repo, isEnabled: isEnabled) {
             TransferableWorktreeMove(repoID: repoID, worktreeID: worktreeID)
         } else { nil }
         let previewLabel = entry?.customName
@@ -255,7 +257,7 @@ struct WorktreeReorderTarget: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if allowsReordering {
+        if onUnpinDrop == nil && allowsReordering {
             dragSource(content)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowHeight = $0 }
                 .onDrop(of: WorktreeRowDrop.contentTypes, delegate: WorktreeRowDropDelegate(

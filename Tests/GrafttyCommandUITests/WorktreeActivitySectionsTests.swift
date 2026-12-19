@@ -27,10 +27,9 @@ struct WorktreeActivitySectionsTests {
     }
 
     private func make(pinned: [MergedWorktreeRow] = [], temporary: [WorktreePanes] = [],
-                      holding hold: WorktreeActivitySections.Hold? = nil, pullsWaitingPins: Bool = true) -> WorktreeActivitySections {
+                      holding hold: WorktreeActivitySections.Hold? = nil) -> WorktreeActivitySections {
         WorktreeActivitySections.make(pinned: pinned, temporary: temporary.map { row($0) },
-                                      context: { SidebarWorktreeContext(worktree: $0) }, holding: hold,
-                                      pullsWaitingPins: pullsWaitingPins)
+                                      context: { SidebarWorktreeContext(worktree: $0) }, holding: hold)
     }
 
     private func names(_ rows: [MergedWorktreeRow]) -> [String] { rows.map(\.row.displayName) }
@@ -56,7 +55,7 @@ struct WorktreeActivitySectionsTests {
         let first = projection(0)
         let parts = first.merged.sections(for: "p")
         let expected = WorktreeActivitySections.make(pinned: parts.pinned, temporary: parts.temporary,
-            context: { SidebarWorktreeContext(worktree: $0) }, holding: nil, pullsWaitingPins: false)
+            context: { SidebarWorktreeContext(worktree: $0) }, holding: nil)
         for _ in 0..<10 {
             let actual = projection(0)
             #expect(actual.sections(projectID: "p") == expected)
@@ -180,7 +179,7 @@ struct WorktreeActivitySectionsTests {
         #expect(contextBuilds == 2, "Expected waiting to skip 58 non-waiting rows, built \(contextBuilds) contexts")
 
         // Populate p0's temporary rows in initial projection: 2 waiting rows (p0[2] and p3[5])
-        // were already built, p0[0] is pinned (pullsWaitingPins == false), so 8 more build.
+        // were already built, p0[0] is pinned without a waiting signal, so 8 more build.
         let initialP0 = initial.sections(projectID: "p0")
         #expect(contextBuilds == 10)
 
@@ -271,36 +270,49 @@ struct WorktreeActivitySectionsTests {
         #expect(projection.waiting == SidebarWaitingCounts.byProject(rows) { SidebarWorktreeContext(worktree: $0) })
     }
 
-    @Test("@spec IOS-13.1: While a worktree list shows a project, the application shall show its pinned agents as tiles, then group its temporary worktrees into Needs you, Working, and Recent, in that order, with Needs you holding rows that ask a question, carry a notification, or finished a turn the user has not opened, newest first.")
+    @Test("@spec IOS-13.1: While a worktree list shows a project, the application shall show pinned tiles above Needs you, Working, and Recent, with Needs you listing questions and notifications newest first.")
     func groupsRowsByWhatTheyWant() {
         let sections = make(temporary: [
             worktree("older-question", asked: 10, activity: 90), worktree("newer-question", asked: 20, activity: 80),
             worktree("running", busy: true, activity: 70), worktree("quiet", activity: 60),
-        ], pullsWaitingPins: false)
+        ])
         #expect(names(sections.needsYou) == ["newer-question", "older-question"])
         #expect(names(sections.working) == ["running"])
         #expect(names(sections.recent) == ["quiet"])
         #expect(sections.pinned.isEmpty)
     }
 
-    @Test("@spec IOS-13.2: While a pinned worktree waits for the user, the application shall keep its tile in its pinned place in that project's list rather than also listing it under Needs you.")
-    func waitingPinnedRowStaysInPlace() {
-        let pins = [row(worktree("a", pinned: true)), row(worktree("b", pinned: true, asked: 5)), row(worktree("c", pinned: true, unreadStop: true))]
-        let sections = make(pinned: pins, pullsWaitingPins: false)
-        #expect(sections.needsYou.isEmpty)
-        #expect(names(sections.pinned) == ["a", "b", "c"])
-    }
+    @Test("@spec IOS-13.2: While a pinned worktree needs attention on Mac or mobile, the application shall keep its tile in place and also list it in Needs you until attention clears.")
+    func waitingPinAppearsInBothSectionsUntilCleared() {
+        func projection(asking: Bool) -> SidebarListProjection {
+            let rows = [worktree("a", pinned: true), worktree("b", pinned: true, asked: asking ? 5 : nil),
+                        worktree("c", pinned: true, unreadStop: true), worktree("newer", asked: 10), worktree("older", asked: 2)]
+            let merged = SidebarMergedRows.make(projects: [], localRows: rows, remoteRows: [],
+                                                localDeviceID: nil, availability: { _ in .reachable })
+            return SidebarListProjection(merged: merged, live: rows) { SidebarWorktreeContext(worktree: $0) }
+        }
+        let waiting = projection(asking: true)
+        let project = waiting.sections(projectID: "p")
+        #expect(names(project.pinned) == ["a", "b", "c"])
+        #expect(names(project.needsYou) == ["newer", "b", "older"])
+        #expect(waiting.waiting["p"] == 3)
+        let all = waiting.sections()
+        #expect(names(all.needsYou) == ["newer", "b", "older"])
 
-    /// The Projects screen lists everything waiting across projects and has no tiles.
-    @Test func listsAcrossProjectsStillPullWaitingPins() {
-        let sections = make(pinned: [row(worktree("a", pinned: true)), row(worktree("b", pinned: true, asked: 5))])
-        #expect(names(sections.needsYou) == ["b"])
-        #expect(names(sections.pinned) == ["a"])
+        let answered = projection(asking: false)
+        let held = answered.sections(projectID: "p", holding: all.hold)
+        #expect(names(held.pinned) == ["a", "b", "c"])
+        #expect(names(held.needsYou) == ["newer", "b", "older"])
+        let cleared = answered.sections(projectID: "p")
+        #expect(names(cleared.pinned) == ["a", "b", "c"])
+        #expect(names(cleared.needsYou) == ["newer", "older"])
+        #expect(cleared.working.isEmpty && cleared.recent.isEmpty)
+        #expect(answered.waiting["p"] == 2)
     }
 
     @Test("@spec IOS-13.3: While a pinned worktree has a working agent, the application shall keep it in Pinned, so Working holds only temporary worktrees.")
     func workingPinnedRowStaysPinned() {
-        let sections = make(pinned: [row(worktree("a", pinned: true, busy: true))], pullsWaitingPins: false)
+        let sections = make(pinned: [row(worktree("a", pinned: true, busy: true))])
         #expect(names(sections.pinned) == ["a"])
         #expect(sections.working.isEmpty)
     }
