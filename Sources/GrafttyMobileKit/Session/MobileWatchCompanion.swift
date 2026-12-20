@@ -20,6 +20,9 @@ final class MobileWatchCompanion: NSObject, WCSessionDelegate {
     }
     private var session: WCSession?
     private var accessGeneration = UUID()
+    private weak var foregroundFeed: MultiHostFeed?
+    private weak var projectIcons: ProjectIconCache?
+    private weak var worktreeDrawings: WorktreeDrawingCache?
     private var cached = WatchAttentionSnapshot(isEnabled: false)
     private var cacheRevision: UInt64 = 0
     private var active: [UUID: WatchBackgroundOperation] = [:]
@@ -70,7 +73,32 @@ final class MobileWatchCompanion: NSObject, WCSessionDelegate {
         guard isEnabled else { return }
         // Another window can still retain a host removed from the shared pins.
         let hosts = feed.hosts.filter { coordinator.isPaired($0) }
-        record(WatchAttentionProjection.snapshot(from: feed.state, hosts: hosts, previous: cached))
+        record(WatchAttentionProjection.snapshot(from: feed.state, hosts: hosts, previous: cached,
+                                                  icons: projectIcons, drawings: worktreeDrawings))
+    }
+
+    /// Icon loads can finish after a newer interactive refresh. Only enrich
+    /// matching questions, and never invalidate a concurrent host read.
+    func updateArtwork(from feed: MultiHostFeed, icons: ProjectIconCache, drawings: WorktreeDrawingCache) {
+        foregroundFeed = feed
+        projectIcons = icons
+        worktreeDrawings = drawings
+        guard isEnabled, !cached.cards.isEmpty, !feed.hosts.isEmpty else { return }
+        let hosts = feed.hosts.filter { coordinator.isPaired($0) }
+        let feedSnapshot = WatchAttentionProjection.snapshot(from: feed.state, hosts: hosts, previous: .init(),
+                                                              icons: projectIcons, drawings: worktreeDrawings)
+        let images = Dictionary(feedSnapshot.cards.compactMap { card in
+            card.artwork.map { (card.questionID, $0) }
+        }, uniquingKeysWith: { first, _ in first })
+        var updated = cached
+        for index in updated.cards.indices {
+            if let art = images[updated.cards[index].questionID] { updated.cards[index].artwork = art }
+        }
+        guard updated != cached else { return }
+        cached = updated
+        if updated.needsPush(over: defaults.data(forKey: WatchCompanionSettings.snapshotKey)) {
+            transfer(updated)
+        }
     }
 
     /// Each pushed context wakes the watch app, so title-only changes stay on
@@ -85,6 +113,10 @@ final class MobileWatchCompanion: NSObject, WCSessionDelegate {
     private func publish(_ snapshot: WatchAttentionSnapshot) {
         cacheRevision &+= 1
         cached = snapshot
+        transfer(snapshot)
+    }
+
+    private func transfer(_ snapshot: WatchAttentionSnapshot) {
         guard let bytes = try? snapshot.encodedForTransfer() else { return }
         defaults.set(bytes, forKey: WatchCompanionSettings.snapshotKey)
         guard let session, session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
@@ -165,14 +197,19 @@ final class MobileWatchCompanion: NSObject, WCSessionDelegate {
                         }
                     }
                     for await (hostID, rows) in group {
-                        if let rows { state.apply(rows: rows, projects: [], from: hostID) }
+                        if let rows {
+                            // The interactive rows endpoint omits project initials and accents.
+                            let projects = foregroundFeed?.state.snapshot(of: hostID)?.projects ?? []
+                            state.apply(rows: rows, projects: projects, from: hostID)
+                        }
                     }
                 }
                 guard access.isActive(lease), !Task.isCancelled else { return .failure("This watch request expired or access was turned off.") }
                 let snapshot: WatchAttentionSnapshot
                 if revision != cacheRevision { snapshot = cached }
                 else {
-                    snapshot = WatchAttentionProjection.snapshot(from: state, hosts: hosts, previous: cached)
+                    snapshot = WatchAttentionProjection.snapshot(from: state, hosts: hosts, previous: cached,
+                                                                  icons: projectIcons, drawings: worktreeDrawings)
                     // The reply already carries it; push only a real change.
                     record(snapshot)
                 }

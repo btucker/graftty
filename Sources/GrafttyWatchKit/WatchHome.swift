@@ -1,8 +1,8 @@
 import Foundation
 
-/// Watch snapshots arrive newest first, without the phone's project order or preview files.
+/// Both Watch routes deliver cards newest first. Preserve that order within each reply kind.
 public struct WatchHome {
-    public enum Filter: Int, CaseIterable {
+    public enum Filter: CaseIterable {
         case all, quick, reply, terminal
     }
 
@@ -17,62 +17,52 @@ public struct WatchHome {
         public let name: String
         public var host: String { id.host }
         public fileprivate(set) var visible: [WatchAttentionCard] = []
-        public fileprivate(set) var overflow: [WatchAttentionCard] = []
-        public fileprivate(set) var older: [WatchAttentionCard] = []
-        public fileprivate(set) var notices: [WatchAttentionCard] = []
-        public var liveCount: Int { visible.count + overflow.count }
+        public var liveCount: Int { visible.count }
     }
 
-    public let projects: [Project]
+    public private(set) var projects: [Project] = []
+    public private(set) var older: [WatchAttentionCard] = []
+    public private(set) var terminal: [WatchAttentionCard] = []
+    public private(set) var notices: [WatchAttentionCard] = []
+    public fileprivate(set) var nextQuestion: WatchAttentionCard?
     private var counts: [Filter: Int] = [:]
 
     public func count(for filter: Filter) -> Int { counts[filter, default: 0] }
 
     public init(cards: [WatchAttentionCard], filter: Filter = .all, now: Date = .now) {
-        var order: [Project.ID] = []
-        var groups: [Project.ID: Project] = [:]
+        var indices: [Project.ID: Int] = [:]
         for card in cards {
-            let id = Project.ID(hostID: card.hostID, host: card.host, projectID: card.projectID ?? card.project)
-            if groups[id] == nil {
-                order.append(id)
-                groups[id] = Project(id: id, name: card.project)
-            }
             if card.isNotice == true {
-                if filter == .all { groups[id]?.notices.append(card) }
+                if filter == .all { notices.append(card) }
+            } else if card.target == nil {
+                counts[.terminal, default: 0] += 1
+                if filter == .all || filter == .terminal { terminal.append(card) }
             } else if let date = card.timestamp, now.timeIntervalSince(date) >= 6 * 3600 {
-                if filter == .all { groups[id]?.older.append(card) }
+                if filter == .all { older.append(card) }
             } else {
+                let kind: Filter = card.options.isEmpty ? .reply : .quick
                 counts[.all, default: 0] += 1
-                counts[card.replyKind, default: 0] += 1
-                if filter == .all || filter == card.replyKind {
-                    groups[id]?.visible.append(card)
+                counts[kind, default: 0] += 1
+                guard filter == .all || filter == kind else { continue }
+                let id = Project.ID(hostID: card.hostID, host: card.host, projectID: card.projectID ?? card.project)
+                let index = indices[id] ?? projects.count
+                if index == projects.count {
+                    indices[id] = index
+                    projects.append(Project(id: id, name: card.project))
                 }
+                projects[index].visible.append(card)
             }
         }
-
-        var live: [Project] = []
-        var folded: [Project] = []
-        for id in order {
-            guard var group = groups[id] else { continue }
-            if group.visible.isEmpty {
-                if filter == .all { folded.append(group) }
-                continue
-            }
-            if filter == .all {
-                group.visible.sort { $0.replyKind.rawValue < $1.replyKind.rawValue }
-                group.overflow = Array(group.visible.dropFirst(3))
-                group.visible = Array(group.visible.prefix(3))
-            }
-            live.append(group)
+        for index in projects.indices {
+            projects[index].visible.sort { !$0.options.isEmpty && $1.options.isEmpty }
         }
-        projects = live + folded
     }
 }
 
-public extension WatchAttentionCard {
-    /// A stopped turn without choices still supports dictation on Watch.
-    var replyKind: WatchHome.Filter {
-        guard target != nil else { return .terminal }
-        return options.isEmpty ? .reply : .quick
+public extension WatchInboxModel {
+    func home(filter: WatchHome.Filter = .all, now: Date = .now) -> WatchHome {
+        var home = WatchHome(cards: snapshot.cards.filter { replyState(for: $0) != .sent }, filter: filter, now: now)
+        home.nextQuestion = home.projects.lazy.flatMap(\.visible).first { canAnswer($0) }
+        return home
     }
 }

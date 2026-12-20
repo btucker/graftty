@@ -24,6 +24,10 @@ final class WatchPhoneConnection: NSObject, WCSessionDelegate {
             inbox = WatchInboxModel(snapshot: .preview)
             super.init()
             isReachable = true
+            if ProcessInfo.processInfo.arguments.contains("--watch-preview-sent"),
+               let first = inbox.snapshot.cards.first, let choice = first.options.first {
+                Task { await self.answer(first, text: choice.label) }
+            }
             return
         }
         #endif
@@ -249,24 +253,36 @@ private extension WatchAttentionSnapshot {
             project: "Graftty", worktree: "build", host: terminal.host, title: "Build",
             question: "Simulator checks passed.", context: nil, options: [], target: nil, timestamp: now.addingTimeInterval(-600))
         notice.isNotice = true
-        return .init(cards: [
-            .init(hostID: terminal.hostID,
-                  worktreeID: "/preview/watch", project: "Graftty", worktree: "watch",
-                  host: "MacBook Pro", title: "Apple Watch companion", question: "Merge now or wait for CI?",
-                  context: "The watch companion is ready. Unit tests passed; the device checks are still running.",
-                  options: [.init(label: "Wait for CI", cost: "About 5 minutes", suggested: true),
-                            .init(label: "Merge now", cost: "Device checks pending")],
-                  target: .init(paneID: "preview", occurrence: Data("preview".utf8)), timestamp: now.addingTimeInterval(-120)),
-            .init(hostID: terminal.hostID,
-                  worktreeID: "/preview/docs", project: "Graftty", worktree: "docs",
-                  host: "MacBook Pro", title: "Release notes", question: "Include the terminal experiment?",
-                  context: "The notes currently cover questions and replies.", options: [],
-                  target: .init(paneID: "docs", occurrence: Data("docs".utf8)), timestamp: now.addingTimeInterval(-300)),
-            notice,
-            .init(hostID: terminal.hostID, worktreeID: "/preview/site", project: "Website", worktree: "design",
-                  host: terminal.host, title: "Homepage", question: "Allow this command?",
-                  context: nil, options: [], target: nil, timestamp: now.addingTimeInterval(-900))
-        ], updatedAt: now, terminals: [terminal])
+        var watch = WatchAttentionCard(hostID: terminal.hostID, worktreeID: "/preview/watch",
+            project: "Graftty", worktree: "watch", host: terminal.host, title: "Apple Watch companion",
+            question: "Merge now or wait for CI?", context: "Unit tests passed. Device checks are still running.",
+            options: [.init(label: "Wait for CI", cost: "About 5 minutes", suggested: true),
+                      .init(label: "Merge now", cost: "Device checks pending")],
+            target: .init(paneID: "preview", occurrence: Data("preview".utf8)), timestamp: now.addingTimeInterval(-120))
+        watch.terminal = terminal
+        let icon = ProcessInfo.processInfo.environment["WATCH_PREVIEW_ICON"].flatMap { Data(base64Encoded: $0) }
+        watch.artwork = .init(glyph: "⌚", primary: 0x42CBBC, accent: 0x4099DF, png: icon, projectColor: 0x64DCCA)
+        var docs = WatchAttentionCard(hostID: terminal.hostID, worktreeID: "/preview/docs",
+            project: "Graftty", worktree: "release-notes", host: terminal.host, title: "Release notes",
+            question: "What goes in the changelog?", context: "The draft covers questions and replies.", options: [],
+            target: .init(paneID: "docs", occurrence: Data("docs".utf8)), timestamp: now.addingTimeInterval(-300))
+        docs.artwork = .init(glyph: "📝", primary: 0xF1973A, accent: 0xE66545, projectColor: 0x64DCCA)
+        var site = WatchAttentionCard(hostID: terminal.hostID, worktreeID: "/preview/site",
+            project: "Harbor", worktree: "homepage", host: terminal.host, title: "Website",
+            question: "Publish the new homepage?", context: nil, options: [.init(label: "Publish")],
+            target: .init(paneID: "site", occurrence: Data("site".utf8)), timestamp: now.addingTimeInterval(-710))
+        site.artwork = .init(glyph: "⛵", primary: 0x6381FF, accent: 0x6B47E3, projectColor: 0x9E9EFF)
+        var older = docs
+        older.worktreeID = "/preview/guides"
+        older.worktree = "guides"
+        older.timestamp = now.addingTimeInterval(-32000)
+        older.question = "Which examples should we keep?"
+        let prompt = WatchAttentionCard(hostID: terminal.hostID, worktreeID: "/preview/deploy",
+            project: "Harbor", worktree: "deploy", host: terminal.host, title: "Deployment",
+            question: "Allow this command?", context: nil, options: [], target: nil, timestamp: now.addingTimeInterval(-900))
+        let sections = ProcessInfo.processInfo.arguments.contains("--watch-preview-sections")
+        return .init(cards: (sections ? [] : [watch, docs, site]) + [notice, prompt, older],
+                     updatedAt: now, terminals: [terminal])
     }
 }
 #endif

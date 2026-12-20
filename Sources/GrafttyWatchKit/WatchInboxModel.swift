@@ -94,7 +94,9 @@ public final class WatchInboxModel {
         replies[card.questionID] = .sending
         let state: ReplyState
         do {
-            switch try await send(.answer(id: UUID(), card: card, text: text)) {
+            var outgoing = card
+            outgoing.artwork = nil
+            switch try await send(.answer(id: UUID(), card: outgoing, text: text)) {
             case .answered: state = .sent
             case .failure(let message): state = .failed(message)
             case .snapshot, .terminal: state = .failed("The iPhone returned an unexpected response.")
