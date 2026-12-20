@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Graftty · Worktree sidebar study</title>
+<style>
+* { box-sizing:border-box }
+:root { --paper:#f6f5f1; --ink:#212421; --soft:#5b605c; --line:#d5d6cf; --green:#14674f }
+body { margin:0; background:var(--paper); color:var(--ink); font:15px/1.48 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif }
+main { max-width:1376px; padding:0 28px 44px; margin:auto }
+h1,h2,h3,p { margin:0 }
+button,select { font:inherit; color:inherit; cursor:pointer }
+button { border:0; background:none; padding:0; text-align:inherit }
+button:focus-visible,select:focus-visible,summary:focus-visible { outline:3px solid #3982d5; outline-offset:1px }
+header, .bar, .choices, .label, .brand, .tools { display:flex; align-items:center }
+header { justify-content:space-between; height:54px; border-bottom:1px solid var(--line) }
+.brand { font-size:17px; font-weight:670; gap:10px; letter-spacing:-.5px }
+.brand span { color:var(--soft); font-size:14px; letter-spacing:0; font-weight:450; border-left:1px solid var(--line); padding-left:12px }
+.mono, .tag, .letter { font:600 11px/1.4 ui-monospace,Menlo,monospace; letter-spacing:1px; text-transform:uppercase }
+.mono { color:var(--soft) }
+h1 { font-size:clamp(28px,3.3vw,43px); line-height:1.06; letter-spacing:-.048em; margin:18px 0 8px }
+.lead { color:var(--soft); text-wrap:pretty }
+summary { cursor:pointer; color:var(--green); font-weight:600; font-size:14px; width:fit-content }
+details { margin:8px 0 16px }
+.audit { display:grid; grid-template-columns:minmax(275px,360px) 1fr; gap:32px; padding:24px 0 4px }
+figure { margin:0 }
+figcaption, .small { font-size:13px; color:var(--soft); margin-top:10px }
+.before { background:#363a42; border-radius:13px; padding:16px 0; font-size:13px; color:#ddd; overflow:hidden }
+.before b,.before strong { display:block; position:relative; margin:0 0 0 var(--x); padding:10px 0 }
+.before b:after,.before strong:after { content:attr(data-x); position:absolute; right:14px; color:#ffe3a6; font:12px ui-monospace,monospace }
+.before b:before,.before strong:before { content:""; position:absolute; left:calc(-1 * var(--x)); width:calc(var(--x) - 4px); height:8px; top:16px; border:1px solid #efb756; border-top:none; border-left:none }
+.before strong { color:#adb1ba; font-size:12px; --x:14px }
+.before span { display:block; font-size:12px; margin-left:var(--x); color:#b9bdc4 }
+ol { margin:0; padding:0; list-style:none; counter-reset:issue; display:grid; gap:16px 26px; grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr)) }
+li { color:var(--soft); font-size:14px; counter-increment:issue }
+li b { display:block; color:var(--ink); margin-bottom:3px }
+li b:before { content:"0" counter(issue); font:12px ui-monospace,monospace; margin-right:8px; color:var(--green) }
+.bar { flex-wrap:wrap; gap:10px 16px; padding:14px 0; border-block:1px solid var(--line); justify-content:space-between }
+.choices { gap:2px; padding:3px; background:#e6e6e0; border-radius:9px }
+.choices button, .tools button { font-size:13px; font-weight:550; min-height:32px; padding:5px 13px; border-radius:6px; text-align:center }
+.choices button[aria-pressed=true] { background:var(--ink); color:white }
+.tools { flex-wrap:wrap; gap:6px }
+.tools button { color:#515652; box-shadow:inset 0 0 0 1px #cccec8 }
+.tools button:disabled { cursor:default; opacity:.65 }
+.tools button[aria-pressed=true] { background:#d9ebe4; color:#104a39; box-shadow:inset 0 0 0 1px #77a495 }
+
+.choices button[aria-pressed=false]:hover, .tools button[aria-pressed=false]:hover { background:#dadcd6 }
+#switcher { margin:14px auto 0; width:fit-content }
+[hidden] { display:none!important }
+#gallery { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:20px; margin:22px auto 0 }
+#gallery.single { display:block }
+@media(max-width:760px) { .bar #device { min-width:55% } .bar .tools { order:1 } }
+article { min-width:0 }
+.single article { display:grid; grid-template-columns:var(--width) minmax(210px,300px); align-items:start; gap:0 32px; justify-content:center }
+.single .label { grid-column:1/-1 }
+.single .notes { margin-top:0 }
+.label { gap:9px; margin:0 0 12px }
+.letter { font-size:13px; text-align:center; border:1px solid #b2b6ae; border-radius:50%; line-height:24px; width:26px }
+h2 { font-size:20px; letter-spacing:-.6px }
+.tag { color:var(--green); margin-left:auto; font-size:10px }
+.notes { margin-top:16px; color:var(--soft); font-size:14px }
+.notes b { color:var(--ink) }
+.notes p+p { margin-top:8px }
+.notes .mono { display:block; margin-top:14px; font-size:10px; letter-spacing:.5px }
+footer { margin-top:32px; padding-top:22px; border-top:1px solid var(--line); display:grid; grid-template-columns:1fr 1fr; gap:28px; color:var(--soft) }
+footer h2 { color:var(--ink); margin-bottom:6px }
+@media(max-width:760px) {
+ main { padding:0 14px 32px }
+ header { height:50px }
+ header .mono { display:none }
+ .audit,footer { grid-template-columns:1fr; gap:20px }
+ .bar { gap:8px; padding:8px 0 }
+ .tools { width:100%; display:grid; grid-template-columns:auto auto auto auto; gap:4px }
+ .tools button[data-toggle] { font-size:12px; padding:4px 3px }
+ #size { font-size:10px }
+ #switcher { position:sticky; top:4px; z-index:2; box-shadow:0 0 0 3px var(--paper) }
+ h1 { margin-top:12px }
+ #hint { font-size:12px }
+ .tools button,.choices button { padding:6px 8px; min-height:36px }
+ #gallery.single article { display:block; max-width:var(--width); margin:auto }
+ .single .notes { margin-top:16px }
+ .choices { flex:1 }
+ .choices button { flex:1 }
+ #switcher { width:100% }
+}
+/* One model point per CSS pixel at the labeled width. Narrow previews reflow. */
+.mock {
+ --rail:48px; --art:42px; --text:14px; --sub:12px; --section:12px;
+ --unit:8px; --target:44px; --gap:8px; --bg:#343840; --light:#f5f6f9; --dim:#c0c6cf;
+ --faint:#b3bbc6; --rule:#ffffff21; --blue:#92c9ff; --ask:#ffca7a;
+ --edge:calc(2 * var(--unit)); --axis:calc(var(--edge) + var(--art) + var(--gap));
+ background:var(--bg); color:var(--light); border-radius:14px; overflow:hidden;
+ box-shadow:0 1px 2px #1112,0 7px 18px #25282415;
+ font-size:var(--text); line-height:1.28; color-scheme:dark
+}
+.mock.mac { --rail:64px; --target:30px; --text:13px; --sub:12px; --section:11px; --unit:6px; border-radius:10px }
+.mock.phone { --rail:0px; --art:46px; --text:16px; --sub:14px; --section:13px; border-radius:20px }
+.mock.large { --text:19px; --sub:17px; --section:16px }
+.chrome,.nav,.traffic,.actions,.rail,.pin,.shelf,.head,.row,.name,.meta,.copy,.ident,.filter,.agent,.chips { display:flex; align-items:center }
+.chrome { height:54px; padding:0 14px; gap:12px; border-bottom:1px solid var(--rule); font-size:16px; font-weight:600; background:#383c45 }
+.mac .chrome { height:42px; font-size:13px; padding:0 10px }
+.traffic { gap:5px }
+.traffic i { width:10px; height:10px; background:#fd746c; border-radius:50% }
+.traffic i+i { background:#ffc250 }
+.traffic i:last-child { background:#5bc778 }
+.actions { margin-left:auto; gap:16px; font-weight:400; font-size:22px }
+.nav { gap:7px }
+.back { font-size:28px; color:var(--blue) }
+.glass { box-shadow:inset 0 0 0 1px #ffffff24; background:#ffffff0e; border-radius:24px; padding:5px 12px }
+.search { width:15px; height:15px; border:2px solid; border-radius:50%; position:relative; margin-right:4px }
+.search:after { content:""; height:7px; width:2px; background:currentColor; position:absolute; right:-4px; bottom:-5px; transform:rotate(-45deg) }
+.chev { width:7px; height:7px; border:solid currentColor; border-width:0 1.6px 1.6px 0; transform:rotate(45deg); margin:-3px 3px 0 2px; flex:none }
+[aria-expanded=false] .chev { transform:rotate(-45deg); margin-top:0 }
+.body { display:grid; grid-template-columns:var(--rail) minmax(0,1fr); height:636px }
+.mac .body { height:568px }
+.phone .body { grid-template-columns:minmax(0,1fr); height:658px }
+.rail { flex-direction:column; gap:12px; padding-block:14px; background:#292d35; border-right:1px solid #ffffff13; overflow:hidden }
+.project { height:40px; width:40px; position:relative; display:grid; place-items:center; flex:none }
+.project:first-child { background:#ffffff27; border-radius:10px }
+.project>span { background:var(--tint); font-weight:650; font-size:11px; border-radius:7px; width:28px; height:28px; display:grid; place-items:center; border:1px solid #ffffff26 }
+.project sup { font-size:10px; line-height:15px; min-width:15px; position:absolute; right:-1px; bottom:0; background:#245443; color:#a5f2c1; text-align:center; border-radius:5px }
+.project sup.wait { background:#714821; color:#ffe1a6; top:0; bottom:auto }
+.scroll { overflow:auto; scrollbar-width:thin; scrollbar-color:#ffffff40 transparent; container-type:inline-size }
+.list { position:relative; padding:var(--unit) var(--unit) 32px }
+.guides .list:after { content:""; position:absolute; pointer-events:none; inset:0; background:linear-gradient(to right,transparent var(--edge),#ffb763b0 var(--edge) calc(var(--edge) + 1px),transparent 0 var(--axis),#79e5d8a8 var(--axis) calc(var(--axis) + 1px),transparent 0) }
+.shelf { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; padding:4px; background:#272b32; border-radius:12px }
+.pin { flex-direction:column; justify-content:center; gap:4px; padding:6px 1px; height:100%; border-radius:9px; min-height:var(--target); font-size:var(--sub); font-weight:550; min-width:0; text-align:center }
+.pin span { max-width:100%; overflow-wrap:anywhere }
+.pin svg { width:48px; height:32px }
+.pin.active span:before { content:""; display:inline-block; background:#8fbaff; width:7px; height:7px; margin-right:4px; border-radius:50% }
+.mac .pin svg { height:27px }
+.group { margin-top:8px }
+.A .group,.C .group { margin-top:4px }
+.A .head,.C .head { min-height:var(--target) }
+.head { width:100%; gap:6px; min-height:26px; font-size:var(--section); font-weight:650; color:var(--dim); padding:4px var(--unit) }
+button.head { min-height:var(--target) }
+.head .chev { margin-left:auto }
+.count:before { content:"·"; margin-right:6px }
+.count { font-weight:500; color:var(--faint); font-variant-numeric:tabular-nums }
+.ask .head,.ask .status,.ask .count { color:var(--ask) }
+.row { width:100%; gap:var(--gap); min-height:var(--target); padding:var(--unit); border-radius:9px; position:relative; overflow-wrap:anywhere }
+.row[aria-pressed=true],.pin[aria-pressed=true] { background:#394e65; box-shadow:inset 0 0 0 1px #99caff75 }
+[aria-pressed=true] .status,[aria-pressed=true] .meta { color:#f1f5fc }
+@media(hover:hover) { .row[aria-pressed=false]:hover,.pin[aria-pressed=false]:hover,button.head:hover { background:#ffffff0c } }
+.ident { width:var(--art); flex:none; justify-content:center; align-self:flex-start }
+.ident svg { width:100%; height:auto; max-height:32px }
+.copy { min-width:0; flex:1; flex-direction:column; align-items:stretch; gap:3px }
+.name { flex-wrap:wrap; font-weight:600; gap:2px 6px; letter-spacing:-.012em; align-items:baseline }
+.name>span { min-width:0 }
+.pr.merged { color:#debaf2 }
+.pr { font-size:var(--sub); color:#90dea7; font-weight:550; white-space:nowrap }
+.meta,.status,.filter,.restore { font-size:var(--sub); color:var(--dim) }
+.meta { flex-wrap:wrap; gap:3px 8px; font-weight:450; letter-spacing:0 }
+.meta.git { margin-left:auto; font:500 var(--sub) ui-monospace,monospace; white-space:nowrap }
+.agent { gap:3px }
+.agent i { font:600 10px/16px ui-monospace,monospace; background:#465370; color:#d9eaff; width:18px; height:18px; box-shadow:inset 0 0 0 1px #95b8fc; border-radius:50%; text-align:center }
+.agent i+i { margin-left:-6px }
+.deleted .name { font-weight:500; color:#e3e7ed }
+.deleted .ident { align-self:center }
+.trash { width:13px; height:14px; border:1.5px solid #b8bec9; border-top:0; border-radius:0 0 3px 3px; position:relative; margin-top:3px }
+.trash:before,.trash:after { content:""; border-top:2px solid #b8bec9; position:absolute; left:-3px; top:-3px; width:16px }
+.trash:after { left:2px; width:6px; top:-6px }
+.restore { color:var(--blue); font-weight:550 }
+.filter { padding:0 var(--unit); gap:8px; min-height:var(--target); justify-content:space-between; flex-wrap:wrap }
+select { max-width:100%; min-height:var(--target); background:transparent; color:var(--blue); border:none; font-weight:550 }
+.other { padding:12px var(--unit); color:var(--dim); font-size:var(--sub) }
+.B .group { background:#292e36; border-radius:12px; overflow:hidden }
+.B .group button:focus-visible { outline-offset:-3px }
+.B .head { border-bottom:1px solid var(--rule); padding-block:8px }
+.B .head[aria-expanded=false] { border:0 }
+.B .row { padding-block:11px; border-radius:0 }
+.B .row+.row { border-top:1px solid var(--rule) }
+.B .brief .status { font-size:var(--text); color:var(--light); font-weight:510; line-height:1.35 }
+.B .ask .status { color:var(--ask) }
+.B .brief .name { font-size:var(--sub); color:var(--dim); font-weight:500 }
+.B .brief[aria-pressed=true] .name { color:#eff4fb }
+.B .brief .copy { gap:5px }
+.B .brief .ident { align-self:center }
+.mock.C { --gap:6px; --art:32px }
+.C .shelf { background:transparent; padding:0 0 6px; border-bottom:1px solid var(--rule); border-radius:0 }
+.C .pin svg { height:24px }
+.C .head { text-transform:uppercase; letter-spacing:.065em; font-size:calc(var(--section) - 1px); gap:8px }
+.C .head:after { content:""; height:1px; flex:1; background:var(--rule) }
+.C .chev { order:1 }
+.C .row { padding-block:4px }
+.C .ident { align-self:center }
+.C .name { font-weight:530 }
+
+.C .deleted .copy { flex-direction:row; align-items:baseline; flex-wrap:wrap; gap:2px 8px }
+@container (max-width:275px) {
+ .shelf { grid-template-columns:repeat(2,minmax(0,1fr)) }
+ .row.deleted { display:grid; grid-template-columns:var(--art) minmax(0,1fr); row-gap:3px }
+ .deleted .restore { grid-column:2 }
+ .meta.git { margin-left:0 }
+}
+.large .deleted { display:grid; grid-template-columns:var(--art) minmax(0,1fr); row-gap:3px }
+.large .restore { grid-column:2 }
+</style>
+</head>
+<body>
+<!-- Small illustrative worktree drawings based on the supplied project view. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<symbol id="sprout" viewBox="0 0 64 64">
+ <rect x="3" y="3" width="58" height="58" rx="12" fill="#fff5eb" stroke="#171b22" stroke-width="4"/>
+ <path d="M14 25l10 8-10 8m13 3h20" fill="none" stroke="#7d492d" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+ <path d="M38 42Q32 20 49 20M37 33Q38 24 25 20" fill="none" stroke="#5c992f" stroke-width="4"/>
+ <path d="M36 27Q22 27 23 14Q38 14 36 27M39 31Q38 16 54 17Q54 31 39 31" fill="#81ba37"/>
+</symbol>
+<symbol id="watch" viewBox="0 0 96 64">
+ <rect x="3" y="18" width="90" height="28" rx="12" fill="#bc4965"/><circle cx="15" cy="32" r="4" fill="#191e26"/><circle cx="81" cy="32" r="4" fill="#191e26"/>
+ <rect x="25" y="6" width="46" height="52" rx="13" fill="#ff9763"/><rect x="29" y="10" width="38" height="44" rx="10" fill="#342230"/>
+ <path d="M36 32l12-11 12 11v13H36z" fill="#ff934c"/><path d="M45 45V35h6v10" fill="#fff"/>
+</symbol>
+<symbol id="release" viewBox="0 0 96 64">
+ <path d="M5 26C14-5 82-5 91 26L58 48H38Z" fill="#f9e8f4"/>
+ <path d="M5 26C14-5 82-5 91 26ZM26 26l15 19m29-19L55 45" fill="#b64f8c"/>
+ <path d="M28 26Q48-20 68 26Z" fill="#ffbad9"/>
+ <rect x="28" y="43" width="40" height="18" rx="3" fill="#ff857d"/><path d="M44 44v9h8v-9" fill="#ffd4bb"/>
+</symbol>
+<symbol id="recorder" viewBox="0 0 96 64">
+ <rect x="22" y="4" width="40" height="22" rx="5" fill="#2b9acd"/><rect x="6" y="17" width="76" height="41" rx="8" fill="#189aca"/>
+ <rect x="13" y="23" width="46" height="27" rx="3" fill="#a5ddfa"/><path d="M14 38h12l5-9 8 15 5-8h14" fill="none"/>
+ <circle cx="70" cy="41" r="5" fill="white"/><path d="M66 9l8-6 18 17-8 8Z" fill="#a3b7ff"/>
+</symbol>
+<symbol id="loop" viewBox="0 0 96 64">
+ <rect x="6" y="4" width="51" height="55" rx="6" fill="#70dacb"/><rect x="13" y="10" width="37" height="42" rx="2" fill="#b5f6ec"/>
+ <path d="M59 34l25 17-6 9-25-17Z" fill="#69bcff"/><circle cx="48" cy="26" r="19" fill="#3faac6"/><circle cx="48" cy="26" r="13" fill="#203149"/>
+ <path d="M39 17h9v9h-9Zm9 9h9v9h-9Z" fill="#a9f7fc" stroke-width="1"/>
+</symbol>
+<symbol id="site" viewBox="0 0 96 64">
+ <path d="M41 40h14v14h10v5H30v-5h11Z" fill="#b3b8dd"/>
+ <rect x="6" y="10" width="78" height="37" rx="5" fill="#afa4ed"/><rect x="11" y="15" width="68" height="27" rx="2" fill="#d5e3ff"/>
+ <path d="M17 22h26m-26 6h18m-18 6h23" fill="none"/><path d="M50 21h21v14H50Z" fill="white"/><path d="M70 12Q78-2 91 7l-7 7Z" fill="#d8afff"/>
+</symbol>
+</defs>
+</svg>
+<main>
+<header>
+  <div class="brand"><svg width="29" height="29" aria-hidden="true"><use href="#sprout"/></svg>Graftty <span>Design study</span></div>
+  <div class="mono">Project navigation &nbsp; / &nbsp; 01–03</div>
+</header>
+<h1>Worktree sidebar</h1>
+<p class="lead">Worktree names shift from 66 to 57 to 40 pt as you scan down the iPad list. Which line should stay put?</p>
+<details>
+  <summary>Inspect the layout · 8 findings</summary>
+  <div class="audit">
+    <figure>
+      <div class="before">
+        <strong data-x="14 pt">Working · 1</strong>
+        <b style="--x:66px" data-x="66 pt">watch-redesign</b>
+        <span style="--x:66px">2 agents working</span>
+        <strong data-x="14 pt">Recent</strong>
+        <b style="--x:66px" data-x="66 pt">self-improvement-loop</b>
+        <strong data-x="14 pt">Blocked · 1</strong>
+        <b style="--x:57px" data-x="57 pt">graftty-com</b>
+        <span style="--x:15px">Manually blocked</span>
+        <strong data-x="14 pt">Archive · 35</strong>
+        <b style="--x:40px" data-x="40 pt">integrate-pr-1116</b>
+        <span style="--x:40px">Deleted · integrate-pr-1116</span>
+      </div>
+      <figcaption>Approximate offsets from the supplied iPad image, assuming 2× scale. The origin is the divider after the 48 pt project rail. This diagram isolates text alignment.</figcaption>
+    </figure>
+    <ol>
+      <li><b>Three title edges</b>Regular artwork gets 42 × 28 pt, blocked artwork gets 36 × 24 and a trash glyph takes only its own width. The blocker reason jumps back under the picture. Reserve the same slot across states.</li>
+      <li><b>Space collects in the wrong places</b>The 44 pt row minimum, 3 pt mobile spacing and 10 pt title padding can stack. The archive rows sit roughly 82 pt apart. Give each gap one owner and put section titles near their first row.</li>
+      <li><b>Several things look selected</b>The project highlight, dark shelf, selected pin and dashed blocker all frame content. Use one selection fill within the project. Give a real request the strongest status accent.</li>
+      <li><b>Counts change units</b>The rail counts three busy agents. Two share one unpinned worktree and one runs in releases. Name the unit where it changes. Keep agent shortcuts beside the count.</li>
+      <li><b>Useful text recedes</b>A read summary gets another opacity reduction on secondary text. Git counts squeeze the same line. Keep summaries legible and let metrics wrap independently.</li>
+      <li><b>Repetition crowds out the reason</b>“Manual” and “Manually blocked” repeat a fact. “Deleted” repeats an identical branch name. Keep the check age, failure, host or different branch when it adds information.</li>
+      <li><b>Recovery competes with active work</b>Five filters and a column of blue Restore actions dominate the expanded archive. Start folded as today. When open, show one filter menu and keep Restore local to each deleted record.</li>
+      <li><b>Width changes the problem</b>“crash-re…” clips beside unused shelf space. Let three pins share the width, wrap on narrow panes and preserve their order. A phone project pane can spend its rail space on larger text.</li>
+    </ol>
+  </div>
+  <p class="small">Checked against WorktreeBlock, SidebarWorktreeRowLayout, SidebarWorktreeListStyle, SidebarStatusLine and WorktreeQueueSections. The screenshot shows a project list, separate from the agent detail sidebar.</p>
+</details>
+<div class="bar">
+  <div class="choices" id="device" role="group" aria-label="Platform">
+    <button data-device="ipad">iPad</button><button data-device="mac">Mac</button><button data-device="phone">iPhone</button>
+  </div>
+  <div class="tools">
+    <button data-toggle="busy">Busy project</button>
+    <button data-toggle="narrow">Narrow</button>
+    <button data-toggle="large">Large text</button>
+    <button data-toggle="guides">Guides</button>
+  </div>
+  <span class="mono" id="size"></span>
+</div>
+<p class="small" id="hint"></p>
+<div class="choices" id="switcher" role="group" aria-label="Design option" hidden>
+  <button data-option="A">A · List</button><button data-option="B">B · Briefing</button><button data-option="C">C · Index</button>
+</div>
+<div id="gallery"></div>
+<footer>
+  <div>
+    <h2>Start with A</h2>
+    <p>Keep the name and update together. The same column works for an agent result, a blocker and a deleted branch. It also leaves the list still while you switch terminals. Choose B if catching up is the main job, or C if you already know the name you want.</p>
+  </div>
+  <div>
+    <h2>What should a glance tell you?</h2>
+    <p>Turn on Busy project. Find the question, locate the worktree with two agents, then identify the failed check. Switch to Narrow and try again. Does finding a familiar branch matter more than reading what changed without opening it?</p>
+  </div>
+</footer>
+<p class="small">Illustrative HTML with sample data. The project rail, toolbar, agent shortcuts and Restore labels show placement only. Archive starts open here to match the screenshot. In the app, preserve pin order, host piles, drag targets, agent access and report gestures. Validate with native Dynamic Type, VoiceOver, theme colors and keyboard focus before implementation.</p>
+</main>
+<script>
+
+const $ = selector => document.querySelector(selector)
+const gallery = $('#gallery')
+const state = {
+  device:'ipad', option:'A', narrow:false, busy:false, large:false, guides:false,
+  selected:'releases', archive:true, blocked:true, filter:'All'
+}
+const designs = {
+  A:['Aligned list','Find a worktree by name.','Every row has the same artwork slot. The update starts under the name and agent shortcuts share its line.','Long updates make a busy list taller.'],
+  B:['Briefing','Read what changed.','Each section has one surface. A question, result or blocker leads, with its source underneath.','Names move down as updates wrap. Repeated visits take more scanning.'],
+  C:['Compact index','Switch between familiar names.','Only the selected row opens its summary. Questions, failed checks and local edits stay visible.','Selecting a row moves the ones below it. Reading several results takes several taps.']
+}
+const pins = [['main','sprout'],['crash-report','recorder'],['releases','release']]
+const watch = {name:'watch-redesign',art:'watch',pr:1127,agents:2}
+const recent = {name:'self-improvement-loop',art:'loop',status:'All 10 GitHub checks passed on the iPhone setup fix in PR #968.',git:'↑0+ ↓12'}
+const manual = {name:'graftty-com',art:'site',status:'Paused manually'}
+const question = {name:'release-notes',art:'release',status:'Include the iPad changes in this release?',urgent:true}
+const failure = {name:'build-cache',art:'recorder',status:'Waiting for CI capacity',warning:'Check failed · 4m ago'}
+const filters = ['All','Merged','Open PR','Local edits','Deleted']
+const deleted = ['integrate-pr-1116','reorder-agent','branch-focus','mobile-pins']
+const records = [
+  ...deleted.map(name=>({name,deleted:true})),
+  {name:'split-view',art:'site',pr:1104,kind:'Open PR',status:'Open PR'},
+  {name:'keyboard-focus',art:'loop',kind:'Local edits',warning:'Local edits'},
+  {name:'pin-sorting',art:'watch',pr:1099,kind:'Merged',status:'Merged'},
+  ...Array.from({length:28},(_,i)=>({name:'integrate-pr-'+(1090-i),deleted:true}))
+]
+const art = id => `<svg aria-hidden="true" viewBox="0 0 96 64" stroke="#151a23" stroke-width="3" stroke-linejoin="round" style="filter:drop-shadow(0 0 1px white)"><use href="#${id}"/></svg>`
+const chevron = '<i class="chev" aria-hidden="true"></i>'
+const isPhone = () => state.device==='phone'
+const isMac = () => state.device==='mac'
+const railWidth = () => isPhone()?0:isMac()?64:48
+function rail() {
+  if (isPhone()) return ''
+  const projects = [['','#f7f1e9'],['ST','#52423e'],['IL','#21465f'],['BL','#654735'],['QC','#41434e'],['SR','#2a5262'],['HI','#454857'],['MS','#414669'],['AF','#4e5058'],['SE','#38454c'],['TA','#5f4d40'],['KL','#2e4e66']]
+  return `<div class="rail" aria-hidden="true">${projects.map(([label,tint],i)=>
+    `<div class="project"><span style="--tint:${tint}">${label||art('sprout')}</span>
+     ${i===0?`<sup>${state.busy?4:3}</sup>`:''}
+     ${i===2 || (state.busy && i===0)?'<sup class="wait">1</sup>':''}</div>`).join('')}</div>`
+}
+function toolbar() {
+  const start = isMac()?'<span class="traffic"><i></i><i></i><i></i></span>':isPhone()?'<span class="back">‹</span>':''
+  return `<div class="chrome" aria-hidden="true">${start}<span class="nav ${!isMac()&&!isPhone()?'glass':''}">graftty ${chevron}</span><span class="actions ${isMac()?'':'glass'}"><i class="search"></i>＋</span></div>`
+}
+function shelf() {
+  return `<div class="shelf" role="group" aria-label="Pinned worktrees">${pins.map(([name,id])=>{
+    const active = name==='releases'
+    return `<button class="pin ${active?'active':''}" data-pick="${name}" aria-pressed="${state.selected===name}" aria-label="${name}${active?', working':''}">${art(id)}<span>${name}</span></button>`
+  }).join('')}</div>`
+}
+function agents(n) {
+  const marks = `<span class="agent" aria-hidden="true"><i>›_</i>${n===2?'<i>✦</i>':''}</span>`
+  return `<span class="meta">${marks}${n} ${n===1?'agent':'agents'} working</span>`
+}
+function row(item, design) {
+  const {name,pr,git,status,warning,deleted,urgent} = item
+  const selected = name===state.selected
+  const brief = design==='B' && !deleted
+  const compact = design==='C' && !selected && !urgent && !deleted
+  const icon = deleted?'<i class="trash" aria-hidden="true"></i>':art(item.art)
+  const prLink = pr?`<span class="pr ${item.kind==='Merged'?'merged':''}">#${pr}</span>`:''
+  const changes = git?`<span class="meta git">${git}</span>`:''
+  const title = `<span class="name"><span>${name}</span>${prLink}${changes}</span>`
+  const message = deleted?'Deleted':compact && !item.kind?'':status
+  let detail = message?`<span class="status">${message}</span>`:''
+  if (item.agents) detail += agents(item.agents)
+  if (warning) detail += `<span class="status" style="color:var(--ask)">${warning}</span>`
+  if (compact && item===manual) detail = '<span class="meta">Manual</span>'
+  const tag = deleted?'div':'button'
+  const action = deleted?'':`data-pick="${name}" aria-pressed="${selected}"`
+  return `<${tag} class="row ${deleted?'deleted':''} ${brief?'brief':''}" ${action}>
+    <span class="ident">${icon}</span><span class="copy">${brief?detail+title:title+detail}</span>
+    ${deleted?'<span class="restore">Restore</span>':''}
+  </${tag}>`
+}
+function group(label,items,design,mode='') {
+  const fold = mode==='archive'||mode==='blocked'
+  const open = !fold||state[mode]
+  const tag = fold?'button':'div'
+  const control = fold?`data-fold="${mode}" aria-expanded="${open}"`:''
+  const total = mode==='archive'?records.length:items.length
+  const units = label==='Working'?` ${total===1?'worktree':'worktrees'}`:''
+  const count = `<span class="count">${total}${units}</span>`
+  let body = ''
+  if (open) {
+    if (mode==='archive') {
+      body = `<div class="filter"><select aria-label="Filter archive" data-filter>${filters.map(f=>`<option value="${f}" ${state.filter===f?'selected':''}>${f==='All'?'All worktrees':f}</option>`).join('')}</select><span>${state.filter==='All'?'':items.length+' shown'}</span></div>`
+    }
+    body += items.map(item=>row(item,design)).join('')
+    if (mode==='archive' && state.filter==='All') body += '<div class="other">› &nbsp; Other local branches</div>'
+  }
+  return `<section class="group ${mode}" aria-label="${label}">
+    <${tag} class="head" ${control}>${label} ${count}${fold?chevron:''}</${tag}>${body}</section>`
+}
+function list(design) {
+  const working = [watch], history = [recent], blocked = [manual]
+  if (state.busy) {
+    working.push({name:'restore-worktree-on-another-host',art:'site',pr:1132,agents:1})
+    history.push({name:'tablet-toolbars',art:'watch',status:'Moved Search beside Add.',git:'↑3 ↓1'},
+      {name:'agent-history',art:'recorder',status:'Fixed scroll position after reconnecting.'})
+    blocked.unshift(failure)
+  }
+  const archive = records.filter(r=>state.filter==='All'||(r.deleted?'Deleted':r.kind)===state.filter)
+  return shelf()+(state.busy?group('Needs you',[question],design,'ask'):'')+
+    group('Working',working,design)+group('Recent',history,design)+
+    group('Blocked',blocked,design,'blocked')+group('Archive',archive,design,'archive')
+}
+function article(key) {
+  const [title,goal,description,cost] = designs[key]
+  const gap = key==='C'?6:8
+  const slot = key==='C'?32:isPhone()?46:42
+  const edge = isMac()?12:16
+  return `<article data-design="${key}" aria-label="${title}">
+    <div class="label"><span class="letter">${key}</span><h2>${title}</h2>${key==='A'?'<span class="tag">First pick</span>':''}</div>
+    <div class="mock ${key} ${state.device} ${state.large?'large':''} ${state.guides?'guides':''}">
+      ${toolbar()}<div class="body">${rail()}<div class="scroll" tabindex="0" role="region" aria-label="${title} worktrees"><div class="list">${list(key)}</div></div></div>
+    </div>
+    <div class="notes"><p><b>${goal}</b> ${description}</p><p>${cost}</p>
+      <span class="mono">${edge} inset · ${slot} art · ${gap} gap · ${edge+slot+gap} text</span>
+      <p class="small">${key==='B'?11:key==='C'?4:isMac()?6:8} pt vertical row padding · ${isMac()?30:44} pt minimum target</p>
+    </div></article>`
+}
+const offsets = new Map()
+function render(reset=false) {
+  const width = railWidth()+(state.narrow?(isPhone()?320:220):isPhone()?390:isMac()?280:372)
+  const available = $('main').clientWidth - parseFloat(getComputedStyle($('main')).paddingLeft)*2
+  const minWidth = state.narrow?width:railWidth()+(isMac()?250:300)
+  const single = available < minWidth*3+40
+  const narrowButton = $('[data-toggle=narrow]')
+  narrowButton.disabled = available <= (isPhone()?320:railWidth()+220)
+  narrowButton.textContent = narrowButton.disabled?'At limit':'Narrow'
+  if (reset) offsets.clear()
+  else for (const article of gallery.children) offsets.set(article.dataset.design,article.querySelector('.scroll').scrollTop)
+  const focus = document.activeElement
+  const owner = focus.closest('article')?.dataset.design
+  const key = Object.keys(focus.dataset)[0]
+  const anchor = owner?focus.getBoundingClientRect().top:0
+  gallery.style.setProperty('--width',width+'px')
+  gallery.style.maxWidth = single?'':(width*3+40)+'px'
+  gallery.classList.toggle('single',single)
+  $('#switcher').hidden = !single
+  for (const b of document.querySelectorAll('.bar button,#switcher button')) {
+    const {toggle,option,device} = b.dataset
+    b.setAttribute('aria-pressed',toggle?state[toggle]:option?state.option===option:state.device===device)
+  }
+  gallery.innerHTML = (single?[state.option]:Object.keys(designs)).map(article).join('')
+  for (const col of gallery.children) {
+    const scroll = col.querySelector('.scroll')
+    if (!reset) scroll.scrollTop = offsets.get(col.dataset.design)||0
+    if (owner===col.dataset.design && key) {
+      const el = col.querySelector(`[data-${key}="${focus.dataset[key]}"]`)
+      if (el) {
+        el.focus({preventScroll:true})
+        scroll.scrollTop += el.getBoundingClientRect().top-anchor
+      }
+    }
+  }
+  const actual = $('.mock').clientWidth
+  $('#size').textContent = railWidth()?`${railWidth()} rail + ${actual-railWidth()} list`:`${actual} pt pane`
+  $('#hint').textContent = state.guides?'Orange marks the artwork edge. Mint marks the text edge. Measurements are in points from the list divider.':
+    'Select a pin or worktree, fold Blocked or Archive, or filter the archive. '+(single?'Switch designs above the preview.':'Selections sync across the three lists.')
+}
+document.addEventListener('click',event=>{
+  const b = event.target.closest('button')
+  if (!b) return
+  const {device,option,toggle,pick,fold} = b.dataset
+  if (device) state.device = device
+  if (option) state.option = option
+  if (toggle) state[toggle] = !state[toggle]
+  if (pick) state.selected = pick
+  if (fold) state[fold] = !state[fold]
+  if (toggle==='busy' && !state.busy && ![...pins.map(p=>p[0]),watch.name,recent.name,manual.name,...records.map(r=>r.name)].includes(state.selected)) state.selected = 'releases'
+  render(Boolean(device||toggle==='busy'||toggle==='narrow'||toggle==='large'))
+})
+gallery.addEventListener('change',event=>{
+  if (event.target.matches('[data-filter]')) {
+    state.filter = event.target.value
+    render()
+  }
+})
+let viewport = window.innerWidth
+window.addEventListener('resize',()=>{
+  if (window.innerWidth===viewport) return
+  viewport = window.innerWidth
+  render()
+})
+render()
+
+</script>
+</body>
+</html>
