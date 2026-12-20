@@ -3606,6 +3606,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WATCH-1.13** When the phone reconnects while an inbox refresh is pending, the watch shall wait for that request and retry once if it fails and the view is still active.
 
+**WATCH-1.14** While Watch Home lists decisions, the application shall group requests by host and project, show choices before free replies and terminal prompts, and show up to three live requests per project before expansion.
+
+**WATCH-1.15** When Watch Home receives notices or questions at least six hours old, the application shall fold them separately from live counts and keep projects with live decisions ahead of folded-only projects.
+
+**WATCH-1.16** When a Watch Home filter is selected, the application shall show every matching live request without a project cap and keep counts for all filters.
+
 ### WATCH-2.x — iPhone relay
 
 **WATCH-2.1** When a paired iPhone projects a worktree's stopped question for Apple Watch, the application shall include its context and choices and preserve the host-validated occurrence and asking pane for replies.

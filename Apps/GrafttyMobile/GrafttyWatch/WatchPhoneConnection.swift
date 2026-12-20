@@ -243,20 +243,30 @@ extension WatchPhoneConnection {
 
 private extension WatchAttentionSnapshot {
     static var preview: Self {
-        .init(cards: [
-            .init(hostID: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
+        let terminal = WatchPhoneConnection.previewTerminal
+        let now = Date.now
+        var notice = WatchAttentionCard(hostID: terminal.hostID, worktreeID: "/preview/build",
+            project: "Graftty", worktree: "build", host: terminal.host, title: "Build",
+            question: "Simulator checks passed.", context: nil, options: [], target: nil, timestamp: now.addingTimeInterval(-600))
+        notice.isNotice = true
+        return .init(cards: [
+            .init(hostID: terminal.hostID,
                   worktreeID: "/preview/watch", project: "Graftty", worktree: "watch",
                   host: "MacBook Pro", title: "Apple Watch companion", question: "Merge now or wait for CI?",
                   context: "The watch companion is ready. Unit tests passed; the device checks are still running.",
                   options: [.init(label: "Wait for CI", cost: "About 5 minutes", suggested: true),
                             .init(label: "Merge now", cost: "Device checks pending")],
-                  target: .init(paneID: "preview", occurrence: Data("preview".utf8)), timestamp: .now),
-            .init(hostID: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
+                  target: .init(paneID: "preview", occurrence: Data("preview".utf8)), timestamp: now.addingTimeInterval(-120)),
+            .init(hostID: terminal.hostID,
                   worktreeID: "/preview/docs", project: "Graftty", worktree: "docs",
                   host: "MacBook Pro", title: "Release notes", question: "Include the terminal experiment?",
                   context: "The notes currently cover questions and replies.", options: [],
-                  target: .init(paneID: "docs", occurrence: Data("docs".utf8)), timestamp: .now)
-        ], updatedAt: .now, terminals: [WatchPhoneConnection.previewTerminal])
+                  target: .init(paneID: "docs", occurrence: Data("docs".utf8)), timestamp: now.addingTimeInterval(-300)),
+            notice,
+            .init(hostID: terminal.hostID, worktreeID: "/preview/site", project: "Website", worktree: "design",
+                  host: terminal.host, title: "Homepage", question: "Allow this command?",
+                  context: nil, options: [], target: nil, timestamp: now.addingTimeInterval(-900))
+        ], updatedAt: now, terminals: [terminal])
     }
 }
 #endif
