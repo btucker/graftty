@@ -3,8 +3,9 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, cleanup, screen, fireEvent } from '@testing-library/react';
 
 const search: { path?: string } = {};
+const location = { state: {} };
 const mockNavigate = vi.fn();
-vi.mock('@tanstack/react-router', () => ({ useNavigate: () => mockNavigate, useSearch: () => search }));
+vi.mock('@tanstack/react-router', () => ({ useNavigate: () => mockNavigate, useSearch: () => search, useLocation: () => location }));
 vi.mock('../components/TerminalPane', () => ({
   TerminalPane: (p: { sessionName: string; autoFocus?: boolean }) =>
     <div data-testid="tp" data-session={p.sessionName} data-autofocus={String(p.autoFocus)} />,
@@ -36,7 +37,7 @@ vi.mock('../hooks/useWorktreePanes', async () => {
 
 import { DesktopShell } from './DesktopShell';
 
-afterEach(() => { cleanup(); delete search.path; mockNavigate.mockClear(); });
+afterEach(() => { cleanup(); delete search.path; location.state = {}; mockNavigate.mockClear(); });
 
 // @spec WEB-9.7: While at desktop width, the application shall render the selected worktree panes as fully interactive terminals with click-to-focus keyboard routing.
 describe('DesktopShell', () => {
@@ -60,9 +61,25 @@ describe('DesktopShell', () => {
     expect(tps.map((t) => t.getAttribute('data-session')).sort()).toEqual(['s3', 's4']);
   });
 
-  it('clicking the add-worktree button navigates to /new', () => {
-    render(<DesktopShell />);
+  it('restores the previous worktree and pane after prompted creation', () => {
+    const view = render(<DesktopShell />);
+    fireEvent.click(screen.getByText('b'));
+    fireEvent.mouseDown(screen.getAllByTestId('pane-slot')[1]);
     fireEvent.click(screen.getByText('+ Add worktree'));
-    expect(mockNavigate).toHaveBeenCalledWith({ to: '/new' });
+    const worktreeFocus = { path: '/wt/b', session: 's4' };
+    expect(mockNavigate).toHaveBeenCalledWith({ to: '/new', state: { worktreeFocus } });
+    view.unmount();
+    location.state = { worktreeFocus, backgroundPath: '/wt/a' };
+    render(<DesktopShell />);
+    const focused = screen.getAllByTestId('tp').find(t => t.getAttribute('data-autofocus') === 'true');
+    expect(focused?.getAttribute('data-session')).toBe('s4');
+  });
+
+  it('skips a newly prompted worktree as a fallback but allows explicit selection', () => {
+    location.state = { backgroundPath: '/wt/a' };
+    render(<DesktopShell />);
+    expect(screen.getAllByTestId('tp')[0].getAttribute('data-session')).toBe('s3');
+    fireEvent.click(screen.getByText('a'));
+    expect(screen.getAllByTestId('tp')[0].getAttribute('data-session')).toBe('s1');
   });
 });

@@ -1,16 +1,11 @@
 // web-client/src/layout/DesktopShell.tsx
 import { useEffect, useMemo, useState } from 'react';
-import { useSearch, useNavigate } from '@tanstack/react-router';
+import { useLocation, useSearch, useNavigate } from '@tanstack/react-router';
 import { Sidebar } from './Sidebar';
 import { SplitLayout } from '../panes/SplitLayout';
 import { TerminalPane } from '../components/TerminalPane';
 import { paneLeaves, type PaneLeaf, type WorktreePanes } from '../paneTypes';
 import { useWorktreePanes } from '../hooks/useWorktreePanes';
-
-function firstWorktree(groups: { worktrees: WorktreePanes[] }[]): WorktreePanes | null {
-  for (const g of groups) if (g.worktrees.length) return g.worktrees[0];
-  return null;
-}
 
 function InteractivePaneTile({ leaf, focused }: { leaf: PaneLeaf; focused: boolean }) {
   return (
@@ -24,17 +19,20 @@ function InteractivePaneTile({ leaf, focused }: { leaf: PaneLeaf; focused: boole
 export function DesktopShell() {
   const { path: rawPath } = useSearch({ strict: false }) as { path?: string };
   const navigate = useNavigate();
+  const { worktreeFocus, backgroundPath } = useLocation().state;
   const state = useWorktreePanes();
   const groups = state.kind === 'ready' ? state.groups : [];
   const [selectedPath, setSelectedPath] = useState<string | null>(() =>
-    rawPath ? decodeURIComponent(rawPath) : null
+    rawPath ? decodeURIComponent(rawPath) : worktreeFocus?.path ?? null
   );
-  const [focusedSessionName, setFocusedSessionName] = useState<string | null>(null);
+  const [focusedSessionName, setFocusedSessionName] = useState<string | null>(worktreeFocus?.session ?? null);
 
   const selected = useMemo<WorktreePanes | null>(() => {
     const all = groups.flatMap((g) => g.worktrees);
-    return all.find((w) => w.path === selectedPath) ?? firstWorktree(groups);
-  }, [groups, selectedPath]);
+    return all.find((w) => w.path === selectedPath)
+      ?? all.find((w) => w.path !== backgroundPath)
+      ?? null;
+  }, [groups, selectedPath, backgroundPath]);
 
   useEffect(() => {
     if (!selected) return;
@@ -55,7 +53,10 @@ export function DesktopShell() {
   return (
     <div className="desktop-shell">
       <div className="sidebar-column">
-        <button type="button" className="sidebar-add-worktree" onClick={() => void navigate({ to: '/new' })}>+ Add worktree</button>
+        <button type="button" className="sidebar-add-worktree" onClick={() => void navigate({
+          to: '/new',
+          state: { worktreeFocus: selected ? { path: selected.path, session: focusedSessionName } : undefined },
+        })}>+ Add worktree</button>
         <Sidebar
           groups={groups}
           selectedPath={selected?.path ?? null}
