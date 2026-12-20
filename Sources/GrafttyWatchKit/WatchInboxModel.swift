@@ -80,11 +80,17 @@ public final class WatchInboxModel {
 
     public func replyState(for card: WatchAttentionCard) -> ReplyState { replies[card.questionID] ?? .idle }
 
+    public func canAnswer(_ card: WatchAttentionCard) -> Bool {
+        guard snapshot.isEnabled, card.target != nil, card.isNotice != true,
+              replyState(for: card) != .sending, replyState(for: card) != .sent else { return false }
+        return snapshot.cards.contains {
+            $0.id == card.id && $0.target == card.target && $0.question == card.question && $0.isNotice != true
+        }
+    }
+
     public func answer(_ card: WatchAttentionCard, text: String, using send: Send) async {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard snapshot.isEnabled, card.target != nil, !text.isEmpty,
-              snapshot.cards.contains(where: { $0.questionID == card.questionID && $0.target == card.target }),
-              replyState(for: card) != .sending, replyState(for: card) != .sent else { return }
+        guard !text.isEmpty, canAnswer(card) else { return }
         replies[card.questionID] = .sending
         let state: ReplyState
         do {

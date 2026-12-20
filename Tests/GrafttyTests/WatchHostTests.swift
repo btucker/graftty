@@ -17,6 +17,30 @@ struct WatchHostTests {
             sidebar: .init(id: "/wt", projectID: "p", paneIDs: ["pane": "slot"], unseenAgentStop: stop, lastAgentStop: stop))
     }
 
+    @Test("@spec WATCH-2.11: When projecting Watch Home, the application shall keep same-named projects distinct and classify non-question notifications as updates while retaining provider prompts as terminal decisions.")
+    func homeProjectIdentityAndNotices() async throws {
+        func request(_ name: String, project: String, source: AttentionSource) -> WorktreePanes {
+            .init(path: "/" + name, displayName: name, repoDisplayName: "Demo", displayBranch: name,
+                  state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+                  layout: .leaf(sessionName: name, title: "Shell", attentionText: name, isBusy: false, attentionSource: source),
+                  sidebar: .init(id: name, projectID: project))
+        }
+        let rows = [
+            request("first", project: "a", source: .agentStop),
+            request("second", project: "b", source: .agentStop),
+            request("ready", project: "a", source: .userNotify)
+        ]
+        let host = WatchHost(rows: { rows }, perform: { _ in .ok })
+        guard case .snapshot(let snapshot) = await host.handle(.refresh, hostID: UUID()) else {
+            Issue.record("No inbox"); return
+        }
+        let home = WatchHome(cards: snapshot.cards)
+        #expect(home.projects.map(\.liveCount) == [1, 1])
+        #expect(home.count(for: .terminal) == 2)
+        let first = try #require(home.projects.first { $0.visible.first?.worktree == "first" })
+        #expect(first.notices.map(\.question) == ["ready"])
+    }
+
     @Test("@spec WATCH-5.5: When an enrolled watch replies directly, the Mac shall check the current host, question, occurrence and pane and deliver an accepted answer only once across retries.")
     func answersAndTerminals() async throws {
         var rows = [row()]

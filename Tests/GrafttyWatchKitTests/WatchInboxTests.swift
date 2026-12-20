@@ -103,6 +103,41 @@ struct WatchInboxTests {
         await model.answer(card(), text: " \n", using: send)
     }
 
+    @Test("@spec WATCH-1.17: While viewing a Watch request, the application shall offer preset and custom answers only for a current, replyable question and replace the controls with progress or acknowledgement during and after delivery.")
+    func answerControlsFollowTheCurrentRequest() async {
+        let question = card()
+        let model = WatchInboxModel(snapshot: .init(cards: [question]))
+        #expect(model.canAnswer(question))
+        await model.answer(question, text: "Ship") { _ in
+            #expect(!model.canAnswer(question))
+            return .failure("Try again")
+        }
+        #expect(model.canAnswer(question))
+        var next = card(occurrence: "next")
+        next.options = []
+        model.receive(.init(cards: [next]))
+        #expect(!model.canAnswer(question))
+        #expect(model.canAnswer(next))
+        await model.answer(next, text: "  Wait for QA  ") { request in
+            guard case .answer(_, let sent, let text) = request else {
+                Issue.record("Expected a reply")
+                return .failure("Unexpected request")
+            }
+            #expect(sent == next)
+            #expect(text == "Wait for QA")
+            return .answered
+        }
+        #expect(!model.canAnswer(next))
+        let prompt = card(canReply: false)
+        model.receive(.init(cards: [prompt]))
+        #expect(!model.canAnswer(prompt))
+        var notice = question
+        notice.isNotice = true
+        model.receive(.init(cards: [notice]))
+        #expect(!model.canAnswer(notice))
+        #expect(!model.canAnswer(question))
+    }
+
     @Test("@spec WATCH-1.6: If the host rejects a watch reply, then the application shall preserve the question and display the host's failure without marking the answer sent.")
     func rejectedAnswerKeepsTheQuestion() async {
         let question = card()

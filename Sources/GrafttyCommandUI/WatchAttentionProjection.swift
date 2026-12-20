@@ -46,7 +46,8 @@ public enum WatchAttentionProjection {
             options: context.questionOptions.map { .init(label: $0.label, cost: $0.cost, suggested: $0.suggested == true) },
             target: target, timestamp: pending.occurrence?.timestamp,
             resourceID: worktreeID(row, host: host))
-        card.isNotice = notice == nil ? nil : true
+        card.projectID = pending.projectID
+        card.isNotice = context.question == nil ? true : nil
         let pane = SidebarProjection.attentionPaneRoute(for: pending, in: row)
         card.terminal = terminals.first { $0.paneID == pane }
         return card
