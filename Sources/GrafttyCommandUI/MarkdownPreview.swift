@@ -93,19 +93,7 @@ enum MarkdownPreview {
     }
 
     private static func syntaxColor(_ index: Int, theme: GhosttyThemeColors, dark: UInt32, light: UInt32) -> String {
-        let value = theme.isDark ? dark : light
-        let fallback = GhosttyThemeColors.RGB(
-            r: Double((value >> 16) & 0xff) / 255,
-            g: Double((value >> 8) & 0xff) / 255,
-            b: Double(value & 0xff) / 255
-        )
-        let background = theme.contextBackgroundRGB
-        let candidates = [theme.ansiPalette[index], theme.ansiPalette[index + 8], fallback, theme.foregroundRGB]
-        for case let color? in candidates where GhosttyThemeColors.contrastRatio(color, background) >= 4.5 {
-            return cssColor(color)
-        }
-        let black = GhosttyThemeColors.RGB(r: 0, g: 0, b: 0)
-        return GhosttyThemeColors.contrastRatio(black, background) >= 4.5 ? "black" : "white"
+        cssColor(theme.chatSyntaxColorRGB(ansiIndex: index, darkFallback: dark, lightFallback: light, on: theme.contextBackgroundRGB))
     }
 
     private static func cssFontFamily(_ family: String) -> String {

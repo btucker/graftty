@@ -37,6 +37,9 @@ public final class AgentChatModel {
             }
         }
     }
+    /// Incremented whenever the viewer submits a message so the transcript
+    /// re-pins and scrolls to the latest message.
+    public private(set) var scrollToBottomTrigger = 0
     /// The draft fills the view for a long message. Kept with the draft, so
     /// it is still expanded when the viewer switches back from Terminal.
     public var isDraftExpanded = false
@@ -301,6 +304,7 @@ public final class AgentChatModel {
         let text = draft
         isSending = true
         notice = nil
+        scrollToBottomTrigger &+= 1
         replaceDraft("")
         let submission = AgentChatSubmission(
             binding: binding, submissionID: UUID().uuidString, text: text,

@@ -141,4 +141,66 @@ struct ClaudeTranscriptTests {
         #expect(decoder.decode(line: Data("{not json".utf8)).isEmpty)
         #expect(decoder.decode(line: Data(#"{"type":"something-new","uuid":"z"}"#.utf8)).isEmpty)
     }
+
+    @Test("@spec AGENT-6.315: When Claude, Codex, or Antigravity decodes file-change tool steps that include edit or patch content, the application shall preserve a unified diff in the item detail without letting a routine completion message overwrite it.")
+    func fileChangeDiffsArePreservedAcrossProviders() throws {
+        // Claude Edit retains synthesized diff even after a routine tool_result arrives.
+        var claude = ClaudeTranscriptDecoder()
+        let claudeItems = transcript([
+            try JSONSerialization.data(withJSONObject: [
+                "type": "assistant", "uuid": "a-edit",
+                "message": ["content": [[
+                    "type": "tool_use", "id": "tu-1", "name": "Edit",
+                    "input": ["file_path": "/repo/App.swift", "old_string": "let x = 1", "new_string": "let x = 2"],
+                ]]],
+            ]),
+            try JSONSerialization.data(withJSONObject: [
+                "type": "user", "uuid": "u-res",
+                "message": ["content": [[
+                    "type": "tool_result", "tool_use_id": "tu-1",
+                    "content": "The file /repo/App.swift has been updated.",
+                ]]],
+            ]),
+        ], decoder: &claude).items
+        let claudeEdit = try #require(claudeItems.first)
+        #expect(claudeEdit.kind == .fileChange)
+        #expect(claudeEdit.isComplete)
+        #expect(claudeEdit.detail == "-let x = 1\n+let x = 2")
+
+        // Codex fileChange retains change diffs.
+        let codexParams: [String: Any] = [
+            "threadId": "t-1", "turnId": "turn-1",
+            "item": [
+                "type": "fileChange", "id": "fc-1", "status": "completed",
+                "changes": [[
+                    "path": "Sources/App.swift",
+                    "diff": "@@ -1,1 +1,1 @@\n-old()\n+new()",
+                ]],
+            ],
+        ]
+        let codexEvents = CodexChatDecoder.events(notification: "item/completed", params: codexParams, threadID: "t-1")
+        guard case .item(let codexItem)? = codexEvents.first else {
+            Issue.record("Expected Codex fileChange item"); return
+        }
+        #expect(codexItem.kind == .fileChange)
+        #expect(codexItem.detail?.contains("+new()") == true)
+
+        // Antigravity CODE_ACTION preserves replacementChunks diffs and target file.
+        let agyStep: [String: Any] = [
+            "type": "CORTEX_STEP_TYPE_CODE_ACTION",
+            "status": "CORTEX_STEP_STATUS_DONE",
+            "codeAction": [
+                "description": "Update title",
+                "targetFile": "/repo/View.swift",
+                "replacementChunks": [[
+                    "targetContent": "Text(\"Old\")",
+                    "replacementContent": "Text(\"New\")",
+                ]],
+            ],
+        ]
+        let agyItem = try #require(AntigravityChatDecoder.row(step: agyStep, index: 1, trajectoryID: "traj"))
+        #expect(agyItem.kind == .fileChange)
+        #expect(agyItem.text == "/repo/View.swift")
+        #expect(agyItem.detail == "-Text(\"Old\")\n+Text(\"New\")")
+    }
 }

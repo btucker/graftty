@@ -79,7 +79,12 @@ struct ClaudeTranscriptDecoder {
         for block in blocks where block["type"] as? String == "tool_result" {
             guard let id = block["tool_use_id"] as? String, var row = toolRows.removeValue(forKey: id) else { continue }
             openToolUses.removeAll { $0.id == id }
-            row.detail = Self.resultText(block["content"]).map { String($0.suffix(CodexChatDecoder.outputLimit)) }
+            let result = Self.resultText(block["content"]).map { String($0.suffix(CodexChatDecoder.outputLimit)) }
+            let isError = block["is_error"] as? Bool == true
+            // Keep synthesized file-change diffs unless the edit failed or produced no diff.
+            if row.kind != .fileChange || row.detail == nil || isError {
+                row.detail = result
+            }
             row.isComplete = true
             events.append(.item(row))
         }
@@ -108,7 +113,8 @@ struct ClaudeTranscriptDecoder {
                 let name = block["name"] as? String ?? "tool"
                 let input = block["input"] as? [String: Any] ?? [:]
                 let (kind, text) = Self.describe(name: name, input: input)
-                let row = item(id, kind, text, isComplete: false)
+                let diff = kind == .fileChange ? Self.fileChangeDiff(name: name, input: input) : nil
+                let row = item(id, kind, text, detail: diff, isComplete: false)
                 toolRows[toolID] = row
                 openToolUses.append(ToolUse(id: toolID, name: name, summary: text))
                 events.append(.item(row))
@@ -139,6 +145,32 @@ struct ClaudeTranscriptDecoder {
             if name == "Read" { return (.tool, "Read: " + detail) }
             let short = detail.count > 120 ? detail.prefix(119) + "…" : Substring(detail)
             return (.tool, "\(name): \(short)")
+        }
+    }
+
+    /// Extracts a unified diff from Claude's `Edit`, `MultiEdit`, or `Write` inputs.
+    static func fileChangeDiff(name: String, input: [String: Any]) -> String? {
+        switch name {
+        case "Edit":
+            guard let old = input["old_string"] as? String,
+                  let new = input["new_string"] as? String else { return nil }
+            return AgentChatDiff.synthesize(old: old, new: new, limit: CodexChatDecoder.outputLimit)
+        case "MultiEdit":
+            guard let edits = input["edits"] as? [[String: Any]], !edits.isEmpty else { return nil }
+            let hunks = edits.compactMap { edit -> String? in
+                guard let old = edit["old_string"] as? String,
+                      let new = edit["new_string"] as? String else { return nil }
+                return AgentChatDiff.synthesize(old: old, new: new, limit: CodexChatDecoder.outputLimit)
+            }
+            guard !hunks.isEmpty else { return nil }
+            let combined = hunks.joined(separator: "\n@@\n")
+            return combined.count <= CodexChatDecoder.outputLimit
+                ? combined : String(combined.prefix(CodexChatDecoder.outputLimit - 1)) + "…"
+        case "Write":
+            guard let content = input["content"] as? String, !content.isEmpty else { return nil }
+            return AgentChatDiff.synthesize(old: "", new: content, limit: CodexChatDecoder.outputLimit)
+        default:
+            return nil
         }
     }
 

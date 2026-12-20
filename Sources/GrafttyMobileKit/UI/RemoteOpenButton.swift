@@ -25,6 +25,9 @@ struct RemoteOpenButton: View {
     /// Compact agent routes keep the worktree library and the latest pane
     /// preview in one control, rather than two matching document glyphs.
     var showsPreviewLibrary = false
+    /// Optional leading control merged into the compact top-right capsule
+    /// (such as the Chat / Terminal toggle) so all trailing actions share one pill.
+    var leadingControl: AnyView? = nil
     /// IPAD-1.31: when set, the pane draws no capsule and hands its browser
     /// action to the iPad toolbar's single group instead.
     var exportControls: ((PaneResourceControls?) -> Void)? = nil
@@ -238,13 +241,21 @@ struct RemoteOpenButton: View {
             })
     }
 
+    private var showsBrowserControl: Bool {
+        if showsPreviewLibrary {
+            // Compact agent headers only surface Browser when active browser
+            // offers exist; never reserve an empty slot in the top capsule.
+            return isActive && !offers.isEmpty
+        }
+        return isActive && (isPaneOwner() || !offers.isEmpty)
+    }
+
     @ViewBuilder
     private func capsuleControls(actionID: UUID) -> some View {
-        let visible = (isPaneFocused && showsWorktreeContext && openWorktreeContext != nil)
-            || (isPaneFocused && showsPreviewLibrary) || (imageReady && imageOffer != nil) || (isActive && (isPaneOwner() || !offers.isEmpty))
+        let visible = (showsPreviewLibrary && leadingControl != nil)
+            || (isPaneFocused && showsWorktreeContext && openWorktreeContext != nil)
+            || (isPaneFocused && showsPreviewLibrary) || (imageReady && imageOffer != nil) || showsBrowserControl
         if showsPreviewLibrary {
-            // The compact header budgets three 44pt targets. Keep the stateful
-            // preview library in one mounted group rather than layout alternatives.
             TerminalFloatingControlGroup(isVisible: visible, compactGlyphs: true) {
                 HStack(spacing: 0) { resourceButtons(actionID: actionID) }.fixedSize()
             }
@@ -270,6 +281,9 @@ struct RemoteOpenButton: View {
 
     @ViewBuilder
     private func resourceButtons(actionID: UUID) -> some View {
+        if showsPreviewLibrary, let leadingControl {
+            leadingControl
+        }
         if showsPreviewLibrary {
             WorktreePreviewMenu(host: host, worktree: worktree, theme: theme, usesFloatingStyle: true,
                 openLatest: imageReady ? imageOffer.map { offer in { open(offer, actionID: actionID) } } : nil,
@@ -289,23 +303,19 @@ struct RemoteOpenButton: View {
             .disabled(isDownloading)
         }
         if !showsPreviewLibrary { worktreeContextControl }
-        ZStack {
-            Color.clear.frame(width: 44, height: 44)
-                .allowsHitTesting(false).accessibilityHidden(true)
-            if isActive, isPaneOwner() || !offers.isEmpty {
-                Self.floatingControl(availableCount: offers.count, isBusy: isDownloading && imageDownload == nil) {
-                    if let offer = RemoteOpenPresentation.directBrowserOffer(in: offers) { open(offer, actionID: actionID) }
-                    else if !offers.isEmpty { choosingResource = true }
-                    else { openChromeTabs(actionID: actionID) }
-                }
-                .accessibilityAction(named: "Remote Chrome tabs") { openChromeTabs(actionID: actionID) }
-                .contextMenu {
-                    Button("Remote Chrome tabs", systemImage: "rectangle.on.rectangle") { openChromeTabs(actionID: actionID) }
-                        .disabled(!isPaneOwner())
-                    ForEach(offers) { offer in Button(offer.filename) { open(offer, actionID: actionID) } }
-                }
-                .disabled(isDownloading)
+        if showsBrowserControl {
+            Self.floatingControl(availableCount: offers.count, isBusy: isDownloading && imageDownload == nil) {
+                if let offer = RemoteOpenPresentation.directBrowserOffer(in: offers) { open(offer, actionID: actionID) }
+                else if !offers.isEmpty { choosingResource = true }
+                else { openChromeTabs(actionID: actionID) }
             }
+            .accessibilityAction(named: "Remote Chrome tabs") { openChromeTabs(actionID: actionID) }
+            .contextMenu {
+                Button("Remote Chrome tabs", systemImage: "rectangle.on.rectangle") { openChromeTabs(actionID: actionID) }
+                    .disabled(!isPaneOwner())
+                ForEach(offers) { offer in Button(offer.filename) { open(offer, actionID: actionID) } }
+            }
+            .disabled(isDownloading)
         }
         if showsPreviewLibrary { worktreeContextControl }
     }
