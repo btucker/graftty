@@ -17,7 +17,9 @@ final class WorktreeBlockClickHarness: ObservableObject {
     @Published var headingFrames: [String: CGRect] = [:]
     @Published var blockFrames: [String: CGRect] = [:]
     @Published var questionFrames: [String: CGRect] = [:]
+    @Published var clearFrames: [String: CGRect] = [:]
     var selections: [String] = []
+    var cleared: [String] = []
     var paneSelections: [PaneSlotID] = []
 
     init(state: AppState) { self.state = state }
@@ -58,7 +60,9 @@ private struct WorktreeBlockClickColumn: View {
                 menu.addItem(withTitle: worktree.path, action: nil, keyEquivalent: "")
                 return menu
             },
-            needsAttention: worktree.unseenAgentStop != nil
+            needsAttention: worktree.unseenAgentStop != nil,
+            onClearAttention: { harness.cleared.append(worktree.path) },
+            identity: { EmptyView() }
         ) {
             WorktreeRow(entry: worktree, isActive: isActive, displayName: worktree.branch,
                         isMainCheckout: worktree.path == repo.path, theme: .fallback,
@@ -88,6 +92,15 @@ private struct WorktreeBlockClickColumn: View {
                         harness.questionFrames[worktree.path] = $0
                     }
                     .accessibilityLabel(stop.title)
+            }
+        }
+        .overlayPreferenceValue(WorktreeControlAnchors.self) { anchors in
+            if let clear = anchors[.clearAttention] {
+                Color.clear.allowsHitTesting(false)
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        let origin = proxy.frame(in: .global).origin
+                        return proxy[clear].offsetBy(dx: origin.x, dy: origin.y)
+                    } action: { harness.clearFrames[worktree.path] = $0 }
             }
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
@@ -202,6 +215,22 @@ struct WorktreeBlockClickTargetTests {
         #expect(outcome.selections.isEmpty)
     }
 
+    @Test("@spec LAYOUT-2.326: When the user clicks Clear attention on a Mac worktree card, the application shall dismiss the current request without selecting the worktree or opening the requesting pane.")
+    func clearAttentionBypassesRowSelection() async throws {
+        let hosted = try await Hosted.make(rowCount: 3)
+        defer { hosted.tearDown() }
+        let path = hosted.harness.repo.worktrees[1].path
+        hosted.harness.state.repos[0].worktrees[1].recordAgentStop(.init(
+            agentName: "Codex", stoppedAt: Date(),
+            recap: .init(title: "Sidebar", completed: "Updated clicks", next: "Review", need: "Ship this?")))
+        try await hosted.settle()
+        let clear = try #require(hosted.harness.clearFrames[path])
+        let outcome = try await hosted.click(at: CGPoint(x: clear.midX, y: clear.midY))
+        #expect(hosted.harness.cleared == [path])
+        #expect(outcome.selections.isEmpty)
+        #expect(outcome.paneSelections.isEmpty)
+    }
+
     @Test("@spec LAYOUT-2.217: When the user right-clicks a macOS worktree's status line, the application shall open that worktree's row menu.")
     func statusLineRightClickOpensRowMenu() async throws {
         let hosted = try await Hosted.make(rowCount: 3)
@@ -266,7 +295,7 @@ struct WorktreeBlockClickTargetTests {
         func settle() async throws {
             try await waitForSidebarLayout(hosting) { () -> [[String: CGRect]]? in
                 guard !harness.headingFrames.isEmpty else { return nil }
-                return [harness.headingFrames, harness.blockFrames, harness.questionFrames]
+                return [harness.headingFrames, harness.blockFrames, harness.questionFrames, harness.clearFrames]
             }
         }
 
@@ -337,6 +366,7 @@ struct WorktreeBlockClickTargetTests {
         func click(at hostingPoint: CGPoint) async throws -> ClickOutcome {
             harness.selections = []
             harness.paneSelections = []
+            harness.cleared = []
             let windowPoint = hosting.convert(hostingPoint, to: nil)
             let down = try NSEvent.syntheticClick(.leftMouseDown, at: windowPoint, in: window)
             let up = try NSEvent.syntheticClick(.leftMouseUp, at: windowPoint, in: window)
@@ -359,7 +389,7 @@ struct WorktreeBlockClickTargetTests {
             // AppKit routes drag-source clicks synchronously. SwiftUI gestures
             // may deliver their selection on the next main queue turn.
             let deadline = ContinuousClock.now + .seconds(1)
-            while harness.selections.isEmpty && harness.paneSelections.isEmpty && ContinuousClock.now < deadline {
+            while harness.selections.isEmpty && harness.paneSelections.isEmpty && harness.cleared.isEmpty && ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(5))
             }
             await withCheckedContinuation { continuation in

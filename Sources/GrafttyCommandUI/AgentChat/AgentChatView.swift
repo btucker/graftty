@@ -1,5 +1,8 @@
 import SwiftUI
 import GrafttyProtocol
+#if os(iOS)
+import UIKit
+#endif
 
 /// The Chat view of a running agent tab: the shared conversation, any request
 /// the provider is waiting on, and this viewer's draft, in the terminal theme.
@@ -16,6 +19,7 @@ public struct AgentChatView: View {
     private let showTerminal: (() -> Void)?
     /// Counts the viewer's requests to attach again after a failure.
     @State private var attempt = 0
+    @State private var composerFocused = false
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
     private var suspended: Bool { scenePhase == .background }
@@ -61,9 +65,15 @@ public struct AgentChatView: View {
                 if let ended = snapshot.endedReason {
                     Text(ended).font(.callout).foregroundStyle(.secondary).padding(12)
                 } else {
-                    AgentChatComposerView(model: model, tabID: tabID, agentName: agentName,
-                                          theme: theme, isPaneFocused: isPaneFocused, snapshot: snapshot,
-                                          liveLabel: presentation.rows.last?.liveLabel(in: snapshot))
+                    AgentChatComposerView(
+                        model: model,
+                        tabID: tabID,
+                        agentName: agentName,
+                        theme: theme,
+                        isPaneFocused: isPaneFocused,
+                        snapshot: snapshot,
+                        composerFocused: $composerFocused
+                    )
                 }
             } else {
                 ProgressView("Loading conversation…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -91,19 +101,50 @@ public struct AgentChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private func dismissKeyboard() {
+        composerFocused = false
+        #if os(iOS)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+    }
+
     @ViewBuilder private func transcript(_ snapshot: AgentChatSnapshot, _ presentation: AgentChatPresentation.Transcript) -> some View {
         if #available(macOS 15, iOS 18, *) {
-            AgentChatModernScrollView(snapshot: snapshot, presentation: presentation, markdown: model.markdown, explanations: model.explanations, theme: theme)
-                .id(tabID)
+            AgentChatModernScrollView(
+                snapshot: snapshot,
+                presentation: presentation,
+                markdown: model.markdown,
+                explanations: model.explanations,
+                theme: theme,
+                worktreePath: worktreePath,
+                scrollToBottomTrigger: model.scrollToBottomTrigger,
+                onDismissKeyboard: composerFocused ? dismissKeyboard : nil
+            )
+            .id(tabID)
         } else {
-            ScrollView {
-                AgentChatTranscriptView(
-                    snapshot: snapshot, presentation: presentation, markdown: model.markdown, explanations: model.explanations,
-                    disclosureForeground: theme.chatDisclosureForeground
-                )
+            ScrollViewReader { proxy in
+                ScrollView {
+                    AgentChatTranscriptView(
+                        snapshot: snapshot,
+                        presentation: presentation,
+                        markdown: model.markdown,
+                        explanations: model.explanations,
+                        theme: theme,
+                        worktreePath: worktreePath,
+                        onDismissKeyboard: composerFocused ? dismissKeyboard : nil
+                    )
+                }
+                .defaultScrollAnchor(.bottom)
+                #if os(iOS)
+                .scrollDismissesKeyboard(.interactively)
+                #endif
+                .clipped()
+                .onChange(of: model.scrollToBottomTrigger) { _, _ in
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo(AgentChatTranscriptView.bottomAnchorID, anchor: .bottom)
+                    }
+                }
             }
-            .defaultScrollAnchor(.bottom)
-            .clipped()
             .id(tabID)
         }
     }
@@ -290,8 +331,7 @@ private struct AgentChatComposerView: View {
     let theme: GhosttyThemeColors
     let isPaneFocused: Bool
     let snapshot: AgentChatSnapshot
-    let liveLabel: String?
-    @State private var composerFocused = false
+    @Binding var composerFocused: Bool
     @State private var highlighted = 0
     /// The draft for which the user dismissed the menu with Escape.
     @State private var dismissedDraft: String?
@@ -302,7 +342,11 @@ private struct AgentChatComposerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !model.isReconnecting && model.unavailable == nil { composerStatus(snapshot) }
+            if !model.isReconnecting && model.unavailable == nil, !model.queuedMessages.isEmpty {
+                queueTray
+                    .frame(maxWidth: 748)
+                    .padding(.horizontal, Self.composerHorizontalPadding + 6)
+            }
             if snapshot.supportsImages == true || snapshot.supportsDocuments == true || model.hasAttachments {
                 WorktreePromptImages(images: $model.draftImages, documents: $model.draftDocuments,
                                      preparation: $model.attachmentPreparation, acceptsDocuments: snapshot.supportsDocuments == true) {
@@ -312,6 +356,7 @@ private struct AgentChatComposerView: View {
                 draftEditor
             }
         }
+        #if os(macOS)
         .onChange(
             of: FocusTrigger(tabID: tabID, isPaneFocused: isPaneFocused),
             initial: true
@@ -321,6 +366,7 @@ private struct AgentChatComposerView: View {
             // Defer until the native editor is mounted before moving focus.
             Task { composerFocused = true }
         }
+        #endif
         .onChange(of: model.isDraftExpanded) { _, _ in
             // Expanding swaps in another editor. Focus it once it is on
             // screen, so the keyboard stays up.
@@ -354,6 +400,22 @@ private struct AgentChatComposerView: View {
                 terminalDraftHint.padding(.horizontal, 4)
             }
             HStack(alignment: .bottom, spacing: 4) {
+                #if os(iOS)
+                if composerFocused {
+                    Button {
+                        composerFocused = false
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: Self.controlSize, height: Self.controlSize)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Hide keyboard")
+                    .accessibilityIdentifier("agent.chat.keyboard.hide")
+                }
+                #endif
                 if model.snapshot?.commands.isEmpty == false {
                     Button {
                         model.isBrowsingCommands.toggle()
@@ -407,89 +469,49 @@ private struct AgentChatComposerView: View {
         }
     }
 
-    @ViewBuilder private func composerStatus(_ snapshot: AgentChatSnapshot) -> some View {
-        if model.supportsSteering, model.isTurnActive || !model.queuedMessages.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                if !model.queuedMessages.isEmpty { queueTray }
-                if model.isTurnActive {
-                    HStack(spacing: 7) {
-                        ProgressView().controlSize(.small).accessibilityHidden(true)
-                        Text(liveLabel ?? "Working…")
-                            .lineLimit(1)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button {
-                            Task { await model.interrupt() }
-                        } label: {
-                            Label("Stop", systemImage: "stop.fill").frame(minHeight: Self.controlSize)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(model.isInterrupting)
-                        .accessibilityLabel("Stop turn")
-                    }
-                    .font(.caption)
-                }
-            }
-            .frame(maxWidth: 748)
-            .padding(.horizontal, Self.composerHorizontalPadding + 6)
-        }
-    }
-
-    private var queueTray: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("Queued").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            ScrollView {
-                VStack(spacing: 1) {
-                    ForEach(model.queuedMessages) { message in
-                        HStack(spacing: 8) {
-                            Text(message.text).lineLimit(1)
-                            Spacer(minLength: 0)
-                            Button("Send now") { Task { await model.promoteQueued(message.id) } }
-                            Button {
-                                recall(message.id)
-                            } label: {
-                                Image(systemName: "arrow.up")
-                                    .frame(minWidth: Self.controlSize, minHeight: Self.controlSize)
-                                    .contentShape(Rectangle())
-                            }
-                            .accessibilityLabel("Edit queued message")
-                            .disabled(!model.canEditQueued)
-                            Button {
-                                Task { await model.cancelQueued(message.id) }
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .frame(minWidth: Self.controlSize, minHeight: Self.controlSize)
-                                    .contentShape(Rectangle())
-                            }
-                            .accessibilityLabel("Cancel queued message")
-                        }
-                        .buttonStyle(.plain)
-                        .font(.caption)
-                        .frame(minHeight: Self.controlSize)
-                        .padding(.leading, 8)
-                    }
-                }
-            }
-            .frame(height: Self.controlSize * CGFloat(min(3, model.queuedMessages.count)))
-            .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
-        }
-    }
-
     @ViewBuilder private var sendActions: some View {
         if model.supportsSteering, model.isTurnActive {
-            Button(action: send) {
-                Label("Send now", systemImage: "return")
-                    .padding(.horizontal, 8)
-                    .frame(minHeight: Self.controlSize)
-                    .background(.orange.opacity(0.23), in: Capsule())
+            HStack(spacing: 4) {
+                stopButton
+                if model.canSend {
+                    Button(action: send) {
+                        Label("Send now", systemImage: "arrow.up")
+                            .labelStyle(.titleAndIcon)
+                            .foregroundStyle(theme.chatUserBubbleForeground)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 32)
+                            .background(theme.chatUserBubbleBackground, in: Capsule())
+                            .frame(minHeight: Self.controlSize)
+                            .contentShape(Rectangle())
+                    }
+                    .font(.caption.weight(.semibold))
+                    .help("Send now (↵)")
+                }
             }
-            .font(.caption.weight(.semibold))
-            .disabled(!model.canSend)
-            .opacity(model.canSend ? 1 : 0.45)
-            .help("Send now (↵)")
         } else if !model.supportsSteering || model.snapshot?.turnState == .idle {
             sendButton
         }
+    }
+
+    private var stopButton: some View {
+        Button {
+            Task { await model.interrupt() }
+        } label: {
+            ZStack {
+                Circle().fill(.primary.opacity(0.16))
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.primary)
+            }
+            .frame(width: 30, height: 30)
+            .frame(width: Self.controlSize, height: Self.controlSize)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(model.isInterrupting)
+        .opacity(model.isInterrupting ? 0.45 : 1)
+        .accessibilityLabel("Stop turn")
+        .help("Stop turn")
     }
 
     /// The editor at one to five lines. A hidden copy of the draft sets the
@@ -539,21 +561,60 @@ private struct AgentChatComposerView: View {
 
     private var sendButton: some View {
         Button(action: send) {
-            // The arrow is cut out of the disc, so it shows the theme's
-            // background whatever that is.
             ZStack {
-                Circle().fill(.primary)
-                Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold)).blendMode(.destinationOut)
+                Circle().fill(theme.chatUserBubbleBackground)
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(theme.chatUserBubbleForeground)
             }
-            .compositingGroup()
-            .frame(width: 28, height: 28)
+            .frame(width: 30, height: 30)
             .frame(width: Self.controlSize, height: Self.controlSize)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Send")
         .disabled(!model.canSend)
-        .opacity(model.canSend ? 1 : 0.3)
+        .opacity(model.canSend ? 1 : 0.35)
+    }
+
+    private var queueTray: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Queued").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(spacing: 1) {
+                    ForEach(model.queuedMessages) { message in
+                        HStack(spacing: 8) {
+                            Text(message.text).lineLimit(1)
+                            Spacer(minLength: 0)
+                            Button("Send now") { Task { await model.promoteQueued(message.id) } }
+                            Button {
+                                recall(message.id)
+                            } label: {
+                                Image(systemName: "arrow.up")
+                                    .frame(minWidth: Self.controlSize, minHeight: Self.controlSize)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("Edit queued message")
+                            .disabled(!model.canEditQueued)
+                            Button {
+                                Task { await model.cancelQueued(message.id) }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .frame(minWidth: Self.controlSize, minHeight: Self.controlSize)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("Cancel queued message")
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                        .frame(minHeight: Self.controlSize)
+                        .padding(.leading, 8)
+                    }
+                }
+            }
+            .frame(height: Self.controlSize * CGFloat(min(3, model.queuedMessages.count)))
+            .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        }
     }
 
     /// One line for what the typed slash matches. Up and Down move through
@@ -711,11 +772,43 @@ private struct AgentChatModernScrollView: View {
     let markdown: AgentChatMarkdown.Cache
     let explanations: FiveWhysHistory
     let theme: GhosttyThemeColors
+    let worktreePath: String?
+    let scrollToBottomTrigger: Int
+    let onDismissKeyboard: (() -> Void)?
     @State private var scrollPosition = ScrollPosition(edge: .bottom)
-    @State private var isScrolledUp = false
+    @State private var scrollState = AgentChatScrollState()
+
+    private struct ScrollMetrics: Equatable {
+        let contentHeight: CGFloat
+        let topInset: CGFloat
+        let bottomInset: CGFloat
+        let visibleMaxY: CGFloat
+        let containerHeight: CGFloat
+    }
+
+    private struct ContentSignature: Equatable {
+        let rowCount: Int
+        let lastRowID: String?
+        let lastItemTextCount: Int
+        let lastItemStepCount: Int
+        let isTurnActive: Bool
+        let requestCount: Int
+    }
+
+    private var contentSignature: ContentSignature {
+        let lastRow = presentation.rows.last
+        return ContentSignature(
+            rowCount: presentation.rows.count,
+            lastRowID: lastRow?.id,
+            lastItemTextCount: lastRow?.items.last?.text.utf8.count ?? 0,
+            lastItemStepCount: lastRow?.items.count ?? 0,
+            isTurnActive: snapshot.turnState == .active && snapshot.endedReason == nil,
+            requestCount: snapshot.requests.count
+        )
+    }
 
     #if os(macOS)
-    private static let jumpHitSize: CGFloat = 32
+    private static let jumpHitSize: CGFloat = 38
     #else
     private static let jumpHitSize: CGFloat = 44
     #endif
@@ -723,34 +816,70 @@ private struct AgentChatModernScrollView: View {
     var body: some View {
         ScrollView {
             AgentChatTranscriptView(
-                snapshot: snapshot, presentation: presentation, markdown: markdown, explanations: explanations,
-                disclosureForeground: theme.chatDisclosureForeground
+                snapshot: snapshot,
+                presentation: presentation,
+                markdown: markdown,
+                explanations: explanations,
+                theme: theme,
+                worktreePath: worktreePath,
+                onDismissKeyboard: onDismissKeyboard
             )
         }
         .scrollPosition($scrollPosition)
         .defaultScrollAnchor(.bottom)
         .defaultScrollAnchor(.top, for: .alignment)
+        #if os(iOS)
+        .scrollDismissesKeyboard(.interactively)
+        #endif
         .clipped()
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            let scrollableHeight = geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom
-            guard scrollableHeight > geometry.containerSize.height else { return false }
-            let remaining = geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY
-            return remaining > 180
-        } action: { _, scrolledUp in
-            if isScrolledUp != scrolledUp { isScrolledUp = scrolledUp }
+        .onScrollPhaseChange { _, newPhase in
+            let interacting = newPhase == .interacting || newPhase == .decelerating
+            scrollState.scrollPhaseChanged(interacting: interacting)
+        }
+        .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
+            ScrollMetrics(
+                contentHeight: geometry.contentSize.height,
+                topInset: geometry.contentInsets.top,
+                bottomInset: geometry.contentInsets.bottom,
+                visibleMaxY: geometry.visibleRect.maxY,
+                containerHeight: geometry.containerSize.height
+            )
+        } action: { old, new in
+            scrollState.updateGeometry(
+                contentHeight: new.contentHeight,
+                topInset: new.topInset,
+                bottomInset: new.bottomInset,
+                visibleMaxY: new.visibleMaxY,
+                containerHeight: new.containerHeight
+            )
+            // Keep the latest message visible when the keyboard resizes the container
+            // or when streaming text grows while pinned to the bottom.
+            let containerResized = abs(new.containerHeight - old.containerHeight) > 1
+            let contentGrew = new.contentHeight > old.contentHeight + 1
+            if scrollState.isPinnedToBottom, !scrollState.isUserInteracting, (containerResized || contentGrew) {
+                scrollToBottom(animated: false)
+            }
+        }
+        .onChange(of: contentSignature) { _, _ in
+            guard scrollState.isPinnedToBottom, !scrollState.isUserInteracting else { return }
+            scrollToBottom(animated: false)
+        }
+        .onChange(of: scrollToBottomTrigger) { _, _ in
+            scrollState.pinToBottom()
+            scrollToBottom(animated: true)
         }
         .overlay(alignment: .bottom) {
-            if isScrolledUp {
+            if scrollState.isScrolledUp {
                 Button {
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        scrollPosition.scrollTo(edge: .bottom)
-                    }
+                    scrollState.pinToBottom()
+                    scrollToBottom(animated: true)
                 } label: {
                     Image(systemName: "arrow.down")
-                        .font(.system(size: 12, weight: .semibold))
-                        .frame(width: 32, height: 32)
-                        .background(theme.contextBackground, in: Circle())
-                        .overlay(Circle().strokeBorder(.primary.opacity(0.16)))
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(width: 34, height: 34)
+                        .background(theme.chatAgentBubbleBackground, in: Circle())
+                        .overlay(Circle().strokeBorder(theme.chatAgentBubbleBorder, lineWidth: 1))
+                        .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
                         .frame(width: Self.jumpHitSize, height: Self.jumpHitSize)
                         .contentShape(Rectangle())
                 }
@@ -758,6 +887,16 @@ private struct AgentChatModernScrollView: View {
                 .accessibilityLabel("Jump to latest")
                 .padding(.bottom, 6)
             }
+        }
+    }
+
+    private func scrollToBottom(animated: Bool) {
+        if animated {
+            withAnimation(.easeOut(duration: 0.2)) {
+                scrollPosition.scrollTo(edge: .bottom)
+            }
+        } else {
+            scrollPosition.scrollTo(edge: .bottom)
         }
     }
 }

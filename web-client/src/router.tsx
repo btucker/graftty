@@ -5,6 +5,14 @@ import { SessionPage } from './routes/session.$name';
 import { NewWorktreePage } from './routes/new';
 import { WorktreeDetailPage } from './routes/worktree.$path';
 
+// The desktop shell unmounts while the Add Worktree form is open.
+declare module '@tanstack/react-router' {
+  interface HistoryState {
+    worktreeFocus?: { path: string; session: string | null };
+    backgroundPath?: string;
+  }
+}
+
 const rootRoute = createRootRoute({ component: RootLayout });
 
 const indexRoute = createRoute({

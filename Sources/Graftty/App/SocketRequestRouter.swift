@@ -31,6 +31,7 @@ final class SocketRequestRouter {
     let remoteTeamRouter: RemoteTeamRouter
     /// AGENT-6.225: nil leaves Claude's permission hook with the terminal.
     let chatPermissions: ClaudeChatPermissionRegistry?
+    var onAntigravityHook: (@MainActor () -> Void)?
 
     init(
         appState: Binding<AppState>,
@@ -96,6 +97,7 @@ final class SocketRequestRouter {
         parentMCPConnections = services.parentMCPConnections
         drainPendingAttention = { [weak services] in await services?.attentionDrain?.drainAndWait() ?? true }
         parentServerPublicKey = { [weak services] in services?.hostKey()?.publicKey.rawRepresentation.base64EncodedString() }
+        onAntigravityHook = { [weak services] in services?.refreshAntigravityAttention?() }
     }
 
     /// Fire-and-forget path (`SocketServer.onMessage`).
@@ -145,7 +147,11 @@ final class SocketRequestRouter {
             default: break
             }
         }
-        return await ControlRequestCore.handleRequest(message, platform: self)
+        let response = await ControlRequestCore.handleRequest(message, platform: self)
+        if case .teamHook(let request) = message, request.runtime == .antigravity {
+            onAntigravityHook?()
+        }
+        return response
     }
 
     var confirmSocketAction: (SocketApprovalPrompt) async -> SocketApprovalPrompt.Decision = { await $0.present() }

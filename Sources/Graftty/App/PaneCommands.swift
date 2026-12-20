@@ -178,6 +178,10 @@ enum PaneCommands {
                     appState.wrappedValue.repos[repoIdx].worktrees[wtIdx]
                         .focusedPaneSlotID = newID
                     terminalManager.setFocus(newID)
+                } else if let zoomed = newTree.zoomed, zoomed != newID {
+                    // A split created behind a zoomed pane has no mounted view
+                    // until unzoomed; keep its renderer hidden in the meantime.
+                    terminalManager.setVisible(false, for: newID)
                 }
                 return newID
             }

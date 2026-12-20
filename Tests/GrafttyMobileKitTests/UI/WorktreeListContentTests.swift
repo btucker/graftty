@@ -278,7 +278,36 @@ struct WorktreeListContentTests {
         #expect(navigation.query.isEmpty)
     }
 
-    @Test("@spec IOS-13.23: While iPhone Projects has questions or unread updates, the application shall show one Needs you section with a combined count and keep updates accessible from that section.", .timeLimit(.minutes(1)))
+    @Test("@spec IOS-13.51: While iPhone Home displays a project card, the application shall show exactly one disclosure chevron in its header.")
+    func homeProjectHasOneChevron() async throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let window = try hostProjects([activityWorktree("idle")])
+        defer { window.isHidden = true }
+        try await waitUntilRendered(window, ["repo"])
+        let header = try #require(renderedObjects(in: window)["repo"])
+        let frame = window.convert(header.accessibilityFrame, from: window.screen.coordinateSpace)
+
+        // Decorative chevrons are hidden from accessibility. Count separate marks
+        // in the trailing strip of a short project header with no badges.
+        let gray = try #require(CGContext(data: nil, width: 80, height: 20,
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        let rtl = window.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let start = rtl ? frame.minX : frame.maxX - CGFloat(gray.width)
+        gray.translateBy(x: -start, y: CGFloat(gray.height) / 2 - frame.midY)
+        window.layer.render(in: gray)
+        let pixels = Data(bytes: try #require(gray.data), count: gray.bytesPerRow * gray.height)
+        let columns = (0..<gray.width).map { x in
+            let background = Int(pixels[x])
+            return (1..<gray.height).contains { y in
+                abs(Int(pixels[y * gray.bytesPerRow + x]) - background) > 20
+            }
+        }
+        let marks = columns.split(separator: false)
+        #expect(marks.count == 1)
+    }
+
+    @Test("@spec IOS-13.23: While iPhone Home has live decisions or unread updates, the application shall group live decisions under each project card in Ready to decide and Needs terminal tiers, fold updates into that project's footer, and keep updates accessible and clearable from the footer.", .timeLimit(.minutes(1)))
     func projectsShowOneAttentionSection() async throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
         let rows = [
@@ -287,13 +316,90 @@ struct WorktreeListContentTests {
         ]
         let window = try hostProjects(rows)
         defer { window.isHidden = true }
-        try await waitUntilRendered(window, ["Needs you · 2", "Needs your input: Which branch?", "Show 1 update"])
+        try await waitUntilRendered(window, ["Which branch?", "1 update", "Clear"])
         let objects = renderedObjects(in: window)
         #expect(!objects.keys.contains { $0.hasPrefix("Waiting on you") })
         #expect(objects["Ready to review"] == nil)
-        let updates = try #require(objects["Show 1 update"])
+        let updates = try #require(objects["1 update"])
         try #require(updates.accessibilityActivate())
-        try await waitUntilRendered(window, ["Ready to review"])
+        try await waitUntilRendered(window, ["notifying, Update, Ready to review"])
+        let clear = try #require(renderedObjects(in: window)["Clear"])
+        try #require(clear.accessibilityActivate())
+        for _ in 0..<100 where renderedObjects(in: window)["1 update"] != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(renderedObjects(in: window)["1 update"] == nil)
+    }
+
+    @Test
+    func phoneHomeExposesSeparateQuestionAndAttachmentButtons() async throws {
+        let question = "Publish Friday’s shift?"
+        let name = "friday-evening-harbor-berth-reassignment-schedule-diff.html"
+        var actions: [String] = []
+        let row = MobileHomePreviewDecision(question: question,
+            preview: MobileHomePreviewReference(filename: name, isConfirmed: false),
+            canPreview: true, openDecision: { actions.append("decision") }, openPreview: { actions.append("file") })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 700))
+        window.rootViewController = UIHostingController(rootView: row.dynamicTypeSize(.accessibility1)
+            .accessibilityElement(children: .contain).environment(\.accessibilityEnabled, true))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        try await waitUntilRendered(window, [question, "Preview \(name)"])
+        let objects = renderedObjects(in: window)
+        let decision = try #require(objects[question])
+        let file = try #require(objects["Preview \(name)"])
+        for button in [decision, file] {
+            #expect(button.accessibilityTraits.contains(.button))
+            #expect(button.accessibilityFrame.height.rounded() >= 44)
+        }
+        #expect(decision.accessibilityFrame.maxY <= file.accessibilityFrame.minY)
+        #expect(objects["Decide"] == nil)
+        try #require(file.accessibilityActivate())
+        #expect(actions == ["file"])
+        try #require(decision.accessibilityActivate())
+        #expect(actions == ["file", "decision"])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func phoneHomeInlineQuickDecideSendsAnswer() async throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        var recap = AttentionRecap(title: "Pin", completed: "Measured targets", next: "Wait", need: "Use both halves?")
+        recap.catchUp = "Matching Mac halves the phone target."
+        recap.options = [.init(label: "Use both halves", cost: "36pt zones", suggested: true), .init(label: "Keep one target")]
+        let stop = SidebarAgentStop(agentName: "Claude", stoppedAt: .now, recap: recap, paneSlotID: "slot-1", providerSessionKey: "agent")
+        let row = activityWorktree("graftty-pin", layout: .leaf(sessionName: "p1", title: "Claude", attentionText: nil, isBusy: false, attentionSource: nil),
+                                   stop: stop, paneIDs: ["p1": "slot-1"])
+        var answered: AttentionAnswer?
+        let frames = AsyncStream<RemoteWorktreeUpdate>.makeStream()
+        frames.continuation.yield(.frame(.snapshot([row])))
+        frames.continuation.finish()
+        let defaults = try #require(UserDefaults(suiteName: "worktree-inline-answer-\(UUID())"))
+        defaults.set(true, forKey: SidebarLayoutPolicy.projectRailSettingKey)
+        let list = WorktreeListContent(feed: makeFeed(frames.stream), onSelect: { _, _ in }, onSelectPane: { _, _, _ in },
+            navigation: SidebarNavigationState(prefix: "test", defaults: defaults))
+            .environment(\.worktreeContextActions, WorktreeContextActions(openWorktree: { _, _ in true }, answerQuestion: { answer in
+                answered = answer
+                return nil
+            }))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 700))
+        window.rootViewController = UIHostingController(rootView: list.defaultAppStorage(defaults)
+            .accessibilityElement(children: .contain)
+            .environment(\.accessibilityEnabled, true))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        try await waitUntilRendered(window, ["READY TO DECIDE", "Use both halves?"])
+        let expandButton = try #require(renderedObjects(in: window)["Use both halves?"])
+        try #require(expandButton.accessibilityActivate())
+        try await waitUntilRendered(window, ["Send"])
+        let sendButton = try #require(renderedObjects(in: window)["Send"])
+        try #require(sendButton.accessibilityActivate())
+        for _ in 0..<100 where answered == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(answered?.text == "Use both halves")
+        #expect(answered?.paneID == "p1")
     }
 
     @Test("@spec IOS-13.44: When the user chooses Show report on an All Projects question, the application shall present that worktree’s report.")
@@ -312,7 +418,7 @@ struct WorktreeListContentTests {
         #expect(window.rootViewController?.presentedViewController != nil)
     }
 
-    @Test("@spec IOS-13.24: While agents are working across projects on iPhone, the application shall list them in a Working section above All projects, including agents in pinned worktrees and multiple working agents in one worktree.", .timeLimit(.minutes(1)))
+    @Test("@spec IOS-13.24: While agents are working across projects on iPhone, the application shall list them in a dedicated Working tab rather than above projects, including agents in pinned worktrees and multiple working agents in one worktree.", .timeLimit(.minutes(1)))
     func projectsListWorkingAgents() async throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
         let pinned = activityWorktree("pinned", pinned: true, layout: .split(direction: .horizontal, ratio: 0.5,
@@ -326,7 +432,10 @@ struct WorktreeListContentTests {
             selectedPane = pane.sessionName
         })
         defer { window.isHidden = true }
-        try await waitUntilRendered(window, ["Working · 3", "Build agent", "Test agent", "Release agent", "All projects"])
+        try await waitUntilRendered(window, ["Working · 3", "Jump to repo", "Jump to other"])
+        let workingTab = try #require(renderedObjects(in: window)["Working · 3"])
+        try #require(workingTab.accessibilityActivate())
+        try await waitUntilRendered(window, ["Build agent", "Test agent", "Release agent"])
         let objects = renderedObjects(in: window)
         #expect(objects["Idle agent"] == nil)
         let testAgent = try #require(objects["Test agent"])
@@ -347,7 +456,10 @@ struct WorktreeListContentTests {
             stop: stop, paneIDs: ["build": "build-slot"])
         let window = try hostProjects([row])
         defer { window.isHidden = true }
-        try await waitUntilRendered(window, ["Needs your input: Ship it?", "Working · 1", "Test agent"])
+        try await waitUntilRendered(window, ["Ship it?", "Working · 1"])
+        let workingTab = try #require(renderedObjects(in: window)["Working · 1"])
+        try #require(workingTab.accessibilityActivate())
+        try await waitUntilRendered(window, ["Test agent"])
         #expect(renderedObjects(in: window)["Build agent"] == nil)
     }
 
@@ -366,7 +478,10 @@ struct WorktreeListContentTests {
         let feed = makeFeed(frames.stream)
         let window = try hostProjects(feed)
         defer { window.isHidden = true }
-        try await waitUntilRendered(window, ["Working · 1", "Build agent"])
+        try await waitUntilRendered(window, ["Working · 1"])
+        let workingTab = try #require(renderedObjects(in: window)["Working · 1"])
+        try #require(workingTab.accessibilityActivate())
+        try await waitUntilRendered(window, ["Build agent"])
         let touch = try #require(window.gestureRecognizers?.compactMap { $0 as? ListTouchRecognizer }.first)
         touch.touchBegan(insideTrackedView: true)
         // Let the hosted list capture its row positions before the next frame.
@@ -380,6 +495,31 @@ struct WorktreeListContentTests {
         #expect(renderedObjects(in: window)["Review agent"] == nil)
         touch.stopTracking()
         try await waitUntilRendered(window, ["Review agent"])
+    }
+
+    @Test("@spec IOS-13.49: When a compact iPhone terminal is opened directly from Home, navigating back shall return to Home rather than to that project's worktree list.")
+    func backFromHomeOpenedTerminalReturnsToHome() throws {
+        let host = Host(label: "Mac", baseURL: URL(string: "https://example.invalid")!)
+        let project = SidebarProject(id: "app", repositoryID: "app", name: "app")
+        let wt = activityWorktree("feature", layout: .leaf(sessionName: "s1", title: "Claude", attentionText: "Ship?", isBusy: false, attentionSource: .agentStop))
+        let leaf = try #require(wt.layout?.leaves.first)
+        let appState = MobileAppModel()
+
+        var homePath = NavigationPath()
+        RootView.applyCompactPaneSelection(leaf, in: wt, host: host, project: nil, appState: appState, navigationPath: &homePath)
+        #expect(homePath.count == 1)
+        let homeStep = SessionStep(host: host, worktreePath: wt.path, sessionName: "s1", title: "Claude",
+                                   worktreeProject: project, returnsToHome: true)
+        RootView.applyCompactBack(step: homeStep, appState: appState, navigationPath: &homePath, showsProjectRail: true)
+        #expect(homePath.isEmpty)
+        #expect(appState.sidebarNavigation.compactShowsProjects == true)
+
+        var projectPath = NavigationPath()
+        let projectStep = SessionStep(host: host, worktreePath: wt.path, sessionName: "s1", title: "Claude",
+                                      worktreeProject: project, returnsToHome: false)
+        RootView.applyCompactBack(step: projectStep, appState: appState, navigationPath: &projectPath, showsProjectRail: true)
+        #expect(projectPath.count == 1)
+        #expect(appState.sidebarNavigation.compactShowsProjects == false)
     }
 
     @Test("@spec IOS-13.27: When a question-card drag ends with more vertical than horizontal displacement or its projected endpoint crosses the origin, the application shall leave the card in place and preserve terminal control.")
@@ -547,7 +687,7 @@ struct WorktreeListContentTests {
                                              unseenAgentStop: stop, isPinned: pinned))
     }
 
-    @Test("@spec IOS-9.22: While a mobile worktree creation is running, the application shall show its creating row and auto-select the created worktree from whichever worktree list is displayed, since the iPhone Projects list and a pushed project list are separate screens.", .timeLimit(.minutes(1)))
+    @Test("@spec IOS-9.22: While a mobile worktree creation is running, the application shall show its creating row in whichever worktree list is displayed and apply the same auto-selection rules across lists.", .timeLimit(.minutes(1)))
     func creationStartedInAnotherListIsShown() async throws {
         let suite = "worktree-shared-creation-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -584,7 +724,7 @@ struct WorktreeListContentTests {
         #expect(selected == ["/repo/fresh"])
     }
 
-    @Test("@spec IOS-9.23: When the user goes back from or browses past a mobile worktree list while a creation started there is running, the application shall still open the created worktree when it finishes, unless the user opened another worktree or pane meanwhile.", .timeLimit(.minutes(1)))
+    @Test("@spec IOS-9.23: When the user goes back from or browses past a mobile worktree list while a creation without an initial prompt is running, the application shall still open the created worktree when it finishes, unless the user opened another worktree or pane meanwhile.", .timeLimit(.minutes(1)))
     func creationSurvivesGoingBackToProjects() async throws {
         let suite = "worktree-creation-pop-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -863,7 +1003,8 @@ struct WorktreeListContentTests {
             if names.allSatisfy({ rendered[$0] != nil }) { return }
             try await Task.sleep(for: .milliseconds(20))
         }
-        Issue.record("Rows \(names) were not rendered", sourceLocation: sourceLocation)
+        let rendered = renderedObjects(in: window)
+        Issue.record("Rows \(names) were not rendered; saw \(rendered.keys.sorted())", sourceLocation: sourceLocation)
         throw CancellationError()
     }
 

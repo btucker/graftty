@@ -53,7 +53,8 @@ public enum ViewerAgentLaunch {
         let response = await AgentControl.handle(.init(action: .add, callerWorktree: repository,
             name: name, provider: provider, prompt: agent.initialPrompt, operationID: UUID().uuidString, branch: branch,
             existing: existingSource != nil, selectTab: false, existingBranchSource: branchSource,
-            launchOrigin: .userInterface), promptImages: agent.promptImages, promptFiles: agent.promptFiles, platform: platform)
+            launchOrigin: .userInterface), promptImages: agent.promptImages, promptFiles: agent.promptFiles,
+            automaticWorktreeName: agent.automaticWorktreeName, platform: platform)
         guard case .agents(let records) = response, let record = records.first,
               let operation = record.operationID else { return result(response) }
         // Creation continues in its host-owned task if the viewer disconnects.

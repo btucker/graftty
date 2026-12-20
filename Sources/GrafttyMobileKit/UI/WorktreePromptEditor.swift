@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 struct WorktreePromptEditor: UIViewRepresentable {
     @Binding var text: String
     let pasteTarget: PasteTarget
+    var autoFocus: Bool = false
     let attach: ([NSItemProvider]) -> Void
 
     /// The system Paste button supplies item providers without a second
@@ -21,11 +22,18 @@ struct WorktreePromptEditor: UIViewRepresentable {
         func paste(itemProviders providers: [NSItemProvider]) {
             editor?.paste(itemProviders: providers)
         }
+
+        func resignFocus() {
+            editor?.pendingAutoFocus = false
+            editor?.autoFocusCancelled = true
+            editor?.resignFirstResponder()
+        }
     }
 
     func makeUIView(context: Context) -> Editor {
         let view = Editor()
         pasteTarget.editor = view
+        view.pendingAutoFocus = autoFocus
         view.font = .preferredFont(forTextStyle: .body)
         view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear
@@ -49,7 +57,11 @@ struct WorktreePromptEditor: UIViewRepresentable {
     func updateUIView(_ view: Editor, context: Context) {
         context.coordinator.text = $text
         view.attach = attach
+        let wasEditable = view.isEditable
         view.isEditable = context.environment.isEnabled
+        if wasEditable && !view.isEditable && view.isFirstResponder {
+            view.resignFirstResponder()
+        }
         if view.text != text { view.text = text }
     }
 
@@ -66,6 +78,19 @@ struct WorktreePromptEditor: UIViewRepresentable {
 
     final class Editor: UITextView {
         var attach: (([NSItemProvider]) -> Void)?
+        var pendingAutoFocus = false
+        var autoFocusCancelled = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil, pendingAutoFocus, !autoFocusCancelled, isEditable else { return }
+            pendingAutoFocus = false
+            // Wait one turn so SwiftUI's sheet presentation doesn't drop focus.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil, !self.autoFocusCancelled, self.isEditable, !self.isFirstResponder else { return }
+                self.becomeFirstResponder()
+            }
+        }
 
         override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
             if action == #selector(paste(_:)), isEditable {

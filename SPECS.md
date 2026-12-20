@@ -572,6 +572,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.325** While a local or remote worktree appears in Needs you on Mac, the application shall display its heading and summary on the leading side of a tinted card with large trailing artwork.
 
+**LAYOUT-2.326** When the user clicks Clear attention on a Mac worktree card, the application shall dismiss the current request without selecting the worktree or opening the requesting pane.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Repository", the application shall present a standard macOS open panel for selecting a directory.
@@ -1212,7 +1214,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.5** While a worktree is creating, the application shall show a working indicator, hide terminal panes and Git statistics, suppress worktree actions, and allow selecting the row to inspect creation in the terminal content area.
 
-**GIT-5.6** When `git worktree add` started by `GIT-5.4` succeeds, the application shall (a) adopt git's resolved branch label onto the placeholder, (b) arm the path / HEAD-reflog / content watchers and seed divergence stats for the new path, (c) spawn the first terminal surface, (d) transition the entry from `.creating` to `.running`, and (e) flip `selectedWorktreePath` to the new worktree so the user ends up focused on it (matching the pre-optimistic flow's "submit → ends up on new worktree" outcome).
+**GIT-5.6** When local Add Worktree succeeds, the application shall adopt the resolved branch, start watchers and divergence tracking, start the first pane, mark the worktree running, and select it only if the agent has no initial prompt or the user chose a shell.
 
 **GIT-5.7** When `git worktree add` started by `GIT-5.4` fails, the application shall (a) retain the row with failed creation diagnostics that can be inspected in the sidebar and (b) present an `NSAlert` titled "Could not create worktree" whose informative text shows git's stderr (or "git worktree add failed" when stderr is empty). Inline error display in the sheet is no longer reachable since `GIT-5.4` already dismissed the sheet on submit. Mirrors `GIT-1.2` / `GIT-4.4` / `GIT-4.11`'s alert-not-silent-return policy on the symmetric create path.
 
@@ -1280,9 +1282,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.39** When a remote CLI requests worktree creation with the destination's default agent, the application shall use a distinct request type so older hosts reject the request rather than create a shell-only worktree.
 
-**GIT-5.40** When the user submits Add Worktree on Mac or mobile with a blank worktree name, the application shall request a brief on-device Apple Intelligence name using the optional task description, normalize it to lowercase kebab-case of at most four words and 40 characters, and use it for an unnamed new branch while preserving explicit worktree and branch names.
+**GIT-5.40** When the user submits Add Worktree on Mac or mobile with a blank worktree name and a task description, the application shall request a task-specific on-device Apple Intelligence name without supplying the repository name, normalize it to lowercase kebab-case of at most four words and 40 characters, and use it for an unnamed new branch while preserving explicit worktree and branch names.
 
-**GIT-5.41** If Apple Intelligence is unavailable, fails, exceeds an eight-second generation budget, returns no usable name, or proposes a name already known in the repository, then the application shall use a brief unique kebab-case fallback; if name generation is cancelled, then the application shall stop submission.
+**GIT-5.41** If Apple Intelligence is unavailable, fails, exceeds an eight-second generation budget, or returns no usable name, then the application shall use a brief unique kebab-case fallback; if name generation is cancelled, then the application shall stop submission.
 
 **GIT-5.42** When creation fails with an error that its captured output already contains, the application shall record a short failure summary instead of repeating that output.
 
@@ -1299,6 +1301,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **GIT-5.48** When first-time host setup finishes, Add Worktree shall keep an explicit launch choice or select an installed agent, opening a shell when none was selected.
 
 **GIT-5.49** When a mobile worktree prompt includes files, the application shall send their names and bytes with the draft, require a host that supports files, and give the first agent turn private host paths for those files.
+
+**GIT-5.50** When a generated worktree name repeats the repository name alongside at least two task words, the application shall omit the repository name before applying the length limits and use a numbered suffix for collisions.
+
+**GIT-5.51** When both worktree name and task description are blank, the application shall choose a short two-word local name without waiting for Apple Intelligence and avoid known collisions.
+
+**GIT-5.52** When the user opens Add Worktree on Mac or mobile, the application shall place the Agent prompt composer above a collapsed Worktree options row summarizing the host, worktree name, and branch, auto-focus the prompt when launching an agent, and auto-expand the options row whenever Shell only is selected, a host or project needs attention, a repository load fails, or the default branch is behind.
 
 ### GIT-6.x — Auto-tracking Pinned Agents
 
@@ -2362,7 +2370,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-7.5** The native Mac window's `selectedWorktreePath` shall not change as a side effect of a web-initiated `POST /worktrees`. Rationale: remote-creating a worktree from an iPad should not yank the local user's Mac window focus away from whatever they are currently doing. The new worktree still appears in the sidebar (via `WEB-7.2`'s discovery step) and a running pane is visible there.
 
-**WEB-7.6** The bundled web client shall expose an "Add worktree" entry point on its root page that routes to `/new`. `/new` shall render a form containing (a) a repository picker populated from `GET /repos` (hidden when only one repo is tracked), (b) a worktree-name field, (c) a branch-name field defaulting to mirror the worktree-name field until the user types a differing branch name. Both name fields shall sanitize input live to the same allowed set as the native sheet (`A-Z a-z 0-9 . _ - /`, consecutive disallowed chars collapsing to a single `-`) and shall trim whitespace plus leading/trailing `-` / `.` at submit time. On successful `POST /worktrees` the client shall navigate to `/session/<sessionName>`; on failure it shall display the server's `error` message inline next to the form.
+**WEB-7.6** The bundled web client shall expose an "Add worktree" entry point on its root page that routes to `/new`. `/new` shall render a form containing (a) a repository picker populated from `GET /repos` (hidden when only one repo is tracked), (b) a worktree-name field, (c) a branch-name field defaulting to mirror the worktree-name field until the user types a differing branch name. Both name fields shall sanitize input live to the same allowed set as the native sheet (`A-Z a-z 0-9 . _ - /`, consecutive disallowed chars collapsing to a single `-`) and shall trim whitespace plus leading/trailing `-` / `.` at submit time. When creation succeeds with an initial prompt, the client shall return to the list or previous desktop pane. When creation succeeds without a prompt, the client shall navigate to `/session/<sessionName>`. If creation fails, then the client shall display the server error inline.
 
 **WEB-7.7** When `AppState.repos` is empty (no repositories tracked yet), the `/new` route shall render an empty-state message directing the user to open a repository in the native Graftty app first, with a back-link to `/`. The web client shall not implement repository-adding (the Mac-side file dialog + security-scoped bookmark mint has no web equivalent in Phase 2).
 
@@ -2844,7 +2852,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.57** While an iPhone agent terminal is visible, the application shall blend the screen's top edge into the shared worktree identity smear, fade that overlay into the terminal below, and preserve the terminal's touch handling.
 
-**IOS-4.58** While an iPhone agent terminal shows resource controls, the application shall order Preview, Browser, and Agents and context from left to right in one top-right capsule, use the right-sidebar glyph for Agents and context, retain at least 44-point targets, and keep the group stable when no latest pane preview exists.
+**IOS-4.58** While an iPhone agent workspace shows top-right resource controls, the application shall show Preview and Agents and context in one capsule with at least 44-point targets, include Browser only when active browser offers exist, never reserve a blank Browser slot when absent, and keep the group stable when no latest pane preview exists.
 
 **IOS-4.59** When a mobile terminal displays a Back badge, the application shall count pending requests only in the worktree list that Back opens, respecting its project scope and search query.
 
@@ -3064,13 +3072,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-9.2** Both the worktree-name and branch-name fields shall sanitize input live with `WorktreeNameSanitizer` (same allowed set as the Mac sheet and the web client: `A-Z a-z 0-9 . _ - /`, consecutive disallowed chars collapsing to a single `-`). The branch field shall auto-mirror the worktree-name field until the user types a branch that differs, at which point the mirror breaks and further edits to the worktree field stop overwriting the branch. On submit, both fields shall be trimmed of leading/trailing whitespace plus `-` and `.` (matching the macOS sheet's `submitTrimSet` and the web client's `trimForSubmit`). The sheet's Create button shall be disabled while either field is empty after trim.
 
-**IOS-9.3** When mobile worktree creation succeeds, the application shall auto-select the created worktree only after a running pane appears and only if no newer navigation intent has superseded creation.
+**IOS-9.3** When mobile worktree creation succeeds, the application shall auto-select the created worktree only if it has no initial prompt, a running pane has appeared, and no newer navigation intent has superseded creation.
 
 **IOS-9.4** When `.listRepositories` returns an empty list, the sheet shall render an empty-state "No repositories tracked — open a repository in Graftty on the Mac first." and shall not show the input fields. The iOS app shall not implement repository-adding (the Mac-side file-picker + security-scoped bookmark mint has no iOS equivalent).
 
 **IOS-9.5** When a valid mobile Add Worktree form is submitted, the application shall dismiss the form immediately and display a creating row in the target repository while creation runs, allowing inspection once host progress arrives.
 
-**IOS-9.6** When the user swipes a worktree row in `WorktreePickerView` that is neither the repo's main checkout nor in an in-flight state (`.creating` / `.deleting`), the application shall reveal a trailing destructive action labeled "Delete" for non-stale rows and "Dismiss" for `.stale` rows. Rows for the main checkout or for in-flight worktrees shall expose no swipe action.
+**IOS-9.6** When the user swipes a worktree row in `WorktreePickerView`, the application shall offer worktree removal as "Delete" for non-stale rows and "Dismiss" for stale rows, except for main checkouts and in-flight worktrees where removal is unavailable.
 
 **IOS-9.7** When the user taps the trailing destructive action revealed by `IOS-9.6`, the application shall present a SwiftUI confirmation dialog before issuing any delete request. The dialog title shall be "Delete Worktree?" for non-stale rows and "Dismiss Worktree?" for `.stale` rows; the dialog body shall mirror the Mac's NSAlert copy ("This will delete the worktree but not the branch." / "This will remove this stale entry from Graftty."). On cancel, no request shall be issued.
 
@@ -3100,9 +3108,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-9.21** When the user switches hosts in mobile Add Worktree, the application shall preserve the draft, use the selected host's repository and branch source, and ignore superseded repository load results.
 
-**IOS-9.22** While a mobile worktree creation is running, the application shall show its creating row and auto-select the created worktree from whichever worktree list is displayed, since the iPhone Projects list and a pushed project list are separate screens.
+**IOS-9.22** While a mobile worktree creation is running, the application shall show its creating row in whichever worktree list is displayed and apply the same auto-selection rules across lists.
 
-**IOS-9.23** When the user goes back from or browses past a mobile worktree list while a creation started there is running, the application shall still open the created worktree when it finishes, unless the user opened another worktree or pane meanwhile.
+**IOS-9.23** When the user goes back from or browses past a mobile worktree list while a creation without an initial prompt is running, the application shall still open the created worktree when it finishes, unless the user opened another worktree or pane meanwhile.
 
 **IOS-9.24** When a paired host cannot recognize project setup, the application shall tell the user to update Graftty on that host.
 
@@ -3280,9 +3288,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.22** While a mobile worktree row shows a status line, the application shall place it directly under the name, with no padding between them.
 
-**IOS-13.23** While iPhone Projects has questions or unread updates, the application shall show one Needs you section with a combined count and keep updates accessible from that section.
+**IOS-13.23** While iPhone Home has live decisions or unread updates, the application shall group live decisions under each project card in Ready to decide and Needs terminal tiers, fold updates into that project's footer, and keep updates accessible and clearable from the footer.
 
-**IOS-13.24** While agents are working across projects on iPhone, the application shall list them in a Working section above All projects, including agents in pinned worktrees and multiple working agents in one worktree.
+**IOS-13.24** While agents are working across projects on iPhone, the application shall list them in a dedicated Working tab rather than above projects, including agents in pinned worktrees and multiple working agents in one worktree.
 
 **IOS-13.25** While the iPhone picker displays pinned agents, the application shall use wider tiles with four across at typical phone widths and at most five across on wider layouts.
 
@@ -3304,7 +3312,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.36** When the user deletes a merged mobile worktree whose row shows the trailing trash icon, the application shall anchor the confirmation popover to that trash icon rather than the whole row.
 
-**IOS-13.37** When the user triggers delete or dismiss from a mobile worktree row's trailing swipe action, the application shall keep the confirmation popover presented until the user confirms or cancels it.
+**IOS-13.37** When the user triggers worktree deletion or stale entry removal from a mobile row's trailing swipe action, the application shall keep the confirmation popover presented until the user confirms or cancels it.
 
 **IOS-13.38** While a mobile worktree needs attention, the application shall place large artwork at the trailing edge of an icon-tinted card and keep the name and summary on the leading side.
 
@@ -3321,6 +3329,22 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-13.44** When the user chooses Show report on an All Projects question, the application shall present that worktree’s report.
 
 **IOS-13.45** While a Blocked row shows a wait and a distinct check result at the default text size without extra controls, the application shall fit it in 72 points on both iPad and iPhone.
+
+**IOS-13.46** While the mobile Home hub classifies waiting worktrees, the application shall separate structured or preview-referenced stopped-turn decisions into Ready to decide, place open-ended and harness prompts in Needs terminal, fold asks older than six hours into Older, and exclude non-blocking notices from the live decision count.
+
+**IOS-13.47** While the mobile Home hub lists projects, the application shall preserve pinned project order, cap each project to three live decisions in All mode while prioritizing Ready to decide and pinned worktrees, and filter to matching projects and uncapped matching items when Quick, Preview, or Terminal is selected.
+
+**IOS-13.48** When the user snoozes a mobile Home decision, the application shall persist the snooze across reloads until its deadline and shall immediately unsnooze the worktree if a newer question occurrence arrives.
+
+**IOS-13.49** When a compact iPhone terminal is opened directly from Home, navigating back shall return to Home rather than to that project's worktree list.
+
+**IOS-13.50** When the user swipes left on a waiting mobile worktree row and taps Clear, the application shall dismiss its current attention without opening, deleting, or unpinning the worktree.
+
+**IOS-13.51** While iPhone Home displays a project card, the application shall show exactly one disclosure chevron in its header.
+
+**IOS-13.52** When the user taps a named attachment on an iPhone Home decision, the application shall open that preview directly, leave the question pending on dismissal, and open the decision separately when the question is tapped.
+
+**IOS-13.53** When the user touches and holds a linked worktree row or pinned tile on mobile, the application shall offer Pin Worktree for an unpinned worktree on disk or Unpin Worktree for a pinned one, unless creation or deletion is in progress.
 
 ## IPAD — iPad Layout
 
@@ -3847,6 +3871,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TEAM-10.26** When Graftty starts or resumes a managed interactive Codex session, the application shall refresh the managed Codex home from the durable home before starting the app-server, even if the launch inherits the managed CODEX_HOME.
 
 **TEAM-10.27** When starting the Codex app-server, the wrapper shall proceed immediately on socket readiness through the final poll after 300 waits of 100 ms, distinguish early exit from timeout, and preserve the server log on either failure.
+
+**TEAM-10.28** When managed Codex starts in a linked Git worktree of a trusted main checkout, the application shall pass trust for that launch only, respecting explicit worktree decisions.
+
+**TEAM-10.29** When refreshing the managed Codex home, the application shall retain project trust decisions made there without restoring removed durable decisions or changing the durable config.
 
 ### TEAM-11.x — Idle Delivery
 
@@ -5990,6 +6018,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.56** When validating a worktree drawing, the application shall limit it to 256 elements, 16 levels, eight nested transparency layers, a single root canvas and bounded geometry and dash patterns.
 
+**AGENT-3.57** When a worktree created with an automatic name receives its first valid drawing from the context owner, the application shall adopt an available short task name supplied with that drawing for display only, preserving manual names, the branch and the checkout path.
+
 ### AGENT-4.x
 
 **AGENT-4.1** When `graftty notify` is given `--session <zmx-session>`, the application shall target that pane's attention overlay.
@@ -6690,6 +6720,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.311** When removing a cloud connection, the Mac shall retire all its inboxes even if an earlier inbox file is already missing.
 
+**AGENT-6.312** While Agent Chat is pinned to the bottom, content growth shall keep it pinned without unpinning; an upward user scroll gesture shall unpin it and show the jump-to-latest control, and returning to the bottom or sending a message shall re-pin it.
+
+**AGENT-6.313** When Agent Chat parses GitHub-Flavored Markdown replies, the application shall preserve task list checkboxes, callout blocks, horizontal rules, strikethrough, table alignments, and Ghostty-themed syntax highlighting for fenced code and diff blocks.
+
+**AGENT-6.314** When an activity group contains file changes with diffs or graftty preview commands, Agent Chat shall surface expandable file diff summaries with addition and deletion counts and inline preview attachments, and shall separate user image attachments from message text.
+
+**AGENT-6.315** When Claude, Codex, or Antigravity decodes file-change tool steps that include edit or patch content, the application shall preserve a unified diff in the item detail without letting a routine completion message overwrite it.
+
+**AGENT-6.316** While Agent Chat renders Messages-style user and agent bubbles, the user bubble foreground shall maintain at least 4.5:1 contrast against its theme-derived fill across light and dark Ghostty themes, and expandable file diff cards shall reveal colored diff lines within the pane width.
+
+**AGENT-6.317** When a live Antigravity conversation pauses on a waiting step with a requested permission or user interaction, the application shall raise Needs Attention for that pane and flip its liveness out of busy, and shall clear that attention and restore liveness when the waiting step settles or the conversation leaves the waiting state.
+
 ## CLI — CLI
 
 ### CLI-1.x
@@ -7182,7 +7224,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-124.x
 
-**CONTEXT-124** While an agent has resumed work on Mac or mobile, the sidebar shall exclude its earlier notices from Needs you and the waiting count, keep them available in Context, and continue to show other agents' requests and notices.
+**CONTEXT-124** While an agent has resumed work on Mac or mobile, the sidebar shall exclude its earlier notices from Needs you and the waiting count, keep them available in Context, and continue to show requests and notices from other open panes.
+
+### CONTEXT-125.x
+
+**CONTEXT-125** While another pane is working on Mac or mobile, the sidebar shall keep unread notices from closed panes in Context without listing them in Needs you or counting them as waiting.
 
 ## MEM — MEM
 
@@ -7387,6 +7433,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERF-1.94** When SpawnedSubprocess reaps an exited child in collectExit(), it shall clear running under its lock before calling waitpid and release the lock across waitpid so concurrent isRunning and signal checks never block while still preventing signals to a reaped PID.
 
 **PERF-1.95** When saving AppState with cold worktree payloads (ManagedAgent records, WorktreeBrief checkpoints, WorktreeDrawing SVG, or populated WorkspaceLayout), the application shall externalize unchanged cold payloads into sidecar files, seamlessly migrate inline state.json records, preserve inline wire/paired encoding, skip re-encoding unchanged cold sidecars across subsequent saves, and fence saves if a sidecar is unreadable.
+
+**PERF-1.96** When Mac worktrees present hidden tabs, zoomed-out splits, Chat tabs, or minimized or occluded windows, the application shall exclude hidden and non-terminal slots from visible terminal rendering and suppress minimized or occluded window renderers while keeping unfocused visible splits rendering.
+
+**PERF-1.97** When a GrafttyMobile UITerminalView detaches from its window while retained in memory, the application shall mark the native surface occluded so libghostty pauses rendering while continuing to parse incoming bytes, and when the view reattaches it shall restore visibility and present the latest frame promptly.
+
+**PERF-1.98** While a terminal surface receives burst output, libghostty shall coalesce redundant frame rebuilds and layer updates while keeping parsing immediate, guaranteeing the final frame appears when output stops, preserving synchronized updates (DEC mode 2026), suppressing draws while hidden, and rendering immediately for interactive input and reveal.
 
 ## PORTS — PORTS
 

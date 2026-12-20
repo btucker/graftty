@@ -623,7 +623,8 @@ struct RemoteMacsSection: View {
         let block = MacWorktreeRowLayout(blocker: worktree.sidebar?.queue?.blocker, needsAttention: onCard,
             wash: onCard ? identityView.wash : nil,
             menu: { _ in remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac) },
-            theme: theme, isActive: isActive) {
+            theme: theme, isActive: isActive,
+            onClearAttention: { dismissRequest(context, worktree: worktree, remoteMac: remoteMac) }) {
             Button(action: openRow) {
                 identityView.contentShape(Rectangle())
             }
@@ -880,8 +881,7 @@ struct RemoteMacsSection: View {
     ) -> NSMenu {
         let menu = NSMenu()
         SidebarAttentionDismissalMenu.add(to: menu, context: context) { context in
-            onDismissRequest(context)
-            dismissOnOwningMac(context, worktree: worktree, remoteMac: remoteMac)
+            dismissRequest(context, worktree: worktree, remoteMac: remoteMac)
         }
         guard !worktree.state.isInFlight else { return menu.droppingTrailingSeparator() }
         if model.connectionState(for: RemoteMacIdentity(remoteMac)) == .connected {
@@ -918,9 +918,10 @@ struct RemoteMacsSection: View {
     }
 
     /// LAYOUT-2.218: the owning Mac retires the request, so every client stops showing it.
-    private func dismissOnOwningMac(_ context: SidebarWorktreeContext, worktree: WorktreePanes, remoteMac: RemoteMac) {
-        let requests = SidebarAttentionDismissal.requests(for: context,
-            supportsExactAcknowledgement: editableProjectIDs.contains(SidebarProjection.projectID(worktree)))
+    private func dismissRequest(_ context: SidebarWorktreeContext, worktree: WorktreePanes, remoteMac: RemoteMac) {
+        onDismissRequest(context)
+        let requests = SidebarAttentionDismissal.remoteRequests(for: context,
+            supportsWorktreeEditing: editableProjectIDs.contains(SidebarProjection.projectID(worktree)))
         guard !requests.isEmpty else { return }
         Task { @MainActor in
             let alert = NSAlert()

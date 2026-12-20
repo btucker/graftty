@@ -688,6 +688,9 @@ private final class WorktreeDeleteFixtureModel {
         check.lastChecked = Date().addingTimeInterval(-180)
         check.result = "Four of six jobs passed"
         blocked.queue = .blocked(check)
+        let waiting = ProcessInfo.processInfo.arguments.contains("--waiting-pin")
+        let stop = waiting ? SidebarAgentStop(agentName: "Codex", stoppedAt: .now,
+            recap: .init(title: "Ready", completed: "Built", next: "Review", need: "Ship this?")) : nil
         let rows: [WorktreePanes] = [
             WorktreePanes(path: "/repo", displayName: "graftty", repoDisplayName: "graftty", repositoryID: "/repo",
                 displayBranch: "main", state: .running, isMainCheckout: true, prBadge: nil, stats: nil,
@@ -702,7 +705,8 @@ private final class WorktreeDeleteFixtureModel {
                 displayBranch: "feature-wt", state: .running, isMainCheckout: false, prBadge: nil,
                 stats: .init(ahead: 3, behind: 2, hasUncommittedChanges: true, baseRef: "main"),
                 attentionText: nil, layout: nil,
-                sidebar: .init(id: "studio:repo:feature", projectID: project.id, isPinned: false)),
+                sidebar: .init(id: "studio:repo:feature", projectID: project.id, unseenAgentStop: stop,
+                               lastAgentStop: stop, isPinned: waiting)),
             WorktreePanes(path: "/repo/stale-wt", displayName: "stale-wt", repoDisplayName: "graftty", repositoryID: "/repo",
                 displayBranch: "stale-wt", state: .stale, isMainCheckout: false, prBadge: nil, stats: nil,
                 attentionText: nil, layout: nil,
@@ -731,6 +735,7 @@ private final class WorktreeDeleteFixtureModel {
 @MainActor
 private struct WorktreeDeleteFixture: View {
     @State private var model = WorktreeDeleteFixtureModel()
+    @State private var openedPath: String?
     private let theme = GhosttyThemeColors(backgroundRGB: .init(r: 0.1, g: 0.2, b: 0.4),
                                           foregroundRGB: .init(r: 1, g: 1, b: 1))
 
@@ -739,7 +744,7 @@ private struct WorktreeDeleteFixture: View {
             if UIDevice.current.userInterfaceIdiom == .pad {
                 RegularSplitView(columnVisibility: .constant(.all), minSidebarWidth: 285,
                                  idealSidebarWidth: 360, maxSidebarWidth: 676, isDarkTheme: theme.isDark) {
-                    WorktreeListContent(feed: model.feed, isSidebar: true, theme: theme, onSelect: { _, _ in }, onSelectPane: { _, _, _ in },
+                    WorktreeListContent(feed: model.feed, isSidebar: true, theme: theme, onSelect: { _, row in openedPath = row.path }, onSelectPane: { _, row, _ in openedPath = row.path },
                         navigation: model.navigation)
                         .themedSidebarSurface(theme)
                 } detail: {
@@ -748,11 +753,12 @@ private struct WorktreeDeleteFixture: View {
                 .preferredColorScheme(.dark)
             } else {
                 NavigationStack {
-                    WorktreeListContent(feed: model.feed, isSidebar: false, onSelect: { _, _ in }, onSelectPane: { _, _, _ in },
+                    WorktreeListContent(feed: model.feed, isSidebar: false, onSelect: { _, row in openedPath = row.path }, onSelectPane: { _, row, _ in openedPath = row.path },
                         navigation: model.navigation, project: model.project)
                 }
             }
         }
+        .overlay { if let openedPath { Text("Worktree opened").accessibilityValue(openedPath) } }
         .defaultAppStorage(model.defaults)
         .task { await model.feed.observe() }
     }

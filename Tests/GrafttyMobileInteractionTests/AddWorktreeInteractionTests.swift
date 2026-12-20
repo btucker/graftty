@@ -227,12 +227,12 @@ final class AddWorktreeInteractionTests: XCTestCase {
         let app = launch("--delayed-file")
         enterName("switch", in: app)
         let prompt = app.textViews["What do you want to do?"]
-        if !prompt.isHittable { app.swipeUp() }
+        if !prompt.isHittable { app.swipeDown() }
         prompt.tap()
         app.buttons["Start file transfer"].tap()
         let finish = app.buttons["Finish file transfer"]
         XCTAssertTrue(finish.waitForExistence(timeout: 5))
-        if !hostPicker(in: app).isHittable { app.swipeDown() }
+        ensureOptionsExpanded(in: app)
         chooseHost("Studio Mac", in: app)
         XCTAssertFalse(app.buttons["Create"].isEnabled)
         finish.tap()
@@ -246,7 +246,7 @@ final class AddWorktreeInteractionTests: XCTestCase {
         let app = launch("--prompt-paste")
         let paste = app.buttons["Paste into prompt"]
         XCTAssertTrue(paste.waitForExistence(timeout: 5), app.debugDescription)
-        if !paste.isHittable { app.swipeUp() }
+        if !paste.isHittable { app.swipeDown() }
         paste.tap()
         let removeFile = app.buttons["Remove Sketch.pdf"]
         XCTAssertTrue(removeFile.waitForExistence(timeout: 5), app.debugDescription)
@@ -272,7 +272,7 @@ final class AddWorktreeInteractionTests: XCTestCase {
     private func pasteIntoPrompt(in app: XCUIApplication) -> XCUIElement {
         let prompt = app.textViews["What do you want to do?"]
         XCTAssertTrue(prompt.waitForExistence(timeout: 5))
-        if !prompt.isHittable { app.swipeUp() }
+        if !prompt.isHittable { app.swipeDown() }
         prompt.tap()
         prompt.tap()
         let paste = app.descendants(matching: .any)["Paste"].firstMatch
@@ -285,7 +285,7 @@ final class AddWorktreeInteractionTests: XCTestCase {
         let app = launch()
         enterName("task-test", in: app)
         let prompt = app.textViews["What do you want to do?"]
-        if !prompt.isHittable { app.swipeUp() }
+        if !prompt.isHittable { app.swipeDown() }
         prompt.tap()
         prompt.typeText("First line")
         app.keyboards.buttons["Return"].tap()
@@ -303,37 +303,56 @@ final class AddWorktreeInteractionTests: XCTestCase {
         return app
     }
 
+    private func ensureOptionsExpanded(in app: XCUIApplication) {
+        let nameField = app.textFields["Automatic if blank"]
+        if nameField.exists { return }
+        let toggle = app.buttons["Worktree options"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5), "Worktree options should be available")
+        if !toggle.isHittable { app.swipeUp() }
+        toggle.tap()
+        XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Worktree options should expand draft fields")
+    }
+
     private func hostPicker(in app: XCUIApplication) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "Host", "Host,")).firstMatch
     }
 
     private func chooseHost(_ host: String, in app: XCUIApplication) {
+        ensureOptionsExpanded(in: app)
         let picker = hostPicker(in: app)
         XCTAssertTrue(picker.waitForExistence(timeout: 5), "Host picker should be available")
+        if !picker.isHittable { app.swipeUp() }
         picker.tap()
         app.buttons[host].tap()
     }
 
     private func enterName(_ name: String, in app: XCUIApplication) {
+        ensureOptionsExpanded(in: app)
         let field = app.textFields["Automatic if blank"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
+        if !field.isHittable { app.swipeUp() }
         field.tap()
         field.typeText(name)
     }
 
     private func enterBranch(_ branch: String, in app: XCUIApplication) {
+        ensureOptionsExpanded(in: app)
         let field = app.textFields["existing-branch-name"]
+        if !field.isHittable { app.swipeUp() }
         field.tap()
         field.typeText(branch)
     }
 
     private func chooseExistingBranch(in app: XCUIApplication) {
+        ensureOptionsExpanded(in: app)
         let mode = app.buttons["Existing branch"]
         XCTAssertTrue(mode.waitForExistence(timeout: 5))
+        if !mode.isHittable { app.swipeUp() }
         mode.tap()
     }
 
     private func expectDraft(name: String, branch: String, in app: XCUIApplication) {
+        ensureOptionsExpanded(in: app)
         let nameField = app.textFields["Automatic if blank"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 5))
         XCTAssertEqual(nameField.value as? String, name)
@@ -342,7 +361,7 @@ final class AddWorktreeInteractionTests: XCTestCase {
 
     private func chooseClaude(in app: XCUIApplication) {
         let picker = app.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "Agent", "Agent,")).firstMatch
-        if !picker.isHittable { app.swipeUp() }
+        if !picker.isHittable { app.swipeDown() }
         picker.tap()
         app.buttons["Claude"].tap()
     }

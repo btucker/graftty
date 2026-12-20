@@ -211,6 +211,22 @@ struct ViewerAgentLaunchTests {
     private static let clipboardPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
 
     @Test(arguments: [true, false])
+    func onlyAutomaticNamesRequestAgentLabels(automatic: Bool) async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        platform.finishCreation = { _ in nil }
+        var agent = WorktreeAgentConfiguration(taskDescription: "Fix the tests.")
+        agent.automaticWorktreeName = automatic
+        let decoded = try JSONDecoder().decode(WorktreeAgentConfiguration.self, from: JSONEncoder().encode(agent))
+        let result = await ViewerAgentLaunch.create(repository: "/repo", name: "test", branch: "test",
+            existingSource: nil, agent: decoded, platform: platform, configuredProvider: { .codex })
+        guard case .created(let path, _) = result else { Issue.record("Expected creation: \(result)"); return }
+        let entry = try #require(platform.state.worktree(forPath: path))
+        let restored = try JSONDecoder().decode(WorktreeEntry.self, from: JSONEncoder().encode(entry))
+        #expect((restored.awaitingAgentName == true) == automatic)
+        #expect(platform.state.repos[0].reservedWorktreeNames.contains("test"))
+    }
+
+    @Test(arguments: [true, false])
     func promptFilesReachTheAgentWithDistinctPrivatePaths(includeImage: Bool) async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
         let files = ["first", "second"].map { WorktreePromptFile(name: "my notes.txt", data: Data($0.utf8)) }

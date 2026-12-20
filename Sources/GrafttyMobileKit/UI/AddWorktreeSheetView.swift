@@ -63,6 +63,7 @@ public struct AddWorktreeSheetView: View {
     @State private var profileError: String?
     @State private var skippedSkills = SkippedSkillsNotice()
     @State private var agent = WorktreeAgentConfiguration()
+    @State private var optionsExpanded: Bool = false
     @FocusState private var focusedField: Field?
 
     enum BranchMode { case newBranch, existing }
@@ -97,6 +98,9 @@ public struct AddWorktreeSheetView: View {
         self.onSubmit = onSubmit
         self.onMigrated = onMigrated
         _selectedProjectID = State(initialValue: initialProjectID ?? (targets.count == 1 ? targets[0].id : nil))
+        _optionsExpanded = State(initialValue: WorktreeOptionsSummary.shouldAutoExpand(
+            needsProjectOrHostSelection: initialProjectID == nil && targets.count > 1
+        ))
     }
 
     private var target: Target? { targets.first { $0.id == selectedProjectID } }
@@ -163,36 +167,68 @@ public struct AddWorktreeSheetView: View {
         return repositoryLoad.state
     }
 
+    private var hasRepoError: Bool {
+        if case .error = reposState { return true }
+        return false
+    }
+
+    private var isRepoLoading: Bool {
+        if case .loading = reposState { return true }
+        return false
+    }
+
+    private var optionsSummary: String {
+        let choices = AddWorktreeHostChoice.labeled(routes.map(\.choice))
+        let showProject = initialProjectID == nil && targets.count > 1
+        let projectLabel: String? = showProject ? (target?.name ?? "Choose project") : nil
+        let showHost = AddWorktreeHostChoice.showsRow(choices) || (selectedChoice != nil && selectedRoute == nil)
+        let hostLabel: String?
+        if showHost {
+            if let selectedChoice, !choices.contains(where: { $0.id == selectedChoice.id }) {
+                hostLabel = "\(selectedChoice.host) · Unavailable"
+            } else if let selectedChoice {
+                hostLabel = choices.first(where: { $0.id == selectedChoice.id })?.label ?? selectedChoice.host
+            } else {
+                hostLabel = "Choose host"
+            }
+        } else {
+            hostLabel = nil
+        }
+        return WorktreeOptionsSummary.text(
+            project: projectLabel,
+            host: hostLabel,
+            worktreeName: worktreeName,
+            branchMode: branchMode == .newBranch ? .newBranch : .existing,
+            branchName: branchName
+        )
+    }
+
     public var body: some View {
         let route = selectedRoute
         let id = loadID
         return NavigationStack {
             Form {
-                projectAndHostPickers
-                switch reposState {
-                case .loading:
-                    ProgressView().padding()
-                        .frame(maxWidth: .infinity)
-                        .listRowBackground(Color.clear)
-                case .error(let msg):
-                    ContentUnavailableView {
-                        Label("Couldn't load repositories", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(msg)
-                    } actions: {
-                        Button("Retry") { loadGeneration += 1 }
-                            .buttonStyle(.borderedProminent)
-                    }
-                    .listRowBackground(Color.clear)
-                case .empty:
+                if case .empty = reposState {
                     ContentUnavailableView(
                         "No repositories tracked",
                         systemImage: "folder.badge.questionmark",
                         description: Text("Add a repository on a paired host first.")
                     )
                     .listRowBackground(Color.clear)
-                case .noSelection, .loaded:
-                    draftFields
+                } else {
+                    agentComposerSection
+                    if case .error(let msg) = reposState {
+                        ContentUnavailableView {
+                            Label("Couldn't load repositories", systemImage: "exclamationmark.triangle")
+                        } description: {
+                            Text(msg)
+                        } actions: {
+                            Button("Retry") { loadGeneration += 1 }
+                                .buttonStyle(.borderedProminent)
+                        }
+                        .listRowBackground(Color.clear)
+                    }
+                    worktreeOptionsSection
                 }
             }
             .disabled(isSubmitting)
@@ -221,11 +257,38 @@ public struct AddWorktreeSheetView: View {
                     }
                 }
             }
-            .onAppear { if selectedChoice == nil { chooseDefaultRoute() } }
+            .onAppear {
+                if selectedChoice == nil { chooseDefaultRoute() }
+                if selectedRoute == nil && !targets.isEmpty {
+                    optionsExpanded = true
+                    promptPasteTarget.resignFocus()
+                }
+            }
             .onChange(of: selectedProjectID) { _, _ in chooseDefaultRoute() }
             .onChange(of: routes.map(\.choice)) { _, _ in
                 if selectedChoice == nil { chooseDefaultRoute() }
-                if selectedRoute == nil { repositoryLoad = nil }
+                if selectedRoute == nil {
+                    repositoryLoad = nil
+                    if !targets.isEmpty { optionsExpanded = true }
+                }
+            }
+            .onChange(of: agent.launchAgent) { _, launches in
+                if !launches {
+                    optionsExpanded = true
+                    promptPasteTarget.resignFocus()
+                }
+            }
+            .onChange(of: hasRepoError) { _, hasError in
+                if hasError {
+                    optionsExpanded = true
+                    promptPasteTarget.resignFocus()
+                }
+            }
+            .onChange(of: profileError != nil) { _, hasError in
+                if hasError {
+                    optionsExpanded = true
+                    promptPasteTarget.resignFocus()
+                }
             }
             .task(id: id) {
                 guard let route, let id, repositoryLoad?.id != id else { return }
@@ -271,42 +334,120 @@ public struct AddWorktreeSheetView: View {
     }
 
     @ViewBuilder
-    private var projectAndHostPickers: some View {
-        let choices = AddWorktreeHostChoice.labeled(routes.map(\.choice))
-        if initialProjectID == nil, targets.count > 1 {
-            Section {
-                Picker("Project", selection: $selectedProjectID) {
-                    Text("Select a project").tag(String?.none)
-                    ForEach(targets) { target in Text(target.name).tag(Optional(target.id)) }
+    private var agentComposerSection: some View {
+        Section {
+            WorktreePromptImages(
+                images: $agent.promptImages,
+                files: $agent.promptFiles,
+                preparation: $promptPreparation,
+                pasteTarget: promptPasteTarget,
+                editorDisabled: !agent.launchAgent
+            ) { attach in
+                WorktreePromptEditor(
+                    text: $agent.taskDescription,
+                    pasteTarget: promptPasteTarget,
+                    autoFocus: agent.launchAgent && !optionsExpanded,
+                    attach: attach
+                )
+                .overlay(alignment: .topLeading) {
+                    if agent.taskDescription.isEmpty {
+                        Text(agent.launchAgent ? "What do you want to do?" : "No agent message (shell only)")
+                            .foregroundStyle(Color(uiColor: .placeholderText))
+                            .padding(.top, 6)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                 }
-                .pickerStyle(.menu)
+            } trailing: {
+                WorktreeAgentPicker(agent: $agent)
+            }
+        } footer: {
+            Text(agent.launchAgent
+                 ? "Blank name generates one automatically from your task."
+                 : "Opens a plain terminal without launching an agent.")
+        }
+    }
+
+    @ViewBuilder
+    private var worktreeOptionsSection: some View {
+        Section {
+            Button {
+                let expanding = !optionsExpanded
+                if expanding {
+                    promptPasteTarget.resignFocus()
+                } else {
+                    focusedField = nil
+                }
+                withAnimation(.snappy(duration: 0.22)) {
+                    optionsExpanded = expanding
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Worktree options")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Text(optionsSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    if isRepoLoading {
+                        ProgressView().controlSize(.small)
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(optionsExpanded ? 180 : 0))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Worktree options")
+            .accessibilityValue(optionsSummary)
+
+            if optionsExpanded {
+                projectAndHostRows
+                draftRows
+                runnerConfigurationRows
             }
         }
+    }
+
+    @ViewBuilder
+    private var projectAndHostRows: some View {
+        let choices = AddWorktreeHostChoice.labeled(routes.map(\.choice))
+        if initialProjectID == nil, targets.count > 1 {
+            Picker("Project", selection: $selectedProjectID) {
+                Text("Select a project").tag(String?.none)
+                ForEach(targets) { target in Text(target.name).tag(Optional(target.id)) }
+            }
+            .pickerStyle(.menu)
+        }
         if AddWorktreeHostChoice.showsRow(choices) || (selectedChoice != nil && selectedRoute == nil) {
-            Section {
-                Picker("Host", selection: Binding(get: { selectedChoice?.id }, set: selectRoute)) {
-                    if let selectedChoice, !choices.contains(where: { $0.id == selectedChoice.id }) {
-                        Text("\(selectedChoice.host) · Unavailable").tag(Optional(selectedChoice.id)).selectionDisabled(true)
-                    } else if selectedChoice == nil {
-                        Text("Choose a host").tag(String?.none)
-                    }
-                    ForEach(choices) { choice in
-                        Text(choice.isSelectable ? choice.label : "\(choice.label) · Unavailable")
-                            .tag(Optional(choice.id)).selectionDisabled(!choice.isSelectable)
-                    }
+            Picker("Host", selection: Binding(get: { selectedChoice?.id }, set: selectRoute)) {
+                if let selectedChoice, !choices.contains(where: { $0.id == selectedChoice.id }) {
+                    Text("\(selectedChoice.host) · Unavailable").tag(Optional(selectedChoice.id)).selectionDisabled(true)
+                } else if selectedChoice == nil {
+                    Text("Choose a host").tag(String?.none)
                 }
-                .pickerStyle(.menu)
-                if let onMigrated, let target, let origin = target.originKey, let source = selectedRoute, let copy = copySource(for: target) {
-                    let destinations = Self.migrationDestinations(in: routes, from: source)
-                    if !destinations.isEmpty {
-                        Menu("Move a worktree with its conversations…") {
-                            ForEach(destinations) { route in
-                                let label = choices.first { $0.id == route.id }?.label ?? route.choice.host
-                                Button(label) {
-                                    guard let destinationID = route.repositoryID else { return }
-                                    migration = .init(host: label, source: copy, origin: origin, destination: .checkout(destinationID),
-                                        open: { try await openSetup(route) }, didMove: { onMigrated(route.host, $0); dismiss() })
-                                }
+                ForEach(choices) { choice in
+                    Text(choice.isSelectable ? choice.label : "\(choice.label) · Unavailable")
+                        .tag(Optional(choice.id)).selectionDisabled(!choice.isSelectable)
+                }
+            }
+            .pickerStyle(.menu)
+            if let onMigrated, let target, let origin = target.originKey, let source = selectedRoute, let copy = copySource(for: target) {
+                let destinations = Self.migrationDestinations(in: routes, from: source)
+                if !destinations.isEmpty {
+                    Menu("Move a worktree with its conversations…") {
+                        ForEach(destinations) { route in
+                            let label = choices.first { $0.id == route.id }?.label ?? route.choice.host
+                            Button(label) {
+                                guard let destinationID = route.repositoryID else { return }
+                                migration = .init(host: label, source: copy, origin: origin, destination: .checkout(destinationID),
+                                    open: { try await openSetup(route) }, didMove: { onMigrated(route.host, $0); dismiss() })
                             }
                         }
                     }
@@ -316,8 +457,11 @@ public struct AddWorktreeSheetView: View {
     }
 
     @ViewBuilder
-    private var draftFields: some View {
-        Section("Worktree name") {
+    private var draftRows: some View {
+        HStack(spacing: 12) {
+            Text("Name")
+                .foregroundStyle(.secondary)
+                .frame(width: 56, alignment: .leading)
             nameField("Automatic if blank", text: $worktreeName, field: .worktreeName)
                 .onChange(of: worktreeName) { _, new in
                     let sanitized = WorktreeNameSanitizer.sanitize(new)
@@ -330,64 +474,50 @@ public struct AddWorktreeSheetView: View {
                     }
                 }
         }
-        Section("Branch") {
-            Picker("Mode", selection: $branchMode) {
-                Text("New branch").tag(BranchMode.newBranch)
-                Text("Existing branch").tag(BranchMode.existing)
-            }
-            .pickerStyle(.segmented)
+        Picker("Mode", selection: $branchMode) {
+            Text("New branch").tag(BranchMode.newBranch)
+            Text("Existing branch").tag(BranchMode.existing)
+        }
+        .pickerStyle(.segmented)
 
-            if branchMode == .newBranch {
-                nameField("feature-xyz", text: $branchName, field: .branchName)
-                    .onChange(of: branchName) { _, new in
-                        let sanitized = WorktreeNameSanitizer.sanitize(new)
-                        if sanitized != new {
-                            branchName = sanitized
-                            return
-                        }
-                        if sanitized != worktreeName {
-                            branchMirrorsWorktree = false
-                        }
+        if branchMode == .newBranch {
+            nameField("feature-xyz", text: $branchName, field: .branchName)
+                .onChange(of: branchName) { _, new in
+                    let sanitized = WorktreeNameSanitizer.sanitize(new)
+                    if sanitized != new {
+                        branchName = sanitized
+                        return
                     }
-            } else {
-                nameField("existing-branch-name", text: $branchName, field: .branchName)
-                    .onChange(of: branchName) { _, new in
-                        let sanitized = WorktreeNameSanitizer.sanitize(new)
-                        if sanitized != new {
-                            branchName = sanitized
-                        }
+                    if sanitized != worktreeName {
+                        branchMirrorsWorktree = false
                     }
+                }
+        } else {
+            nameField("existing-branch-name", text: $branchName, field: .branchName)
+                .onChange(of: branchName) { _, new in
+                    let sanitized = WorktreeNameSanitizer.sanitize(new)
+                    if sanitized != new {
+                        branchName = sanitized
+                    }
+                }
+        }
+    }
+
+    @ViewBuilder
+    private var runnerConfigurationRows: some View {
+        if let route = selectedRoute, case .loaded(let repo) = reposState,
+           repo.supportsRunnerEnvironment == true || (agent.launchAgent && agent.provider == "claude" && repo.supportsRunnerClaudeProfile == true),
+           !profileSources(for: route).isEmpty {
+            Picker("Configuration source", selection: Binding(
+                get: { chosenProfileSource(for: route)?.id ?? "" }, set: { profileSourceID = $0 })) {
+                Text("Use saved runner configuration").tag("")
+                ForEach(profileSources(for: route)) { Text($0.choice.host).tag($0.id) }
+            }
+            if repo.supportsRunnerEnvironment == true, chosenProfileSource(for: route) != nil {
+                Toggle("Overwrite changed skills on " + route.choice.host, isOn: $overwriteExistingSkills)
             }
         }
-        Section {
-            WorktreeAgentPicker(agent: $agent)
-            if let route = selectedRoute, case .loaded(let repo) = reposState,
-               repo.supportsRunnerEnvironment == true || (agent.launchAgent && agent.provider == "claude" && repo.supportsRunnerClaudeProfile == true),
-               !profileSources(for: route).isEmpty {
-                Picker("Configuration source", selection: Binding(
-                    get: { chosenProfileSource(for: route)?.id ?? "" }, set: { profileSourceID = $0 })) {
-                    Text("Use saved runner configuration").tag("")
-                    ForEach(profileSources(for: route)) { Text($0.choice.host).tag($0.id) }
-                }
-                if repo.supportsRunnerEnvironment == true, chosenProfileSource(for: route) != nil {
-                    Toggle("Overwrite changed skills on " + route.choice.host, isOn: $overwriteExistingSkills)
-                }
-            }
-            if let profileError { Text(profileError).foregroundStyle(.red) }
-            WorktreePromptImages(images: $agent.promptImages, files: $agent.promptFiles, preparation: $promptPreparation,
-                                 pasteTarget: promptPasteTarget) { attach in
-                WorktreePromptEditor(text: $agent.taskDescription, pasteTarget: promptPasteTarget, attach: attach)
-                    .overlay(alignment: .topLeading) {
-                        if agent.taskDescription.isEmpty {
-                            Text("What do you want to do?")
-                                .foregroundStyle(Color(uiColor: .placeholderText))
-                                .padding(.top, 6)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
-                    }
-            }.disabled(!agent.launchAgent)
-        }
+        if let profileError { Text(profileError).foregroundStyle(.red) }
     }
 
     private func nameField(_ prompt: String, text: Binding<String>, field: Field) -> some View {
@@ -442,7 +572,7 @@ public struct AddWorktreeSheetView: View {
         guard canSubmit, let route = selectedRoute, case .loaded(let repository) = reposState else { return }
         profileError = nil
         isSubmitting = true
-        let configuration = agent
+        var configuration = agent
         let existing = branchMode == .existing
         let name = worktreeName
         let branch = branchName
@@ -453,7 +583,7 @@ public struct AddWorktreeSheetView: View {
                 let names = try await WorktreeNameSuggestion.resolve(
                     worktreeName: name, branchName: branch, existing: existing,
                     repositoryName: repository.displayName, taskDescription: configuration.taskDescription,
-                    reservedNames: Set(repository.branches.map(\.name))
+                    reservedNames: Set(repository.branches.map(\.name)).union(repository.reservedWorktreeNames ?? [])
                 )
                 try Task.checkCancellation()
                 if repository.supportsRunnerEnvironment == true || (configuration.launchAgent && configuration.provider == "claude" && repository.supportsRunnerClaudeProfile == true),
@@ -478,6 +608,7 @@ public struct AddWorktreeSheetView: View {
                     await skippedSkills.acknowledge(skipped, onOverwrite: onOverwrite)
                     try Task.checkCancellation()
                 }
+                configuration.automaticWorktreeName = names.automatic
                 let request = CreateWorktreeClient.Request(
                     repoPath: repository.id, worktreeName: names.worktree, branchName: names.branch,
                     existing: existing, agent: configuration

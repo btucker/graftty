@@ -87,7 +87,7 @@ public extension AppState {
 
     /// Like the brief, only a recap newer than the brief may change the
     /// drawing, so a late or dropped report cannot revert it (AGENT-3.34).
-    private mutating func adoptDrawing(from recap: AttentionRecap, callerPath: String, reportedAt: Date) {
+    private mutating func adoptDrawing(from recap: AttentionRecap, callerPath: String, reportedAt: Date, ownsContext: Bool) {
         guard recap.icon != nil, let index = indices(forWorktreePath: callerPath) else { return }
         let worktree = repos[index.repo].worktrees[index.worktree]
         if recap.contextUpdate != nil {
@@ -99,6 +99,14 @@ public extension AppState {
             projectHue: ProjectHueRegistry.shared.hue(for: repos[index.repo].id), in: &repos)
         if repos[index.repo].worktrees[index.worktree].drawing != worktree.drawing {
             repos[index.repo].worktrees[index.worktree].drawing?.adoptedAt = reportedAt
+            guard worktree.awaitingAgentName == true else { return }
+            repos[index.repo].worktrees[index.worktree].awaitingAgentName = nil
+            // A helper can supply the artwork, but only the context owner can set a label.
+            guard ownsContext, worktree.drawing == nil, worktree.customName == nil,
+                  let name = recap.contextUpdate?.worktreeName,
+                  name.range(of: #"^[a-z0-9]+(-[a-z0-9]+){1,3}\z"#, options: .regularExpression) != nil,
+                  WorktreeNameLookup.resolve(name: name, in: repos) == .notFound else { return }
+            try? renameWorktree(target: callerPath, name: name, expectedID: worktree.id)
         }
     }
 
@@ -125,7 +133,7 @@ public extension AppState {
         let owns = ownsContext(callerAgentID: callerAgentID, path: callerPath)
         defer { recordMilestone(from: recap, at: reportedAt, index: index, agentID: attributedAgentID, creditsDiff: owns) }
         if owns { SidebarHostNavigation.adoptReportedEmoji(recap, worktreePath: callerPath, in: &repos) }
-        if mayAdoptDrawing(owns: owns, path: callerPath) { adoptDrawing(from: recap, callerPath: callerPath, reportedAt: reportedAt) }
+        if mayAdoptDrawing(owns: owns, path: callerPath) { adoptDrawing(from: recap, callerPath: callerPath, reportedAt: reportedAt, ownsContext: owns) }
         guard owns else { return }
         repos[index.repo].worktrees[index.worktree].recordAgentRecap(
             recap.withoutDrawing, at: reportedAt, agentID: attributedAgentID, codeChurn: codeChurn)
@@ -205,7 +213,7 @@ public extension AppState {
         let owns = ownsContext(callerAgentID: callerAgentID, path: callerPath)
         if owns { SidebarHostNavigation.adoptReportedEmoji(effectiveRecap, worktreePath: callerPath, in: &repos) }
         if !isConsumed, let recap, mayAdoptDrawing(owns: owns, path: callerPath) {
-            adoptDrawing(from: recap, callerPath: callerPath, reportedAt: recapReportedAt ?? stoppedAt)
+            adoptDrawing(from: recap, callerPath: callerPath, reportedAt: recapReportedAt ?? stoppedAt, ownsContext: owns)
         }
         guard let index = indices(forWorktreePath: callerPath) else { return nil }
         if let effectiveRecap {
@@ -296,6 +304,7 @@ private extension AttentionRecap {
         stripped.iconDescription = nil
         stripped.contextUpdate?.icon = nil
         stripped.contextUpdate?.iconDescription = nil
+        stripped.contextUpdate?.worktreeName = nil
         return stripped
     }
 }

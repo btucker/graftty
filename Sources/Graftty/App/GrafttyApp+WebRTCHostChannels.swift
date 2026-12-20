@@ -111,10 +111,10 @@ extension GrafttyApp {
                         .first(where: {
                             $0.splitTree.containsLeaf(slot)
                         })?.path
+                    let targetWindow = terminalManager.view(for: slot)?.window
                     let targetIsVisible =
-                        !NSApp.isHidden
-                        && terminalManager.view(for: slot)?
-                            .window?.isVisible == true
+                        NSApp?.isHidden != true
+                        && targetWindow?.isExposedForTerminalRendering == true
                     guard let newID = PaneCommands.splitPane(
                         appState: appStateBinding,
                         terminalManager: terminalManager,
@@ -128,7 +128,10 @@ extension GrafttyApp {
                             message: "split rejected (target not in a running worktree, or surface creation failed)"
                         )
                     }
-                    if !targetIsVisible {
+                    let newPaneVisibleInLayout = targetWorktreePath.flatMap {
+                        appStateBinding.wrappedValue.worktree(forPath: $0)?.visibleTerminalSlots.contains(newID)
+                    } ?? false
+                    if !targetIsVisible || !newPaneVisibleInLayout {
                         terminalManager.setVisible(false, for: newID)
                     }
                     if let targetWorktreePath {
@@ -588,7 +591,8 @@ extension GrafttyApp {
                     }
                     let worktree = appStateBinding.wrappedValue.worktree(forPath: worktreeID)
                     let displayedWindow = worktree.flatMap { workspaceWindows.windowShowing($0.id)?.window }
-                    let targetIsVisible = !NSApp.isHidden && displayedWindow?.isVisible == true
+                    let targetIsVisible = NSApp?.isHidden != true
+                        && displayedWindow?.isExposedForTerminalRendering == true
                     if result == .started || result == .alreadyRunning {
                         let splitTrees = appStateBinding.wrappedValue
                             .runningSplitTreesByPath()

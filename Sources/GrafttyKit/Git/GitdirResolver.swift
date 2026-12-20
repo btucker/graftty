@@ -32,6 +32,27 @@ public enum GitdirResolver {
         return CanonicalPath.canonicalize(absolute)
     }
 
+    /// Trust requires the main repository to point back to this checkout.
+    /// A one-way .git file can name any repository, including a submodule's parent.
+    static func verifiedMainCheckout(for worktree: String) -> String? {
+        guard let gitDir = resolveGitDirectory(repoPath: worktree),
+              let common = resolveCommonGitDirectory(gitDir: gitDir),
+              common.hasSuffix("/.git"),
+              (gitDir as NSString).deletingLastPathComponent.utf8.elementsEqual((common + "/worktrees").utf8)
+        else { return nil }
+
+        let pointer = gitDir + "/gitdir"
+        var st = stat()
+        guard lstat(pointer, &st) == 0, MaterializedFilesystemEntry.isRegularFile(st),
+              Int64(st.st_size) <= maxPointerFileBytes,
+              let contents = try? String(contentsOfFile: pointer, encoding: .utf8) else { return nil }
+        let target = contents.trimmingCharacters(in: .newlines)
+        let backlink = target.hasPrefix("/") ? target : gitDir + "/" + target
+        guard let resolved = CanonicalPath.canonicalizeExisting(backlink),
+              resolved.utf8.elementsEqual((worktree + "/.git").utf8) else { return nil }
+        return String(common.dropLast("/.git".count))
+    }
+
     /// The index and its lock live in this checkout's own Git directory.
     static func resolveGitDirectory(repoPath: String) -> String? {
         let dotGit = repoPath + "/.git"
@@ -69,6 +90,10 @@ public enum GitdirResolver {
     /// cannot be safely read.
     static func resolveCommonGitDirectory(repoPath: String) -> String? {
         guard let gitDir = resolveGitDirectory(repoPath: repoPath) else { return nil }
+        return resolveCommonGitDirectory(gitDir: gitDir)
+    }
+
+    private static func resolveCommonGitDirectory(gitDir: String) -> String? {
         let commonDirFile = gitDir + "/commondir"
         var commonStat = stat()
         if stat(commonDirFile, &commonStat) != 0 {

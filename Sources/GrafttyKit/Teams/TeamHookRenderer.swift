@@ -64,11 +64,14 @@ public enum TeamHookRenderer {
         let redrawRequest = switch drawingRedraw {
         case .widen: " This worktree's `icon` still uses the older square canvas. Redraw it once on the wide canvas, `<svg viewBox='0 0 96 64'>`, and include it in this turn's report. Graftty accepts it without resending `purpose`."
         case .varyComposition: " This worktree's `icon` predates the varied drawing guidance. Draw it once with a new composition and a distinct silhouette on the wide canvas, `<svg viewBox='0 0 96 64'>`. Include it and its `iconDescription` in this turn's report. Graftty accepts it without resending `purpose`."
-        case .first: " This worktree has no `icon` yet. Draw one on the wide canvas, `<svg viewBox='0 0 96 64'>`, and include it and its `iconDescription` in this turn's report. Graftty accepts it without resending `purpose`."
+        case .first, .firstWithName: " This worktree has no `icon` yet. Draw one on the wide canvas, `<svg viewBox='0 0 96 64'>`, and include it and its `iconDescription` in this turn's report. Graftty accepts it without resending `purpose`."
         case nil: ""
         }
         return try hookJSON(eventName: "UserPromptSubmit", additionalContext: recapGuidance + check
             + redrawRequest
+            + (drawingRedraw == .firstWithName
+                ? " The worktree was automatically named. Include `worktreeName` with the first `icon` in your context update. Use 2 to 4 lowercase kebab-case words (40 characters max) naming the feature and change, e.g. `terminal-viewport-resize`. Omit the repository name and private details. This changes the display name only."
+                : "")
             + (drawingThemeContext.map {
                 "\n\nThe active Ghostty theme has these resolved colors. Use them as a contrast reference for the worktree drawing at sidebar size. Paint the drawing with SVG palette tokens.\n\($0)\n"
             } ?? "")

@@ -55,6 +55,11 @@ struct MacPagedOutputDeadlockTests {
         try await runChild("testGridCompletionRetirement")
     }
 
+    @Test("@spec PERF-1.98: While a terminal surface receives burst output, libghostty shall coalesce redundant frame rebuilds and layer updates while keeping parsing immediate, guaranteeing the final frame appears when output stops, preserving synchronized updates (DEC mode 2026), suppressing draws while hidden, and rendering immediately for interactive input and reveal.")
+    func burstRedrawCoalescingAndCorrectness() async throws {
+        try await runChild("testBurstRedrawCoalescing", timeout: .seconds(30))
+    }
+
     private func runChild(_ method: String, timeout: Duration = .seconds(15)) async throws {
         let directory = URL(fileURLWithPath: "/private/tmp/paged-output-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -507,6 +512,122 @@ final class MacPagedOutputDeadlockChild: XCTestCase {
         try complete(directory)
     }
 
+    func testBurstRedrawCoalescing() async throws {
+        let directory = try probeDirectory()
+        let canvas = try PagedOutputCanvas(loadUserConfig: false)
+        defer { canvas.close() }
+        let pixels = canvas.view.convertToBacking(canvas.view.bounds.size)
+        ghostty_surface_set_size(canvas.surface, UInt32(pixels.width), UInt32(pixels.height))
+        ghostty_surface_set_occlusion(canvas.surface, true)
+        func writeVT(_ text: String) {
+            let bytes = Array(text.utf8)
+            bytes.withUnsafeBufferPointer { buf in
+                guard let base = buf.baseAddress else { return }
+                ghostty_surface_write_buffer(canvas.surface, base, UInt(buf.count))
+            }
+        }
+        // Wait for initial presentation.
+        writeVT("\u{1b}]11;rgb:00/00/dc\u{7}\u{1b}[2J\u{1b}[Hready")
+        try await waitUntil("initial-blue") {
+            guard let px = canvas.renderedPixel() else { return false }
+            return Int(px.blue) > Int(px.red) + 100
+        }
+
+        final class LayerCounter: NSObject {
+            var count = 0
+            override func observeValue(forKeyPath keyPath: String?, of object: Any?,
+                                       change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?) {
+                if let layer = object as? CALayer,
+                   let contents = layer.contents,
+                   CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID() {
+                    count += 1
+                }
+            }
+        }
+        let counter = LayerCounter()
+        let layer = try XCTUnwrap(canvas.view.layer)
+        layer.addObserver(counter, forKeyPath: "contents", options: [], context: nil)
+        defer { layer.removeObserver(counter, forKeyPath: "contents") }
+
+        // 1. Hidden surface: sustained output suppresses layer publications while
+        //    keeping parser state current; reveal promptly shows the latest frame.
+        ghostty_surface_set_occlusion(canvas.surface, false)
+        try await Task.sleep(for: .milliseconds(40))
+        let hiddenStart = counter.count
+        for i in 0..<150 {
+            writeVT("\r\nhidden-line-\(i)")
+        }
+        writeVT("\u{1b}]11;rgb:dc/00/00\u{7}\u{1b}[2J\u{1b}[Hhidden-final-marker")
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(canvas.text().contains("hidden-final-marker"), "Parser must stay up to date while hidden")
+        XCTAssertEqual(counter.count - hiddenStart, 0, "Hidden surface must not publish layer updates")
+
+        ghostty_surface_set_occlusion(canvas.surface, true)
+        try await waitUntil("reveal-red") {
+            guard let px = canvas.renderedPixel() else { return false }
+            return Int(px.red) > Int(px.blue) + 100
+        }
+
+        // 2. Visible burst coalescing: 300 rapid writes over ~300 ms produce far
+        //    fewer layer updates than writes, and the final frame appears when
+        //    output stops.
+        writeVT("\u{1b}c\u{1b}[?25l")
+        try await Task.sleep(for: .milliseconds(50))
+        let burstStart = counter.count
+        let burstBegin = ContinuousClock.now
+        for i in 0..<300 {
+            writeVT("\r\n\u{1b}[32mCompile\u{1b}[0m burst-line-\(String(format: "%04d", i))")
+            if i % 10 == 9 {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        writeVT("\u{1b}]11;rgb:00/00/dc\u{7}\u{1b}[2J\u{1b}[Hburst-final-marker")
+        try await waitUntil("burst-final-blue") {
+            guard let px = canvas.renderedPixel() else { return false }
+            return Int(px.blue) > Int(px.red) + 100
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        let burstElapsed = burstBegin.duration(to: .now)
+        let burstSeconds = Double(burstElapsed.components.seconds) + Double(burstElapsed.components.attoseconds) / 1e18
+        let burstPublications = counter.count - burstStart
+        XCTAssertTrue(canvas.text().contains("burst-final-marker"))
+        // Even on a 120 Hz display, coalescing keeps publications well below the 300 writes.
+        let maxExpectedPublications = max(60, Int((burstSeconds * 135).rounded(.up)) + 10)
+        XCTAssertLessThan(burstPublications, min(200, maxExpectedPublications),
+                          "Expected coalesced layer updates for 300 burst writes over \(burstSeconds)s, got \(burstPublications)")
+
+        // 3. Synchronized updates (DEC mode 2026) suppress intermediate frames
+        //    while active and render cleanly once ended.
+        let syncStart = counter.count
+        writeVT("\u{1b}[?2026h\u{1b}]11;rgb:dc/00/00\u{7}\u{1b}[2J\u{1b}[Hsync-intermediate")
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(counter.count - syncStart, 0, "Open DEC 2026 block must not publish intermediate frames")
+        if let midPx = canvas.renderedPixel() {
+            XCTAssertFalse(Int(midPx.red) > Int(midPx.blue) + 100, "Open DEC 2026 block must not tear intermediate color")
+        }
+        writeVT("\u{1b}]11;rgb:00/dc/00\u{7}\u{1b}[2J\u{1b}[Hsync-done\u{1b}[?2026l")
+        try await waitUntil("sync-done-green") {
+            guard let px = canvas.renderedPixel() else { return false }
+            return Int(px.green) > Int(px.red) + 100 && Int(px.green) > Int(px.blue) + 100
+        }
+        XCTAssertTrue(canvas.text().contains("sync-done"))
+
+        // 4. Interactive input bypass promptly renders the echo right after a burst write.
+        writeVT("\r\nburst-before-key")
+        let keyStart = ContinuousClock.now
+        ghostty_surface_note_user_input(canvas.surface)
+        writeVT("\u{1b}]11;rgb:dc/00/00\u{7}\u{1b}[2J\u{1b}[Hecho-after-key")
+        try await waitUntil("echo-after-key-red") {
+            guard let px = canvas.renderedPixel() else { return false }
+            return Int(px.red) > Int(px.green) + 100
+        }
+        let keyDelay = keyStart.duration(to: .now)
+        XCTAssertLessThan(keyDelay, .milliseconds(100))
+        XCTAssertTrue(canvas.text().contains("echo-after-key"))
+
+        try complete(directory)
+    }
+
     private func retirement(paged: Bool) async throws {
         let directory = try probeDirectory()
         let entered = DispatchSemaphore(value: 0)
@@ -568,10 +689,10 @@ final class MacPagedOutputDeadlockChild: XCTestCase {
         Data((0..<256).map { "\u{1b}]2;paged-title-\($0)\u{7}" }.joined().utf8)
     }
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
+    private func waitUntil(_ label: String = "condition", _ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
         while !condition() {
-            if ContinuousClock.now >= deadline { throw ProbeTimeout() }
+            if ContinuousClock.now >= deadline { throw ProbeTimeout(label: label) }
             try await Task.sleep(for: .milliseconds(5))
         }
     }
@@ -585,7 +706,11 @@ private enum PagedOutputProbePaths {
     }
 }
 
-private struct ProbeTimeout: Error {}
+private struct ProbeTimeout: Error, CustomStringConvertible {
+    let label: String
+    init(label: String = "timeout") { self.label = label }
+    var description: String { "ProbeTimeout(\(label))" }
+}
 
 private final class ProbeParseTiming: @unchecked Sendable {
     private let lock = NSLock()

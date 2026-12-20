@@ -410,7 +410,7 @@ struct MainWindow: View {
             if let path {
                 guard let worktree = appState.worktree(forPath: path), showLocalWorktree(worktree) else { return }
                 ensureVisibleSurfaces(for: path)
-                setWorktreeSurfacesVisible(true, worktreePath: path)
+                setWorktreeSurfacesVisible(!NSApp.isHidden, worktreePath: path)
             } else {
                 showLocalWorktree(nil)
             }
@@ -426,7 +426,7 @@ struct MainWindow: View {
                 deferEviction: true
             )
         }
-        .onChange(of: selectedWorktree?.visiblePaneSlots) { _, _ in
+        .onChange(of: selectedWorktree?.visibleTerminalSlots) { _, _ in
             guard let path = selectedLocalWorktreePath else { return }
             ensureVisibleSurfaces(for: path)
             setWorktreeSurfacesVisible(!NSApp.isHidden, worktreePath: path)
@@ -1165,7 +1165,7 @@ struct MainWindow: View {
             }
         }
 
-        setWorktreeSurfacesVisible(true, worktreePath: path)
+        setWorktreeSurfacesVisible(!NSApp.isHidden, worktreePath: path)
 
         // Route keyboard to the worktree's currently-focused pane (or the
         // first leaf if nothing was focused yet) so the user can start
@@ -1449,7 +1449,7 @@ struct MainWindow: View {
 
     private func ensureVisibleSurfaces(repoIdx: Int, wtIdx: Int) {
         let wt = appState.repos[repoIdx].worktrees[wtIdx]
-        let visibleSlots = wt.visiblePaneSlots
+        let visibleSlots = wt.visibleTerminalSlots
         let targetLeaves = wt.splitTree.allLeaves.filter { visibleSlots.contains($0) }
         let missingSurface = targetLeaves.contains {
             terminalManager.handle(for: $0) == nil && terminalManager.pendingSurfaceRestore(for: $0) == nil
@@ -1468,7 +1468,7 @@ struct MainWindow: View {
 
     private func setWorktreeSurfacesVisible(_ visible: Bool, worktreePath: String) {
         guard let wt = appState.worktree(forPath: worktreePath), wt.state == .running else { return }
-        let visibleSlots = wt.visiblePaneSlots
+        let visibleSlots = wt.visibleTerminalSlots
         for terminalID in wt.splitTree.allLeaves {
             terminalManager.setVisible(visible && visibleSlots.contains(terminalID), for: terminalID)
         }
@@ -1494,8 +1494,7 @@ struct MainWindow: View {
         terminalManager.promoteToFirstResponder(terminalID, when: shouldFocus, onFocused: onFocused)
     }
 
-    /// Dismiss after shared creation admission, then select the worktree
-    /// once its first agent session can attach.
+    /// Dismiss after admission and let prompted agents start in the background.
     private func addWorktree(
         repo: RepoEntry,
         worktreeName: String,
@@ -1521,6 +1520,7 @@ struct MainWindow: View {
         case .success(let status): accepted = status
         }
 
+        let shouldSelect = agent.shouldSelectAfterCreation
         Task { @MainActor in
             let result = await worktreeManagement.waitForCreation(accepted)
             switch result {
@@ -1536,10 +1536,9 @@ struct MainWindow: View {
                           repo.path, m)
                 }
             case .success(let outcome):
-                selectWorktree(outcome.worktreePath)
-                // Roster signal flows through the inbox: a
-                // team_member_joined row addressed to the main worktree is appended
-                // by TeamMembershipEvents on add, no live broadcast needed.
+                if shouldSelect {
+                    selectWorktree(outcome.worktreePath)
+                }
             }
         }
         return nil

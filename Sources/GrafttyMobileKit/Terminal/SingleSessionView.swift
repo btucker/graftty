@@ -320,6 +320,17 @@ struct SingleSessionView: View {
             terminalBackground
             SessionLayer { sessionView }
         }
+        // Keep the compact floating header strictly inside the top safe area
+        // (outside FullScreenChrome's ignoresSafeArea) so pills never ride up
+        // into the Dynamic Island or status bar.
+        .overlay(alignment: .top) {
+            if let workspace = compactWorkspace {
+                compactFloatingHeader(workspace)
+            }
+        }
+        // Observe input request height above both compactFloatingHeader and
+        // embeddedPaneBanner so terminalTopInset reserves room for the banner.
+        .onPreferenceChange(WorkspaceInputRequestHeightKey.self) { inputRequestHeight = $0 }
         // IPAD-2.26: explicit padding is the only keyboard avoidance. Without
         // this, SwiftUI also avoids the keyboard and the UIKit terminal
         // expands back into the keyboard safe area.
@@ -501,7 +512,7 @@ struct SingleSessionView: View {
         }
         let destination = SessionStep(host: step.host, worktreePath: step.worktreePath, sessionName: target,
             title: workspace.agents?.first { $0.presentationSessionName == target }?.name ?? workspace.layout?.title(for: target) ?? "Terminal",
-            worktreeProject: step.worktreeProject, continuesWorktreeVisit: true)
+            worktreeProject: step.worktreeProject, continuesWorktreeVisit: true, returnsToHome: step.returnsToHome)
         agentLaunchSelection.invalidate()
         if !navigationPath.isEmpty { navigationPath.removeLast() }
         navigationPath.append(destination)
@@ -718,11 +729,6 @@ struct SingleSessionView: View {
                         .padding(.trailing, 12)
                 }
             }
-            .overlay(alignment: .top) {
-                if let workspace = compactWorkspace {
-                    compactFloatingHeader(workspace)
-                }
-            }
             .overlay(alignment: .topTrailing) {
                 if let model = scrollbackMapModel, let timeline = agentScrollbackTimeline {
                     // CONTEXT-37: below the floating controls, which hold Worktree context.
@@ -761,7 +767,6 @@ struct SingleSessionView: View {
                     terminalChrome
                 }
             }
-            .onPreferenceChange(WorkspaceInputRequestHeightKey.self) { inputRequestHeight = $0 }
             .animation(.easeInOut(duration: 0.25), value: keyboardBottomInset)
             .animation(.easeInOut(duration: 0.15), value: keyboardAllowed)
             .onChange(of: decision.isPresented) { _, presented in
@@ -929,25 +934,23 @@ struct SingleSessionView: View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
                 TerminalFloatingControlGroup(compactGlyphs: true) {
-                    HStack(spacing: 0) {
-                        backButton
-                        CompactAgentBar(worktree: workspace, session: step.sessionName, host: step.host, theme: terminalTheme)
-                    }
+                    backButton
                 }
                 Spacer(minLength: 0)
-                if chatAgent != nil {
-                    TerminalFloatingControlGroup(compactGlyphs: true) {
-                        Button(showsChat ? "Show Terminal" : "Show Chat",
-                               systemImage: showsChat ? "apple.terminal" : "bubble.left.and.text.bubble.right") {
-                            setCompactShowsChat(!showsChat)
-                        }
-                        .labelStyle(.iconOnly)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                        .accessibilityIdentifier("workspace.chat.toggle")
-                    }
+                TerminalFloatingControlGroup(compactGlyphs: true) {
+                    CompactAgentBar(worktree: workspace, session: step.sessionName, host: step.host,
+                                    theme: terminalTheme, centered: true)
                 }
-                remoteOpenControls.fixedSize()
+                .allowsHitTesting(false)
+                .layoutPriority(-1)
+                Spacer(minLength: 0)
+                if coordinator == nil, chatAgent != nil {
+                    TerminalFloatingControlGroup(compactGlyphs: true) {
+                        compactChatToggleControl
+                    }
+                } else {
+                    remoteOpenControls.fixedSize()
+                }
             }
             WorkspaceInputRequest(context: worktreeContext, selectedSession: step.sessionName,
                                   reservesSpaceWhenDismissed: true, onSelect: { session in
@@ -971,7 +974,7 @@ struct SingleSessionView: View {
                 .accessibilityIdentifier("workspace.agent.askingChip")
             }
         }
-        .padding(.horizontal, 12).padding(.top, 12)
+        .padding(.horizontal, 12).padding(.top, 8)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { compactHeaderHeight = $0 }
         .foregroundStyle(terminalTheme.foreground)
         .environment(\.colorScheme, terminalTheme.isDark ? .dark : .light)
@@ -1510,6 +1513,19 @@ struct SingleSessionView: View {
     }
 
     @ViewBuilder
+    private var compactChatToggleControl: some View {
+        if compactWorkspace != nil, chatAgent != nil {
+            TerminalFloatingGlyphButton(
+                systemName: showsChat ? "apple.terminal" : "bubble.left.and.text.bubble.right",
+                accessibilityLabel: showsChat ? "Show Terminal" : "Show Chat"
+            ) {
+                setCompactShowsChat(!showsChat)
+            }
+            .accessibilityIdentifier("workspace.chat.toggle")
+        }
+    }
+
+    @ViewBuilder
     private var remoteOpenControls: some View {
         if !isTerminalSheet, let worktree = step.worktreePath, let coordinator {
             RemoteOpenButton(host: step.host, worktree: worktree, coordinator: coordinator,
@@ -1523,6 +1539,7 @@ struct SingleSessionView: View {
                 theme: terminalTheme,
                 showsWorktreeContext: !isEmbeddedPane,
                 showsPreviewLibrary: compactWorkspace != nil,
+                leadingControl: compactWorkspace != nil && chatAgent != nil ? AnyView(compactChatToggleControl) : nil,
                 exportControls: isEmbeddedPane ? paneControlsSink.map { sink in { sink(step.sessionName, $0) } } : nil,
                 isPaneOwner: { client?.isOwner == true },
                 canPresentAuthentication: { true },

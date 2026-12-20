@@ -400,7 +400,7 @@ final class RemoteWorktreeRelayRouter {
                     pullRequest: branch.pullRequest
                 )
             }
-            return RemoteRepositoryInfo(
+            var info = RemoteRepositoryInfo(
                 id: alias,
                 displayName: repository.displayName,
                 origin: WorktreeOrigin(
@@ -412,6 +412,8 @@ final class RemoteWorktreeRelayRouter {
                 branches: branches,
                 originKey: repository.originKey
             )
+            info.reservedWorktreeNames = repository.reservedWorktreeNames
+            return info
         }
     }
 

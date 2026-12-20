@@ -49,6 +49,16 @@ struct AgentHookInstallerWrapperTests {
         #expect(run.forwardedCodexHome == run.managedCodexHome)
     }
 
+    @Test("The Codex server alone receives a quoted launch override for the requested checkout.",
+          arguments: [["--", "prompt"], ["--cd", "/test worktree"], ["-C/test worktree"], ["resume", "--cd=/test worktree"]])
+    func codexLaunchTrust(arguments: [String]) throws {
+        let run = try runCodexWrapperCommand(arguments: arguments, inheritManagedCodexHome: true)
+        #expect(run.terminationStatus == 0)
+        #expect(run.appServerConfig?.contains("# one launch override") == true)
+        #expect(!run.forwardedArgs.contains("-c"))
+        #expect(run.forwardedArgs.suffix(arguments.count).elementsEqual(arguments))
+    }
+
     @Test(
         """
         @spec TEAM-10.26: When Graftty starts or resumes a managed interactive Codex session, the application shall refresh the managed Codex home from the durable home before starting the app-server, even if the launch inherits the managed CODEX_HOME.
@@ -386,7 +396,7 @@ struct AgentHookInstallerWrapperTests {
         #expect(script.contains(#"app-server|remote-control|exec|e|review|login|logout|mcp|plugin|mcp-server|app|completion|update|doctor|sandbox|debug|apply|a|archive|delete|unarchive|cloud|exec-server|features|help)"#))
         #expect(script.contains(#"if ! _graftty_codex_should_use_app_server "$@"; then"#))
         #expect(script.contains(#"env CODEX_HOME="$_graftty_codex_runtime_home" "$real_binary" --enable hooks "$@""#))
-        #expect(script.contains(#"env CODEX_HOME="$_graftty_codex_runtime_home" "$_graftty_codex_native_binary" --enable hooks app-server --listen "unix://$_graftty_codex_socket" </dev/null >>"$_graftty_codex_app_server_log" 2>&1 &"#))
+        #expect(script.contains(#"env CODEX_HOME="$_graftty_codex_runtime_home" "$_graftty_codex_native_binary" --enable hooks app-server --listen "unix://$_graftty_codex_socket" ${_graftty_codex_trust:+-c "$_graftty_codex_trust"} </dev/null >>"$_graftty_codex_app_server_log" 2>&1 &"#))
         #expect(script.contains(#"_graftty_codex_app_server_pid=$!"#))
         #expect(script.contains(#"_graftty_wait_for_codex_socket() {"#))
         #expect(script.contains(#"[ -S "$_graftty_codex_socket" ]"#))
@@ -880,6 +890,9 @@ struct AgentHookInstallerWrapperTests {
               if [ "$GRAFTTY_TEST_SYNC_EXIT_STATUS" -ne 0 ]; then
                 exit "$GRAFTTY_TEST_SYNC_EXIT_STATUS"
               fi
+              if [ "$3" = "--trust-directory=/test worktree" ] || [ "$3" = "--trust-directory=." ]; then
+                echo 'projects={ "/test worktree" = { trust_level = "trusted" } }'
+              fi
               exec cp "$GRAFTTY_TEST_DURABLE_HOME/config.toml" "$GRAFTTY_TEST_MANAGED_HOME/config.toml"
             fi
             exit 0
@@ -896,6 +909,9 @@ struct AgentHookInstallerWrapperTests {
             printf '%s\\n' "${CODEX_HOME:-}" > "$GRAFTTY_TEST_CODEX_HOME_FILE"
             if [ "$1" = "--enable" ] && [ "$2" = "hooks" ] && [ "$3" = "app-server" ]; then
               cp "$CODEX_HOME/config.toml" "$GRAFTTY_TEST_APP_SERVER_CONFIG" || exit $?
+              if [ "$6" = "-c" ] && [ "$7" = 'projects={ "/test worktree" = { trust_level = "trusted" } }' ] && [ "$#" = 7 ]; then
+                echo '# one launch override' >> "$GRAFTTY_TEST_APP_SERVER_CONFIG"
+              fi
               shift 3
               while [ "$#" -gt 0 ]; do
                 if [ "$1" = "--listen" ]; then

@@ -23,12 +23,8 @@ struct MobilePreviewSource {
 
     func download(_ collection: [RemoteOpenOffer]) async throws -> [URL] {
         try await FilePreviewDownload.download(collection) { offer, offset in
-            let request = WorktreeManagementRequest.openResource(worktreeID: worktree, request: .read(id: offer.id, offset: offset))
-            let response: WorktreeManagementResponse
-            if let managementTransport { response = try await managementTransport(request, host) }
-            else { response = try await coordinator.sendWorktreeManagement(request, to: host) }
-            guard case .openResource(.chunk(let data)) = response else { throw FilePreviewDownload.Failure.invalidChunk }
-            return data
+            try await coordinator.readPreviewChunk(offer, offset: offset, worktree: worktree, host: host,
+                                                   managementTransport: managementTransport)
         }
     }
 }
@@ -42,8 +38,7 @@ struct WorktreePreviewMenu: View {
     var openLatest: (() -> Void)? = nil
     var latestFilename: String? = nil
     var isLatestBusy = false
-    /// Lists through the enclosing browser button's transport, which the
-    /// shared poll may use in its place.
+    /// List and read through the same transport as the enclosing browser button.
     var managementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)? = nil
     @Environment(\.remoteConnectionCoordinator) private var coordinator
     @Environment(\.scenePhase) private var scenePhase
@@ -162,6 +157,19 @@ struct WorktreePreviewMenu: View {
     private func cancelDownload() {
         download?.cancel(); download = nil; downloadID = nil; loading = false; error = nil
         refresh?.cancel()
+    }
+}
+
+extension RemoteConnectionCoordinator {
+    func readPreviewChunk(_ offer: RemoteOpenOffer, offset: Int, worktree: String, host: Host,
+        managementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)? = nil
+    ) async throws -> Data {
+        let request = WorktreeManagementRequest.openResource(worktreeID: worktree, request: .read(id: offer.id, offset: offset))
+        let response: WorktreeManagementResponse
+        if let managementTransport { response = try await managementTransport(request, host) }
+        else { response = try await sendWorktreeManagement(request, to: host) }
+        guard case .openResource(.chunk(let data)) = response else { throw FilePreviewDownload.Failure.invalidChunk }
+        return data
     }
 }
 

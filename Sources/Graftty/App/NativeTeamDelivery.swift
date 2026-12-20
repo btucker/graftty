@@ -20,6 +20,7 @@ final class NativeTeamDelivery {
     private let codexAppServerDeliveryService: CodexAppServerDeliveryService
     private let claudePeerDeliveryService: ClaudePeerDeliveryService
     private let antigravityDeliveryService: AntigravityDeliveryService
+    private var antigravityAttentionMonitor: AntigravityAttentionMonitor?
 
     init(services: AppServices, terminalManager tm: TerminalManager, appState binding: Binding<AppState>) {
         let sleepCoordinator = tm.autoSleep.coordinator
@@ -121,10 +122,24 @@ final class NativeTeamDelivery {
         // agent processes can die at any time and Graftty might not be
         // frontmost when it happens.
         let lifecycleRouter = SocketRequestRouter(appState: binding, terminalManager: tm, services: services)
+        let antigravityAttention = AntigravityAttentionMonitor(onEvent: { event in
+            await MainActor.run {
+                ControlRequestCore.applyAntigravityAttentionEvent(event, platform: lifecycleRouter)
+            }
+        })
+        self.antigravityAttentionMonitor = antigravityAttention
+        let reconcileAntigravityAttention: @MainActor () async -> Void = {
+            let records = await OffMainIO.run { (try? presenceStorage.listAll()) ?? [] }
+            await antigravityAttention.reconcile(records: records)
+        }
+        services.refreshAntigravityAttention = {
+            Task { await reconcileAntigravityAttention() }
+        }
         let lifecycleTicker = PollingTicker(interval: .seconds(2), criticalBehavior: .reconcile, pauseWhenInactive: { false })
         self.lifecycleTicker = lifecycleTicker
         // Each pass can newly record providers that a host stop ended; restart those conversations.
         let reconcile: @MainActor () async -> Void = {
+            await reconcileAntigravityAttention()
             await WorktreeCheck.deliverDue(on: lifecycleRouter, records: presenceIndex.allRecords())
             await AgentControl.reconcileOutbox(platform: lifecycleRouter)
             await AgentControl.resumeHostStoppedConversations(platform: lifecycleRouter)
@@ -141,6 +156,7 @@ final class NativeTeamDelivery {
                 await TeamPresenceMonitor.sweep(storage: presenceStorage)
             }
             refreshDeliveryLiveness(records: records)
+            await antigravityAttention.reconcile(records: records)
             await retryDelivery(records: records)
         }
 
@@ -213,7 +229,10 @@ final class NativeTeamDelivery {
             }
             let records = presenceIndex.allRecords()
             refreshDeliveryLiveness(records: records)
-            Task { await retryDelivery(records: records) }
+            Task {
+                await antigravityAttention.reconcile(records: records)
+                await retryDelivery(records: records)
+            }
         }
     }
 

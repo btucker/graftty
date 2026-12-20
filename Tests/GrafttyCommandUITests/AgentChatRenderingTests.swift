@@ -170,7 +170,8 @@ struct AgentChatRenderingTests {
                 #expect(textPixels >= 8, "Reply text should use this theme's foreground")
                 let transcriptWidth = min(viewport.width - 40, 760)
                 let leading = viewport.midX - transcriptWidth / 2
-                #expect(abs(CGFloat(firstTextX) / scale - leading) < 8)
+                #expect(CGFloat(firstTextX) / scale >= leading - 4)
+                #expect(CGFloat(firstTextX) / scale <= leading + 28)
                 #expect(CGFloat(lastTextX) / scale < leading + transcriptWidth + 1)
                 let png = try #require(bitmap.representation(using: .png, properties: [:]))
                 try png.write(to: directory.appendingPathComponent("\(Int(width))-\(theme.isDark ? "dark" : "light").png"))
@@ -406,6 +407,50 @@ struct AgentChatRenderingTests {
                 #expect(abs(host.fittingSize.height - collapsed) < 1)
             }
         }
+    }
+
+    @Test("@spec AGENT-6.316: While Agent Chat renders Messages-style user and agent bubbles, the user bubble foreground shall maintain at least 4.5:1 contrast against its theme-derived fill across light and dark Ghostty themes, and expandable file diff cards shall reveal colored diff lines within the pane width.")
+    func userBubbleContrastAndExpandableDiffCard() async throws {
+        let themes: [GhosttyThemeColors] = [
+            .fallback,
+            .init(backgroundRGB: .init(r: 0.96, g: 0.95, b: 0.92), foregroundRGB: .init(r: 0.14, g: 0.15, b: 0.17),
+                  paletteBlueRGB: .init(r: 0.15, g: 0.45, b: 0.85)),
+            .init(backgroundRGB: .init(r: 0.16, g: 0.17, b: 0.20), foregroundRGB: .init(r: 0.92, g: 0.92, b: 0.92),
+                  paletteBlueRGB: .init(r: 0.51, g: 0.64, b: 0.75)),
+            .init(backgroundRGB: .init(r: 0.08, g: 0.10, b: 0.14), foregroundRGB: .init(r: 0.95, g: 0.95, b: 0.95),
+                  paletteBlueRGB: .init(r: 0.90, g: 0.92, b: 0.98)),
+        ]
+        for theme in themes {
+            let ratio = GhosttyThemeColors.contrastRatio(theme.chatUserBubbleForegroundRGB, theme.chatUserBubbleBackgroundRGB)
+            #expect(ratio >= 4.5, "User bubble contrast \(ratio) below 4.5 for \(theme.chatUserBubbleBackgroundRGB)")
+        }
+
+        let diffText = " func hello() {\n-    print(\"old\")\n+    print(\"new\")\n+    return\n }"
+        let summary = AgentChatPresentation.FileDiffSummary(
+            id: "diff-1", title: "Sources/Hello.swift",
+            diff: AgentChatDiff.parse(diffText), rawDiff: diffText
+        )
+        let host = NSHostingView(rootView: AgentChatDiffCard(summary: summary, theme: .fallback)
+            .padding(14).frame(width: 390).fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(GhosttyThemeColors.fallback.foreground)
+            .background(GhosttyThemeColors.fallback.background)
+            .environment(\.colorScheme, .dark).environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: .init(origin: .init(x: -10000, y: -10000), size: host.fittingSize),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(150))
+        host.layoutSubtreeIfNeeded()
+        let collapsed = host.fittingSize.height
+        try #require(accessibilityPress("agent.chat.diff.diff-1", in: host))
+        try await Task.sleep(for: .milliseconds(150))
+        window.setContentSize(host.fittingSize)
+        host.layoutSubtreeIfNeeded()
+        #expect(host.fittingSize.height > collapsed + 30)
+        #expect(host.fittingSize.width <= 390)
+        #expect(accessibilityContainsText("+    print(\"new\")", in: host))
     }
 
     private static var snapshot: AgentChatSnapshot {

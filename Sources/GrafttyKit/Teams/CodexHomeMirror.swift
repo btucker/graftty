@@ -21,6 +21,7 @@ public struct CodexHomeMirror: Sendable {
         ".graftty-mirror-version",
         ".graftty-mirror.lock",
         ".graftty-model-defaults.json",
+        ".graftty-durable-projects.json",
     ]
     private static let runtimeDirectoryNames: Set<String> = [
         "app-server-control",
@@ -175,11 +176,26 @@ public struct CodexHomeMirror: Sendable {
             durableDefaults: durableDefaults,
             previousDefaults: previousDefaults
         )
-        let snapshot = Self.preservingHookState(from: managedData, in: selected)
+        let hooks = Self.preservingHookState(from: managedData, in: selected)
+        let projectsFile = mirrorDirectory.appendingPathComponent(".graftty-durable-projects.json")
+        let previousProjects = try readDataIfPresent(at: projectsFile).flatMap {
+            try? JSONDecoder().decode([Data: ProjectTrust.Level].self, from: $0)
+        }
+        let durable = String(data: hooks, encoding: .utf8).flatMap(ProjectTrust.init)
+        let snapshot = try Self.preservingProjectTrust(
+            from: managedData, in: hooks, previous: previousProjects, durable: durable
+        )
+        // Never pair a new snapshot with a stale baseline after an interrupted write.
+        if previousProjects != durable?.levels, entryExists(at: projectsFile) {
+            try removeNonDirectoryEntry(at: projectsFile)
+        }
         if (try? fm.destinationOfSymbolicLink(atPath: destination.path)) != nil {
             try fm.removeItem(at: destination)
         }
         try snapshot.write(to: destination, options: .atomic)
+        if let durable, previousProjects != durable.levels {
+            try JSONEncoder().encode(durable.levels).write(to: projectsFile, options: .atomic)
+        }
         try JSONEncoder().encode(durableDefaults).write(to: defaultsFile, options: .atomic)
     }
 
@@ -226,8 +242,13 @@ public struct CodexHomeMirror: Sendable {
     }
 
     private static func tomlAssignmentEqualsOffset(in bytes: [UInt8]) -> Int? {
+        tomlDelimiter(61, in: bytes)
+    }
+
+    private static func tomlDelimiter(_ delimiter: UInt8, in bytes: [UInt8], from start: Int = 0) -> Int? {
         var quote: UInt8?
-        for index in bytes.indices {
+        var depth = 0
+        for index in start..<bytes.count {
             if let activeQuote = quote {
                 if bytes[index] == activeQuote,
                    activeQuote == literalQuote || !isEscaped(bytes, at: index) {
@@ -235,8 +256,12 @@ public struct CodexHomeMirror: Sendable {
                 }
             } else if bytes[index] == basicQuote || bytes[index] == literalQuote {
                 quote = bytes[index]
-            } else if bytes[index] == 61 {
+            } else if bytes[index] == delimiter, depth == 0 {
                 return index
+            } else if bytes[index] == 123 || bytes[index] == 91 {
+                depth += 1
+            } else if bytes[index] == 125 || bytes[index] == 93 {
+                depth -= 1
             } else if bytes[index] == commentMarker {
                 return nil
             }
@@ -431,7 +456,7 @@ public struct CodexHomeMirror: Sendable {
     /// Codex saves `/hooks` decisions in its active config. Keep those exact
     /// hashes and disabled switches in the managed home across refreshes;
     /// Codex still decides whether each hash matches the current definition.
-    /// Settings other than the retained model choice refresh from durable settings.
+    /// Project trust and model choice are reconciled separately.
     private static func preservingHookState(from managedData: Data, in durableData: Data) -> Data {
         guard let managed = String(data: managedData, encoding: .utf8),
               let durable = String(data: durableData, encoding: .utf8) else { return durableData }
@@ -1231,4 +1256,133 @@ public struct CodexHomeMirror: Sendable {
         return ["marketplaces", "plugins", "mcp_servers"].contains(namespace)
     }
 
+}
+
+extension CodexHomeMirror {
+    /// The socket TUI can look up only the requested folder. Give this server
+    /// an exact key without persisting inherited trust in either Codex home.
+    public func worktreeTrustOverride(at path: String) throws -> String? {
+        guard let cwd = CanonicalPath.canonicalizeExisting(path),
+              let repo = GitdirResolver.verifiedMainCheckout(for: cwd) else { return nil }
+        let config = try String(contentsOf: mirrorDirectory.appendingPathComponent("config.toml"), encoding: .utf8)
+        guard let projects = ProjectTrust(config),
+              projects.levels[Data(repo.utf8)] == .trusted,
+              projects.levels[Data(cwd.utf8)] == nil else { return nil }
+        return "projects={ \(try Self.quotedPath(cwd)) = { trust_level = \"trusted\" } }"
+    }
+
+    private static func quotedPath(_ path: String) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        return String(decoding: try encoder.encode(path), as: UTF8.self)
+    }
+
+    /// Match filesystem bytes, including on Linux where canonically equivalent
+    /// Unicode spellings can refer to different directories.
+    private struct ProjectTrust {
+        enum Level: String, Codable {
+            case trusted, untrusted, unspecified
+        }
+
+        var levels: [Data: Level] = [:]
+        var assignmentLines: [Data: Int] = [:]
+        var canAppend = true
+
+        init?(_ config: String) {
+            var table: [String] = []
+            for (index, line) in scanningTOMLLines(in: config).enumerated() where line.isStructural {
+                if let name = tomlTableName(in: line.text) {
+                    table = name
+                    if name.first == "projects", name.count >= 2 {
+                        let path = Data(name[1].utf8)
+                        if levels[path] == nil { levels[path] = .unspecified }
+                    }
+                    continue
+                }
+                guard let (key, rhs) = tomlAssignment(in: line.text) else { continue }
+                let full = table + key
+                guard full.first == "projects" else { continue }
+                let value = tomlContentBeforeComment(in: rhs).trimmingCharacters(in: .whitespacesAndNewlines)
+                if full.count == 1 {
+                    canAppend = false
+                    for (key, project) in Self.inlineFields(value) where key.count == 1 {
+                        recordInlineProject(project, path: Data(key[0].utf8))
+                    }
+                    continue
+                }
+                let path = Data(full[1].utf8)
+                if full.count == 2 {
+                    recordInlineProject(value, path: path)
+                    continue
+                }
+                if levels[path] == nil { levels[path] = .unspecified }
+                guard full.count == 3, full[2] == "trust_level" else { continue }
+                guard let level = decodeTOMLStringValue(value).flatMap(Level.init(rawValue:)) else { return nil }
+                levels[path] = level
+                assignmentLines[path] = index
+            }
+        }
+
+        // Codex writes ordinary tables. For hand-written inline tables,
+        // recognize denials but never infer an approval from a partial parse.
+        private mutating func recordInlineProject(_ value: String, path: Data) {
+            let denied = Self.inlineFields(value).contains { key, raw in
+                key == ["trust_level"] && decodeTOMLStringValue(raw) == "untrusted"
+            }
+            levels[path] = denied ? .untrusted : .unspecified
+        }
+
+        private static func inlineFields(_ value: String) -> [([String], String)] {
+            guard value.first == "{", value.last == "}" else { return [] }
+            var fields: [([String], String)] = []
+            let bytes = Array(value.utf8.dropFirst().dropLast())
+            var start = 0
+            while start < bytes.count {
+                let end = tomlDelimiter(44, in: bytes, from: start) ?? bytes.count
+                let field = String(decoding: bytes[start..<end], as: UTF8.self)
+                if let (key, raw) = tomlAssignment(in: field) {
+                    fields.append((key, raw.trimmingCharacters(in: .whitespaces)))
+                }
+                start = end + 1
+            }
+            return fields
+        }
+    }
+
+    /// A project copied from the previous durable snapshot may since have
+    /// been revoked. Without a baseline (upgrade or interrupted write), keep
+    /// only denials. An explicit change to the durable decision wins.
+    private static func preservingProjectTrust(
+        from managed: Data, in snapshot: Data, previous: [Data: ProjectTrust.Level]?, durable: ProjectTrust?
+    ) throws -> Data {
+        guard let durable, durable.canAppend,
+              let local = String(data: managed, encoding: .utf8).flatMap(ProjectTrust.init)
+        else { return snapshot }
+        var lines: [String]?
+        var additions: [String] = []
+        for (path, level) in local.levels where level != .unspecified {
+            let current = durable.levels[path]
+            if let previous {
+                guard previous[path] == current else { continue }
+            } else if level != .untrusted {
+                continue
+            }
+            if current == nil {
+                let key = try quotedPath(String(decoding: path, as: UTF8.self))
+                additions.append("[projects.\(key)]\ntrust_level = \"\(level.rawValue)\"\n")
+            } else if level == .untrusted, current == .trusted, let index = durable.assignmentLines[path] {
+                if lines == nil { lines = splitTOMLLines(in: String(decoding: snapshot, as: UTF8.self)) }
+                guard let line = lines?[index],
+                      let offset = tomlAssignmentEqualsOffset(in: Array(line.utf8)) else { continue }
+                let prefix = String(decoding: line.utf8.prefix(offset + 1), as: UTF8.self)
+                lines?[index] = prefix + " \"untrusted\""
+            }
+        }
+        var result = lines.map { Data(joinTOMLLines($0).utf8) } ?? snapshot
+        for addition in additions.sorted() {
+            if !result.isEmpty { result.append(10) }
+            result.append(contentsOf: addition.utf8)
+        }
+        return result
+    }
 }
