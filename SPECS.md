@@ -1306,6 +1306,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.51** When both worktree name and task description are blank, the application shall choose a short two-word local name without waiting for Apple Intelligence and avoid known collisions.
 
+**GIT-5.52** When the user opens Add Worktree on Mac or mobile, the application shall place the Agent prompt composer above a collapsed Worktree options row summarizing the host, worktree name, and branch, auto-focus the prompt when launching an agent, and auto-expand the options row whenever Shell only is selected, a host or project needs attention, a repository load fails, or the default branch is behind.
+
 ### GIT-6.x — Auto-tracking Pinned Agents
 
 **GIT-6.1** When the user enables auto-tracking on a pinned agent or main checkout, the application shall persist the opt-in across relaunches and default older worktrees to disabled.
@@ -3341,6 +3343,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-13.51** While iPhone Home displays a project card, the application shall show exactly one disclosure chevron in its header.
 
 **IOS-13.52** When the user taps a named attachment on an iPhone Home decision, the application shall open that preview directly, leave the question pending on dismissal, and open the decision separately when the question is tapped.
+
+**IOS-13.53** When the user touches and holds a linked worktree row or pinned tile on mobile, the application shall offer Pin Worktree for an unpinned worktree on disk or Unpin Worktree for a pinned one, unless creation or deletion is in progress.
 
 ## IPAD — iPad Layout
 

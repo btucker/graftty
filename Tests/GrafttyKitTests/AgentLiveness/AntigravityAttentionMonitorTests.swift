@@ -34,6 +34,19 @@ struct AntigravityAttentionMonitorTests {
         return try JSONSerialization.data(withJSONObject: ["update": update])
     }
 
+    @Test func streamVerifiesServerAfterTemporaryClientGoesOutOfScope() async {
+        #if os(Linux)
+        guard AntigravityAgentClient.permitsDirectLoopback(environment: ProcessInfo.processInfo.environment) else { return }
+        #endif
+        // As in the monitor's factory, only the stream escapes. An invalid PID
+        // must reach ownership verification without connecting to a real server.
+        let stream = AntigravityHTTPRPC(port: 9123, token: "test", pid: -1, processStart: 0)
+            .stream("StreamAgentStateUpdates", Data("{}".utf8))
+        await #expect(throws: AgentChatHostError.missingCredential) {
+            for try await _ in stream {}
+        }
+    }
+
     @Test func replaysRecordedPermissionFixture() throws {
         var state = AntigravityAttentionState()
         var transitions: [(Int, AntigravityAttentionTransition)] = []
@@ -100,7 +113,8 @@ struct AntigravityAttentionMonitorTests {
         #expect(state.apply(try Self.frame(status: "CASCADE_RUN_STATUS_IDLE")) == nil)
     }
 
-    @Test @MainActor func monitorRaisesAndClearsAttentionAndLivenessOnPlatform() async throws {
+    @Test(arguments: [AgentHookAttentionReason.permission, .question])
+    @MainActor func monitorRaisesAndClearsAttentionAndLivenessOnPlatform(reason: AgentHookAttentionReason) async throws {
         let worktreePath = "/repo/wt"
         let conversationID = UUID().uuidString
         let paneSessionID = PaneSessionID()
@@ -166,55 +180,59 @@ struct AntigravityAttentionMonitorTests {
             transport: .antigravity(port: 9999, conversationID: UUID().uuidString, tokenPath: "/tmp/9999.token")
         )
         await monitor.reconcile(records: [subagent, unverified, validRecord])
-        await streamHolder.waitUntilOpen()
+        try await streamHolder.waitUntilOpen()
 
-        // Step enters WAITING with permission request.
+        let interaction: [String: Any] = reason == .question
+            ? ["askQuestion": ["questions": [["question": "Where?"]]]]
+            : ["permission": ["actionDescription": "Run command"]]
         streamHolder.yield(try Self.frame(steps: [(12, [
             "status": "CORTEX_STEP_STATUS_WAITING",
-            "requestedInteraction": ["permission": ["actionDescription": "Run command"]],
+            "requestedInteraction": interaction,
         ])]))
-        await received.wait(count: 1)
+        try await received.wait(count: 1)
 
         #expect(platform.liveness.livenessBySession[paneSessionName] == .idle)
+        let expectedText = reason == .question ? "Antigravity has a question" : "Antigravity needs permission"
         let attention = platform.state.worktree(forPath: worktreePath)?.paneAttention[slot]
         #expect(attention?.source == .agentStop)
-        #expect(attention?.text == "Antigravity needs permission")
+        #expect(attention?.text == expectedText)
         #expect(attention?.providerSessionKey == "antigravity:session:\(conversationID)")
         #expect(platform.state.worktree(forPath: worktreePath)?.agents.first?.status == .waiting)
         #expect(platform.notifications.count == 1)
-        #expect(platform.notifications.first?.title == "Antigravity needs permission")
+        #expect(platform.notifications.first?.title == expectedText)
 
         // Verify the WorktreePanes projection shared by Mac and GrafttyMobile exposes needs-input attention.
         let repo = try #require(platform.state.repos.first)
         let wt = try #require(repo.worktrees.first)
         let projected = WorktreePanes(entry: wt, repo: repo, inputs: WorktreeRowInputs(
             origin: nil, projectID: repo.path, displayName: wt.displayBranch,
-            liveness: platform.liveness.livenessBySession
+            liveness: platform.liveness.livenessBySession, offersChat: true
         ))
         let leaf = projected.layout?.leaves.first { $0.sessionName == paneSessionName }
         #expect(leaf?.isBusy == false)
         #expect(leaf?.attentionSource == .agentStop)
-        #expect(leaf?.attentionText == "Antigravity needs permission")
+        #expect(leaf?.attentionText == expectedText)
         #expect(projected.agents?.first?.status == "waiting")
+        #expect(projected.chatAgent(session: paneSessionName)?.chatConversationID == conversationID)
 
-        // User approves -> step leaves WAITING and returns to RUNNING.
+        // Answering the prompt resumes the agent.
         streamHolder.yield(try Self.frame(steps: [(12, ["status": "CORTEX_STEP_STATUS_RUNNING"])]))
-        await received.wait(count: 2)
+        try await received.wait(count: 2)
 
         #expect(platform.liveness.livenessBySession[paneSessionName] == .busy)
         #expect(platform.state.worktree(forPath: worktreePath)?.paneAttention[slot] == nil)
         #expect(platform.state.worktree(forPath: worktreePath)?.agents.first?.status == .running)
 
-        // Another permission prompt appears, then the presence record disappears (conversation switched/closed).
+        // A permission prompt appears, then the presence record disappears (conversation switched/closed).
         streamHolder.yield(try Self.frame(steps: [(14, [
             "status": "CORTEX_STEP_STATUS_WAITING",
             "requestedInteraction": ["runCommand": ["commandLine": "git push"]],
         ])]))
-        await received.wait(count: 3)
+        try await received.wait(count: 3)
         #expect(platform.state.worktree(forPath: worktreePath)?.paneAttention[slot]?.text == "Antigravity needs permission")
 
         await monitor.reconcile(records: [])
-        await received.wait(count: 4)
+        try await received.wait(count: 4)
         #expect(platform.state.worktree(forPath: worktreePath)?.paneAttention[slot] == nil)
         #expect(platform.liveness.livenessBySession[paneSessionName] == .idle)
         #expect(platform.state.worktree(forPath: worktreePath)?.agents.first?.status == .running)
@@ -243,14 +261,14 @@ struct AntigravityAttentionMonitorTests {
         defer { Task { await monitor.stopAll() } }
 
         await monitor.reconcile(records: [record])
-        await streamHolder.waitUntilOpen(count: 1)
+        try await streamHolder.waitUntilOpen(count: 1)
 
         // Waiting permission raises attention, then stream drops transiently.
         streamHolder.yield(try Self.frame(steps: [(12, [
             "status": "CORTEX_STEP_STATUS_WAITING",
             "requestedInteraction": ["permission": ["actionDescription": "Run"]],
         ])]))
-        await received.wait(count: 1)
+        try await received.wait(count: 1)
         #expect(await MainActor.run { received.events.last?.transition } == .needsAttention(.permission))
 
         streamHolder.finish()
@@ -261,9 +279,9 @@ struct AntigravityAttentionMonitorTests {
         // Advance clock past reconnect cooldown; reconnect sees step already settled.
         clock.advance(by: .seconds(5))
         await monitor.reconcile(records: [record])
-        await streamHolder.waitUntilOpen(count: 2)
+        try await streamHolder.waitUntilOpen(count: 2)
         streamHolder.yield(try Self.frame(steps: [(12, ["status": "CORTEX_STEP_STATUS_DONE"])]))
-        await received.wait(count: 2)
+        try await received.wait(count: 2)
         #expect(await MainActor.run { received.events.last?.transition } == .cleared(isRunning: true))
 
         // Wait again, disconnect, then remove record before reconnect -> clears attention.
@@ -271,11 +289,11 @@ struct AntigravityAttentionMonitorTests {
             "status": "CORTEX_STEP_STATUS_WAITING",
             "requestedInteraction": ["permission": ["actionDescription": "Run again"]],
         ])]))
-        await received.wait(count: 3)
+        try await received.wait(count: 3)
         streamHolder.finish()
         try await Task.sleep(for: .milliseconds(30))
         await monitor.reconcile(records: [])
-        await received.wait(count: 4)
+        try await received.wait(count: 4)
         #expect(await MainActor.run { received.events.last?.transition } == .cleared(isRunning: false))
     }
 }
@@ -291,32 +309,22 @@ private final class StreamBox: @unchecked Sendable {
     private let lock = NSLock()
     private var openCount = 0
     private var continuation: AsyncThrowingStream<Data, Error>.Continuation?
-    private var openWaiters: [(Int, CheckedContinuation<Void, Never>)] = []
 
     func makeStream() -> AsyncThrowingStream<Data, Error> {
         AsyncThrowingStream { continuation in
-            let waiters: [CheckedContinuation<Void, Never>] = lock.withLock {
+            lock.withLock {
                 self.openCount += 1
                 self.continuation = continuation
-                let ready = openWaiters.filter { openCount >= $0.0 }
-                openWaiters.removeAll { openCount >= $0.0 }
-                return ready.map(\.1)
             }
-            waiters.forEach { $0.resume() }
         }
     }
 
-    func waitUntilOpen(count: Int = 1) async {
-        let alreadyOpen = lock.withLock { openCount >= count }
-        if alreadyOpen { return }
-        await withCheckedContinuation { waiter in
-            let immediate = lock.withLock { () -> Bool in
-                if openCount >= count { return true }
-                openWaiters.append((count, waiter))
-                return false
-            }
-            if immediate { waiter.resume() }
+    func waitUntilOpen(count: Int = 1) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while lock.withLock({ openCount < count }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
         }
+        try #require(lock.withLock { openCount } >= count)
     }
 
     func yield(_ data: Data) {
@@ -335,20 +343,17 @@ private final class StreamBox: @unchecked Sendable {
 @MainActor
 private final class EventRecorder {
     private(set) var events: [AntigravityAttentionEvent] = []
-    private var waiters: [(Int, CheckedContinuation<Void, Never>)] = []
 
     func append(_ event: AntigravityAttentionEvent) {
         events.append(event)
-        let ready = waiters.filter { events.count >= $0.0 }
-        waiters.removeAll { events.count >= $0.0 }
-        ready.forEach { $0.1.resume() }
     }
 
-    func wait(count: Int) async {
-        if events.count >= count { return }
-        await withCheckedContinuation { waiter in
-            waiters.append((count, waiter))
+    func wait(count: Int) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while events.count < count, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
         }
+        try #require(events.count >= count)
     }
 }
 

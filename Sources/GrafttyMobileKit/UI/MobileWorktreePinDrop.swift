@@ -8,11 +8,14 @@ public enum MobileWorktreePinDrop {
         public let request: WorktreeManagementRequest
     }
 
+    static func canChangePin(_ worktree: WorktreePanes) -> Bool {
+        guard !worktree.isMainCheckout, !worktree.state.isInFlight else { return false }
+        return worktree.sidebar?.isPinned == true || worktree.state.hasOnDiskWorktree
+    }
+
     /// Whether a worktree row or pinned tile can start a drag on mobile.
     public static func canDrag(_ row: MergedWorktreeRow, searching: Bool) -> Bool {
-        guard !searching, !row.row.isMainCheckout, !row.row.state.isInFlight else { return false }
-        let isPinned = row.row.sidebar?.isPinned == true
-        return isPinned || row.row.state.hasOnDiskWorktree
+        !searching && canChangePin(row.row)
     }
 
     /// Plans a drop onto the pinned shelf (`targetID == nil`) or onto a pinned

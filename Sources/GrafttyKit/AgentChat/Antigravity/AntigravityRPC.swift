@@ -67,11 +67,9 @@ final class AntigravityHTTPRPC: AntigravityRPC {
         }
         return AsyncThrowingStream { continuation in
             let delegate = ConnectStreamDelegate(continuation: continuation)
-            let startTask = Task.detached(priority: .utility) { [weak self] in
-                guard let self else {
-                    delegate.finish(throwing: CancellationError())
-                    return
-                }
+            // The attention monitor returns only the stream. Keep its temporary
+            // client alive through verification, then the delegate owns the session.
+            let startTask = Task.detached(priority: .utility) {
                 do {
                     try self.verifyServer()
                     guard !Task.isCancelled else {
