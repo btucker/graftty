@@ -70,16 +70,17 @@ public final class AddWorktreeFormController {
     func submission(
         repositoryName: String,
         branchEntries: [BranchPickerEntry] = [],
+        reservedWorktreeNames: [String] = [],
         generate: @escaping WorktreeNameSuggestion.Generator = WorktreeNameSuggestion.onDevice
     ) async throws -> (worktree: String, branch: BranchSelection, agent: WorktreeAgentConfiguration)? {
         guard let selection = selectedSelection else { return nil }
-        let configuration = agent
+        var configuration = agent
         let existing: Bool
         switch selection {
         case .createNew: existing = false
         case .useExisting: existing = true
         }
-        var reservedNames = Set(branchEntries.map(\.name))
+        var reservedNames = Set(branchEntries.map(\.name)).union(reservedWorktreeNames)
         for entry in branchEntries {
             if let path = entry.mountedWorktreePath {
                 reservedNames.insert(URL(fileURLWithPath: path).lastPathComponent)
@@ -90,6 +91,7 @@ public final class AddWorktreeFormController {
             repositoryName: repositoryName, taskDescription: configuration.taskDescription,
             reservedNames: reservedNames, generate: generate
         )
+        configuration.automaticWorktreeName = names.automatic
         let branch: BranchSelection
         switch selection {
         case .createNew: branch = .createNew(name: names.branch)

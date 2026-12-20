@@ -76,6 +76,7 @@ public enum CLIWorktreeCreationRequestHandler {
     public static func begin(
         _ request: CreateWorktreeRequest,
         creationOrigin: WorktreeHistory.Origin? = nil,
+        automaticWorktreeName: Bool = false,
         promptImages: [Data] = [],
         promptFiles: [WorktreePromptFile] = [],
         platform: any CLIWorktreeCreationPlatform
@@ -204,6 +205,9 @@ public enum CLIWorktreeCreationRequestHandler {
 
         if let index = platform.state.indices(forWorktreePath: worktreePath) {
             platform.state.repos[index.repo].worktrees[index.worktree].creationProgress?.operationID = operationID
+            if automaticWorktreeName {
+                platform.state.repos[index.repo].worktrees[index.worktree].awaitingAgentName = true
+            }
             if let agent = request.managedAgent {
                 // Move the pre-ref-resolution reservation into its destination.
                 for ri in platform.state.repos.indices {

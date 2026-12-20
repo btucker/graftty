@@ -16,6 +16,8 @@ struct AddWorktreeSheet: View {
     let repoDisplayName: String
     let initialWorktreeName: String
     let branchEntries: [BranchPickerEntry]
+    let reservedWorktreeNames: [String]
+    let namingRepository: String
     let defaultBranchStatus: WebServer.RepoInfo.DefaultBranchStatus?
     let onPullDefaultBranch: () async -> String?
     let onSubmit: (String, BranchSelection, WorktreeAgentConfiguration) async -> String?
@@ -42,6 +44,8 @@ struct AddWorktreeSheet: View {
         repoDisplayName: String,
         initialWorktreeName: String = "",
         branchEntries: [BranchPickerEntry] = [],
+        reservedWorktreeNames: [String] = [],
+        namingRepository: String? = nil,
         defaultBranchStatus: WebServer.RepoInfo.DefaultBranchStatus? = nil,
         onPullDefaultBranch: @escaping () async -> String? = { nil },
         onSubmit: @escaping (String, BranchSelection, WorktreeAgentConfiguration) async -> String?,
@@ -52,6 +56,8 @@ struct AddWorktreeSheet: View {
         self.repoDisplayName = repoDisplayName
         self.initialWorktreeName = initialWorktreeName
         self.branchEntries = branchEntries
+        self.reservedWorktreeNames = reservedWorktreeNames
+        self.namingRepository = namingRepository ?? repoDisplayName
         self.defaultBranchStatus = defaultBranchStatus
         self.onPullDefaultBranch = onPullDefaultBranch
         self.onSubmit = onSubmit
@@ -309,7 +315,7 @@ struct AddWorktreeSheet: View {
             defer { isSubmitting = false }
             do {
                 guard let submission = try await controller.submission(
-                    repositoryName: repoDisplayName, branchEntries: branchEntries
+                    repositoryName: namingRepository, branchEntries: branchEntries, reservedWorktreeNames: reservedWorktreeNames
                 ) else { return }
                 try Task.checkCancellation()
                 if let source = hostContext?.runnerConfigurationSource {

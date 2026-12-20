@@ -1664,6 +1664,7 @@ struct SidebarView: View {
                 repoDisplayName: repo.displayName,
                 initialWorktreeName: request.prefill,
                 branchEntries: currentBranchEntries(forRepo: repo),
+                reservedWorktreeNames: repo.reservedWorktreeNames,
                 defaultBranchStatus: defaultBranchStatus(for: repo, stats: statsStore.stats[repo.path]),
                 onPullDefaultBranch: { await pullDefaultBranch(for: repo) },
                 onSubmit: { worktreeName, branch, agent in
@@ -1687,6 +1688,8 @@ struct SidebarView: View {
                                       lastCommitDate: $0.lastCommitDate, mountedWorktreePath: $0.mountedWorktreeID,
                                       pr: $0.pullRequest.map { .init(number: $0.number, title: $0.title) })
                 },
+                reservedWorktreeNames: repository.reservedWorktreeNames ?? [],
+                namingRepository: repository.displayName,
                 defaultBranchStatus: repository.defaultBranchStatus.map {
                     .init(branchName: $0.branchName, remoteRef: $0.remoteRef, behindCount: $0.behindCount)
                 },

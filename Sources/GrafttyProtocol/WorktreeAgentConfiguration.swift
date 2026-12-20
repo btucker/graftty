@@ -25,6 +25,8 @@ public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
     public static let maximumPromptImageBytes = 5 * 1024 * 1024 / 2
 
     public var launchAgent = true
+    /// Only the blank-name UI flow opts in to an agent display name with the first drawing.
+    public var automaticWorktreeName = false
     /// nil selects the owning host's configured default when launching an agent.
     public var provider: String?
     public var taskDescription: String
@@ -74,6 +76,7 @@ public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         launchAgent = try c.decodeIfPresent(Bool.self, forKey: .launchAgent) ?? true
+        automaticWorktreeName = try c.decodeIfPresent(Bool.self, forKey: .automaticWorktreeName) ?? false
         provider = try c.decodeIfPresent(String.self, forKey: .provider)
         taskDescription = try c.decodeIfPresent(String.self, forKey: .taskDescription) ?? ""
         promptImages = try c.decodeIfPresent([Data].self, forKey: .promptImages) ?? []
@@ -83,11 +86,12 @@ public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         if !launchAgent { try c.encode(false, forKey: .launchAgent) }
+        if automaticWorktreeName { try c.encode(true, forKey: .automaticWorktreeName) }
         try c.encodeIfPresent(provider, forKey: .provider)
         try c.encode(taskDescription, forKey: .taskDescription)
         if !promptImages.isEmpty { try c.encode(promptImages, forKey: .promptImages) }
         if !promptFiles.isEmpty { try c.encode(promptFiles, forKey: .promptFiles) }
     }
 
-    private enum CodingKeys: String, CodingKey { case launchAgent, provider, taskDescription, promptImages, promptFiles }
+    private enum CodingKeys: String, CodingKey { case launchAgent, automaticWorktreeName, provider, taskDescription, promptImages, promptFiles }
 }

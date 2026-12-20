@@ -68,7 +68,14 @@ struct ContextUpdateCLITests {
         let revised = try ContextUpdate.decodeUpdate(Data(
             #"{"revisions":[{"kind":"revise","subject":"Mac drops","now":"Route through the upload channel","was":"Leave as they are"}]}"#.utf8))
         #expect(revised.contextUpdate?.revisions?.first?.was == "Leave as they are")
-        for json in [#"{}"#, #"{"now":{"summary":"Done."},"typo":true}"#,
+        let named = try ContextUpdate.decodeUpdate(Data(
+            #"{"icon":"<svg viewBox='0 0 96 64'><circle cx='48' cy='32' r='8' fill='ink'/></svg>","worktreeName":"parser-cache"}"#.utf8))
+        #expect(named.contextUpdate?.worktreeName == "parser-cache")
+        let oversized = try JSONEncoder().encode(["icon": try #require(named.icon), "worktreeName": String(repeating: "a", count: 140_000)])
+        let cleaned = try ContextUpdate.decodeUpdate(oversized)
+        #expect(cleaned.icon == named.icon)
+        #expect(cleaned.contextUpdate?.worktreeName == nil)
+        for json in [#"{}"#, #"{"worktreeName":"parser-cache"}"#, #"{"now":{"summary":"Done."},"typo":true}"#,
                      #"{"unchanged":true,"attention":{"kind":"ask","question":"Ship?"}}"#,
                      #"{"attention":{"kind":"ask","question":"Ship?","illustration":{"description":"Unsafe","svg":"<svg viewBox='0 0 96 64'><script>x()</script></svg>"}}}"#,
                      #"{"icon":"<svg viewBox='0 0 96 64'><script>x()</script></svg>"}"#] {

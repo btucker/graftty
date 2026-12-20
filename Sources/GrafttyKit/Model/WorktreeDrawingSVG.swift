@@ -29,7 +29,7 @@ public struct WorktreeDrawing: Codable, Sendable, Equatable {
     public var canvas: WorktreeDrawingSVG.Canvas { WorktreeDrawingSVG.canvas(of: svg) ?? .square }
 
     public enum Redraw: Sendable {
-        case widen, varyComposition, first
+        case widen, varyComposition, first, firstWithName
     }
 
     /// @spec AGENT-3.51
@@ -39,7 +39,9 @@ public struct WorktreeDrawing: Codable, Sendable, Equatable {
     public static func turnStartRequest(forWorktreePath path: String, in repos: [RepoEntry]) -> Redraw? {
         guard let repo = repos.first(where: { $0.path != path && $0.worktrees.contains { $0.path == path } }),
               let worktree = repo.worktrees.first(where: { $0.path == path }) else { return nil }
-        guard let drawing = worktree.drawing else { return .first }
+        guard let drawing = worktree.drawing else {
+            return worktree.awaitingAgentName == true && worktree.customName == nil ? .firstWithName : .first
+        }
         return drawing.redraw
     }
 

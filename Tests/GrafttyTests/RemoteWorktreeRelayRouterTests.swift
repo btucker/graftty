@@ -579,7 +579,7 @@ struct RemoteWorktreeRelayRouterTests {
                 remoteMacs: [remote]
             ).first
         )
-        let repository = RemoteRepositoryInfo(
+        var repository = RemoteRepositoryInfo(
             id: "/repos/one",
             displayName: "one",
             origin: nil,
@@ -595,6 +595,7 @@ struct RemoteWorktreeRelayRouterTests {
                 ),
             ]
         )
+        repository.reservedWorktreeNames = ["feature", "parser-cache"]
         let promotedRepository = try #require(
             router.promotedRepositories(
                 [repository],
@@ -602,6 +603,7 @@ struct RemoteWorktreeRelayRouterTests {
             ).first
         )
 
+        #expect(promotedRepository.reservedWorktreeNames == repository.reservedWorktreeNames)
         #expect(promotedWorktree.repositoryID == promotedRepository.id)
         #expect(promotedWorktree.route?.repositoryID == promotedRepository.id)
         #expect(
