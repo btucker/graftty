@@ -1113,7 +1113,11 @@ public struct WorktreeListContent: View {
                     let response = try await RelayedWorktreeManagementClient.send(request, using: feed.provider(for: host))
                     if case .error(_, let message, _, _) = response { showErrorToast(message) }
                 } catch {
-                    showErrorToast("Couldn't save the order on \(host.label). Reconnect and try again.")
+                    if case .setWorktreePinned = request {
+                        showErrorToast("Couldn't update worktree pins on \(host.label). Reconnect and try again.")
+                    } else {
+                        showErrorToast("Couldn't save the order on \(host.label). Reconnect and try again.")
+                    }
                 }
             }
         }
