@@ -453,7 +453,13 @@ struct WorkspaceContentView: View {
             theme: theme.core, worktreePath: worktree.path, isPaneFocused: layout.focusedSession == slot,
             attentionContext: attentionContext, session: worktree.paneSessions[slot].map(ZmxLauncher.sessionName(for:)),
             showTerminal: { setView(slot, chat: false) }
-        ))
+        )
+        .environment(\.openChatWorktreePreview) { path in
+            let url = URL(fileURLWithPath: path)
+            if FileManager.default.fileExists(atPath: url.path) {
+                NSWorkspace.shared.open(url)
+            }
+        })
     }
     private func title(_ slot: PaneSlotID) -> String {
         WorkspaceTerminalTitle.text(terminalManager: terminalManager, slot: slot,

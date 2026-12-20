@@ -60,6 +60,10 @@ enum AgentChatPresentation {
         /// work while later replies stream.
         let summary: String
         let steps: [AgentChatItem]
+        /// Precomputed expandable diffs for file edits in this activity group.
+        let fileDiffs: [FileDiffSummary]
+        /// Precomputed `graftty preview` / `graftty image` files invoked in this activity group.
+        let previewAttachments: [PreviewAttachment]
 
         init(items: [AgentChatItem], isActivity: Bool, worktreePath: String? = nil, turn: String? = nil, isWhy: Bool = false) {
             self.items = items
@@ -68,6 +72,50 @@ enum AgentChatPresentation {
             self.isActivity = isActivity
             steps = isActivity ? Self.displaySteps(items, worktreePath: worktreePath) : []
             summary = isActivity ? Self.makeSummary(for: steps) : ""
+            fileDiffs = isActivity ? Self.extractFileDiffs(from: steps) : []
+            previewAttachments = isActivity ? Self.extractPreviews(from: items, worktreePath: worktreePath) : []
+        }
+
+        private static func extractFileDiffs(from steps: [AgentChatItem]) -> [FileDiffSummary] {
+            var diffs: [FileDiffSummary] = []
+            for step in steps where step.kind == .fileChange {
+                guard let raw = step.detail, !raw.isEmpty else { continue }
+                let parsed = AgentChatDiff.parse(raw)
+                guard parsed.looksLikeUnifiedDiff else { continue }
+                let paths = step.text
+                    .split(whereSeparator: \.isNewline)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty && $0 != "Changed files" }
+                let label: String
+                if paths.count > 1 {
+                    label = "\(paths[0]) +\(paths.count - 1) more"
+                } else if let first = paths.first {
+                    label = first
+                } else {
+                    label = "Edited files"
+                }
+                diffs.append(FileDiffSummary(id: step.id, title: label, diff: parsed, rawDiff: raw))
+            }
+            return diffs
+        }
+
+        private static func extractPreviews(from items: [AgentChatItem], worktreePath: String?) -> [PreviewAttachment] {
+            var result: [PreviewAttachment] = []
+            var seen = Set<String>()
+            for item in items where item.kind == .command {
+                for rawPath in AgentChatPresentation.previewCommandTargets(in: item.text) {
+                    let display = AgentChatPresentation.displayPath(rawPath, root: worktreePath)
+                    guard seen.insert(display).inserted else { continue }
+                    let filename = (display as NSString).lastPathComponent
+                    result.append(PreviewAttachment(
+                        id: "\(item.id):\(display)",
+                        filename: filename.isEmpty ? display : filename,
+                        displayPath: display,
+                        rawPath: rawPath
+                    ))
+                }
+            }
+            return result
         }
 
         /// Keep the protocol items intact. Repeated reads retain all output in arrival order.
@@ -335,6 +383,196 @@ enum AgentChatPresentation {
         return rows
     }
 
+    struct FileDiffSummary: Identifiable, Equatable {
+        let id: String
+        let title: String
+        let diff: AgentChatDiff
+        let rawDiff: String
+    }
+
+    struct PreviewAttachment: Identifiable, Equatable {
+        let id: String
+        let filename: String
+        let displayPath: String
+        let rawPath: String
+    }
+
+    struct UserAttachment: Identifiable, Equatable {
+        let id: String
+        let label: String
+        let path: String?
+        let isImage: Bool
+    }
+
+    struct UserMessageContent: Equatable {
+        let text: String
+        let attachments: [UserAttachment]
+    }
+
+    /// Separates inline `[image]` markers and grafted `Read the attached images:`
+    /// blocks from the human message so the UI renders attachment chips instead of
+    /// raw markers.
+    static func userMessageContent(_ prompt: String) -> UserMessageContent {
+        var attachments: [UserAttachment] = []
+        var keptLines: [String] = []
+        let lines = prompt.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var index = 0
+        var imageCount = 0
+
+        func addAttachment(path: String?) {
+            imageCount += 1
+            if let path {
+                let name = (path as NSString).lastPathComponent
+                let ext = (name as NSString).pathExtension.lowercased()
+                let isImage = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tiff", "bmp"].contains(ext) || ext.isEmpty
+                attachments.append(UserAttachment(
+                    id: "att-\(imageCount)-\(path)",
+                    label: name.isEmpty ? "Attached image" : name,
+                    path: path,
+                    isImage: isImage
+                ))
+            } else {
+                attachments.append(UserAttachment(
+                    id: "att-\(imageCount)",
+                    label: "Image",
+                    path: nil,
+                    isImage: true
+                ))
+            }
+        }
+
+        while index < lines.count {
+            let line = lines[index]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed == "[image]" {
+                addAttachment(path: nil)
+                index += 1
+                continue
+            }
+            if trimmed == "Read the attached images:"
+                || trimmed == "Read the following attached images before working on this task:" {
+                index += 1
+                while index < lines.count {
+                    let candidate = lines[index].trimmingCharacters(in: .whitespaces)
+                    if candidate.isEmpty { break }
+                    let cleaned = candidate.hasPrefix("- ") ? String(candidate.dropFirst(2)) : candidate
+                    if cleaned.hasPrefix("/") || cleaned.hasPrefix("~/") || cleaned.hasPrefix("file://") {
+                        let path = cleaned.hasPrefix("file://") ? URL(string: cleaned)?.path ?? cleaned : cleaned
+                        addAttachment(path: path)
+                        index += 1
+                    } else {
+                        break
+                    }
+                }
+                continue
+            }
+            keptLines.append(line)
+            index += 1
+        }
+        let text = keptLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return UserMessageContent(text: text, attachments: attachments)
+    }
+
+    /// Extracts file paths passed to `graftty preview` / `graftty image` commands,
+    /// unwrapping `sh`/`zsh`/`bash -c`/`-lc` wrappers and skipping shell operators/redirections.
+    static func previewCommandTargets(in command: String) -> [String] {
+        let tokens = unwrappedShellTokens(in: command)
+        var results: [String] = []
+        var i = 0
+        while i + 1 < tokens.count {
+            let bin = (tokens[i] as NSString).lastPathComponent
+            if bin == "graftty", (tokens[i + 1] == "preview" || tokens[i + 1] == "image") {
+                var j = i + 2
+                while j < tokens.count {
+                    let token = tokens[j]
+                    if token == "&&" || token == ";" || token == "||" || token == "|" { break }
+                    if isRedirection(token) {
+                        j += (token == ">" || token == ">>" || token == "<" || token == "2>" || token == "1>") ? 2 : 1
+                        continue
+                    }
+                    if token.hasPrefix("-") {
+                        if token == "--width" || token == "--pad" || token == "--pane" || token == "--worktree" {
+                            j += 2
+                        } else {
+                            j += 1
+                        }
+                        continue
+                    }
+                    results.append(token)
+                    j += 1
+                }
+                i = j
+            } else {
+                i += 1
+            }
+        }
+        return results
+    }
+
+    private static func unwrappedShellTokens(in command: String) -> [String] {
+        let tokens = shellTokens(in: command)
+        guard tokens.count >= 3 else { return tokens }
+        let shell = (tokens[0] as NSString).lastPathComponent
+        if ["sh", "zsh", "bash"].contains(shell),
+           tokens[1] == "-c" || tokens[1] == "-lc" || tokens[1] == "-cl" {
+            return shellTokens(in: tokens[2])
+        }
+        return tokens
+    }
+
+    private static func isRedirection(_ token: String) -> Bool {
+        if token.hasPrefix(">") || token.hasPrefix("<") || token.hasPrefix("&>") { return true }
+        if let first = token.first, first.isNumber {
+            let rest = token.drop(while: \.isNumber)
+            if rest.hasPrefix(">") || rest.hasPrefix("<") { return true }
+        }
+        return false
+    }
+
+    private static func shellTokens(in text: String) -> [String] {
+        var tokens: [String] = []
+        var current = ""
+        var quote: Character?
+        var escaped = false
+        let chars = Array(text)
+        var i = 0
+        while i < chars.count {
+            let ch = chars[i]
+            if escaped {
+                current.append(ch)
+                escaped = false
+            } else if ch == "\\", quote != "'" {
+                escaped = true
+            } else if let active = quote {
+                if ch == active { quote = nil } else { current.append(ch) }
+            } else if ch == "'" || ch == "\"" {
+                quote = ch
+            } else if ch.isWhitespace {
+                if !current.isEmpty { tokens.append(current); current = "" }
+            } else if ch == ";" {
+                if !current.isEmpty { tokens.append(current); current = "" }
+                tokens.append(";")
+            } else if ch == "&" && i + 1 < chars.count && chars[i + 1] == "&" {
+                if !current.isEmpty { tokens.append(current); current = "" }
+                tokens.append("&&")
+                i += 1
+            } else if ch == "|" {
+                if !current.isEmpty { tokens.append(current); current = "" }
+                if i + 1 < chars.count && chars[i + 1] == "|" {
+                    tokens.append("||")
+                    i += 1
+                } else {
+                    tokens.append("|")
+                }
+            } else {
+                current.append(ch)
+            }
+            i += 1
+        }
+        if !current.isEmpty { tokens.append(current) }
+        return tokens
+    }
+
     private static func isWork(_ item: AgentChatItem) -> Bool {
         switch item.kind {
         case .command, .tool, .fileChange, .reasoning: true
@@ -342,107 +580,4 @@ enum AgentChatPresentation {
         }
     }
 
-}
-
-/// Foundation parses Markdown; the view gives its block presentation intents
-/// the spacing and markers that SwiftUI Text does not draw on its own.
-enum AgentChatMarkdown {
-    struct Block {
-        enum Kind: Equatable {
-            case image, document, paragraph, heading(Int), bullet, numbered(Int), listContinuation, quote, code(String?), table
-        }
-        var text: AttributedString
-        let kind: Kind
-        let depth: Int
-        var tableRows: [[AttributedString]] = []
-        var resource: URL?
-    }
-
-    static func blocks(_ source: String) -> [Block] {
-        guard !source.isEmpty else { return [] }
-        guard var parsed = try? AttributedString(markdown: source) else {
-            return [Block(text: AttributedString(source), kind: .paragraph, depth: 0)]
-        }
-        // A low-contrast palette uses the foreground for links and body text.
-        for (link, range) in parsed.runs[\.link] where link != nil {
-            parsed[range].swiftUI.underlineStyle = .single
-        }
-        // Subtle tonal backing separates inline code from surrounding prose.
-        for (inlineIntent, range) in parsed.runs[\.inlinePresentationIntent]
-            where inlineIntent?.contains(.code) == true {
-            parsed[range].swiftUI.backgroundColor = Color.primary.opacity(0.08)
-        }
-        var result: [Block] = []
-        var markedItems: Set<Int> = []
-        var tableID: Int?
-        for (intent, image, range) in parsed.runs[\.presentationIntent, \.imageURL] {
-            let components = intent?.components ?? []
-            var text = AttributedString(parsed[range])
-            text.presentationIntent = nil
-            if case .tableCell(let column) = components.first?.kind,
-               let table = components.first(where: { if case .table = $0.kind { true } else { false } }) {
-                if table.identity != tableID {
-                    result.append(Block(text: "", kind: .table, depth: 0))
-                    tableID = table.identity
-                }
-                let row = components.compactMap { component -> Int? in
-                    if case .tableRow(let index) = component.kind { return index }
-                    return nil
-                }.first ?? 0
-                result[result.count - 1].setCell(text, row: row, column: column)
-                continue
-            }
-            var kind: Block.Kind = .paragraph
-            let listDepth = components.filter {
-                switch $0.kind { case .orderedList, .unorderedList: true; default: false }
-            }.count
-            for component in components {
-                switch component.kind {
-                case .header(let level): kind = .heading(level)
-                case .codeBlock(let language): kind = .code(language)
-                case .blockQuote: if kind == .paragraph { kind = .quote }
-                default: break
-                }
-            }
-            // Components run from the innermost block to its parents. The
-            // nearest list owns the marker, even inside a different list type.
-            if kind == .paragraph,
-               let item = components.first(where: { if case .listItem = $0.kind { true } else { false } }),
-               case .listItem(let ordinal) = item.kind {
-                let list = components.first {
-                    switch $0.kind { case .orderedList, .unorderedList: true; default: false }
-                }
-                if markedItems.insert(item.identity).inserted {
-                    kind = list?.kind == .orderedList ? .numbered(ordinal) : .bullet
-                } else {
-                    kind = .listContinuation
-                }
-            }
-            // Use parsed intents so fenced examples never load as resources.
-            if kind == .paragraph, let url = image ?? text.link,
-               url.scheme?.lowercased() == "https", url.host != nil {
-                let isDocument = ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "txt", "md", "rtf"]
-                    .contains(url.pathExtension.lowercased())
-                if image != nil || isDocument {
-                    let label = String(text.characters)
-                    let title = label.isEmpty || label == "\u{fffc}" ? url.lastPathComponent : label
-                    result.append(Block(text: AttributedString(title), kind: image == nil ? .document : .image,
-                                        depth: 0, resource: url))
-                    continue
-                }
-            }
-            result.append(Block(text: text, kind: kind, depth: max(0, listDepth - 1)))
-        }
-        return result
-    }
-}
-
-private extension AgentChatMarkdown.Block {
-    mutating func setCell(_ text: AttributedString, row: Int, column: Int) {
-        // Empty cells have no attributed run. Use Foundation's row and column
-        // indices so subsequent values still sit under the correct header.
-        while tableRows.count <= row { tableRows.append([]) }
-        while tableRows[row].count <= column { tableRows[row].append("") }
-        tableRows[row][column] = text
-    }
 }

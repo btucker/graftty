@@ -2844,7 +2844,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.57** While an iPhone agent terminal is visible, the application shall blend the screen's top edge into the shared worktree identity smear, fade that overlay into the terminal below, and preserve the terminal's touch handling.
 
-**IOS-4.58** While an iPhone agent terminal shows resource controls, the application shall order Preview, Browser, and Agents and context from left to right in one top-right capsule, use the right-sidebar glyph for Agents and context, retain at least 44-point targets, and keep the group stable when no latest pane preview exists.
+**IOS-4.58** While an iPhone agent workspace shows top-right resource controls, the application shall show Preview and Agents and context in one capsule with at least 44-point targets, include Browser only when active browser offers exist, never reserve a blank Browser slot when absent, and keep the group stable when no latest pane preview exists.
 
 **IOS-4.59** When a mobile terminal displays a Back badge, the application shall count pending requests only in the worktree list that Back opens, respecting its project scope and search query.
 
@@ -6675,6 +6675,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.310** When a cloud conversation ends, Chat shall retain preview and inbox review access while disabling new turns.
 
 **AGENT-6.311** When removing a cloud connection, the Mac shall retire all its inboxes even if an earlier inbox file is already missing.
+
+**AGENT-6.312** While Agent Chat is pinned to the bottom, content growth shall keep it pinned without unpinning; an upward user scroll gesture shall unpin it and show the jump-to-latest control, and returning to the bottom or sending a message shall re-pin it.
+
+**AGENT-6.313** When Agent Chat parses GitHub-Flavored Markdown replies, the application shall preserve task list checkboxes, callout blocks, horizontal rules, strikethrough, table alignments, and Ghostty-themed syntax highlighting for fenced code and diff blocks.
+
+**AGENT-6.314** When an activity group contains file changes with diffs or graftty preview commands, Agent Chat shall surface expandable file diff summaries with addition and deletion counts and inline preview attachments, and shall separate user image attachments from message text.
+
+**AGENT-6.315** When Claude, Codex, or Antigravity decodes file-change tool steps that include edit or patch content, the application shall preserve a unified diff in the item detail without letting a routine completion message overwrite it.
+
+**AGENT-6.316** While Agent Chat renders Messages-style user and agent bubbles, the user bubble foreground shall maintain at least 4.5:1 contrast against its theme-derived fill across light and dark Ghostty themes, and expandable file diff cards shall reveal colored diff lines within the pane width.
 
 ## CLI — CLI
 

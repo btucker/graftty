@@ -69,7 +69,10 @@ enum AntigravityChatDecoder {
             return make(.tool, args["toolSummary"] as? String ?? "Used a tool")
         case "CODE_ACTION":
             let action = step["codeAction"] as? [String: Any] ?? [:]
-            return make(.fileChange, action["description"] as? String ?? "Edited files")
+            let target = action["targetFile"] as? String
+                ?? (action["actionSpec"] as? [String: Any])?["targetFile"] as? String
+            let text = target ?? action["description"] as? String ?? "Edited files"
+            return make(.fileChange, text, detail: Self.codeActionDiff(action))
         case "MCP_TOOL":
             let tool = step["mcpTool"] as? [String: Any] ?? [:]
             let name = (tool["toolCall"] as? [String: Any])?["name"] as? String ?? "tool"
@@ -223,6 +226,40 @@ enum AntigravityChatDecoder {
         default:
             true
         }
+    }
+
+    private static func codeActionDiff(_ action: [String: Any]) -> String? {
+        for key in ["diff", "markdownDiff"] {
+            if let raw = action[key] as? String {
+                let cleaned = key == "markdownDiff" ? stripCodeFence(raw) : raw
+                guard !cleaned.isEmpty else { continue }
+                return cleaned.count <= CodexChatDecoder.outputLimit
+                    ? cleaned : String(cleaned.prefix(CodexChatDecoder.outputLimit - 1)) + "…"
+            }
+        }
+        let chunks = action["replacementChunks"] as? [[String: Any]]
+            ?? (action["actionSpec"] as? [String: Any])?["replacementChunks"] as? [[String: Any]]
+        if let chunks, !chunks.isEmpty {
+            let hunks = chunks.compactMap { chunk -> String? in
+                let old = chunk["targetContent"] as? String ?? ""
+                let new = chunk["replacementContent"] as? String ?? ""
+                return AgentChatDiff.synthesize(old: old, new: new, limit: CodexChatDecoder.outputLimit)
+            }
+            if !hunks.isEmpty {
+                let combined = hunks.joined(separator: "\n@@\n")
+                return combined.count <= CodexChatDecoder.outputLimit
+                    ? combined : String(combined.prefix(CodexChatDecoder.outputLimit - 1)) + "…"
+            }
+        }
+        return nil
+    }
+
+    private static func stripCodeFence(_ text: String) -> String {
+        var lines = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if lines.first?.hasPrefix("```") == true { lines.removeFirst() }
+        if lines.last?.trimmingCharacters(in: .whitespaces) == "```" { lines.removeLast() }
+        return lines.joined(separator: "\n")
     }
 
     private static func labeled(_ label: String, _ value: Any?) -> String {
