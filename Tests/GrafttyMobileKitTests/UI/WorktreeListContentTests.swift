@@ -278,6 +278,35 @@ struct WorktreeListContentTests {
         #expect(navigation.query.isEmpty)
     }
 
+    @Test("@spec IOS-13.51: While iPhone Home displays a project card, the application shall show exactly one disclosure chevron in its header.")
+    func homeProjectHasOneChevron() async throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let window = try hostProjects([activityWorktree("idle")])
+        defer { window.isHidden = true }
+        try await waitUntilRendered(window, ["repo"])
+        let header = try #require(renderedObjects(in: window)["repo"])
+        let frame = window.convert(header.accessibilityFrame, from: window.screen.coordinateSpace)
+
+        // Decorative chevrons are hidden from accessibility. Count separate marks
+        // in the trailing strip of a short project header with no badges.
+        let gray = try #require(CGContext(data: nil, width: 80, height: 20,
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        let rtl = window.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let start = rtl ? frame.minX : frame.maxX - CGFloat(gray.width)
+        gray.translateBy(x: -start, y: CGFloat(gray.height) / 2 - frame.midY)
+        window.layer.render(in: gray)
+        let pixels = Data(bytes: try #require(gray.data), count: gray.bytesPerRow * gray.height)
+        let columns = (0..<gray.width).map { x in
+            let background = Int(pixels[x])
+            return (1..<gray.height).contains { y in
+                abs(Int(pixels[y * gray.bytesPerRow + x]) - background) > 20
+            }
+        }
+        let marks = columns.split(separator: false)
+        #expect(marks.count == 1)
+    }
+
     @Test("@spec IOS-13.23: While iPhone Home has live decisions or unread updates, the application shall group live decisions under each project card in Ready to decide and Needs terminal tiers, fold updates into that project's footer, and keep updates accessible and clearable from the footer.", .timeLimit(.minutes(1)))
     func projectsShowOneAttentionSection() async throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
