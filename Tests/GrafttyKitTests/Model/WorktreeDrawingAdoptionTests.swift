@@ -21,6 +21,56 @@ private func repos() -> [RepoEntry] {
     ])]
 }
 
+@Suite("@spec AGENT-3.57: When a worktree created with an automatic name receives its first valid drawing from the context owner, the application shall adopt an available short task name supplied with that drawing for display only, preserving manual names, the branch and the checkout path.")
+struct WorktreeDrawingNameTests {
+    private let path = "/repo/parser-cache"
+
+    private func report(_ name: String, icon: String = firstDrawing) throws -> AttentionRecap {
+        let json = try JSONEncoder().encode(["icon": icon, "worktreeName": name])
+        return AttentionRecap(update: try JSONDecoder().decode(WorktreeContextUpdate.self, from: json))
+    }
+
+    @Test func firstIconNamesWorktreeOnce() throws {
+        var state = AppState(repos: repos())
+        state.repos[0].worktrees[1].awaitingAgentName = true
+        let request = WorktreeDrawing.turnStartRequest(forWorktreePath: path, in: state.repos)
+        #expect(try TeamHookRenderer.userPromptSubmit(drawingRedraw: request).contains("worktreeName"))
+        state.recordAgentRecap(try report("parser-cache-eviction"), callerPath: path, reportedAt: Date())
+        let entry = state.repos[0].worktrees[1]
+        #expect(entry.customName == "parser-cache-eviction")
+        #expect(state.repos[0].reservedWorktreeNames.contains("parser-cache-eviction"))
+        #expect(entry.branch == "parser-cache")
+        #expect(entry.path == path)
+        #expect(WorktreeNameLookup.resolve(name: "parser-cache-eviction", in: state.repos) == .found(path))
+        var redraw = try report("another-name", icon: secondDrawing)
+        redraw.purposeChanged = true
+        state.recordAgentRecap(redraw, callerPath: path, reportedAt: Date().addingTimeInterval(1))
+        #expect(state.repos[0].worktrees[1].customName == entry.customName)
+    }
+
+    @Test(arguments: ["lexer-speed", "../other", "too-many-words-for-this", "single"])
+    func ignoresInvalidOrTakenNames(_ name: String) throws {
+        var state = AppState(repos: repos())
+        state.repos[0].worktrees[1].awaitingAgentName = true
+        state.recordAgentRecap(try report(name), callerPath: path, reportedAt: Date())
+        #expect(state.repos[0].worktrees[1].customName == nil)
+        #expect(state.repos[0].worktrees[1].drawing != nil)
+    }
+
+    @Test(arguments: [true, false])
+    func preservesUserNames(renamed: Bool) throws {
+        var state = AppState(repos: repos())
+        if renamed {
+            state.repos[0].worktrees[1].awaitingAgentName = true
+            try state.renameWorktree(target: path, name: "My label")
+        }
+        let request = WorktreeDrawing.turnStartRequest(forWorktreePath: path, in: state.repos)
+        #expect(try !TeamHookRenderer.userPromptSubmit(drawingRedraw: request).contains("worktreeName"))
+        state.recordAgentRecap(try report("parser-cache-eviction"), callerPath: path, reportedAt: Date())
+        #expect(state.repos[0].worktrees[1].customName == (renamed ? "My label" : nil))
+    }
+}
+
 @Suite("@spec AGENT-3.34: When a valid recap newer than the worktree's brief carries a drawing for a linked worktree, the application shall adopt it if the worktree has none, replace it only for a purpose change or a one-time redraw, keep its assigned hue across redraws, and ignore drawings for the home checkout.")
 struct WorktreeDrawingAdoptionTests {
     @Test func staleRecapKeepsNewerDrawing() {

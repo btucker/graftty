@@ -90,6 +90,9 @@ public struct WorktreeContextUpdate: Codable, Sendable, Hashable {
     public var emojiAlternatives: [String]?
     public var icon: String?
     public var iconDescription: String?
+    /// Optional display name proposed with the first drawing. The host decides whether to adopt it.
+    public var worktreeName: String?
+    public static let maximumNameBytes = 40
     /// One line on what the reporting agent is here to do (CONTEXT-89).
     public var role: String?
     /// Facts the user may know that this update revised or extended (CONTEXT-110).
@@ -108,7 +111,7 @@ public struct WorktreeContextUpdate: Codable, Sendable, Hashable {
     public var hasChanges: Bool {
         purpose != nil || now != nil || decisions != nil || historyEntry != nil
             || attention != nil || emoji != nil || emojiAlternatives != nil || icon != nil || iconDescription != nil
-            || role != nil || revisions != nil
+            || worktreeName != nil || role != nil || revisions != nil
     }
 
     public var isValid: Bool {
@@ -127,7 +130,8 @@ public struct WorktreeContextUpdate: Codable, Sendable, Hashable {
                       !message.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return false }
             }
         }
-        if iconDescription != nil && icon == nil { return false }
+        if (iconDescription != nil || worktreeName != nil) && icon == nil { return false }
+        if let worktreeName, worktreeName.utf8.count > Self.maximumNameBytes { return false }
         if let role, AgentRole.valid(role) == nil { return false }
         if let revisions {
             guard (1...ContextRevision.maximumPerUpdate).contains(revisions.count),

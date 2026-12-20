@@ -442,7 +442,7 @@ public struct AddWorktreeSheetView: View {
         guard canSubmit, let route = selectedRoute, case .loaded(let repository) = reposState else { return }
         profileError = nil
         isSubmitting = true
-        let configuration = agent
+        var configuration = agent
         let existing = branchMode == .existing
         let name = worktreeName
         let branch = branchName
@@ -453,7 +453,7 @@ public struct AddWorktreeSheetView: View {
                 let names = try await WorktreeNameSuggestion.resolve(
                     worktreeName: name, branchName: branch, existing: existing,
                     repositoryName: repository.displayName, taskDescription: configuration.taskDescription,
-                    reservedNames: Set(repository.branches.map(\.name))
+                    reservedNames: Set(repository.branches.map(\.name)).union(repository.reservedWorktreeNames ?? [])
                 )
                 try Task.checkCancellation()
                 if repository.supportsRunnerEnvironment == true || (configuration.launchAgent && configuration.provider == "claude" && repository.supportsRunnerClaudeProfile == true),
@@ -478,6 +478,7 @@ public struct AddWorktreeSheetView: View {
                     await skippedSkills.acknowledge(skipped, onOverwrite: onOverwrite)
                     try Task.checkCancellation()
                 }
+                configuration.automaticWorktreeName = names.automatic
                 let request = CreateWorktreeClient.Request(
                     repoPath: repository.id, worktreeName: names.worktree, branchName: names.branch,
                     existing: existing, agent: configuration
