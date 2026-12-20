@@ -10,6 +10,35 @@ import UIKit
 @Suite("Mobile worktree reports")
 @MainActor
 struct MobileAttentionPaneTests {
+    @Test("@spec IOS-13.53: When the user touches and holds a linked worktree row or pinned tile on mobile, the application shall offer Pin Worktree for an unpinned worktree on disk or Unpin Worktree for a pinned one, unless creation or deletion is in progress.")
+    func worktreePinMenu() {
+        var requests: [Bool] = []
+        func menu(pinned: Bool, main: Bool = false, state: WorktreeWireState = .running,
+                  repositoryID: String? = "/repo") -> MobileWorktreeRowMenu {
+            let row = WorktreePanes(path: "/repo/task", displayName: "task", repoDisplayName: "repo",
+                repositoryID: repositoryID, displayBranch: "task", state: state, isMainCheckout: main,
+                prBadge: nil, stats: nil, attentionText: nil, layout: nil,
+                sidebar: .init(id: "task", projectID: "project", isPinned: pinned))
+            return MobileWorktreeRowMenu(context: SidebarWorktreeContext(worktree: row),
+                onReport: {}, onDismiss: {}, onSetPinned: { requests.append($0) })
+        }
+
+        let temporary = menu(pinned: false)
+        #expect(temporary.actions == [.showReport, .pin])
+        temporary.perform(.pin)
+        let tile = menu(pinned: true)
+        #expect(tile.actions == [.showReport, .unpin])
+        tile.perform(.unpin)
+        #expect(requests == [true, false])
+        #expect(menu(pinned: false, state: .closed).actions.contains(.pin))
+        #expect(menu(pinned: true, state: .stale).actions.contains(.unpin))
+        #expect(menu(pinned: false, state: .stale).actions == [.showReport])
+        #expect(menu(pinned: true, main: true).actions == [.showReport])
+        #expect(menu(pinned: false, state: .creating).actions == [.showReport])
+        #expect(menu(pinned: true, state: .deleting).actions == [.showReport])
+        #expect(menu(pinned: false, repositoryID: nil).actions == [.showReport])
+    }
+
     private func waitingRow(failed: Bool, merged: Bool = false) -> WorktreePanes {
         var watch = WorktreeBlocker(reason: "Waiting for the Linux matrix", interval: 300, now: .now)
         watch.lastChecked = Date().addingTimeInterval(-180)

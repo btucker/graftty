@@ -1008,6 +1008,18 @@ public struct WorktreeListContent: View {
         return true
     }
 
+    private func pinHandler(for row: MergedWorktreeRow) -> ((Bool) -> Void)? {
+        guard !orderMutationInFlight else { return nil }
+        return { pinned in
+            let projectID = merged.mergedID(forMember: SidebarProjection.projectID(row.row))
+            if pinned {
+                _ = handlePinnedDrop(sourceID: row.id, targetID: nil, after: nil, projectID: projectID)
+            } else {
+                _ = handleUnpinDrop(sourceID: row.id, projectID: projectID)
+            }
+        }
+    }
+
     private func handlePinnedDrop(sourceID: String, targetID: String?, after: Bool?, projectID: String) -> Bool {
         clearMobileDragState()
         guard !orderMutationInFlight else { return false }
@@ -1618,6 +1630,7 @@ public struct WorktreeListContent: View {
                         }
                     }
                     MobileWorktreeRowMenu(context: context, onReport: { report.isPresented = true }, onDismiss: { dismissRequest(wt) },
+                                          onSetPinned: pinHandler(for: row),
                                           onRename: row.availability == .reachable ? { rename(wt) } : nil,
                                           moveTargets: moveTargets(for: wt, in: merged))
                 }
@@ -1726,6 +1739,7 @@ public struct WorktreeListContent: View {
             onReport: { report.isPresented = true },
             onRemove: { requestDelete(wt, action: .delete, fromTile: false) },
             removeConfirmation: deleteConfirmation(wt, anchor: .removeButton),
+            onSetPinned: pinHandler(for: row),
             onRename: row.availability == .reachable ? { rename(wt) } : nil,
             onQueueChange: row.availability == .reachable ? { changeQueue($0, for: wt) } : nil,
             moveTargets: moveTargets(for: wt, in: merged),
