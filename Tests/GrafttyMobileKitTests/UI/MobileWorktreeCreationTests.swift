@@ -31,7 +31,7 @@ struct MobileWorktreeCreationTests {
         #expect(creation.takeReadySelection(in: [running], generation: 1) == nil)
     }
 
-    @Test("@spec IOS-9.3: When mobile worktree creation succeeds, the application shall auto-select the created worktree only after a running pane appears and only if no newer navigation intent has superseded creation.")
+    @Test("@spec IOS-9.3: When mobile worktree creation succeeds, the application shall auto-select the created worktree only if it has no initial prompt, a running pane has appeared, and no newer navigation intent has superseded creation.")
     func readinessAndNewerIntentGateSelection() {
         var creation = MobileWorktreeCreation()
         let id = creation.begin(placeholder: row(path: "temporary"), knownPaths: [], generation: 1)
@@ -41,6 +41,21 @@ struct MobileWorktreeCreationTests {
         #expect(creation.takeReadySelection(in: [row(state: .closed, layout: pane)], generation: 1) == nil)
         #expect(creation.takeReadySelection(in: [row(state: .running, layout: pane)], generation: 2) == nil)
         #expect(creation.isEmpty)
+    }
+
+    @Test("Prompted creations retire their placeholder without opening, even after browsing between lists")
+    func promptedCreationStaysInBackground() {
+        var creation = MobileWorktreeCreation()
+        let id = creation.begin(placeholder: row(path: "temporary"), knownPaths: [], generation: 1,
+                                agent: .init(taskDescription: "Fix the tests"))
+        creation.carry(from: 1, to: 2)
+        let running = row(state: .running, layout: pane)
+        #expect(creation.takeReadySelection(in: [running], generation: 2) == nil)
+        #expect(!creation.isEmpty)
+        creation.complete(id, worktreePath: running.path)
+        #expect(creation.takeReadySelection(in: [running], generation: 2) == nil)
+        #expect(creation.isEmpty)
+        #expect(creation.rows(in: [running]) == [running])
     }
 
     @Test("A row at the same path on another host is not the created worktree")

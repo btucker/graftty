@@ -657,7 +657,7 @@ struct WorktreeListContentTests {
                                              unseenAgentStop: stop, isPinned: pinned))
     }
 
-    @Test("@spec IOS-9.22: While a mobile worktree creation is running, the application shall show its creating row and auto-select the created worktree from whichever worktree list is displayed, since the iPhone Projects list and a pushed project list are separate screens.", .timeLimit(.minutes(1)))
+    @Test("@spec IOS-9.22: While a mobile worktree creation is running, the application shall show its creating row in whichever worktree list is displayed and apply the same auto-selection rules across lists.", .timeLimit(.minutes(1)))
     func creationStartedInAnotherListIsShown() async throws {
         let suite = "worktree-shared-creation-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -694,7 +694,7 @@ struct WorktreeListContentTests {
         #expect(selected == ["/repo/fresh"])
     }
 
-    @Test("@spec IOS-9.23: When the user goes back from or browses past a mobile worktree list while a creation started there is running, the application shall still open the created worktree when it finishes, unless the user opened another worktree or pane meanwhile.", .timeLimit(.minutes(1)))
+    @Test("@spec IOS-9.23: When the user goes back from or browses past a mobile worktree list while a creation without an initial prompt is running, the application shall still open the created worktree when it finishes, unless the user opened another worktree or pane meanwhile.", .timeLimit(.minutes(1)))
     func creationSurvivesGoingBackToProjects() async throws {
         let suite = "worktree-creation-pop-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))

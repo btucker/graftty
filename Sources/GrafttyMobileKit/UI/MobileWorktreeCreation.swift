@@ -8,7 +8,8 @@ struct MobileWorktreeCreation: Equatable {
         let id: UUID
         let placeholder: WorktreePanes
         let knownPaths: Set<String>
-        var generation: UInt64
+        /// Background creations still track progress but have no pending selection.
+        var generation: UInt64?
         var worktreePath: String?
 
         func matches(_ row: WorktreePanes) -> Bool {
@@ -37,9 +38,11 @@ struct MobileWorktreeCreation: Equatable {
     private var pending: [Pending] = []
     var isEmpty: Bool { pending.isEmpty }
 
-    mutating func begin(placeholder: WorktreePanes, knownPaths: Set<String>, generation: UInt64) -> UUID {
+    mutating func begin(placeholder: WorktreePanes, knownPaths: Set<String>, generation: UInt64,
+                        agent: WorktreeAgentConfiguration = .init()) -> UUID {
         let id = UUID()
-        pending.append(Pending(id: id, placeholder: placeholder, knownPaths: knownPaths, generation: generation))
+        pending.append(Pending(id: id, placeholder: placeholder, knownPaths: knownPaths,
+                               generation: agent.shouldSelectAfterCreation ? generation : nil))
         return id
     }
 

@@ -11,6 +11,7 @@ vi.mock('@tanstack/react-router', () => ({
     <a href={to} className={className}>{children}</a>
   ),
   useNavigate: () => navigateMock,
+  useLocation: () => ({ state: { worktreeFocus: { path: '/prior', session: 'pane' } } }),
 }));
 
 interface RepoInfo {
@@ -78,9 +79,14 @@ test('worktree creation selects an agent and sends its initial task', async () =
   await waitFor(() => expect(posted).toMatchObject({ agent: {
     provider: 'claude', taskDescription: 'Fix the tests.\nKeep $(literal syntax).',
   } }));
+  await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({
+    to: '/',
+    state: { worktreeFocus: { path: '/prior', session: 'pane' }, backgroundPath: '/repo/.worktrees/task' },
+  }));
+  expect(navigateMock).toHaveBeenCalledTimes(1);
 });
 
-// @spec WEB-7.6: The bundled web client shall expose an "Add worktree" entry point on its root page that routes to `/new`. `/new` shall render a form containing (a) a repository picker populated from `GET /repos` (hidden when only one repo is tracked), (b) a worktree-name field, (c) a branch-name field defaulting to mirror the worktree-name field until the user types a differing branch name. Both name fields shall sanitize input live to the same allowed set as the native sheet (`A-Z a-z 0-9 . _ - /`, consecutive disallowed chars collapsing to a single `-`) and shall trim whitespace plus leading/trailing `-` / `.` at submit time. On successful `POST /worktrees` the client shall navigate to `/session/<sessionName>`; on failure it shall display the server's `error` message inline next to the form.
+// @spec WEB-7.6: The bundled web client shall expose an "Add worktree" entry point on its root page that routes to `/new`. `/new` shall render a form containing (a) a repository picker populated from `GET /repos` (hidden when only one repo is tracked), (b) a worktree-name field, (c) a branch-name field defaulting to mirror the worktree-name field until the user types a differing branch name. Both name fields shall sanitize input live to the same allowed set as the native sheet (`A-Z a-z 0-9 . _ - /`, consecutive disallowed chars collapsing to a single `-`) and shall trim whitespace plus leading/trailing `-` / `.` at submit time. When creation succeeds with an initial prompt, the client shall return to the list or previous desktop pane. When creation succeeds without a prompt, the client shall navigate to `/session/<sessionName>`. If creation fails, then the client shall display the server error inline.
 test('new worktree form mirrors, sanitizes, submits, and navigates', async () => {
   const user = userEvent.setup();
   const postedBodies: unknown[] = [];
@@ -132,6 +138,34 @@ test('new worktree form mirrors, sanitizes, submits, and navigates', async () =>
     branchName: 'release-candidate',
     agent: { taskDescription: '' },
   }]);
+});
+
+test('a late response after leaving the form does not override newer navigation', async () => {
+  const user = userEvent.setup();
+  let finish!: (response: Response) => void;
+  const response = new Promise<Response>(resolve => { finish = resolve; });
+  installFetch({ repos: [{ path: '/repo', displayName: 'repo' }], post: () => response });
+  const form = render(<NewWorktreePage />);
+  await user.type(await screen.findByLabelText('Worktree name'), 'task');
+  await user.type(screen.getByLabelText('What do you want to do?'), 'Fix tests');
+  await user.click(screen.getByRole('button', { name: 'Create' }));
+  form.unmount();
+  finish(jsonResponse({ sessionName: 'agent', worktreePath: '/repo/.worktrees/task' }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(navigateMock).not.toHaveBeenCalled();
+});
+
+test('a whitespace-only task still opens the new session', async () => {
+  const user = userEvent.setup();
+  installFetch({
+    repos: [{ path: '/repo', displayName: 'repo' }],
+    post: async () => jsonResponse({ sessionName: 'new', worktreePath: '/repo/.worktrees/new' }),
+  });
+  render(<NewWorktreePage />);
+  await user.type(await screen.findByLabelText('Worktree name'), 'new');
+  await user.type(screen.getByLabelText('What do you want to do?'), ' {Enter} ');
+  await user.click(screen.getByRole('button', { name: 'Create' }));
+  await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: '/session/$name', params: { name: 'new' } }));
 });
 
 test('new worktree form hides repository picker when only one repo exists', async () => {
@@ -210,8 +244,8 @@ test('new worktree form offers to pull a stale default checkout before creating'
 
   await waitFor(() => {
     expect(navigateMock).toHaveBeenCalledWith({
-      to: '/session/$name',
-      params: { name: 'graftty-after-pull' },
+      to: '/',
+      state: { worktreeFocus: { path: '/prior', session: 'pane' }, backgroundPath: '/repo/alpha/.worktrees/feature-x' },
     });
   });
   expect(postedBodies).toEqual([{

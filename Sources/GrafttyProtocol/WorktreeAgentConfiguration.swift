@@ -52,6 +52,11 @@ public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
         return promptImages.isEmpty ? nil : "Review the attached images."
     }
 
+    /// A shell or an agent without a first task needs input from the user.
+    public var shouldSelectAfterCreation: Bool {
+        !launchAgent || initialPrompt == nil
+    }
+
     public static func promptImageSizeError(_ images: [Data]) -> String? {
         attachmentError(images: images, files: [])
     }
