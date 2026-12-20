@@ -4,7 +4,7 @@
 2. In Hosts, turn on **Enable Apple Watch**. This lets your paired watch view
    requests and send answers while the iPhone app is in the background.
 3. Install Graftty on the paired Apple Watch, then open **Home**.
-4. Select a worktree. Open **Context** for background, choose a suggested answer,
+4. Tap a question. Tap the info icon for context, choose an answer,
    or use **Your reply** and **Send reply**. The watch shows **Sent to agent**
    after the Mac accepts the answer.
 5. Open **View terminal** from a question or tap the terminal icon at the
@@ -72,6 +72,7 @@ question routing and stale-answer checks.
 
 For UI inspection, Debug watch builds accept `--watch-preview` for a synthetic
 inbox and `--watch-preview --watch-preview-question` for its first question.
+Use `--watch-preview --watch-preview-reply` for a free-text question.
 Use `--watch-preview --watch-preview-filters` to inspect the filter counts.
 Use `--watch-preview --watch-preview-terminal` to open the terminal viewer directly.
 These launch arguments use local sample data, terminal output, and simulated replies.

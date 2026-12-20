@@ -19,6 +19,10 @@ struct WatchInboxView: View {
         if ProcessInfo.processInfo.arguments.contains("--watch-preview-terminal") {
             _path = State(initialValue: ["terminal-preview"])
         }
+        if ProcessInfo.processInfo.arguments.contains("--watch-preview-reply"),
+           let card = connection.inbox.snapshot.cards.first(where: { $0.replyKind == .reply }) {
+            _path = State(initialValue: [card.id])
+        }
         if ProcessInfo.processInfo.arguments.contains("--watch-preview-question"), let card = connection.inbox.snapshot.cards.first {
             _path = State(initialValue: [card.id])
         }
@@ -29,15 +33,16 @@ struct WatchInboxView: View {
         let activity = WatchActivity(active: scenePhase == .active, dimmed: dimmed, reachable: connection.isReachable,
                                      direct: connection.hasDirectAccess)
         TimelineView(.everyMinute) { timeline in
-            homeView(WatchHome(cards: inbox.snapshot.cards, filter: filter, now: timeline.date))
+            homeView(now: timeline.date)
         }
         .task(id: activity) {
             await inbox.refreshIfNeeded(activity: activity, using: connection.send)
         }
     }
 
-    private func homeView(_ home: WatchHome) -> some View {
-        NavigationStack(path: $path) {
+    private func homeView(now: Date) -> some View {
+        let home = WatchHome(cards: inbox.snapshot.cards, filter: filter, now: now)
+        return NavigationStack(path: $path) {
             List {
                 if inbox.snapshot.isEnabled && connection.prefersDirect {
                     Label("Direct access · enrolled Macs only", systemImage: "desktopcomputer")
@@ -60,7 +65,7 @@ struct WatchInboxView: View {
                     .padding(.vertical, 6)
                 } else {
                     ForEach(home.projects) { project in
-                        WatchProjectSection(project: project, inbox: inbox)
+                        WatchProjectSection(project: project, inbox: inbox, now: now)
                     }
                 }
                 if inbox.snapshot.omittedCount > 0 {
@@ -186,6 +191,7 @@ private extension WatchHome.Filter {
 private struct WatchProjectSection: View {
     let project: WatchHome.Project
     let inbox: WatchInboxModel
+    let now: Date
     @State private var expanded = false
 
     var body: some View {
@@ -250,7 +256,7 @@ private struct WatchProjectSection: View {
                     Text(card.worktree).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 0)
                     if let timestamp = card.timestamp {
-                        Text(timestamp.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)))
+                        Text(now.timeIntervalSince(timestamp) < 60 ? "now" : timestamp.formatted(.relative(presentation: .numeric, unitsStyle: .narrow)))
                             .lineLimit(1).minimumScaleFactor(0.8)
                     }
                 }
@@ -292,22 +298,8 @@ private struct WatchQuestionView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(card.project + " · " + card.host).font(.caption2).foregroundStyle(.secondary)
                     Text(card.question).font(.headline)
-                    if let terminal = card.terminal {
-                        NavigationLink {
-                            WatchTerminalView(connection: connection, target: terminal)
-                        } label: { Label("View terminal", systemImage: "terminal") }
-                    }
-                    if let context = card.context, !context.isEmpty {
-                        NavigationLink("Context") {
-                            ScrollView { Text(context).font(.body).padding(.horizontal, 4) }
-                                .navigationTitle("Context")
-                        }
-                        .buttonStyle(.plain)
-                        .font(.footnote)
-                        .foregroundStyle(.mint)
-                        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-                    }
-                    if card.target != nil {
+                    replyStatus(card)
+                    if connection.inbox.canAnswer(card) {
                         ForEach(Array(card.options.enumerated()), id: \.offset) { _, option in
                             Button { answer(card, text: option.label) } label: {
                                 VStack(alignment: .leading, spacing: 3) {
@@ -320,16 +312,19 @@ private struct WatchQuestionView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
                             .tint(option.suggested ? .mint : .gray)
-                            .disabled(!canAnswer(card))
+                            .foregroundStyle(.white)
                         }
                         TextField("Your reply", text: $reply)
-                            .disabled(!canAnswer(card))
                         Button("Send reply") { answer(card, text: reply) }
-                            .disabled(!canAnswer(card) || reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        replyStatus(card)
-                    } else if card.isNotice != true {
+                            .disabled(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    } else if card.target == nil && card.isNotice != true {
                         Text("Open the agent's terminal on iPhone or Mac to respond to this prompt.")
                             .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if let terminal = card.terminal {
+                        NavigationLink {
+                            WatchTerminalView(connection: connection, target: terminal)
+                        } label: { Label("View terminal", systemImage: "terminal") }
                     }
                 }
                 .padding(.horizontal, 4)
@@ -340,11 +335,16 @@ private struct WatchQuestionView: View {
         // Observe the nil transition too, while the question branch is absent.
         .onChange(of: card?.questionID) { _, _ in reply = "" }
         .navigationTitle(card?.worktree ?? "Request")
-    }
-
-    private func canAnswer(_ card: WatchAttentionCard) -> Bool {
-        let state = connection.inbox.replyState(for: card)
-        return state != .sending && state != .sent
+        .toolbar {
+            if let context = card?.context, !context.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        ScrollView { Text(context).font(.body).padding(.horizontal, 4) }
+                            .navigationTitle("Context")
+                    } label: { Label("Context", systemImage: "info.circle") }
+                }
+            }
+        }
     }
 
     @ViewBuilder private func replyStatus(_ card: WatchAttentionCard) -> some View {

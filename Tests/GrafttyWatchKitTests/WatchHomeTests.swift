@@ -33,6 +33,17 @@ struct WatchHomeTests {
         #expect(home.projects.map(\.visible) == [[quick, older, text], [second], [remote]])
     }
 
+    @Test func sameNameProjectsRetainSeparateCountsAfterTransfer() throws {
+        var a = card("first")
+        var b = card("second")
+        a.projectID = "a"
+        b.projectID = "b"
+        let encoded = try WatchAttentionSnapshot(cards: [a, b]).encodedForTransfer()
+        let snapshot = try JSONDecoder().decode(WatchAttentionSnapshot.self, from: encoded)
+        let home = WatchHome(cards: snapshot.cards, now: now)
+        #expect(home.projects.map(\.visible) == [[a], [b]])
+    }
+
     @Test("@spec WATCH-1.15: When Watch Home receives notices or questions at least six hours old, the application shall fold them separately from live counts and keep projects with live decisions ahead of folded-only projects.")
     func foldedItems() throws {
         var notice = card("notice", project: "Docs", age: 30_000, reply: false)

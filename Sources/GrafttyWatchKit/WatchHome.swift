@@ -10,11 +10,11 @@ public struct WatchHome {
         public struct ID: Hashable {
             let hostID: UUID
             let host: String
-            let project: String
+            let projectID: String
         }
 
         public let id: ID
-        public var name: String { id.project }
+        public let name: String
         public var host: String { id.host }
         public fileprivate(set) var visible: [WatchAttentionCard] = []
         public fileprivate(set) var overflow: [WatchAttentionCard] = []
@@ -32,10 +32,10 @@ public struct WatchHome {
         var order: [Project.ID] = []
         var groups: [Project.ID: Project] = [:]
         for card in cards {
-            let id = Project.ID(hostID: card.hostID, host: card.host, project: card.project)
+            let id = Project.ID(hostID: card.hostID, host: card.host, projectID: card.projectID ?? card.project)
             if groups[id] == nil {
                 order.append(id)
-                groups[id] = Project(id: id)
+                groups[id] = Project(id: id, name: card.project)
             }
             if card.isNotice == true {
                 if filter == .all { groups[id]?.notices.append(card) }
