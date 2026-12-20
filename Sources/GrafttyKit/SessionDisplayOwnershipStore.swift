@@ -25,12 +25,35 @@ public struct SessionDisplayOwnershipClaimResult: Sendable, Equatable {
 }
 
 public final class SessionDisplayOwnershipStore: @unchecked Sendable {
+    private enum Device: Equatable {
+        case localMac
+        case authenticated(String)
+        case connection(DisplayClientID)
+    }
+
+    private enum Scope: Hashable {
+        case worktree(String)
+        case session(String)
+    }
+
+    private struct ExplicitClaim: Equatable {
+        let device: Device
+        let id = UUID()
+    }
+
     private struct AttachedClient {
         var kind: DisplayClientKind
         var role: DisplayClientRole
         var visible: Bool
         var identity: String?
         let firstAttachedRevision: UInt64
+
+        // Only the host can supply a stable identity. Never trust the hello ID
+        // to identify a returning device on an anonymous connection.
+        func device(_ id: DisplayClientID) -> Device {
+            if let identity { return .authenticated(identity) }
+            return kind == .mac ? .localMac : .connection(id)
+        }
 
         /// A client may own the display only while it is visible, interactive
         /// (non-preview by both role and kind), and still presenting as the
@@ -46,6 +69,7 @@ public final class SessionDisplayOwnershipStore: @unchecked Sendable {
     }
 
     private struct Record {
+        var rollback: (claim: ExplicitClaim, previous: ExplicitClaim?)?
         var ownerClientID: DisplayClientID?
         var ownerKind: DisplayClientKind?
         var ownerIdentity: String?
@@ -117,9 +141,40 @@ public final class SessionDisplayOwnershipStore: @unchecked Sendable {
 
     private let lock = NSLock()
     private var records: [String: Record] = [:]
+    private var worktreePaths: [String: String] = [:]
+    private var explicitClaims: [Scope: ExplicitClaim] = [:]
     private var observers: [UUID: @Sendable (DisplayOwnershipSnapshot) -> Void] = [:]
 
     public init() {}
+
+    /// Pane grids and transport authority stay session-local. Only the choice
+    /// made by an explicit takeover applies across the worktree.
+    public func register(sessionName: String, worktreePath: String) {
+        lock.withLock { worktreePaths[sessionName] = worktreePath }
+    }
+
+    public func removeWorktree(atPath path: String) {
+        lock.withLock {
+            explicitClaims[.worktree(path)] = nil
+            worktreePaths = worktreePaths.filter { $0.value != path }
+        }
+    }
+
+    public func requiresLocalTakeover(sessionName: String) -> Bool {
+        lock.withLock {
+            guard let choice = explicitClaims[scope(for: sessionName)] else { return false }
+            return choice.device != .localMac
+        }
+    }
+
+    private func scope(for sessionName: String) -> Scope {
+        worktreePaths[sessionName].map(Scope.worktree) ?? .session(sessionName)
+    }
+
+    private func permitsAutomaticControl(_ client: AttachedClient, id: DisplayClientID, sessionName: String) -> Bool {
+        guard let claim = explicitClaims[scope(for: sessionName)] else { return true }
+        return claim.device == client.device(id)
+    }
 
     /// Observe every owner-changing mutation. The store is the single source
     /// of truth shared across the Mac host, web, and iOS transports, but only
@@ -179,20 +234,26 @@ public final class SessionDisplayOwnershipStore: @unchecked Sendable {
         let attached = AttachedClient(kind: kind, role: role, visible: visible, identity: identity,
                                       firstAttachedRevision: previousAttachment?.firstAttachedRevision ?? record.revision + 1)
         record.attachedClients[clientID] = attached
-        // Identity comes from the authenticated transport, never a client's hello.
-        // Retain the authoritative grid until the restored leader reports its viewport.
-        // An updated hello on a superseded channel is not a reconnect.
-        let resumesOwner = previousAttachment == nil && identity != nil && identity == record.ownerIdentity
-            && record.ownerKind == kind && attached.isOwnerEligible(claimingAs: kind)
-            && record.ownerClientID != clientID
-        // A retained owner identity is not an active leader after detach or
-        // loss of eligibility. Only an interactive attachment may fill that gap.
-        let acquiresVacantLeadership = !record.hasActiveOwner && attached.isOwnerEligible(claimingAs: kind)
-        if resumesOwner || acquiresVacantLeadership {
+        // A repeated hello on a superseded channel is not a new open. Local
+        // mirrors on the same Mac also share a single active display.
+        let opening = attached.isOwnerEligible(claimingAs: kind)
+            && previousAttachment?.isOwnerEligible(claimingAs: kind) != true
+        let localMirror = attached.device(clientID) == .localMac && record.hasActiveOwner
+            && record.ownerKind == .mac && record.ownerIdentity == nil
+        let allowed = permitsAutomaticControl(attached, id: clientID, sessionName: sessionName)
+        let previousEpoch = record.epoch
+        if opening && allowed && !localMirror && record.ownerClientID != clientID {
+            // Keep the authoritative grid until the new owner confirms its viewport.
             record.ownerClientID = clientID
             record.ownerKind = kind
             record.ownerIdentity = identity
             record.grid = record.grid ?? grid
+            record.epoch += 1
+        } else if opening && !allowed && record.ownerClientID == clientID {
+            // A sibling pane established a different controller while hidden.
+            record.ownerClientID = nil
+            record.ownerKind = nil
+            record.ownerIdentity = nil
             record.epoch += 1
         }
         record.revision += 1
@@ -200,7 +261,11 @@ public final class SessionDisplayOwnershipStore: @unchecked Sendable {
         records[sessionName] = record
         Self.trace("attach", sessionName, record, client: clientID)
         let result = snapshot(for: sessionName, record: record, fallbackGrid: grid)
-        if resumesOwner || acquiresVacantLeadership { changedSnapshot = result }
+        // Refresh the Mac affordance on a blocked first open. Epoch zero
+        // keeps the hello's fallback dimensions non-authoritative.
+        if previousEpoch != record.epoch || (opening && !allowed && record.epoch == 0) {
+            changedSnapshot = result
+        }
         return result
     }
 
@@ -226,6 +291,9 @@ public final class SessionDisplayOwnershipStore: @unchecked Sendable {
             )
         }
 
+        let scope = scope(for: sessionName)
+        let claim = ExplicitClaim(device: attachedClient.device(clientID))
+        record.rollback = (claim, explicitClaims.updateValue(claim, forKey: scope))
         let ownerChanged = record.ownerClientID != clientID || record.ownerKind != kind
         record.ownerClientID = clientID
         record.ownerKind = kind
@@ -266,7 +334,8 @@ public final class SessionDisplayOwnershipStore: @unchecked Sendable {
         }
 
         let alreadyCurrentOwner = record.ownerClientID == clientID && record.ownerKind == kind
-        guard !record.hasActiveOwner || alreadyCurrentOwner else {
+        guard alreadyCurrentOwner || (!record.hasActiveOwner
+            && permitsAutomaticControl(attachedClient, id: clientID, sessionName: sessionName)) else {
             Self.trace("claim", sessionName, record, client: clientID, accepted: false)
             return SessionDisplayOwnershipClaimResult(
                 accepted: false,
@@ -326,8 +395,7 @@ public final class SessionDisplayOwnershipStore: @unchecked Sendable {
         return records[sessionName]?.isAttachedOwner(clientID) ?? false
     }
 
-    /// Retain the last leader and grid on disconnect; a visible interactive
-    /// attachment can acquire leadership while that leader is absent.
+    /// Disconnect preserves both the last grid and any explicit device choice.
     public func detachClient(
         sessionName: String,
         clientID: DisplayClientID,
@@ -355,6 +423,11 @@ public final class SessionDisplayOwnershipStore: @unchecked Sendable {
         var record = records[sessionName] ?? Record()
         var ownerCleared = false
         if record.ownerClientID == clientID {
+            let scope = scope(for: sessionName)
+            if let rollback = record.rollback, explicitClaims[scope] == rollback.claim {
+                explicitClaims[scope] = nil
+            }
+            record.rollback = nil
             record.ownerClientID = nil
             record.ownerKind = nil
             record.ownerIdentity = nil
@@ -392,6 +465,12 @@ public final class SessionDisplayOwnershipStore: @unchecked Sendable {
         if record.ownerClientID == failedClientID,
            record.ownerKind == failedKind,
            record.epoch == failedEpoch {
+            // A later takeover in another pane must survive this rollback.
+            let scope = scope(for: sessionName)
+            if let rollback = record.rollback, explicitClaims[scope] == rollback.claim {
+                explicitClaims[scope] = rollback.previous
+            }
+            record.rollback = nil
             record.ownerClientID = nil
             record.ownerKind = nil
             record.ownerIdentity = nil

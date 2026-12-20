@@ -79,6 +79,7 @@ final class RemoteMacsModel: ObservableObject {
     private var conversationBackups: [RemoteMacIdentity: Task<Void, Never>] = [:]
     private let connectionRegistry: RemoteMacConnectionRegistry
     private let pairedClientRouter = RemoteWorktreeRelayRouter(directRoutesOnly: true)
+    var relayOwnershipStore: SessionDisplayOwnershipStore?
     let relayRouter: RemoteWorktreeRelayRouter
     var onRemoteNotification: ((RemoteNotificationEvent, @escaping () -> Bool) -> Void)?
     @Published private var connectionStates: [RemoteMacIdentity: RemoteMacConnectionState] = [:]
@@ -1785,6 +1786,7 @@ final class RemoteMacsModel: ObservableObject {
         passThroughBinaryPaging: Bool = false
     ) async throws -> any WebSocketClient & Sendable {
         let (target, remoteMac) = try pairedRelayTerminalTarget(alias: alias)
+        relayOwnershipStore?.register(sessionName: alias, worktreePath: pairedClientRouter.worktreeAlias(for: target))
         _ = try await connect(to: remoteMac)
         return try await openTerminalSession(
             identity: target.identity,
@@ -1817,8 +1819,8 @@ final class RemoteMacsModel: ObservableObject {
         let hello = TerminalAttachHello(
             clientID: displayClientID,
             kind: .mac,
-            role: .interactive,
-            visible: effectiveVisibility == .visible,
+            role: .preview,
+            visible: false,
             cols: grid.cols,
             rows: grid.rows
         )

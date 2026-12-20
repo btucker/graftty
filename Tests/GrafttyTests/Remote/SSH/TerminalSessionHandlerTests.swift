@@ -587,7 +587,7 @@ final class TerminalSessionHandlerTests: XCTestCase {
     // MARK: - REMOTE-9: display ownership on SSH terminals
 
     /// @spec REMOTE-9.1: When an SSH terminal session attaches via the control carrier, the host shall register the client in the display-ownership store with a display kind derived from the authenticated peer type and with the authenticated device identity.
-    /// @spec OWN-1.10: When an authenticated visible interactive SSH client sends hello without an active leader, the host shall acknowledge its automatic leadership and accept terminal input without a Take Control request.
+    /// @spec OWN-1.10: When an authenticated visible interactive SSH client sends hello on opening a worktree with no explicit controller, the host shall acknowledge its automatic leadership and accept terminal input without a Take Control request.
     func testAttachRegistersMacClientWithAuthenticatedKindAndDeviceIdentity() async throws {
         let received = NIOLockedValueBox<[Data]>([])
         let stream = EchoStream(onInput: { data in received.withLockedValue { $0.append(data) } })
@@ -650,6 +650,7 @@ final class TerminalSessionHandlerTests: XCTestCase {
         let activeLeader = DisplayClientID("active-mac")
         _ = store.attachClient(sessionName: "alpha", clientID: activeLeader, kind: .mac,
                                role: .interactive, visible: true, grid: .daemonFallback)
+        _ = store.claimOwner(sessionName: "alpha", clientID: activeLeader, kind: .mac, grid: .daemonFallback)
         let broadcaster = DisplayOwnershipBroadcaster()
         let capture = OutboundEventCapture()
         let handler = Self.makeHandler(

@@ -29,7 +29,7 @@ struct SessionDisplayOwnershipStoreTests {
     }
 
     @Test("""
-    @spec IOS-4.25: When a visible interactive iOS client attaches without an active leader, the application shall make it the display owner without requiring a Take Control action.
+    @spec IOS-4.25: When a visible interactive iOS client opens a worktree with no explicit controller, the application shall make it the display owner without requiring a Take Control action.
     """)
     func iosAttachAcquiresVacantLeadership() throws {
         let store = SessionDisplayOwnershipStore()
@@ -253,7 +253,7 @@ struct SessionDisplayOwnershipStoreTests {
     }
 
     @Test
-    func reattachingFollowerAcquiresLeadershipAfterOwnerDisconnect() throws {
+    func repeatedHelloCannotOverrideDisconnectedExplicitOwner() throws {
         let store = SessionDisplayOwnershipStore()
         let owner = DisplayClientID("mac-1")
         let follower = DisplayClientID("web-1")
@@ -291,9 +291,9 @@ struct SessionDisplayOwnershipStoreTests {
             grid: followerGrid
         )
 
-        #expect(reattach.ownerClientID == follower)
+        #expect(reattach.ownerClientID == owner)
         #expect(reattach.grid == ownerGrid)
-        #expect(reattach.epoch > ownerClaim.snapshot.epoch)
+        #expect(reattach.epoch == ownerClaim.snapshot.epoch)
     }
 
     @Test
@@ -348,6 +348,17 @@ struct SessionDisplayOwnershipStoreTests {
             visible: true,
             grid: webGrid
         )
+        // Keep this follower attached throughout. A fresh open after
+        // release would itself become the automatic owner.
+        _ = store.attachClient(
+            sessionName: sessionName,
+            clientID: otherMac,
+            kind: .mac,
+            role: .interactive,
+            visible: true,
+            grid: macGrid
+        )
+
         _ = store.releaseOwner(sessionName: sessionName, clientID: mac)
 
         let ownerlessClaim = store.claimOwnerIfOwnerlessOrCurrent(
@@ -371,15 +382,6 @@ struct SessionDisplayOwnershipStoreTests {
         #expect(currentOwnerClaim.snapshot.ownerClientID == web)
         #expect(currentOwnerClaim.snapshot.grid == webResizeGrid)
         #expect(currentOwnerClaim.snapshot.epoch == ownerlessClaimEpoch)
-
-        _ = store.attachClient(
-            sessionName: sessionName,
-            clientID: otherMac,
-            kind: .mac,
-            role: .interactive,
-            visible: true,
-            grid: macGrid
-        )
 
         let rejectedTakeover = store.claimOwnerIfOwnerlessOrCurrent(
             sessionName: sessionName,
@@ -523,7 +525,7 @@ struct SessionDisplayOwnershipStoreTests {
         #expect(result.snapshot.grid == webGrid)
     }
 
-    @Test("@spec OWN-1.3: When the leader disconnects, the application shall retain its identity and last grid until a visible interactive client attaches or explicitly takes control.")
+    @Test("@spec OWN-1.3: When the leader disconnects, the application shall retain its identity and last grid until an eligible device gains control.")
     func ownerDisconnectPreservesLeadershipAndLastGrid() throws {
         let store = SessionDisplayOwnershipStore()
         let owner = DisplayClientID("ios-1")
@@ -737,12 +739,12 @@ struct SessionDisplayOwnershipStoreTests {
         let token = store.addObserver { _ in counter.count += 1 }
         defer { token.cancel() }
 
-        // A second client attaching does not change ownership.
+        // A preview attaching does not change ownership.
         _ = store.attachClient(
             sessionName: sessionName,
             clientID: DisplayClientID("follower"),
             kind: .web,
-            role: .interactive,
+            role: .preview,
             visible: true,
             grid: try DisplayGrid(cols: 80, rows: 24)
         )

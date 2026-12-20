@@ -643,6 +643,10 @@ final class RemoteWorktreeRelayRouter {
         }
     }
 
+    func worktreeAlias(for target: RelayedPaneTarget) -> String {
+        alias(kind: "worktree", identity: target.identity, value: target.worktreePath)
+    }
+
     private func paneAlias(identity: RemoteMacIdentity, downstreamOwner: RemoteDeviceID? = nil, worktreePath: String, sessionName: String) -> String {
         alias(kind: "pane", identity: identity, downstreamOwner: downstreamOwner, value: worktreePath, sessionName)
     }
@@ -731,6 +735,7 @@ final class RelayedTerminalByteStream:
     private let pagedBuffer = RelayedPagedEventBuffer()
     private static let trace = Logger(subsystem: "com.quotably.graftty", category: "terminal-relay")
     private let lock = NSLock()
+    private let initialHello: Task<Void, Never>
     private var receiveTask: Task<Void, Never>?
     private var closed = false
     private var claimedControl = false
@@ -772,14 +777,13 @@ final class RelayedTerminalByteStream:
             }
             return nil
         }, onCancel: { buffer.cancel() })
-        self.receiveTask = Task { [weak self] in
-            guard let self else { return }
+        self.initialHello = Task {
             if !client.didBundleHello {
                 await client.sendHello(
                     clientID: displayClientID,
                     kind: .mac,
-                    role: .interactive,
-                    visible: initialVisibility == .visible,
+                    role: .preview,
+                    visible: false,
                     cols: Int(initialGrid.cols),
                     rows: Int(initialGrid.rows)
                 )
@@ -787,6 +791,10 @@ final class RelayedTerminalByteStream:
                     await client.sendVisibility(initialVisibility)
                 }
             }
+        }
+        self.receiveTask = Task { [weak self, initialHello] in
+            await initialHello.value
+            guard let self else { return }
             while !Task.isCancelled {
                 do {
                     switch try await client.receive() {
@@ -816,6 +824,7 @@ final class RelayedTerminalByteStream:
 
     func send(_ bytes: Data) async throws {
         guard !bytes.isEmpty else { return }
+        await initialHello.value
         let state = lock.withLock {
             (
                 isOpen: !closed,
@@ -826,6 +835,10 @@ final class RelayedTerminalByteStream:
         }
         guard state.isOpen else { return }
         if state.shouldClaim {
+            // REMOTE-13.19: the relay starts as a passive downstream viewer.
+            // Only input from the outer owner makes this channel interactive.
+            await client.sendHello(clientID: displayClientID, kind: .mac, role: .interactive,
+                                   visible: true, cols: state.cols, rows: state.rows)
             await client.takeControl(
                 clientID: displayClientID,
                 kind: .mac,
@@ -952,6 +965,7 @@ final class RelayedTerminalByteStream:
             receiveTask = nil
             return task
         }
+        initialHello.cancel()
         task?.cancel()
         client.close()
         pagedBuffer.finish()
@@ -963,6 +977,7 @@ final class RelayedTerminalByteStream:
     }
 
     func forwardVisibility(_ visibility: TerminalVisibility) async {
+        await initialHello.value
         guard lock.withLock({ !closed }) else { return }
         await client.sendVisibility(visibility)
     }

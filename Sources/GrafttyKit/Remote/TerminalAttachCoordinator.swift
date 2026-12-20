@@ -158,8 +158,8 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
 
     private var registration: DisplayOwnershipBroadcaster.Registration?
     private var boundProtocolClientID: DisplayClientID?
-    private var attachedKind: DisplayClientKind?
-    private var attached = false
+    private var attachment: (role: DisplayClientRole, grid: DisplayGrid)?
+    private var attached: Bool { attachment != nil }
     private var detached = false
     private var lastAcceptedOwnerGrid: DisplayGrid?
     private var latestSourceGrid: DisplayGrid?
@@ -225,8 +225,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
             let kind = defaultKind
             let grid = try! DisplayGrid(cols: cols, rows: rows)
             lock.lock()
-            attached = true
-            attachedKind = kind
+            attachment = (role, grid)
             lock.unlock()
             Self.trace.notice("coordinator hello \(self.sessionName, privacy: .public) client=\(self.clientID.rawValue, privacy: .public) kind=\(kind.rawValue, privacy: .public) role=\(String(describing: role), privacy: .public) visible=\(visible) grid=\(cols)x\(rows)")
             let snapshot = ownershipStore.attachClient(
@@ -250,7 +249,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
 
         case let .takeControl(protocolClientID, _, cols, rows):
             guard bindOrVerify(protocolClientID: protocolClientID) else { return }
-            let kind = currentKind() ?? defaultKind
+            let kind = defaultKind
             ensureAttached(kind: kind, grid: try! DisplayGrid(cols: cols, rows: rows))
             let grid = try! DisplayGrid(cols: cols, rows: rows)
             let result = ownershipStore.claimOwner(
@@ -294,7 +293,16 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
         case .imagePaste(let message):
             handleImagePaste(message)
 
-        case .grid, .ownership, .visibility, .pause, .resume, .streamSync, .resumeAck:
+        case .visibility(let mode):
+            guard let attachment = lock.withLock({ self.attachment }) else { return }
+            let snapshot = ownershipStore.attachClient(
+                sessionName: sessionName, clientID: clientID, kind: defaultKind,
+                role: attachment.role, visible: mode == .visible, grid: attachment.grid, identity: ownerIdentity
+            )
+            noteAcceptedOwnerGridIfCurrentOwner(snapshot: snapshot)
+            broadcaster.broadcast(snapshot)
+
+        case .grid, .ownership, .pause, .resume, .streamSync, .resumeAck:
             break
         }
     }
@@ -543,8 +551,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
             lock.unlock()
             return
         }
-        attached = true
-        attachedKind = kind
+        attachment = (.interactive, grid)
         lock.unlock()
         let snapshot = ownershipStore.attachClient(
             sessionName: sessionName,
@@ -568,12 +575,6 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
         }
         boundProtocolClientID = protocolClientID
         return true
-    }
-
-    private func currentKind() -> DisplayClientKind? {
-        lock.lock()
-        defer { lock.unlock() }
-        return attachedKind
     }
 
     private func isCurrentOwner() -> Bool {

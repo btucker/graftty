@@ -717,6 +717,7 @@ struct RemoteWorktreeRelayRouterTests {
         stream.onPTYSize = { sizes.append(cols: $0, rows: $1) }
 
         try await waitUntil { client.helloClientID() != nil }
+        #expect(client.helloRoles == [.preview])
         let owningMac = DisplayClientID("owning-mac")
         client.deliver(.text(try ownershipFrame(
             owner: owningMac,
@@ -738,6 +739,7 @@ struct RemoteWorktreeRelayRouterTests {
 
         try await stream.send(Data("first".utf8))
         try await waitUntil { client.takeControls().count == 1 }
+        #expect(client.helloRoles == [.preview, .interactive])
         let relayID = try #require(client.takeControls().first?.clientID)
         client.deliver(.text(try ownershipFrame(
             owner: relayID,
@@ -761,6 +763,16 @@ struct RemoteWorktreeRelayRouterTests {
         try await stream.send(Data("second".utf8))
         try await waitUntil { client.takeControls().count == 2 }
 
+        await stream.close()
+    }
+
+    @Test("Immediate relay input waits for the passive hello before taking control")
+    func relayFirstInputOrdersHello() async throws {
+        let client = RelayWebSocketClient()
+        let stream = RelayedTerminalByteStream(client: client)
+        try await stream.send(Data("first".utf8))
+        #expect(client.helloRoles == [.preview, .interactive])
+        #expect(client.takeControls().count == 1)
         await stream.close()
     }
 
@@ -840,6 +852,8 @@ struct RemoteWorktreeRelayRouterTests {
         let store = RemoteMacStore(storeURL: dir.appendingPathComponent("remote-macs.json"))
         try store.add(remote)
         let model = RemoteMacsModel(store: store, connectionRegistry: registry)
+        let ownership = SessionDisplayOwnershipStore()
+        model.relayOwnershipStore = ownership
         await model.loadSavedRemotes()
         let row = worktree(
             path: "/repo/wt",
@@ -852,6 +866,10 @@ struct RemoteWorktreeRelayRouterTests {
         let alias = try #require(promoted.first?.layout?.leaves.first?.sessionName)
 
         let grid = try DisplayGrid(cols: 120, rows: 40)
+        ownership.register(sessionName: "sibling", worktreePath: try #require(promoted.first?.path))
+        _ = ownership.attachClient(sessionName: "sibling", clientID: .init("phone"), kind: .ios,
+                                   role: .interactive, visible: true, grid: grid, identity: "phone")
+        _ = ownership.claimOwner(sessionName: "sibling", clientID: .init("phone"), kind: .ios, grid: grid)
         let resume = TerminalResumeCursor(incarnation: 5, mutationEpoch: 2, lastSeq: 300)
         let stream = try await model.openRelayedPagedTerminal(
             alias: alias,
@@ -860,10 +878,12 @@ struct RemoteWorktreeRelayRouterTests {
             resume: resume
         )
         let recorded = try #require(await host.lastOpen)
+        #expect(ownership.requiresLocalTakeover(sessionName: alias))
         #expect(recorded.sessionName == "downstream-pane")
         #expect(recorded.preferPaged == true)
         #expect(recorded.initialGrid == grid)
         #expect(recorded.hello?.kind == .mac)
+        #expect(recorded.hello?.role == .preview)
         #expect(recorded.hello?.visible == false)
         #expect(recorded.hello?.cols == 120 && recorded.hello?.rows == 40)
         #expect(recorded.visibility == .hidden)
@@ -949,6 +969,8 @@ private final class RelayWebSocketClient:
     private var receiveWaiters:
         [CheckedContinuation<WebSocketFrame, Error>] = []
     private var helloID: DisplayClientID?
+    private var roles: [DisplayClientRole] = []
+    var helloRoles: [DisplayClientRole] { lock.withLock { roles } }
     private var recordedTakeControls: [RelayTakeControl] = []
     private var recordedOwnerResizes: [RelayOwnerResize] = []
     private var sent: [WebSocketFrame] = []
@@ -993,7 +1015,7 @@ private final class RelayWebSocketClient:
         cols: Int,
         rows: Int
     ) async {
-        lock.withLock { helloID = clientID }
+        lock.withLock { helloID = clientID; roles.append(role) }
     }
 
     func takeControl(

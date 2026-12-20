@@ -1674,7 +1674,9 @@ final class TerminalManager: ObservableObject {
         }
         if !hostOwned { remoteViewerPaneSlots.insert(terminalID) }
         if hostOwned, let worktreePath {
-            autoSleep.register(session: ZmxLauncher.sessionName(for: paneSessionID), path: worktreePath)
+            let name = ZmxLauncher.sessionName(for: paneSessionID)
+            displayOwnershipStore?.register(sessionName: name, worktreePath: worktreePath)
+            autoSleep.register(session: name, path: worktreePath)
         }
     }
 

@@ -338,10 +338,10 @@ struct SingleSessionView: View {
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topSafeAreaInset = $0 }
         .onAppear {
             agentLaunchSelection.activate()
-            client?.setVisibility(showsChat ? .hidden : .visible)
+            updateTerminalVisibility()
         }
-        .onChange(of: showsChat) { _, isChat in
-            client?.setVisibility(isChat ? .hidden : .visible)
+        .onChange(of: showsChat) { _, _ in
+            updateTerminalVisibility()
         }
         .onDisappear { agentLaunchSelection.invalidate() }
         .onChange(of: compactWorkspace) { _, workspace in
@@ -1129,6 +1129,15 @@ struct SingleSessionView: View {
         }
     }
 
+    private func updateTerminalVisibility() {
+        guard let client else { return }
+        if let retainedPanes, retainedPanes.cached(retainedPaneKey)?.client === client {
+            retainedPanes.attach(retainedPaneKey, owner: retainedAttachmentID, visible: !showsChat)
+        } else {
+            client.setVisibility(showsChat ? .hidden : .visible)
+        }
+    }
+
     private func openTerminalNow() {
         if Task.isCancelled || connection == .ended { return }
         if let cached = retainedPanes?.cached(retainedPaneKey), cached.client.connectionState == .ended {
@@ -1142,6 +1151,7 @@ struct SingleSessionView: View {
                 detachSession()
                 return
             }
+            updateTerminalVisibility()
             if let cached = retainedPanes?.cached(retainedPaneKey), cached.client === client {
                 cached.resume()
             } else {
@@ -1173,10 +1183,11 @@ struct SingleSessionView: View {
         }
         let new: SessionClient
         if let retainedPanes {
-            retainedPanes.attach(retainedPaneKey, owner: retainedAttachmentID)
+            retainedPanes.attach(retainedPaneKey, owner: retainedAttachmentID, visible: !showsChat)
             new = retainedPanes.acquire(retainedPaneKey) { RetainedMobilePane(client: makeClient(), assignmentID: sessionAgent?.assignmentID) }.client
         } else {
             new = makeClient()
+            new.setVisibility(showsChat ? .hidden : .visible)
             new.start()
         }
         if Task.isCancelled || connection == .ended || new.connectionState == .ended {

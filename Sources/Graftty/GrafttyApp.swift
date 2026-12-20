@@ -1226,6 +1226,7 @@ struct GrafttyApp: App {
                     },
                     clearStats: {
                         autoDismissStatsStore.clear(worktreePath: $0)
+                        tm.displayOwnershipStore?.removeWorktree(atPath: $0)
                     },
                     onDismiss: {
                         Self.persistAppState($0)

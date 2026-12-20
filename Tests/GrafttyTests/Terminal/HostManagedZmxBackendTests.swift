@@ -18,7 +18,7 @@ struct HostManagedZmxBackendTests {
         #expect(captured.values().first??.cols == 117)
         #expect(captured.values().first??.rows == 43)
     }
-    @Test("@spec OWN-1.8: When a local Mac pane reattaches after its leader detached, the application shall accept its viewport and input without manual takeover unless another attached client has become leader.", arguments: [false, true])
+    @Test("@spec OWN-1.8: When a local Mac pane reattaches after its leader detached, the application shall accept its viewport and input without manual takeover unless another device last explicitly took control.", arguments: [false, true])
     func reattachedMacAcquiresLeadershipUnlessAnotherLeaderIsActive(otherLeader: Bool) throws {
         let store = SessionDisplayOwnershipStore()
         let old = Self.makeBackend(session: FakeHostManagedSession(),
@@ -46,6 +46,41 @@ struct HostManagedZmxBackendTests {
         #expect(store.snapshot(sessionName: "graftty-test").ownerClientID == .init(otherLeader ? "phone" : "new-mac"))
         #expect(session.writes() == (otherLeader ? [] : [Data("input".utf8)]))
         #expect(otherLeader ? session.resizes().isEmpty : session.resizes().contains(Resize(cols: 140, rows: 50)))
+    }
+
+    @Test("@spec OWN-1.16: When a fresh Mac shell starts in the background, the application shall accept launch input without gaining display control or bypassing an existing owner.")
+    func hiddenStartupDeliversLaunchInput() throws {
+        let store = SessionDisplayOwnershipStore()
+        let session = FakeHostManagedSession()
+        let mac = Self.makeBackend(session: session, ownership: Self.ownership(store: store, clientID: "mac"))
+        defer { mac.releaseReceiveUserdataAfterSurfaceFree() }
+        mac.setRendererVisible(false)
+        try mac.start(surface: Self.fakeSurface())
+        let launch = Data("run".utf8)
+        #expect(try mac.writeWithDeliveryResult(launch, claimEngagement: false))
+        #expect(store.snapshot(sessionName: "graftty-test").isOwnerless)
+        _ = store.attachClient(sessionName: "graftty-test", clientID: .init("phone"), kind: .ios,
+                               role: .interactive, visible: true, grid: .daemonFallback)
+        #expect(try !mac.writeWithDeliveryResult(launch, claimEngagement: false))
+        #expect(session.writes() == [launch])
+    }
+
+    @Test("@spec OWN-1.13: When a cached Mac terminal becomes visible again, the application shall regain automatic control unless another device last explicitly took control.", arguments: [false, true])
+    func cachedMacReopens(explicit: Bool) throws {
+        let store = SessionDisplayOwnershipStore()
+        let mac = Self.makeBackend(session: FakeHostManagedSession(), ownership: Self.ownership(store: store, clientID: "mac"))
+        defer { mac.releaseReceiveUserdataAfterSurfaceFree() }
+        mac.bindSurfaceSync(currentGridSize: { (cols: 100, rows: 30) }, requestRefresh: {})
+        try mac.start(surface: Self.fakeSurface())
+        mac.setRendererVisible(false)
+        _ = store.attachClient(sessionName: "graftty-test", clientID: .init("phone"), kind: .ios,
+                               role: .interactive, visible: true, grid: .daemonFallback, identity: "phone")
+        if explicit {
+            _ = store.claimOwner(sessionName: "graftty-test", clientID: .init("phone"), kind: .ios, grid: .daemonFallback)
+        }
+        #expect(store.snapshot(sessionName: "graftty-test").ownerClientID == .init("phone"))
+        mac.setRendererVisible(true)
+        #expect(store.snapshot(sessionName: "graftty-test").ownerClientID == .init(explicit ? "phone" : "mac"))
     }
 
     @Test("@spec TERM-11.27: When an engaging write is queued before a Mac follower attaches, the application shall use its startup grid to take control and deliver the write.")
@@ -167,8 +202,8 @@ struct HostManagedZmxBackendTests {
         #expect(followerSession.writes() == [Data("x".utf8)])
     }
 
-    @Test("First visible interactive Mac attach explicitly claims only when the session is ownerless.")
-    func firstVisibleMacAttachExplicitlyClaimsOnlyWhenOwnerless() throws {
+    @Test("A second local Mac mirror leaves the active display on that Mac in control.")
+    func localMacMirrorPreservesActiveChannel() throws {
         let store = SessionDisplayOwnershipStore()
         let firstSession = FakeHostManagedSession()
         let first = Self.makeBackend(
