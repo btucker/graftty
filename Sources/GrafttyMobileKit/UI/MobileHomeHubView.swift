@@ -431,16 +431,13 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
                     if group.liveDecisionCount > 0 {
                         SidebarActivityBadge(group.liveDecisionCount)
                     }
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
                 }
-                .padding(.horizontal, 13)
+                .padding(.leading, 13)
                 .padding(.vertical, 11)
                 .frame(minHeight: 50)
                 .contentShape(Rectangle())
             }
+            .padding(.trailing, 13)
             .buttonStyle(.plain)
             .accessibilityLabel(group.project.name)
             .accessibilityValue(summary)
