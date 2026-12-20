@@ -2023,7 +2023,8 @@ public struct WorktreeListContent: View {
             placeholder: placeholder,
             // A path on another host says nothing about this one.
             knownPaths: Set(rows.filter { repository.origin == nil || $0.origin?.deviceID == repository.origin?.deviceID }.map(\.path)),
-            generation: selectionIntentGeneration
+            generation: selectionIntentGeneration,
+            agent: request.agent
         )
         // Reveal the destination project without selecting its unfinished row.
         navigation.selectedProjectID = merged.mergedID(forMember: targetProject?.id ?? SidebarProjection.projectID(placeholder))

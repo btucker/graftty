@@ -1494,8 +1494,7 @@ struct MainWindow: View {
         terminalManager.promoteToFirstResponder(terminalID, when: shouldFocus, onFocused: onFocused)
     }
 
-    /// Dismiss after shared creation admission, then select the worktree
-    /// once its first agent session can attach.
+    /// Dismiss after admission and let prompted agents start in the background.
     private func addWorktree(
         repo: RepoEntry,
         worktreeName: String,
@@ -1521,6 +1520,7 @@ struct MainWindow: View {
         case .success(let status): accepted = status
         }
 
+        let shouldSelect = agent.shouldSelectAfterCreation
         Task { @MainActor in
             let result = await worktreeManagement.waitForCreation(accepted)
             switch result {
@@ -1536,10 +1536,9 @@ struct MainWindow: View {
                           repo.path, m)
                 }
             case .success(let outcome):
-                selectWorktree(outcome.worktreePath)
-                // Roster signal flows through the inbox: a
-                // team_member_joined row addressed to the main worktree is appended
-                // by TeamMembershipEvents on add, no live broadcast needed.
+                if shouldSelect {
+                    selectWorktree(outcome.worktreePath)
+                }
             }
         }
         return nil
