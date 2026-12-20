@@ -1014,6 +1014,8 @@ struct ProtocolPhase4LoopbackTests {
             }
             #expect(upstreamStream.checkpointRequestCount == 1)
 
+            #expect(pauseSpyBox.value?.visibility == .visible)
+
             // Upstream delivers replacement checkpoint (epoch 1 -> 2) + output B.
             upstreamStream.yield(.checkpoint(.init(
                 incarnation: 88, id: 2, cols: 90, rows: 30,
@@ -1136,6 +1138,8 @@ private final class ForwardingWebSocketSpy: WebSocketClient, @unchecked Sendable
     private let lock = NSLock()
     private var _capturedRawWires: [Data] = []
     private var _pauseCount = 0
+    private var _visibility: TerminalVisibility?
+    var visibility: TerminalVisibility? { lock.withLock { _visibility } }
 
     var capturedRawWires: [Data] { lock.withLock { _capturedRawWires } }
     var pauseCount: Int { lock.withLock { _pauseCount } }
@@ -1164,7 +1168,10 @@ private final class ForwardingWebSocketSpy: WebSocketClient, @unchecked Sendable
     func ownerResize(clientID: DisplayClientID, epoch: UInt64, cols: Int, rows: Int) async {
         await base.ownerResize(clientID: clientID, epoch: epoch, cols: cols, rows: rows)
     }
-    func sendVisibility(_ visibility: TerminalVisibility) async { await base.sendVisibility(visibility) }
+    func sendVisibility(_ visibility: TerminalVisibility) async {
+        lock.withLock { _visibility = visibility }
+        await base.sendVisibility(visibility)
+    }
     func sendPause() async {
         await base.sendPause()
         lock.withLock { _pauseCount += 1 }

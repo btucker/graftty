@@ -28,6 +28,23 @@ struct Phase4MobileSessionTests {
         }
     }
 
+    @Test("@spec OWN-1.17: While mobile chat covers a retained terminal, the application shall keep the terminal hidden unless another view displays it.")
+    func chatKeepsTerminalHidden() {
+        let pool = RetainedPaneClientPool<VisibilitySpyClient>()
+        let key = RetainedPaneClientPool<VisibilitySpyClient>.Key(hostID: UUID(), sessionName: "chat")
+        let owner = UUID()
+        pool.attach(key, owner: owner, visible: false)
+        let client = pool.acquire(key) { VisibilitySpyClient(sessionName: key.sessionName) }
+        #expect(client.visibilities == [.hidden])
+        pool.attach(key, owner: owner)
+        #expect(client.visibilities.last == .visible)
+        let second = UUID()
+        pool.attach(key, owner: second, visible: false)
+        #expect(client.visibilities.last == .visible)
+        pool.detach(key, owner: owner)
+        #expect(client.visibilities.last == .hidden)
+    }
+
     @Test("""
     @spec IOS-7.11: When a retained pane is detached into the background cache or retained offscreen in a workspace, the mobile application shall report `hidden` visibility so live PTY streaming pauses; when attached on screen it shall report `visible`; and multi-pane preview tiles shall report `preview` while active and `hidden` when suspended.
     """)

@@ -4,23 +4,21 @@ import Testing
 
 @Suite
 struct AutomaticDisplayOwnershipTests {
-    enum PreviousLeader: CaseIterable { case absent, detached, hidden }
+    enum PreviousLeader: CaseIterable { case absent, active, detached, hidden }
 
-    @Test("@spec OWN-1.7: When a visible interactive client attaches and no eligible attached leader exists, the application shall make that client the leader, preserve the retained grid until its viewport is confirmed, and notify ownership observers.",
+    @Test("@spec OWN-1.7: When a visible interactive client opens a terminal with no explicit controller for its worktree, the application shall make that client the leader, preserve the retained grid until its viewport is confirmed, and notify ownership observers.",
           arguments: [DisplayClientKind.mac, .ios, .web], PreviousLeader.allCases)
-    func attachmentAcquiresVacantLeadership(kind: DisplayClientKind, previous: PreviousLeader) throws {
+    func openingReplacesAutomaticLeadership(kind: DisplayClientKind, previous: PreviousLeader) throws {
         let store = SessionDisplayOwnershipStore()
         let retainedGrid = try DisplayGrid(cols: 120, rows: 40)
         let localGrid = try DisplayGrid(cols: 80, rows: 24)
         var previousEpoch: UInt64 = 0
         if previous != .absent {
-            _ = store.attachClient(sessionName: "session", clientID: .init("old"), kind: .mac,
-                                   role: .interactive, visible: true, grid: retainedGrid)
-            previousEpoch = store.claimOwner(sessionName: "session", clientID: .init("old"),
-                kind: .mac, grid: retainedGrid).snapshot.epoch
+            previousEpoch = store.attachClient(sessionName: "session", clientID: .init("old"), kind: .mac,
+                role: .interactive, visible: true, grid: retainedGrid, identity: "remote-mac").epoch
             if previous == .detached {
                 _ = store.detachClient(sessionName: "session", clientID: .init("old"))
-            } else {
+            } else if previous == .hidden {
                 _ = store.attachClient(sessionName: "session", clientID: .init("old"), kind: .mac,
                                        role: .interactive, visible: false, grid: retainedGrid)
             }

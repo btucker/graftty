@@ -22,10 +22,15 @@ final class RetainedPaneClientPool<Client: PanePreviewClienting> {
 
     func cached(_ key: Key) -> Client? { clients[key] }
 
-    func attach(_ key: Key, owner: UUID) {
+    func attach(_ key: Key, owner: UUID, visible: Bool = true) {
         attachments[key, default: []].insert(owner)
-        visibleAttachments[key, default: []].insert(owner)
-        clients[key]?.setVisibility(.visible)
+        if visible {
+            visibleAttachments[key, default: []].insert(owner)
+        } else {
+            visibleAttachments[key]?.remove(owner)
+            if visibleAttachments[key]?.isEmpty == true { visibleAttachments[key] = nil }
+        }
+        clients[key]?.setVisibility(visibleAttachments[key] == nil ? .hidden : .visible)
     }
 
     func detach(_ key: Key, owner: UUID) {

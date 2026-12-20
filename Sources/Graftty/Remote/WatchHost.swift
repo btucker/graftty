@@ -16,6 +16,8 @@ final class WatchHost {
     }
 
     private let rows: () -> [WorktreePanes]
+    typealias Identity = (WorktreePanes) -> (project: SidebarProject?, imageData: Data?)
+    private let identity: Identity
     private let perform: (WorktreeManagementRequest) async -> WorktreeManagementResponse
     private struct Question: Hashable {
         let path: String
@@ -26,8 +28,10 @@ final class WatchHost {
     private var accepted: [Question: String] = [:]
 
     init(rows: @escaping () -> [WorktreePanes],
+         identity: @escaping Identity = { _ in (nil, nil) },
          perform: @escaping (WorktreeManagementRequest) async -> WorktreeManagementResponse) {
         self.rows = rows
+        self.identity = identity
         self.perform = perform
     }
 
@@ -61,8 +65,12 @@ final class WatchHost {
         do {
             switch request {
             case .refresh:
-                let cards = current.compactMap { WatchAttentionProjection.card($0, host: host) }
-                    .sorted { ($0.timestamp ?? .distantPast) > ($1.timestamp ?? .distantPast) }
+                let cards = current.compactMap { row -> WatchAttentionCard? in
+                    guard var card = WatchAttentionProjection.card(row, host: host) else { return nil }
+                    let source = identity(row)
+                    card.artwork = WatchAttentionProjection.artwork(for: row, project: source.project, imageData: source.imageData)
+                    return card
+                }.sorted { ($0.timestamp ?? .distantPast) > ($1.timestamp ?? .distantPast) }
                 let panes = current.flatMap { WatchAttentionProjection.terminalTargets($0, host: host) }
                 let snapshot = WatchAttentionSnapshot(cards: cards, updatedAt: .now, terminals: panes)
                 return .snapshot(try JSONDecoder().decode(WatchAttentionSnapshot.self, from: snapshot.encodedForTransfer()))
@@ -217,8 +225,8 @@ final class WatchService {
 
 extension WatchService {
     static func configured(address: String?, peers: TrustedPeerStore, rows: @escaping () -> [WorktreePanes],
-                           platform: any ControlPlatform) async -> WatchService? {
-        let host = WatchHost(rows: rows) { request in
+                           identity: @escaping WatchHost.Identity, platform: any ControlPlatform) async -> WatchService? {
+        let host = WatchHost(rows: rows, identity: identity) { request in
             switch request {
             case let .answerRequest(path, pane, occurrence, text):
                 return await AttentionAnswerDelivery.deliver(worktreeID: path, paneID: pane, occurrence: occurrence,

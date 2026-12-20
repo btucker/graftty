@@ -93,6 +93,11 @@ public struct RootView: View {
                     MobileWatchCompanion.shared.setForegroundConnectionsAllowed(false, consumer: foregroundConnectionConsumer)
                 }
             }
+            .background {
+                if notificationIO == nil {
+                    WatchArtworkObserver(feed: feed, icons: projectIconCache, drawings: worktreeDrawingCache)
+                }
+            }
             .modifier(RootFeedObserver(feed: feed, hostStore: hostStore, appState: iPadAppState,
                 isReady: scenePhase != .background && gate.state == .unlocked,
                 isRegular: horizontalSizeClass == .regular))
@@ -868,6 +873,25 @@ struct SessionStep: Hashable {
 extension PaneLayoutNode {
     func title(for sessionName: String) -> String? {
         leaves.first { $0.sessionName == sessionName }?.title
+    }
+}
+
+/// The first feed frame can precede its drawings. Refresh the Watch from the
+/// same in-memory images as the phone without issuing any extra host requests.
+private struct WatchArtworkObserver: View {
+    let feed: MultiHostFeed
+    let icons: ProjectIconCache
+    let drawings: WorktreeDrawingCache
+
+    var body: some View {
+        Color.clear
+            .onAppear { update() }
+            .onChange(of: icons.icons) { _, _ in update() }
+            .onChange(of: drawings.images) { _, _ in update() }
+    }
+
+    private func update() {
+        MobileWatchCompanion.shared.updateArtwork(from: feed, icons: icons, drawings: drawings)
     }
 }
 #endif

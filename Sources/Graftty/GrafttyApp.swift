@@ -1226,6 +1226,7 @@ struct GrafttyApp: App {
                     },
                     clearStats: {
                         autoDismissStatsStore.clear(worktreePath: $0)
+                        tm.displayOwnershipStore?.removeWorktree(atPath: $0)
                     },
                     onDismiss: {
                         Self.persistAppState($0)
@@ -1411,7 +1412,19 @@ struct GrafttyApp: App {
             let watchPlatform = SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services)
             services.watchService = await WatchService.configured(
                 address: ProcessInfo.processInfo.environment["GRAFTTY_WATCH_URL"], peers: services.trustedPeerStore,
-                rows: { buildWorktreePanesSnapshot(false) }, platform: watchPlatform)
+                rows: { buildWorktreePanesSnapshot(false) },
+                identity: { row in
+                    let repos = appStateBinding.wrappedValue.repos
+                    let store = SidebarHostController.shared
+                    let repo = repos.first { $0.path == row.repositoryID || $0.path == row.path }
+                    let project = repo.map { store.project(for: $0, owner: store.owner) }
+                    switch row.iconIdentity {
+                    case .drawing(let revision, _):
+                        return (project, WorktreeDrawingRenderer.iconResponse(for: repos, worktreeID: row.path, revision: revision))
+                    case .project: return (project, repo.flatMap { store.iconData(for: $0) })
+                    case .emoji, .none: return (project, nil)
+                    }
+                }, platform: watchPlatform)
             makeTailcatStreamServer = Self.makeHostStreamServerFactory(
                 hostKey: hostKey,
                 appState: appStateBinding,

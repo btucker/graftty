@@ -207,7 +207,7 @@ struct WebSocketBridgeOwnershipTests {
     }
 
     @Test("""
-    @spec IOS-4.26: When a visible interactive iOS terminal client sends a hello without an active leader, the application shall return an ownership snapshot naming that client as leader without requiring a Take Control frame.
+    @spec IOS-4.26: When a visible interactive iOS terminal client sends a hello on opening a worktree with no explicit controller, the application shall return an ownership snapshot naming that client as leader without requiring a Take Control frame.
     """)
     func iosHelloReturnsAutomaticLeadershipWithoutActiveLeader() throws {
         let store = SessionDisplayOwnershipStore()
@@ -234,6 +234,27 @@ struct WebSocketBridgeOwnershipTests {
         let ownership = try #require(socket.recorder.ownershipSnapshots().last)
         #expect(ownership.ownerClientID == DisplayClientID("ios-protocol"))
         #expect(ownership.ownerKind == .ios)
+    }
+
+    @Test("@spec OWN-1.14: When an interactive remote terminal becomes visible, the host shall apply the same automatic control rule as on initial open without promoting previews.")
+    func cachedRemoteReopens() {
+        let store = SessionDisplayOwnershipStore()
+        let broadcaster = DisplayOwnershipBroadcaster(store: store)
+        let phone = makeCoordinator(store: store, broadcaster: broadcaster, serverClientID: .init("phone"), defaultKind: .ios)
+        phone.coordinator.handleControl(.hello(clientID: .init("p"), kind: .ios, role: .interactive, visible: false, cols: 90, rows: 25))
+        phone.coordinator.handleControl(.visibility(.visible))
+        #expect(store.snapshot(sessionName: sessionName).ownerClientID == .init("phone"))
+        _ = store.attachClient(sessionName: sessionName, clientID: .init("mac"), kind: .mac,
+                               role: .interactive, visible: true, grid: .daemonFallback)
+        phone.coordinator.handleControl(.visibility(.visible))
+        #expect(store.snapshot(sessionName: sessionName).ownerClientID == .init("mac"))
+        phone.coordinator.handleControl(.visibility(.hidden))
+        phone.coordinator.handleControl(.visibility(.visible))
+        #expect(store.snapshot(sessionName: sessionName).ownerClientID == .init("phone"))
+        let preview = makeCoordinator(store: store, broadcaster: broadcaster, serverClientID: .init("preview"), defaultKind: .ios)
+        preview.coordinator.handleControl(.hello(clientID: .init("tile"), kind: .ios, role: .preview, visible: false, cols: 90, rows: 25))
+        preview.coordinator.handleControl(.visibility(.visible))
+        #expect(store.snapshot(sessionName: sessionName).ownerClientID == .init("phone"))
     }
 
     @Test

@@ -3,6 +3,28 @@ import Foundation
 /// A small wire model shared by the iPhone relay and the watch. It deliberately
 /// has no dependency on Ghostty, WebRTC, SSH, or host pairing credentials.
 public struct WatchAttentionCard: Codable, Sendable, Equatable, Identifiable {
+    /// Optional for older senders. Colors are packed sRGB, independent of the Watch theme.
+    public struct Artwork: Codable, Sendable, Equatable {
+        public var glyph: String?
+        public var primary: UInt32?
+        public var accent: UInt32?
+        public var png: Data?
+        public var projectColor: UInt32?
+        public var projectInitials: String?
+
+        public init(glyph: String?, primary: UInt32?, accent: UInt32?, png: Data? = nil,
+                    projectColor: UInt32? = nil, projectInitials: String? = nil) {
+            self.glyph = glyph
+            self.primary = primary
+            self.accent = accent
+            self.png = png
+            self.projectColor = projectColor
+            self.projectInitials = projectInitials
+        }
+    }
+
+    public var artwork: Artwork?
+
     public struct Option: Codable, Sendable, Equatable {
         public var label: String
         public var cost: String?
@@ -38,7 +60,10 @@ public struct WatchAttentionCard: Codable, Sendable, Equatable, Identifiable {
     public var terminal: WatchTerminalTarget?
     public var isNotice: Bool?
     public var id: String { resourceID ?? hostID.uuidString + ":" + worktreeID }
-    public var questionID: String { id + ":" + (target?.occurrence.base64EncodedString() ?? "") + ":" + question }
+    public var questionID: String {
+        let pane = target?.paneID ?? ""
+        return "\(id.utf8.count):\(id)\(pane.utf8.count):\(pane):" + (target?.occurrence.base64EncodedString() ?? "") + ":" + question
+    }
 
     public init(hostID: UUID, worktreeID: String, project: String, worktree: String, host: String,
                 title: String, question: String, context: String?, options: [Option], target: Target?, timestamp: Date?, resourceID: String? = nil) {
@@ -98,7 +123,8 @@ public struct WatchAttentionSnapshot: Codable, Sendable, Equatable {
         guard let context, let previous = try? JSONDecoder().decode(Self.self, from: context) else { return true }
         // The phone keeps the full feed. Compare what actually fits when the
         // previous transfer dropped items to stay within the byte budget.
-        if previous.omittedCount > omittedCount || (previous.omittedTerminalCount ?? 0) > (omittedTerminalCount ?? 0),
+        if previous.omittedCount > omittedCount || (previous.omittedTerminalCount ?? 0) > (omittedTerminalCount ?? 0)
+            || cards.contains(where: { $0.artwork != nil }),
            let bytes = try? encodedForTransfer(),
            let bounded = try? JSONDecoder().decode(Self.self, from: bytes) {
             return bounded.needsPush(after: previous)
@@ -126,7 +152,36 @@ public struct WatchAttentionSnapshot: Codable, Sendable, Equatable {
         let full = try encoder.encode(self)
         if full.count <= maximumBytes { return full }
 
+        // Reserve space for every request and terminal before adding decoration.
+        // Leave the existing omission algorithm in charge when even bare cards overflow.
         var copy = self
+        if cards.contains(where: { $0.artwork != nil }) {
+            for index in cards.indices { copy.cards[index].artwork = nil }
+            let bare = try copy.encodedForTransfer(maximumBytes: maximumBytes)
+            copy = try JSONDecoder().decode(Self.self, from: bare)
+            var remaining = maximumBytes - bare.count
+            let artwork = Dictionary(cards.compactMap { card in card.artwork.map { (card.id, $0) } },
+                                     uniquingKeysWith: { first, _ in first })
+            // JSON object field cost includes the comma, quoted key and colon.
+            for i in copy.cards.indices {
+                guard var art = artwork[copy.cards[i].id] else { continue }
+                art.png = nil
+                let cost = try encoder.encode(art).count + #","artwork":"#.utf8.count
+                if cost <= remaining {
+                    copy.cards[i].artwork = art
+                    remaining -= cost
+                }
+            }
+            for i in copy.cards.indices where copy.cards[i].artwork != nil {
+                guard let png = artwork[copy.cards[i].id]?.png else { continue }
+                let cost = try encoder.encode(png).count + #","png":"#.utf8.count
+                if cost <= remaining {
+                    copy.cards[i].artwork?.png = png
+                    remaining -= cost
+                }
+            }
+            return try encoder.encode(copy)
+        }
         copy.cards = []
         copy.omittedCount += cards.count
         if let terminals {

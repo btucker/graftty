@@ -35,10 +35,38 @@ struct WatchHostTests {
             Issue.record("No inbox"); return
         }
         let home = WatchHome(cards: snapshot.cards)
-        #expect(home.projects.map(\.liveCount) == [1, 1])
+        #expect(home.projects.isEmpty)
         #expect(home.count(for: .terminal) == 2)
-        let first = try #require(home.projects.first { $0.visible.first?.worktree == "first" })
-        #expect(first.notices.map(\.question) == ["ready"])
+        #expect(Set(home.terminal.compactMap(\.projectID)) == ["a", "b"])
+        #expect(home.notices.map(\.question) == ["ready"])
+    }
+
+    @Test("@spec WATCH-2.12: When projecting a worktree for Apple Watch, the application shall use its effective drawing, emoji or project identity and derive the wash from the same palette as the app header.")
+    func worktreeArtwork() async throws {
+        var sidebar = try #require(row().sidebar)
+        sidebar.emoji = "🍒"
+        sidebar.drawingRevision = "v1"
+        let worktree = row().with(sidebar: sidebar)
+        let host = WatchHost(rows: { [worktree] }, perform: { _ in .ok })
+        guard case .snapshot(let snapshot) = await host.handle(.refresh, hostID: UUID()) else {
+            Issue.record("No inbox"); return
+        }
+        let art = try #require(snapshot.cards.first?.artwork)
+        #expect(art.glyph == "🍒")
+        #expect(art.primary != nil)
+        #expect(art.accent != nil)
+        #expect(art.png == nil)
+        let svg = "<svg viewBox='0 0 96 64'><rect x='12' y='8' width='60' height='40' fill='primary'/></svg>"
+        let drawing = try #require(WorktreeDrawingRenderer.png(svg: svg, hue: 0.3))
+        let illustrated = WatchHost(rows: { [worktree] }, identity: { _ in (nil, drawing) }, perform: { _ in .ok })
+        guard case .snapshot(let result) = await illustrated.handle(.refresh, hostID: UUID()) else {
+            Issue.record("No illustrated inbox"); return
+        }
+        let image = try #require(result.cards.first?.artwork)
+        #expect(image.glyph == "🍒")
+        let png = try #require(image.png)
+        #expect(png.starts(with: [137, 80, 78, 71]))
+        #expect(png.count < drawing.count)
     }
 
     @Test("@spec WATCH-5.5: When an enrolled watch replies directly, the Mac shall check the current host, question, occurrence and pane and deliver an accepted answer only once across retries.")

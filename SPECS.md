@@ -2286,7 +2286,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-3.4** WebSocket binary frames shall carry raw PTY bytes in both directions.
 
-**WEB-3.5** WebSocket text frames shall carry JSON control envelopes. Legacy `{"type":"resize","cols":<uint16>,"rows":<uint16>}` frames may update the PTY only for a socket that is already the confirmed display owner; ownership-aware clients shall use `hello`, `ownership`, `grid`, `takeControl`, and `ownerResize` envelopes from `WebControlEnvelope`, and a visible interactive `hello` shall acquire leadership when no active leader exists. Clients may send `takeControl` from an explicit Take Control button or from an intentional terminal-input event, but preview attachments, focus, and resize events shall not claim ownership.
+**WEB-3.5** WebSocket text frames shall carry JSON control envelopes. Legacy `{"type":"resize","cols":<uint16>,"rows":<uint16>}` frames may update the PTY only for a socket that is already the confirmed display owner; ownership-aware clients shall use `hello`, `ownership`, `grid`, `takeControl`, and `ownerResize` envelopes from `WebControlEnvelope`, and a visible interactive `hello` shall acquire leadership on opening a worktree with no explicit controller. Clients may send `takeControl` from an explicit Take Control button or from an intentional terminal-input event, but preview attachments, focus, and resize events shall not claim ownership.
 
 **WEB-3.6** When the application responds to an HTTP request with `Connection: close`, it shall transmit exactly the number of body bytes declared in its `Content-Length` header to the client before closing the TCP connection, so clients never observe a truncated response (`ERR_CONTENT_LENGTH_MISMATCH`). This requirement applies even on links (e.g., Tailscale `utun`, MTU ~1280) whose kernel TCP send buffer cannot absorb the full response in a single non-blocking write.
 
@@ -2442,27 +2442,39 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **OWN-1.2** When the current display owner reports a resize whose grid equals the authoritative grid, the application shall validate the owner and epoch without advancing the ownership revision or notifying observers.
 
-**OWN-1.3** When the leader disconnects, the application shall retain its identity and last grid until a visible interactive client attaches or explicitly takes control.
+**OWN-1.3** When the leader disconnects, the application shall retain its identity and last grid until an eligible device gains control.
 
 **OWN-1.4** When the authenticated leading device reconnects interactively, the application shall restore its leadership on the new connection without changing the retained grid or accepting traffic from the old connection.
 
-**OWN-1.5** While leadership is retained for a disconnected device, the application shall reject takeover by preview or hidden attachments until an eligible interactive client attaches.
+**OWN-1.5** While leadership is retained for a disconnected device, the application shall reject takeover by preview or hidden attachments even on the same device.
 
 **OWN-1.6** When another device takes control during a leader's disconnection, the application shall reconnect the former leader as a follower.
 
-**OWN-1.7** When a visible interactive client attaches and no eligible attached leader exists, the application shall make that client the leader, preserve the retained grid until its viewport is confirmed, and notify ownership observers.
+**OWN-1.7** When a visible interactive client opens a terminal with no explicit controller for its worktree, the application shall make that client the leader, preserve the retained grid until its viewport is confirmed, and notify ownership observers.
 
-**OWN-1.8** When a local Mac pane reattaches after its leader detached, the application shall accept its viewport and input without manual takeover unless another attached client has become leader.
+**OWN-1.8** When a local Mac pane reattaches after its leader detached, the application shall accept its viewport and input without manual takeover unless another device last explicitly took control.
 
 **OWN-1.9** If a Mac terminal attachment fails to start after acquiring leadership, then the application shall close its session and detach its ownership registration so a later attachment can become leader.
 
-**OWN-1.10** When an authenticated visible interactive SSH client sends hello without an active leader, the host shall acknowledge its automatic leadership and accept terminal input without a Take Control request.
+**OWN-1.10** When an authenticated visible interactive SSH client sends hello on opening a worktree with no explicit controller, the host shall acknowledge its automatic leadership and accept terminal input without a Take Control request.
 
 **OWN-1.11** If a Mac terminal backend closes while measuring its initial viewport, then the application shall not register that closed backend as an attached leader.
 
+**OWN-1.12** When a device explicitly takes control of a worktree, the application shall allow only that device to regain control automatically, even after disconnection.
+
+**OWN-1.13** When a cached Mac terminal becomes visible again, the application shall regain automatic control unless another device last explicitly took control.
+
+**OWN-1.14** When an interactive remote terminal becomes visible, the host shall apply the same automatic control rule as on initial open without promoting previews.
+
+**OWN-1.15** When a device takes control in one pane, the application shall apply that choice to subsequent opens across the same worktree while keeping other worktrees independent.
+
+**OWN-1.16** When a fresh Mac shell starts in the background, the application shall accept launch input without gaining display control or bypassing an existing owner.
+
+**OWN-1.17** While mobile chat covers a retained terminal, the application shall keep the terminal hidden unless another view displays it.
+
 ### OWN-2.x — Mac Take-Control Affordance and Reclaim
 
-**OWN-2.1** While a zmx-backed Mac pane's session is owned by another display client, or is ownerless after a prior ownership change, the application shall offer the pane's Take Control affordance (`canTakeDisplayControl()` true); while the Mac pane itself owns the session — including the automatic ownerless claim at first attach — or the session has no ownership history, the affordance shall be hidden.
+**OWN-2.1** While a zmx-backed Mac pane follows another display or is ownerless after a previous ownership change or another device's explicit worktree takeover, the application shall offer Take Control and otherwise hide it.
 
 **OWN-2.2** When a non-command key press reaches a zmx-backed Mac pane that can take display control (OWN-2.1), the application shall reclaim display ownership at the key event itself — synchronously, before dispatching the key — rather than relying on the asynchronous emitted-bytes classification, which runs on libghostty's IO thread after the user-input scope has already exited.
 
@@ -2796,9 +2808,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.24** When an ownership snapshot promotes this client from non-owner to display owner, the application shall send an `ownerResize` carrying its current iOS viewport before queued input, waiting for the physical viewport after releasing a follower canvas.
 
-**IOS-4.25** When a visible interactive iOS client attaches without an active leader, the application shall make it the display owner without requiring a Take Control action.
+**IOS-4.25** When a visible interactive iOS client opens a worktree with no explicit controller, the application shall make it the display owner without requiring a Take Control action.
 
-**IOS-4.26** When a visible interactive iOS terminal client sends a hello without an active leader, the application shall return an ownership snapshot naming that client as leader without requiring a Take Control frame.
+**IOS-4.26** When a visible interactive iOS terminal client sends a hello on opening a worktree with no explicit controller, the application shall return an ownership snapshot naming that client as leader without requiring a Take Control frame.
 
 **IOS-4.27** When an ownership snapshot arrives with the same epoch as the last applied snapshot but a lower revision, the application shall ignore it, so a reordered same-epoch owner resize cannot roll the grid back to a stale size. A same-epoch snapshot with an equal or higher revision is still applied.
 
@@ -3616,13 +3628,17 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WATCH-1.13** When the phone reconnects while an inbox refresh is pending, the watch shall wait for that request and retry once if it fails and the view is still active.
 
-**WATCH-1.14** While Watch Home lists decisions, the application shall group requests by host and project, show choices before free replies and terminal prompts, and show up to three live requests per project before expansion.
+**WATCH-1.14** While Watch Home lists decisions, the application shall list all current answerable questions by host and project with choices first and place terminal prompts in a separate section.
 
-**WATCH-1.15** When Watch Home receives notices or questions at least six hours old, the application shall fold them separately from live counts and keep projects with live decisions ahead of folded-only projects.
+**WATCH-1.15** When Watch Home receives notices or questions at least six hours old, the application shall collect older answerable questions under Older and show notices separately, excluding both from the inbox count.
 
-**WATCH-1.16** When a Watch Home filter is selected, the application shall show every matching live request without a project cap and keep counts for all filters.
+**WATCH-1.16** When a Watch Home filter is selected, the application shall show matching current requests and retain the counts for answerable questions and terminal prompts.
 
 **WATCH-1.17** While viewing a Watch request, the application shall offer preset and custom answers only for a current, replyable question and replace the controls with progress or acknowledgement during and after delivery.
+
+**WATCH-1.18** When the host accepts a Watch answer, the application shall remove that question from the ledger and offer the next current unanswered question, skipping older items, notices and terminal prompts.
+
+**WATCH-1.19** If worktree artwork exceeds the Watch transfer budget, then the application shall retain requests and terminals before thumbnails and keep the fallback glyph and wash when space permits.
 
 ### WATCH-2.x — iPhone relay
 
@@ -3647,6 +3663,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WATCH-2.10** When the iPhone session activates, the application shall publish a missing or changed watch snapshot and skip an equivalent application context.
 
 **WATCH-2.11** When projecting Watch Home, the application shall keep same-named projects distinct and classify non-question notifications as updates while retaining provider prompts as terminal decisions.
+
+**WATCH-2.12** When projecting a worktree for Apple Watch, the application shall use its effective drawing, emoji or project identity and derive the wash from the same palette as the app header.
 
 ### WATCH-3.x — Terminal viewing
 
@@ -4298,7 +4316,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### REMOTE-9.x
 
-**REMOTE-9.1** When an SSH terminal session attaches via the control carrier, the host shall register the client in the display-ownership store with a display kind derived from the authenticated peer type and with the authenticated device identity. @spec OWN-1.10: When an authenticated visible interactive SSH client sends hello without an active leader, the host shall acknowledge its automatic leadership and accept terminal input without a Take Control request.
+**REMOTE-9.1** When an SSH terminal session attaches via the control carrier, the host shall register the client in the display-ownership store with a display kind derived from the authenticated peer type and with the authenticated device identity. @spec OWN-1.10: When an authenticated visible interactive SSH client sends hello on opening a worktree with no explicit controller, the host shall acknowledge its automatic leadership and accept terminal input without a Take Control request.
 
 **REMOTE-9.2** While an SSH terminal client is not the display owner, the host shall discard its terminal input bytes and rebroadcast the current ownership snapshot. @spec SSH-1.7: When SSH terminal input passes the display-owner gate, the host shall preserve its authorization through the ordered PTY writer while keeping legacy input and rejected follower input outside that authorized path.
 

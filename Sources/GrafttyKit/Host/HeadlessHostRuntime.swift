@@ -497,6 +497,7 @@ public final class HeadlessHostRuntime {
         state.recordDeletion(worktree, repository: repo.path, pr: prStatusStore.infos[path]?.state)
         prStatusStore.clear(worktreePath: path)
         state.removeWorktree(atPath: path)
+        displayOwnershipStore?.removeWorktree(atPath: path)
         previewReload.stop(worktreePath: path)
         await previewStore.worktreeRemoved(path)
         if let repo = state.repo(forWorktreePath: repo.path) {
@@ -595,6 +596,7 @@ public final class HeadlessHostRuntime {
         for repo in state.repos {
             for worktree in repo.worktrees where worktree.state == .running {
                 if let slot = worktree.paneSlot(forSessionName: target), worktree.splitTree.containsLeaf(slot) {
+                    displayOwnershipStore?.register(sessionName: target, worktreePath: worktree.path)
                     return (worktree.path, slot)
                 }
             }

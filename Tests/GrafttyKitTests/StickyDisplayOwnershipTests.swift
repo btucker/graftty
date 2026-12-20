@@ -31,7 +31,7 @@ struct StickyDisplayOwnershipTests {
         #expect(store.ownerResize(sessionName: session, clientID: .init("new"), epoch: resumed.epoch, grid: grid).accepted)
     }
 
-    @Test("@spec OWN-1.5: While leadership is retained for a disconnected device, the application shall reject takeover by preview or hidden attachments until an eligible interactive client attaches.")
+    @Test("@spec OWN-1.5: While leadership is retained for a disconnected device, the application shall reject takeover by preview or hidden attachments even on the same device.")
     func passiveClientsCannotResumeLeader() {
         let store = SessionDisplayOwnershipStore()
         _ = attach(store, "old", identity: "phone")
@@ -39,10 +39,25 @@ struct StickyDisplayOwnershipTests {
         _ = store.detachClient(sessionName: session, clientID: .init("old"))
         #expect(attach(store, "preview", identity: "phone", role: .preview).ownerClientID == .init("old"))
         #expect(attach(store, "hidden", identity: "phone", visible: false).ownerClientID == .init("old"))
-        #expect(attach(store, "mac", identity: nil, kind: .mac).ownerClientID == .init("mac"))
-        #expect(attach(store, "other", identity: "other").ownerClientID == .init("mac"))
-        #expect(store.claimOwnerIfOwnerlessOrCurrent(sessionName: session, clientID: .init("mac"), kind: .mac, grid: grid).accepted)
+        #expect(attach(store, "mac", identity: nil, kind: .mac).ownerClientID == .init("old"))
+        #expect(attach(store, "other", identity: "other").ownerClientID == .init("old"))
+        #expect(!store.claimOwnerIfOwnerlessOrCurrent(sessionName: session, clientID: .init("mac"), kind: .mac, grid: grid).accepted)
         #expect(!store.ownerResize(sessionName: session, clientID: .init("old"), epoch: 1, grid: grid).accepted)
+    }
+
+    @Test("@spec OWN-1.12: When a device explicitly takes control of a worktree, the application shall allow only that device to regain control automatically, even after disconnection.")
+    func explicitDeviceSurvivesDisconnectAndSupersedesPriorChoice() {
+        let store = SessionDisplayOwnershipStore()
+        _ = attach(store, "phone", identity: "phone")
+        _ = store.claimOwner(sessionName: session, clientID: .init("phone"), kind: .ios, grid: grid)
+        _ = store.detachClient(sessionName: session, clientID: .init("phone"))
+        #expect(attach(store, "tablet", identity: "tablet").ownerClientID == .init("phone"))
+        #expect(attach(store, "new", identity: "phone").ownerClientID == .init("new"))
+        _ = attach(store, "mac", identity: nil, kind: .mac)
+        #expect(store.claimOwner(sessionName: session, clientID: .init("mac"), kind: .mac, grid: grid).accepted)
+        _ = store.detachClient(sessionName: session, clientID: .init("mac"))
+        #expect(attach(store, "again", identity: "phone").ownerClientID == .init("mac"))
+        #expect(attach(store, "replacement", identity: nil, kind: .mac).ownerClientID == .init("replacement"))
     }
 
     @Test("@spec OWN-1.6: When another device takes control during a leader's disconnection, the application shall reconnect the former leader as a follower.")
@@ -78,6 +93,28 @@ struct StickyDisplayOwnershipTests {
             previousOwnerIdentity: previous.ownerIdentity, previousRevision: previous.revision)
         if !reconnectDuringClaim { _ = attach(store, "new", identity: "phone") }
         #expect(store.snapshot(sessionName: session).ownerClientID == .init("new"))
+    }
+
+    @Test(arguments: [false, true])
+    func rollbackPreservesLatestSuccessfulWorktreeChoice(laterClaim: Bool) {
+        let store = SessionDisplayOwnershipStore()
+        for name in [session, "sibling"] { store.register(sessionName: name, worktreePath: "/one") }
+        let previous = attach(store, "phone", identity: "phone")
+        _ = store.attachClient(sessionName: "sibling", clientID: .init("tablet"), kind: .ios,
+                               role: .interactive, visible: true, grid: grid, identity: "tablet")
+        _ = store.claimOwner(sessionName: "sibling", clientID: .init("tablet"), kind: .ios, grid: grid)
+        _ = attach(store, "mac", identity: nil, kind: .mac)
+        let failed = store.claimOwner(sessionName: session, clientID: .init("mac"), kind: .mac, grid: grid).snapshot
+        if laterClaim {
+            _ = store.attachClient(sessionName: "sibling", clientID: .init("other"), kind: .ios,
+                                   role: .interactive, visible: true, grid: grid, identity: "other")
+            _ = store.claimOwner(sessionName: "sibling", clientID: .init("other"), kind: .ios, grid: grid)
+        }
+        _ = store.restoreOwnerAfterFailedClaim(sessionName: session, failedClientID: .init("mac"),
+            failedKind: .mac, failedEpoch: failed.epoch, previousOwnerClientID: previous.ownerClientID,
+            previousOwnerKind: previous.ownerKind, previousGrid: grid, previousOwnerIdentity: previous.ownerIdentity)
+        #expect(attach(store, "unrelated", identity: "unrelated").ownerClientID == .init("phone"))
+        #expect(attach(store, "reopened", identity: laterClaim ? "other" : "tablet").ownerClientID == .init("reopened"))
     }
 
     @Test(arguments: [false, true])

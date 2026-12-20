@@ -2255,6 +2255,7 @@ struct SidebarView: View {
             },
             clearStats: {
                 statsStore.clear(worktreePath: $0)
+                terminalManager.displayOwnershipStore?.removeWorktree(atPath: $0)
             }
         )
     }
