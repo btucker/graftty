@@ -1480,7 +1480,8 @@ final class RemoteMacsModel: ObservableObject {
             // not the Mac that owns the relayed worktree. Files can be relayed
             // safely; hide URL offers until the tunnel protocol carries a route.
             if case .openResource(.offers(let offers)) = response {
-                return .openResource(.offers(offers.filter { $0.url == nil && (router !== pairedClientRouter || Self.canForwardOffer($0)) }))
+                let files = offers.filter { $0.url == nil && (router !== pairedClientRouter || Self.canForwardOffer($0)) }
+                return .openResource(.offers(files.map { router.promotedOffer($0, in: route) }))
             }
             return response
 

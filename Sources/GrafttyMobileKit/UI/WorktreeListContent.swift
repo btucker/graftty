@@ -333,13 +333,14 @@ public struct WorktreeListContent: View {
         Task { _ = await openReportTarget(item.card.openTarget, worktrees: feed.state.rows) }
     }
 
-    /// Zero-poll check of cached preview offers on this host for a confirmed filename badge.
+    /// Zero-poll check of cached preview offers on this host for a Home attachment.
     /// Invoked lazily by `MobileHomeHub.build` only after a preview hint already matched.
     private func confirmedPreviewFilename(for host: Host, context: SidebarWorktreeContext) -> String? {
         guard let coordinator else { return nil }
         let key = ResourceOfferPolls.key(hostID: host.id, worktree: context.worktree.path)
         guard let offers = coordinator.resourceOfferPolls.snapshot(for: key)?.offers else { return nil }
-        return RemoteOpenOffer.previewCollections(in: offers).first?.offers.first?.filename
+        return MobileHomePreviewReference(filename: nil, isConfirmed: false)
+            .offer(in: offers, for: context)?.filename
     }
 
     private func explainAsk(id: String, worktree: WorktreePanes, card: AttentionAskCard) {
@@ -1007,6 +1008,18 @@ public struct WorktreeListContent: View {
         return true
     }
 
+    private func pinHandler(for row: MergedWorktreeRow) -> ((Bool) -> Void)? {
+        guard !orderMutationInFlight else { return nil }
+        return { pinned in
+            let projectID = merged.mergedID(forMember: SidebarProjection.projectID(row.row))
+            if pinned {
+                _ = handlePinnedDrop(sourceID: row.id, targetID: nil, after: nil, projectID: projectID)
+            } else {
+                _ = handleUnpinDrop(sourceID: row.id, projectID: projectID)
+            }
+        }
+    }
+
     private func handlePinnedDrop(sourceID: String, targetID: String?, after: Bool?, projectID: String) -> Bool {
         clearMobileDragState()
         guard !orderMutationInFlight else { return false }
@@ -1100,7 +1113,11 @@ public struct WorktreeListContent: View {
                     let response = try await RelayedWorktreeManagementClient.send(request, using: feed.provider(for: host))
                     if case .error(_, let message, _, _) = response { showErrorToast(message) }
                 } catch {
-                    showErrorToast("Couldn't save the order on \(host.label). Reconnect and try again.")
+                    if case .setWorktreePinned = request {
+                        showErrorToast("Couldn't update worktree pins on \(host.label). Reconnect and try again.")
+                    } else {
+                        showErrorToast("Couldn't save the order on \(host.label). Reconnect and try again.")
+                    }
                 }
             }
         }
@@ -1604,36 +1621,43 @@ public struct WorktreeListContent: View {
             }
         }
         let report = reportPopover(wt, context: context, fromTile: true)
-        return PinnedTileFace(identity: wt.iconIdentity, project: project,
-                              imageData: MobileWorktreeIdentity.iconData(for: wt, in: projectIcons, drawings: worktreeDrawingCache.images),
-                              word: word,
-                              hostBadge: badge, state: state, isSelected: isSelected(wt), isOpening: opening)
-            .onTapGesture(perform: open)
-            .contextMenu {
-                if !wt.state.isInFlight {
-                    if row.availability == .reachable, !wt.isMainCheckout, wt.state.hasOnDiskWorktree, wt.sidebar?.entryID != nil {
-                        ForEach(WorktreeQueueAction.menu(for: wt.sidebar?.queue), id: \.self) { action in
-                            Button(action.title) { changeQueue(action, for: wt) }
-                        }
+        // List promotes a context menu to the whole shelf row. Keep each
+        // tile's long press and primary tap bound to the same worktree.
+        return Menu {
+            if !wt.state.isInFlight {
+                if row.availability == .reachable, !wt.isMainCheckout, wt.state.hasOnDiskWorktree, wt.sidebar?.entryID != nil {
+                    ForEach(WorktreeQueueAction.menu(for: wt.sidebar?.queue), id: \.self) { action in
+                        Button(action.title) { changeQueue(action, for: wt) }
                     }
-                    MobileWorktreeRowMenu(context: context, onReport: { report.isPresented = true }, onDismiss: { dismissRequest(wt) },
-                                          onRename: row.availability == .reachable ? { rename(wt) } : nil,
-                                          moveTargets: moveTargets(for: wt, in: merged))
                 }
-                // A tile has no swipe, so the row's swipe action lives here.
-                if let action = WorktreePickerGrouping.swipeAction(for: wt) {
-                    Button(role: .destructive) {
-                        requestDelete(wt, action: action, fromTile: true)
-                    } label: {
-                        Label(action.buttonLabel, systemImage: action == .dismiss ? "eye.slash" : "trash")
-                    }
+                MobileWorktreeRowMenu(context: context, onReport: { report.isPresented = true }, onDismiss: { dismissRequest(wt) },
+                                      onSetPinned: pinHandler(for: row),
+                                      onRename: row.availability == .reachable ? { rename(wt) } : nil,
+                                      moveTargets: moveTargets(for: wt, in: merged))
+            }
+            // A tile has no swipe, so the row's swipe action lives here.
+            if let action = WorktreePickerGrouping.swipeAction(for: wt) {
+                Button(role: .destructive) {
+                    requestDelete(wt, action: action, fromTile: true)
+                } label: {
+                    Label(action.buttonLabel, systemImage: action == .dismiss ? "eye.slash" : "trash")
                 }
             }
-            .modifier(report)
-            .modifier(deleteConfirmation(wt, anchor: .tile))
-            .pinnedTileAccessibility(name: row.relativeName, host: host, state: state, isSelected: isSelected(wt), open: open)
-            .accessibilityValue(opening ? "Opening" : "")
-            .id(row.id)
+        } label: {
+            PinnedTileFace(identity: wt.iconIdentity, project: project,
+                           imageData: MobileWorktreeIdentity.iconData(for: wt, in: projectIcons, drawings: worktreeDrawingCache.images),
+                           word: word,
+                           hostBadge: badge, state: state, isSelected: isSelected(wt), isOpening: opening)
+        } primaryAction: {
+            open()
+        }
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .modifier(report)
+        .modifier(deleteConfirmation(wt, anchor: .tile))
+        .pinnedTileAccessibility(name: row.relativeName, host: host, state: state, isSelected: isSelected(wt), open: open)
+        .accessibilityValue(opening ? "Opening" : "")
+        .id(row.id)
     }
 
     private func newWorktreeButton(projectID: String, projectName: String, compact: Bool,
@@ -1725,6 +1749,7 @@ public struct WorktreeListContent: View {
             onReport: { report.isPresented = true },
             onRemove: { requestDelete(wt, action: .delete, fromTile: false) },
             removeConfirmation: deleteConfirmation(wt, anchor: .removeButton),
+            onSetPinned: pinHandler(for: row),
             onRename: row.availability == .reachable ? { rename(wt) } : nil,
             onQueueChange: row.availability == .reachable ? { changeQueue($0, for: wt) } : nil,
             moveTargets: moveTargets(for: wt, in: merged),
@@ -1998,7 +2023,8 @@ public struct WorktreeListContent: View {
             placeholder: placeholder,
             // A path on another host says nothing about this one.
             knownPaths: Set(rows.filter { repository.origin == nil || $0.origin?.deviceID == repository.origin?.deviceID }.map(\.path)),
-            generation: selectionIntentGeneration
+            generation: selectionIntentGeneration,
+            agent: request.agent
         )
         // Reveal the destination project without selecting its unfinished row.
         navigation.selectedProjectID = merged.mergedID(forMember: targetProject?.id ?? SidebarProjection.projectID(placeholder))

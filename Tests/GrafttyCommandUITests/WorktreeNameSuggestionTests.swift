@@ -34,13 +34,13 @@ struct WorktreeNameSuggestionTests {
         }
     }
 
-    @Test("@spec GIT-5.40: When the user submits Add Worktree on Mac or mobile with a blank worktree name, the application shall request a brief on-device Apple Intelligence name using the optional task description, normalize it to lowercase kebab-case of at most four words and 40 characters, and use it for an unnamed new branch while preserving explicit worktree and branch names.")
+    @Test("@spec GIT-5.40: When the user submits Add Worktree on Mac or mobile with a blank worktree name and a task description, the application shall request a task-specific on-device Apple Intelligence name without supplying the repository name, normalize it to lowercase kebab-case of at most four words and 40 characters, and use it for an unnamed new branch while preserving explicit worktree and branch names.")
     func blankNamesUseModelAndPreserveBranches() async throws {
         let names = try await WorktreeNameSuggestion.resolve(
             worktreeName: "  ", branchName: "", repositoryName: "App",
             taskDescription: "Fix login timeout", generate: { prompt in
                 #expect(prompt.contains("Fix login timeout"))
-                #expect(prompt.contains("App"))
+                #expect(!prompt.contains("App"))
                 return "`Fix_Login/Timeout!`\nExplanation"
             }
         )
@@ -49,14 +49,14 @@ struct WorktreeNameSuggestionTests {
         for existing in [false, true] {
             let custom = try await WorktreeNameSuggestion.resolve(
                 worktreeName: "", branchName: "feature/explicit", existing: existing,
-                repositoryName: "App", taskDescription: "", generate: { _ in "Cedar Stream" }
+                repositoryName: "App", taskDescription: "Fix login", generate: { _ in "Cedar Stream" }
             )
             #expect(custom.worktree == "cedar-stream")
             #expect(custom.branch == "feature/explicit")
         }
         let explicit = try await WorktreeNameSuggestion.resolve(
             worktreeName: "My-Worktree", branchName: "feature/Manual", repositoryName: "App",
-            taskDescription: "", generate: { _ in
+            taskDescription: "Fix login", generate: { _ in
                 Issue.record("An explicit name must bypass the model")
                 return nil
             }
@@ -65,7 +65,22 @@ struct WorktreeNameSuggestionTests {
         #expect(explicit.branch == "feature/Manual")
     }
 
-    @Test("@spec GIT-5.41: If Apple Intelligence is unavailable, fails, exceeds an eight-second generation budget, returns no usable name, or proposes a name already known in the repository, then the application shall use a brief unique kebab-case fallback; if name generation is cancelled, then the application shall stop submission.")
+    @Test("@spec GIT-5.51: When both worktree name and task description are blank, the application shall choose a short two-word local name without waiting for Apple Intelligence and avoid known collisions.")
+    func blankTaskUsesLocalName() async throws {
+        var reserved: Set<String> = []
+        for _ in 0..<5 {
+            let names = try await WorktreeNameSuggestion.resolve(
+                worktreeName: "", branchName: "", repositoryName: "App", taskDescription: " \n ",
+                reservedNames: reserved, generate: { _ in Issue.record("No text to summarize"); return nil }
+            )
+            #expect(names.automatic)
+            #expect(names.branch == names.worktree)
+            #expect(!reserved.contains(names.worktree))
+            reserved.insert(names.worktree)
+        }
+    }
+
+    @Test("@spec GIT-5.41: If Apple Intelligence is unavailable, fails, exceeds an eight-second generation budget, or returns no usable name, then the application shall use a brief unique kebab-case fallback; if name generation is cancelled, then the application shall stop submission.")
     func unavailableModelFallsBackAndCancellationStopsSubmission() async throws {
         struct Failure: Error {}
         let generators: [WorktreeNameSuggestion.Generator] = [
@@ -75,7 +90,7 @@ struct WorktreeNameSuggestionTests {
         for generate in generators {
             let names = try await WorktreeNameSuggestion.resolve(
                 worktreeName: "", branchName: "", repositoryName: "App",
-                taskDescription: "", generate: generate
+                taskDescription: "Fix login", generate: generate
             )
             #expect(names.worktree.hasPrefix("worktree-"))
             #expect(names.worktree.range(of: "^[a-z0-9]+(-[a-z0-9]+)*$", options: .regularExpression) != nil)
@@ -87,8 +102,32 @@ struct WorktreeNameSuggestionTests {
         await #expect(throws: CancellationError.self) {
             _ = try await WorktreeNameSuggestion.resolve(
                 worktreeName: "", branchName: "", repositoryName: "App",
-                taskDescription: "", generate: { _ in throw CancellationError() }
+                taskDescription: "Fix login", generate: { _ in throw CancellationError() }
             )
+        }
+    }
+
+    @Test("@spec GIT-5.50: When a generated worktree name repeats the repository name alongside at least two task words, the application shall omit the repository name before applying the length limits and use a numbered suffix for collisions.")
+    func preservesTaskWords() async throws {
+        let names = try await WorktreeNameSuggestion.resolve(
+            worktreeName: "", branchName: "", repositoryName: "Sample-App", taskDescription: "Fix remote terminal resize",
+            reservedNames: ["Remote-Terminal-Resize", "remote-terminal-resize-2/detail"],
+            generate: { _ in "remote-sample-app-terminal-resize" }
+        )
+        #expect(names.worktree == "remote-terminal-resize-3")
+        #expect(names.branch == names.worktree)
+    }
+
+    @Test func numberedNamesStayWithinBothLimits() async throws {
+        for name in ["one-two-three-four", String(repeating: "a", count: 40)] {
+            let names = try await WorktreeNameSuggestion.resolve(
+                worktreeName: "", branchName: "custom", repositoryName: "App", taskDescription: "Fix login",
+                reservedNames: [name], generate: { _ in name }
+            )
+            #expect(names.worktree.hasSuffix("-2"))
+            #expect(names.worktree.count <= 40)
+            #expect(names.worktree.split(separator: "-").count <= 4)
+            #expect(names.branch == "custom")
         }
     }
 
@@ -97,15 +136,15 @@ struct WorktreeNameSuggestionTests {
         let reserved: Set<String> = ["Fix-Login", "custom-directory"]
         for reply in ["fix-login", "custom-directory"] {
             let names = try await WorktreeNameSuggestion.resolve(
-                worktreeName: "", branchName: "", repositoryName: "App", taskDescription: "",
+                worktreeName: "", branchName: "", repositoryName: "App", taskDescription: "Fix login",
                 reservedNames: reserved, generate: { _ in reply }
             )
-            #expect(names.worktree.hasPrefix("worktree-"))
+            #expect(names.worktree == reply + "-2")
             #expect(names.branch == names.worktree)
         }
         let explicit = try await WorktreeNameSuggestion.resolve(
             worktreeName: "custom-directory", branchName: "feature/explicit", repositoryName: "App",
-            taskDescription: "", reservedNames: reserved, generate: { _ in
+            taskDescription: "Fix login", reservedNames: reserved, generate: { _ in
                 Issue.record("Explicit names must bypass generation and collision fallback")
                 return nil
             }
@@ -119,7 +158,7 @@ struct WorktreeNameSuggestionTests {
         let model = UnresponsiveModel()
         let task = Task {
             try await WorktreeNameSuggestion.resolve(
-                worktreeName: "", branchName: "", repositoryName: "App", taskDescription: "",
+                worktreeName: "", branchName: "", repositoryName: "App", taskDescription: "Fix login",
                 timeout: cancelling ? .seconds(60) : .milliseconds(10),
                 generate: { _ in await model.generate() }
             )
@@ -145,7 +184,7 @@ struct WorktreeNameSuggestionTests {
     @Test("A slow model falls back and a cancelled submission never falls back")
     func slowModelAndCancelledTask() async throws {
         let names = try await WorktreeNameSuggestion.resolve(
-            worktreeName: "", branchName: "", repositoryName: "App", taskDescription: "",
+            worktreeName: "", branchName: "", repositoryName: "App", taskDescription: "Fix login",
             timeout: .milliseconds(1), generate: { _ in
                 try await Task.sleep(for: .seconds(60))
                 return "too-late"
@@ -155,7 +194,7 @@ struct WorktreeNameSuggestionTests {
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             return try await WorktreeNameSuggestion.resolve(
-                worktreeName: "", branchName: "", repositoryName: "App", taskDescription: "",
+                worktreeName: "", branchName: "", repositoryName: "App", taskDescription: "Fix login",
                 generate: { _ in Issue.record("Cancelled submission ran the model"); return nil }
             )
         }

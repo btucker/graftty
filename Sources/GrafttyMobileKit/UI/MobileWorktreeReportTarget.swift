@@ -124,25 +124,34 @@ struct MobileWorktreeMoveTarget: Identifiable {
 
 /// What touching and holding a worktree row offers (LAYOUT-2.141).
 struct MobileWorktreeRowMenu: View {
-    enum Action: Equatable { case dismissRequest, showReport, rename, moveToHost }
+    enum Action: Equatable { case dismissRequest, showReport, pin, unpin, rename, moveToHost }
 
     let context: SidebarWorktreeContext
     let onReport: () -> Void
     let onDismiss: () -> Void
+    var onSetPinned: ((Bool) -> Void)? = nil
     var onRename: (() -> Void)? = nil
     var moveTargets: [MobileWorktreeMoveTarget] = []
 
     var actions: [Action] {
-        (SidebarAttentionDismissal.isAvailable(context) ? [.dismissRequest] : [])
-            + [.showReport]
-            + (onRename == nil ? [] : [.rename])
-            + (moveTargets.isEmpty ? [] : [.moveToHost])
+        var actions: [Action] = []
+        if SidebarAttentionDismissal.isAvailable(context) { actions.append(.dismissRequest) }
+        actions.append(.showReport)
+        let worktree = context.worktree
+        if onSetPinned != nil, worktree.repositoryID != nil, MobileWorktreePinDrop.canChangePin(worktree) {
+            actions.append(worktree.sidebar?.isPinned == true ? .unpin : .pin)
+        }
+        if onRename != nil { actions.append(.rename) }
+        if !moveTargets.isEmpty { actions.append(.moveToHost) }
+        return actions
     }
 
     func perform(_ action: Action) {
         switch action {
         case .dismissRequest: onDismiss()
         case .showReport: onReport()
+        case .pin: onSetPinned?(true)
+        case .unpin: onSetPinned?(false)
         case .rename: onRename?()
         case .moveToHost: break
         }
@@ -155,6 +164,10 @@ struct MobileWorktreeRowMenu: View {
                 Button(SidebarAttentionDismissal.title, systemImage: "bell.slash") { perform(action) }
             case .showReport:
                 Button("Show Report", systemImage: "doc.text") { perform(action) }
+            case .pin:
+                Button("Pin Worktree", systemImage: "pin") { perform(action) }
+            case .unpin:
+                Button("Unpin Worktree", systemImage: "pin.slash") { perform(action) }
             case .rename:
                 Button("Rename Worktree…", systemImage: "pencil") { perform(action) }
             case .moveToHost:

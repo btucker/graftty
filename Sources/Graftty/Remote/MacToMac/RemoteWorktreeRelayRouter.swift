@@ -329,6 +329,15 @@ final class RemoteWorktreeRelayRouter {
         return target
     }
 
+    /// Use the same name as the pane inventory without creating a new terminal route.
+    func promotedOffer(_ offer: RemoteOpenOffer, in route: RelayedWorktreeTarget) -> RemoteOpenOffer {
+        guard offer.isNativePreview, let session = offer.paneSessionName else { return offer }
+        var result = offer
+        result.paneSessionName = paneAlias(identity: route.identity, downstreamOwner: route.downstreamOwnerID,
+                                           worktreePath: route.path, sessionName: session)
+        return result
+    }
+
     private func permitsPath(_ path: String, on identity: RemoteMacIdentity) -> Bool {
         downstreamPaths[identity]?.contains(path) != true
     }
@@ -391,7 +400,7 @@ final class RemoteWorktreeRelayRouter {
                     pullRequest: branch.pullRequest
                 )
             }
-            return RemoteRepositoryInfo(
+            var info = RemoteRepositoryInfo(
                 id: alias,
                 displayName: repository.displayName,
                 origin: WorktreeOrigin(
@@ -403,6 +412,8 @@ final class RemoteWorktreeRelayRouter {
                 branches: branches,
                 originKey: repository.originKey
             )
+            info.reservedWorktreeNames = repository.reservedWorktreeNames
+            return info
         }
     }
 

@@ -16,6 +16,8 @@ struct AddWorktreeSheet: View {
     let repoDisplayName: String
     let initialWorktreeName: String
     let branchEntries: [BranchPickerEntry]
+    let reservedWorktreeNames: [String]
+    let namingRepository: String
     let defaultBranchStatus: WebServer.RepoInfo.DefaultBranchStatus?
     let onPullDefaultBranch: () async -> String?
     let onSubmit: (String, BranchSelection, WorktreeAgentConfiguration) async -> String?
@@ -34,6 +36,7 @@ struct AddWorktreeSheet: View {
     @State private var defaultBranchOfferDismissed: Bool = false
     @State private var errorMessage: String?
     @State private var submissionTask: Task<Void, Never>?
+    @State private var optionsExpanded: Bool
 
     @FocusState private var worktreeFieldFocused: Bool
     @FocusState private var taskFieldFocused: Bool
@@ -42,6 +45,8 @@ struct AddWorktreeSheet: View {
         repoDisplayName: String,
         initialWorktreeName: String = "",
         branchEntries: [BranchPickerEntry] = [],
+        reservedWorktreeNames: [String] = [],
+        namingRepository: String? = nil,
         defaultBranchStatus: WebServer.RepoInfo.DefaultBranchStatus? = nil,
         onPullDefaultBranch: @escaping () async -> String? = { nil },
         onSubmit: @escaping (String, BranchSelection, WorktreeAgentConfiguration) async -> String?,
@@ -52,6 +57,8 @@ struct AddWorktreeSheet: View {
         self.repoDisplayName = repoDisplayName
         self.initialWorktreeName = initialWorktreeName
         self.branchEntries = branchEntries
+        self.reservedWorktreeNames = reservedWorktreeNames
+        self.namingRepository = namingRepository ?? repoDisplayName
         self.defaultBranchStatus = defaultBranchStatus
         self.onPullDefaultBranch = onPullDefaultBranch
         self.onSubmit = onSubmit
@@ -67,160 +74,148 @@ struct AddWorktreeSheet: View {
             if draft.branchMode == .existing { controller.carry(existingBranch: draft.existingSelection?.name, entries: branchEntries) }
         }
         _controller = State(initialValue: controller)
+        let hasBranchWarning = controller.branchMode == .newBranch && (defaultBranchStatus?.behindCount ?? 0) > 0
+        _optionsExpanded = State(initialValue: WorktreeOptionsSummary.shouldAutoExpand(
+            launchAgent: controller.agent.launchAgent,
+            needsProjectOrHostSelection: hostContext?.selectedID == "",
+            hasHostError: hostContext?.loadError != nil,
+            hasBranchWarning: hasBranchWarning,
+            hasInitialWorktreeName: !initialWorktreeName.isEmpty
+        ))
     }
 
     /// Another host's branches are loading. Input waits too, since that
     /// host's sheet replaces this one with what was entered when it was chosen.
     private var isLoadingHost: Bool { hostContext?.loadingID != nil }
 
+    private var optionsSummary: String {
+        let hostLabel: String?
+        if let hostContext {
+            hostLabel = hostContext.choices.first(where: { $0.id == hostContext.selectedID })?.label ?? "Choose host"
+        } else {
+            hostLabel = nil
+        }
+        let branchName = controller.branchMode == .newBranch
+            ? controller.newBranchName
+            : (controller.existingSelection?.name ?? "")
+        return WorktreeOptionsSummary.text(
+            host: hostLabel,
+            worktreeName: controller.worktreeName,
+            branchMode: controller.branchMode == .newBranch ? .newBranch : .existing,
+            branchName: branchName
+        )
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             Text("Add Worktree to \(hostContext?.projectName ?? repoDisplayName)")
                 .font(.headline)
 
-            if let context = hostContext, let source = context.copySource, let origin = context.originKey, !context.migrationTargets.isEmpty {
-                Menu("Move a worktree with its conversations…") {
-                    ForEach(context.migrationTargets) { target in
-                        Button(target.label) {
-                            migration = .init(host: target.label, source: source, origin: origin, destination: .checkout(target.repository),
-                                open: { try await context.openSetup(target.host) }, didMove: { context.onMigrated(target.host, $0) })
+            VStack(alignment: .leading, spacing: 6) {
+                WorktreePromptImages(
+                    images: $controller.agent.promptImages,
+                    preparation: $promptPreparation,
+                    editorDisabled: isSubmitting || isLoadingHost || !controller.agent.launchAgent
+                ) {
+                    TextEditor(text: $controller.agent.taskDescription)
+                        .focused($taskFieldFocused)
+                        .font(.body)
+                        .scrollContentBackground(.hidden)
+                        .frame(height: 96)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
+                        .overlay(alignment: .topLeading) {
+                            if controller.agent.taskDescription.isEmpty {
+                                Text(controller.agent.launchAgent ? "What do you want to do?" : "No agent message (shell only)")
+                                    .font(.body)
+                                    .foregroundStyle(.tertiary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 2)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
                         }
-                    }
+                        .accessibilityLabel("What do you want to do?")
+                } trailing: {
+                    WorktreeAgentPicker(agent: $controller.agent)
+                        .disabled(isSubmitting || isLoadingHost)
                 }
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color(nsColor: .textBackgroundColor))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+                )
+
+                Text(controller.agent.launchAgent
+                     ? "Blank name generates one automatically from your task."
+                     : "Opens a plain terminal without launching an agent.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
-                if let hostContext {
-                    GridRow {
-                        Text("Host:")
+            VStack(alignment: .leading, spacing: 0) {
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        optionsExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: optionsExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
-                        HStack(spacing: 6) {
-                        Picker("Host", selection: Binding(
-                            get: { hostContext.loadingID ?? hostContext.selectedID },
-                            set: { id in
-                                guard id != hostContext.selectedID else { return }
-                                if let choice = hostContext.choices.first(where: { $0.id == id }), choice.setupHost != nil {
-                                    setupChoice = choice
-                                    return
-                                }
-                                hostContext.onSelect(id, controller)
-                            }
-                        )) {
-                            if hostContext.selectedID.isEmpty { Text("Choose a host").tag("") }
-                            ForEach(hostContext.choices) { choice in
-                                Text(choice.label).tag(choice.id).selectionDisabled(!choice.isSelectable)
-                            }
-                        }
-                        .labelsHidden()
-                        .disabled(isSubmitting || promptPreparation.isLoading || isLoadingHost)
+                            .frame(width: 12)
+                        Text("Worktree options")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 8)
                         if isLoadingHost {
                             ProgressView().controlSize(.small)
                                 .accessibilityLabel("Loading branches")
                         }
-                        }
+                        Text(optionsSummary)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    if let loadError = hostContext.loadError {
-                        GridRow {
-                            Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
-                            Text(loadError)
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .contentShape(Rectangle())
                 }
-                GridRow {
-                    Text("Worktree name:")
-                        .foregroundStyle(.secondary)
-                    TextField("Automatic if blank", text: $controller.worktreeName)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($worktreeFieldFocused)
-                        .onChange(of: controller.worktreeName) { _, new in
-                            let sanitized = WorktreeNameSanitizer.sanitize(new)
-                            if sanitized != new {
-                                controller.worktreeName = sanitized
-                                return
-                            }
-                            if controller.branchMode == .newBranch && controller.branchMirrorsWorktree {
-                                controller.newBranchName = sanitized
-                            }
-                            if controller.branchMode == .existing,
-                               let selName = controller.existingSelection?.name,
-                               sanitized != selName {
-                                controller.worktreeMirrorsBranch = false
-                            }
-                        }
-                }
-                GridRow {
-                    Text("Branch:")
-                        .foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Picker("", selection: $controller.branchMode) {
-                            Text("New branch").tag(BranchMode.newBranch)
-                            Text("Existing branch").tag(BranchMode.existing)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
+                .buttonStyle(.plain)
+                .accessibilityLabel("Worktree options")
+                .accessibilityValue(optionsSummary)
 
-                        if controller.branchMode == .newBranch {
-                            TextField("feature-xyz", text: $controller.newBranchName)
-                                .textFieldStyle(.roundedBorder)
-                                .onChange(of: controller.newBranchName) { _, new in
-                                    let sanitized = WorktreeNameSanitizer.sanitize(new)
-                                    if sanitized != new {
-                                        controller.newBranchName = sanitized
-                                        return
-                                    }
-                                    if sanitized != controller.worktreeName {
-                                        controller.branchMirrorsWorktree = false
+                if optionsExpanded {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 10) {
+                        worktreeOptionsGrid
+                        runnerConfigurationControls
+                        if let context = hostContext, let source = context.copySource, let origin = context.originKey, !context.migrationTargets.isEmpty {
+                            Menu("Move a worktree with its conversations…") {
+                                ForEach(context.migrationTargets) { target in
+                                    Button(target.label) {
+                                        migration = .init(host: target.label, source: source, origin: origin, destination: .checkout(target.repository),
+                                            open: { try await context.openSetup(target.host) }, didMove: { context.onMigrated(target.host, $0) })
                                     }
                                 }
-                        } else {
-                            BranchPicker(
-                                entries: branchEntries,
-                                selection: Binding(
-                                    get: { controller.existingSelection },
-                                    set: { new in
-                                        if let new {
-                                            controller.pickExistingBranch(new)
-                                        } else {
-                                            controller.existingSelection = nil
-                                        }
-                                    }
-                                ),
-                                onCommit: { startSubmission() }
-                            )
+                            }
                         }
                     }
+                    .padding(12)
                 }
             }
-            .disabled(isSubmitting || isLoadingHost)
-
-            WorktreeAgentPicker(agent: $controller.agent)
-                .disabled(isSubmitting || isLoadingHost)
-            if controller.agent.launchAgent, let source = hostContext?.runnerConfigurationSource,
-               let provider = controller.agent.provider.flatMap(TeamHookRuntime.init(rawValue:)) ?? source.defaultProvider,
-               source.supportsPlugins || provider == .claude {
-                Toggle("Use " + provider.displayName + " configuration from " + source.name, isOn: $useRunnerProfile).disabled(isSubmitting)
-                if useRunnerProfile && source.supportsPlugins {
-                    Toggle("Overwrite changed skills on runner", isOn: $overwriteExistingSkills).disabled(isSubmitting)
-                }
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                Text("What do you want to do?").foregroundStyle(.secondary)
-                WorktreePromptImages(images: $controller.agent.promptImages, preparation: $promptPreparation) {
-                    TextEditor(text: $controller.agent.taskDescription)
-                        .focused($taskFieldFocused)
-                        .font(.body)
-                        .frame(height: 100)
-                        .padding(4)
-                        .border(Color.secondary.opacity(0.3))
-                        .accessibilityLabel("What do you want to do?")
-                }
-                Text("Optional. Text and images go to the agent's first turn.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .disabled(isSubmitting || isLoadingHost || !controller.agent.launchAgent)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(0.035))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+            )
 
             if shouldOfferDefaultBranchPull, let status = defaultBranchStatus {
                 VStack(alignment: .leading, spacing: 8) {
@@ -255,6 +250,11 @@ struct AddWorktreeSheet: View {
             }
 
             HStack {
+                if controller.agent.launchAgent && taskFieldFocused {
+                    Text("⌘↩ to create")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
                 Spacer()
                 Button("Cancel", role: .cancel) {
                     submissionTask?.cancel()
@@ -289,13 +289,154 @@ struct AddWorktreeSheet: View {
                     })
             }
         }
+        .onChange(of: controller.agent.launchAgent) { _, launches in
+            if !launches {
+                optionsExpanded = true
+                worktreeFieldFocused = true
+            } else {
+                taskFieldFocused = true
+            }
+        }
+        .onChange(of: hostContext?.loadError) { _, error in
+            if error != nil { optionsExpanded = true }
+        }
+        .onChange(of: shouldOfferDefaultBranchPull) { _, behind in
+            if behind { optionsExpanded = true }
+        }
         .onDisappear { submissionTask?.cancel(); promptPreparation.cancel() }
         .onAppear {
-            worktreeFieldFocused = true
             if !initialWorktreeName.isEmpty {
+                optionsExpanded = true
+                worktreeFieldFocused = true
                 DispatchQueue.main.async {
                     NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
                 }
+            } else if controller.agent.launchAgent && !optionsExpanded {
+                taskFieldFocused = true
+            } else {
+                worktreeFieldFocused = true
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var worktreeOptionsGrid: some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
+            if let hostContext {
+                GridRow {
+                    Text("Host:")
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                    Picker("Host", selection: Binding(
+                        get: { hostContext.loadingID ?? hostContext.selectedID },
+                        set: { id in
+                            guard id != hostContext.selectedID else { return }
+                            if let choice = hostContext.choices.first(where: { $0.id == id }), choice.setupHost != nil {
+                                setupChoice = choice
+                                return
+                            }
+                            hostContext.onSelect(id, controller)
+                        }
+                    )) {
+                        if hostContext.selectedID.isEmpty { Text("Choose a host").tag("") }
+                        ForEach(hostContext.choices) { choice in
+                            Text(choice.label).tag(choice.id).selectionDisabled(!choice.isSelectable)
+                        }
+                    }
+                    .labelsHidden()
+                    .disabled(isSubmitting || promptPreparation.isLoading || isLoadingHost)
+                    if isLoadingHost {
+                        ProgressView().controlSize(.small)
+                            .accessibilityLabel("Loading branches")
+                    }
+                    }
+                }
+                if let loadError = hostContext.loadError {
+                    GridRow {
+                        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                        Text(loadError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            GridRow {
+                Text("Worktree name:")
+                    .foregroundStyle(.secondary)
+                TextField("Automatic if blank", text: $controller.worktreeName)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($worktreeFieldFocused)
+                    .onChange(of: controller.worktreeName) { _, new in
+                        let sanitized = WorktreeNameSanitizer.sanitize(new)
+                        if sanitized != new {
+                            controller.worktreeName = sanitized
+                            return
+                        }
+                        if controller.branchMode == .newBranch && controller.branchMirrorsWorktree {
+                            controller.newBranchName = sanitized
+                        }
+                        if controller.branchMode == .existing,
+                           let selName = controller.existingSelection?.name,
+                           sanitized != selName {
+                            controller.worktreeMirrorsBranch = false
+                        }
+                    }
+            }
+            GridRow {
+                Text("Branch:")
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    Picker("", selection: $controller.branchMode) {
+                        Text("New branch").tag(BranchMode.newBranch)
+                        Text("Existing branch").tag(BranchMode.existing)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+
+                    if controller.branchMode == .newBranch {
+                        TextField("feature-xyz", text: $controller.newBranchName)
+                            .textFieldStyle(.roundedBorder)
+                            .onChange(of: controller.newBranchName) { _, new in
+                                let sanitized = WorktreeNameSanitizer.sanitize(new)
+                                if sanitized != new {
+                                    controller.newBranchName = sanitized
+                                    return
+                                }
+                                if sanitized != controller.worktreeName {
+                                    controller.branchMirrorsWorktree = false
+                                }
+                            }
+                    } else {
+                        BranchPicker(
+                            entries: branchEntries,
+                            selection: Binding(
+                                get: { controller.existingSelection },
+                                set: { new in
+                                    if let new {
+                                        controller.pickExistingBranch(new)
+                                    } else {
+                                        controller.existingSelection = nil
+                                    }
+                                }
+                            ),
+                            onCommit: { startSubmission() }
+                        )
+                    }
+                }
+            }
+        }
+        .disabled(isSubmitting || isLoadingHost)
+    }
+
+    @ViewBuilder
+    private var runnerConfigurationControls: some View {
+        if controller.agent.launchAgent, let source = hostContext?.runnerConfigurationSource,
+           let provider = controller.agent.provider.flatMap(TeamHookRuntime.init(rawValue:)) ?? source.defaultProvider,
+           source.supportsPlugins || provider == .claude {
+            Toggle("Use " + provider.displayName + " configuration from " + source.name, isOn: $useRunnerProfile).disabled(isSubmitting)
+            if useRunnerProfile && source.supportsPlugins {
+                Toggle("Overwrite changed skills on runner", isOn: $overwriteExistingSkills).disabled(isSubmitting)
             }
         }
     }
@@ -309,7 +450,7 @@ struct AddWorktreeSheet: View {
             defer { isSubmitting = false }
             do {
                 guard let submission = try await controller.submission(
-                    repositoryName: repoDisplayName, branchEntries: branchEntries
+                    repositoryName: namingRepository, branchEntries: branchEntries, reservedWorktreeNames: reservedWorktreeNames
                 ) else { return }
                 try Task.checkCancellation()
                 if let source = hostContext?.runnerConfigurationSource {

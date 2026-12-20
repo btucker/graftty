@@ -10,6 +10,15 @@ public struct RepoEntry: Codable, Sendable, Identifiable, Equatable {
     public var isCollapsed: Bool
     public var deletedWorktrees: [DeletedWorktree]?
     public var worktrees: [WorktreeEntry]
+
+    /// Remote worktree IDs are opaque. Send occupied labels and checkout names separately.
+    public var reservedWorktreeNames: [String] {
+        worktrees.flatMap { entry in
+            [entry.customName, SidebarWorktreeLabel.managedRelativeName(forPath: entry.path, inRepoAtPath: path)]
+                .compactMap { $0 }
+        }
+    }
+
     /// macOS URL bookmark for the repo folder, minted at add-time. Enables
     /// transparent recovery when the user renames or moves the folder in
     /// Finder (LAYOUT-4.5 .. LAYOUT-4.9). `nil` for entries decoded from a

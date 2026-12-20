@@ -3,6 +3,18 @@ import Testing
 @testable import GrafttyProtocol
 
 struct ViewerAgentLaunchTests {
+    @Test("@spec GIT-5.6: When local Add Worktree succeeds, the application shall adopt the resolved branch, start watchers and divergence tracking, start the first pane, mark the worktree running, and select it only if the agent has no initial prompt or the user chose a shell.")
+    func selectionAfterCreation() {
+        #expect(WorktreeAgentConfiguration().shouldSelectAfterCreation)
+        #expect(WorktreeAgentConfiguration(taskDescription: " \n ").shouldSelectAfterCreation)
+        #expect(!WorktreeAgentConfiguration(taskDescription: "Fix the tests").shouldSelectAfterCreation)
+        #expect(!WorktreeAgentConfiguration(promptImages: [Data([1])]).shouldSelectAfterCreation)
+        #expect(!WorktreeAgentConfiguration(promptFiles: [.init(name: "notes", data: Data())]).shouldSelectAfterCreation)
+        var shell = WorktreeAgentConfiguration(taskDescription: "Unused draft")
+        shell.launchAgent = false
+        #expect(shell.shouldSelectAfterCreation)
+    }
+
     @Test("@spec GIT-5.49: When a mobile worktree prompt includes files, the application shall send their names and bytes with the draft, require a host that supports files, and give the first agent turn private host paths for those files.")
     func promptFilesRequireAnUpdatedHost() throws {
         let json = Data(#"{"taskDescription":"Read", "promptFiles":[{"name":"notes.txt","data":"YWJj"}]}"#.utf8)

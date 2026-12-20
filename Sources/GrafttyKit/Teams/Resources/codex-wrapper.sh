@@ -78,6 +78,7 @@ _graftty_codex_sync_status=0
 _graftty_codex_runtime_home={{CODEX_HOME}}
   _graftty_codex_should_use_app_server() {
     _graftty_codex_check_subcommand=1
+    _graftty_codex_directory=.
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --help|-h|--version|-V|--remote|--remote=*)
@@ -87,7 +88,14 @@ _graftty_codex_runtime_home={{CODEX_HOME}}
           # A variadic image list can contain subcommand-like names.
           _graftty_codex_check_subcommand=0
           ;;
-        -c|--config|--enable|--disable|--model|-m|--profile|-p|--sandbox|-s|--ask-for-approval|-a|--approval-policy|--cwd|--cd|-C|--color|--output-schema|--origin|--settings|--remote-auth-token-env|--local-provider|--add-dir)
+        --cd|-C|--cwd)
+          shift
+          [ "$#" -gt 0 ] || return 0
+          _graftty_codex_directory=$1
+          ;;
+        --cd=*|--cwd=*|-C=*) _graftty_codex_directory=${1#*=} ;;
+        -C?*) _graftty_codex_directory=${1#-C} ;;
+        -c|--config|--enable|--disable|--model|-m|--profile|-p|--sandbox|-s|--ask-for-approval|-a|--approval-policy|--color|--output-schema|--origin|--settings|--remote-auth-token-env|--local-provider|--add-dir)
           shift
           [ "$#" -gt 0 ] || return 0
           ;;
@@ -299,10 +307,14 @@ _graftty_codex_runtime_home={{CODEX_HOME}}
   if [ "${GRAFTTY_DISABLE_AGENT_HOOKS:-}" != "1" ]; then
   # A new app-server needs the current snapshot even if the launch inherited
   # the managed home. Direct commands in that environment can run in a sandbox.
-  if [ "${CODEX_HOME:-}" != {{CODEX_HOME}} ] || _graftty_codex_should_use_app_server "$@"; then
+  _graftty_codex_trust=""
+  if _graftty_codex_should_use_app_server "$@"; then
+    _graftty_codex_trust="$({{GRAFTTY_CLI}} internal sync-codex-home --trust-directory="$_graftty_codex_directory")" || _graftty_codex_sync_status=$?
+  elif [ "${CODEX_HOME:-}" != {{CODEX_HOME}} ]; then
     {{GRAFTTY_CLI}} internal sync-codex-home || _graftty_codex_sync_status=$?
   fi
   if [ "$_graftty_codex_sync_status" -ne 0 ]; then
+    _graftty_codex_trust=""
     _graftty_codex_runtime_home={{CODEX_SOURCE}}
     printf '%s\n' "graftty: could not prepare the managed Codex home; starting with the durable Codex home instead" >&2
   fi
@@ -362,7 +374,7 @@ _graftty_codex_runtime_home={{CODEX_HOME}}
   fi
   _graftty_codex_socket="$_graftty_codex_socket_dir/s"
   _graftty_codex_app_server_log="$_graftty_codex_socket_dir/server.log"
-  env CODEX_HOME="$_graftty_codex_runtime_home" "$_graftty_codex_native_binary" --enable hooks app-server --listen "unix://$_graftty_codex_socket" </dev/null >>"$_graftty_codex_app_server_log" 2>&1 &
+  env CODEX_HOME="$_graftty_codex_runtime_home" "$_graftty_codex_native_binary" --enable hooks app-server --listen "unix://$_graftty_codex_socket" ${_graftty_codex_trust:+-c "$_graftty_codex_trust"} </dev/null >>"$_graftty_codex_app_server_log" 2>&1 &
   _graftty_codex_app_server_pid=$!
   _graftty_wait_for_codex_socket() {
     _graftty_wait_count=0

@@ -9,7 +9,8 @@ struct MobilePreviewCollection: View {
     let snapshot: (any Sendable)?
     let theme: GhosttyThemeColors
     let dismiss: () -> Void
-    @State private var selection = 0
+    @State var selection = 0
+    var panel: PreviewDecisionPanel? = nil
     @State private var fullScreen = false
 
     static func canPreview(_ url: URL) -> Bool {
@@ -26,10 +27,12 @@ struct MobilePreviewCollection: View {
         }
     }
 
-    private func page(expanded: Bool) -> some View {
-        MobilePreviewPage(urls: urls, snapshot: snapshot, theme: theme, dismiss: dismiss,
-                          selection: $selection, expanded: expanded,
-                          toggleSize: { fullScreen = !expanded })
+    @ViewBuilder private func page(expanded: Bool) -> some View {
+        let page = MobilePreviewPage(urls: urls, snapshot: snapshot, theme: theme, dismiss: dismiss,
+                                     selection: $selection, expanded: expanded, toggleSize: { fullScreen = !expanded },
+                                     compactQuestion: panel?.$compact)
+        if let panel { page.modifier(panel) }
+        else { page }
     }
 }
 
@@ -41,6 +44,7 @@ private struct MobilePreviewPage: View {
     @Binding var selection: Int
     let expanded: Bool
     let toggleSize: () -> Void
+    let compactQuestion: Binding<Bool>?
     @State private var quickLook = QuickLookPosition()
     @State private var error: String?
     @State private var openingBrowser = false
@@ -120,7 +124,9 @@ private struct MobilePreviewPage: View {
             NavigationStack {
                 TabView(selection: $selection) {
                     ForEach(urls.indices, id: \.self) { index in
-                        NativeFilePreview(url: urls[index], collectionTheme: theme)
+                        NativeFilePreview(url: urls[index], collectionTheme: theme, onScroll: compactQuestion.map { compact in
+                            { scrolled in if selection == index { compact.wrappedValue = scrolled } }
+                        })
                             .id(urls[index])
                             .tag(index)
                     }
@@ -144,6 +150,7 @@ private struct MobilePreviewPage: View {
                     }
                 }
             }
+            .onChange(of: selection) { compactQuestion?.wrappedValue = false }
             .onChange(of: urls.count) { _, count in selection = min(selection, max(0, count - 1)) }
         } else {
             NativeImagePreview(urls: urls, dismiss: dismiss) { controller in

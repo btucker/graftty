@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useNavigate, Link } from '@tanstack/react-router';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate, Link } from '@tanstack/react-router';
 import { sanitizeWorktreeName, trimForSubmit } from '../sanitizeWorktreeName';
 
 interface RepoInfo {
@@ -33,6 +33,7 @@ type ReposState =
 ///   dots (matches the Swift `submitTrimSet`).
 export function NewWorktreePage() {
   const navigate = useNavigate();
+  const { worktreeFocus } = useLocation().state;
   const [reposState, setReposState] = useState<ReposState>({ kind: 'loading' });
   const [selectedRepo, setSelectedRepo] = useState<string>('');
   const [worktreeName, setWorktreeName] = useState<string>('');
@@ -46,7 +47,9 @@ export function NewWorktreePage() {
   const [defaultBranchDecisionRepos, setDefaultBranchDecisionRepos] = useState<Set<string>>(() => new Set());
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const formOpen = useRef(true);
   useEffect(() => {
+    formOpen.current = true;
     let cancelled = false;
     void (async () => {
       try {
@@ -65,7 +68,10 @@ export function NewWorktreePage() {
         }
       }
     })();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      formOpen.current = false;
+    };
   }, []);
 
   const handleWorktreeNameChange = (raw: string) => {
@@ -129,6 +135,12 @@ export function NewWorktreePage() {
         return;
       }
       const payload = (await res.json()) as CreateResponse;
+      // The host can finish after the user has already left the form.
+      if (!formOpen.current) return;
+      if (body.agent.taskDescription.trim()) {
+        void navigate({ to: '/', state: { worktreeFocus, backgroundPath: payload.worktreePath } });
+        return;
+      }
       void navigate({
         to: '/session/$name',
         params: { name: payload.sessionName },

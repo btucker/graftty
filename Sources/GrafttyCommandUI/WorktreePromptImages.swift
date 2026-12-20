@@ -34,27 +34,63 @@ public struct WorktreePromptImages<Editor: View>: View {
     /// Decoded once per change to `images`, not on every keystroke's render.
     @State private var thumbnails: [CGImage?] = []
     private let editor: (@escaping ([NSItemProvider]) -> Void) -> Editor
+    private let trailing: AnyView?
+    private let editorDisabled: Bool
     #if os(iOS)
     private let pasteTarget: UIPasteConfigurationSupporting?
 
+    public init<Trailing: View>(images: Binding<[Data]>, files: Binding<[WorktreePromptFile]>, preparation: Binding<WorktreePromptPreparation>,
+                                pasteTarget: UIPasteConfigurationSupporting, editorDisabled: Bool = false,
+                                @ViewBuilder editor: @escaping (@escaping ([NSItemProvider]) -> Void) -> Editor,
+                                @ViewBuilder trailing: () -> Trailing) {
+        destination = .worktree
+        _images = images
+        _files = files
+        _preparation = preparation
+        self.pasteTarget = pasteTarget
+        self.editorDisabled = editorDisabled
+        self.editor = editor
+        self.trailing = AnyView(trailing())
+    }
+
     public init(images: Binding<[Data]>, files: Binding<[WorktreePromptFile]>, preparation: Binding<WorktreePromptPreparation>,
-                pasteTarget: UIPasteConfigurationSupporting,
+                pasteTarget: UIPasteConfigurationSupporting, editorDisabled: Bool = false,
                 @ViewBuilder editor: @escaping (@escaping ([NSItemProvider]) -> Void) -> Editor) {
         destination = .worktree
         _images = images
         _files = files
         _preparation = preparation
         self.pasteTarget = pasteTarget
+        self.editorDisabled = editorDisabled
         self.editor = editor
+        self.trailing = nil
     }
     #else
-    public init(images: Binding<[Data]>, preparation: Binding<WorktreePromptPreparation>, @ViewBuilder editor: () -> Editor) {
+    public init<Trailing: View>(images: Binding<[Data]>, preparation: Binding<WorktreePromptPreparation>,
+                                editorDisabled: Bool = false,
+                                @ViewBuilder editor: () -> Editor,
+                                @ViewBuilder trailing: () -> Trailing) {
         destination = .worktree
         _images = images
         _files = .constant([])
         _preparation = preparation
+        self.editorDisabled = editorDisabled
         let content = editor()
         self.editor = { _ in content }
+        self.trailing = AnyView(trailing())
+    }
+
+    public init(images: Binding<[Data]>, preparation: Binding<WorktreePromptPreparation>,
+                editorDisabled: Bool = false,
+                @ViewBuilder editor: () -> Editor) {
+        destination = .worktree
+        _images = images
+        _files = .constant([])
+        _preparation = preparation
+        self.editorDisabled = editorDisabled
+        let content = editor()
+        self.editor = { _ in content }
+        self.trailing = nil
     }
     #endif
 
@@ -68,8 +104,10 @@ public struct WorktreePromptImages<Editor: View>: View {
         #if os(iOS)
         pasteTarget = nil
         #endif
+        self.editorDisabled = false
         let content = editor()
         self.editor = { _ in content }
+        self.trailing = nil
     }
 
     public var body: some View {
@@ -83,6 +121,7 @@ public struct WorktreePromptImages<Editor: View>: View {
                 editor(paste).environment(\.pasteComposerImages, paste)
             } else {
                 pasteAwareEditor
+                    .disabled(editorDisabled)
                 attachmentControls
             }
         }
@@ -135,9 +174,16 @@ public struct WorktreePromptImages<Editor: View>: View {
                 }
                 .scrollIndicators(.hidden)
             }
-            HStack {
-                if !isChat { promptButtons }
+            HStack(spacing: 8) {
+                if !isChat {
+                    promptButtons
+                        .disabled(editorDisabled)
+                }
                 if isLoading { ProgressView().controlSize(.small).accessibilityLabel("Preparing attachments") }
+                if !isChat, let trailing {
+                    Spacer(minLength: 4)
+                    trailing
+                }
             }
             if let error = preparation.error {
                 Text(error).font(.caption).foregroundStyle(.red)

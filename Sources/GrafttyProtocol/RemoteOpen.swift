@@ -9,7 +9,7 @@ public struct RemoteOpenOffer: Codable, Sendable, Equatable, Identifiable {
     public let filename: String
     public let byteCount: Int
     public let url: URL?
-    public let paneSessionName: String?
+    public package(set) var paneSessionName: String?
     public let browserOwnerDeviceID: RemoteDeviceID?
     /// The explicit "image" and "file" values identify native preview requests.
     /// Unknown intent values remain ordinary manually opened resources.

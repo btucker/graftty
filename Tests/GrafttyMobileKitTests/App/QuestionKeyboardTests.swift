@@ -39,7 +39,8 @@ struct QuestionKeyboardTests {
         let root = NavigationStack(path: path) {
             Color.clear.navigationDestination(for: SessionStep.self) { step in
                 SingleSessionView(step: step, navigationPath: path, showsProjectRail: true,
-                    sidebarNavigation: navigation, attentionWorktrees: [row], initialClient: client, initialController: controller)
+                    sidebarNavigation: navigation, attentionWorktrees: [row], initialClient: client, initialController: controller,
+                    previewManagementTransport: { _, _ in .openResource(.offers([])) })
             }
         }
         .environment(WorktreeDecisionStore())

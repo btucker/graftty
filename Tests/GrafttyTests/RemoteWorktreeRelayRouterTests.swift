@@ -50,7 +50,7 @@ struct RemoteWorktreeRelayRouterTests {
         #expect(builds == (stablePane ? 1 : 2))
     }
 
-    @Test("@spec REMOTE-13.67: When a Mac relays a worktree to a paired viewer, the application shall map live and retained agent session names to the same aliases as pane inventory so agents remain identifiable.")
+    @Test("@spec REMOTE-13.67: When a Mac relays a worktree to a paired viewer, the application shall map live and retained agent sessions and their native previews to the same aliases as pane inventory.")
     func relayedAgentsMatchPaneInventory() throws {
         let remote = try makeRemoteMac()
         let router = RemoteWorktreeRelayRouter()
@@ -77,6 +77,12 @@ struct RemoteWorktreeRelayRouterTests {
         #expect(retained.retainedSessionName?.hasPrefix("relay-pane-") == true)
         #expect(retained.completionID == finished.completionID && retained.result == finished.result)
         #expect(router.resolvePane(session)?.sessionName == "agent-session")
+        let route = try #require(router.resolveWorktree(row.path))
+        let preview = RemoteOpenOffer(id: UUID(), filename: "layout.html", byteCount: 12,
+                                      paneSessionName: "agent-session", previewKind: "file")
+        let relayed = router.promotedOffer(preview, in: route)
+        #expect(relayed.paneSessionName == session)
+        #expect(relayed.id == preview.id)
     }
 
     @Test("An onward router drops pending routes as soon as the snapshot identifies their target as downstream")
@@ -579,7 +585,7 @@ struct RemoteWorktreeRelayRouterTests {
                 remoteMacs: [remote]
             ).first
         )
-        let repository = RemoteRepositoryInfo(
+        var repository = RemoteRepositoryInfo(
             id: "/repos/one",
             displayName: "one",
             origin: nil,
@@ -595,6 +601,7 @@ struct RemoteWorktreeRelayRouterTests {
                 ),
             ]
         )
+        repository.reservedWorktreeNames = ["feature", "parser-cache"]
         let promotedRepository = try #require(
             router.promotedRepositories(
                 [repository],
@@ -602,6 +609,7 @@ struct RemoteWorktreeRelayRouterTests {
             ).first
         )
 
+        #expect(promotedRepository.reservedWorktreeNames == repository.reservedWorktreeNames)
         #expect(promotedWorktree.repositoryID == promotedRepository.id)
         #expect(promotedWorktree.route?.repositoryID == promotedRepository.id)
         #expect(

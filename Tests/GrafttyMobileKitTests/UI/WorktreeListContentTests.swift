@@ -331,6 +331,36 @@ struct WorktreeListContentTests {
         #expect(renderedObjects(in: window)["1 update"] == nil)
     }
 
+    @Test
+    func phoneHomeExposesSeparateQuestionAndAttachmentButtons() async throws {
+        let question = "Publish Friday’s shift?"
+        let name = "friday-evening-harbor-berth-reassignment-schedule-diff.html"
+        var actions: [String] = []
+        let row = MobileHomePreviewDecision(question: question,
+            preview: MobileHomePreviewReference(filename: name, isConfirmed: false),
+            canPreview: true, openDecision: { actions.append("decision") }, openPreview: { actions.append("file") })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 700))
+        window.rootViewController = UIHostingController(rootView: row.dynamicTypeSize(.accessibility1)
+            .accessibilityElement(children: .contain).environment(\.accessibilityEnabled, true))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        try await waitUntilRendered(window, [question, "Preview \(name)"])
+        let objects = renderedObjects(in: window)
+        let decision = try #require(objects[question])
+        let file = try #require(objects["Preview \(name)"])
+        for button in [decision, file] {
+            #expect(button.accessibilityTraits.contains(.button))
+            #expect(button.accessibilityFrame.height.rounded() >= 44)
+        }
+        #expect(decision.accessibilityFrame.maxY <= file.accessibilityFrame.minY)
+        #expect(objects["Decide"] == nil)
+        try #require(file.accessibilityActivate())
+        #expect(actions == ["file"])
+        try #require(decision.accessibilityActivate())
+        #expect(actions == ["file", "decision"])
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func phoneHomeInlineQuickDecideSendsAnswer() async throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
@@ -657,7 +687,7 @@ struct WorktreeListContentTests {
                                              unseenAgentStop: stop, isPinned: pinned))
     }
 
-    @Test("@spec IOS-9.22: While a mobile worktree creation is running, the application shall show its creating row and auto-select the created worktree from whichever worktree list is displayed, since the iPhone Projects list and a pushed project list are separate screens.", .timeLimit(.minutes(1)))
+    @Test("@spec IOS-9.22: While a mobile worktree creation is running, the application shall show its creating row in whichever worktree list is displayed and apply the same auto-selection rules across lists.", .timeLimit(.minutes(1)))
     func creationStartedInAnotherListIsShown() async throws {
         let suite = "worktree-shared-creation-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -694,7 +724,7 @@ struct WorktreeListContentTests {
         #expect(selected == ["/repo/fresh"])
     }
 
-    @Test("@spec IOS-9.23: When the user goes back from or browses past a mobile worktree list while a creation started there is running, the application shall still open the created worktree when it finishes, unless the user opened another worktree or pane meanwhile.", .timeLimit(.minutes(1)))
+    @Test("@spec IOS-9.23: When the user goes back from or browses past a mobile worktree list while a creation without an initial prompt is running, the application shall still open the created worktree when it finishes, unless the user opened another worktree or pane meanwhile.", .timeLimit(.minutes(1)))
     func creationSurvivesGoingBackToProjects() async throws {
         let suite = "worktree-creation-pop-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
