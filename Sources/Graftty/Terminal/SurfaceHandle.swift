@@ -938,21 +938,17 @@ final class SurfaceHandle {
     }
 
     /// @spec OWN-2.1
-    /// True when this pane's zmx session is owned by a *different* display
-    /// client (e.g. iOS or web took control) OR is ownerless after a prior
-    /// ownership change (epoch > 0 — e.g. the remote owner disconnected and
-    /// its detach cleared the owner without anyone reclaiming). In both
-    /// states the Mac should offer a "Take Control" affordance. False for
-    /// direct-shell panes, while this Mac pane already owns the session, and
-    /// for a session with no ownership history (pre-attach; the backend's
-    /// start() claim resolves that state within the first layout). A pane
-    /// attaching to a session that already carries history (epoch > 0, e.g.
-    /// after an app relaunch onto a previously-remote-owned session) may
-    /// report true for the sub-layout moment before start()'s ownerless
-    /// claim runs — accepted: takeControl() fails closed until the backend
-    /// is running, and the claim flips this false immediately after.
+    /// While a zmx-backed Mac pane follows another display or is ownerless
+    /// after a previous ownership change or another device's explicit worktree
+    /// takeover, the application shall offer Take Control and otherwise hide it.
     func canTakeDisplayControl() -> Bool {
-        localFollowerOwnership != nil || zmxBackend?.canTakeDisplayControl == true
+        if let displayOwnershipStore, let displayClientID, let zmxSessionName {
+            let snapshot = displayOwnershipStore.snapshot(sessionName: zmxSessionName)
+            if snapshot.ownerClientID == displayClientID { return false }
+            return !snapshot.isOwnerless || snapshot.epoch > 0
+                || displayOwnershipStore.requiresLocalTakeover(sessionName: zmxSessionName)
+        }
+        return zmxBackend?.canTakeDisplayControl == true
     }
 
     private var localFollowerOwnership: DisplayOwnershipSnapshot? {

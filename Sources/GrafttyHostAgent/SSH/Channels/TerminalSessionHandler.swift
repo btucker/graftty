@@ -1412,7 +1412,10 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                             // Forward the relay's advanced cursor so bytes already buffered
                             // and replayed from this relay's hub are not duplicated by upstream.
                             self.relayControlContinuation?.yield(.resume(reclaimed.cursor))
-                        } else if self.initialVisibility != .visible {
+                        }
+                        // A parked upstream channel can retain a hidden display
+                        // even when the new downstream attachment is visible.
+                        if reclaimed != nil || self.initialVisibility != .visible {
                             self.relayControlContinuation?.yield(.visibility(self.initialVisibility))
                         }
                     }
@@ -1500,7 +1503,6 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
             case .visibility(let mode):
                 forwardCommandContinuation?.yield(.setVisibility(mode))
                 relayControlContinuation?.yield(.visibility(mode))
-                continue
             case .pause:
                 isPausedForPark = true
                 forwardCommandContinuation?.yield(.pause)

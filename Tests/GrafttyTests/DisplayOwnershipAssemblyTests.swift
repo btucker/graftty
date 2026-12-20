@@ -17,6 +17,37 @@ struct DisplayOwnershipAssemblyTests {
         #expect(manager.displayOwnershipStore === store)
     }
 
+    @Test("@spec OWN-1.15: When a device takes control in one pane, the application shall apply that choice to subsequent opens across the same worktree while keeping other worktrees independent.")
+    func worktreeChoiceSpansPaneSessions() {
+        let manager = TerminalManager(socketPath: "/tmp/graftty-display-ownership-worktree.sock")
+        let store = SessionDisplayOwnershipStore()
+        manager.displayOwnershipStore = store
+        func pane(_ path: String) -> String {
+            let session = PaneSessionID()
+            manager.recordPaneSession(session, for: PaneSlotID(), worktreePath: path)
+            return ZmxLauncher.sessionName(for: session)
+        }
+        let first = pane("/one")
+        let sibling = pane("/one")
+        let other = pane("/two")
+        _ = store.attachClient(sessionName: first, clientID: .init("phone"), kind: .ios,
+                               role: .interactive, visible: true, grid: .daemonFallback, identity: "phone")
+        _ = store.claimOwner(sessionName: first, clientID: .init("phone"), kind: .ios, grid: .daemonFallback)
+        func openMac(_ name: String) -> Bool {
+            _ = store.attachClient(sessionName: name, clientID: .init("mac"), kind: .mac,
+                                   role: .interactive, visible: true, grid: .daemonFallback)
+            return store.claimOwnerIfOwnerlessOrCurrent(sessionName: name, clientID: .init("mac"),
+                                                        kind: .mac, grid: .daemonFallback).accepted
+        }
+        #expect(!openMac(sibling))
+        #expect(openMac(other))
+        let resumed = store.attachClient(sessionName: sibling, clientID: .init("new"), kind: .ios,
+                                         role: .interactive, visible: true, grid: .daemonFallback, identity: "phone")
+        #expect(resumed.ownerClientID == .init("new"))
+        store.removeWorktree(atPath: "/one")
+        #expect(openMac(pane("/one")))
+    }
+
     @Test
     func isolatedTerminalManagersCanUseDifferentOwnershipStores() throws {
         let firstManager = TerminalManager(socketPath: "/tmp/graftty-display-ownership-b.sock")

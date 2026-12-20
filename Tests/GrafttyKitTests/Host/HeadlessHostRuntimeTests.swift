@@ -185,6 +185,25 @@ struct HeadlessHostRuntimeTests {
         #expect(row.activeTurnInput(for: secondID) == nil)
     }
 
+    @Test("Headless SSH pane resolution shares the worktree’s explicit controller")
+    func headlessControllerSpansSessions() async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let store = SessionDisplayOwnershipStore()
+        runtime.displayOwnershipStore = store
+        let first = try await runtime.openWorktree(root.path)
+        _ = try runtime.sessionConfiguration(first)
+        _ = store.attachClient(sessionName: first, clientID: .init("phone"), kind: .ios,
+                               role: .interactive, visible: true, grid: .daemonFallback, identity: "phone")
+        _ = store.claimOwner(sessionName: first, clientID: .init("phone"), kind: .ios, grid: .daemonFallback)
+        let second = try await runtime.splitPane(target: first, direction: .right)
+        _ = try runtime.sessionConfiguration(second)
+        let tablet = store.attachClient(sessionName: second, clientID: .init("tablet"), kind: .ios,
+                                        role: .interactive, visible: true, grid: .daemonFallback, identity: "tablet")
+        #expect(tablet.isOwnerless)
+    }
+
     @Test("@spec ZMX-9.13: When the headless host starts a new pane from a session with an attached display owner, the application shall give the new zmx shell that owner's grid before startup.")
     func newHeadlessPaneInheritsControllingGrid() async throws {
         let (root, config, state) = try fixture()

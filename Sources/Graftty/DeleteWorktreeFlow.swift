@@ -153,6 +153,7 @@ enum DeleteWorktreeFlow {
         statsStore.clear(worktreePath: wt.path)
         let leaverBranch = wt.branch
         appState.wrappedValue.removeWorktree(atPath: wt.path)
+        terminalManager.displayOwnershipStore?.removeWorktree(atPath: wt.path)
         if let repo = appState.wrappedValue.repo(forWorktreePath: repoPath) {
             TeamMembershipEvents.fireLeft(
                 repo: repo,

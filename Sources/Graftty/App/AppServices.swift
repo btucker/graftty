@@ -222,6 +222,7 @@ final class AppServices {
             NSLog("[Graftty] failed to load remote host identity: %@", String(describing: error))
         }
         let remoteMacsModel = RemoteMacsModel(store: RemoteMacStore(), conversationBackup: DelegatedConversationBackup())
+        remoteMacsModel.relayOwnershipStore = displayOwnershipStore
         self.remoteMacsModel = remoteMacsModel
         remoteMacsModel.setTeamRouter(remoteTeamRouter)
         self.remoteMacAccessEnabled = Self.remoteMacAccessEnabledDefault()

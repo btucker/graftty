@@ -109,7 +109,7 @@ struct MacDisplayControlReclaimTests {
     }
 
     @Test("""
-    @spec OWN-2.1: While a zmx-backed Mac pane's session is owned by another display client, or is ownerless after a prior ownership change, the application shall offer the pane's Take Control affordance (`canTakeDisplayControl()` true); while the Mac pane itself owns the session — including the automatic ownerless claim at first attach — or the session has no ownership history, the affordance shall be hidden.
+    @spec OWN-2.1: While a zmx-backed Mac pane follows another display or is ownerless after a previous ownership change or another device's explicit worktree takeover, the application shall offer Take Control and otherwise hide it.
     """)
     func affordanceTracksOwnerAndOwnerlessAfterHistory() throws {
         let fixture = try Self.makeFixture()
@@ -134,6 +134,21 @@ struct MacDisplayControlReclaimTests {
         )
         #expect(fixture.store.snapshot(sessionName: fixture.sessionName).ownerClientID == Self.remoteClientID)
         #expect(fixture.handle.canTakeDisplayControl())
+    }
+
+    @Test("A sibling takeover enables Take Control without inventing a grid for a never-owned pane")
+    func blockedFirstOpen() throws {
+        let fixture = try Self.makeFixture()
+        let store = fixture.store
+        store.register(sessionName: "sibling", worktreePath: "/one")
+        store.register(sessionName: fixture.sessionName, worktreePath: "/one")
+        _ = store.attachClient(sessionName: "sibling", clientID: Self.remoteClientID, kind: .ios,
+                               role: .interactive, visible: true, grid: .daemonFallback)
+        _ = store.claimOwner(sessionName: "sibling", clientID: Self.remoteClientID, kind: .ios, grid: .daemonFallback)
+        Self.attachAndClaimMac(fixture)
+        #expect(fixture.handle.canTakeDisplayControl())
+        #expect(store.snapshot(sessionName: fixture.sessionName).epoch == 0)
+        #expect(fixture.handle.followerDisplayGrid == nil)
     }
 
     @Test("""

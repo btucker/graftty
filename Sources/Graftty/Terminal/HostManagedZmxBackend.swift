@@ -283,8 +283,12 @@ final class HostManagedZmxBackend {
     private var rendererVisible = true
     func setRendererVisible(_ visible: Bool) {
         lock.withLock {
+            let changed = rendererVisible != visible
             rendererVisible = visible
             session?.setRendererVisible(visible)
+            if changed, attachedToOwnership, let ownership {
+                ownershipSnapshot = ownership.attach(visible: visible, grid: fallbackDisplayGridLocked())
+            }
         }
     }
 
@@ -500,7 +504,7 @@ final class HostManagedZmxBackend {
                     lock.unlock()
                     for entry in queued {
                         guard lock.withLock({ lifecycle == .starting }) else { break }
-                        let canWrite = writeAllowed() || (entry.claimEngagement
+                        let canWrite = writeAllowed(programmatic: !entry.claimEngagement) || (entry.claimEngagement
                             && takeControl(whileStarting: true, fallbackSize: spawnSize)
                             && writeAllowed())
                         if canWrite { try? newSession.write(entry.data) }
@@ -565,7 +569,7 @@ final class HostManagedZmxBackend {
         // actual takeControl() flips ownership. `writeAllowed()` takes a store
         // snapshot under lock, so calling it twice unconditionally would double
         // that cost on every byte chunk libghostty emits.
-        var allowed = writeAllowed()
+        var allowed = writeAllowed(programmatic: !claimEngagement)
         if !allowed, claimEngagement {
             _ = takeControl()
             allowed = writeAllowed()
@@ -963,13 +967,14 @@ final class HostManagedZmxBackend {
             return
         }
         attachedToOwnership = true
-        _ = ownership.attach(visible: true, grid: grid)
-        let claim = ownership.claimIfOwnerlessOrCurrent(grid: grid)
-        ownershipSnapshot = claim.snapshot
+        ownershipSnapshot = ownership.attach(visible: rendererVisible, grid: grid)
+        if rendererVisible {
+            ownershipSnapshot = ownership.claimIfOwnerlessOrCurrent(grid: grid).snapshot
+        }
         lock.unlock()
     }
 
-    private func writeAllowed() -> Bool {
+    private func writeAllowed(programmatic: Bool = false) -> Bool {
         guard let ownership else { return true }
         // One store snapshot, not two: derive the write gate from the same
         // snapshot we cache. This runs on every PTY byte chunk libghostty
@@ -981,8 +986,11 @@ final class HostManagedZmxBackend {
             && snapshot.ownerKind == ownership.kind
         lock.lock()
         ownershipSnapshot = snapshot
+        // A CLI-created shell can receive launch input before its first
+        // display opens. This grants neither grid authority nor a takeover.
+        let backgroundLaunch = programmatic && !rendererVisible && snapshot.isOwnerless && snapshot.epoch == 0
         lock.unlock()
-        return allowed
+        return allowed || backgroundLaunch
     }
 
     private func authorizeOwnerResizeLocked(_ resize: PendingResize) -> AuthorizedResize? {
