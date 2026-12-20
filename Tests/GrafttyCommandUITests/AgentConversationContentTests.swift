@@ -54,3 +54,50 @@ struct AgentConversationContentTests {
         #expect(content.detail?.transcript == nil)
     }
 }
+
+#if os(macOS)
+import AppKit
+import SwiftUI
+
+extension AgentConversationContentTests {
+    @Test("@spec AGENT-6.318: While an exited agent offers recovery, the header shall distinguish resuming a saved conversation from resending the task, omit unavailable restart actions, and keep New agent and Close accessible in narrow panes.",
+          arguments: [AgentSessionInfo.ExitRecovery.resumeConversation, .retryTask, .closeOnly], [CGFloat(220), 700])
+    func recoveryHeader(recovery: AgentSessionInfo.ExitRecovery, width: CGFloat) async throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: width, height: 220),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        var operations: [AgentConversationAction.RecoveryOperation] = []
+        let menu = NewAgentMenu(label: AnyView(Text("New agent"))) { _, _ in }
+        let host = NSHostingView(rootView: AgentRecoveryControls(recovery: recovery, chooseAgent: AnyView(menu)) {
+            operations.append($0)
+        }.frame(width: width, height: 220).environment(\.accessibilityEnabled, true))
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(accessibilityContainsText("Resume", in: host) == (recovery == .resumeConversation))
+        #expect(accessibilityContainsText("Retry launch", in: host) == (recovery == .retryTask))
+        let menuFrame = try #require(accessibilityFrame("workspace.agent.add", in: host))
+        let closeFrame = try #require(accessibilityFrame("agent.recovery.close", in: host))
+        #expect(window.frame.contains(menuFrame))
+        #expect(window.frame.contains(closeFrame))
+        #expect(!menuFrame.intersects(closeFrame))
+        if recovery == .closeOnly {
+            #expect(accessibilityFrame("agent.recovery.restart", in: host) == nil)
+        } else {
+            let restartFrame = try #require(accessibilityFrame("agent.recovery.restart", in: host))
+            #expect(window.frame.contains(restartFrame))
+            #expect(!restartFrame.intersects(menuFrame))
+            #expect(!restartFrame.intersects(closeFrame))
+            if width == 700 {
+                #expect(abs(restartFrame.midY - closeFrame.midY) < 2)
+            }
+            #expect(accessibilityPress("agent.recovery.restart", in: host))
+            #expect(operations == [.restart])
+        }
+        #expect(accessibilityPress("agent.recovery.close", in: host))
+        #expect(operations.last == .close)
+    }
+}
+#endif
