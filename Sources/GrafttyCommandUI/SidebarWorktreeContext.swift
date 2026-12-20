@@ -33,6 +33,10 @@ public struct SidebarWorktreeContext: Equatable {
 
     /// An unread stop overrides lagging liveness in its own pane.
     var workingPanes: [PaneLayoutNode.Leaf] {
+        Self.workingPanes(in: worktree, hasUnseenStop: hasUnseenStop)
+    }
+
+    private static func workingPanes(in worktree: WorktreePanes, hasUnseenStop: Bool) -> [PaneLayoutNode.Leaf] {
         let busy = (worktree.layout?.leaves ?? []).filter(\.isBusy)
         guard hasUnseenStop else { return busy }
         guard let stoppedSlot = worktree.sidebar?.unseenAgentStop?.paneSlotID,
@@ -118,11 +122,25 @@ public struct SidebarWorktreeContext: Equatable {
         target.isBusy = busy
         self.item = target
         self.isRunning = busy
-        self.hasUnseenStop = worktree.sidebar?.unseenAgentStop != nil && !busy && !(hasCurrentStop && isViewed(target))
+        let unseen = worktree.sidebar?.unseenAgentStop
+        let hasStop = unseen != nil && !busy && !(hasCurrentStop && isViewed(target))
+        lazy var working = worktree.state == .running && !Self.workingPanes(in: worktree, hasUnseenStop: hasStop).isEmpty
+
+        // A closed pane can leave both a notice and a separate routine stop.
+        // A missing route alone is inconclusive while sessions reconnect.
+        func deferClosedPaneResult(_ stop: SidebarAgentStop?) -> Bool {
+            guard let slot = stop?.paneSlotID, stop?.question == nil,
+                  let slots = worktree.sidebar?.paneSlotIDs, !slots.contains(slot),
+                  worktree.sidebar?.paneIDs?.values.contains(slot) == false else { return false }
+            return working
+        }
+
+        self.hasUnseenStop = hasStop && !deferClosedPaneResult(unseen)
         self.unreadNotices = live.filter { $0.agentStop?.notice != nil }
         self.pending = live.filter { candidate in
             let candidateResumed = candidate.agentStop?.hasResumed(in: progress) ?? false
             if candidate.agentStop?.notice != nil {
+                if deferClosedPaneResult(candidate.agentStop) { return false }
                 // Progress can outlive a turn, and pane liveness can lag a stop.
                 // Require both signals from the reporting agent before hiding its notice.
                 guard candidateResumed, worktree.state == .running,
