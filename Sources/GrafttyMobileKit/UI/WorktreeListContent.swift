@@ -333,13 +333,14 @@ public struct WorktreeListContent: View {
         Task { _ = await openReportTarget(item.card.openTarget, worktrees: feed.state.rows) }
     }
 
-    /// Zero-poll check of cached preview offers on this host for a confirmed filename badge.
+    /// Zero-poll check of cached preview offers on this host for a Home attachment.
     /// Invoked lazily by `MobileHomeHub.build` only after a preview hint already matched.
     private func confirmedPreviewFilename(for host: Host, context: SidebarWorktreeContext) -> String? {
         guard let coordinator else { return nil }
         let key = ResourceOfferPolls.key(hostID: host.id, worktree: context.worktree.path)
         guard let offers = coordinator.resourceOfferPolls.snapshot(for: key)?.offers else { return nil }
-        return RemoteOpenOffer.previewCollections(in: offers).first?.offers.first?.filename
+        return MobileHomePreviewReference(filename: nil, isConfirmed: false)
+            .offer(in: offers, for: context)?.filename
     }
 
     private func explainAsk(id: String, worktree: WorktreePanes, card: AttentionAskCard) {

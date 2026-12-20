@@ -3336,6 +3336,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.51** While iPhone Home displays a project card, the application shall show exactly one disclosure chevron in its header.
 
+**IOS-13.52** When the user taps a named attachment on an iPhone Home decision, the application shall open that preview directly, leave the question pending on dismissal, and open the decision separately when the question is tapped.
+
 ## IPAD — iPad Layout
 
 ### IPAD-1.x — Root Layout and Sidebar

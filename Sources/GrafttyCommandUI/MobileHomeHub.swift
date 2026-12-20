@@ -62,10 +62,25 @@ public struct MobileHomePreviewReference: Equatable, Sendable {
     ) -> MobileHomePreviewReference? {
         guard context.questionIsStoppedTurn else { return nil }
         guard let hint = detectHint(in: context) else { return nil }
-        if let confirmed = confirmedFilename(), !confirmed.isEmpty {
+        if let confirmed = confirmedFilename(), !confirmed.isEmpty,
+           hint.filename == nil || hint.filename == confirmed {
             return MobileHomePreviewReference(filename: confirmed, isConfirmed: true)
         }
         return hint
+    }
+
+    /// A named attachment may be a later member of an older collection.
+    /// Relays alias the question's pane, so only use an unambiguous match there.
+    public func offer(in offers: [RemoteOpenOffer], for context: SidebarWorktreeContext) -> RemoteOpenOffer? {
+        let matches = RemoteOpenOffer.previewCollections(in: offers).lazy.flatMap(\.offers)
+            .filter { filename == nil || $0.filename == filename }
+        if let pane = context.questionPaneID, (context.worktree.origin?.relayDepth ?? 0) == 0 {
+            return matches.first { $0.paneSessionName == pane } ?? matches.first { $0.paneSessionName == nil }
+        }
+        guard let first = matches.first, matches.allSatisfy({ $0.paneSessionName == first.paneSessionName }) else {
+            return nil
+        }
+        return first
     }
 
     private static func detectHint(in context: SidebarWorktreeContext) -> MobileHomePreviewReference? {
