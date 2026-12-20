@@ -1214,12 +1214,18 @@ struct SyncCodexHome: ParsableCommand {
         abstract: "Rebuild the CODEX_HOME mirror under <rootDirectory>/codex-home/."
     )
 
+    @Option(help: "Print a launch-only Codex trust override for a linked worktree if applicable.")
+    var trustDirectory: String?
+
     func run() throws {
         let mirror = CodexHomeMirror(
             sourceDirectory: CodexHomeMirror.defaultSourceDirectory(),
             mirrorDirectory: CodexHomeMirror.defaultMirrorDirectory()
         )
         try mirror.rebuild()
+        if let trustDirectory, let override = try? mirror.worktreeTrustOverride(at: trustDirectory) {
+            print(override)
+        }
     }
 }
 

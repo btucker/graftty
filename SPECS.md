@@ -3862,6 +3862,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TEAM-10.27** When starting the Codex app-server, the wrapper shall proceed immediately on socket readiness through the final poll after 300 waits of 100 ms, distinguish early exit from timeout, and preserve the server log on either failure.
 
+**TEAM-10.28** When managed Codex starts in a linked Git worktree of a trusted main checkout, the application shall pass trust for that launch only, respecting explicit worktree decisions.
+
+**TEAM-10.29** When refreshing the managed Codex home, the application shall retain project trust decisions made there without restoring removed durable decisions or changing the durable config.
+
 ### TEAM-11.x — Idle Delivery
 
 **TEAM-11.6** If the worktree watermark lock cannot be acquired within the configured timeout, the application shall throw a lock-timeout error instead of blocking the calling thread indefinitely.
