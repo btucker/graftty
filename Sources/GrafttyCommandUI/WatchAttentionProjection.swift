@@ -1,6 +1,8 @@
 import Foundation
 import GrafttyProtocol
 import GrafttyWatchKit
+import ImageIO
+import SwiftUI
 
 public protocol WatchProjectionHost {
     var id: UUID { get }
@@ -80,5 +82,53 @@ public enum WatchAttentionProjection {
               let occurrence = try? JSONDecoder().decode(SidebarAttentionOccurrence.self, from: target.occurrence)
         else { throw Failure.changed }
         return .answerRequest(worktreeID: row.path, paneID: target.paneID, occurrence: occurrence, text: text)
+    }
+}
+
+/// Only the snapshot producers render artwork. Revalidating a reply never needs a bitmap.
+extension WatchAttentionProjection {
+    @MainActor private static let thumbnails: NSCache<NSData, NSData> = {
+        let cache = NSCache<NSData, NSData>()
+        cache.countLimit = 64
+        return cache
+    }()
+
+    @MainActor
+    public static func artwork(for row: WorktreePanes, project: SidebarProject?, imageData: Data?) -> WatchAttentionCard.Artwork {
+        let project = project ?? SidebarProjection.projects([row]).first
+        var art = WatchAttentionCard.Artwork(glyph: nil, primary: nil, accent: nil,
+            projectColor: project.map { packedRGB(ProjectAccentColor.color(for: $0)) },
+            projectInitials: project?.displayInitials)
+        guard let wash = WorktreeHeaderWash(identity: row.iconIdentity, project: project,
+                                             iconData: imageData, background: .black, isDark: true) else { return art }
+        let glyph: String?
+        var thumbnail: Data?
+        switch wash.glyph {
+        case .initials(let initials, _): glyph = initials
+        case .emoji(let emoji): glyph = emoji
+        case .image(let data), .drawing(let data):
+            glyph = row.isMainCheckout ? project?.displayInitials : row.effectiveEmoji
+            if let cached = thumbnails.object(forKey: data as NSData) {
+                thumbnail = cached as Data
+            } else if let source = CGImageSourceCreateWithData(data as CFData, nil),
+                      let png = PNGThumbnail.encode(source: source, maxPixelSize: 56) {
+                thumbnails.setObject(png as NSData, forKey: data as NSData)
+                thumbnail = png
+            }
+        }
+        let palette = wash.dominantPalette
+        art.glyph = glyph
+        art.png = thumbnail
+        art.primary = palette.map { packedRGB($0.primary) }
+        art.accent = palette.map { packedRGB($0.accent) }
+        return art
+    }
+
+    private static func packedRGB(_ color: Color) -> UInt32 {
+        let rgb = color.resolve(in: EnvironmentValues())
+        func byte(_ component: Float) -> UInt32 {
+            UInt32((min(1, max(0, component)) * 255).rounded())
+        }
+        return byte(rgb.red) << 16 | byte(rgb.green) << 8 | byte(rgb.blue)
     }
 }

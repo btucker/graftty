@@ -43,6 +43,18 @@ struct WatchAttentionProjectionTests {
         #expect(occurrence == row().sidebar?.unseenAgentStop?.occurrence)
     }
 
+    @Test func carriesConfiguredProjectIdentityWithoutWorktreeIcon() throws {
+        var state = MultiHostFeedState()
+        state.setHosts([.init(id: host.id, label: host.label, deviceID: nil, isWakeable: false)])
+        let project = SidebarProject(id: "p", repositoryID: "/repo", name: "Graftty", initials: "GT", accentHex: "39BCAE")
+        state.apply(rows: [row()], projects: [project], from: host.id)
+        let snapshot = WatchAttentionProjection.snapshot(from: state, hosts: [host], previous: .init())
+        let art = try #require(snapshot.cards.first?.artwork)
+        #expect(art.projectInitials == "GT")
+        #expect(art.projectColor == 0x39BCAE)
+        #expect(art.glyph == nil)
+    }
+
     @Test("@spec WATCH-2.2: If a watch reply's host, question, occurrence, or pane no longer matches a fresh authenticated snapshot, then the iPhone shall refuse the reply before delivering it.")
     func rejectsChangedTargets() throws {
         let card = try #require(WatchAttentionProjection.card(row(), host: host))
@@ -195,6 +207,17 @@ struct MobileWatchCompanionTests {
         companion.update(from: staleWindow)
         #expect(try snapshot(in: defaults).cards.count == 1)
         #expect(try snapshot(in: defaults).terminals?.count == 1)
+
+        // A stale window finishing an icon load cannot reintroduce a cleared request.
+        let newer = MultiHostFeed(coordinator: coordinator)
+        newer.setHosts([host])
+        newer.receive(.frame(.snapshot([])), from: host)
+        companion.update(from: newer)
+        let cleared = try snapshot(in: defaults)
+        #expect(cleared.cards.isEmpty)
+        companion.updateArtwork(from: staleWindow, icons: ProjectIconCache(), drawings: WorktreeDrawingCache())
+        #expect(try snapshot(in: defaults) == cleared)
+        companion.update(from: staleWindow)
 
         // Another window forgets the Mac. This window still owns its prior
         // host inventory and the wakeable host's retained worktree rows.

@@ -8,10 +8,13 @@ import GrafttyWatchKit
 extension Host: WatchProjectionHost {}
 
 extension WatchAttentionProjection {
-    static func snapshot(from state: MultiHostFeedState, hosts: [Host], previous: WatchAttentionSnapshot) -> WatchAttentionSnapshot {
+    @MainActor
+    static func snapshot(from state: MultiHostFeedState, hosts: [Host], previous: WatchAttentionSnapshot,
+                         icons: ProjectIconCache? = nil, drawings: WorktreeDrawingCache? = nil) -> WatchAttentionSnapshot {
         let unavailable = hosts.filter { !state.isLive($0.id) }
         let unavailableIDs = Set(unavailable.map(\.id))
         let hostsByID = Dictionary(hosts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let projects = Dictionary(state.projects.map { (ProjectIconCache.Key($0), $0) }, uniquingKeysWith: { first, _ in first })
         var liveWorktrees = Set<String>()
         var cards: [WatchAttentionCard] = []
         var terminals: [WatchTerminalTarget] = []
@@ -20,7 +23,12 @@ extension WatchAttentionProjection {
             if state.isLive(hostID) { liveWorktrees.insert(MergedWorktreeList.identity(row)) }
             let panes = terminalTargets(row, host: host)
             terminals += panes
-            if let card = card(row, host: host, terminals: panes) { cards.append(card) }
+            if var card = card(row, host: host, terminals: panes) {
+                let data = MobileWorktreeIdentity.iconData(for: row, in: icons?.icons, drawings: drawings?.images)
+                let project = projects[.init(row)] ?? projects[.init(projectID: SidebarProjection.projectID(row), owner: nil)]
+                card.artwork = artwork(for: row, project: project, imageData: data)
+                cards.append(card)
+            }
         }
         // A current row supersedes the entire cached worktree, including a
         // resolved question or a pane that disappeared on another route.

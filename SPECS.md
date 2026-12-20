@@ -3628,13 +3628,17 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WATCH-1.13** When the phone reconnects while an inbox refresh is pending, the watch shall wait for that request and retry once if it fails and the view is still active.
 
-**WATCH-1.14** While Watch Home lists decisions, the application shall group requests by host and project, show choices before free replies and terminal prompts, and show up to three live requests per project before expansion.
+**WATCH-1.14** While Watch Home lists decisions, the application shall list all current answerable questions by host and project with choices first and place terminal prompts in a separate section.
 
-**WATCH-1.15** When Watch Home receives notices or questions at least six hours old, the application shall fold them separately from live counts and keep projects with live decisions ahead of folded-only projects.
+**WATCH-1.15** When Watch Home receives notices or questions at least six hours old, the application shall collect older answerable questions under Older and show notices separately, excluding both from the inbox count.
 
-**WATCH-1.16** When a Watch Home filter is selected, the application shall show every matching live request without a project cap and keep counts for all filters.
+**WATCH-1.16** When a Watch Home filter is selected, the application shall show matching current requests and retain the counts for answerable questions and terminal prompts.
 
 **WATCH-1.17** While viewing a Watch request, the application shall offer preset and custom answers only for a current, replyable question and replace the controls with progress or acknowledgement during and after delivery.
+
+**WATCH-1.18** When the host accepts a Watch answer, the application shall remove that question from the ledger and offer the next current unanswered question, skipping older items, notices and terminal prompts.
+
+**WATCH-1.19** If worktree artwork exceeds the Watch transfer budget, then the application shall retain requests and terminals before thumbnails and keep the fallback glyph and wash when space permits.
 
 ### WATCH-2.x — iPhone relay
 
@@ -3659,6 +3663,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WATCH-2.10** When the iPhone session activates, the application shall publish a missing or changed watch snapshot and skip an equivalent application context.
 
 **WATCH-2.11** When projecting Watch Home, the application shall keep same-named projects distinct and classify non-question notifications as updates while retaining provider prompts as terminal decisions.
+
+**WATCH-2.12** When projecting a worktree for Apple Watch, the application shall use its effective drawing, emoji or project identity and derive the wash from the same palette as the app header.
 
 ### WATCH-3.x — Terminal viewing
 
