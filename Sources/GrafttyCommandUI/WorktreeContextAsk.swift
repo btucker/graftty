@@ -66,6 +66,7 @@ struct WorktreeContextAsk: View {
     var files: [String] = []
     /// What started the agent, after the answer controls: supporting context (CONTEXT-112).
     var evidence: AgentAskEvidenceView?
+    var onAnswered: (() -> Void)? = nil
     @Environment(\.worktreeContextActions) private var actions
     @Environment(WorktreeDecisionStore.self) private var store: WorktreeDecisionStore?
     @State private var localStore = WorktreeDecisionStore()
@@ -101,7 +102,7 @@ struct WorktreeContextAsk: View {
                         Spacer()
                         Button("Send") {
                             let text = model.answer
-                            Task { await model.send(text, to: target, using: answer) }
+                            Task { await model.send(text, to: target, onAnswered: onAnswered, using: answer) }
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(!model.acceptsAnswer || model.answer.isEmpty)
@@ -196,14 +197,17 @@ final class WorktreeContextAskModel {
     // The store scopes state to the occurrence. Take the latest route only
     // at Send so drafts never retain a workspace or its terminal history.
     func send(_ text: String, to target: WorktreeContextAsk.Target,
-              using send: @MainActor (AttentionAnswer) async -> String?) async {
+              onAnswered: (() -> Void)? = nil, using send: @MainActor (AttentionAnswer) async -> String?) async {
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard acceptsAnswer, !line.isEmpty else { return }
         state = .sending
         let failure = await send(AttentionAnswer(worktree: target.worktree, paneID: target.paneID,
                                                  occurrence: target.occurrence, text: line))
         state = failure.map(State.failed) ?? .sent
-        if failure == nil { draft = "" }
+        if failure == nil {
+            draft = ""
+            onAnswered?()
+        }
     }
 }
 

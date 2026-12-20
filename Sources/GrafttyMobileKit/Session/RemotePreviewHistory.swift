@@ -35,12 +35,16 @@ final class RemotePreviewHistory {
     @discardableResult
     func record(offer: RemoteOpenOffer, scope: TerminalBrowserRequest.Scope, files: [URL], byteCount: Int) -> Entry {
         let entry = Entry(offer: offer, scope: scope, files: files, byteCount: byteCount)
-        entries.removeAll { $0.scope == scope }
+        record(entry)
+        return entry
+    }
+
+    func record(_ entry: Entry) {
+        entries.removeAll { $0.scope == entry.scope }
         entries.insert(entry, at: 0)
         while entries.count > Self.maximumCollections || entries.reduce(0, { $0 + $1.byteCount }) > Self.maximumBytes {
             entries.removeLast()
         }
-        return entry
     }
 
     func remove(hostID: UUID) {
