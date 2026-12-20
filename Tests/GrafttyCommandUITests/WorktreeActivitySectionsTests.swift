@@ -317,7 +317,7 @@ struct WorktreeActivitySectionsTests {
         #expect(sections.working.isEmpty)
     }
 
-    @Test("@spec CONTEXT-124: While an agent has resumed work on Mac or mobile, the sidebar shall exclude its earlier notices from Needs you and the waiting count, keep them available in Context, and continue to show other agents' requests and notices.")
+    @Test("@spec CONTEXT-124: While an agent has resumed work on Mac or mobile, the sidebar shall exclude its earlier notices from Needs you and the waiting count, keep them available in Context, and continue to show requests and notices from other open panes.")
     func resumedAgentWorksWithItsEarlierNoticeStillUnread() {
         let notice = SidebarAgentStop(agentName: "Codex", stoppedAt: Date(timeIntervalSinceReferenceDate: 10),
             recap: .init(update: .init(attention: .init(kind: .notice, message: "Review the design."))),
@@ -364,6 +364,43 @@ struct WorktreeActivitySectionsTests {
         metadata.unreadAgentNotices = [notice]
         metadata.agentProgressTimes = ["reviewer": 11, "agent": 8]
         #expect(names(make(temporary: [resumed.with(sidebar: metadata)]).needsYou) == ["wt"])
+    }
+
+    @Test("@spec CONTEXT-125: While another pane is working on Mac or mobile, the sidebar shall keep unread notices from closed panes in Context without listing them in Needs you or counting them as waiting.")
+    func closedPaneNoticeWaitsUntilWorkStops() {
+        let notice = SidebarAgentStop(agentName: "Antigravity", stoppedAt: Date(timeIntervalSinceReferenceDate: 10),
+            recap: .init(update: .init(attention: .init(kind: .notice, message: "Review the report."))),
+            paneSlotID: "review", providerSessionKey: "reviewer")
+        var metadata = SidebarWorktreeMetadata(id: "wt", projectID: "p", paneIDs: ["wt-pane": "lead"],
+            paneSlotIDs: ["lead"], unseenAgentStop: notice, lastAgentStop: notice)
+        metadata.unreadAgentNotices = [notice]
+        let active = worktree("wt", busy: true).with(sidebar: metadata)
+        let sections = make(temporary: [active])
+        #expect(names(sections.working) == ["wt"])
+        #expect(sections.needsYou.isEmpty)
+        #expect(SidebarWaitingCounts.byProject([active]) { SidebarWorktreeContext(worktree: $0) }.isEmpty)
+        let context = SidebarWorktreeContext(worktree: active)
+        #expect(context.notices(outside: ["wt-pane"]).first?.agentStop == notice)
+        #expect(!SidebarAttentionDismissal.isAvailable(context))
+        #expect(names(make(temporary: [worktree("wt").with(sidebar: metadata)]).needsYou) == ["wt"])
+
+        // A separate routine stop can occupy the closed pane's stop slot.
+        metadata.unseenAgentStop = .init(agentName: "Antigravity", stoppedAt: Date(timeIntervalSinceReferenceDate: 9),
+                                         paneSlotID: "review", providerSessionKey: "earlier")
+        let earlierStop = active.with(sidebar: metadata)
+        #expect(names(make(temporary: [earlierStop]).working) == ["wt"])
+        #expect(!SidebarAttentionDismissal.isAvailable(SidebarWorktreeContext(worktree: earlierStop)))
+        metadata.unseenAgentStop = question(at: 12)
+        metadata.unseenAgentStop?.paneSlotID = "review"
+        let asking = SidebarWorktreeContext(worktree: active.with(sidebar: metadata))
+        #expect(asking.question == "Which one?")
+        metadata.unseenAgentStop = notice
+
+        // A missing route alone does not prove that a pane closed.
+        metadata.paneSlotIDs = ["lead", "review"]
+        #expect(names(make(temporary: [active.with(sidebar: metadata)]).needsYou) == ["wt"])
+        metadata.paneSlotIDs = nil
+        #expect(names(make(temporary: [active.with(sidebar: metadata)]).needsYou) == ["wt"])
     }
 
     @Test("@spec IOS-13.4: When a temporary worktree finishes a routine turn, the application shall list it under Recent and reserve Needs you for explicit requests and notices.")
