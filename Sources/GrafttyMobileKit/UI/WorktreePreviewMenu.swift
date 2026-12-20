@@ -111,7 +111,7 @@ struct WorktreePreviewMenu: View {
         refresh = Task { @MainActor in
             defer { refresh = nil }
             guard let files = try? await FilePreviewDownload.download(collection, read: { offer, offset in
-                try await readChunk(offer, offset: offset, coordinator: coordinator)
+                try await coordinator.readPreviewChunk(offer, offset: offset, worktree: worktree, host: host)
             }) else { return }
             guard presented?.id == item.id else { files.forEach(FilePreviewDownload.remove); return }
             presented = DownloadedPreview(id: item.id, files: files, offer: offer)
@@ -127,7 +127,7 @@ struct WorktreePreviewMenu: View {
             defer { if downloadID == id { loading = false; download = nil; downloadID = nil } }
             do {
                 let files = try await FilePreviewDownload.download(collection) { offer, offset in
-                    try await readChunk(offer, offset: offset, coordinator: coordinator)
+                    try await coordinator.readPreviewChunk(offer, offset: offset, worktree: worktree, host: host)
                 }
                 guard ready, !Task.isCancelled else { files.forEach(FilePreviewDownload.remove); return }
                 presented = DownloadedPreview(files: files, offer: collection[0])
@@ -135,16 +135,18 @@ struct WorktreePreviewMenu: View {
         }
     }
 
-    private func readChunk(_ offer: RemoteOpenOffer, offset: Int, coordinator: RemoteConnectionCoordinator) async throws -> Data {
-        let response = try await coordinator.sendWorktreeManagement(
-            .openResource(worktreeID: worktree, request: .read(id: offer.id, offset: offset)), to: host)
-        guard case .openResource(.chunk(let data)) = response else { throw FilePreviewDownload.Failure.invalidChunk }
-        return data
-    }
-
     private func cancelDownload() {
         download?.cancel(); download = nil; downloadID = nil; loading = false; error = nil
         refresh?.cancel()
+    }
+}
+
+extension RemoteConnectionCoordinator {
+    func readPreviewChunk(_ offer: RemoteOpenOffer, offset: Int, worktree: String, host: Host) async throws -> Data {
+        let response = try await sendWorktreeManagement(
+            .openResource(worktreeID: worktree, request: .read(id: offer.id, offset: offset)), to: host)
+        guard case .openResource(.chunk(let data)) = response else { throw FilePreviewDownload.Failure.invalidChunk }
+        return data
     }
 }
 

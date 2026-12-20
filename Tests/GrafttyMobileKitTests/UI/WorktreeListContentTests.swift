@@ -331,6 +331,36 @@ struct WorktreeListContentTests {
         #expect(renderedObjects(in: window)["1 update"] == nil)
     }
 
+    @Test
+    func phoneHomeExposesSeparateQuestionAndAttachmentButtons() async throws {
+        let question = "Publish Friday’s shift?"
+        let name = "friday-evening-harbor-berth-reassignment-schedule-diff.html"
+        var actions: [String] = []
+        let row = MobileHomePreviewDecision(question: question,
+            preview: MobileHomePreviewReference(filename: name, isConfirmed: false),
+            canPreview: true, openDecision: { actions.append("decision") }, openPreview: { actions.append("file") })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 700))
+        window.rootViewController = UIHostingController(rootView: row.dynamicTypeSize(.accessibility1)
+            .accessibilityElement(children: .contain).environment(\.accessibilityEnabled, true))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        try await waitUntilRendered(window, [question, "Preview \(name)"])
+        let objects = renderedObjects(in: window)
+        let decision = try #require(objects[question])
+        let file = try #require(objects["Preview \(name)"])
+        for button in [decision, file] {
+            #expect(button.accessibilityTraits.contains(.button))
+            #expect(button.accessibilityFrame.height.rounded() >= 44)
+        }
+        #expect(decision.accessibilityFrame.maxY <= file.accessibilityFrame.minY)
+        #expect(objects["Decide"] == nil)
+        try #require(file.accessibilityActivate())
+        #expect(actions == ["file"])
+        try #require(decision.accessibilityActivate())
+        #expect(actions == ["file", "decision"])
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func phoneHomeInlineQuickDecideSendsAnswer() async throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }

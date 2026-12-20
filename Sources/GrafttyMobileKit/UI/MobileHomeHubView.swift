@@ -22,6 +22,7 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
         let host: Host
         let itemID: String
         let occurrence: SidebarAttentionOccurrence?
+        var preview: MobileHomePreviewReference?
         var id: String {
             "\(host.id.uuidString):\(itemID):\(occurrence?.text ?? ""):\(occurrence?.timestamp?.timeIntervalSinceReferenceDate ?? 0)"
         }
@@ -151,7 +152,7 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
     var body: some View {
         let liveHub = listEditMode.isEditing ? nil : buildHub()
         let currentHub = isHoldingHub ? (heldHub ?? liveHub) : liveHub
-        let activeSheetValid = liveHub.flatMap(resolvedSheetItem(in:)) != nil
+        let sheetItem = liveHub.flatMap(resolvedSheetItem(in:))
         VStack(spacing: 0) {
             Group {
                 if listEditMode.isEditing {
@@ -187,7 +188,9 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
                 onOpenTerminalOnly(pending)
             }
         }) { target in
-            if let liveHub, let item = resolvedSheetItem(in: liveHub) {
+            if let item = sheetItem, let preview = target.preview {
+                MobileHomeAttachmentSheet(host: target.host, context: item.context, reference: preview)
+            } else if let item = sheetItem {
                 MobileHomeDecisionSheet(
                     host: target.host,
                     item: item,
@@ -222,8 +225,8 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
         .onChange(of: speedFilter) { _, _ in
             if isHoldingHub { heldHub = buildHub() }
         }
-        .onChange(of: activeSheetValid) { _, valid in
-            if !valid && activeSheet != nil {
+        .onChange(of: activeSheet != nil && sheetItem == nil) { _, stale in
+            if stale {
                 activeSheet = nil
             }
         }
@@ -525,72 +528,55 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
         VStack(alignment: .leading, spacing: 6) {
             rowHeader(item, report: report)
 
-            // Keep tap-to-expand/open scoped to the question button so taps inside
-            // InlineQuickDecisionComposer (TextField, Menu, disabled Send) never collapse it.
-            Button {
-                activateQuickDecision(item, key: key)
-            } label: {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(item.card.question)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .multilineTextAlignment(.leading)
-                        .lineLimit(isExpanded ? nil : 3)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if !item.hasPreview && !isExpanded {
-                        let suggested = item.context.questionOptions.first { $0.suggested == true }?.label
-                        Label(
-                            isSent ? "Sent · waiting for agent"
-                                : (suggested.map { "\(item.context.questionOptions.count) choices · \($0)" }
-                                   ?? "\(item.context.questionOptions.count) choices · tap to decide"),
-                            systemImage: isSent ? "checkmark.circle.fill" : "bolt.fill"
-                        )
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .foregroundStyle(isSent ? Color.secondary : SidebarAttentionStyle.text(isDark: colorScheme == .dark))
-                        .background(
-                            (isSent ? Color.secondary : SidebarAttentionStyle.text(isDark: colorScheme == .dark)).opacity(0.12),
-                            in: Capsule()
-                        )
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(item.card.question)
-
             if let preview = item.previewReference {
-                HStack(spacing: 8) {
-                    Button {
-                        openDecisionSheet(for: item)
-                    } label: {
-                        Label(preview.filename ?? "Review preview", systemImage: "doc.richtext")
+                let host = hostForWorktree(wt)
+                MobileHomePreviewDecision(question: item.card.question, preview: preview,
+                    canPreview: host != nil, openDecision: { openDecisionSheet(for: item) },
+                    openPreview: {
+                        guard let host else { return }
+                        activeSheet = DecisionSheetTarget(host: host, itemID: item.id,
+                            occurrence: item.context.questionOccurrence, preview: preview)
+                    })
+            } else {
+                // Keep tap-to-expand/open scoped to the question button so taps inside
+                // InlineQuickDecisionComposer (TextField, Menu, disabled Send) never collapse it.
+                Button {
+                    activateQuickDecision(item, key: key)
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(item.card.question)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(isExpanded ? nil : 3)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !isExpanded {
+                            let suggested = item.context.questionOptions.first { $0.suggested == true }?.label
+                            Label(
+                                isSent ? "Sent · waiting for agent"
+                                    : (suggested.map { "\(item.context.questionOptions.count) choices · \($0)" }
+                                       ?? "\(item.context.questionOptions.count) choices · tap to decide"),
+                                systemImage: isSent ? "checkmark.circle.fill" : "bolt.fill"
+                            )
                             .font(.caption.weight(.semibold))
                             .lineLimit(1)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .foregroundStyle(.purple)
-                            .background(Color.purple.opacity(0.13), in: Capsule())
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .foregroundStyle(isSent ? Color.secondary : SidebarAttentionStyle.text(isDark: colorScheme == .dark))
+                            .background(
+                                (isSent ? Color.secondary : SidebarAttentionStyle.text(isDark: colorScheme == .dark)).opacity(0.12),
+                                in: Capsule()
+                            )
+                        }
                     }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        openDecisionSheet(for: item)
-                    } label: {
-                        Label("Decide", systemImage: "bolt.fill")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .foregroundStyle(.primary)
-                            .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .padding(.top, 2)
-            } else if isExpanded {
+                .buttonStyle(.plain)
+                .accessibilityLabel(item.card.question)
+            }
+
+            if isExpanded {
                 InlineQuickDecisionComposer(
                     item: item,
                     alreadySent: isSent,
@@ -619,9 +605,7 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
     }
 
     private func activateQuickDecision(_ item: MobileHomeDecisionItem, key: ExpandedDecision) {
-        if item.hasPreview {
-            openDecisionSheet(for: item)
-        } else if item.hasInlineChoices {
+        if item.hasInlineChoices {
             withAnimation(.snappy(duration: 0.2)) {
                 expandedDecision = expandedDecision == key ? nil : key
             }
@@ -1159,6 +1143,152 @@ private struct InlineQuickDecisionComposer: View {
         } else {
             onAnswered(text)
         }
+    }
+}
+
+struct MobileHomePreviewDecision: View {
+    let question: String
+    let preview: MobileHomePreviewReference
+    let canPreview: Bool
+    let openDecision: () -> Void
+    let openPreview: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button(action: openDecision) {
+                HStack(spacing: 10) {
+                    Text(question)
+                        .font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.forward")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(question)
+            .accessibilityHint("Opens the decision")
+
+            Button(action: openPreview) {
+                HStack(spacing: 8) {
+                    Image(systemName: "doc.text")
+                    Text(preview.filename ?? "Open preview")
+                        .font(.footnote.weight(.medium))
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 9))
+                .contentShape(Rectangle())
+            }
+            .disabled(!canPreview)
+            .accessibilityLabel(preview.filename.map { "Preview \($0)" } ?? "Open preview")
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Presented immediately so closing the sheet also cancels an in-flight request.
+private struct MobileHomeAttachmentSheet: View {
+    let host: Host
+    let context: SidebarWorktreeContext
+    let reference: MobileHomePreviewReference
+
+    @Environment(\.remoteConnectionCoordinator) private var coordinator
+    @Environment(\.biometricGate) private var gate
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dismiss) private var dismiss
+    @State private var preview: DownloadedPreview?
+    @State private var error: String?
+    @State private var refresh: RemoteOpenOffer?
+
+    private var worktree: String { context.worktree.path }
+    private var ready: Bool { LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked) }
+    private var pollKey: String { ResourceOfferPolls.key(hostID: host.id, worktree: worktree) }
+
+    var body: some View {
+        Group {
+            if let preview {
+                MobilePreviewCollection(urls: preview.files, snapshot: preview, theme: .fallback, dismiss: { dismiss() })
+                    .task(id: ready) {
+                        guard ready, let coordinator else { return }
+                        await coordinator.resourceOfferPolls.watch(pollKey) {
+                            try ResourceOfferPolls.offers(in: await coordinator.sendWorktreeManagement(
+                                .openResource(worktreeID: worktree, request: .list), to: host, wake: .never))
+                        }
+                    }
+                    .onChange(of: coordinator?.resourceOfferPolls.snapshot(for: pollKey)) { _, snapshot in
+                        guard ready, refresh == nil, let snapshot else { return }
+                        // Retry failed reads on the next poll without interrupting a slow download.
+                        refresh = snapshot.offers.first {
+                            $0.id == preview.offer.id && ($0.contentRevision ?? 0) > (preview.offer.contentRevision ?? 0)
+                        }
+                    }
+                    .task(id: refresh) {
+                        guard let refresh, let coordinator else { return }
+                        try? await display(refresh, using: coordinator)
+                        self.refresh = nil
+                    }
+            } else {
+                NavigationStack {
+                    Group {
+                        if let error {
+                            ContentUnavailableView("Could not open preview", systemImage: "doc",
+                                                   description: Text(error))
+                        } else {
+                            ProgressView("Loading preview…")
+                        }
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                    }
+                }
+                .task { await load() }
+            }
+        }
+        .onChange(of: gate.isUnlocked) { _, unlocked in if !unlocked { dismiss() } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                refresh = nil
+                if preview == nil { dismiss() }
+            }
+        }
+    }
+
+    private func load() async {
+        guard let coordinator, ready else {
+            error = "Connect to the host to view this file."
+            return
+        }
+        do {
+            let response = try await coordinator.sendWorktreeManagement(
+                .openResource(worktreeID: worktree, request: .list), to: host)
+            guard let offers = try ResourceOfferPolls.offers(in: response),
+                  let offer = reference.offer(in: offers, for: context) else {
+                error = "This preview is no longer available."
+                return
+            }
+            try await display(offer, using: coordinator)
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+
+    private func display(_ offer: RemoteOpenOffer, using coordinator: RemoteConnectionCoordinator) async throws {
+        let file = try await FilePreviewDownload.download(offer) { offset in
+            try await coordinator.readPreviewChunk(offer, offset: offset, worktree: worktree, host: host)
+        }
+        let downloaded = DownloadedPreview(files: [file], offer: offer)
+        try Task.checkCancellation()
+        guard MobilePreviewCollection.canPreview(file) else { throw FilePreviewDownload.Failure.invalidOffer }
+        preview = downloaded
     }
 }
 
