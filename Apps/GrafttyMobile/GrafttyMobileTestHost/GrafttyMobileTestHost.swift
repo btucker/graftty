@@ -735,7 +735,7 @@ private final class WorktreeDeleteFixtureModel {
 @MainActor
 private struct WorktreeDeleteFixture: View {
     @State private var model = WorktreeDeleteFixtureModel()
-    @State private var opened = false
+    @State private var openedPath: String?
     private let theme = GhosttyThemeColors(backgroundRGB: .init(r: 0.1, g: 0.2, b: 0.4),
                                           foregroundRGB: .init(r: 1, g: 1, b: 1))
 
@@ -744,7 +744,7 @@ private struct WorktreeDeleteFixture: View {
             if UIDevice.current.userInterfaceIdiom == .pad {
                 RegularSplitView(columnVisibility: .constant(.all), minSidebarWidth: 285,
                                  idealSidebarWidth: 360, maxSidebarWidth: 676, isDarkTheme: theme.isDark) {
-                    WorktreeListContent(feed: model.feed, isSidebar: true, theme: theme, onSelect: { _, _ in opened = true }, onSelectPane: { _, _, _ in opened = true },
+                    WorktreeListContent(feed: model.feed, isSidebar: true, theme: theme, onSelect: { _, row in openedPath = row.path }, onSelectPane: { _, row, _ in openedPath = row.path },
                         navigation: model.navigation)
                         .themedSidebarSurface(theme)
                 } detail: {
@@ -753,12 +753,12 @@ private struct WorktreeDeleteFixture: View {
                 .preferredColorScheme(.dark)
             } else {
                 NavigationStack {
-                    WorktreeListContent(feed: model.feed, isSidebar: false, onSelect: { _, _ in opened = true }, onSelectPane: { _, _, _ in opened = true },
+                    WorktreeListContent(feed: model.feed, isSidebar: false, onSelect: { _, row in openedPath = row.path }, onSelectPane: { _, row, _ in openedPath = row.path },
                         navigation: model.navigation, project: model.project)
                 }
             }
         }
-        .overlay { if opened { Text("Worktree opened") } }
+        .overlay { if let openedPath { Text("Worktree opened").accessibilityValue(openedPath) } }
         .defaultAppStorage(model.defaults)
         .task { await model.feed.observe() }
     }
