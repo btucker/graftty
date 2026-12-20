@@ -145,11 +145,14 @@ struct WorktreeContextAskTests {
         model = try #require(store.model(for: pending))
         #expect(model.state == .idle, "A new question can be answered again")
 
+        var returnedToHome = false
         reply = "This request has changed or already cleared."
-        await model.send("Ship", to: later, using: send)
+        await model.send("Ship", to: later, onAnswered: { returnedToHome = true }, using: send)
+        #expect(!returnedToHome)
         #expect(model.state == .failed("This request has changed or already cleared."))
         reply = nil
-        await model.send("Ship", to: later, using: send)
+        await model.send("Ship", to: later, onAnswered: { returnedToHome = true }, using: send)
+        #expect(returnedToHome)
         #expect(model.state == .sent, "A failure re-enables the question")
 
         model = WorktreeContextAskModel()
@@ -177,7 +180,7 @@ struct WorktreeContextAskTests {
         #expect(!model.acceptsAnswer)
     }
 
-    @Test("@spec CONTEXT-121: When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision by default unless closed for that question in this window, allow reopening from the sidebar question or terminal banner, and leave new arrivals in the banner during the same visit.")
+    @Test("@spec CONTEXT-121: When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision or its linked mobile preview by default unless closed for that question in this window, allow reopening from the sidebar question or terminal banner, and leave new arrivals in the banner during the same visit.")
     func decisionsOpenOnEntryOnly() throws {
         let pending = context(worktree(stop: stop(options)))
         let empty = context(worktree(stop: nil))

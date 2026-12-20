@@ -3,6 +3,32 @@ import SwiftUI
 import GrafttyCommandUI
 import GrafttyProtocol
 
+/// Home and the terminal can both read the worktree library without attaching a pane.
+@MainActor
+struct MobilePreviewSource {
+    let host: Host
+    let worktree: String
+    let coordinator: RemoteConnectionCoordinator
+    let managementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)?
+
+    var pollKey: String { ResourceOfferPolls.key(hostID: host.id, worktree: worktree) }
+
+    func watch() async {
+        await coordinator.resourceOfferPolls.watch(pollKey) {
+            let request = WorktreeManagementRequest.openResource(worktreeID: worktree, request: .list)
+            if let managementTransport { return try ResourceOfferPolls.offers(in: await managementTransport(request, host)) }
+            return try ResourceOfferPolls.offers(in: await coordinator.sendWorktreeManagement(request, to: host, wake: .never))
+        }
+    }
+
+    func download(_ collection: [RemoteOpenOffer]) async throws -> [URL] {
+        try await FilePreviewDownload.download(collection) { offer, offset in
+            try await coordinator.readPreviewChunk(offer, offset: offset, worktree: worktree, host: host,
+                                                   managementTransport: managementTransport)
+        }
+    }
+}
+
 /// Manual worktree library. Browsing a snapshot never takes terminal ownership.
 struct WorktreePreviewMenu: View {
     let host: Host
@@ -12,8 +38,7 @@ struct WorktreePreviewMenu: View {
     var openLatest: (() -> Void)? = nil
     var latestFilename: String? = nil
     var isLatestBusy = false
-    /// Lists through the enclosing browser button's transport, which the
-    /// shared poll may use in its place.
+    /// List and read through the same transport as the enclosing browser button.
     var managementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)? = nil
     @Environment(\.remoteConnectionCoordinator) private var coordinator
     @Environment(\.scenePhase) private var scenePhase
@@ -29,6 +54,9 @@ struct WorktreePreviewMenu: View {
     private var collections: [WorktreePreviewCollection] { RemoteOpenOffer.previewCollections(in: offers) }
     private var ready: Bool { LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked) }
     private var scope: String { "\(host.id):\(worktree):\(ready)" }
+    private var source: MobilePreviewSource? {
+        coordinator.map { MobilePreviewSource(host: host, worktree: worktree, coordinator: $0, managementTransport: managementTransport) }
+    }
     private var pollKey: String { ResourceOfferPolls.key(hostID: host.id, worktree: worktree) }
 
     var body: some View {
@@ -50,13 +78,8 @@ struct WorktreePreviewMenu: View {
         .overlay { if loading && !usesFloatingStyle { ProgressView().controlSize(.mini) } }
         .task(id: scope) {
             offers = []
-            guard ready, let coordinator else { return }
-            // Each pane's browser button on this worktree shares this poll.
-            await coordinator.resourceOfferPolls.watch(pollKey) { [host, worktree, managementTransport] in
-                let request = WorktreeManagementRequest.openResource(worktreeID: worktree, request: .list)
-                if let managementTransport { return try ResourceOfferPolls.offers(in: await managementTransport(request, host)) }
-                return try ResourceOfferPolls.offers(in: await coordinator.sendWorktreeManagement(request, to: host, wake: .never))
-            }
+            guard ready else { return }
+            await source?.watch()
         }
         .onChange(of: coordinator?.resourceOfferPolls.snapshot(for: pollKey), initial: true) { _, snapshot in
             guard ready, let snapshot else { return }
@@ -105,30 +128,26 @@ struct WorktreePreviewMenu: View {
     /// Keeps an open library preview current. Reusing its identity updates the sheet
     /// in place; a failed attempt leaves its content showing until the next poll.
     private func refreshPresented() {
-        guard refresh == nil, let item = presented, let coordinator,
+        guard refresh == nil, let item = presented, let source,
               let collection = RemoteImageOffers.revisedCollection(of: item.offer, in: offers),
               let offer = collection.first(where: { $0.id == item.offer.id }) else { return }
         refresh = Task { @MainActor in
             defer { refresh = nil }
-            guard let files = try? await FilePreviewDownload.download(collection, read: { offer, offset in
-                try await coordinator.readPreviewChunk(offer, offset: offset, worktree: worktree, host: host)
-            }) else { return }
+            guard let files = try? await source.download(collection) else { return }
             guard presented?.id == item.id else { files.forEach(FilePreviewDownload.remove); return }
             presented = DownloadedPreview(id: item.id, files: files, offer: offer)
         }
     }
 
     private func open(_ collection: [RemoteOpenOffer]) {
-        guard !loading, ready, let coordinator else { return }
+        guard !loading, ready, let source else { return }
         loading = true
         let id = UUID()
         downloadID = id
         download = Task { @MainActor in
             defer { if downloadID == id { loading = false; download = nil; downloadID = nil } }
             do {
-                let files = try await FilePreviewDownload.download(collection) { offer, offset in
-                    try await coordinator.readPreviewChunk(offer, offset: offset, worktree: worktree, host: host)
-                }
+                let files = try await source.download(collection)
                 guard ready, !Task.isCancelled else { files.forEach(FilePreviewDownload.remove); return }
                 presented = DownloadedPreview(files: files, offer: collection[0])
             } catch is CancellationError {} catch { if downloadID == id { self.error = error.localizedDescription } }
@@ -142,9 +161,13 @@ struct WorktreePreviewMenu: View {
 }
 
 extension RemoteConnectionCoordinator {
-    func readPreviewChunk(_ offer: RemoteOpenOffer, offset: Int, worktree: String, host: Host) async throws -> Data {
-        let response = try await sendWorktreeManagement(
-            .openResource(worktreeID: worktree, request: .read(id: offer.id, offset: offset)), to: host)
+    func readPreviewChunk(_ offer: RemoteOpenOffer, offset: Int, worktree: String, host: Host,
+        managementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)? = nil
+    ) async throws -> Data {
+        let request = WorktreeManagementRequest.openResource(worktreeID: worktree, request: .read(id: offer.id, offset: offset))
+        let response: WorktreeManagementResponse
+        if let managementTransport { response = try await managementTransport(request, host) }
+        else { response = try await sendWorktreeManagement(request, to: host) }
         guard case .openResource(.chunk(let data)) = response else { throw FilePreviewDownload.Failure.invalidChunk }
         return data
     }

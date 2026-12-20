@@ -62,7 +62,9 @@ struct MultiPaneDetailView: View {
             }
         }
         .clipped()
-        .worktreeDecision(context)
+        .worktreeDecision(context) { context, hide in
+            MobileWorktreeDecision(host: host, context: context, hide: hide, theme: theme)
+        }
         .transformEnvironment(\.worktreeContextActions) { actions in
             actions?.departureKey = host.departureKey(worktreePath: worktree.path)
         }
