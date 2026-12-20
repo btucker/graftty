@@ -90,6 +90,33 @@ struct MobileHomeHubTests {
         return SidebarListProjection(merged: merged, live: rows) { SidebarWorktreeContext(worktree: $0) }
     }
 
+    @Test("@spec IOS-13.52: When the user taps a named attachment on an iPhone Home decision, the application shall open that preview directly, leave the question pending on dismissal, and open the decision separately when the question is tapped.")
+    func homeAttachmentKeepsTheNamedPreview() throws {
+        let row = makeWorktree("dock-summary", stop: makeStop(
+            need: "Publish Friday’s shift?", files: ["docs/schedule-diff.html"], ageSeconds: 60
+        ))
+        let context = SidebarWorktreeContext(worktree: row)
+        let reference = try #require(MobileHomePreviewReference.detect(in: context) { "unrelated.html" })
+        #expect(reference.filename == "schedule-diff.html")
+        #expect(!reference.isConfirmed)
+
+        let group = UUID()
+        let target = RemoteOpenOffer(id: UUID(), filename: "schedule-diff.html", byteCount: 42,
+                                     paneSessionName: "dock-summary-pane", previewKind: "file", previewGroupID: group)
+        let first = RemoteOpenOffer(id: UUID(), filename: "summary.md", byteCount: 10,
+                                    paneSessionName: "dock-summary-pane", previewKind: "file", previewGroupID: group)
+        let unrelated = RemoteOpenOffer(id: UUID(), filename: "newer.html", byteCount: 10,
+                                        paneSessionName: "dock-summary-pane", previewKind: "file")
+        let ordinary = RemoteOpenOffer(id: UUID(), filename: target.filename, byteCount: 10)
+        let otherPane = RemoteOpenOffer(id: UUID(), filename: target.filename, byteCount: 10,
+                                        paneSessionName: "other", previewKind: "file")
+        #expect(reference.offer(in: [first, target, unrelated, ordinary, otherPane], for: context) == target)
+        #expect(reference.offer(in: [first, unrelated, ordinary, otherPane], for: context) == nil)
+        let unnamed = MobileHomePreviewReference(filename: nil, isConfirmed: false)
+        #expect(unnamed.offer(in: [first, otherPane], for: context) == first)
+        #expect(unnamed.offer(in: [otherPane], for: context) == nil)
+    }
+
     @Test("@spec IOS-13.46: While the mobile Home hub classifies waiting worktrees, the application shall separate structured or preview-referenced stopped-turn decisions into Ready to decide, place open-ended and harness prompts in Needs terminal, fold asks older than six hours into Older, and exclude non-blocking notices from the live decision count.")
     func classifiesTwoSpeedsStaleAndNotices() {
         let p1 = SidebarProject(id: "p1", repositoryID: "p1", name: "graftty")
