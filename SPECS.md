@@ -6686,6 +6686,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.316** While Agent Chat renders Messages-style user and agent bubbles, the user bubble foreground shall maintain at least 4.5:1 contrast against its theme-derived fill across light and dark Ghostty themes, and expandable file diff cards shall reveal colored diff lines within the pane width.
 
+**AGENT-6.317** When a live Antigravity conversation pauses on a waiting step with a requested permission or user interaction, the application shall raise Needs Attention for that pane and flip its liveness out of busy, and shall clear that attention and restore liveness when the waiting step settles or the conversation leaves the waiting state.
+
 ## CLI — CLI
 
 ### CLI-1.x

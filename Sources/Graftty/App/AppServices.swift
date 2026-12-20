@@ -115,6 +115,7 @@ final class AppServices {
     /// the app's lifetime.
     var codexAppServerDeliveryService: CodexAppServerDeliveryService?
     var claudePeerDeliveryService: ClaudePeerDeliveryService?
+    var refreshAntigravityAttention: (@MainActor () -> Void)?
     /// Holds the `TeamInboxObserver` cancellables so the observers stay
     /// active for the lifetime of the app (one observer per team-ID started
     /// at launch for each known repo).

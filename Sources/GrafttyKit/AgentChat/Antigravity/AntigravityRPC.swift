@@ -26,7 +26,6 @@ enum AntigravityRPCError: Error, Equatable {
     case streamEnded(String)
 }
 
-#if os(macOS)
 /// Reaches the Connect-RPC server an `agy` process runs on a loopback port.
 final class AntigravityHTTPRPC: AntigravityRPC {
     let port: Int
@@ -67,36 +66,36 @@ final class AntigravityHTTPRPC: AntigravityRPC {
             return AsyncThrowingStream { $0.finish(throwing: error) }
         }
         return AsyncThrowingStream { continuation in
-            let task = Task {
+            let delegate = ConnectStreamDelegate(continuation: continuation)
+            let startTask = Task.detached(priority: .utility) { [weak self] in
+                guard let self else {
+                    delegate.finish(throwing: CancellationError())
+                    return
+                }
                 do {
-                    try verifyServer()
-                    let (bytes, response) = try await session.bytes(for: request)
-                    if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                        throw AntigravityAgentClientError.http(status: http.statusCode, body: "")
+                    try self.verifyServer()
+                    guard !Task.isCancelled else {
+                        delegate.cancel()
+                        return
                     }
-                    var decoder = ConnectEnvelope.Decoder()
-                    for try await byte in bytes {
-                        // URLSession buffers the reads; the decoder keeps a partial frame.
-                        for frame in decoder.feed(Data([byte])) {
-                            switch frame {
-                            case .message(let json): continuation.yield(json)
-                            case .end(let error):
-                                if let error { throw AntigravityRPCError.streamEnded(error) }
-                                continuation.finish()
-                                return
-                            }
-                        }
-                    }
-                    continuation.finish()
+                    delegate.start(request: request)
                 } catch {
-                    continuation.finish(throwing: error)
+                    delegate.finish(throwing: error)
                 }
             }
-            continuation.onTermination = { _ in task.cancel() }
+            continuation.onTermination = { _ in
+                startTask.cancel()
+                delegate.cancel()
+            }
         }
     }
 
     private func request(_ method: String, contentType: String) throws -> URLRequest {
+        #if os(Linux)
+        guard AntigravityAgentClient.permitsDirectLoopback(environment: ProcessInfo.processInfo.environment) else {
+            throw AntigravityAgentClientError.invalidResponse
+        }
+        #endif
         guard let url = URL(string: "http://127.0.0.1:\(port)/\(AntigravityAgentClient.service)/\(method)") else {
             throw AntigravityAgentClientError.invalidResponse
         }
@@ -121,6 +120,133 @@ final class AntigravityHTTPRPC: AntigravityRPC {
             throw AgentChatHostError.missingCredential
         }
     }
-
 }
-#endif
+
+/// Chunked Connect-RPC stream reader backed by `URLSessionDataDelegate` so
+/// streaming works identically on macOS and Linux (`FoundationNetworking`).
+private final class ConnectStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private let continuation: AsyncThrowingStream<Data, Error>.Continuation
+    private var decoder = ConnectEnvelope.Decoder()
+    private var session: URLSession?
+    private var dataTask: URLSessionDataTask?
+    private var checkedStatus = false
+    private var finished = false
+
+    init(continuation: AsyncThrowingStream<Data, Error>.Continuation) {
+        self.continuation = continuation
+    }
+
+    func start(request: URLRequest) {
+        let taskToResume: URLSessionDataTask? = lock.withLock {
+            guard !finished else { return nil }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.connectionProxyDictionary = [:]
+            configuration.timeoutIntervalForResource = 24 * 60 * 60
+            let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+            let task = session.dataTask(with: request)
+            self.session = session
+            self.dataTask = task
+            return task
+        }
+        taskToResume?.resume()
+    }
+
+    func cancel() {
+        let (task, session): (URLSessionDataTask?, URLSession?) = lock.withLock {
+            finished = true
+            let pair = (dataTask, self.session)
+            dataTask = nil
+            self.session = nil
+            return pair
+        }
+        task?.cancel()
+        session?.invalidateAndCancel()
+    }
+
+    func finish(throwing error: Error? = nil) {
+        let (shouldFinish, task, session): (Bool, URLSessionDataTask?, URLSession?) = lock.withLock {
+            guard !finished else { return (false, nil, nil) }
+            finished = true
+            let pair = (dataTask, self.session)
+            dataTask = nil
+            self.session = nil
+            return (true, pair.0, pair.1)
+        }
+        guard shouldFinish else { return }
+        if let error {
+            continuation.finish(throwing: error)
+        } else {
+            continuation.finish()
+        }
+        task?.cancel()
+        session?.invalidateAndCancel()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        enum Action {
+            case ignore
+            case fail(Error)
+            case emit([Data], end: (Bool, String?))
+        }
+        let action: Action = lock.withLock {
+            guard !finished else { return .ignore }
+            if !checkedStatus {
+                checkedStatus = true
+                if let http = dataTask.response as? HTTPURLResponse, http.statusCode != 200 {
+                    return .fail(AntigravityAgentClientError.http(
+                        status: http.statusCode,
+                        body: String(String(decoding: data, as: UTF8.self).prefix(200))
+                    ))
+                }
+            }
+            var messages: [Data] = []
+            for frame in decoder.feed(data) {
+                switch frame {
+                case .message(let json):
+                    messages.append(json)
+                case .end(let error):
+                    return .emit(messages, end: (true, error))
+                }
+            }
+            return .emit(messages, end: (false, nil))
+        }
+        switch action {
+        case .ignore:
+            return
+        case .fail(let error):
+            finish(throwing: error)
+        case .emit(let messages, let end):
+            for message in messages {
+                continuation.yield(message)
+            }
+            if end.0 {
+                finish(throwing: end.1.map(AntigravityRPCError.streamEnded))
+            }
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let httpError: Error? = lock.withLock {
+            guard !finished else { return nil }
+            if !checkedStatus {
+                checkedStatus = true
+                if let http = task.response as? HTTPURLResponse, http.statusCode != 200 {
+                    return AntigravityAgentClientError.http(status: http.statusCode, body: "")
+                }
+            }
+            return nil
+        }
+        finish(throwing: httpError ?? error)
+    }
+}

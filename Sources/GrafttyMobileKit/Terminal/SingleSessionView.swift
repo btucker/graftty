@@ -327,6 +327,9 @@ struct SingleSessionView: View {
                 compactFloatingHeader(workspace)
             }
         }
+        // Observe input request height above both compactFloatingHeader and
+        // embeddedPaneBanner so terminalTopInset reserves room for the banner.
+        .onPreferenceChange(WorkspaceInputRequestHeightKey.self) { inputRequestHeight = $0 }
         // IPAD-2.26: explicit padding is the only keyboard avoidance. Without
         // this, SwiftUI also avoids the keyboard and the UIKit terminal
         // expands back into the keyboard safe area.
@@ -760,7 +763,6 @@ struct SingleSessionView: View {
                     terminalChrome
                 }
             }
-            .onPreferenceChange(WorkspaceInputRequestHeightKey.self) { inputRequestHeight = $0 }
             .animation(.easeInOut(duration: 0.25), value: keyboardBottomInset)
             .animation(.easeInOut(duration: 0.15), value: keyboardAllowed)
             .onKeyboardBottomInsetChange(isEnabled: !isEmbeddedPane) { newInset in

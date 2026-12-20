@@ -213,6 +213,15 @@ enum AntigravityChatDecoder {
         step["status"] as? String == "CORTEX_STEP_STATUS_WAITING"
     }
 
+    static func waitingAttentionReason(step: Step) -> AgentHookAttentionReason? {
+        guard isWaiting(step),
+              let interaction = step["requestedInteraction"] as? [String: Any],
+              !interaction.isEmpty else { return nil }
+        if interaction["askQuestion"] != nil { return .question }
+        if interaction["planReview"] != nil || interaction["reviewPlan"] != nil { return .planReview }
+        return .permission
+    }
+
     private static func stepType(_ step: Step) -> String? {
         (step["type"] as? String).map { $0.replacingOccurrences(of: "CORTEX_STEP_TYPE_", with: "") }
     }

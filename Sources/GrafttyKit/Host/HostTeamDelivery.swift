@@ -43,13 +43,28 @@ public extension HeadlessHostRuntime {
             presenceRecords: { presenceSnapshot.current() },
             agentReachability: { TeamAgentReachability.isReachableForNativeDelivery($0, liveness: liveness) },
             readToken: { binder.readToken($0) }, eventLog: nil)
+        let antigravityAttention = AntigravityAttentionMonitor(
+            readToken: { binder.readToken($0) },
+            onEvent: { [weak self] event in
+                guard let self else { return }
+                await MainActor.run {
+                    ControlRequestCore.applyAntigravityAttentionEvent(event, platform: self.controlPlatform)
+                }
+            }
+        )
         deliveryTask = Task { [weak self] in
-            defer { Task { await bridge.close() } }
+            defer {
+                Task {
+                    await bridge.close()
+                    await antigravityAttention.stopAll()
+                }
+            }
             while !Task.isCancelled {
                 guard let self else { return }
                 let records = await Task.detached(priority: .utility) { (try? storage.listAll()) ?? [] }.value
                 presenceSnapshot.replace(records)
                 let topLevel = records.filter { $0.isSubagent != true }
+                await antigravityAttention.reconcile(records: topLevel)
                 await WorktreeCheck.deliverDue(on: self.controlPlatform, records: topLevel)
                 let needsSessions = !topLevel.isEmpty || self.hasActiveManagedAgents()
                 let names: Set<String>?
