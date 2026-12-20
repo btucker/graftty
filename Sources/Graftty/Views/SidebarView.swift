@@ -1005,7 +1005,7 @@ struct SidebarView: View {
             }
             if !activity.working.isEmpty {
                 sectionHeaderUnpinTarget(
-                    WorktreeListSectionTitle("Working", count: activity.working.count, tone: .standard(theme.sidebarDimIcon)),
+                    WorktreeListSectionTitle(WorktreeListSectionTitle.workingLabel(count: activity.working.count), tone: .standard(theme.sidebarDimIcon)),
                     projectID: project.id,
                     section: .working
                 )
@@ -2045,8 +2045,7 @@ struct SidebarView: View {
             reorderingEnabled: navigation.query.isEmpty,
             onSelect: { onSelect(worktree.path) },
             menu: { anchor in buildWorktreeMenu(worktree, repo: repo, context: reportContext?() ?? context, window: anchor.window) },
-            needsAttention: onCard, onClearAttention: { dismissRequest(context) },
-            wash: onCard ? identityView.wash : nil,
+            needsAttention: onCard, isWorking: status.isWorking, onClearAttention: { dismissRequest(context) },
             dragProjectID: dragProjectID,
             dragRowID: dragRowID,
             onDrop: { drop, placement in
@@ -2066,7 +2065,7 @@ struct SidebarView: View {
         } heading: {
             headingView
         } status: {
-            let target = SidebarWorktreeStatusTarget(status: status, secondary: theme.sidebarSecondaryText, onCard: onCard) {
+            let target = SidebarWorktreeStatusTarget(status: status, secondary: theme.foreground.opacity(0.68), onCard: onCard) {
                 Task { _ = await openReport(reportContext?() ?? context) }
             }
             // An empty stack would still occupy a slot in the block, so only a

@@ -184,6 +184,7 @@ public struct PinnedTilePileTray<Content: View>: View {
 public struct PinnedTileShelfContent<SingleTile: View, PileTile: View, FannedTile: View, Placeholder: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @State private var shelfWidth: CGFloat = 0
     let items: [PinnedTileItem]
     let expandedPileID: String?
     let dragPreview: PinnedShelfDragPreview?
@@ -249,6 +250,7 @@ public struct PinnedTileShelfContent<SingleTile: View, PileTile: View, FannedTil
                 grid(split.after)
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { shelfWidth = $0 }
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: expandedPileID)
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: dragPreview)
         .onChange(of: missingExpandedPile, initial: true) { _, isMissing in
@@ -257,7 +259,8 @@ public struct PinnedTileShelfContent<SingleTile: View, PileTile: View, FannedTil
     }
 
     private func grid(_ slice: [PinnedTileShelfSlot]) -> some View {
-        LazyVGrid(columns: columns, spacing: spacing) {
+        let layout = PinnedTile.shelfColumns(columns, count: slice.count, available: shelfWidth)
+        return LazyVGrid(columns: layout, spacing: spacing) {
             // LAYOUT-2.232: items are keyed by host+worktree identity, never path alone.
             ForEach(slice) { slot in
                 switch slot {

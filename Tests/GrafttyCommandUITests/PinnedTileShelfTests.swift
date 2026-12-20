@@ -72,6 +72,15 @@ struct PinnedTileShelfTests {
         #expect(selected - plain > 0.08, "Selected pad is \(selected) on a \(plain) sidebar")
     }
 
+    @Test("@spec LAYOUT-2.328: While two or three pins fit in a single row, the application shall share the available width between them without reserving empty columns.")
+    func sparseShelfColumns() {
+        let columns = PinnedTile.macColumns
+        #expect(PinnedTile.shelfColumns(columns, count: 3, available: 330).count == 3)
+        #expect(PinnedTile.shelfColumns(columns, count: 2, available: 192).count == 2)
+        #expect(PinnedTile.shelfColumns(columns, count: 3, available: 170).count == 1)
+        #expect(PinnedTile.shelfColumns(columns, count: 6, available: 330).count == 1)
+    }
+
     @Test func shelfIsADarkerNicheThanTheSidebar() throws {
         let size = CGSize(width: 200, height: 120)
         func brightness<V: View>(_ view: V) throws -> CGFloat {

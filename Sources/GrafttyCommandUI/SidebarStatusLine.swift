@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The line under a worktree's name. A line asking for input gets the attention
-/// color on a soft tint; ambient states stay dim, and unread text stays undimmed
+/// color on a soft tint; ambient states use secondary text, and unread text stays bold
 /// until the stopped turn is viewed.
 public struct SidebarStatusLine: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -34,9 +34,9 @@ public struct SidebarStatusLine: View {
         case .notification(let text, _):
             attention(text, label: text)
         case .working(let text):
-            line(text).italic().foregroundStyle(secondary)
+            line(text).foregroundStyle(secondary)
         case .whereWeAre(let text, let isUnread):
-            line(text).foregroundStyle(secondary).opacity(isUnread ? 1 : 0.7)
+            line(text).foregroundStyle(secondary).fontWeight(isUnread ? .semibold : .regular)
         case .none:
             EmptyView()
         }
