@@ -1621,37 +1621,43 @@ public struct WorktreeListContent: View {
             }
         }
         let report = reportPopover(wt, context: context, fromTile: true)
-        return PinnedTileFace(identity: wt.iconIdentity, project: project,
-                              imageData: MobileWorktreeIdentity.iconData(for: wt, in: projectIcons, drawings: worktreeDrawingCache.images),
-                              word: word,
-                              hostBadge: badge, state: state, isSelected: isSelected(wt), isOpening: opening)
-            .onTapGesture(perform: open)
-            .contextMenu {
-                if !wt.state.isInFlight {
-                    if row.availability == .reachable, !wt.isMainCheckout, wt.state.hasOnDiskWorktree, wt.sidebar?.entryID != nil {
-                        ForEach(WorktreeQueueAction.menu(for: wt.sidebar?.queue), id: \.self) { action in
-                            Button(action.title) { changeQueue(action, for: wt) }
-                        }
+        // List promotes a context menu to the whole shelf row. Keep each
+        // tile's long press and primary tap bound to the same worktree.
+        return Menu {
+            if !wt.state.isInFlight {
+                if row.availability == .reachable, !wt.isMainCheckout, wt.state.hasOnDiskWorktree, wt.sidebar?.entryID != nil {
+                    ForEach(WorktreeQueueAction.menu(for: wt.sidebar?.queue), id: \.self) { action in
+                        Button(action.title) { changeQueue(action, for: wt) }
                     }
-                    MobileWorktreeRowMenu(context: context, onReport: { report.isPresented = true }, onDismiss: { dismissRequest(wt) },
-                                          onSetPinned: pinHandler(for: row),
-                                          onRename: row.availability == .reachable ? { rename(wt) } : nil,
-                                          moveTargets: moveTargets(for: wt, in: merged))
                 }
-                // A tile has no swipe, so the row's swipe action lives here.
-                if let action = WorktreePickerGrouping.swipeAction(for: wt) {
-                    Button(role: .destructive) {
-                        requestDelete(wt, action: action, fromTile: true)
-                    } label: {
-                        Label(action.buttonLabel, systemImage: action == .dismiss ? "eye.slash" : "trash")
-                    }
+                MobileWorktreeRowMenu(context: context, onReport: { report.isPresented = true }, onDismiss: { dismissRequest(wt) },
+                                      onSetPinned: pinHandler(for: row),
+                                      onRename: row.availability == .reachable ? { rename(wt) } : nil,
+                                      moveTargets: moveTargets(for: wt, in: merged))
+            }
+            // A tile has no swipe, so the row's swipe action lives here.
+            if let action = WorktreePickerGrouping.swipeAction(for: wt) {
+                Button(role: .destructive) {
+                    requestDelete(wt, action: action, fromTile: true)
+                } label: {
+                    Label(action.buttonLabel, systemImage: action == .dismiss ? "eye.slash" : "trash")
                 }
             }
-            .modifier(report)
-            .modifier(deleteConfirmation(wt, anchor: .tile))
-            .pinnedTileAccessibility(name: row.relativeName, host: host, state: state, isSelected: isSelected(wt), open: open)
-            .accessibilityValue(opening ? "Opening" : "")
-            .id(row.id)
+        } label: {
+            PinnedTileFace(identity: wt.iconIdentity, project: project,
+                           imageData: MobileWorktreeIdentity.iconData(for: wt, in: projectIcons, drawings: worktreeDrawingCache.images),
+                           word: word,
+                           hostBadge: badge, state: state, isSelected: isSelected(wt), isOpening: opening)
+        } primaryAction: {
+            open()
+        }
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .modifier(report)
+        .modifier(deleteConfirmation(wt, anchor: .tile))
+        .pinnedTileAccessibility(name: row.relativeName, host: host, state: state, isSelected: isSelected(wt), open: open)
+        .accessibilityValue(opening ? "Opening" : "")
+        .id(row.id)
     }
 
     private func newWorktreeButton(projectID: String, projectName: String, compact: Bool,

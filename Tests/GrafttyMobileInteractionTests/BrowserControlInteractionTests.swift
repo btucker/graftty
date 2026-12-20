@@ -824,6 +824,29 @@ final class WorktreeSidebarInteractionTests: XCTestCase {
 
 @MainActor
 final class WorktreeDeleteInteractionTests: XCTestCase {
+    func testLongPressTargetsTheLinkedTileAndTapStillOpensIt() {
+        if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = XCUIApplication()
+        app.launchArguments = ["--worktree-delete-fixture", "--waiting-pin"]
+        app.launch()
+        defer { app.terminate() }
+        let tile = app.buttons["feature-wt, waiting for you"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 10), app.debugDescription)
+        tile.press(forDuration: 1)
+        let unpin = app.buttons["Unpin Worktree"]
+        XCTAssertTrue(unpin.waitForExistence(timeout: 5), app.debugDescription)
+        unpin.tap()
+        // The fixture has no paired host. A pin request reports the failure and leaves the tile in place.
+        let error = app.staticTexts["Couldn't update worktree pins on Studio. Reconnect and try again."]
+        XCTAssertTrue(error.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts["Worktree opened"].exists)
+        tile.tap()
+        let opened = app.staticTexts["Worktree opened"]
+        XCTAssertTrue(opened.waitForExistence(timeout: 5))
+        XCTAssertEqual(opened.value as? String, "/repo/feature-wt")
+    }
+
     private func revealSwipeActions(on target: XCUIElement) {
         let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
         let end = target.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
