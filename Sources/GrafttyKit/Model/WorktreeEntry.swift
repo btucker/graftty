@@ -87,6 +87,8 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     public var path: String
     public var branch: String
     public internal(set) var customName: String?
+    /// Present only between automatic creation and the first accepted icon.
+    var awaitingAgentName: Bool?
     /// User-editable, worktree-scoped identity shown in navigation and Attention.
     public var emoji: String?
     /// Nil for pre-migration state. Current identities record their source.
@@ -296,7 +298,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         case agentsSnapshot = "agents"
         case drawingSnapshot = "drawing"
         case workspaceLayoutSnapshot = "workspaceLayout"
-        case id, path, branch, customName, emoji, emojiSource, drawingHue, emojiChosenByUser, queue, queueDelivery, isPinned, pinnedRank, autoTrackEnabled, autoTrackLastAttempt, createdAt, creationProgress, state, staleSince, attention, unseenAgentStop, unreadAgentNotices, lastAgentStop, agentProgressTimes, consumedAgentReports, paneAttention,
+        case id, path, branch, customName, awaitingAgentName, emoji, emojiSource, drawingHue, emojiChosenByUser, queue, queueDelivery, isPinned, pinnedRank, autoTrackEnabled, autoTrackLastAttempt, createdAt, creationProgress, state, staleSince, attention, unseenAgentStop, unreadAgentNotices, lastAgentStop, agentProgressTimes, consumedAgentReports, paneAttention,
              paneSessions, paneTitleMetadata, splitTree, primaryPaneSlotID, conversationDestinations, conversationGrantSigners, conversationWriterHosts, conversationEpochs, conversationParents, runnerClaudeRevision, activeTurnInputs
         case focusedPaneSlotID = "focusedTerminalID"
     }
@@ -367,6 +369,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         }
         self.path = try container.decode(String.self, forKey: .path)
         self.branch = try container.decode(String.self, forKey: .branch)
+        self.awaitingAgentName = try container.decodeIfPresent(Bool.self, forKey: .awaitingAgentName)
         self.customName = try container.decodeIfPresent(String.self, forKey: .customName)
         self.emoji = try container.decodeIfPresent(String.self, forKey: .emoji)
         self.emojiSource = try container.decodeIfPresent(WorktreeEmojiSource.self, forKey: .emojiSource)

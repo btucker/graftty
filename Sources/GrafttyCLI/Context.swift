@@ -11,7 +11,7 @@ struct Context: ParsableCommand {
 
 struct ContextUpdate: ParsableCommand {
     static let configuration = CommandConfiguration(commandName: "update", abstract: "Publish changed context groups or explicit attention")
-    @Flag(name: .long, help: "Read JSON with optional purpose, now, decisions, historyEntry, revisions, attention, emoji, icon, or unchanged")
+    @Flag(name: .long, help: "Read JSON with optional purpose, now, decisions, historyEntry, revisions, attention, emoji, icon, worktreeName with icon, or unchanged")
     var stdin = false
 
     func run() throws {
@@ -49,7 +49,7 @@ struct ContextUpdate: ParsableCommand {
 
     static func decodeUpdate(_ data: Data) throws -> AttentionRecap {
         let allowed: Set<String> = ["purpose", "now", "decisions", "historyEntry", "attention", "unchanged",
-                                    "emoji", "emojiAlternatives", "icon", "iconDescription", "role", "revisions"]
+                                    "emoji", "emojiAlternatives", "icon", "iconDescription", "worktreeName", "role", "revisions"]
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw ValidationError("expected a context update JSON object")
         }
@@ -59,6 +59,10 @@ struct ContextUpdate: ParsableCommand {
         var update = try JSONDecoder().decode(WorktreeContextUpdate.self, from: data)
         update.receiptID = UUID()
         if let icon = update.icon {
+            // An oversized suggestion should never cost the agent its entire first report.
+            if let name = update.worktreeName, name.utf8.count > WorktreeContextUpdate.maximumNameBytes {
+                update.worktreeName = nil
+            }
             do { update.icon = try WorktreeDrawingSVG.validate(icon) } catch {
                 throw ValidationError("the worktree drawing in \"icon\" was rejected: \(error)")
             }

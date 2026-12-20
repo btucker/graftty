@@ -199,7 +199,10 @@ struct WorktreeContextLifecycleTests {
 
         var update = WorktreeContextUpdate(purpose: .init(title: "Helper purpose", context: "Not the owner."))
         update.icon = first
+        state.repos[0].worktrees[1].awaitingAgentName = true
+        update.worktreeName = "helper-label"
         state.recordAgentRecap(.init(update: update), callerPath: "/repo/wt", reportedAt: start, callerAgentID: helper.id)
+        #expect(state.repos[0].worktrees[1].customName == nil)
         #expect(state.repos[0].worktrees[1].drawing?.svg == first)
         #expect(state.repos[0].worktrees[1].brief == nil)
 

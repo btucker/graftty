@@ -171,6 +171,7 @@ public struct RemoteRepositoryInfo: Codable, Sendable, Hashable {
     public let origin: WorktreeOrigin?
     public let defaultBranchStatus: DefaultBranchStatus?
     public let branches: [Branch]
+    public var reservedWorktreeNames: [String]?
     /// Normalized git origin. Matches `SidebarProject.originKey`.
     public var originKey: String?
     public var supportsRunnerEnvironment: Bool?

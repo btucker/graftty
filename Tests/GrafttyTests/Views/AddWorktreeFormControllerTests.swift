@@ -51,7 +51,10 @@ struct AddWorktreeFormControllerTests {
         let fresh = try #require(await form.submission(repositoryName: "App", generate: { _ in "Fix Login" }))
         #expect(fresh.worktree == "fix-login")
         #expect(fresh.branch == .createNew(name: "fix-login"))
-        #expect(fresh.agent == form.agent)
+        var expected = form.agent
+        expected.automaticWorktreeName = true
+        #expect(fresh.agent == expected)
+        #expect(!form.agent.automaticWorktreeName)
 
         form.branchMode = .existing
         form.existingSelection = BranchPickerEntry(name: "feature/login", source: .remoteOnly,
@@ -64,13 +67,14 @@ struct AddWorktreeFormControllerTests {
 
     @Test func automaticNamesAvoidKnownBranchesAndMountedDirectories() async throws {
         let form = AddWorktreeFormController(initialWorktreeName: "")
+        form.agent.taskDescription = "Fix login"
         let entries = [BranchPickerEntry(name: "fix-login", source: .local, lastCommitDate: Date(),
             mountedWorktreePath: "/repo/.worktrees/custom-directory", pr: nil)]
-        for name in ["fix-login", "custom-directory"] {
+        for name in ["fix-login", "custom-directory", "agent-label"] {
             let submission = try #require(await form.submission(
-                repositoryName: "App", branchEntries: entries, generate: { _ in name }
+                repositoryName: "App", branchEntries: entries, reservedWorktreeNames: ["agent-label"], generate: { _ in name }
             ))
-            #expect(submission.worktree.hasPrefix("worktree-"))
+            #expect(submission.worktree == name + "-2")
             #expect(submission.branch == .createNew(name: submission.worktree))
         }
     }
