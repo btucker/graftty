@@ -15,20 +15,22 @@ public struct AgentConversationView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(content.resumed ? "Updating session…" : AgentAssignmentStatus(agent: agent, needsInput: false).label)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if agent.exitRecovery == nil {
-                    Button("Resume session") { Task { await content.resume(agent: agent, request: request) } }
-                        .disabled(content.resuming || content.resumed || !(content.detail?.canResume ?? agent.canResume ?? false))
-                }
-            }.padding(12)
             if let recovery = agent.exitRecovery, let completion = agent.completionID.flatMap(UUID.init(uuidString:)) {
-                AgentRecoveryControls(recovery: recovery, chooseAgent: chooseAgent) { operation in
+                AgentRecoveryControls(recovery: recovery, chooseAgent: chooseAgent, updating: content.resumed) { operation in
                     Task { await content.resume(agent: agent, action: .recover(completionID: completion, operation: operation), request: request) }
                 }
                 .disabled(content.resuming || content.resumed)
+            } else {
+                let status = AgentAssignmentStatus(agent: agent, needsInput: false)
+                let canResume = content.detail?.canResume ?? agent.canResume
+                AgentConversationHeader(content.resumed ? "Updating session…" : status.label, systemImage: status.systemImage,
+                                        detail: canResume == false ? "Resume is currently unavailable." : nil) {
+                    if agent.exitRecovery == nil {
+                        Button("Resume session") { Task { await content.resume(agent: agent, request: request) } }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(content.resuming || content.resumed || canResume != true)
+                    }
+                }
             }
             Divider()
             ScrollView {
@@ -42,7 +44,6 @@ public struct AgentConversationView: View {
                     } else if let failure = content.detail?.failure ?? agent.failure, failure != result {
                         Text(failure).foregroundStyle(.secondary).textSelection(.enabled)
                     }
-                    if agent.exitRecovery == nil && agent.canResume == false { Text("This session has no saved conversation to resume.").font(.caption).foregroundStyle(.secondary) }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }
         }
@@ -53,32 +54,132 @@ public struct AgentConversationView: View {
 
 }
 
-public struct AgentRecoveryControls: View {
-    let recovery: AgentSessionInfo.ExitRecovery
-    let chooseAgent: AnyView?
-    let perform: (AgentConversationAction.RecoveryOperation) -> Void
+/// Give the transcript the remaining space, moving controls below the title in split panes.
+public struct AgentConversationHeader<Actions: View>: View {
+    let title: String
+    let systemImage: String
+    let detail: String?
+    let actions: Actions
 
-    public init(recovery: AgentSessionInfo.ExitRecovery, chooseAgent: AnyView?,
-                perform: @escaping (AgentConversationAction.RecoveryOperation) -> Void) {
-        self.recovery = recovery
-        self.chooseAgent = chooseAgent
-        self.perform = perform
+    public init(_ title: String, systemImage: String, detail: String? = nil, @ViewBuilder actions: () -> Actions) {
+        self.title = title
+        self.systemImage = systemImage
+        self.detail = detail
+        self.actions = actions()
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            switch recovery {
-            case .retryTask: Text("Restart sends the original task again. Choosing another agent starts a new conversation.")
-            case .resumeConversation: Text("Restart resumes the saved conversation without sending the task again.")
-            case .closeOnly: Text("No saved conversation is available. Choose another agent to start fresh.")
+        ConversationHeaderLayout {
+            heading
+            actions
+        }
+        #if os(iOS)
+        .controlSize(.large)
+        #endif
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(.primary.opacity(0.035))
+    }
+
+    private var heading: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: systemImage).foregroundStyle(.secondary).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                if let detail {
+                    Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                }
             }
-            HStack {
-                if recovery != .closeOnly { Button("Restart") { perform(.restart) } }
-                Button("Close") { perform(.close) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Keep a single instance of the launch menu (including its pending request and alert)
+/// when the controls move below the heading or wrap in a narrow pane.
+private struct ConversationHeaderLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let frames = frames(width: proposal.width, subviews: subviews)
+        return frames.reduce(CGRect.zero) { $0.union($1) }.size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, frame) in zip(subviews, frames(width: bounds.width, subviews: subviews)) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                       proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func frames(width: CGFloat?, subviews: Subviews) -> [CGRect] {
+        guard let heading = subviews.first else { return [] }
+        let spacing: CGFloat = 8
+        let title = heading.sizeThatFits(.unspecified)
+        let buttons = subviews.dropFirst().map { $0.sizeThatFits(.unspecified) }
+        let controlsWidth = buttons.reduce(0) { $0 + $1.width } + CGFloat(max(0, buttons.count - 1)) * spacing
+        let ideal = title.width + (buttons.isEmpty ? 0 : 2 * spacing + controlsWidth)
+        let available = width.flatMap { $0.isFinite ? $0 : nil } ?? ideal
+        let inline = ideal <= available
+        let headingSize = inline ? title : heading.sizeThatFits(.init(width: available, height: nil))
+        let rowHeight = buttons.map(\.height).max() ?? 0
+        let height = inline ? max(rowHeight, title.height) : headingSize.height
+        var result = [CGRect(origin: CGPoint(x: 0, y: (height - headingSize.height) / 2), size: headingSize)]
+        var x = inline ? available - controlsWidth : 0
+        var y = inline ? (height - rowHeight) / 2 : height + spacing
+        for button in buttons {
+            if !inline && x > 0 && x + button.width > available {
+                x = 0
+                y += rowHeight + spacing
+            }
+            result.append(CGRect(x: x, y: y + (rowHeight - button.height) / 2, width: button.width, height: button.height))
+            x += button.width + spacing
+        }
+        return result
+    }
+}
+
+public struct AgentRecoveryControls: View {
+    let recovery: AgentSessionInfo.ExitRecovery
+    let chooseAgent: AnyView?
+    let updating: Bool
+    let perform: (AgentConversationAction.RecoveryOperation) -> Void
+
+    public init(recovery: AgentSessionInfo.ExitRecovery, chooseAgent: AnyView?, updating: Bool = false,
+                perform: @escaping (AgentConversationAction.RecoveryOperation) -> Void) {
+        self.recovery = recovery
+        self.chooseAgent = chooseAgent
+        self.updating = updating
+        self.perform = perform
+    }
+
+    private var detail: String {
+        switch recovery {
+        case .resumeConversation: "Continue the saved conversation without resending the task."
+        case .retryTask: "Starts a new conversation and resends any original task."
+        case .closeOnly: "This session can’t be resumed."
+        }
+    }
+
+    public var body: some View {
+        AgentConversationHeader(updating ? "Updating session…" : recovery == .retryTask ? "Launch failed" : "Session ended",
+                                systemImage: recovery == .retryTask ? "exclamationmark.triangle" : "stop.circle",
+                                detail: updating ? nil : detail) {
+            if recovery != .closeOnly {
+                Button(recovery == .retryTask ? "Retry launch" : "Resume") { perform(.restart) }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("agent.recovery.restart")
             }
             chooseAgent
+                .buttonStyle(.bordered)
+            Button { perform(.close) } label: {
+                Text("Close")
+                    #if os(iOS)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                    #endif
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("agent.recovery.close")
         }
-        .padding([.horizontal, .bottom], 12)
     }
 }
 

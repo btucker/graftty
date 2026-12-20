@@ -12,6 +12,27 @@ public struct SidebarWorktreeListStyle: ViewModifier {
         #endif
     }
 
+    public static func artworkSize(isSidebar: Bool) -> CGSize {
+        isSidebar ? CGSize(width: 42, height: 28) : CGSize(width: 46, height: 31)
+    }
+
+    // Both project columns already supply six points outside the selection.
+    public static var contentInset: CGFloat {
+        #if os(macOS)
+        6
+        #else
+        10
+        #endif
+    }
+
+    public static var minimumHeight: CGFloat {
+        #if os(macOS)
+        30
+        #else
+        44
+        #endif
+    }
+
     /// Space a Mac worktree row keeps outside its selection, above and below (LAYOUT-2.214).
     public static var macRowOuterInset: CGFloat { 2.5 }
 

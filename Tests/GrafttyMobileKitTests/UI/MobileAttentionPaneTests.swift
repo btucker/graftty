@@ -64,8 +64,8 @@ struct MobileAttentionPaneTests {
         #expect(size.height <= 72)
     }
 
-    @Test("@spec IOS-13.41: While a mobile worktree is blocked, the application shall show the last verified check beside the heading or beneath it on narrow screens, the waiting condition across the card below it, and any check failure or latest result on a separate line.", arguments: [true, false])
-    func blockedCardUsesTheWholeWidth(sidebar: Bool) async throws {
+    @Test("@spec IOS-13.41: While a mobile worktree is blocked, the application shall show the last verified check beside the heading or beneath it on narrow screens, the waiting condition aligned below the name, and any check failure or latest result on a separate line.", arguments: [true, false])
+    func blockedConditionAlignsWithTitle(sidebar: Bool) async throws {
         let row = waitingRow(failed: sidebar, merged: sidebar)
         let width: CGFloat = sidebar ? 210 : 360
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 180))
@@ -98,7 +98,7 @@ struct MobileAttentionPaneTests {
             #expect(age.minX >= name.maxX - 1)
             #expect(abs(age.midY - name.midY) < 5)
         }
-        #expect(reason.minX < name.minX - 30)
+        #expect(abs(reason.minX - name.minX) < 2)
         #expect(reason.minY >= name.maxY - 1)
         #expect(echo.minY >= reason.maxY - 1)
     }
@@ -113,12 +113,12 @@ struct MobileAttentionPaneTests {
         #expect(failed.matches(query: "Forge unavailable"))
     }
 
-    @Test("@spec IOS-13.38: While a mobile worktree needs attention, the application shall place large artwork at the trailing edge of an icon-tinted card and keep the name and summary on the leading side.", arguments: [true, false])
-    func attentionArtworkTrailsTheText(sidebar: Bool) throws {
+    @Test("@spec IOS-13.38: While a mobile worktree needs attention, the application shall align its leading artwork with the artwork in Recent.", arguments: [true, false])
+    func attentionArtworkMatchesRecent(sidebar: Bool) throws {
         let bounds = try drawingBounds(attention: true, sidebar: sidebar)
-        #expect(bounds.minX > 180)
-        #expect(bounds.width >= 90)
-        #expect(bounds.height >= 65)
+        let recent = try drawingBounds(attention: false, sidebar: sidebar)
+        #expect(bounds.minX == recent.minX)
+        #expect(bounds.size == recent.size)
     }
 
     @Test("@spec IOS-13.39: While a mobile worktree appears in Recent, the application shall show its drawing at full opacity to the left of its name, sized to 42 by 28 points in the iPad sidebar and 46 by 31 points in the phone list.", arguments: [true, false])
@@ -132,11 +132,10 @@ struct MobileAttentionPaneTests {
     @Test("In the narrowest split the drawing leaves two thirds of the card for text")
     func narrowSplitReservesSpaceForText() throws {
         let bounds = try drawingBounds(attention: true, sidebar: true, width: 210)
-        #expect(bounds.minX >= 140)
-        #expect(bounds.width >= 60)
+        #expect(bounds.minX + bounds.width < 70)
+        #expect(bounds.width == 42)
     }
 
-    // A saturated marker distinguishes the drawing from its translucent wash.
     private func drawingBounds(attention: Bool, sidebar: Bool, width: CGFloat = 320) throws -> CGRect {
         let marker = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 64)).pngData { ctx in
             UIColor.magenta.setFill()
@@ -336,8 +335,8 @@ struct MobileAttentionPaneTests {
             .frame(width: CGFloat(width)).background(Color.white).environment(\.colorScheme, .light))
         renderer.scale = 1
         let image = try #require(renderer.cgImage)
-        // Isolate the 44-point button, inside the row's eight-point padding.
-        let button = try #require(image.cropping(to: CGRect(x: width - 52, y: 0, width: 44, height: image.height)))
+        // Isolate the 44-point button, inside the row padding.
+        let button = try #require(image.cropping(to: CGRect(x: width - 44 - Int(SidebarWorktreeListStyle.contentInset), y: 0, width: 44, height: image.height)))
         let pixels = try #require(CGContext(data: nil, width: button.width, height: button.height, bitsPerComponent: 8,
             bytesPerRow: button.width * 4, space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))

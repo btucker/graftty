@@ -1287,7 +1287,7 @@ public struct WorktreeListContent: View {
                                         mobileTemporarySectionRows(sections.needsYou, section: .needsYou, projectID: projectID, projection: projection)
                                     }
                                     if !sections.working.isEmpty {
-                                        sectionTitle("Working", count: sections.working.count, tone: .standard(sectionTitleColor),
+                                        sectionTitle(WorktreeListSectionTitle.workingLabel(count: sections.working.count), tone: .standard(sectionTitleColor),
                                                      projectID: projectID, section: .working)
                                         mobileTemporarySectionRows(sections.working, section: .working, projectID: projectID, projection: projection)
                                     }
@@ -1296,7 +1296,7 @@ public struct WorktreeListContent: View {
                                                      projectID: projectID, section: .recent)
                                         mobileTemporarySectionRows(sections.recent, section: .recent, projectID: projectID, projection: projection)
                                     }
-                                    WorktreeQueueSections(sections: sections, color: sectionTitleColor) { item in
+                                    WorktreeQueueSections(sections: sections, color: sectionTitleColor, isSidebar: isSidebar) { item in
                                         worktreeRow(item, projection: projection, inQueue: true)
                                     } branches: { parent in
                                         await unmountedBranches(on: parent.row)
@@ -1308,6 +1308,7 @@ public struct WorktreeListContent: View {
                                                                  branchName: branch, existingSource: .local,
                                                                  launchDefaultAgent: false, agent: agent), for: parent.row)
                                     }
+                                    .listRowInsets(SidebarWorktreeListStyle.projectRowInsets)
                                     .listRowSeparator(.hidden)
                                     .listRowBackground(Color.clear)
                                     ForEach(merged.offlineHosts(for: projectID), id: \.self) { host in

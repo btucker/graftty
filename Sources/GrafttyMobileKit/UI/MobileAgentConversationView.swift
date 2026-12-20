@@ -12,7 +12,7 @@ struct MobileAgentConversationView: View {
 
     var body: some View {
         AgentConversationView(agent: agent, chooseAgent: AnyView(MobileNewAgentMenu(host: host,
-            worktree: worktreePath, onSelect: onSelect, label: AnyView(Text("Choose Another Agent"))))) { action in
+            worktree: worktreePath, onSelect: onSelect, label: AnyView(Text("New agent"))))) { action in
             guard let coordinator else {
                 return .error(code: "unavailable", message: "The host connection is unavailable.", forceAllowed: false, shortStatus: nil)
             }

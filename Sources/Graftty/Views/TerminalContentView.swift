@@ -125,8 +125,11 @@ struct TerminalContentView: View {
         let content = AnyView(VStack(spacing: 0) {
             if let paneHeader { paneHeader(terminalID) }
             Group {
-                if let replacement = paneContent?(terminalID) { replacement }
-                else { surfaceView(terminalID) }
+                if let replacement = paneContent?(terminalID) {
+                    replacement.padding(.top, inputRequestHeights[terminalID] ?? 0)
+                } else {
+                    surfaceView(terminalID)
+                }
             }
             .padding(.leading, inset)
             .background(inset > 0 ? theme.background : .clear)

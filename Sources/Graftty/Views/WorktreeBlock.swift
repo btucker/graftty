@@ -46,11 +46,11 @@ enum WorktreeAgentLogoTint {
 }
 
 /// Local and remote Mac rows keep their existing drag, selection and menu
-/// targets when the queue moves the status below the identity column.
+/// targets while sharing a single leading artwork column.
 struct MacWorktreeRowLayout<Identity: View, Logos: View, Heading: View, Status: View>: View {
     let blocker: WorktreeBlocker?
     let needsAttention: Bool
-    let wash: WorktreeHeaderWash?
+    var isWorking = false
     let menu: (NSView) -> NSMenu
     let theme: GhosttyTheme
     let isActive: Bool
@@ -68,41 +68,35 @@ struct MacWorktreeRowLayout<Identity: View, Logos: View, Heading: View, Status: 
                 logos()
             }
             .rightClickMenu(anchored: menu)
-            .padding(.horizontal, 6).padding(.vertical, 1)
-        } else if needsAttention {
-            SidebarAttentionCard(wash: wash, isSidebar: true, isActive: isActive,
-                                 foreground: theme.foreground, background: theme.sidebarBackground) { _ in
-                identity()
-            } content: {
-                VStack(alignment: .leading, spacing: 3) {
+        } else {
+            SidebarWorktreeRowLayout(identity: identity) {
+                if needsAttention, let onClearAttention {
                     HStack(spacing: 0) {
                         heading()
-                        if let onClearAttention {
-                            Button(action: onClearAttention) {
-                                Image(systemName: "checkmark.circle")
-                                    .frame(width: 24, height: 24)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(theme.sidebarSecondaryText)
-                            .help("Clear attention")
-                            .accessibilityLabel("Clear attention")
-                            .anchorPreference(key: WorktreeControlAnchors.self, value: .bounds) { [.clearAttention: $0] }
+                        Button(action: onClearAttention) {
+                            Image(systemName: "checkmark.circle")
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(theme.sidebarSecondaryText)
+                        .help("Clear attention")
+                        .accessibilityLabel("Clear attention")
+                        .anchorPreference(key: WorktreeControlAnchors.self, value: .bounds) { [.clearAttention: $0] }
                     }
+                } else {
+                    heading()
+                }
+                if isWorking {
+                    SidebarWorkingLine(logos: logos, status: status)
+                } else {
                     status()
                     logos()
                 }
             }
-            .rightClickMenu(anchored: menu)
-            .padding(.horizontal, 6).padding(.vertical, 2)
-        } else {
-            SidebarWorktreeRowLayout(identity: identity) {
-                heading()
-                status()
-                logos()
-            }
-            .padding(.leading, 6)
+            .padding(.leading, SidebarWorktreeListStyle.contentInset)
+            .padding(.trailing, needsAttention ? SidebarWorktreeListStyle.contentInset : 0)
+            .padding(.bottom, needsAttention ? 6 : 0)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(isActive ? theme.highlightedWorktreeBackground : .clear)
@@ -124,8 +118,8 @@ struct WorktreeBlock<Identity: View, Heading: View, Status: View>: View {
     let onSelect: () -> Void
     let menu: (NSView) -> NSMenu
     var needsAttention = false
+    var isWorking = false
     var onClearAttention: (() -> Void)? = nil
-    var wash: WorktreeHeaderWash? = nil
     var dragProjectID: String? = nil
     var dragRowID: String? = nil
     var onDrop: ((WorktreeRowDrop, WorktreeDropPlacement) -> Bool)? = nil
@@ -145,8 +139,8 @@ struct WorktreeBlock<Identity: View, Heading: View, Status: View>: View {
     @ViewBuilder let status: () -> Status
 
     var body: some View {
-        MacWorktreeRowLayout(blocker: worktree.queue?.blocker, needsAttention: needsAttention,
-                             wash: wash, menu: menu, theme: theme, isActive: isActive,
+        MacWorktreeRowLayout(blocker: worktree.queue?.blocker, needsAttention: needsAttention, isWorking: isWorking,
+                             menu: menu, theme: theme, isActive: isActive,
                              onClearAttention: onClearAttention) {
             Button(action: onSelect) { identity().contentShape(Rectangle()) }
                 .buttonStyle(.plain)

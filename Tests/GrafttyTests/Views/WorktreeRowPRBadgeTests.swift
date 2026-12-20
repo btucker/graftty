@@ -6,6 +6,14 @@ import Testing
 
 @Suite("WorktreeRow PR/MR badge presentation")
 struct WorktreeRowPRBadgeTests {
+    @Test("@spec LAYOUT-2.26: When a worktree name differs from its branch, the sidebar shall retain both in the heading tooltip while displaying only the worktree name in its original case.")
+    func preservesNameAndBranchCase() {
+        let title = WorktreeRow.heading(name: "fix-iPad", branch: "feature/sidebar")
+        #expect(title.name == "fix-iPad")
+        #expect(title.tooltip == "fix-iPad\nfeature/sidebar")
+        #expect(WorktreeRow.heading(name: "main", branch: "main").tooltip == "main")
+    }
+
     @Test("@spec LAYOUT-2.82: While the main checkout is not in flight, its project-view row shall use the project icon ahead of the worktree name and any PR/MR badge, even if the checkout has an assigned emoji.")
     func mainCheckoutUsesProjectIcon() {
         #expect(WorktreeRow.leadingSequence(isMainCheckout: true, hasEmoji: true, hasPR: true)

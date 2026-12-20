@@ -43,6 +43,15 @@ struct WorktreeQueueSectionTests {
         #expect(blocker.checkMessage == "Check failed · Offline")
     }
 
+    @Test("@spec GIT-4.31: While Archive shows a deleted worktree, the application shall keep the host and omit the branch from the subtitle only when it matches the name.")
+    func deletedSubtitle() {
+        let item = DeletedWorktree(id: UUID(), branch: "fix", name: "fix", pr: nil, deletedAt: .now)
+        #expect(item.archiveSubtitle(host: nil) == "Deleted")
+        #expect(item.archiveSubtitle(host: "Mini") == "Mini · Deleted")
+        let renamed = DeletedWorktree(id: UUID(), branch: "fix", name: "Fix", pr: .merged, deletedAt: .now)
+        #expect(renamed.archiveSubtitle(host: "Mini") == "Mini · Deleted · fix")
+    }
+
     @Test("@spec GIT-4.25: When the user expands Archive below Blocked, the application shall offer overlapping filters for merged requests, open requests, local edits and deleted worktrees.")
     func overlappingFilters() {
         let filters = ArchiveFilter.allCases.filter { $0.includes(pr: .merged, dirty: true, deleted: false) }

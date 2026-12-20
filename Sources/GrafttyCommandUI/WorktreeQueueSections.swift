@@ -18,6 +18,12 @@ public enum ArchiveFilter: String, CaseIterable, Hashable {
     }
 }
 
+extension DeletedWorktree {
+    func archiveSubtitle(host: String?) -> String {
+        [host, "Deleted", branch == name ? nil : branch].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
 extension WorktreeBlocker {
     var checkMessage: String? {
         if let failure { return "Check failed · \(failure)" }
@@ -32,20 +38,23 @@ extension WorktreeBlocker {
 /// main checkout's route, never the path of a different host's branch.
 public struct WorktreeQueueSections<Row: View>: View {
     let sections: WorktreeActivitySections
+    let isSidebar: Bool
     let color: Color
     let dirty: (MergedWorktreeRow) -> Bool
     let row: (MergedWorktreeRow) -> Row
     let branches: (MergedWorktreeRow) async -> [String]?
     let restore: (MergedWorktreeRow, String, String) -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var blockedClosed = false
     @State private var archiveClosed = true
     @State private var filter = ArchiveFilter.all
 
-    public init(sections: WorktreeActivitySections, color: Color,
+    public init(sections: WorktreeActivitySections, color: Color, isSidebar: Bool = true,
                 dirty: @escaping (MergedWorktreeRow) -> Bool = { $0.row.stats?.hasUncommittedChanges == true },
                 @ViewBuilder row: @escaping (MergedWorktreeRow) -> Row,
                 branches: @escaping (MergedWorktreeRow) async -> [String]?,
                 restore: @escaping (MergedWorktreeRow, String, String) -> Void) {
+        self.isSidebar = isSidebar
         self.sections = sections
         self.color = color
         self.dirty = dirty
@@ -68,19 +77,17 @@ public struct WorktreeQueueSections<Row: View>: View {
         if total > 0 || !sections.repositories.isEmpty {
             WorktreeListSectionTitle("Archive", count: total == 0 ? nil : total, tone: .standard(color), isCollapsed: $archiveClosed)
             if !archiveClosed {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
+                HStack {
+                    Picker("Filter archive", selection: $filter) {
                         ForEach(ArchiveFilter.allCases, id: \.self) { option in
-                            Button { filter = option } label: {
-                                Text(option.rawValue).font(.caption.weight(.medium)).fixedSize()
-                                    .padding(.horizontal, 9).padding(.vertical, 5)
-                                    .background((filter == option ? Color.accentColor : color).opacity(filter == option ? 0.32 : 0.12), in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(filter == option ? .isSelected : [])
+                            Text(option == .all ? "All worktrees" : option.rawValue).tag(option)
                         }
-                    }.padding(.horizontal, 8).padding(.vertical, 5)
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    Spacer(minLength: 0)
                 }
+                .padding(.horizontal, SidebarWorktreeListStyle.contentInset)
                 let live = sections.archived.filter {
                     filter.includes(pr: $0.row.prBadge?.state, dirty: dirty($0), deleted: false)
                 }
@@ -90,22 +97,40 @@ public struct WorktreeQueueSections<Row: View>: View {
                 }
                 ForEach(live) { item in row(item) }
                 ForEach(deleted) { record in
-                    HStack {
+                    let item = record.item
+                    let host = record.parent.showsHostLabel ? record.parent.hostLabel : nil
+                    SidebarWorktreeRowLayout(isSidebar: isSidebar) {
                         Image(systemName: "trash").foregroundStyle(color)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(record.item.name).lineLimit(1).truncationMode(.middle)
-                            if let state = record.item.pr {
-                                Text("PR \(state.rawValue) at deletion").font(.caption).foregroundStyle(color)
+                    } content: {
+                        let layout = dynamicTypeSize.isAccessibilitySize
+                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                            : AnyLayout(HStackLayout(spacing: 6))
+                        layout {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.name)
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                                    .truncationMode(.middle)
+                                if let state = item.pr {
+                                    Text("PR \(state.rawValue) at deletion").font(.caption).foregroundStyle(color)
+                                }
+                                Text(item.archiveSubtitle(host: host))
+                                    .font(.caption).foregroundStyle(color)
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
                             }
-                            Text([record.parent.showsHostLabel ? record.parent.hostLabel : nil,
-                                  "Deleted", record.item.branch].compactMap { $0 }.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(color).lineLimit(1)
+                            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                            Button("Restore") { restore(record.parent, item.name, item.branch) }
+                                .font(.caption.weight(.medium))
+                                .buttonStyle(.borderless)
+                                .fixedSize()
+                                .disabled(record.parent.availability != .reachable)
+                                .accessibilityLabel("Restore \(item.branch)")
                         }
-                        Spacer()
-                        Button("Restore") { restore(record.parent, record.item.name, record.item.branch) }
-                            .buttonStyle(.borderless).disabled(record.parent.availability != .reachable)
-                            .accessibilityLabel("Restore \(record.item.branch)")
-                    }.padding(8)
+                    }
+                    #if os(macOS)
+                    .padding(.horizontal, SidebarWorktreeListStyle.contentInset)
+                    .padding(.bottom, 6)
+                    #endif
                 }
                 if filter == .all {
                     ForEach(sections.repositories) { parent in
@@ -170,28 +195,21 @@ private struct OtherLocalBranches: View {
     }
 }
 
-extension EnvironmentValues {
-    @Entry var worktreeIdentitySize: CGSize?
-}
-
-extension SidebarWorktreeListStyle {
-    public static let blockedArtworkSize = CGSize(width: 36, height: 24)
-}
-
-/// The platform owns the row's buttons and context menu. The shared layout
-/// keeps the waiting condition and latest check clear of the icon column.
+/// Check freshness stays with the name. The condition and any result share the text column.
 public struct BlockedWorktreeCard<Identity: View, Heading: View, Details: View>: View {
     private let blocker: WorktreeBlocker
+    private let isSidebar: Bool
     private let isActive: Bool
     private let foreground: Color
     private let identity: Identity
     private let heading: Heading
     private let details: Details
 
-    public init(blocker: WorktreeBlocker, isActive: Bool, foreground: Color,
+    public init(blocker: WorktreeBlocker, isSidebar: Bool = true, isActive: Bool, foreground: Color,
                 @ViewBuilder identity: () -> Identity, @ViewBuilder heading: () -> Heading,
                 @ViewBuilder details: () -> Details) {
         self.blocker = blocker
+        self.isSidebar = isSidebar
         self.isActive = isActive
         self.foreground = foreground
         self.identity = identity()
@@ -200,16 +218,15 @@ public struct BlockedWorktreeCard<Identity: View, Heading: View, Details: View>:
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
-        let size = SidebarWorktreeListStyle.blockedArtworkSize
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                identity.environment(\.worktreeIdentitySize, size)
-                    .frame(width: size.width, height: size.height)
+        SidebarWorktreeRowLayout(isSidebar: isSidebar) {
+            identity
+        } content: {
+            if blocker.interval == nil && blocker.reason == nil {
+                heading
+            } else {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 6) {
-                        // Leave room for a name even with a PR badge and trash button.
-                        heading.frame(minWidth: 72, maxWidth: .infinity, alignment: .leading)
+                        heading.frame(minWidth: 64, maxWidth: .infinity, alignment: .leading)
                         checkBadge
                     }
                     VStack(alignment: .leading, spacing: 1) {
@@ -218,17 +235,13 @@ public struct BlockedWorktreeCard<Identity: View, Heading: View, Details: View>:
                     }
                 }
             }
-            details
+            details.foregroundStyle(foreground.opacity(0.68))
         }
-        .foregroundStyle(foreground.opacity(0.82))
-        .padding(.horizontal, 9).padding(.vertical, 5)
-        .background(isActive ? foreground.opacity(0.14) : Color.black.opacity(0.08), in: shape)
-        .background(foreground.opacity(0.04), in: shape)
-        .overlay {
-            shape.strokeBorder(foreground.opacity(isActive ? 0.28 : 0.15),
-                               style: StrokeStyle(lineWidth: 1, dash: isActive ? [] : [4, 4]))
-                .allowsHitTesting(false)
-        }
+        #if os(macOS)
+        .padding(.horizontal, SidebarWorktreeListStyle.contentInset)
+        .padding(.bottom, 6)
+        #endif
+        .background(isActive ? foreground.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 9))
     }
 
     private var checkBadge: some View {
@@ -248,8 +261,7 @@ public struct BlockedWorktreeCard<Identity: View, Heading: View, Details: View>:
         } else if let date = blocker.lastChecked {
             TimelineView(.periodic(from: .now, by: 60)) { tick in
                 let age = WorktreeActivitySections.ageText(since: date, now: tick.date)
-                let label = age == "now" ? "now" : "\(age) ago"
-                Text("\(Image(systemName: "arrow.clockwise")) \(label)")
+                Text("\(Image(systemName: "arrow.clockwise")) \(age)")
                     .fixedSize()
                     .accessibilityLabel(age == "now" ? "Last checked just now" : "Last checked \(age) ago")
             }
@@ -267,7 +279,7 @@ public struct WorktreeQueueStatus: View {
 
     public var body: some View {
         if let blocker = row.sidebar?.queue?.blocker {
-            let reason = blocker.reason ?? "Manually blocked"
+            let reason = blocker.reason ?? (blocker.interval == nil ? "Paused manually" : "Waiting for a check")
             VStack(alignment: .leading, spacing: 1) {
                 Text(reason).font(.caption).help(reason)
                 if let message = blocker.checkMessage {

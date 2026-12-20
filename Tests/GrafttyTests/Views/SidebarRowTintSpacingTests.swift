@@ -31,7 +31,7 @@ struct SidebarRowTintSpacingTests {
     @Test("@spec LAYOUT-2.213: While a Mac Needs you card is selected, the application shall highlight the whole card including the space beside its artwork.")
     func selectionCoversCard() async throws {
         func render(selected: Bool) async throws -> NSBitmapImageRep {
-            let card = MacWorktreeRowLayout(blocker: nil, needsAttention: true, wash: nil,
+            let card = MacWorktreeRowLayout(blocker: nil, needsAttention: true,
                 menu: { _ in NSMenu() }, theme: .fallback, isActive: selected) {
                 Color.gray
             } logos: {
@@ -47,7 +47,7 @@ struct SidebarRowTintSpacingTests {
         }
         let selected = try await render(selected: true)
         let regular = try await render(selected: false)
-        for x in [26, 270] {
+        for x in [4, 270] {
             let active = try #require(selected.colorAt(x: x, y: 12)?.usingColorSpace(.sRGB))
             let idle = try #require(regular.colorAt(x: x, y: 12)?.usingColorSpace(.sRGB))
             #expect(active.redComponent > idle.redComponent + 0.04)

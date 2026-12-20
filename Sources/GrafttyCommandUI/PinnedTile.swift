@@ -54,6 +54,15 @@ public enum PinnedTile {
         [GridItem(.adaptive(minimum: minimumWidth), spacing: 6)]
     }
 
+    /// An adaptive grid would reserve unused slots for a short shelf.
+    static func shelfColumns(_ columns: [GridItem], count: Int, available: CGFloat) -> [GridItem] {
+        guard (2...3).contains(count), columns.count == 1,
+              case .adaptive(let minimum, _) = columns[0].size,
+              let gap = columns[0].spacing,
+              available >= CGFloat(count) * minimum + CGFloat(count - 1) * gap else { return columns }
+        return Array(repeating: GridItem(.flexible(), spacing: gap), count: count)
+    }
+
     /// @spec LAYOUT-2.226
     /// The whole worktree name, or the branch for an unrenamed default checkout.
     public static func word(name: String, isMainCheckout: Bool, branch: String, hasCustomName: Bool = false) -> String {

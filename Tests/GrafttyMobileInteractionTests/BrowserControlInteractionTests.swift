@@ -804,7 +804,7 @@ final class WorktreeSidebarInteractionTests: XCTestCase {
         let blocked = app.cells.containing(.button, identifier: "ci-watch").firstMatch
         XCTAssertTrue(blocked.exists)
         let frame = blocked.frame
-        // The dashed edges must both clear the five-point strip beside the dividers.
+        // The blocked row edges must both clear the five-point strip beside the dividers.
         for x in [frame.minX + 5, frame.maxX - 5] {
             for dy in stride(from: -6, through: 6, by: 2) {
                 let pixel = try rgb(in: screenshot.image, x: x, y: frame.midY + CGFloat(dy))

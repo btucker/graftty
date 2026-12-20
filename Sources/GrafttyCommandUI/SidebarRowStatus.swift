@@ -10,6 +10,11 @@ public enum SidebarRowStatus: Equatable, Sendable {
     case whereWeAre(String, isUnread: Bool)
     case none
 
+    public var isWorking: Bool {
+        if case .working = self { return true }
+        return false
+    }
+
     /// A finished turn is unread, not a request: only these ask for something.
     public var needsAttention: Bool {
         switch self {
