@@ -55,6 +55,19 @@ struct SidebarAttentionDismissalTests {
         #expect(SidebarAttentionDismissal.isAvailable(navigation.worktreeContext(later)))
     }
 
+    @Test("A paired folder without Git editing can clear notices by exact occurrence")
+    func clearNoticeInFolder() {
+        let stop = SidebarAgentStop(agentName: "Codex", stoppedAt: .now,
+            recap: .init(update: .init(attention: .init(kind: .notice, message: "Ready to review."))))
+        var metadata = SidebarWorktreeMetadata(id: "/wt", projectID: "p", unseenAgentStop: stop)
+        metadata.unreadAgentNotices = [stop]
+        let context = SidebarWorktreeContext(worktree: asking().with(sidebar: metadata))
+        #expect(SidebarAttentionDismissal.remoteRequests(for: context, supportsWorktreeEditing: false)
+            == [.acknowledgeOccurrence(worktreeID: "/wt", paneID: nil, occurrence: stop.occurrence)])
+        let legacy = SidebarWorktreeContext(worktree: asking())
+        #expect(SidebarAttentionDismissal.remoteRequests(for: legacy, supportsWorktreeEditing: false).isEmpty)
+    }
+
     @Test func retiringSkipsClearedRequestsAndStopsAtTheFirstFailure() async throws {
         let requests: [WorktreeManagementRequest] = ["cleared", "refused", "unsent"].map {
             .acknowledge(worktreeID: $0, paneID: nil)
