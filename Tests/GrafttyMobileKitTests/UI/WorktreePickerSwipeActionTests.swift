@@ -25,7 +25,7 @@ struct WorktreePickerSwipeActionTests {
     }
 
     @Test("""
-    @spec IOS-9.6: When the user swipes a worktree row in `WorktreePickerView` that is neither the repo's main checkout nor in an in-flight state (`.creating` / `.deleting`), the application shall reveal a trailing destructive action labeled "Delete" for non-stale rows and "Dismiss" for `.stale` rows. Rows for the main checkout or for in-flight worktrees shall expose no swipe action.
+    @spec IOS-9.6: When the user swipes a worktree row in `WorktreePickerView`, the application shall offer worktree removal as "Delete" for non-stale rows and "Dismiss" for stale rows, except for main checkouts and in-flight worktrees where removal is unavailable.
     """)
     func swipeActionFollowsStateRule() {
         #expect(WorktreePickerGrouping.swipeAction(for: Self.wt(.running, isMainCheckout: true)) == nil)
@@ -38,7 +38,7 @@ struct WorktreePickerSwipeActionTests {
 
     @Test func mainCheckoutOverridesStaleState() {
         // Defensive: main checkout with stale state (rare but defined)
-        // — swipe still disabled so we don't offer a dismiss that
+        // — removal still disabled so we don't offer a dismiss that
         // implies dropping the whole repo by accident.
         #expect(WorktreePickerGrouping.swipeAction(for: Self.wt(.stale, isMainCheckout: true)) == nil)
     }

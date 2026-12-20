@@ -17,6 +17,14 @@ public enum SidebarAttentionDismissal {
         context.hasUnseenStop ? context.worktree.sidebar?.unseenAgentStop : nil
     }
 
+    /// A folder without Git cannot edit worktrees. Hosts publishing the notice
+    /// list also support exact acknowledgement, even for those folders.
+    public static func remoteRequests(for context: SidebarWorktreeContext,
+                                      supportsWorktreeEditing: Bool) -> [WorktreeManagementRequest] {
+        requests(for: context, supportsExactAcknowledgement:
+            supportsWorktreeEditing || context.worktree.sidebar?.unreadAgentNotices != nil)
+    }
+
     /// LAYOUT-2.218: what retires each request on its owning host, so every
     /// client stops showing it. A host without exact acknowledgement gets none,
     /// because the legacy form can clear a request the user hasn't seen.
