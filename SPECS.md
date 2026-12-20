@@ -6768,6 +6768,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.317** When a live Antigravity conversation pauses on a waiting step with a requested permission or user interaction, the application shall raise Needs Attention for that pane and flip its liveness out of busy, and shall clear that attention and restore liveness when the waiting step settles or the conversation leaves the waiting state.
 
+**AGENT-6.318** While an exited agent offers recovery, the header shall distinguish resuming a saved conversation from resending the task, omit unavailable restart actions, and keep New agent and Close accessible in narrow panes.
+
 ## CLI — CLI
 
 ### CLI-1.x

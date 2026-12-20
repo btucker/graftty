@@ -386,7 +386,7 @@ struct RemoteWorkspaceContentView: View {
                 }
                 guard let agent = worktree.agents?.first(where: { $0.presentationSessionName.flatMap(slot) == id && $0.isCompleted }) else { return nil }
                 return AnyView(AgentConversationView(agent: agent,
-                    chooseAgent: AnyView(newAgentMenu(label: AnyView(Text("Choose Another Agent"))))) { action in
+                    chooseAgent: AnyView(newAgentMenu(label: AnyView(Text("New agent"))))) { action in
                     let response = try await conversationRequest(agent.id, action)
                     if case .agentConversation(let detail) = response, detail.agentID == agent.id,
                        let session = detail.restartedSession {

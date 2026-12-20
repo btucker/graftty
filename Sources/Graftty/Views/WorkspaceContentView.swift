@@ -217,7 +217,7 @@ struct WorkspaceContentView: View {
                                 recovery: worktree.exitRecovery(for: agent),
                                 onClose: { perform(.init(action: .close, callerWorktree: worktree.path, agentID: agent.id,
                                     completionID: agent.completion?.id)) },
-                                chooseAgent: AnyView(newAgentMenu(label: AnyView(Text("Choose Another Agent")))),
+                                chooseAgent: AnyView(newAgentMenuContent(label: AnyView(Text("New agent")))),
                                 loadTranscript: { agent in
                                     let preview = try await OffMainIO.run { try AgentArchiveStore().preview(agent) }
                                     guard preview == nil, agent.exitRecovery != nil, let session = agent.paneSessionID,
@@ -542,27 +542,25 @@ struct CompletedAgentContent: View {
     @State private var transcript: String?
     @State private var failure: String?
 
-    private var canResume: Bool {
-        agent.canResumeConversation
+    private var resumeHint: String? {
+        guard !agent.canResumeConversation else { return nil }
+        return agent.providerSessionID?.isEmpty != false
+            ? "This session has no saved conversation to resume." : "Resume is currently unavailable."
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(agent.status == .closed ? "Session closed" : agent.completion?.outcome == .interrupted ? "Assignment interrupted" : agent.completion?.outcome == .failed ? "Assignment failed" : "Assignment finished")
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if recovery == nil {
-                    Button("Resume session", action: onResume).disabled(launching || !canResume)
-                }
-            }.padding(12)
             if let recovery {
                 AgentRecoveryControls(recovery: recovery, chooseAgent: chooseAgent) { operation in
                     if operation == .restart { onResume() } else { onClose() }
                 }.disabled(launching)
-            } else if !canResume {
-                Text(agent.providerSessionID?.isEmpty != false ? "This session has no saved conversation ID to resume." : "Session cleanup is in progress.")
-                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12)
+            } else {
+                let status = AgentAssignmentStatus(status: agent.status.rawValue)
+                AgentConversationHeader(status.label, systemImage: status.systemImage, detail: resumeHint) {
+                    Button("Resume session", action: onResume)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(launching || !agent.canResumeConversation)
+                }
             }
             Divider()
             ScrollView {

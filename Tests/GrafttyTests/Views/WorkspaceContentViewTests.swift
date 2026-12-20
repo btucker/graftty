@@ -348,18 +348,27 @@ struct WorkspaceContentViewTests {
         let manager = TerminalManager(socketPath: "/tmp/graftty-completed-agent-test.sock")
         let slot = PaneSlotID()
         var headerMounted = false, resultMounted = false
+        var bannerBottom: CGFloat = .infinity
+        var resultTop: CGFloat = 0
         let view = TerminalContentView(terminalManager: manager,
             splitTree: .constant(SplitTree(root: .leaf(slot))), focusedPaneSlotID: nil,
             theme: .fallback, onFocusTerminal: { _ in },
             paneHeader: { _ in AnyView(Text("Agent tabs").onAppear { headerMounted = true }) },
-            paneContent: { _ in AnyView(Text("Completed result").onAppear { resultMounted = true }) })
+            paneBanner: { _ in AnyView(Color.clear.frame(height: 44)
+                .preference(key: WorkspaceInputRequestHeightKey.self, value: 44)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { bannerBottom = $0 }) },
+            paneContent: { _ in AnyView(Text("Completed result")
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { resultTop = $0 }
+                .onAppear { resultMounted = true }) })
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 600, height: 400),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = NSHostingView(rootView: view)
         window.orderFront(nil)
         defer { window.orderOut(nil); window.contentView = nil }
-        for _ in 0..<50 where !headerMounted || !resultMounted { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<50 where !headerMounted || !resultMounted || resultTop < bannerBottom { try await Task.sleep(for: .milliseconds(20)) }
         #expect(headerMounted && resultMounted)
+        #expect(resultTop >= bannerBottom)
     }
 
     @Test("@spec LAYOUT-2.177: While a terminal attachment is loading or unavailable, the application shall keep its pane header mounted so users can still reach that pane's controls.")
