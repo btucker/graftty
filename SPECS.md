@@ -3616,6 +3616,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WATCH-1.13** When the phone reconnects while an inbox refresh is pending, the watch shall wait for that request and retry once if it fails and the view is still active.
 
+**WATCH-1.14** While Watch Home lists decisions, the application shall group requests by host and project, show choices before free replies and terminal prompts, and show up to three live requests per project before expansion.
+
+**WATCH-1.15** When Watch Home receives notices or questions at least six hours old, the application shall fold them separately from live counts and keep projects with live decisions ahead of folded-only projects.
+
+**WATCH-1.16** When a Watch Home filter is selected, the application shall show every matching live request without a project cap and keep counts for all filters.
+
+**WATCH-1.17** While viewing a Watch request, the application shall offer preset and custom answers only for a current, replyable question and replace the controls with progress or acknowledgement during and after delivery.
+
 ### WATCH-2.x — iPhone relay
 
 **WATCH-2.1** When a paired iPhone projects a worktree's stopped question for Apple Watch, the application shall include its context and choices and preserve the host-validated occurrence and asking pane for replies.
@@ -3637,6 +3645,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WATCH-2.9** While pane title changes are withheld from Apple Watch, the iPhone shall keep the latest pane titles for its next watch snapshot, including the retained terminals of a host that becomes unavailable.
 
 **WATCH-2.10** When the iPhone session activates, the application shall publish a missing or changed watch snapshot and skip an equivalent application context.
+
+**WATCH-2.11** When projecting Watch Home, the application shall keep same-named projects distinct and classify non-question notifications as updates while retaining provider prompts as terminal decisions.
 
 ### WATCH-3.x — Terminal viewing
 

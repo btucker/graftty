@@ -24,6 +24,8 @@ public struct WatchAttentionCard: Codable, Sendable, Equatable, Identifiable {
     public var hostID: UUID
     public var worktreeID: String
     public var project: String
+    /// Absent on older companions that sent only the project display name.
+    public var projectID: String?
     public var worktree: String
     public var host: String
     public var title: String

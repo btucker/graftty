@@ -3,12 +3,20 @@
 1. Install GrafttyMobile on your iPhone and pair a Mac from the Hosts screen.
 2. In Hosts, turn on **Enable Apple Watch**. This lets your paired watch view
    requests and send answers while the iPhone app is in the background.
-3. Install Graftty on the paired Apple Watch, then open **Needs you**.
-4. Select a worktree. Open **Context** for background, choose a suggested answer,
+3. Install Graftty on the paired Apple Watch, then open **Home**.
+4. Tap a question. Tap the info icon for context, choose an answer,
    or use **Your reply** and **Send reply**. The watch shows **Sent to agent**
    after the Mac accepts the answer.
-5. Open **View terminal** from a question, or **Terminals** from the inbox to
-   browse all running panes, including worktrees without pending questions.
+5. Open **View terminal** from a question or tap the terminal icon at the
+   top right of Home to browse all running panes.
+
+Home groups requests by project and Mac. The orange badge counts current
+requests. Each project shows up to three, with **Quick** choices first,
+then **Reply** for free text or dictation, then **Terminal** for prompts
+that need input on iPhone or Mac. Tap the row below a project’s requests
+to see more, including updates and questions at least six hours old.
+The filter at the top left shows every current request of the selected
+kind. Select **All** to return to the full project list.
 
 The terminal shows actual rendered text and the last 200 lines of history,
 up to 24 KB. Changing output refreshes three seconds after each request
@@ -64,6 +72,8 @@ question routing and stale-answer checks.
 
 For UI inspection, Debug watch builds accept `--watch-preview` for a synthetic
 inbox and `--watch-preview --watch-preview-question` for its first question.
+Use `--watch-preview --watch-preview-reply` for a free-text question.
+Use `--watch-preview --watch-preview-filters` to inspect the filter counts.
 Use `--watch-preview --watch-preview-terminal` to open the terminal viewer directly.
 These launch arguments use local sample data, terminal output, and simulated replies.
 
