@@ -94,7 +94,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.25** The application shall display the repository's resolved default branch name as the main-checkout sidebar row's primary label, regardless of the worktree's current HEAD.
 
-**LAYOUT-2.26** When a worktree name differs from its branch, the sidebar shall retain both in the heading tooltip while displaying only the uppercase worktree name.
+**LAYOUT-2.26** When a worktree name differs from its branch, the sidebar shall retain both in the heading tooltip while displaying only the worktree name in its original case.
 
 **LAYOUT-2.27** The application shall render the `house` SF Symbol on the main-checkout sidebar row regardless of whether a PR is associated with that worktree, so the home affordance never disappears.
 
@@ -570,9 +570,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.324** While the user drags a worktree across the pinned tile shelf or into the temporary worktree list on Mac or mobile, the application shall open a live placeholder slot at the pointer's insertion position, lift a dragged pinned tile out of its original slot while keeping default-branch checkouts first, and land the worktree in that slot on drop.
 
-**LAYOUT-2.325** While a local or remote worktree appears in Needs you on Mac, the application shall display its heading and summary on the leading side of a tinted card with large trailing artwork.
+**LAYOUT-2.325** While a local or remote worktree appears in Needs you on Mac, the application shall align its artwork, heading and summary with Recent.
 
 **LAYOUT-2.326** When the user clicks Clear attention on a Mac worktree card, the application shall dismiss the current request without selecting the worktree or opening the requesting pane.
+
+**LAYOUT-2.327** While the Working section is visible, the application shall label its count in worktrees to distinguish it from the project’s working agent count.
+
+**LAYOUT-2.328** While two or three pins fit in a single row, the application shall share the available width between them without reserving empty columns.
+
+**LAYOUT-2.329** While a worktree is working, the application shall keep agent shortcuts beside its status in wide rows and below it in narrow rows without changing sides when the shortcuts expand.
 
 ### LAYOUT-3.x — Adding Repositories
 
@@ -1198,9 +1204,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-4.28** When Graftty prepares provider plugins, the application shall direct agents to reserve scheduled blocks for external waits and request user actions through Needs you, including when a scheduled check requires intervention.
 
-**GIT-4.29** While a Mac or mobile sidebar shows a blocked worktree, the application shall display a compact dashed card with full-strength artwork, a check indicator near the title, and one line for the waiting condition across the card.
+**GIT-4.29** While a Mac or mobile sidebar shows a blocked worktree, the application shall align the waiting condition under the title beside the same full-strength artwork slot as Recent.
 
 **GIT-4.30** When a blocker has a check result, the application shall show it only if it adds information to the condition and replace it with any later check failure without changing the verified time.
+
+**GIT-4.31** While Archive shows a deleted worktree, the application shall keep the host and omit the branch from the subtitle only when it matches the name.
 
 ### GIT-5.x — Creating a Worktree
 
@@ -3326,13 +3334,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.37** When the user triggers worktree deletion or stale entry removal from a mobile row's trailing swipe action, the application shall keep the confirmation popover presented until the user confirms or cancels it.
 
-**IOS-13.38** While a mobile worktree needs attention, the application shall place large artwork at the trailing edge of an icon-tinted card and keep the name and summary on the leading side.
+**IOS-13.38** While a mobile worktree needs attention, the application shall align its leading artwork with the artwork in Recent.
 
 **IOS-13.39** While a mobile worktree appears in Recent, the application shall show its drawing at full opacity to the left of its name, sized to 42 by 28 points in the iPad sidebar and 46 by 31 points in the phone list.
 
 **IOS-13.40** While a mobile project is open, the application shall offer New worktree above the pinned shelf and show the worktree list without row dividers or opaque section bands.
 
-**IOS-13.41** While a mobile worktree is blocked, the application shall show the last verified check beside the heading or beneath it on narrow screens, the waiting condition across the card below it, and any check failure or latest result on a separate line.
+**IOS-13.41** While a mobile worktree is blocked, the application shall show the last verified check beside the heading or beneath it on narrow screens, the waiting condition aligned below the name, and any check failure or latest result on a separate line.
 
 **IOS-13.42** When a search matches a blocked worktree’s condition or latest check message, the application shall include that worktree in the results.
 

@@ -600,7 +600,7 @@ struct RemoteMacsSection: View {
         .contentShape(Rectangle())
         // DIVERGE-1.1: the status line truncates before the divergence.
         let statusLine = HStack(alignment: .firstTextBaseline, spacing: 6) {
-            SidebarStatusLine(status: status, secondary: theme.sidebarSecondaryText, onCard: onCard)
+            SidebarStatusLine(status: status, secondary: theme.foreground.opacity(0.68), onCard: onCard)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if !onCard { divergence }
         }
@@ -621,7 +621,7 @@ struct RemoteMacsSection: View {
             ActiveWorktreeDrag.Info(projectID: $0, rowID: singleRow?.rowID ?? MergedWorktreeList.identity(worktree), isPinned: isPinnedRow)
         }
         let block = MacWorktreeRowLayout(blocker: worktree.sidebar?.queue?.blocker, needsAttention: onCard,
-            wash: onCard ? identityView.wash : nil,
+            isWorking: status.isWorking,
             menu: { _ in remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac) },
             theme: theme, isActive: isActive,
             onClearAttention: { dismissRequest(context, worktree: worktree, remoteMac: remoteMac) }) {

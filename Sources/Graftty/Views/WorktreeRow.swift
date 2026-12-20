@@ -126,16 +126,20 @@ struct WorktreeRow: View {
     }
 
     /// @spec LAYOUT-2.26
-    /// When a worktree name differs from its branch, the sidebar shall retain both in the heading tooltip while displaying only the uppercase worktree name.
+    /// When a worktree name differs from its branch, the sidebar shall retain both in the heading tooltip while displaying only the worktree name in its original case.
+    nonisolated static func heading(name: String, branch: String) -> (name: String, tooltip: String) {
+        (name, branch == name ? name : "\(name)\n\(branch)")
+    }
+
     private var branchLabel: some View {
-        Text(displayName.uppercased()).accessibilityLabel(displayName)
-            .font(.system(size: 11, weight: .semibold))
-            .tracking(0.3)
+        let heading = Self.heading(name: displayName, branch: entry.displayBranch)
+        return Text(heading.name)
+            .font(.system(size: 13, weight: .semibold))
             .strikethrough(entry.state == .stale)
             // LAYOUT-2.215: brighter than the status line; full when selected.
             .foregroundColor(entry.state == .stale ? theme.sidebarStaleText : theme.sidebarPrimaryText(isActive: isActive))
             .lineLimit(1).truncationMode(.tail)
-            .help(entry.displayBranch == displayName ? displayName : "\(displayName)\n\(entry.displayBranch)")
+            .help(heading.tooltip)
     }
 
 }
@@ -158,12 +162,6 @@ struct WorktreeRowIdentitySlot: View {
 
     private var resolvedProject: SidebarProject {
         project ?? SidebarProject(id: entry.path, repositoryID: entry.path, name: displayName)
-    }
-
-    var wash: WorktreeHeaderWash? {
-        WorktreeHeaderWash(identity: drawingIdentity, project: resolvedProject,
-                           iconData: isMainCheckout ? projectIconData : drawingData,
-                           background: theme.sidebarBackground, isDark: theme.isDark)
     }
 
     private var drawingIdentity: WorktreeIconIdentity {

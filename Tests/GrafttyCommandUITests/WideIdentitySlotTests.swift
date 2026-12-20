@@ -7,6 +7,25 @@ import GrafttyProtocol
 
 @MainActor
 struct WideIdentitySlotTests {
+    @Test("@spec LAYOUT-2.329: While a worktree is working, the application shall keep agent shortcuts beside its status in wide rows and below it in narrow rows without changing sides when the shortcuts expand.")
+    func activityFitsWithoutMovingOnHover() throws {
+        for width in [70.0, 112.0] {
+            let line = SidebarWorkingLine {
+                Color.red.frame(width: width, height: 18)
+            } status: {
+                Color.blue.frame(height: 16)
+            }
+            let narrow = try render(line, width: 138, height: 50)
+            #expect(narrow(6, 6).blueComponent > 0.9)
+            #expect(narrow(6, 26).redComponent > 0.9)
+            let wide = try render(line, width: 260, height: 50)
+            #expect(wide(6, 6).redComponent > 0.9)
+            #expect(wide(160, 6).blueComponent > 0.9)
+            let intermediate = try render(line, width: 212, height: 50)
+            #expect(intermediate(6, 6).redComponent > 0.9)
+        }
+    }
+
     @Test("@spec LAYOUT-2.241: While a compact worktree row is shown in Recent on Mac, the application shall add six points of top padding above its icon and text.")
     func rowInsetsIdentityAndTextTogether() throws {
         let row = SidebarWorktreeRowLayout {
@@ -21,8 +40,8 @@ struct WideIdentitySlotTests {
         #expect(pixel(80, 8).blueComponent > 0.9)
     }
 
-    @Test("@spec GIT-4.29: While a Mac or mobile sidebar shows a blocked worktree, the application shall display a compact dashed card with full-strength artwork, a check indicator near the title, and one line for the waiting condition across the card.")
-    func blockedRowSpansTheIdentityColumn() throws {
+    @Test("@spec GIT-4.29: While a Mac or mobile sidebar shows a blocked worktree, the application shall align the waiting condition under the title beside the same full-strength artwork slot as Recent.")
+    func blockedRowAlignsWithRecent() throws {
         let project = SidebarProject(id: "p", repositoryID: "/p", name: "Project")
         let data = try widePNG()
         let card = BlockedWorktreeCard(blocker: .init(reason: nil, interval: nil, now: .now),
@@ -32,17 +51,17 @@ struct WideIdentitySlotTests {
         } heading: {
             Color.blue.frame(height: 20)
         } details: {
-            Color.green.frame(height: 14)
+            Color(.sRGB, red: 0, green: 1, blue: 0).frame(height: 14)
         }
         let host = NSHostingView(rootView: card.frame(width: 300))
         #expect(host.fittingSize.height <= 54)
         let pixel = try render(card, width: 300, height: 80)
-        #expect(pixel(15, 22).alphaComponent > 0.95)
-        #expect(pixel(43, 22).redComponent > 0.95)
-        #expect(pixel(47, 22).redComponent < 0.9)
-        #expect(pixel(68, 22).blueComponent > 0.9)
-        #expect(pixel(16, 38).greenComponent > 0.4)
-        #expect(pixel(270, 38).greenComponent > 0.4)
+        #expect(pixel(8, 18).redComponent > 0.95)
+        #expect(pixel(46, 18).redComponent > 0.95)
+        #expect(pixel(58, 18).blueComponent > 0.9)
+        #expect(pixel(16, 35).greenComponent < 0.1)
+        #expect(pixel(58, 35).greenComponent > 0.9)
+        #expect(pixel(270, 35).greenComponent > 0.9)
     }
 
     @Test("@spec LAYOUT-2.211: While the Mac sidebar shows a Recent worktree on a connected host, the application shall display its artwork at full opacity.")
@@ -62,7 +81,7 @@ struct WideIdentitySlotTests {
         } heading: {
             Color.blue.frame(minWidth: 136, minHeight: 20, maxHeight: 20)
         } details: {
-            Color.green.frame(height: 14)
+            Color(.sRGB, red: 0, green: 1, blue: 0).frame(height: 14)
         }
         let pixel = try render(card, width: 208, height: 100)
         #expect(pixel(180, 15).blueComponent > 0.9)

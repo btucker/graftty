@@ -45,8 +45,8 @@ struct WorktreeBlock: View {
         let card = inNeedsYou ?? status.needsAttention
         Group {
             if let blocker = worktree.sidebar?.queue?.blocker {
-                BlockedWorktreeCard(blocker: blocker, isActive: isActive, foreground: theme?.foreground ?? .primary) {
-                    identity(size: SidebarWorktreeListStyle.blockedArtworkSize)
+                BlockedWorktreeCard(blocker: blocker, isSidebar: isSidebar, isActive: isActive, foreground: theme?.foreground ?? .primary) {
+                    identity(size: compactSize)
                         .contentShape(Rectangle())
                         .onTapGesture(perform: selectFromCard)
                 } heading: {
@@ -58,21 +58,18 @@ struct WorktreeBlock: View {
                     failedAgents
                     agentLogos
                 }
-                .padding(.vertical, 1)
-            } else if card {
-                attentionCard.padding(.vertical, 3)
             } else {
-                // Keep the heading and trash anchor still when an update adds a line.
-                HStack(alignment: .top, spacing: 10) {
+                SidebarWorktreeRowLayout(isSidebar: isSidebar) {
                     identity(size: compactSize)
-                    VStack(alignment: .leading, spacing: 0) {
-                        details(onCard: false)
-                        agentLogos
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: selectFromCard)
+                } content: {
+                    details(onCard: card)
+                    if card && showsGitStatus {
+                        DivergenceGutter(stats: worktree.stats, theme: theme)
                     }
+                    if card { agentLogos }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .frame(minHeight: 46, alignment: .top)
                 .background(highlightFill, in: RoundedRectangle(cornerRadius: 11))
             }
         }
@@ -91,34 +88,13 @@ struct WorktreeBlock: View {
         .moveDisabled(editMode?.wrappedValue.isEditing != true)
     }
 
-    @Environment(\.colorScheme) private var colorScheme
-
     private func selectFromCard() {
         guard editMode?.wrappedValue.isEditing != true, !isOpening, !worktree.state.isInFlight else { return }
         onSelect()
     }
 
     private var compactSize: CGSize {
-        isSidebar ? CGSize(width: 42, height: 28) : CGSize(width: 46, height: 31)
-    }
-
-    private var attentionCard: some View {
-        let wash = WorktreeHeaderWash(identity: worktree.iconIdentity, project: project, iconData: projectIconData,
-            background: theme?.sidebarBackground ?? Color(.systemBackground), isDark: colorScheme == .dark)
-        return SidebarAttentionCard(wash: wash, isSidebar: isSidebar, isActive: isActive,
-            foreground: theme?.foreground ?? .primary, background: theme?.sidebarBackground ?? Color(.secondarySystemBackground)) { size in
-            identity(size: size)
-                .contentShape(Rectangle())
-                .onTapGesture(perform: selectFromCard)
-        } content: {
-            VStack(alignment: .leading, spacing: 3) {
-                details(onCard: true)
-                HStack(spacing: 8) {
-                    if showsGitStatus { DivergenceGutter(stats: worktree.stats, theme: theme) }
-                    agentLogos
-                }
-            }
-        }
+        SidebarWorktreeListStyle.artworkSize(isSidebar: isSidebar)
     }
 
     @ViewBuilder
@@ -131,8 +107,16 @@ struct WorktreeBlock: View {
         worktreeRow
         if worktree.sidebar?.queue == .archived && worktree.stats?.hasUncommittedChanges == true {
             WorktreeQueueStatus(worktree)
+            if !onCard { agentLogos }
+        } else if !onCard && status.isWorking {
+            SidebarWorkingLine {
+                agentLogos
+            } status: {
+                statusLine(onCard: false)
+            }
         } else {
             statusLine(onCard: onCard)
+            if !onCard { agentLogos }
         }
         failedAgents
     }
@@ -247,7 +231,7 @@ struct WorktreeBlock: View {
             }, onReport: onReport) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if rowStatus != .none {
-                        SidebarStatusLine(status: rowStatus, secondary: theme?.sidebarSecondaryText ?? .secondary, onCard: onCard)
+                        SidebarStatusLine(status: rowStatus, secondary: theme?.foreground.opacity(0.68) ?? .secondary, onCard: onCard)
                     }
                     if inlineGit {
                         DivergenceGutter(stats: worktree.stats, theme: theme).fixedSize()

@@ -15,6 +15,12 @@ struct SidebarStatusLineTests {
         let frame: CGRect
     }
 
+    @Test("@spec LAYOUT-2.327: While the Working section is visible, the application shall label its count in worktrees to distinguish it from the project’s working agent count.")
+    func workingCountNamesTheUnit() {
+        #expect(WorktreeListSectionTitle.workingLabel(count: 1) == "Working · 1 worktree")
+        #expect(WorktreeListSectionTitle.workingLabel(count: 2) == "Working · 2 worktrees")
+    }
+
     @Test func questionAnnouncesThatItNeedsInput() {
         #expect(elements(.question("Which image?", paneID: "a")).map(\.text) == ["Needs your input: Which image?"])
     }
