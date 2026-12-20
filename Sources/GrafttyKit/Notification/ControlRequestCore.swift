@@ -247,6 +247,98 @@ public enum ControlRequestCore {
         }
     }
 
+    /// Applies an attention transition observed on a live Antigravity
+    /// `StreamAgentStateUpdates` stream, updating liveness, pane attention,
+    /// managed-agent waiting status, and desktop/push notifications.
+    public static func applyAntigravityAttentionEvent(
+        _ event: AntigravityAttentionEvent,
+        platform: any ControlPlatform
+    ) {
+        guard let worktreeIndex = platform.state.indices(forWorktreePath: event.worktreePath),
+              let slot = platform.state.repos[worktreeIndex.repo].worktrees[worktreeIndex.worktree]
+                .paneSlot(forSessionName: event.paneSessionName) else { return }
+        let revisionBefore = platform.state.persistenceRevision
+        let callerAgentID = event.callerAgentID
+        switch event.transition {
+        case .needsAttention(let reason):
+            recordHookLiveness(
+                callerPath: event.worktreePath,
+                runtime: .antigravity,
+                event: .permissionRequest,
+                sessionID: event.conversationID,
+                paneSessionName: event.paneSessionName,
+                attentionReason: reason,
+                platform: platform
+            )
+            if let notification = platform.state.recordAgentAttention(
+                callerPath: event.worktreePath,
+                callerAgentID: callerAgentID,
+                runtime: .antigravity,
+                reason: reason,
+                sessionID: event.conversationID,
+                paneSessionName: event.paneSessionName
+            ) {
+                platform.postAgentNotification(notification, worktreePath: event.worktreePath)
+            }
+            observeAntigravityWaiting(
+                true,
+                worktreeIndex: worktreeIndex,
+                slot: slot,
+                conversationID: event.conversationID,
+                callerAgentID: callerAgentID,
+                platform: platform
+            )
+        case .cleared(let isRunning):
+            recordHookLiveness(
+                callerPath: event.worktreePath,
+                runtime: .antigravity,
+                event: isRunning ? .postToolUse : .stop,
+                sessionID: event.conversationID,
+                paneSessionName: event.paneSessionName,
+                attentionReason: nil,
+                platform: platform
+            )
+            platform.state.clearAgentAttention(
+                callerPath: event.worktreePath,
+                callerAgentID: callerAgentID,
+                runtime: .antigravity,
+                sessionID: event.conversationID
+            )
+            observeAntigravityWaiting(
+                false,
+                worktreeIndex: worktreeIndex,
+                slot: slot,
+                conversationID: event.conversationID,
+                callerAgentID: callerAgentID,
+                platform: platform
+            )
+        }
+        if platform.state.persistenceRevision != revisionBefore {
+            try? platform.stateDidChange()
+        }
+    }
+
+    private static func observeAntigravityWaiting(
+        _ waiting: Bool,
+        worktreeIndex: (repo: Int, worktree: Int),
+        slot: PaneSlotID,
+        conversationID: String,
+        callerAgentID: String?,
+        platform: any ControlPlatform
+    ) {
+        let agents = platform.state.repos[worktreeIndex.repo].worktrees[worktreeIndex.worktree].agents
+        guard let ai = agents.firstIndex(where: {
+            $0.paneSlotID == slot && (
+                $0.providerSessionID == conversationID
+                    || (callerAgentID != nil && $0.nativeAgentID == callerAgentID)
+            )
+        }) else { return }
+        var agent = agents[ai]
+        if agent.observeWaiting(waiting) {
+            platform.state.repos[worktreeIndex.repo].worktrees[worktreeIndex.worktree].agents[ai] = agent
+        }
+    }
+
     // MARK: - Team messages
 
     private static func teamHandler(platform: any ControlTeamPlatform,

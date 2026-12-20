@@ -10,6 +10,7 @@ struct CompactAgentBar: View {
     let session: String
     var host: Host? = nil
     var theme: GhosttyThemeColors = .fallback
+    var centered = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     /// @spec IOS-13.17: While a terminal is open, the application shall name its worktree and host under the agent's name, because nothing else on that screen says where it is.
@@ -45,8 +46,9 @@ struct CompactAgentBar: View {
                 Image(systemName: "terminal")
             }
             if !dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: centered ? .center : .leading, spacing: centered ? 1 : 0) {
                     Text(selectedAgent == nil ? "Agents" : worktree.workspaceSessionTitle(session))
+                        .font(centered ? .subheadline.weight(.semibold) : .callout)
                         .lineLimit(1).truncationMode(.tail)
                     Text(Self.location(worktree: worktree, hostLabel: host?.label))
                         .font(.caption2).foregroundStyle(theme.foreground.opacity(0.65))
@@ -54,8 +56,8 @@ struct CompactAgentBar: View {
                 }
             }
         }
-        .font(.callout)
-        .padding(.leading, 4).padding(.trailing, 12)
+        .padding(.leading, centered ? 12 : 4)
+        .padding(.trailing, 12)
         .frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)

@@ -311,4 +311,170 @@ struct AgentChatPresentationTests {
         ])
         #expect(genericFileChangeWithCommand.summary == "Edited files, ran 1 command")
     }
+
+    @Test("@spec AGENT-6.312: While Agent Chat is pinned to the bottom, content growth shall keep it pinned without unpinning; an upward user scroll gesture shall unpin it and show the jump-to-latest control, and returning to the bottom or sending a message shall re-pin it.")
+    func stickyBottomScrollStateMachine() {
+        var state = AgentChatScrollState()
+        #expect(state.isPinnedToBottom)
+        #expect(!state.isScrolledUp)
+
+        // Streaming growth pushes contentHeight beyond visibleMaxY while user is NOT dragging.
+        state.updateGeometry(contentHeight: 1200, bottomInset: 0, visibleMaxY: 900, containerHeight: 600)
+        #expect(state.isPinnedToBottom)
+        #expect(!state.isScrolledUp)
+
+        // User drags upward: unpins and shows jump-to-latest once past threshold.
+        state.scrollPhaseChanged(interacting: true)
+        state.updateGeometry(contentHeight: 1200, bottomInset: 0, visibleMaxY: 800, containerHeight: 600)
+        #expect(!state.isPinnedToBottom)
+        #expect(state.isScrolledUp)
+
+        // User stops dragging while still scrolled up: stays unpinned.
+        state.scrollPhaseChanged(interacting: false)
+        #expect(!state.isPinnedToBottom)
+        #expect(state.isScrolledUp)
+
+        // User scrolls back to the bottom: re-pins and hides jump button.
+        state.scrollPhaseChanged(interacting: true)
+        state.updateGeometry(contentHeight: 1200, bottomInset: 0, visibleMaxY: 1185, containerHeight: 600)
+        state.scrollPhaseChanged(interacting: false)
+        #expect(state.isPinnedToBottom)
+        #expect(!state.isScrolledUp)
+
+        // Sending a message always re-pins even if scrolled up.
+        state.scrollPhaseChanged(interacting: true)
+        state.updateGeometry(contentHeight: 1200, bottomInset: 0, visibleMaxY: 700, containerHeight: 600)
+        state.scrollPhaseChanged(interacting: false)
+        #expect(!state.isPinnedToBottom)
+        state.pinToBottom()
+        #expect(state.isPinnedToBottom)
+        #expect(!state.isScrolledUp)
+    }
+
+    @Test("@spec AGENT-6.313: When Agent Chat parses GitHub-Flavored Markdown replies, the application shall preserve task list checkboxes, callout blocks, horizontal rules, strikethrough, table alignments, and Ghostty-themed syntax highlighting for fenced code and diff blocks.")
+    func richGFMBlocksAndSyntaxHighlighting() throws {
+        let blocks = AgentChatMarkdown.blocks("""
+        - [x] Ship scroll fix
+        - [ ] Polish animations
+
+        > [!WARNING]
+        > Check contrast on light themes.
+
+        ---
+
+        Use ~~old~~ **new** formatting.
+
+        | Left | Center | Right |
+        | :--- | :---: | ---: |
+        | a | b | 1 |
+        """)
+        #expect(blocks.map(\.kind) == [
+            .taskItem(checked: true),
+            .taskItem(checked: false),
+            .callout(.warning),
+            .divider,
+            .paragraph,
+            .table,
+        ])
+        #expect(String(blocks[2].text.characters) == "Check contrast on light themes.")
+        let strikeRun = blocks[4].text.runs.first { $0.swiftUI.strikethroughStyle == .single }
+        #expect(strikeRun != nil)
+        #expect(blocks[5].tableAlignments == [.leading, .center, .trailing])
+
+        let theme = GhosttyThemeColors.fallback
+        let highlightedSwift = AgentChatSyntaxHighlighter.highlight(
+            "let count = 42 // comment\nlet name = \"Graftty\"", language: "swift", theme: theme
+        )
+        let coloredRuns = highlightedSwift.runs.filter { $0.foregroundColor != nil }
+        #expect(coloredRuns.count >= 4)
+
+        let highlightedDiff = AgentChatSyntaxHighlighter.highlight(
+            "@@ -1,2 +1,2 @@\n-old\n+new", language: "diff", theme: theme
+        )
+        #expect(highlightedDiff.runs.filter { $0.foregroundColor != nil }.count >= 3)
+    }
+
+    @Test("@spec AGENT-6.314: When an activity group contains file changes with diffs or graftty preview commands, Agent Chat shall surface expandable file diff summaries with addition and deletion counts and inline preview attachments, and shall separate user image attachments from message text.")
+    func activityDiffsPreviewsAndUserAttachments() throws {
+        let items = [
+            AgentChatItem(
+                id: "edit-1", turnID: "t", kind: .fileChange,
+                text: "/repo/Sources/App.swift",
+                detail: " let a = 1\n-let b = 2\n+let b = 3\n+let c = 4",
+                isComplete: true
+            ),
+            AgentChatItem(
+                id: "cmd-1", turnID: "t", kind: .command,
+                text: "graftty preview '/repo/dist-tmp/mockup.html'",
+                isComplete: true
+            ),
+        ]
+        let row = try #require(AgentChatPresentation.rows(items, worktreePath: "/repo").first)
+        #expect(row.fileDiffs.count == 1)
+        #expect(row.fileDiffs[0].title == "Sources/App.swift")
+        #expect(row.fileDiffs[0].diff.additions == 2)
+        #expect(row.fileDiffs[0].diff.deletions == 1)
+        #expect(row.previewAttachments.count == 1)
+        #expect(row.previewAttachments[0].filename == "mockup.html")
+        #expect(row.previewAttachments[0].displayPath == "dist-tmp/mockup.html")
+
+        let content = AgentChatPresentation.userMessageContent("""
+        Check this screenshot.
+
+        Read the following attached images before working on this task:
+        - /tmp/screen.png
+        [image]
+        """)
+        #expect(content.text == "Check this screenshot.")
+        #expect(content.attachments.count == 2)
+        #expect(content.attachments[0].label == "screen.png")
+        #expect(content.attachments[0].path == "/tmp/screen.png")
+        #expect(content.attachments[1].label == "Image")
+    }
+
+    @Test func richMarkdownScrollAndDiffEdgeCases() {
+        // Code blocks nested inside list items are preserved, and lists in callouts keep separators.
+        let nested = AgentChatMarkdown.blocks("""
+        1. Run the test:
+
+           ```swift
+           let ok = true
+           ```
+
+        > [!NOTE]
+        > - First item
+        > - Second item
+        """)
+        #expect(nested.map(\.kind) == [.numbered(1), .code("swift"), .callout(.note)])
+        #expect(String(nested[2].text.characters).contains("First item\n• Second item"))
+
+        // Non-gesture macOS scrollbar/wheel upward scroll unpins even when ScrollPhase is idle.
+        var scroll = AgentChatScrollState()
+        scroll.updateGeometry(contentHeight: 1200, topInset: 0, bottomInset: 0, visibleMaxY: 1200, containerHeight: 600)
+        #expect(scroll.isPinnedToBottom)
+        scroll.updateGeometry(contentHeight: 1200, topInset: 0, bottomInset: 0, visibleMaxY: 950, containerHeight: 600)
+        #expect(!scroll.isPinnedToBottom)
+        #expect(scroll.isScrolledUp)
+
+        // Shell-wrapped preview commands unwrap `-lc` and ignore operators/redirections.
+        #expect(AgentChatPresentation.previewCommandTargets(in: "/bin/zsh -lc 'graftty preview dist-tmp/a.html; echo ok'") == ["dist-tmp/a.html"])
+        #expect(AgentChatPresentation.previewCommandTargets(in: "graftty preview a.html 2>/dev/null") == ["a.html"])
+
+        // Error messages with hyphens are not misclassified as diffs, and deleted `-- flag` stays a deletion.
+        let errorText = AgentChatDiff.parse("Edit failed:\n- file not found")
+        #expect(!errorText.looksLikeUnifiedDiff)
+        let cliDiff = AgentChatDiff.parse("@@ -1,1 +1,1 @@\n--- flag\n+++ flag")
+        #expect(cliDiff.deletions == 1)
+        #expect(cliDiff.additions == 1)
+
+        // Rust lifetimes do not color the rest of the line as a string.
+        let rust = AgentChatSyntaxHighlighter.highlight("fn f<'a>(x: &'a str) -> usize", language: "rust", theme: .fallback)
+        #expect(String(rust.characters) == "fn f<'a>(x: &'a str) -> usize")
+        let strRuns = rust.runs.filter { run in
+            guard run.foregroundColor != nil else { return false }
+            let text = String(rust[run.range].characters)
+            return text.contains("'a>(x:")
+        }
+        #expect(strRuns.isEmpty)
+    }
 }

@@ -176,9 +176,24 @@ enum CodexChatDecoder {
             return make(.command, raw["command"] as? String ?? "", detail: output,
                         complete: turnComplete && !running)
         case "fileChange":
-            let paths = (raw["changes"] as? [[String: Any]] ?? []).compactMap { $0["path"] as? String }
+            let changes = raw["changes"] as? [[String: Any]] ?? []
+            let paths = changes.compactMap { $0["path"] as? String }
+            let diffs = changes.compactMap { change -> String? in
+                guard let diff = change["diff"] as? String, !diff.isEmpty else { return nil }
+                if changes.count > 1, let path = change["path"] as? String, !diff.hasPrefix("---") {
+                    return "--- a/\(path)\n+++ b/\(path)\n\(diff)"
+                }
+                return diff
+            }
+            let detail: String?
+            if diffs.isEmpty {
+                detail = nil
+            } else {
+                let joined = diffs.joined(separator: "\n")
+                detail = joined.count <= Self.outputLimit ? joined : String(joined.prefix(Self.outputLimit - 1)) + "…"
+            }
             return make(.fileChange, paths.isEmpty ? "Changed files" : paths.joined(separator: "\n"),
-                        complete: turnComplete && !running)
+                        detail: detail, complete: turnComplete && !running)
         case "mcpToolCall", "dynamicToolCall":
             let name = [raw["server"] as? String, raw["tool"] as? String].compactMap { $0 }.joined(separator: ".")
             return make(.tool, name, complete: turnComplete && !running)

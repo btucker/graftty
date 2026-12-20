@@ -65,17 +65,25 @@ struct RemoteBrowserButtonTests {
         print("Hosted header render: \(url.path)")
     }
 
-    @Test("@spec IOS-4.58: While an iPhone agent terminal shows resource controls, the application shall order Preview, Browser, and Agents and context from left to right in one top-right capsule, use the right-sidebar glyph for Agents and context, retain at least 44-point targets, and keep the group stable when no latest pane preview exists.", arguments: [true, false])
+    @Test("@spec IOS-4.58: While an iPhone agent workspace shows top-right resource controls, the application shall show Preview and Agents and context in one capsule with at least 44-point targets, include Browser only when active browser offers exist, never reserve a blank Browser slot when absent, and keep the group stable when no latest pane preview exists.", arguments: [true, false])
     func previewLibrarySharesResourceCapsule(hasLatest: Bool) async throws {
         let fixture = try makeButtonFixture(owner: true, image: hasLatest, previewLibrary: true)
         defer { close(fixture) }
+        // When `hasLatest` is true the fixture carries only an image preview offer
+        // (no browser offer), so Browser must not occupy a slot or blank gap.
+        let expectedLabels = hasLatest
+            ? ["Preview", "Agents and context"]
+            : ["Preview", "Browser", "Agents and context"]
         try await waitUntil("compact resource group") {
             fixture.host.view.layoutIfNeeded()
             let labels = accessibilityObjects(in: fixture.host.view).compactMap(\.accessibilityLabel)
-            return ["Preview", "Browser", "Agents and context"].allSatisfy(labels.contains)
+            return expectedLabels.allSatisfy(labels.contains)
         }
-        let controls = try ["Preview", "Browser", "Agents and context"].map { label in
+        let controls = try expectedLabels.map { label in
             try #require(accessibilityObjects(in: fixture.host.view).first { $0.accessibilityLabel == label })
+        }
+        if hasLatest {
+            #expect(!accessibilityObjects(in: fixture.host.view).contains { $0.accessibilityLabel == "Browser" })
         }
         #expect(accessibilityObjects(in: fixture.host.view).filter { $0.accessibilityLabel == "Preview" }.count == 1)
         #expect(!accessibilityObjects(in: fixture.host.view).contains { $0.accessibilityLabel == "Terminal" })
@@ -86,7 +94,8 @@ struct RemoteBrowserButtonTests {
         }
         for index in 1..<controls.count {
             // Browser's notification badge extends its accessibility bounds
-            // beyond the target. Each button still starts one 44pt cell apart.
+            // beyond the target. Each button still starts one 44pt cell apart,
+            // proving there is no blank 44pt gap between Preview and Sidebar.
             let step = controls[index].accessibilityFrame.minX - controls[index - 1].accessibilityFrame.minX
             #expect(abs(step - 44) < 1, "Resource targets should form one compact row; frames=\(controls.map(\.accessibilityFrame))")
         }

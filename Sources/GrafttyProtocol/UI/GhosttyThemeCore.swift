@@ -55,6 +55,97 @@ public struct GhosttyThemeColors: Sendable, Equatable {
 
     public var chatTint: Color { Self.color(chatTintRGB) }
 
+    /// Messages-style user bubble fill derived from the theme's ANSI blue,
+    /// tuned so `chatUserBubbleForeground` always meets 4.5:1 contrast.
+    public var chatUserBubbleBackgroundRGB: RGB {
+        let fallback = isDark
+            ? RGB(r: 0.19, g: 0.43, b: 0.82)
+            : RGB(r: 0.11, g: 0.44, b: 0.88)
+        let base = paletteBlueRGB ?? ansiPalette[12] ?? fallback
+        // Ensure the bubble clearly separates from the conversation background
+        // and supports high-contrast text (white or dark).
+        let white = RGB(r: 1, g: 1, b: 1)
+        let darkInk = RGB(r: 0.08, g: 0.09, b: 0.12)
+        if max(Self.contrastRatio(white, base), Self.contrastRatio(darkInk, base)) >= 4.5,
+           Self.contrastRatio(base, backgroundRGB) >= 1.6 {
+            return base
+        }
+        // Darken overly bright blues on dark themes (or lighten overly dark ones)
+        // to land on a rich, readable bubble fill.
+        let scale = isDark ? 0.68 : 0.78
+        let adjusted = RGB(
+            r: Self.clamp01(base.r * scale),
+            g: Self.clamp01(base.g * scale),
+            b: Self.clamp01(base.b * scale)
+        )
+        if Self.contrastRatio(white, adjusted) >= 4.5,
+           Self.contrastRatio(adjusted, backgroundRGB) >= 1.6 {
+            return adjusted
+        }
+        return fallback
+    }
+
+    public var chatUserBubbleBackground: Color { Self.color(chatUserBubbleBackgroundRGB) }
+
+    public var chatUserBubbleForegroundRGB: RGB {
+        let white = RGB(r: 1, g: 1, b: 1)
+        let darkInk = RGB(r: 0.08, g: 0.09, b: 0.12)
+        return Self.contrastRatio(white, chatUserBubbleBackgroundRGB) >= Self.contrastRatio(darkInk, chatUserBubbleBackgroundRGB)
+            ? white : darkInk
+    }
+
+    public var chatUserBubbleForeground: Color { Self.color(chatUserBubbleForegroundRGB) }
+
+    /// Subtle lifted bubble surface for left-aligned agent replies.
+    public var chatAgentBubbleBackgroundRGB: RGB { contextBackgroundRGB }
+    public var chatAgentBubbleBackground: Color { Self.color(chatAgentBubbleBackgroundRGB) }
+    public var chatAgentBubbleBorder: Color { foreground.opacity(isDark ? 0.09 : 0.10) }
+
+    /// Surface for code blocks and diff cards inside an agent bubble.
+    public var chatCodeBackgroundRGB: RGB {
+        let shift = isDark ? -0.045 : -0.035
+        return RGB(
+            r: Self.clamp01(backgroundRGB.r + shift),
+            g: Self.clamp01(backgroundRGB.g + shift),
+            b: Self.clamp01(backgroundRGB.b + shift)
+        )
+    }
+    public var chatCodeBackground: Color { Self.color(chatCodeBackgroundRGB) }
+
+    /// Contrast-checked syntax accent pulled from the Ghostty ANSI palette.
+    public func chatSyntaxColorRGB(ansiIndex: Int, darkFallback: UInt32, lightFallback: UInt32, on surface: RGB? = nil) -> RGB {
+        let value = isDark ? darkFallback : lightFallback
+        let fallback = RGB(
+            r: Double((value >> 16) & 0xff) / 255,
+            g: Double((value >> 8) & 0xff) / 255,
+            b: Double(value & 0xff) / 255
+        )
+        let target = surface ?? chatCodeBackgroundRGB
+        let candidates = [ansiPalette[ansiIndex], ansiPalette[ansiIndex + 8], fallback, foregroundRGB]
+        for case let color? in candidates where Self.contrastRatio(color, target) >= 4.5 {
+            return color
+        }
+        let black = RGB(r: 0, g: 0, b: 0)
+        return Self.contrastRatio(black, target) >= 4.5 ? black : RGB(r: 1, g: 1, b: 1)
+    }
+
+    public func chatSyntaxColor(ansiIndex: Int, darkFallback: UInt32, lightFallback: UInt32, on surface: RGB? = nil) -> Color {
+        Self.color(chatSyntaxColorRGB(ansiIndex: ansiIndex, darkFallback: darkFallback, lightFallback: lightFallback, on: surface))
+    }
+
+    public var chatAdditionColor: Color {
+        chatSyntaxColor(ansiIndex: 2, darkFallback: 0x98c379, lightFallback: 0x1a7f37)
+    }
+    public var chatDeletionColor: Color {
+        chatSyntaxColor(ansiIndex: 1, darkFallback: 0xe06c75, lightFallback: 0xcf222e)
+    }
+    public var chatAdditionBackground: Color {
+        chatAdditionColor.opacity(isDark ? 0.16 : 0.12)
+    }
+    public var chatDeletionBackground: Color {
+        chatDeletionColor.opacity(isDark ? 0.17 : 0.12)
+    }
+
     public var chatDisclosureForeground: Color {
         if contrastWithBackground(foregroundRGB) >= 4.5 { return foreground }
         let black = RGB(r: 0, g: 0, b: 0)

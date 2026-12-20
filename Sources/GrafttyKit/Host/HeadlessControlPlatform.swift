@@ -44,9 +44,13 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
     func recordHookLiveness(runtime provider: TeamHookRuntime, event: TeamHookEvent, sessionID: String?,
                             paneSessionName: String, attentionReason: AgentHookAttentionReason?,
                             subagentsRunning: Bool) {
+        let before = runtime.agentLiveness.livenessBySession
         runtime.agentLiveness.recordHook(runtime: provider, event: event, sessionID: sessionID,
                                          paneSessionName: paneSessionName, attentionReason: attentionReason,
                                          subagentsRunning: subagentsRunning)
+        if runtime.agentLiveness.livenessBySession != before {
+            runtime.onPanesChanged?()
+        }
     }
     func instructionsDefaultBranch(repoPath: String, hint: String?) -> String? {
         runtime.remoteBranchStore.resolvedDefaultBranch(forRepoAt: repoPath, hint: hint)
