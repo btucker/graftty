@@ -669,7 +669,7 @@ public enum SidebarProjection {
     }
     public static func activity(_ worktrees: [WorktreePanes], activeOnly: Bool = false) -> [SidebarActivityItem] {
         worktrees.flatMap { wt -> [SidebarActivityItem] in
-            guard !activeOnly || wt.sidebar?.queue == nil else { return [] }
+            guard !activeOnly || wt.sidebarQueue == nil else { return [] }
             let projectID = projectID(wt)
             let stable = wt.sidebar?.id ?? "\(projectID):\(wt.path)"
             var items: [SidebarActivityItem] = []

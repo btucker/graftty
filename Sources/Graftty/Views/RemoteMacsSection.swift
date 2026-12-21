@@ -595,7 +595,7 @@ struct RemoteMacsSection: View {
             brief: context.brief,
             onRemove: { _ in onDeleteRemoteWorktree(remoteMac, worktree) }
         )
-        let onCard = status.needsAttention && worktree.sidebar?.queue == nil
+        let onCard = status.needsAttention && worktree.sidebarQueue == nil
         let divergence = row.statusLineDivergence
         let heading = row
         .frame(minHeight: 24)
