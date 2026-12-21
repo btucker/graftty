@@ -110,11 +110,27 @@ public enum RoutableEvent: String, CaseIterable, Sendable, Equatable {
             return "PR #\(prNum) mergability: \(from) → \(to)"
         case .autoTrackFailed:
             let mode = attrs["mode"] ?? "sync"
-            let branch = attrs["branch"] ?? "?"
-            let detail = attrs["detail"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let worktree = attrs["worktree"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let worktreeName = attrs["worktree_name"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let branch = attrs["branch"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let target: String
+            if !branch.isEmpty && !worktree.isEmpty {
+                target = "\(branch) (\(worktree))"
+            } else if !worktreeName.isEmpty && !worktree.isEmpty {
+                target = "\(worktreeName) (\(worktree))"
+            } else if !worktree.isEmpty {
+                target = worktree
+            } else if !worktreeName.isEmpty {
+                target = worktreeName
+            } else if !branch.isEmpty {
+                target = branch
+            } else {
+                target = "?"
+            }
+            let detail = TeamChannelEvents.boundedDiagnosticSummary(attrs["detail"] ?? "")
             return detail.isEmpty
-                ? "Auto-track \(mode) failed on \(branch)"
-                : "Auto-track \(mode) failed on \(branch): \(detail)"
+                ? "Auto-track \(mode) failed on \(target)"
+                : "Auto-track \(mode) failed on \(target): \(detail)"
         case .worktreeAskPending:
             let worktree = attrs["worktree_name"] ?? attrs["branch"] ?? attrs["worktree"] ?? "?"
             let agent = attrs["agent"] ?? "Agent"

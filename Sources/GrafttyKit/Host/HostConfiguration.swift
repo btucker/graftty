@@ -38,6 +38,16 @@ public struct HostConfiguration: Codable, Sendable, Equatable {
     public var identityDirectory: URL { stateDirectory.appendingPathComponent("Remote", isDirectory: true) }
     var claudeProfileDirectory: URL { stateDirectory.appendingPathComponent("claude-profiles", isDirectory: true) }
     public var hooksDirectory: URL { stateDirectory.appendingPathComponent("agent-hooks", isDirectory: true) }
+    public var teamEventRoutingPreferencesURL: URL { stateDirectory.appendingPathComponent("team-event-routing-preferences.json") }
+
+    public static func loadTeamEventRoutingPreferences(stateDirectory: URL) -> TeamEventRoutingPreferences {
+        let url = stateDirectory.appendingPathComponent("team-event-routing-preferences.json")
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(TeamEventRoutingPreferences.self, from: data) else {
+            return TeamEventRoutingPreferences()
+        }
+        return decoded
+    }
 
     public static func defaultStateDirectory(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
         if let override = environment["GRAFTTY_STATE_DIR"], override.hasPrefix("/") { return URL(fileURLWithPath: override, isDirectory: true) }

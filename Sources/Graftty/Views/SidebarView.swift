@@ -2127,13 +2127,20 @@ struct SidebarView: View {
                         let previousQueue = appState.worktree(forPath: worktree.path)?.queue
                         try appState.applyMenuAction(action, path: worktree.path, repository: repo.path, entryID: worktree.id)
                         GrafttyApp.persistAppState(appState)
-                        try? teamEventDispatcher?.dispatchWorktreeQueueTransition(
-                            worktreePath: worktree.path,
-                            before: previousQueue,
-                            after: appState.worktree(forPath: worktree.path)?.queue,
-                            action: action,
-                            repos: appState.repos
-                        )
+                        let updatedQueue = appState.worktree(forPath: worktree.path)?.queue
+                        if let dispatcher = teamEventDispatcher {
+                            let repos = appState.repos
+                            let worktreePath = worktree.path
+                            OffMainIO.enqueue {
+                                try? dispatcher.dispatchWorktreeQueueTransition(
+                                    worktreePath: worktreePath,
+                                    before: previousQueue,
+                                    after: updatedQueue,
+                                    action: action,
+                                    repos: repos
+                                )
+                            }
+                        }
                     } catch { navigationError = error.localizedDescription }
                 })
             }

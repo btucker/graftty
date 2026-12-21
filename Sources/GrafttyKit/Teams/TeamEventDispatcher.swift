@@ -5,7 +5,7 @@ import GrafttyProtocol
 /// `TeamMembershipEvents`, and the `graftty team send`/`team broadcast`
 /// CLI handlers all flow through here, writing one `TeamInbox` row per
 /// matrix-resolved (or addressed) recipient.
-public final class TeamEventDispatcher {
+public final class TeamEventDispatcher: @unchecked Sendable {
     private let inbox: TeamInbox
     private let preferencesProvider: () -> TeamEventRoutingPreferences
     private let templateProvider: () -> String
@@ -323,7 +323,11 @@ public final class TeamEventDispatcher {
             agentPrompt: rendered.agentPrompt
         )
         try dispatchRoutableEvent(
-            TeamChannelEvents.autoTrackFailed(handoff),
+            TeamChannelEvents.autoTrackFailed(
+                handoff,
+                worktreeBranch: target.branch,
+                worktreeName: WorktreeNameSanitizer.sanitize(target.branch)
+            ),
             subjectWorktreePath: handoff.path,
             repos: repos,
             excludingWorktreePath: handoff.path

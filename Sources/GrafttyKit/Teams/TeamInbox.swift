@@ -235,6 +235,8 @@ public enum TeamInboxError: Error, Equatable, CustomStringConvertible {
 public final class TeamInbox {
     private static let worktreeWatermarkProcessLocksGuard = NSLock()
     private static var worktreeWatermarkProcessLocks: [String: NSLock] = [:]
+    private static let deliveryReservationsGuard = NSLock()
+    private static var deliveryReservations: [String: [UUID: Set<String>]] = [:]
 
     public let rootDirectory: URL
     private let idGenerator: () -> String
@@ -640,7 +642,9 @@ public final class TeamInbox {
     /// acknowledges them under the worktree watermark lock. Any unchosen
     /// pending rows (including earlier unconsumed `.wake` rows or rows
     /// targeted to another runtime/agent) remain retained in
-    /// `pendingBeforeWatermarkIDs`.
+    /// `pendingBeforeWatermarkIDs`. Rows currently reserved by an active
+    /// native delivery pass are excluded so concurrent `userPromptSubmit`
+    /// claims and native delivery never duplicate a row.
     public func claimPendingMessages(
         teamID: String,
         worktree: String,
@@ -654,7 +658,11 @@ public final class TeamInbox {
                 recipientWorktree: worktree,
                 watermark: current
             )
-            let chosen = select(pending)
+            let reserved = reservedMessageIDs(teamID: teamID, worktree: worktree)
+            let available = reserved.isEmpty
+                ? pending
+                : pending.filter { !reserved.contains($0.id) }
+            let chosen = select(available)
             guard !chosen.isEmpty else { return [] }
             let changed = try acknowledgeMessagesUnlocked(
                 teamID: teamID,
@@ -665,6 +673,74 @@ public final class TeamInbox {
             )
             return changed ? chosen : []
         }
+    }
+
+    /// Re-verifies under the worktree watermark lock which of `messageIDs`
+    /// remain unacknowledged and unreserved, and marks those surviving IDs
+    /// in-flight until `releasePendingReservation` runs. This keeps
+    /// `TeamDeliveryPipeline` from duplicating rows that a simultaneous
+    /// `userPromptSubmit` hook already claimed (or vice versa) without
+    /// holding the file lock across async transport I/O.
+    func reservePendingMessages(
+        teamID: String,
+        worktree: String,
+        messageIDs: [String]
+    ) throws -> (token: UUID, survivingIDs: Set<String>) {
+        let token = UUID()
+        guard !messageIDs.isEmpty else { return (token, []) }
+        let key = deliveryReservationKey(teamID: teamID, worktree: worktree)
+        let surviving: Set<String> = try withWorktreeWatermarkLock(teamID: teamID, worktree: worktree) {
+            let allMessages = try messages(teamID: teamID)
+            let current = try worktreeWatermark(teamID: teamID, worktree: worktree)
+            let pendingIDs = Set(pendingMessages(
+                from: allMessages,
+                recipientWorktree: worktree,
+                watermark: current
+            ).map(\.id))
+            return Self.deliveryReservationsGuard.withLock {
+                var reserved: Set<String> = []
+                if let entries = Self.deliveryReservations[key] {
+                    for ids in entries.values { reserved.formUnion(ids) }
+                }
+                let matched = Set(messageIDs.filter { pendingIDs.contains($0) && !reserved.contains($0) })
+                if !matched.isEmpty {
+                    Self.deliveryReservations[key, default: [:]][token] = matched
+                }
+                return matched
+            }
+        }
+        return (token, surviving)
+    }
+
+    func releasePendingReservation(
+        teamID: String,
+        worktree: String,
+        token: UUID
+    ) {
+        let key = deliveryReservationKey(teamID: teamID, worktree: worktree)
+        Self.deliveryReservationsGuard.withLock {
+            guard var entries = Self.deliveryReservations[key] else { return }
+            entries.removeValue(forKey: token)
+            if entries.isEmpty {
+                Self.deliveryReservations.removeValue(forKey: key)
+            } else {
+                Self.deliveryReservations[key] = entries
+            }
+        }
+    }
+
+    private func reservedMessageIDs(teamID: String, worktree: String) -> Set<String> {
+        let key = deliveryReservationKey(teamID: teamID, worktree: worktree)
+        return Self.deliveryReservationsGuard.withLock {
+            guard let entries = Self.deliveryReservations[key] else { return [] }
+            var reserved: Set<String> = []
+            for ids in entries.values { reserved.formUnion(ids) }
+            return reserved
+        }
+    }
+
+    private func deliveryReservationKey(teamID: String, worktree: String) -> String {
+        watermarkURL(teamID: teamID, worktree: worktree).standardizedFileURL.path
     }
 
     /// Reads the log once and chooses the later known append-order anchor for

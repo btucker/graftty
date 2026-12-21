@@ -34,6 +34,10 @@ public final class AntigravityDeliveryService: Sendable {
     public func onMessageArrival(team: String, worktree: String) async {
         await pipeline.onMessageArrival(team: team, worktree: worktree)
     }
+
+    func cancelCoalesceIfImmediateWakePending(team: String, worktree: String) async {
+        await pipeline.cancelCoalesceIfImmediateWakePending(team: team, worktree: worktree)
+    }
 }
 
 /// Delivers through the `agy` process's local agent server, sending every

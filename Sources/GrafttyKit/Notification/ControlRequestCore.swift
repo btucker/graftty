@@ -158,13 +158,17 @@ public enum ControlRequestCore {
                 do { try platform.stateDidChange() }
                 catch { platform.state = before; throw error }
                 let updatedQueue = platform.state.worktree(forPath: path)?.queue
-                try? platform.teamEventDispatcher.dispatchWorktreeQueueTransition(
-                    worktreePath: path,
-                    before: previousQueue,
-                    after: updatedQueue,
-                    action: action,
-                    repos: platform.state.repos
-                )
+                let dispatcher = platform.teamEventDispatcher
+                let repos = platform.state.repos
+                await OffMainIO.run {
+                    try? dispatcher.dispatchWorktreeQueueTransition(
+                        worktreePath: path,
+                        before: previousQueue,
+                        after: updatedQueue,
+                        action: action,
+                        repos: repos
+                    )
+                }
                 return .worktreeQueue(updatedQueue)
             } catch { return .error(error.localizedDescription) }
         case .createWorktree(let request):

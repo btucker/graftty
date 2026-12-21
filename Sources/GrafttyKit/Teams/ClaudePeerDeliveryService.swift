@@ -32,6 +32,10 @@ public final class ClaudePeerDeliveryService: Sendable {
     public func onMessageArrival(team: String, worktree: String) async {
         await pipeline.onMessageArrival(team: team, worktree: worktree)
     }
+
+    func cancelCoalesceIfImmediateWakePending(team: String, worktree: String) async {
+        await pipeline.cancelCoalesceIfImmediateWakePending(team: team, worktree: worktree)
+    }
 }
 
 /// Delivers through a protocol-v1 Claude peer socket, one sender run per

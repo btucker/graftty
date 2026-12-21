@@ -977,12 +977,16 @@ public enum AgentControl {
             throw error
         }
         if let transition = AgentLifecycleTransition.classify(previous: previous, current: agent) {
-            try? platform.teamEventDispatcher.dispatchAgentLifecycle(
-                worktreePath: path,
-                agent: agent,
-                transition: transition,
-                repos: platform.state.repos
-            )
+            let dispatcher = platform.teamEventDispatcher
+            let repos = platform.state.repos
+            OffMainIO.enqueue {
+                try? dispatcher.dispatchAgentLifecycle(
+                    worktreePath: path,
+                    agent: agent,
+                    transition: transition,
+                    repos: repos
+                )
+            }
         }
     }
 

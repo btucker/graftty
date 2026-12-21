@@ -40,6 +40,10 @@ public final class CodexAppServerDeliveryService: Sendable {
     public func onMessageArrival(team: String, worktree: String) async {
         await pipeline.onMessageArrival(team: team, worktree: worktree)
     }
+
+    func cancelCoalesceIfImmediateWakePending(team: String, worktree: String) async {
+        await pipeline.cancelCoalesceIfImmediateWakePending(team: team, worktree: worktree)
+    }
 }
 
 /// Delivers through the owner pane's Codex app-server, sending every

@@ -380,12 +380,16 @@ struct TeamEventDispatcherTests {
         )
 
         // 1. Auto-track handoff writes direct wake auto_track_handoff to alice
-        // and fans quiet auto_track_failed to main + bob, excluding alice.
+        // and fans quiet auto_track_failed to main + bob, excluding alice,
+        // naming the affected worktree/branch (not upstream main) and bounding
+        // raw Git diagnostics.
+        let hugeGitOutput = "git merge exited with status 1.\nCONFLICT in file.swift\n"
+            + String(repeating: "very-long-git-output-line ", count: 120)
         let handoff = GitAutoTracking.Handoff(
             path: "/repo/.worktrees/alice",
-            branch: "alice",
+            branch: "main",
             stash: nil,
-            detail: "CONFLICT in file.swift",
+            detail: hugeGitOutput,
             repoPath: "/repo"
         )
         let directResult = try dispatcher.dispatchAutoTrackHandoff(handoff, repos: [repo])
@@ -393,11 +397,18 @@ struct TeamEventDispatcherTests {
         #expect(direct.kind == TeamChannelEvents.EventType.autoTrackHandoff)
         #expect(direct.to.worktree == "/repo/.worktrees/alice")
         #expect(!direct.isQuiet)
+        #expect(direct.body.contains(hugeGitOutput))
 
         let afterAutoTrack = try inbox.messages(teamID: TeamLookup.id(forRepoPath: "/repo"))
         let autoTrackFailedRows = afterAutoTrack.filter { $0.kind == TeamChannelEvents.WireType.autoTrackFailed }
         #expect(Set(autoTrackFailedRows.map(\.to.worktree)) == ["/repo", "/repo/.worktrees/bob"])
         #expect(autoTrackFailedRows.allSatisfy { $0.isQuiet })
+        for row in autoTrackFailedRows {
+            #expect(row.body.contains("alice (/repo/.worktrees/alice)"))
+            #expect(!row.body.contains("failed on main"))
+            #expect(!row.body.contains("\n"))
+            #expect(row.body.utf8.count < 320)
+        }
 
         // 2. Blocker transition routes with configured .wake override.
         let blocker = WorktreeBlocker(reason: "Waiting on CI", interval: 60, now: Date(timeIntervalSince1970: 100))

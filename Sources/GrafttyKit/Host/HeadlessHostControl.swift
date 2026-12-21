@@ -212,13 +212,18 @@ public extension HeadlessHostRuntime {
                 try candidate.applyMenuAction(action, path: path, repository: repo, entryID: entryID)
                 try candidate.save(to: configuration.stateDirectory)
                 state = candidate
-                try? controlPlatform.teamEventDispatcher.dispatchWorktreeQueueTransition(
-                    worktreePath: path,
-                    before: previousQueue,
-                    after: state.worktree(forPath: path)?.queue,
-                    action: action,
-                    repos: state.repos
-                )
+                let updatedQueue = state.worktree(forPath: path)?.queue
+                let dispatcher = controlPlatform.teamEventDispatcher
+                let repos = state.repos
+                await OffMainIO.run {
+                    try? dispatcher.dispatchWorktreeQueueTransition(
+                        worktreePath: path,
+                        before: previousQueue,
+                        after: updatedQueue,
+                        action: action,
+                        repos: repos
+                    )
+                }
             case .setWorktreePinned(let repo, let path, let isPinned, let rank):
                 guard SidebarHostNavigation.setWorktreePinned(isPinned, repositoryID: repo, worktreeID: path, rank: rank, in: &state) else {
                     return .error(code: "invalid-pin", message: "This worktree's pin state could not be changed.", forceAllowed: false, shortStatus: nil)

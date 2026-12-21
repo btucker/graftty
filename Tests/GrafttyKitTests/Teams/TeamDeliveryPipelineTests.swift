@@ -301,6 +301,115 @@ struct TeamDeliveryPipelineTests {
         #expect(try fixture.watermark()?.lastDeliveredToAnySessionID == peerForB.id)
     }
 
+    @Test("Partial acknowledgement drains both [quiet, wake] and [wake, quiet] batches without stranding trailing quiet rows.", .timeLimit(.minutes(1)))
+    func partialAckDrainsQuietWakeAndWakeQuietOrders() async throws {
+        // Order 1: [quiet, wake] where transport accepts 1 row per pass.
+        let quietFirst = try Fixture(behavior: { pending in
+            .acknowledged(Array(pending.prefix(1)).map(\.id), TeamDeliveryLogEntry(outcome: "sent"))
+        })
+        let q1 = try quietFirst.append(body: "quiet-prefix", fromSystem: true, deliveryMode: .quiet)
+        let w1 = try quietFirst.append(body: "wake-suffix", deliveryMode: .wake)
+        await quietFirst.pipeline.onMessageArrival(team: quietFirst.teamID, worktree: quietFirst.worktree)
+
+        let qfCalls = await quietFirst.transport.calls
+        #expect(qfCalls.map(\.pendingIDs) == [[q1.id, w1.id], [w1.id]])
+        #expect(try quietFirst.inbox.worktreePendingMessages(teamID: quietFirst.teamID, recipientWorktree: quietFirst.worktree).isEmpty)
+
+        // Order 2: [wake, quiet1, quiet2] where transport accepts 1 row per pass.
+        // Trailing quiet rows from the already-woken batch must not strand.
+        let wakeFirst = try Fixture(behavior: { pending in
+            .acknowledged(Array(pending.prefix(1)).map(\.id), TeamDeliveryLogEntry(outcome: "sent"))
+        })
+        let w2 = try wakeFirst.append(body: "wake-prefix", deliveryMode: .wake)
+        let q2a = try wakeFirst.append(body: "quiet-suffix-1", fromSystem: true, deliveryMode: .quiet)
+        let q2b = try wakeFirst.append(body: "quiet-suffix-2", fromSystem: true, deliveryMode: .quiet)
+        await wakeFirst.pipeline.onMessageArrival(team: wakeFirst.teamID, worktree: wakeFirst.worktree)
+
+        let wfCalls = await wakeFirst.transport.calls
+        #expect(wfCalls.map(\.pendingIDs) == [[w2.id, q2a.id, q2b.id], [q2a.id, q2b.id], [q2b.id]])
+        #expect(try wakeFirst.inbox.worktreePendingMessages(teamID: wakeFirst.teamID, recipientWorktree: wakeFirst.worktree).isEmpty)
+        #expect(try wakeFirst.watermark()?.lastDeliveredToAnySessionID == q2b.id)
+    }
+
+    @Test("Simultaneous userPromptSubmit quiet claim racing with native delivery neither drops rows nor duplicates delivery.", .timeLimit(.minutes(1)))
+    func simultaneousQuietClaimRaceNeverDropsOrDuplicates() async throws {
+        // Case 1: [quiet, wake] — transport holds Pass 1 open while it is delivering
+        // the offer. A simultaneous userPromptSubmit claim must not duplicate the
+        // in-flight quiet row; both rows deliver exactly once.
+        let inFlightRace = try Fixture(blockedCalls: 1, behavior: { pending in
+            .acknowledged(Array(pending.prefix(1)).map(\.id), TeamDeliveryLogEntry(outcome: "sent"))
+        })
+        let qInFlight = try inFlightRace.append(body: "quiet-in-flight", fromSystem: true, deliveryMode: .quiet)
+        let wInFlight = try inFlightRace.append(body: "wake-in-flight", deliveryMode: .wake)
+
+        async let delivery1: Void = inFlightRace.pipeline.onMessageArrival(
+            team: inFlightRace.teamID,
+            worktree: inFlightRace.worktree
+        )
+        await inFlightRace.transport.waitForCallCount(1)
+
+        let claimedDuringFlight = try inFlightRace.inbox.claimPendingMessages(
+            teamID: inFlightRace.teamID,
+            worktree: inFlightRace.worktree
+        ) { pending in pending.filter(\.isQuiet) }
+        #expect(claimedDuringFlight.isEmpty)
+
+        await inFlightRace.transport.release()
+        await delivery1
+
+        let calls1 = await inFlightRace.transport.calls
+        #expect(calls1.map(\.pendingIDs) == [[qInFlight.id, wInFlight.id], [wInFlight.id]])
+        #expect(try inFlightRace.inbox.worktreePendingMessages(teamID: inFlightRace.teamID, recipientWorktree: inFlightRace.worktree).isEmpty)
+
+        // Case 2: [wake, quiet] — userPromptSubmit claims quiet BEFORE native delivery
+        // reserves its offer. Native delivery then delivers only the wake row once.
+        let preReserveRace = try Fixture(behavior: { pending in
+            .acknowledged(pending.map(\.id), TeamDeliveryLogEntry(outcome: "sent"))
+        })
+        let wBefore = try preReserveRace.append(body: "wake-before", deliveryMode: .wake)
+        let qBefore = try preReserveRace.append(body: "quiet-before", fromSystem: true, deliveryMode: .quiet)
+
+        let claimedBefore = try preReserveRace.inbox.claimPendingMessages(
+            teamID: preReserveRace.teamID,
+            worktree: preReserveRace.worktree
+        ) { pending in pending.filter(\.isQuiet) }
+        #expect(claimedBefore.map(\.id) == [qBefore.id])
+
+        await preReserveRace.pipeline.onMessageArrival(
+            team: preReserveRace.teamID,
+            worktree: preReserveRace.worktree
+        )
+
+        let calls2 = await preReserveRace.transport.calls
+        #expect(calls2.map(\.pendingIDs) == [[wBefore.id]])
+        #expect(try preReserveRace.inbox.worktreePendingMessages(teamID: preReserveRace.teamID, recipientWorktree: preReserveRace.worktree).isEmpty)
+    }
+
+    @Test("If the wake row is acknowledged before reservation leaves only quiet rows, the pipeline skips transport delivery and leaves quiet rows pending.")
+    func wakeAcknowledgedBeforeReservationDoesNotDeliverQuietOnlySuffix() async throws {
+        let inboxBox = MutableBox<TeamInbox?>(nil)
+        let wakeIDBox = MutableBox<String?>(nil)
+        let fixture = try Fixture(
+            wake: { path in
+                if let inbox = inboxBox.value, let wakeID = wakeIDBox.value {
+                    _ = try? inbox.acknowledgeMessages(teamID: "/repo", worktree: path, messageIDs: [wakeID])
+                }
+                return true
+            },
+            systemEventCoalesceDelay: .zero
+        )
+        inboxBox.value = fixture.inbox
+        let wake = try fixture.append(body: "wake-claimed-concurrently", deliveryMode: .wake)
+        let quiet = try fixture.append(body: "quiet-only-after-claim", fromSystem: true, deliveryMode: .quiet)
+        wakeIDBox.value = wake.id
+
+        await fixture.pipeline.onMessageArrival(team: fixture.teamID, worktree: fixture.worktree)
+
+        #expect(await fixture.transport.calls.isEmpty)
+        let remaining = try fixture.inbox.worktreePendingMessages(teamID: fixture.teamID, recipientWorktree: fixture.worktree)
+        #expect(remaining.map(\.id) == [quiet.id])
+    }
+
     private struct Fixture {
         let teamID = "/repo"
         let worktree = "/repo/feature"

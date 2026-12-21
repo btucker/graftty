@@ -27,7 +27,15 @@ struct LifecycleEventRoutingTests {
         var agentPromptDirectory: URL { root }
         var defaultAgentProvider: TeamHookRuntime? = .codex
         var saveStateNowError: (any Error)?
-        var preferences: TeamEventRoutingPreferences
+        let preferences: TeamEventRoutingPreferences
+        let dispatchMainThreadChecks = ThreadCheckRecorder()
+
+        final class ThreadCheckRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var mainThreadFlags: [Bool] = []
+            func record(_ isMain: Bool) { lock.withLock { mainThreadFlags.append(isMain) } }
+            var values: [Bool] { lock.withLock { mainThreadFlags } }
+        }
 
         init(preferences: TeamEventRoutingPreferences = TeamEventRoutingPreferences()) throws {
             self.preferences = preferences
@@ -36,10 +44,13 @@ struct LifecycleEventRoutingTests {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             teamInbox = TeamInbox(rootDirectory: root.appendingPathComponent("inbox"))
             teamPresence = TeamPresenceStorage(rootDirectory: root.appendingPathComponent("teams"))
-            var box: StubPlatform?
+            let recorder = dispatchMainThreadChecks
             teamEventDispatcher = TeamEventDispatcher(
                 inbox: teamInbox,
-                preferencesProvider: { box?.preferences ?? preferences },
+                preferencesProvider: {
+                    recorder.record(Thread.isMainThread)
+                    return preferences
+                },
                 templateProvider: { "" }
             )
             var main = WorktreeEntry(path: "/repo", branch: "main", state: .running)
@@ -55,7 +66,6 @@ struct LifecycleEventRoutingTests {
             state = AppState(repos: [
                 RepoEntry(path: "/repo", displayName: "repo", worktrees: [main, alice]),
             ])
-            box = self
         }
 
         deinit { try? FileManager.default.removeItem(at: root) }
@@ -218,9 +228,10 @@ struct LifecycleEventRoutingTests {
         #expect(messages[0].body.contains("blocked"))
         #expect(messages[1].body.contains("check_failed"))
         #expect(messages[2].body.contains("unblocked"))
+        #expect(platform.dispatchMainThreadChecks.values == [false, false, false])
     }
 
-    @Test("AgentControl.save dispatches agent_lifecycle on completed/exited/failed transitions only after saveStateNow succeeds.")
+    @Test("AgentControl.save dispatches agent_lifecycle off the main actor only after saveStateNow succeeds.")
     func agentControlSaveDispatchesLifecycleAfterPersistence() async throws {
         var prefs = TeamEventRoutingPreferences()
         prefs.agentLifecycle = [.root]
@@ -242,9 +253,11 @@ struct LifecycleEventRoutingTests {
             reason: "rolled back",
             platform: platform
         )
+        await OffMainIO.drain()
         #expect(try platform.teamInbox.messages(teamID: "/repo").isEmpty)
+        #expect(platform.dispatchMainThreadChecks.values.isEmpty)
 
-        // Succeeding persistence emits exited.
+        // Succeeding persistence emits exited off the main actor.
         platform.saveStateNowError = nil
         try AgentControl.sessionEnded(
             path: "/repo/.worktrees/alice",
@@ -252,6 +265,7 @@ struct LifecycleEventRoutingTests {
             reason: "Process exited unexpectedly",
             platform: platform
         )
+        await OffMainIO.drain()
         let events = try platform.teamInbox.messages(teamID: "/repo")
             .filter { $0.kind == TeamChannelEvents.WireType.agentLifecycle }
         #expect(events.count == 1)
@@ -259,5 +273,121 @@ struct LifecycleEventRoutingTests {
         #expect(events[0].isQuiet)
         #expect(events[0].body.contains("Worker"))
         #expect(events[0].body.contains("exited"))
+        #expect(platform.dispatchMainThreadChecks.values == [false])
+    }
+
+    @Test("Simultaneous UserPromptSubmit hook and Claude peer delivery on [wake, quiet] neither drops nor duplicates rows.", .timeLimit(.minutes(1)))
+    func userPromptSubmitRaceWithClaudeDeliveryNeitherDropsNorDuplicates() async throws {
+        let platform = try StubPlatform()
+        let recipient = TeamInboxEndpoint(member: "main", worktree: "/repo", runtime: nil)
+        let wake = try platform.teamInbox.appendMessage(
+            teamID: "/repo",
+            teamName: "repo",
+            repoPath: "/repo",
+            from: TeamInboxEndpoint(member: "alice", worktree: "/repo/.worktrees/alice", runtime: nil),
+            to: recipient,
+            priority: .normal,
+            body: "peer wake payload"
+        )
+        let quiet = try platform.teamInbox.appendMessage(
+            teamID: "/repo",
+            teamName: "repo",
+            repoPath: "/repo",
+            from: .system(repoPath: "/repo"),
+            to: recipient,
+            priority: .normal,
+            kind: TeamChannelEvents.WireType.worktreeBlockerChanged,
+            body: "quiet blocker update",
+            deliveryMode: .quiet
+        )
+
+        let agentID = TeamAgentIdentity(runtime: .claude, nativeSessionID: "session-1").rawValue
+        let presence = TeamPresenceRecord(
+            teamID: "/repo",
+            worktree: "/repo",
+            runtime: .claude,
+            paneSessionName: "graftty-main",
+            pid: 101,
+            processStartTimeMicroseconds: 1_001,
+            registeredAt: Date(timeIntervalSince1970: 10),
+            runtimeSessionID: "session-1",
+            agentID: agentID,
+            transport: .claude(socketPath: "/tmp/cc.sock", protocolVersion: 1)
+        )
+        try platform.teamPresence.write(presence)
+
+        let client = BlockingClaudeClient()
+        let claudeService = ClaudePeerDeliveryService(
+            inbox: platform.teamInbox,
+            presenceRecords: { [presence] },
+            agentReachability: { _ in true },
+            client: client,
+            eventLog: nil,
+            systemEventCoalesceDelay: .zero
+        )
+
+        // Start native delivery; it holds frame 1 (wake) open while in flight.
+        async let nativeDelivery: Void = claudeService.onMessageArrival(team: "/repo", worktree: "/repo")
+        await client.waitForFirstSend()
+
+        // UserPromptSubmit fires while native delivery is mid-flight.
+        let hookResponse = await ControlRequestCore.handleRequest(
+            .teamHook(
+                callerWorktree: "/repo",
+                callerAgentID: agentID,
+                runtime: .claude,
+                event: .userPromptSubmit,
+                sessionID: "session-1",
+                paneSessionName: "graftty-main"
+            ),
+            platform: platform
+        )
+        await client.releaseFirstSend()
+        await nativeDelivery
+
+        let hookBody: String
+        if case .teamHookOutput(let json) = hookResponse { hookBody = json } else { hookBody = "" }
+        let sentBodies = await client.bodies
+        let wakeDeliveries = sentBodies.filter { $0.contains("peer wake payload") }.count
+        let quietDeliveries = sentBodies.filter { $0.contains("quiet blocker update") }.count
+            + (hookBody.contains("quiet blocker update") ? 1 : 0)
+
+        #expect(wakeDeliveries == 1)
+        #expect(quietDeliveries == 1)
+        #expect(try platform.teamInbox.worktreePendingMessages(teamID: "/repo", recipientWorktree: "/repo").isEmpty)
+        let watermark = try platform.teamInbox.worktreeWatermark(teamID: "/repo", worktree: "/repo")
+        #expect(watermark?.lastDeliveredToAnySessionID == quiet.id || watermark?.lastDeliveredToAnySessionID == wake.id)
+    }
+
+    private actor BlockingClaudeClient: ClaudePeerClienting {
+        private(set) var bodies: [String] = []
+        private var firstStarted = false
+        private var startWaiter: CheckedContinuation<Void, Never>?
+        private var releaseWaiter: CheckedContinuation<Void, Never>?
+        private var released = false
+
+        func send(body: String, socketPath: String, replySocketPath: String?, senderName: String?) async throws -> UUID {
+            bodies.append(body)
+            if bodies.count == 1 {
+                firstStarted = true
+                startWaiter?.resume()
+                startWaiter = nil
+                if !released {
+                    await withCheckedContinuation { releaseWaiter = $0 }
+                }
+            }
+            return UUID()
+        }
+
+        func waitForFirstSend() async {
+            guard !firstStarted else { return }
+            await withCheckedContinuation { startWaiter = $0 }
+        }
+
+        func releaseFirstSend() {
+            released = true
+            releaseWaiter?.resume()
+            releaseWaiter = nil
+        }
     }
 }

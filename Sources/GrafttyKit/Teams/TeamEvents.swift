@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 
 /// Wire-shape envelope for events written to the team inbox. Kept around
 /// after the channel-router teardown because the inbox dispatcher and
@@ -168,14 +169,77 @@ public enum TeamChannelEvents {
 
     // MARK: - Opt-in lifecycle events (TEAM-1.15)
 
-    public static func autoTrackFailed(_ handoff: GitAutoTracking.Handoff) -> ChannelServerMessage {
+    /// Collapses raw multi-line Git output into a sanitized single-line
+    /// diagnostic summary bounded to `maxBytes` UTF-8 bytes so broadcast
+    /// lifecycle notifications never fan unbounded raw Git output to every
+    /// team recipient.
+    public static func boundedDiagnosticSummary(_ raw: String, maxBytes: Int = 200) -> String {
+        guard maxBytes > 0, !raw.isEmpty else { return "" }
+        var cleaned = String.UnicodeScalarView()
+        cleaned.reserveCapacity(min(raw.unicodeScalars.count, maxBytes))
+        var iterator = raw.unicodeScalars.makeIterator()
+        var lastWasSpace = true
+        while let scalar = iterator.next() {
+            if scalar.value == 0x1B {
+                // Skip ANSI CSI escape sequences (ESC [ ... final byte 0x40...0x7E).
+                if let next = iterator.next() {
+                    if next.value == 0x5B {
+                        while let csi = iterator.next() {
+                            if (0x40...0x7E).contains(csi.value) { break }
+                        }
+                    }
+                }
+                continue
+            }
+            if scalar == "\n" || scalar == "\r" || scalar == "\t" || scalar == " " {
+                if !lastWasSpace {
+                    cleaned.append(" ")
+                    lastWasSpace = true
+                }
+                continue
+            }
+            if scalar.value < 0x20 || scalar.value == 0x7F {
+                continue
+            }
+            cleaned.append(scalar)
+            lastWasSpace = false
+        }
+        var summary = String(cleaned)
+        while summary.hasSuffix(" ") { summary.removeLast() }
+        guard summary.utf8.count > maxBytes else { return summary }
+        let ellipsis = "…"
+        let ellipsisBytes = ellipsis.utf8.count
+        guard maxBytes > ellipsisBytes else {
+            return AgentTextPreview.prefix(summary, bytes: maxBytes)
+        }
+        var prefix = AgentTextPreview.prefix(summary, bytes: maxBytes - ellipsisBytes)
+        while prefix.hasSuffix(" ") { prefix.removeLast() }
+        return prefix + ellipsis
+    }
+
+    public static func autoTrackFailed(
+        _ handoff: GitAutoTracking.Handoff,
+        worktreeBranch: String? = nil,
+        worktreeName: String? = nil
+    ) -> ChannelServerMessage {
         let mode = handoff.isMerge ? "merge" : "pull"
+        // For merge handoffs, `handoff.branch` names the upstream default
+        // branch being merged in — never substitute it for the affected
+        // worktree's branch.
+        let affectedBranch = worktreeBranch.flatMap { $0.isEmpty ? nil : $0 }
+            ?? (handoff.isMerge ? nil : handoff.branch)
+        let affectedName = worktreeName.flatMap { $0.isEmpty ? nil : $0 }
+            ?? affectedBranch.map(WorktreeNameSanitizer.sanitize)
+            ?? URL(fileURLWithPath: handoff.path).lastPathComponent
+        let boundedDetail = boundedDiagnosticSummary(handoff.detail)
         var attrs: [String: String] = [
             "worktree": handoff.path,
-            "branch": handoff.branch,
+            "worktree_name": affectedName,
+            "upstream_branch": handoff.branch,
             "mode": mode,
-            "detail": handoff.detail,
+            "detail": boundedDetail,
         ]
+        if let affectedBranch { attrs["branch"] = affectedBranch }
         if let commit = handoff.stashCommit { attrs["stash"] = commit }
         return .event(
             type: WireType.autoTrackFailed,

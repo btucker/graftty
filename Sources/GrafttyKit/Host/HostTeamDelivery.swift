@@ -15,6 +15,83 @@ private final class HostPresenceSnapshot: @unchecked Sendable {
     func current() -> [TeamPresenceRecord] { lock.withLock { records } }
 }
 
+protocol HostTeamDeliveryService: Sendable {
+    func onMessageArrival(team: String, worktree: String) async
+    func cancelCoalesceIfImmediateWakePending(team: String, worktree: String) async
+}
+
+extension CodexAppServerDeliveryService: HostTeamDeliveryService {}
+extension ClaudePeerDeliveryService: HostTeamDeliveryService {}
+extension AntigravityDeliveryService: HostTeamDeliveryService {}
+
+struct HostTeamDeliveryTarget: Hashable, Sendable {
+    let team: String
+    let worktree: String
+}
+
+/// Dispatches native delivery passes independently per worktree without
+/// blocking the headless polling loop or serializing other worktrees behind
+/// a slow delivery or 2-second system-event coalesce wait. Within a single
+/// worktree, services still run sequentially so untargeted head rows cannot
+/// race across providers, and subsequent poll ticks nudge any in-flight
+/// coalesce wait when an immediate wake arrives.
+actor HostTeamDeliveryDispatcher {
+    private let deliveries: [any HostTeamDeliveryService]
+    private var inFlight: [HostTeamDeliveryTarget: (id: UUID, task: Task<Void, Never>)] = [:]
+
+    init(deliveries: [any HostTeamDeliveryService]) {
+        self.deliveries = deliveries
+    }
+
+    func dispatch(targets: [HostTeamDeliveryTarget]) {
+        for target in targets {
+            if inFlight[target] != nil {
+                let deliveries = self.deliveries
+                Task.detached(priority: .utility) {
+                    for delivery in deliveries {
+                        await delivery.cancelCoalesceIfImmediateWakePending(
+                            team: target.team,
+                            worktree: target.worktree
+                        )
+                    }
+                }
+                continue
+            }
+            let runID = UUID()
+            let deliveries = self.deliveries
+            let task = Task.detached(priority: .utility) { [weak self] in
+                for delivery in deliveries {
+                    guard !Task.isCancelled else { break }
+                    await delivery.onMessageArrival(team: target.team, worktree: target.worktree)
+                }
+                await self?.finish(target: target, id: runID)
+            }
+            inFlight[target] = (runID, task)
+        }
+    }
+
+    private func finish(target: HostTeamDeliveryTarget, id: UUID) {
+        if inFlight[target]?.id == id {
+            inFlight.removeValue(forKey: target)
+        }
+    }
+
+    func cancelAll() {
+        let tasks = inFlight.values.map(\.task)
+        inFlight.removeAll()
+        for task in tasks {
+            task.cancel()
+        }
+    }
+
+    func waitForInFlight() async {
+        let tasks = inFlight.values.map(\.task)
+        for task in tasks {
+            await task.value
+        }
+    }
+}
+
 public extension HeadlessHostRuntime {
     /// Retries pending native messages after provider registration and host
     /// restart. The existing services own ordering, watermarks, and retries.
@@ -43,6 +120,9 @@ public extension HeadlessHostRuntime {
             presenceRecords: { presenceSnapshot.current() },
             agentReachability: { TeamAgentReachability.isReachableForNativeDelivery($0, liveness: liveness) },
             readToken: { binder.readToken($0) }, eventLog: nil)
+        let worktreeDeliveryDispatcher = HostTeamDeliveryDispatcher(
+            deliveries: [codex, claude, antigravity]
+        )
         let antigravityAttention = AntigravityAttentionMonitor(
             readToken: { binder.readToken($0) },
             onEvent: { [weak self] event in
@@ -57,6 +137,7 @@ public extension HeadlessHostRuntime {
         deliveryTask = Task { [weak self] in
             defer {
                 Task {
+                    await worktreeDeliveryDispatcher.cancelAll()
                     await bridge.close()
                     await antigravityAttention.stopAll()
                 }
@@ -68,8 +149,14 @@ public extension HeadlessHostRuntime {
                 let topLevel = records.filter { $0.isSubagent != true }
                 await antigravityAttention.reconcile(records: topLevel)
                 let repos = self.state.repos
-                for due in askPendingTracker.poll(repos: repos) {
-                    try? self.controlPlatform.teamEventDispatcher.dispatchWorktreeAskPending(due, repos: repos)
+                let dueAsks = askPendingTracker.poll(repos: repos)
+                if !dueAsks.isEmpty {
+                    let dispatcher = self.controlPlatform.teamEventDispatcher
+                    await OffMainIO.run {
+                        for due in dueAsks {
+                            try? dispatcher.dispatchWorktreeAskPending(due, repos: repos)
+                        }
+                    }
                 }
                 await WorktreeCheck.deliverDue(on: self.controlPlatform, records: topLevel)
                 let needsSessions = !topLevel.isEmpty || self.hasActiveManagedAgents()
@@ -85,13 +172,11 @@ public extension HeadlessHostRuntime {
                     liveSessions: names,
                     presenceRecords: records
                 )
-                let targets = Dictionary(grouping: topLevel, by: \.worktree)
-                for (path, records) in targets {
-                    guard let team = records.first?.teamID else { continue }
-                    await codex.onMessageArrival(team: team, worktree: path)
-                    await claude.onMessageArrival(team: team, worktree: path)
-                    await antigravity.onMessageArrival(team: team, worktree: path)
+                let targets = Dictionary(grouping: topLevel, by: \.worktree).compactMap { path, records -> HostTeamDeliveryTarget? in
+                    guard let team = records.first?.teamID else { return nil }
+                    return HostTeamDeliveryTarget(team: team, worktree: path)
                 }
+                await worktreeDeliveryDispatcher.dispatch(targets: targets)
                 try? await Task.sleep(for: .seconds(1))
             }
         }

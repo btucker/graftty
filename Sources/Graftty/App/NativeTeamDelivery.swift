@@ -143,8 +143,14 @@ final class NativeTeamDelivery {
         let reconcile: @MainActor () async -> Void = {
             await reconcileAntigravityAttention()
             let repos = binding.wrappedValue.repos
-            for due in askPendingTracker.poll(repos: repos) {
-                try? services.teamEventDispatcher.dispatchWorktreeAskPending(due, repos: repos)
+            let dueAsks = askPendingTracker.poll(repos: repos)
+            if !dueAsks.isEmpty {
+                let dispatcher = services.teamEventDispatcher
+                await OffMainIO.run {
+                    for due in dueAsks {
+                        try? dispatcher.dispatchWorktreeAskPending(due, repos: repos)
+                    }
+                }
             }
             await WorktreeCheck.deliverDue(on: lifecycleRouter, records: presenceIndex.allRecords())
             await AgentControl.reconcileOutbox(platform: lifecycleRouter)

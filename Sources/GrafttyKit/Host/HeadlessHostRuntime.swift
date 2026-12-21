@@ -48,7 +48,11 @@ public final class HeadlessHostRuntime {
     /// Provider hook busy/idle state per pane session, fed by the shared
     /// control core. The headless host does not poll `claude agents`.
     let agentLiveness = ClaudeSessionRegistry()
-    lazy var controlPlatform = HeadlessControlPlatform(runtime: self)
+    private let teamEventRoutingPreferencesProvider: @Sendable () -> TeamEventRoutingPreferences
+    lazy var controlPlatform = HeadlessControlPlatform(
+        runtime: self,
+        preferencesProvider: teamEventRoutingPreferencesProvider
+    )
     var deliveryTask: Task<Void, Never>?
     package var remoteTeamMembers: (@MainActor @Sendable () async -> [TeamListMember])?
     public var remoteTeamSender: (@MainActor @Sendable (TeamSendRequest) async -> ResponseMessage)?
@@ -73,8 +77,13 @@ public final class HeadlessHostRuntime {
                 initialState: AppState? = nil, portScanner: PortScanner? = nil,
                 agentSetup: HostAgentSetup? = nil, devContainers: DevContainerPreparer? = nil,
                 gitExecutor: CLIExecutor? = nil,
+                teamEventRoutingPreferencesProvider: (@Sendable () -> TeamEventRoutingPreferences)? = nil,
                 monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) throws {
         self.gitExecutor = gitExecutor
+        let stateDirectory = configuration.stateDirectory
+        self.teamEventRoutingPreferencesProvider = teamEventRoutingPreferencesProvider ?? {
+            HostConfiguration.loadTeamEventRoutingPreferences(stateDirectory: stateDirectory)
+        }
         self.commitStatsCache = GitCommitStatsCache(monotonicNow: monotonicNow)
         placements = try HostPlacementLedger(fileURL: configuration.stateDirectory.appendingPathComponent("placements.json"))
         skillTransfers = RemoteSkillTransferReceiver(directory: configuration.stateDirectory.appendingPathComponent("agent-skills"))
