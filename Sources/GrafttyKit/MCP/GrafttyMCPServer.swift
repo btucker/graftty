@@ -1073,6 +1073,31 @@ public struct GrafttyMCPServer: Sendable {
         openWorldHint: false
     )
 
+    private static let attentionSchema = schema(
+        properties: [
+            "kind": prop("string", "Ask for input or post a notice for review.", enumValues: ["ask", "notice"]),
+            "question": prop("string", "Required for an ask. Put choices in options so the user can select them."),
+            "background": prop("string", "Context needed to answer the question."),
+            "options": .object([
+                "type": .string("array"),
+                "description": .string("Include for decisions, even yes/no. Leave out for open-ended questions. Users can always type a reply."),
+                "minItems": .int(AttentionRecap.optionCount.lowerBound),
+                "maxItems": .int(AttentionRecap.optionCount.upperBound),
+                "items": schema(properties: [
+                    "label": prop("string", "Distinct answer up to \(AttentionRecap.maxOptionLabelLength) characters. Cannot start with ! or /."),
+                    "cost": prop("string", "Brief tradeoff up to \(AttentionRecap.maxOptionCostLength) characters."),
+                    "suggested": prop("boolean", "Mark at most one recommendation."),
+                ], required: ["label"]),
+            ]),
+            "files": .object(["type": .string("array"), "items": prop("string", "Repository path relevant to the question.")]),
+            "illustration": schema(properties: [
+                "svg": prop("string", "96x64 Graftty drawing illustrating the decision."),
+                "description": prop("string", "Text alternative for the drawing."),
+            ], required: ["svg", "description"]),
+            "message": prop("string", "For a notice, provide only kind and message."),
+        ], required: ["kind"]
+    )
+
     public static let tools: [Tool] = [
         Tool(
             name: "worktree_list",
@@ -1166,7 +1191,7 @@ public struct GrafttyMCPServer: Sendable {
                     "decisions": .object(["type": .string("array"), "items": .object(["type": .string("string")]), "description": .string("Durable decisions for this worktree.")]),
                     "historyEntry": prop("object", "Milestone entry with headline and optional detail."),
                     "revisions": .object(["type": .string("array"), "items": .object(["type": .string("object")]), "description": .string("Reported revisions.")]),
-                    "attention": prop("object", "Explicit Attention ask, notice, or illustration."),
+                    "attention": attentionSchema,
                     "unchanged": prop("boolean", "Set true by itself when nothing in context changed."),
                     "emoji": prop("string", "Single task emoji. Keep U+FE0F for symbols that default to text."),
                     "emojiAlternatives": .object(["type": .string("array"), "items": .object(["type": .string("string")]), "description": .string("With emoji, up to three distinct alternatives. Keep U+FE0F for symbols that default to text.")]),

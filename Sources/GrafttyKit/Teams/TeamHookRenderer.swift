@@ -83,7 +83,9 @@ public enum TeamHookRenderer {
             + (messages.isEmpty ? "" : "\n\nQuiet team inbox updates queued since your last turn:\n\n" + format(messages: messages)))
     }
 
-    static let recapGuidance = reportingPolicy + " For updates load the `graftty` skill and send changed groups only with `graftty context update --stdin`. On first use send purpose, now, and emoji; send an `icon` once the purpose is clear or when a redraw is requested. Write `now.summary` in one plain sentence and keep `historyEntry` headlines short. Use attention.kind ask for input and include `background` needed to answer. For clear choices, give `options` with a few words of cost each and your suggested pick. Use notice for a reviewable result; routine progress updates Context only. Do not mention the report unless it fails. Do not acknowledge routine team notifications."
+    static let recapGuidance = reportingPolicy + " For updates load the `graftty` skill and send changed groups only with `graftty context update --stdin`. On first use send purpose, now, and emoji; send an `icon` once the purpose is clear or when a redraw is requested. Write `now.summary` in one plain sentence and keep `historyEntry` headlines short."
+        + #" Use attention.kind ask with `background`. For decisions, including yes/no, put 2–4 choices in `attention.options` like `[{"label":"Run tests","cost":"5 min","suggested":true},{"label":"Skip"}]`. Omit `options` only for open-ended questions. Users can always type a reply."#
+        + " Use notice for a reviewable result; routine progress updates Context only. Do not mention the report unless it fails. Do not acknowledge routine team notifications."
 
     /// Only a missing report reaches this fallback. `stop_hook_active` lets
     /// the correction turn finish even if the report command fails again.

@@ -101,11 +101,18 @@ Omitted groups stay unchanged. A supplied group replaces that whole group.
 ## Explicit attention
 
 An ask requires an answer. Send it only when input is needed. Include enough
-background for someone who has forgotten the worktree to answer. When there
-are clear choices, give 2 to 4 options with a short label, a few words of cost
-when useful, and `suggested: true` on your pick. Labels must not start with
-`!` or `/`. When the question is about specific files, list them in `files`:
-up to four repository paths of at most 200 characters each.
+background for someone who has forgotten the worktree to answer.
+
+For decisions, including yes/no questions and confirmations, put 2 to 4
+choices in `attention.options`. Choices written only in the question or
+background leave the user with just a text field. Give each choice a distinct
+`label` (up to 40 characters), a few words of cost when useful (up to 80
+characters), and mark your pick with `"suggested":true`. Labels must not
+start with `!` or `/`. Omit options only for open-ended questions, such as
+asking for a name or an error message.
+
+When the question is about specific files, list them in `files` (up to four
+repository paths of at most 200 characters each).
 
 ```json
 {"attention":{"kind":"ask","question":"Ship now or wait for CI?","background":"The regression test passed; the suite is running.","options":[{"label":"Wait","cost":"About 15 minutes","suggested":true},{"label":"Ship now","cost":"Full-suite result unknown"}],"files":["Sources/App/Parser.swift"]}}
