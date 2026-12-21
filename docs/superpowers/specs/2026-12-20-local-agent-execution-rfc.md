@@ -4,19 +4,168 @@ Draft for discussion · December 20, 2026
 
 ## Decision requested
 
-Keep agent sessions and their working copies on the local host. Let each agent
-submit a build or test as an asynchronous job. Run it locally if the host can
-stay responsive. Otherwise, send the same inputs to an approved runner and
-deliver the result to the requesting session.
+Start with one command that runs a build or test on a prepared runner using
+the caller's current files. Leave the agent, its login, and its working copy
+in place. A second agent can send its tests elsewhere while the first agent
+uses the local machine.
 
-The goal is to increase the number of agents that can make progress on one Mac
-while someone uses it. A faster build helps only if the Mac stays usable and
-other agents can still work.
+The goal is to let more agents make progress on one Mac while someone uses it.
+First prove that repeating a remote test after a local edit is as convenient
+as repeating it locally. Then add background execution and local overflow as
+separate steps. The commands below are proposals.
 
-Start with local execution and already paired runners. Defer automatic purchase
-of compute, session migration, and support for long-running services.
+## First release: run the current worktree remotely
 
-## Five agents ask to build at once
+```sh
+graftty remote run -- pnpm test:e2e
+```
+
+With one approved destination for the project, that is the entire workflow.
+With several, pick a host by the exact name or device ID from the existing
+`graftty remote hosts` command.
+
+```sh
+graftty remote hosts
+graftty remote run --host linux-2 -- pnpm test:e2e
+graftty remote run --host linux-2 -- pnpm test:e2e -g 'checkout flow'
+```
+
+The second run reuses the remote checkout and its dependency cache. There
+is no separate checkout, sync, or cleanup command for the caller.
+
+### Proposed help
+
+```text
+OVERVIEW: Sync the current worktree and run a command on a paired host.
+
+USAGE: graftty remote run [--host <name-or-id>] [--dry-run] -- <command> [<arg> ...]
+
+OPTIONS:
+  --host <name-or-id>   Choose a paired host. Omit for a single approved destination.
+  --dry-run             Show the destination and file changes without copying or running.
+  -h, --help            Show help information.
+```
+
+Keep `--host` consistent with `remote placement create` and `remote skills sync`.
+[`worktree add --remote`](../../cli.md) creates a worktree using the destination's
+Git state. Here the source is always the caller's tracked worktree. Reuse the
+existing origin matching rules to find the registered destination project.
+If the match is ambiguous, require the user to resolve it before copying.
+
+Resolve the destination before any transfer. Pin the paired device identity
+for the run. Check the user's grants for the project, command, and destination
+every time. Pairing alone grants no permission to copy code or run commands.
+Keep [remote approvals](../../cli.md#remember-remote-approvals-on-mac) for
+file copies and worktree launches separate from approval to execute code.
+
+| Invocation | Behavior |
+| --- | --- |
+| First use without an approved host | Point to `graftty remote hosts` and ask for `--host` to request approval. |
+| One approved host | Use it. If disconnected, suggest `graftty remote reconnect <name-or-id>`. |
+| Several approved hosts | Require `--host`, even if only one happens to be online. |
+| Explicit `--host` | Use that host or fail. Never switch hosts or run locally. |
+
+If the choice is ambiguous, list the candidates without echoing command
+arguments that might contain sensitive data.
+
+```text
+Two approved hosts for this project: linux-1, linux-2.
+Choose one by placing --host linux-2 before the -- separator.
+```
+
+### What crosses the connection
+
+1. Resolve the worktree from the caller's directory. Capture its exact `HEAD`
+   and the path relative to the worktree root. A call from `apps/web` runs in
+   `apps/web` on the runner. No branch name or remote path is required.
+2. Lock a dedicated checkout for this worktree and host. If it is in use,
+   report the busy host and stop. Never sync over a running command or a
+   checkout someone edits by hand.
+3. Check out the base commit, including approved unpushed history if needed.
+   Apply an incremental, one-way sync of the working files. Include deletions
+   and approved new files. Keep the runner's Git metadata and dependency caches
+   intact. Verify the inputs before starting. Release the lock on setup failure.
+4. Run the command with the runner's prepared environment. Keep the caller's
+   shell environment and credentials local. Release the lock after the process
+   stops. Show the remote directory so the caller can retrieve a file with
+   [`graftty host cp`](../../cli.md#copy-a-file-between-hosts) before the
+   next sync replaces it.
+
+Use `rsync` where the connection supports it. A paired Graftty connection
+can lack shell access over SSH. The implementation must declare its transport
+requirements up front and fail before transfer if the host lacks them.
+`--dry-run` reports the resolved host, base, relative directory, included
+changes, deletions, and missing prerequisites without modifying the runner.
+
+### What the shell sees
+
+Require `--` and a command. If either is missing, show the usage line
+before connecting. Pass the remaining arguments unchanged. That includes the
+child's `--help`, `--json`, and any further `--`. A local pipe stays local.
+To evaluate a pipeline on the runner, request a shell explicitly.
+
+```sh
+graftty remote run -- pnpm exec playwright test --reporter=json > report.json
+graftty remote run -- sh -c 'pnpm build && pnpm test:e2e'
+```
+
+Wait by default. Stream the child's stdout and stderr separately. Keep
+Graftty progress on stderr and suppress routine progress when stderr is
+redirected. Return the child's exit status. On a Graftty error, exit nonzero
+and prefix the diagnostic with `graftty remote run:`. The first release supports
+noninteractive commands with closed stdin and no terminal allocation.
+
+Ctrl-C requests cancellation of the remote process group. A lost connection
+can leave the command running. Distinguish a setup failure from an unknown
+outcome in the diagnostic. In the latter case, show the host and checkout,
+keep the checkout locked while the process runs, and never retry automatically.
+
+## Next step: let the agent go idle
+
+Add `--async` when Graftty can retain outcomes and deliver them to the
+originating agent. Keep foreground execution as the default. Use the same
+flag names as `worktree add`, with `--wait` as the explicit foreground form.
+
+```sh
+graftty remote run --host linux-2 --async -- pnpm test:e2e
+```
+
+```text
+Job 482 accepted on linux-2 for snapshot A.
+Check progress with graftty job status 482.
+```
+
+The CLI saves a submission ID before sending the request. Graftty returns
+the job ID once it has saved the request and captured the inputs. If the
+reply is lost, retrying that submission retrieves the same job. A successful
+submission says nothing about the test result. When the command finishes,
+Graftty messages the same agent.
+
+```text
+Job 482 failed on linux-2 in 46s. Two tests failed.
+Tested snapshot A. The working copy has changed since submission.
+Read the failures with graftty job logs 482.
+```
+
+`graftty job cancel 482` requests cancellation. Job IDs resolve on the
+coordinator, so follow-up commands need no host argument. Reserve `--json`
+before the separator for structured submission and status records. On Mac
+and paired mobile devices, the worktree shows the same job, placement reason,
+output, and cancellation control. Closing a view leaves the job running.
+
+## Later: let local work overflow to runners
+
+Reserve `graftty run -- pnpm test:e2e` for local-first placement. A project
+could allow one E2E suite per host across all its worktrees. The first suite
+runs locally. A second suite can use an approved runner. With both slots
+occupied, the next suite queues. Unit tests can continue independently.
+
+Start with a shared concurrency limit. Add resource estimates only if that
+limit leaves the Mac overloaded or runners idle. Commands outside Graftty
+still bypass the limit. Measure how often that happens before considering
+shell integration.
+
+### Five agents ask to build at once
 
 Suppose a Mac has room for one more build after reserving capacity for the user
 and active agents. Five requests arrive before the next CPU sample. A scheduler
@@ -31,45 +180,7 @@ The same agent might run a small test locally a minute later. Placement lasts
 for one job. The agent keeps its login, conversation, tools, and Git checkout
 throughout.
 
-## What an agent sees
-
-This example shows a proposed CLI for a project that allows Linux tests.
-
-```sh
-graftty run -- scripts/swiftpm test
-```
-
-```text
-Job 482 accepted for snapshot A
-Local capacity reserved for active work. Queued for linux-2.
-```
-
-The CLI saves a submission ID before sending the request. Graftty returns
-the job ID once it has saved the request and captured the inputs. If the
-reply is lost, retrying that submission retrieves the same job. The agent
-can stop its turn. When the job finishes, Graftty messages the same agent.
-
-```text
-Job 482 failed on linux-2 in 46s. Two tests failed.
-Tested snapshot A. The working copy has changed since submission.
-Read the failures with graftty job logs 482.
-```
-
-The CLI also exposes `graftty job status 482` and `graftty job cancel 482`.
-On Mac and paired mobile devices, the worktree shows the same job, placement
-reason, output, and cancellation control. Closing a view leaves the job running.
-
-Start with explicit submissions through `graftty run`. Project instructions
-identify which builds and tests to submit and which platforms give valid
-results. The user controls which projects, commands, and destinations can
-participate. A job needs the same command approval as direct execution and
-an explicit grant to run on the destination. Pairing alone grants neither.
-
-Ordinary shell commands keep their current behavior. An agent that
-runs the compiler directly can still overload the machine. Measure how often
-agents bypass the scheduler before considering deeper integration.
-
-## How placement works
+### How automatic placement would work
 
 A host can run an agent, execute jobs, or do both. An environment describes
 the tools, dependencies, isolation, and limits available to a job on that host.
@@ -125,7 +236,7 @@ Release compute as soon as the job stops. Retain reusable files and caches
 within a disk budget and idle timeout. An evicted cache costs time. Losing a
 required database changes the meaning of the test. Jobs that depend on live
 state need an explicit binding to that environment or a setup step that
-recreates it. Defer such bindings until after the first release.
+recreates it. Defer such bindings until jobs can own long-running services.
 
 ## What a result proves
 
@@ -147,16 +258,16 @@ and the other from B. The same rule applies on the local host.
   credentials, agent profiles, and Git configuration out of the transfer.
   Report missing inputs and unsupported repository layouts before execution.
 - Reuse the exact base commit on the runner if available. Otherwise require
-  separate approval for the necessary Git history or queue for a runner
-  that already has it. Transfer only missing approved content. Verify the
+  separate approval for the necessary Git history. If approval is missing,
+  stop before copying. Transfer only missing approved content. Verify the
   base and manifest in a private checkout before running the command at
   the requested relative directory. Preserve Git operations that builds
   need, such as `git rev-parse --show-toplevel`. Avoid a network copy locally.
 - Keep build caches separate from source. Follow the build tool's locking
   rules. For example, [`scripts/swiftpm`](../../../scripts/swiftpm) serializes
   access to its shared build directory. Include that wait in placement costs.
-- Return logs, exit status, and selected artifacts. Keep generated changes
-  in the job workspace unless the agent explicitly requests a patch. Never
+- Return logs and exit status. Keep generated files in the job workspace.
+  Background jobs can retain selected artifacts for later download. Never
   overwrite newer local edits. If Graftty cannot verify the current inputs,
   label the comparison unknown.
 
@@ -164,7 +275,7 @@ A live mirror can reduce transfer time later. It still needs a fixed snapshot
 for each job. Starting with one writable checkout avoids merge conflicts and
 keeps Git history under the agent's control.
 
-## Completion survives a disconnect
+## Background jobs survive a disconnect
 
 The coordinator records the job ID, requesting session and assignment,
 snapshot ID, command arguments, environment, and placement. The runner saves
@@ -234,7 +345,11 @@ and time to result. If queueing alone gives the same throughput, reconsider
 the cost of remote execution. If agent memory dominates, moving builds will
 have limited effect.
 
-Before enabling offload, exercise simultaneous submissions, edits during
+For the foreground command, test a run from a subdirectory, quoted arguments,
+child flags, output redirection, a nonzero exit, Ctrl-C, and an offline host.
+Check that a second run drops deleted files and preserves the dependency cache.
+
+Before enabling automatic placement, exercise simultaneous submissions, edits during
 capture and execution, stale telemetry, a missing cache, and disconnects
 before and after process exit. Verify that no job runs twice, no result
 claims to cover newer edits, and no source reaches an unapproved runner.
@@ -243,7 +358,7 @@ claims to cover newer edits, and no source reaches an unapproved runner.
 
 1. Which latency limit and workload best represent a Mac someone is actively
    using while several agents work?
-2. Should the first release allow individual commands or only project-defined
-   tasks with known inputs and resource estimates?
+2. Should the first release require SSH and `rsync`, or support every paired
+   runner through Graftty's existing transfer channel?
 3. What should the user approve when an agent adds a new file under a path
    previously cleared for remote execution?
