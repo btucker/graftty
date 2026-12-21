@@ -6,6 +6,7 @@
     "name": "Graftty"
   },
   "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Graftty",
     "shortDescription": "Agent coordination and native artifact previews.",
