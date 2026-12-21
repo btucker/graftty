@@ -158,9 +158,20 @@ final class HeadlessWorktreeLifecycle: CLIWorktreeCreationPlatform, CLIWorktreeR
     /// Headless panes never sleep.
     func wakeWorktree(_ path: String) -> Bool { true }
     /// The Mac's `DeleteWorktreeFlow` results, from the runtime's raw errors.
-    func removeWorktree(_ path: String, force: Bool) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError> {
+    func removeWorktree(
+        _ path: String,
+        force: Bool,
+        beforeGitRemove: (@MainActor () async -> WorktreeRemovalError?)?
+    ) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError> {
         do {
-            return .success(try await runtime.removeWorktree(path, force: force, pruneVanished: true))
+            return .success(try await runtime.removeWorktree(
+                path,
+                force: force,
+                pruneVanished: true,
+                beforeGitRemove: beforeGitRemove
+            ))
+        } catch let rejection as HeadlessHostRuntime.WorktreeRemovalGuardRejection {
+            return .failure(rejection.error)
         } catch GitWorktreeRemove.Error.gitFailed(_, let stderr) {
             if force { return .failure(.gitFailedFinal(stderr.isEmpty ? "git worktree remove --force failed" : stderr)) }
             return .failure(.gitFailedForceable(stderr: stderr.isEmpty ? "git worktree remove failed" : stderr,
@@ -168,5 +179,13 @@ final class HeadlessWorktreeLifecycle: CLIWorktreeCreationPlatform, CLIWorktreeR
         } catch {
             return .failure(.gitFailedFinal(String(describing: error)))
         }
+    }
+
+    func prInfo(for worktreePath: String) -> PRInfo? {
+        runtime.prStatusStore.infos[worktreePath]
+    }
+
+    func defaultBranchHint(for repo: RepoEntry) -> String? {
+        runtime.remoteBranchStore.resolvedDefaultBranch(forRepoAt: repo.path, hint: repo.defaultBranchHint)
     }
 }

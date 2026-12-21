@@ -135,6 +135,7 @@ public enum NotificationMessage: Sendable, Equatable {
     case remoteWorktreeCapability
     case worktreeCreateStatus(operationID: String)
     case removeWorktree(worktreePath: String, force: Bool, pinned: Bool = false)
+    case removeWorktreeGuarded(worktreePath: String, force: Bool, pinned: Bool = false, dryRun: Bool = false, ifMerged: Bool = false)
     case worktreeRemoveCapability
     case worktreePinnedRemovalCapability
     case worktreePinCapability
@@ -260,6 +261,8 @@ extension NotificationMessage: Codable {
         case throughID = "through_id"
         case worktreePath = "worktree_path"
         case force, pinned
+        case dryRun = "dry_run"
+        case ifMerged = "if_merged"
         case queueAction, queueAgent
         case isPinned = "is_pinned"
         case operationID = "operation_id"
@@ -452,6 +455,13 @@ extension NotificationMessage: Codable {
             try container.encode(worktreePath, forKey: .worktreePath)
             try container.encode(force, forKey: .force)
             try container.encode(pinned, forKey: .pinned)
+        case .removeWorktreeGuarded(let worktreePath, let force, let pinned, let dryRun, let ifMerged):
+            try container.encode("remove_worktree_guarded", forKey: .type)
+            try container.encode(worktreePath, forKey: .worktreePath)
+            try container.encode(force, forKey: .force)
+            try container.encode(pinned, forKey: .pinned)
+            try container.encode(dryRun, forKey: .dryRun)
+            try container.encode(ifMerged, forKey: .ifMerged)
         case .worktreePinCapability:
             try container.encode("worktree_pin_capability", forKey: .type)
         case .renameWorktree(let target, let name, let remote):
@@ -708,6 +718,14 @@ extension NotificationMessage: Codable {
                 force: try container.decode(Bool.self, forKey: .force),
                 pinned: try container.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
             )
+        case "remove_worktree_guarded":
+            self = .removeWorktreeGuarded(
+                worktreePath: try container.decode(String.self, forKey: .worktreePath),
+                force: try container.decode(Bool.self, forKey: .force),
+                pinned: try container.decodeIfPresent(Bool.self, forKey: .pinned) ?? false,
+                dryRun: try container.decodeIfPresent(Bool.self, forKey: .dryRun) ?? false,
+                ifMerged: try container.decodeIfPresent(Bool.self, forKey: .ifMerged) ?? false
+            )
         case "worktree_pin_capability":
             self = .worktreePinCapability
         case "rename_worktree":
@@ -865,6 +883,54 @@ public struct WorktreeRemoveStatus: Codable, Sendable, Equatable {
         case worktreePath = "worktree_path"
         case forceAllowed = "force_allowed"
         case shortStatus = "short_status"
+    }
+}
+
+/// Structured preflight verdict returned by `graftty worktree remove --dry-run`
+/// without waking processes or deleting files.
+public struct WorktreeRemoveDryRunResult: Codable, Sendable, Equatable {
+    public let worktreePath: String
+    public let wouldRemove: Bool
+    public let blockers: [String]
+    public let isDirty: Bool
+    public let shortStatus: String?
+    public let isPinned: Bool
+    public let isMerged: Bool?
+    public let activeAgentCount: Int
+    public let forceAllowed: Bool
+
+    public init(
+        worktreePath: String,
+        wouldRemove: Bool,
+        blockers: [String],
+        isDirty: Bool,
+        shortStatus: String? = nil,
+        isPinned: Bool,
+        isMerged: Bool? = nil,
+        activeAgentCount: Int = 0,
+        forceAllowed: Bool = false
+    ) {
+        self.worktreePath = worktreePath
+        self.wouldRemove = wouldRemove
+        self.blockers = blockers
+        self.isDirty = isDirty
+        self.shortStatus = shortStatus
+        self.isPinned = isPinned
+        self.isMerged = isMerged
+        self.activeAgentCount = activeAgentCount
+        self.forceAllowed = forceAllowed
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case blockers
+        case worktreePath = "worktree_path"
+        case wouldRemove = "would_remove"
+        case isDirty = "is_dirty"
+        case shortStatus = "short_status"
+        case isPinned = "is_pinned"
+        case isMerged = "is_merged"
+        case activeAgentCount = "active_agent_count"
+        case forceAllowed = "force_allowed"
     }
 }
 
@@ -1082,6 +1148,7 @@ public enum ResponseMessage: Sendable, Equatable {
     case worktreeCreate(WorktreeCreateStatus)
     case worktreeCreateRetry(operationID: String)
     case worktreeRemove(WorktreeRemoveStatus)
+    case worktreeRemoveDryRun(WorktreeRemoveDryRunResult)
     /// `ControlCapability` raw values; unknown names from a newer app are kept.
     case capabilities([String])
     case agents([AgentControlRecord])
@@ -1113,6 +1180,7 @@ public extension ResponseMessage {
         case .worktreeCreate: "worktree_create"
         case .worktreeCreateRetry: "worktree_create_retry"
         case .worktreeRemove: "worktree_remove"
+        case .worktreeRemoveDryRun: "worktree_remove_dry_run"
         case .capabilities: "capabilities"
         case .agents: "agents"
         case .chatPermission: "chat_permission"
@@ -1125,7 +1193,7 @@ public extension ResponseMessage {
 
 extension ResponseMessage: Codable {
     private enum CodingKeys: String, CodingKey {
-        case type, code, message, panes, output, messages, text, operation, identity, capabilities, hosts, placement, hostFile, agentSkills, mcpProxy, mcpConnections
+        case type, code, message, panes, output, messages, text, operation, result, identity, capabilities, hosts, placement, hostFile, agentSkills, mcpProxy, mcpConnections
         case operationID = "operation_id"
         case teamName = "team_name"
         case members, agents, state
@@ -1184,6 +1252,8 @@ extension ResponseMessage: Codable {
             try container.encode(operation, forKey: .operation)
         case .worktreeRemove(let operation):
             try container.encode(operation, forKey: .operation)
+        case .worktreeRemoveDryRun(let result):
+            try container.encode(result, forKey: .result)
         case .agents(let records):
             try container.encode(records, forKey: .agents)
         case .capabilities(let names):
@@ -1261,6 +1331,10 @@ extension ResponseMessage: Codable {
         case "worktree_remove":
             self = .worktreeRemove(
                 try container.decode(WorktreeRemoveStatus.self, forKey: .operation)
+            )
+        case "worktree_remove_dry_run":
+            self = .worktreeRemoveDryRun(
+                try container.decode(WorktreeRemoveDryRunResult.self, forKey: .result)
             )
         case "chat_permission":
             self = .chatPermission(try container.decode(ChatPermissionState.self, forKey: .state))

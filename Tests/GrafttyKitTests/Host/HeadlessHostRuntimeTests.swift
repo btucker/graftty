@@ -845,6 +845,97 @@ struct HeadlessHostRuntimeTests {
         #expect(try fixture.runtime.placements.status(operationID: fixture.operationID, owner: fixture.owner)?.state == .released)
     }
 
+    @Test("Pin or new unmerged commit arriving during dev-container stop blocks CLI removal and restarts container")
+    func containerStopRevalidatesPinAndIfMergedGuardsBeforeGitDeletion() async throws {
+        // Case 1: Pin arrives during container stop on CLI removal.
+        do {
+            let fixture = try await containerDeletionFixture()
+            defer { try? FileManager.default.removeItem(at: fixture.root) }
+            await fixture.executor.onNextStop {
+                #expect(await fixture.runtime.handle(.setWorktreePinned(worktreePath: fixture.path, isPinned: true)) == .ok)
+            }
+            guard case .worktreeRemove(var status) = await fixture.runtime.handle(
+                .removeWorktree(worktreePath: fixture.path, force: false, pinned: false)
+            ) else {
+                Issue.record("expected pending removal")
+                return
+            }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while status.state == .pending, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+                if case .worktreeRemove(let next) = await fixture.runtime.handle(.worktreeRemoveStatus(operationID: status.operationID)) {
+                    status = next
+                }
+            }
+            #expect(status.state == .failed)
+            #expect(status.error?.contains("--pinned") == true)
+            #expect(!status.forceAllowed)
+            #expect(FileManager.default.fileExists(atPath: fixture.path))
+            #expect(fixture.runtime.state.worktree(forPath: fixture.path)?.isPinned == true)
+            #expect(fixture.runtime.state.worktree(forPath: fixture.path)?.state == .running)
+            let calls = await fixture.executor.calls
+            #expect(calls.contains { $0.starts(with: ["docker", "stop"]) })
+            #expect(calls.contains { $0.starts(with: ["docker", "start"]) })
+            #expect(!calls.contains { $0.starts(with: ["docker", "rm"]) })
+        }
+
+        // Case 2: New unmerged commit lands during container stop on `--if-merged` CLI removal.
+        do {
+            let fixture = try await containerDeletionFixture()
+            defer { try? FileManager.default.removeItem(at: fixture.root) }
+            await fixture.executor.onNextStop {
+                try "late commit".write(toFile: fixture.path + "/late.txt", atomically: true, encoding: .utf8)
+                _ = try await GitRunner.run(args: ["add", "late.txt"], at: fixture.path)
+                _ = try await GitRunner.run(
+                    args: ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "late"],
+                    at: fixture.path
+                )
+            }
+            guard case .worktreeRemove(var status) = await fixture.runtime.handle(
+                .removeWorktreeGuarded(worktreePath: fixture.path, force: false, pinned: false, dryRun: false, ifMerged: true)
+            ) else {
+                Issue.record("expected pending guarded removal")
+                return
+            }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while status.state == .pending, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+                if case .worktreeRemove(let next) = await fixture.runtime.handle(.worktreeRemoveStatus(operationID: status.operationID)) {
+                    status = next
+                }
+            }
+            #expect(status.state == .failed)
+            #expect(status.error?.contains("not merged") == true)
+            #expect(!status.forceAllowed)
+            #expect(FileManager.default.fileExists(atPath: fixture.path + "/late.txt"))
+            #expect(fixture.runtime.state.worktree(forPath: fixture.path)?.state == .running)
+            let calls = await fixture.executor.calls
+            #expect(calls.contains { $0.starts(with: ["docker", "start"]) })
+            #expect(!calls.contains { $0.starts(with: ["docker", "rm"]) })
+        }
+
+        // Case 3: Pin arrives during container stop on paired-client delete (`manage(.delete)`).
+        do {
+            let fixture = try await containerDeletionFixture()
+            defer { try? FileManager.default.removeItem(at: fixture.root) }
+            await fixture.executor.onNextStop {
+                #expect(await fixture.runtime.handle(.setWorktreePinned(worktreePath: fixture.path, isPinned: true)) == .ok)
+            }
+            let response = await fixture.runtime.manage(.delete(worktreeID: fixture.path, force: false))
+            #expect(response == .error(
+                code: "git-failed",
+                message: WorktreeRemovalError.unpinBeforeDeletionMessage,
+                forceAllowed: false,
+                shortStatus: nil
+            ))
+            #expect(FileManager.default.fileExists(atPath: fixture.path))
+            #expect(fixture.runtime.state.worktree(forPath: fixture.path)?.isPinned == true)
+            let calls = await fixture.executor.calls
+            #expect(calls.contains { $0.starts(with: ["docker", "start"]) })
+            #expect(!calls.contains { $0.starts(with: ["docker", "rm"]) })
+        }
+    }
+
     @Test("Vanished container worktrees retain the GIT-4.13 prune and dismissal behavior")
     func vanishedContainerWorktreeCanBeDismissedWithoutForce() async throws {
         let fixture = try await containerDeletionFixture()
@@ -1592,7 +1683,7 @@ struct HeadlessHostRuntimeTests {
         let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
         #expect(await runtime.handle(.capabilities) == .capabilities([
             "managed_agents", "agent_prompt_staging", "pane_agent", "worktree_base", "worktree_create_idempotency", "worktree_remove",
-            "worktree_pinned_removal", "worktree_pin", "worktree_list", "attention_control",
+            "worktree_pinned_removal", "worktree_pin", "worktree_list", "attention_control", "worktree_remove_preflight",
         ]))
         #expect(await runtime.handle(.paneAgentCapability) == .ok)
         #expect(await runtime.handle(.remoteWorktreeCapability) == .error("operation is unavailable on this host"))
