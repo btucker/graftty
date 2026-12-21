@@ -336,14 +336,32 @@ struct GrafttyMCPServerTests {
         #expect(try Self.firstText(ps) == "line-1\nline-2\n")
 
         // 8. context_update
+        var update: [String: Any] = [
+            "purpose": ["title": "Housing explorer", "context": "Compare housing across districts."],
+            "now": ["summary": "Reviewed the atlas.", "next": "Compare two layouts."],
+            "role": "Design partner for housing explorer mockups",
+            "emoji": "📐", "emojiAlternatives": ["📊", "🧭", "\u{1F3DB}"],
+        ]
+        let rejected = try await Self.callTool(transport: transport, id: 180, name: "context_update", arguments: update)
+        #expect(Self.isError(rejected))
+        #expect(try Self.firstText(rejected).contains("emojiAlternatives[2]"))
+        #expect(try Self.firstText(rejected).contains("U+FE0F"))
+        #expect(await recorder.publishedContexts().isEmpty)
+        update["emojiAlternatives"] = ["📊", "🧭", "🏛️"]
+        let corrected = try await Self.callTool(transport: transport, id: 181, name: "context_update", arguments: update)
+        #expect(!Self.isError(corrected))
         let cu = try await Self.callTool(transport: transport, id: 18, name: "context_update", arguments: [
             "now": ["summary": "Wired MCP server", "next": "Verify tests"],
         ])
         #expect(Self.isError(cu) == false)
         let published = await recorder.publishedContexts()
-        #expect(published.count == 1)
-        #expect(published.first?.worktree == "/repo/.worktrees/feature-a")
-        #expect(published.first?.agentID == "codex-a1b2c3d4e5f6")
+        #expect(published.count == 2)
+        #expect(published.first?.recap.emojiAlternatives == ["📊", "🧭", "🏛️"])
+        #expect(published.last?.recap.contextUpdate?.now?.summary == "Wired MCP server")
+        for record in published {
+            #expect(record.worktree == "/repo/.worktrees/feature-a")
+            #expect(record.agentID == "codex-a1b2c3d4e5f6")
+        }
 
         // 9. team_send
         let ts = try await Self.callTool(transport: transport, id: 19, name: "team_send", arguments: [

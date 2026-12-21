@@ -68,7 +68,8 @@ Omitted groups stay unchanged. A supplied group replaces that whole group.
   {"revisions":[{"kind":"revise","subject":"Mac drops","now":"Route through the upload channel","was":"Leave as they are"}]}
   ```
 - `emoji` and up to three distinct `emojiAlternatives`: task-specific single
-  glyphs for initial identity. Omit them once identity is assigned.
+  glyphs for initial identity. Keep the emoji presentation selector (U+FE0F)
+  on symbols that default to text, such as 🗺️. Omit them once identity is assigned.
 - `role`: one line of at most 80 characters saying what you are here to do
   in this worktree, such as `Reviews each round before it is pushed`. Every
   agent sends its own, once its part is clear and again if it changes. It
