@@ -14,25 +14,33 @@ First prove that repeating a remote test after a local edit is as convenient
 as repeating it locally. Then add background execution and local overflow as
 separate steps. The commands below are proposals.
 
-## Where users manage runs
+## Explain the action when the user chooses it
 
-Open the [interactive Mac and iPhone study](../../design/remote-hosts-and-runs.html)
-in a browser. It uses sample data and never connects to a host. In **Explicit
-run**, review the files for a test, then allow a second destination. In
-**Overflow**, change the local limit from one to two and watch the next
-test move back to the Mac.
+A computer can run its own agent while it tests a copy of another agent's
+work. Assigning it one permanent role would hide that possibility.
 
-| Surface | Decision |
-| --- | --- |
-| **Remote Hosts** in the Mac sidebar | Which hosts are connected and ready for this project? Inspect a host, reconnect, or review a run. |
-| **Settings → Devices** | Which machines can this Mac connect to? Pair and maintain hosts here. |
-| **Settings → Runs** | Which runners can receive this project's source? Review setup and the proposed command. Add concurrency limits here when overflow ships. |
-| **Settings → Agents** | Where does the agent session live? A cloud login alone grants no access to source. |
-| **Hosts** on iPhone and iPad | Inspect the coordinating Mac's runners and jobs. Keep changes to source permissions on that Mac. |
+In the [interactive device study](../../design/remote-hosts-and-runs.html),
+choose **Send tests** and run the example. While the tests run, choose
+**New agent** and start a second session. The same Studio Mac now appears
+once with two activities. Switch to **iPhone** to follow the work.
 
-The study shows a proposed **Runs** tab so users can compare destinations for
-one project. If the first release only needs a host permission, a link from
-**Devices** to a project sheet could avoid another top-level tab.
+| User action | What stays put | What the other device does |
+| --- | --- | --- |
+| View and reply on iPhone | The agent and files stay on their computer. | The phone displays the conversation and sends replies. |
+| Run tests on Studio Mac | The agent and original worktree stay on MacBook Pro. | Studio Mac tests a copy and returns the result. It needs no agent login for that job. |
+| Start an agent on Studio Mac | The existing agent and local edits stay on MacBook Pro. | Studio Mac starts another agent with its own sign-in and worktree. |
+
+In **Remote Hosts**, describe what each computer is doing for the current
+project. When the user chooses an action, show where the agent stays, which
+files leave, and what comes back. Use the same language in the approval
+for a CLI request. The diagram in the study explains the difference between
+actions. It need not appear on every run.
+
+Keep **Settings → Devices** focused on connections and access. Separate
+computers this Mac can reach from devices that can reach this Mac. A device
+can appear in both groups. Leave cloud accounts under **Agents**. Defer a
+separate Runs tab, host policies, and concurrency controls until people need
+to change automatic placement.
 
 ### What the screens need from the host
 

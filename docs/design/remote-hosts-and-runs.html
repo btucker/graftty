@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Graftty · Remote Hosts and Runs</title>
+<title>Graftty · Where work happens</title>
 <style>
 *{box-sizing:border-box}
 :root{--ink:#202328;--sub:#626873;--line:#151d301e;--blue:#0066d8;--green:#168055;--amber:#965900;--paper:#f4f4f6;--card:#fff;--hover:#5064820d}
@@ -62,71 +62,87 @@ main{max-width:1010px;margin:clamp(18px,5vh,65px) auto 32px;padding:0 24px}
 .big{font-size:13px;padding:7px 14px;border-radius:9px}
 .wide{width:100%}
 .bar{padding:8px}
-.tool{background:linear-gradient(#fbfbfc,#ededf1);border-bottom:1px solid var(--line);padding:10px 13px;justify-content:center;position:relative}
-.lights{position:absolute;top:16px;left:16px;display:flex;gap:7px}
-.lights i{width:12px;height:12px;border-radius:50%;background:#ff5e57;box-shadow:inset 0 0 0 1px #0001}
-.lights i+i{background:#ffbc2e}.lights i:last-child{background:#27c93f}
-.tool button{flex-direction:column;gap:3px;width:70px;min-height:53px;font-size:11.5px;border-radius:11px;color:#53585e}
-.tool button[aria-pressed=true]{color:var(--blue);background:#007aff15;font-weight:550}
 .form{padding:18px 22px 21px}
 .group{background:var(--card);box-shadow:0 0 0 1px #142d4214,0 1px 2px #142d4209;border-radius:11px;overflow:hidden}
 .group>.row+.row,.group>details+.row{border-top:1px solid var(--line)}
 .note{margin:7px 2px 0}
-.switch{width:33px;height:20px;border-radius:20px;background:#c1c3ca;padding:2px;justify-content:flex-start;flex:none}
-.switch[aria-checked=true]{justify-content:flex-end;background:#0875ed}
-.switch:after{content:"";display:block;width:16px;height:16px;background:white;border-radius:50%;box-shadow:0 1px 3px #0003}
-.proj{margin-bottom:15px}
-.proj strong{font-size:15px}
-select{max-width:48%}
-.cmd{display:flex;align-items:center;gap:6px;color:#253957;background:#e6eaf0;border-radius:8px;padding:10px 11px;font-size:12px}
-.cmd code{flex:1}
-aside{max-width:952px;margin:22px auto 0;padding:12px 16px;background:#f4f9ffcc;box-shadow:0 0 0 1px #324d6417;border-radius:12px;color:#2e455d}
-aside p{font-size:13px;line-height:1.5}
-details summary{cursor:pointer;font-weight:540}
-details p{margin:9px 0}
-dialog{border:0;padding:19px 20px;width:min(440px,94vw);border-radius:17px;color:var(--ink);background:var(--paper);box-shadow:0 8px 50px #0004;max-height:91dvh}
+dialog{border:0;padding:22px;width:min(435px,94vw);border-radius:18px;color:var(--ink);background:var(--paper);box-shadow:0 8px 50px #0004;max-height:91dvh}
 dialog::backdrop{background:#09193150;backdrop-filter:blur(2px)}
 dialog h2{font-size:17px}
-dialog p{margin:8px 0 14px;color:var(--sub)}
-.actions{display:flex;align-items:center;justify-content:flex-end;gap:9px;margin-top:17px;flex-wrap:wrap}
-pre{border-radius:10px;background:#1d2635;color:#e7efff;white-space:pre-wrap;font:12px/1.6 ui-monospace,Menlo,monospace;padding:12px;overflow-wrap:anywhere}
-.phone{max-width:396px;margin:auto;border:7px solid #152233;border-radius:43px;min-height:690px;background:#f2f2f7;padding:0 15px 20px;font-size:15px}
-.phone h1{font-size:30px;letter-spacing:-1px;margin:8px 0}
-.phone h3{font-size:13px;color:var(--sub);margin-left:12px}
-.phone .row{min-height:54px}
-.phone .link{min-height:40px}
-.phone .group{border-radius:17px}
-.phone .note{margin-left:10px}
-.signal{padding:10px 9px 5px;font-weight:650}
-.island{height:24px;width:94px;border-radius:22px;background:#142133}
-.smallTabs{display:none}
-@media(max-width:920px){
-main{max-width:620px;padding:0 14px;margin:15px auto}
-.desk{display:block}.desk .popwrap{max-width:365px;margin:auto}
-.smallTabs{display:flex;width:fit-content;margin:0 auto 15px}
-.desk[data-page=hosts] .settingswrap,.desk[data-page=settings] .popwrap,.caption{display:none}
-header{gap:10px;justify-content:space-between}
+dialog .copy{margin:10px 0 15px;color:var(--sub)}
+dialog .group{margin:12px 0;color:var(--ink)}
+.actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+
+main{max-width:950px;padding:0 18px;margin:clamp(18px,4vh,50px) auto}
+.desk{gap:24px;grid-template-columns:minmax(294px,340px) minmax(0,550px)}
+.popover .row{min-height:64px}
+.focus{background:#e3edfc;color:#064890}
+.focus small{color:#2d5e90}
+.banner{padding:15px 18px;border-bottom:1px solid var(--line);background:#fcfcfd}
+.banner small{font-size:12px;margin-top:2px}
+.banner h2{font-weight:650;font-size:16px}
+.scene{padding:19px 18px}
+.scene h2{font-size:19px;letter-spacing:-.4px;line-height:1.25}
+.route{display:flex;justify-content:center;align-items:flex-start;gap:4px;margin:18px 0 16px}
+.machine{flex:1;text-align:center;min-width:0}
+.machine svg{width:100%;height:82px;max-width:130px;margin:auto}
+.machine b{display:block;line-height:1.3}
+.machine small{margin-top:3px;line-height:1.35}
+.wire{flex:0 0 58px;color:#47688c;text-align:center;padding-top:25px;font-size:10px;font-weight:600}
+.wire svg{width:100%}
+.wrap{background:#fff;border:1px solid var(--line);border-radius:13px;padding:11px 8px 0;margin:14px 0 12px}
+.info{line-height:1.48;font-size:13px;color:#4b5563;margin:7px 0}
+.effect{background:#edf4ff;color:#224d82;padding:11px 13px;border-radius:10px;line-height:1.5}
+.scene .row strong{font-weight:550}
+.scene .group .row{padding:12px}
+.options{display:flex;gap:3px;flex-wrap:wrap;background:#e2e5ea;padding:4px;border-radius:10px;margin-top:14px}
+.options button{flex:1;font-size:12px;min-height:32px;border-radius:7px;white-space:nowrap;padding:4px 8px}
+.options button[aria-pressed=true]{background:white;box-shadow:0 1px 3px #213a5b22;color:#0757aa;font-weight:600}
+.actions{margin-top:13px}
+h3:first-child{margin-top:0}
+aside{max-width:914px;margin:18px auto;padding:12px 16px;border-radius:12px;background:#f6fbfff0;color:#2e455d}
+aside p{line-height:1.5}
+.paired{display:flex;gap:6px;align-items:center}
+.wire span{display:block}
+@media(max-width:800px){
+  main{max-width:560px;padding:0 12px}
+  .desk{display:flex;flex-direction:column;align-items:stretch;gap:18px}
+  .desk .settingswrap{order:-1}
+  .caption{margin:0 4px 6px}
+  .popwrap .caption{color:white;text-shadow:0 1px 3px #24446e}
+  .scene{padding:16px}
+  .popover{padding:6px}
+  header{gap:9px;padding:10px 12px}
 }
-@media(max-width:620px){
-header{padding:10px 12px;gap:8px}
-header h1{font-size:14px}header .brand{flex:1;min-width:180px}
-header .seg button{padding:6px 8px}
-header #scenario{order:3;flex:1}
-header #reset{order:4}
-.row{padding:11px 10px}
-.form{padding:14px 12px}
-.lights{display:none}
-.tool{gap:0}
-.tool button{width:19%;font-size:11px}
-.phone{border:none;border-radius:24px;min-height:0;padding:0 12px 20px}
-dialog{padding:16px}
+@media(max-width:520px){
+  .brand{min-width:135px}
+  header .seg button{padding:6px 8px}
+  header .seg button svg{display:none}
+  header small{display:none}
+  header h1{font-size:14px}
+  .logo{padding:5px}
+  .logo svg{width:17px;height:17px}
+  #reset{font-size:0;gap:0}
+  .wire{flex-basis:38px;padding-top:17px}
+  .wire span{font-size:9px}
+  .machine svg{height:62px}
+  .machine b{font-size:12px}
+  .machine small{font-size:11px}
+  .scene{padding:14px}
+  .scene h2{font-size:17px}
+  .wrap{padding:5px 4px 0}
+  .options button{font-size:12px;min-height:38px}
+  .row{min-height:48px}
+  .big{min-height:40px}
 }
-@media(max-width:390px){.brand small{display:none}header .brand{min-width:140px}.logo{display:none}.phone .row{font-size:14px}.phone .bubble{display:none}.row{gap:7px}}
 </style>
 </head>
 <body>
 <svg class="backdrop" viewBox="0 0 1400 950" preserveAspectRatio="none" aria-hidden="true">
 <defs>
+<linearGradient id="ocean" x2=".7" y2="1"><stop stop-color="#90dded"/><stop offset="1" stop-color="#3571c8"/></linearGradient>
+<linearGradient id="edge"><stop stop-color="#a0aec3"/><stop offset=".23" stop-color="#e0e6ef"/><stop offset=".84" stop-color="#bcc6d4"/><stop offset="1" stop-color="#889ab6"/></linearGradient>
+<linearGradient id="alloy" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#bec9db"/></linearGradient>
 <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#e9f0f9"/><stop offset=".58" stop-color="#c1d8ea"/><stop offset="1" stop-color="#96b6d9"/></linearGradient>
 <linearGradient id="hill" x2=".8" y2="1"><stop stop-color="#92b7d8"/><stop offset="1" stop-color="#557fb4"/></linearGradient>
 </defs>
@@ -175,9 +191,6 @@ const btn = (action, label, cls = "pill", extra = "") =>
 const arrow = icon("next", 13);
 const seg = (options, key, selected, id = "") =>
   `<div class="seg" id="${id}">${options.map(([v, t]) => btn(key + ":" + v, t, "", `aria-pressed="${selected === v}"`)).join("")}</div>`;
-function toggle(action, label, on) {
-  return btn(action, "", "switch", `role="switch" aria-checked="${on}" aria-label="${label}"`);
-}
 function row(title, sub = "", end = "", pic = "", action = "") {
   const inner = `${pic}<span class="grow"><strong>${title}</strong>${sub ? `<small>${sub}</small>` : ""}</span>${end}`;
   return action ? btn(action, inner, "row") : `<div class="row">${inner}</div>`;
@@ -185,636 +198,295 @@ function row(title, sub = "", end = "", pic = "", action = "") {
 const group = (...children) => `<div class="group">${children.join("")}</div>`;
 const note = (text) => `<small class="note">${text}</small>`;
 const dot = (cls = "up") => `<i class="dot ${cls}"></i>`;
-const hostData = () => [
-  {
-    name: "Buildbox",
-    kind: "server",
-    system: "Linux · arm64",
-    online: true,
-    prepared: [0, 1],
-    cpu: 18,
-    ram: "11 GB",
-    provider: "exe.dev",
-  },
-  {
-    name: "Studio Mac",
-    kind: "mini",
-    system: "macOS · arm64",
-    online: true,
-    prepared: [],
-    cpu: 32,
-    ram: "8 GB",
-    provider: "Local network",
-  },
-  {
-    name: "Forge",
-    kind: "server",
-    system: "Linux · x86_64",
-    online: false,
-    prepared: [0, 1],
-    cpu: 12,
-    ram: "6 GB",
-    provider: "boat.dev",
-  },
-];
-function sample(auto = false) {
-  return {
-    auto,
-    tab: "Runs",
-    screen: "hosts",
-    hosts: hostData(),
-    project: 0,
-    projects: [
-      {
-        name: "Storefront",
-        worktree: "checkout-fix",
-        cmd: "pnpm test:e2e",
-        allowed: [0],
-        limit: 1,
-        spill: true,
-        cache: 0,
-      },
-      { name: "Docs", worktree: "search", cmd: "pnpm test", allowed: [], limit: 1, spill: false, cache: -1 },
-    ],
-    jobs: auto
-      ? [
-          {
-            id: 41,
-            project: 0,
-            tree: "cart-layout",
-            host: -1,
-            why: "First available local slot.",
-            status: "Running",
-            cmd: "pnpm test:e2e",
-          },
-        ]
-      : [],
-    next: 42,
-  };
+// One project can have an agent on each Mac. A test only borrows a machine.
+let view = "mac",
+  panel = "work",
+  example = "test",
+  connected = true,
+  task = "idle",
+  second = false;
+const phone = () => view === "phone";
+const devices = {
+  laptop: ["MacBook Pro", "mac"],
+  studio: ["Studio Mac", "mini"],
+  iphone: ["iPhone", "phone"],
+};
+function equipment(id, caption) {
+  const [title, kind] = devices[id];
+  const face =
+    kind === "phone"
+      ? '<rect x="42" y="3" width="46" height="78" rx="10" fill="#203242"/><rect x="45" y="6" width="40" height="74" rx="8" fill="url(#ocean)"/><rect x="56" y="9" width="18" height="5" rx="3" fill="#142436"/><rect x="56" y="74" width="18" height="2" rx="1" fill="white"/>'
+      : kind === "mac"
+        ? '<rect x="13" y="9" width="104" height="65" fill="#1a2838" rx="6"/><rect x="16" y="12" width="98" height="59" fill="url(#ocean)" rx="3"/><path d="M16 64Q44 22 70 46T114 28V71H16" fill="#527cc0"/><path d="M16 65Q42 41 73 57T114 46V71H16" fill="#254c82"/><rect x="57" y="11" width="16" height="3" fill="#17283a" rx="2"/><path d="M3 73h124l-5 5H8z" fill="url(#alloy)" stroke="#8998a8"/><path d="M55 73h20l-3 2H58z" fill="#708596"/>'
+        : '<path d="M18 35Q18 30 23 27L40 15Q42 13 48 13H82Q88 13 90 15L107 27Q112 30 112 35V62Q112 69 105 69H25Q18 69 18 62Z" fill="url(#alloy)" stroke="#8592a2"/><path d="M18 36Q18 31 25 31H105Q112 31 112 36V62Q112 69 105 69H25Q18 69 18 62Z" fill="url(#edge)"/><rect x="30" y="50" width="10" height="3" rx="1.5" fill="#34485d"/><rect x="44" y="50" width="10" height="3" rx="1.5" fill="#34485d"/><circle cx="98" cy="51" r="2" fill="#edfffa"/><path d="M31 69h68l-4 3H35z" fill="#414855"/>';
+  return `<div class="machine"><svg viewBox="0 0 130 90" aria-hidden="true"><ellipse cx="65" cy="80" rx="${kind === "phone" ? 25 : 53}" ry="4" opacity=".09"/>${face}</svg><b>${title}</b><small>${caption}</small></div>`;
 }
-let s = sample(),
-  mobile = matchMedia("(max-width:600px)").matches;
-const project = () => s.projects[s.project];
-const local = "MacBook Pro";
-const name = (i) => (i === -1 ? local : i === null ? "Waiting" : s.hosts[i].name);
-const active = (i) => s.jobs.filter((j) => j.status === "Running" && j.host === i);
-const runs = () => s.jobs.filter((j) => j.project === s.project);
-function state(i) {
-  const h = s.hosts[i],
-    p = project();
-  if (!h.online) return "Offline";
-  if (!h.prepared.includes(s.project)) return "Setup needed";
-  if (!p.allowed.includes(i)) return "Access off";
-  if (active(i).length) return "In use";
-  return "Ready";
+function wire(word, reverse = false) {
+  return `<div class="wire" aria-hidden="true"><span>${word}</span><svg viewBox="0 0 60 14"><path d="M2 7h54m-6-5 6 5-6 5" fill="none" stroke="#517fae" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ${reverse ? 'transform="rotate(180 30 7)"' : ""}/></svg></div>`;
 }
-function hostRow(h, i, mode) {
-  const status = state(i),
-    live = h.online;
-  let detail = h.system.split(" · ")[0] + " · " + (live ? "Connected" : "Offline");
-  if (live && mode !== "devices") detail += " · " + status;
-  const trailing = !live && mode !== "devices" ? btn("connect:" + i, "Connect") : arrow;
-  if (mode === "devices")
-    return row(h.name, dot(live ? "up" : "") + detail, arrow, bubble(h.kind), "host:" + i);
-  return row(
-    h.name,
-    dot(!live ? "" : status === "In use" ? "load" : "up") + detail,
-    trailing,
-    bubble(h.kind),
-    live ? "host:" + i : "",
-  );
-}
-function approved(i) {
-  return project().allowed.includes(i);
-}
-function labelStatus(i) {
-  const h = s.hosts[i];
-  if (!h.online) return "Offline";
-  if (!h.prepared.includes(s.project)) return "Project setup required";
-  if (!approved(i)) return "Prepared · Access off";
-  if (active(i).length) return "Running a test";
-  return i === project().cache ? "Ready · Cached dependencies" : "Ready";
-}
-function permission(i) {
-  const h = s.hosts[i];
-  return row(
-    h.name,
-    labelStatus(i),
-    h.prepared.includes(s.project)
-      ? toggle("allow:" + i, "Allow " + h.name, approved(i))
-      : btn("setup:" + i, "Set Up…"),
-    bubble(h.kind),
-  );
-}
-function placement(granted = project().allowed) {
-  const p = project();
-  if (s.auto) {
-    if (active(-1).filter((j) => j.project === s.project).length < p.limit)
-      return { host: -1, why: "A local slot is free. The files stay on " + local + "." };
-    if (!p.spill) return { host: null, why: "All local slots are in use. Overflow is off." };
-    const ready = p.allowed.filter((i) => granted.includes(i) && state(i) === "Ready");
-    if (!ready.length) return { host: null, why: "All local slots are in use. No approved runner is ready." };
-    const warm = ready.includes(p.cache);
-    return {
-      host: warm ? p.cache : ready[0],
-      why:
-        "All local slots are in use. " +
-        (warm ? "This runner has cached dependencies." : "This runner has a free slot."),
-    };
+function route(key) {
+  let scene = phone() ? equipment("iphone", "View & reply") + wire("Chat") : "";
+  if (key === "agent")
+    scene +=
+      (!phone() ? equipment("laptop", "View & reply") + wire("Chat") : "") +
+      equipment("studio", "New agent & files");
+  else {
+    scene += equipment("laptop", key === "same" ? "Agent, files & tests" : "Agent & files");
+    if (key === "test")
+      scene +=
+        wire(task === "done" ? "Result" : "Copy", task === "done") +
+        equipment("studio", task === "done" ? "Tests passed" : "Runs tests");
   }
-  const a = p.allowed;
-  if (a.length !== 1)
-    return {
-      host: null,
-      why: a.length ? "Select one of the approved hosts." : "Choose a host in Runs settings first.",
-    };
-  const i = a[0];
-  return {
-    host: i,
-    why:
-      state(i) === "Ready"
-        ? "Only approved runner for " + p.name + "."
-        : "The approved runner is unavailable. No local fallback.",
-  };
+  return `<div class="wrap"><div class="route">${scene}</div></div>`;
 }
-function jobsHTML() {
-  const visible = runs().filter((j) => ["Queued", "Running"].includes(j.status));
-  visible.push(
-    ...runs()
-      .filter((j) => !visible.includes(j))
-      .slice(0, Math.max(0, 3 - visible.length)),
-  );
-  return visible
-    .map((j) =>
-      row(
-        j.tree + " · #" + j.id,
-        dot(j.status === "Running" ? "load" : j.status === "Passed" ? "up" : "") +
-          (j.status === "Running" && j.host >= 0 && !s.hosts[j.host].online ? "Unknown" : j.status) +
-          " · " +
-          (j.host === null ? "No slot" : name(j.host)),
-        arrow,
-        icon(j.status === "Queued" ? "time" : "branch", 18),
-        "job:" + j.id,
-      ),
-    )
-    .join("");
+function detail() {
+  const data = {
+    same: [
+      "Work on MacBook Pro",
+      "By default the agent edits files and runs tests on MacBook Pro. You can send individual tests elsewhere.",
+      "If MacBook Pro sleeps, its agent and local tests pause.",
+    ],
+    test: [
+      "Run tests on Studio Mac",
+      "MacBook Pro keeps the agent and original files. Studio Mac gets a copy, runs the tests, and sends the result back.",
+      "Studio Mac needs the test tools. It can do this without signing in to Codex.",
+    ],
+    agent: [
+      second ? "Codex on Studio Mac" : "Start a new agent on Studio Mac",
+      "Studio Mac gets a new worktree and runs its own agent. Your original agent and local edits stay on MacBook Pro.",
+      "Studio Mac needs its own agent sign-in. Its agent can keep working while MacBook Pro sleeps.",
+    ],
+  }[example];
+  const active = task === "running",
+    done = task === "done";
+  const isTest = example === "test";
+  const bottom =
+    example === "same"
+      ? row("checkout-fix", "Codex · MacBook Pro", "", bubble("branch"))
+      : isTest
+        ? row(
+            "pnpm test:e2e",
+            active
+              ? connected
+                ? "Studio Mac · Running"
+                : "Connection lost · Outcome unknown"
+              : done
+                ? "Studio Mac · 48 tests passed"
+                : "checkout-fix · 3 changed files",
+            !connected
+              ? btn("connect", "Reconnect")
+              : active
+                ? btn("finish", "Finish Demo")
+                : btn("approve", done ? "Run Again…" : "Run Once…", "pill primary"),
+            bubble("runs"),
+          )
+        : row(
+            second ? "review-cart" : "New worktree",
+            second ? "Codex · Studio Mac" : "Studio Mac · From main",
+            second && connected
+              ? dot() + "Active"
+              : !connected
+                ? btn("connect", "Reconnect")
+                : btn("create", "New Agent…", "pill primary"),
+            bubble("agents"),
+          );
+  return `<div class="window">
+ <div class="flex banner">${bubble("folder")}<div class="grow"><h2>Storefront</h2><small>${phone() ? "Viewing from iPhone" : "MacBook Pro · This Mac"}</small></div>${btn("settings", icon("gear", 19), "iconbtn", 'aria-label="Device settings"')}</div>
+ <div class="scene">
+ <h2>${data[0]}</h2>
+ ${seg(
+   [
+     ["same", "On one Mac"],
+     ["test", "Send tests"],
+     ["agent", "New agent"],
+   ],
+   "example",
+   example,
+ ).replace('class="seg"', 'class="options"')}
+ ${route(example)}
+ <p class="info">${data[1]}</p>
+ ${phone() ? '<p class="effect">You can close Graftty on iPhone. The computers keep working.</p>' : ""}
+ <h3>${isTest ? "Test run" : example === "agent" ? "Agent on Studio Mac" : "Current worktree"}</h3>
+ ${group(bottom)}
+ <div class="info">${data[2]}</div>
+ </div></div>`;
 }
-const projectSelect = () =>
-  `<select aria-label="Project" id="project">${s.projects.map((p, i) => `<option value="${i}" ${s.project === i ? "selected" : ""}>${p.name}</option>`).join("")}</select>`;
-function popover() {
-  const p = project();
-  return `<div class="popover">
- <div class="title"><h2 class="grow">Remote Hosts</h2>${btn("add", icon("plus"), "iconbtn", 'aria-label="Add a remote host"')}${btn("tab:Devices", icon("gear"), "iconbtn", 'aria-label="Device settings"')}</div>
+function hosts() {
+  const agentRemote = second ? "Runs Codex for review-cart" : "";
+  let test =
+    task === "running"
+      ? "Running tests for checkout-fix"
+      : task === "done"
+        ? "Tests passed for checkout-fix"
+        : "";
+  const subtitle = [agentRemote, test].filter(Boolean).join("<br>") || "Can run an agent or just the tests";
+  const status = connected ? subtitle : "Offline · Last status unavailable";
+  return `<div class="popover"><div class="title"><h2 class="grow">${phone() ? "Hosts" : "Remote Hosts"}</h2>${btn("settings", icon("gear", 18), "iconbtn", 'aria-label="Manage devices"')}</div><div class="rule"></div>
+ <div class="sect">Storefront</div>
+ ${row("MacBook Pro", dot() + "Runs Codex for checkout-fix", arrow, bubble("mac"), "example:same")}
+ ${row("Studio Mac", dot(connected ? "up" : "") + status, connected ? arrow : btn("connect", "Connect"), bubble("mini"), connected ? "studio" : "")}
  <div class="rule"></div>
- <div class="sect">${p.name}${btn("tab:Runs", "Run Settings…", "link")}</div>
- ${s.hosts.map((h, i) => hostRow(h, i)).join("")}
- <div class="bar">${btn("review", icon("play", 14) + (s.auto ? "Run Tests…" : "Run Remotely…"), "pill primary big wide")}</div>
+ <div class="sect">${connected ? "Use Studio Mac" : "Studio Mac is offline"}</div>
+ ${row("Run tests there…", "Keep this agent on MacBook Pro.", arrow, icon("runs", 20), "example:test")}
+ ${row(second ? "View remote agent" : "Start a new agent there…", second ? "Open review-cart on Studio Mac." : "Work in a separate checkout.", arrow, icon("agents", 20), "example:agent")}
  <div class="rule"></div>
- <div class="sect">Recent Runs <span>${runs().filter((j) => j.status === "Running" || j.status === "Queued").length} active</span></div>
- <div class="recent">${jobsHTML() || row("No runs yet", "Start a command from " + p.worktree + ".", "", icon("terminal"))}</div>
- <div class="rule"></div>
- ${row("Cloud Agents", "Codex Cloud · Claude Managed Agents", arrow, icon("cloud", 20), "tab:Agents")}
+ ${row(phone() ? "About this iPhone" : "iPhone", "View work and reply to agents.", arrow, icon("phone", 20), "viewer")}
  </div>`;
-}
-function runSettings() {
-  const p = project(),
-    place = placement();
-  const example = s.auto
-    ? "graftty run"
-    : p.allowed.length > 1
-      ? "graftty remote run --host &lt;host&gt;"
-      : "graftty remote run";
-  const reason = place.host === null ? (s.auto ? "Wait for a slot" : "Choose a host") : name(place.host);
-  const localCount = active(-1).filter((j) => j.project === s.project).length;
-  return `<div class="flex proj">${icon("folder", 20)}<strong class="grow">Project</strong>${projectSelect()}</div>
- ${
-   s.auto
-     ? group(
-         row(
-           "Concurrent local runs",
-           p.cmd + " · " + localCount + " running across worktrees",
-           `<select id="limit" aria-label="Local runs at once">${[1, 2, 3].map((n) => `<option ${p.limit === n ? "selected" : ""}>${n}</option>`).join("")}</select>`,
-         ),
-         row(
-           "Use a runner when full",
-           "Otherwise, tests wait for a local slot.",
-           toggle("spill", "Use a runner when full", p.spill),
-         ),
-       )
-     : group(
-         row("Working copy", local + " · " + p.worktree, "", icon("branch", 20)),
-         row("Files sent to the runner", "Approved source changes and deletions.", arrow, "", "files"),
-       )
- }
- <h3>Allowed runners</h3>
- ${group(...s.hosts.map((h, i) => permission(i)))}
- ${note("Allow a runner to receive this project’s source. Each command still needs permission. Agent logins stay on the Mac.")}
- <h3>${s.auto ? "Next test" : "Remote command"}</h3>
- ${group(row(reason, place.why, btn("review", "Review…")), `<div class="cmd">${icon("terminal", 15)}<code>${example} -- ${p.cmd}</code></div>`)}
- `;
-}
-function devices() {
-  return `<h2>Remote Hosts</h2>${note("Manage connections from " + local + ". Project access lives in Runs.")}
- <h3>Saved hosts</h3>
- ${group(...s.hosts.map((h, i) => hostRow(h, i, "devices")), btn("add", icon("plus", 16) + "Add Remote Host…", "row blue"))}
- <h3>Remote commands</h3>${group(row("Remember remote approvals by default", "Preselect “Remember until Graftty quits” for verified worktrees.", toggle("remember", "Remember remote approvals", !!s.remember)))}
- ${note("Pairing a host lets Graftty connect to it. Choose which projects can send files in Runs.")}
- ${btn("tab:Runs", "Manage Runs " + arrow, "link")}
- `;
-}
-function agents() {
-  return `<h2>Cloud Agents</h2>${note("Manage hosted conversations separately from the machines that run builds.")}
- <h3>Cloud connections</h3>${group(row("Codex Cloud", "Uses its own checkout", arrow, bubble("cloud"), "cloud:0"), row("Claude Managed Agents", "Managed session and environment", arrow, bubble("cloud"), "cloud:1"))}
- <h3>Current agent</h3>${group(row("Codex · " + project().worktree, "Signed in on " + local, "", bubble("mac")))}
- ${note("Running a command elsewhere keeps the conversation and agent sign-in here. A test runner needs no model account.")}
- ${btn("tab:Runs", "Manage Runs " + arrow, "link")}`;
 }
 function settings() {
-  const tabs = [
-    ["General", "gear"],
-    ["Devices", "devices"],
-    ["Agents", "agents"],
-    ["Runs", "runs"],
-    ["Advanced", "advanced"],
-  ];
-  return `<div class="window"><div class="tool"><div class="lights"><i></i><i></i><i></i></div>
- ${tabs.map(([t, k]) => btn("tab:" + t, icon(k, 24) + t, "", `aria-pressed="${s.tab === t}" ${["General", "Advanced"].includes(t) ? 'disabled title="Outside this study"' : ""}`)).join("")}
- </div><div class="form">${s.tab === "Runs" ? runSettings() : s.tab === "Devices" ? devices() : agents()}</div></div>`;
-}
-function phone() {
-  const p = project();
-  return `<div class="phone">
- <div class="flex between signal"><b>9:41</b><div class="island"></div><span>5G ▰</span></div>
- <div class="flex between"><h1>Hosts</h1>${projectSelect()}</div>
- <h3>Paired host</h3>${group(row(local, "Connected · " + p.name, arrow, bubble("mac"), "mobileRules"))}
- <h3>Through ${local}</h3>${group(...s.hosts.map((h, i) => hostRow(h, i)))}
- ${note("These runners receive work from the Mac. Manage project access on that Mac.")}
- <h3>${p.name} runs</h3>
- ${group(jobsHTML() || row("No runs yet", "Start a test on your Mac."))}
- <div class="bar">${btn("mobileRules", "View Run Settings", "link wide")}</div>
- </div>`;
+  const title = phone() ? "Hosts" : "Settings · Devices";
+  const links = phone()
+    ? group(
+        row("MacBook Pro", "checkout-fix · Codex", arrow, bubble("mac"), "example:same"),
+        row(
+          "Studio Mac",
+          connected ? (second ? "review-cart · Codex" : "Connected") : "Offline",
+          arrow,
+          bubble("mini"),
+          "studio",
+        ),
+      )
+    : group(
+        row(
+          "Studio Mac",
+          dot(connected ? "up" : "") + (connected ? "Connected" : "Offline"),
+          arrow,
+          bubble("mini"),
+          "studio",
+        ),
+      );
+  return `<div class="window"><div class="banner flex">${btn("work", icon("back", 16), "iconbtn", 'aria-label="Back to work"')}<h2>${title}</h2></div>
+ <div class="scene">
+ <h3>${phone() ? "Computers I can reach" : "Computers this Mac can reach"}</h3>
+ ${links}
+ ${note(phone() ? "Choose a computer to see its work." : "Choose a computer when you start an agent or send a command. Each request has its own permissions.")}
+ ${
+   phone()
+     ? ""
+     : `<h3>Devices that can reach this Mac</h3>
+ ${group(row("iPhone", "Can view work and reply to agents.", arrow, bubble("phone"), "viewer"))}
+ ${note("Your phone can follow the session without running the agent or receiving a checkout.")}`
+ }
+ <h3>Recent access</h3>
+ ${group(row("Studio Mac", task === "idle" ? "No test files sent." : task === "done" ? "Received checkout-fix for one test run." : "Received a copy of checkout-fix.", arrow, icon("folder"), "history"))}
+ ${note("Agent accounts and cloud connections stay in Agents settings.")}
+ </div></div>`;
 }
 function render() {
   $("head").innerHTML =
-    `<div class="flex brand grow"><div class="logo">${icon("terminal", 22)}</div><div><h1>Graftty</h1><small>Remote execution · Prototype</small></div></div>
+    `<div class="brand flex grow"><div class="logo">${icon("terminal", 22)}</div><div><h1>Graftty</h1><small>Device roles · Design study</small></div></div>
  ${seg(
    [
-     ["direct", "Explicit run"],
-     ["auto", "Overflow"],
-   ],
-   "stage",
-   s.auto ? "auto" : "direct",
-   "scenario",
- )}
- ${seg(
-   [
-     ["mac", icon("mac", 16) + "Mac"],
-     ["phone", icon("phone", 16) + "iPhone"],
+     ["mac", icon("mac", 15) + "Mac"],
+     ["phone", icon("phone", 15) + "iPhone"],
    ],
    "device",
-   mobile ? "phone" : "mac",
+   view,
  )}
- ${btn("reset", icon("reset", 15) + "Reset", "link", 'id="reset"')}`;
-  const tabs = seg(
-    [
-      ["hosts", "Remote Hosts"],
-      ["settings", "Settings"],
-    ],
-    "page",
-    s.screen,
-  ).replace('class="seg"', 'class="seg smallTabs"');
+ ${btn("reset", icon("reset", 16) + "Reset", "link", 'id="reset" aria-label="Reset example"')}`;
   $("app").innerHTML =
-    (mobile
-      ? phone()
-      : tabs +
-        `<div class="desk" data-page="${s.screen}"><section class="popwrap"><div class="caption">${icon("server", 16)} Sidebar popover</div>${popover()}</section><section class="settingswrap"><div class="caption">${icon("gear", 16)} Settings</div>${settings()}</section></div>`) +
-    `<aside><div class="flex">${icon("info")}<p class="grow">${mobile ? "Inspect a runner or an active test from the paired phone. Switch back to Mac to change access." : s.auto ? "Try changing the local limit between one and two. Watch the destination under Next test." : "Try Run Remotely, then allow another runner in Settings. The agent and working copy stay on this Mac."}</p></div></aside>`;
+    `<div class="desk"><section class="popwrap"><div class="caption">${phone() ? "Host picker" : "Sidebar popover"}</div>${hosts()}</section>
+ <section class="settingswrap" id="page"><div class="caption">${panel === "settings" ? "Device connections" : "Where work happens · Try each example"}</div>
+ ${panel === "settings" ? settings() : detail()}</section></div>
+ <aside class="flex">${icon("info")}<p>${panel === "settings" ? "Devices remembers connections. The action you choose determines what the other computer does." : "Try sending tests and starting a new agent on the same Studio Mac. Then switch to iPhone to see who keeps working."} <span class="muted">Simulated activity only.</span></p></aside>`;
 }
-const closeButton = btn("close", "Done", "pill big");
-function sheet(title, body, actions = closeButton) {
-  $("sheet").innerHTML =
-    `<div class="title" style="padding:0"><h2 class="grow" id="sheetTitle">${title}</h2>${btn("close", icon("close"), "iconbtn", 'aria-label="Close"')}</div>${body}<div class="actions">${actions}</div>`;
-  if (!$("sheet").open) $("sheet").showModal();
-  $("sheet").querySelector("button").focus({ preventScroll: true });
-  $("sheet").scrollTop = 0;
+function sheet(title, copy, actions = btn("dismiss", "Done", "pill big")) {
+  const d = $("sheet");
+  d.innerHTML = `<h2 id="sheetTitle">${title}</h2><div class="copy">${copy}</div><div class="actions">${actions}</div>`;
+  if (!d.open) d.showModal();
 }
-function files() {
-  return (
-    group(
-      row("Base commit", "Local HEAD · b416fe3"),
-      row("Modified", "src/header.tsx"),
-      row("New file", "tests/header.spec.ts"),
-      row("Deleted", "src/legacy-nav.ts"),
-    ) +
-    note(
-      "The runner keeps its own dependencies. Ignored files, machine credentials and agent profiles stay on the Mac.",
-    )
-  );
-}
-function host(i) {
-  const h = s.hosts[i],
-    busy = active(i);
-  sheet(
-    h.name,
-    `<p>${h.provider} · ${h.system}</p>` +
-      group(
-        row(
-          dot(h.online ? "up" : "") + (h.online ? "Connected" : "Offline"),
-          h.online ? "Resource sample · 4 seconds ago" : "No current resource sample",
-        ),
-        ...(h.online
-          ? [
-              row("CPU in use", "", (busy.length ? 83 : h.cpu) + "%"),
-              row("Memory available", "", busy.length ? "3 GB" : h.ram),
-              row("Run slots", "", busy.length + " of 1 in use"),
-            ]
-          : []),
-      ) +
-      `<h3>${project().name}</h3>` +
-      group(
-        row(
-          state(i),
-          !h.prepared.includes(s.project)
-            ? "The host needs a prepared copy of this project."
-            : approved(i)
-              ? "Allowed to receive source files."
-              : "Enable project access in Runs settings.",
-        ),
-        ...busy.map((j) => row(j.tree, j.cmd, arrow, "", "job:" + j.id)),
-      ) +
-      note("Changing the connection leaves running commands on the host."),
-    (h.online
-      ? btn("disconnect:" + i, "Disconnect", "pill big")
-      : btn("connect:" + i, "Connect", "pill big")) +
-      (mobile
-        ? closeButton
-        : state(i) === "Ready"
-          ? btn("review:" + i, "Run Here…", "pill primary big")
-          : btn("tab:Runs", "Run Settings…", "pill big")),
-  );
-}
-function review(pin) {
-  const p = project(),
-    auto = s.auto && pin === undefined;
-  const pick = auto
-    ? placement()
-    : pin !== undefined
-      ? { host: pin, why: "You selected this host." }
-      : placement();
-  const i = pick.host;
-  if (!auto && i === null) {
-    if (!p.allowed.length)
-      return sheet(
-        "No allowed runners",
-        "<p>Allow a prepared host to receive source for " + p.name + ".</p>",
-        btn("tab:Runs", "Open Run Settings", "pill primary big"),
-      );
-    return sheet(
-      "Choose a runner",
-      "<p>Several hosts have access to " +
-        p.name +
-        ".</p>" +
-        group(...p.allowed.map((k) => row(name(k), state(k), arrow, bubble(s.hosts[k].kind), "review:" + k))),
-    );
-  }
-  if (i !== null && i >= 0 && state(i) !== "Ready") return host(i);
-  const remote = i !== null && i >= 0;
-  sheet(
-    i === null ? "Queue tests?" : remote ? "Run on " + name(i) + "?" : "Run on this Mac?",
-    `<p>${pick.why}</p><pre>${p.cmd}</pre>` +
-      group(row(p.name, p.worktree + " · " + local, "", icon("branch"))) +
-      (remote
-        ? `<h3>Changes sent to ${name(i)}</h3>${files()}`
-        : (i === null && p.spill && p.allowed.length ? "<h3>Queued changes</h3>" + files() : "") +
-          note(
-            i === null
-              ? "Graftty saves this snapshot. It can run on " +
-                  (p.spill ? [local, ...p.allowed.map(name)].join(", ") : local) +
-                  ". Adding a runner later won’t expand this list."
-              : "No files leave your Mac.",
-          )),
-    btn("close", "Cancel", "pill big") +
-      btn("start:" + (auto ? "auto" : i), i === null ? "Queue" : "Run Once", "pill primary big"),
-  );
-}
-function job(id) {
-  const j = s.jobs.find((x) => x.id === id);
-  const unreachable = j.host !== null && j.host >= 0 && !s.hosts[j.host].online && j.status === "Running";
-  if (unreachable)
-    return sheet(
-      "Run #" + id + " · Status unknown",
-      "<p>" +
-        name(j.host) +
-        " is offline. The test may still be running. Reconnect to check before starting another run.</p>",
-      btn("connect:" + j.host, "Reconnect", "pill primary big"),
-    );
-  const done = j.status === "Passed" || j.status === "Canceled",
-    wait = j.status === "Queued";
-  sheet(
-    "Run #" + j.id + " · " + j.status,
-    `<p>${s.projects[j.project].name} · ${j.tree}</p>` +
-      group(
-        row("Execution", j.why, name(j.host)),
-        row("Agent", "Session stays on this Mac", local),
-        row("Snapshot", "Captured before execution", "b416fe3 + edits"),
-      ) +
-      `<pre>${j.cmd}
-${wait ? "Waiting for an available slot…" : j.status === "Canceled" ? "Canceled by user." : j.status === "Passed" ? "48 tests passed. Exit code 0." : "Running 48 tests…"}</pre>` +
-      note(
-        done
-          ? s.auto
-            ? "Result sent to the agent in " + j.tree + "."
-            : "The command returned to " + j.tree + "."
-          : wait
-            ? "Changing capacity can release this job."
-            : s.auto
-              ? "The agent receives the result when the job finishes."
-              : "Output streams to the calling terminal.",
-      ),
-    done
-      ? closeButton
-      : btn("cancel:" + j.id, "Cancel Run", "pill big danger") +
-          (wait ? closeButton : btn("finish:" + j.id, "Simulate Finish", "pill primary big")),
-  );
-}
-function drain() {
-  if (!s.auto) return;
-  const saved = s.project;
-  for (const j of s.jobs.filter((j) => j.status === "Queued").reverse()) {
-    s.project = j.project;
-    const p = placement(j.granted);
-    if (p.host !== null) Object.assign(j, p, { status: "Running" });
-  }
-  s.project = saved;
-}
-function update() {
-  const key = document.activeElement?.dataset?.do;
-  const selector = document.activeElement?.id;
-  $("sheet").close();
-  drain();
-  render();
-  const focus = selector ? $(selector) : key ? document.querySelector('[data-do="' + key + '"]') : null;
-  if (focus) focus.focus({ preventScroll: true });
-}
-function confirm(title, message, action, label) {
-  sheet(
-    title,
-    "<p>" + message + "</p>",
-    btn("close", "Cancel", "pill big") + btn(action, label, "pill primary big"),
-  );
-}
-document.addEventListener("change", (e) => {
-  if (e.target.id === "limit") project().limit = Number(e.target.value);
-  else if (e.target.id === "project") s.project = Number(e.target.value);
-  else return;
-  update();
-});
+const cancel = btn("dismiss", "Cancel", "pill big");
 document.addEventListener("click", (e) => {
-  const hit = e.target.closest("[data-do]");
-  if (!hit) return;
-  const [key, value] = hit.dataset.do.split(":");
-  const i = Number(value),
-    p = project(),
-    h = s.hosts[i];
-  switch (key) {
-    case "reset":
-      s = sample(s.auto);
-      break;
-    case "stage":
-      if (s.auto === (value === "auto")) return;
-      s = sample(value === "auto");
-      break;
-    case "device":
-      mobile = value === "phone";
-      break;
-    case "page":
-      s.screen = value;
-      break;
-    case "tab":
-      s.tab = value;
-      s.screen = "settings";
-      break;
-    case "close":
+  const key = e.target.closest("[data-do]")?.dataset.do;
+  if (!key) return;
+  const [action, value] = key.split(":");
+  switch (action) {
+    case "dismiss":
       $("sheet").close();
       return;
-    case "host":
-      return host(i);
-    case "remember":
-      s.remember = !s.remember;
+    case "device":
+      view = value;
       break;
-    case "files":
-      return sheet("Working copy changes", "<p>" + p.name + " · " + p.worktree + "</p>" + files());
-    case "allow":
-      if (!approved(i))
-        return confirm(
-          "Allow " + h.name + "?",
-          "The runner can receive approved source for " +
-            p.name +
-            " from any of its worktrees. You still review the command before it runs.",
-          "grant:" + i,
-          "Allow Runner",
-        );
-      p.allowed = p.allowed.filter((x) => x !== i);
-      for (const j of runs().filter((j) => j.status === "Queued"))
-        j.granted = j.granted.filter((x) => x !== i);
+    case "settings":
+      panel = "settings";
       break;
-    case "grant":
-      p.allowed.push(i);
+    case "work":
+      panel = "work";
       break;
-    case "setup":
-      if (!h.online) return host(i);
-      return confirm(
-        "Prepare " + h.name + "?",
-        "Check the registered project, dependencies and browser tools. This simulation prepares " +
-          p.name +
-          " without granting access to the working copy.",
-        "prepared:" + i,
-        "Simulate Setup",
+    case "example":
+      example = value;
+      panel = "work";
+      break;
+    case "viewer":
+      return sheet(
+        "Follow the work on iPhone",
+        "Read the conversation, reply to Codex, and watch test results. Closing the phone app leaves the session on its computer.",
+        btn("device:phone", "View on iPhone", "pill primary big"),
       );
-    case "prepared":
-      h.prepared.push(s.project);
-      break;
+    case "studio":
+      return sheet(
+        "Studio Mac",
+        connected
+          ? "MacBook Pro can send tests here. Studio Mac can also run its own agents. Disconnecting stops live updates. Work already running there can continue."
+          : "Reconnect to check the status of work on Studio Mac.",
+        connected
+          ? btn("disconnect", "Disconnect", "pill big") +
+              btn("example:test", "Test Run", "pill big") +
+              btn("example:agent", "Agent", "pill big")
+          : btn("connect", "Connect", "pill primary big"),
+      );
     case "connect":
-      h.online = true;
+      connected = true;
       break;
     case "disconnect":
-      h.online = false;
+      connected = false;
       break;
-    case "review":
-      return review(value === undefined ? undefined : i);
-    case "job":
-      return job(i);
-    case "start": {
-      const pick =
-        value === "auto"
-          ? placement()
-          : { host: i, why: "Explicit remote command. The working copy was synced before launch." };
-      const j = {
-        id: s.next++,
-        granted: p.spill ? [...p.allowed] : [],
-        project: s.project,
-        tree: p.worktree,
-        cmd: p.cmd,
-        status: pick.host === null ? "Queued" : "Running",
-        ...pick,
-      };
-      s.jobs.unshift(j);
-      s.screen = "hosts";
-      update();
-      return job(j.id);
-    }
-    case "finish":
-    case "cancel": {
-      const j = s.jobs.find((j) => j.id === i);
-      j.status = key === "finish" ? "Passed" : "Canceled";
-      if (j.host !== null && j.host >= 0) s.projects[j.project].cache = j.host;
-      update();
-      return job(i);
-    }
-    case "spill":
-      p.spill = !p.spill;
-      break;
-    case "mobileRules":
+    case "history":
       return sheet(
-        p.name + " · Run Settings",
-        "<p>Managed on " +
-          local +
-          "</p>" +
+        "Access from MacBook Pro",
+        task === "idle"
+          ? "No test files have been sent."
+          : "Studio Mac received a copy of checkout-fix for one test. A later run requires a new approval.",
+      );
+    case "approve":
+      return sheet(
+        "Send these files to Studio Mac?",
+        "Run <code>pnpm test:e2e</code> once on a copy of checkout-fix. Codex and your original files stay on MacBook Pro." +
           group(
-            row("Allowed runners", p.allowed.map(name).join(", ") || "None"),
-            row("Test command", p.cmd),
-            ...(s.auto
-              ? [
-                  row("Local limit", p.limit + " at once"),
-                  row("When full", p.spill ? "Use an available runner" : "Queue locally"),
-                ]
-              : []),
+            row("Modified", "src/cart.tsx"),
+            row("New test", "tests/cart.spec.ts"),
+            row("Deleted", "src/old-cart.tsx"),
           ) +
-          note("Change source access and limits on the Mac."),
+          note("Studio Mac returns the test result. Changes there do not overwrite your work."),
+        cancel + btn("test", "Send and Run", "pill primary big"),
       );
-    case "add":
+    case "test":
+      task = "running";
+      break;
+    case "finish":
+      task = "done";
+      break;
+    case "create":
       return sheet(
-        "Add Remote Host",
-        "<p>Use the existing pairing flow on your Mac. This study uses example hosts only.</p>" +
-          group(
-            row("Paste an invite", "Pair a Mac or Linux runner.", "", bubble("devices")),
-            row(
-              "Install on Linux via SSH",
-              "Set up a runner on a machine you manage.",
-              "",
-              bubble("terminal"),
-            ),
-          ),
+        "Start Codex on Studio Mac?",
+        "Use the account on Studio Mac to start review-cart from main. The agent on MacBook Pro keeps checkout-fix and its edits.",
+        cancel + btn("agent", "Start Agent", "pill primary big"),
       );
-    case "cloud":
-      return sheet(
-        i ? "Claude Managed Agents" : "Codex Cloud",
-        "<p>Hosted conversations use their own environments. A cloud connection alone cannot receive a worktree or run an E2E command on behalf of your Mac.</p>",
-      );
-    default:
-      return;
+    case "agent":
+      second = true;
+      break;
+    case "reset":
+      example = "test";
+      connected = true;
+      task = "idle";
+      second = false;
+      panel = "work";
+      break;
   }
-  update();
+  $("sheet").close();
+  render();
+  if (["example", "settings", "work"].includes(action) && matchMedia("(max-width:800px)").matches)
+    $("page").scrollIntoView({ block: "start" });
 });
 render();
 </script>
