@@ -540,6 +540,8 @@ struct WorktreeListContentTests {
         #expect(PendingWorktreeDelete.reconciled(pending, in: [pinned]) == pending)
         #expect(PendingWorktreeDelete.reconciled(pending, in: [activityWorktree("build")]) == nil)
         var metadata = try #require(pinned.sidebar)
+        metadata.queue = .blocked(.init(reason: nil, interval: nil, now: .now))
+        #expect(PendingWorktreeDelete.reconciled(pending, in: [pinned.with(sidebar: metadata)]) == pending)
         metadata.queue = .archived
         #expect(PendingWorktreeDelete.reconciled(pending, in: [pinned.with(sidebar: metadata)]) == nil)
     }

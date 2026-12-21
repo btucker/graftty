@@ -2,7 +2,7 @@ import Foundation
 
 /// A nil queue leaves the worktree in the ordinary activity list.
 /// @spec GIT-4.22
-/// When a worktree is blocked or archived, the application shall keep it in its own section outside the active queue until it returns.
+/// While a worktree is blocked or archived, the application shall keep it outside the active queue, showing blocked pins only on the pinned shelf, other blocked worktrees in Blocked, and archived worktrees in Archive.
 public enum WorktreeQueue: Codable, Sendable, Hashable {
     case blocked(WorktreeBlocker)
     case archived

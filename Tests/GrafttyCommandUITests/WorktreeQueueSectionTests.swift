@@ -42,10 +42,10 @@ struct WorktreeQueueSectionTests {
     }
 
     @MainActor
-    @Test("@spec GIT-4.22: When a worktree is blocked or archived, the application shall keep it in its own section outside the active queue until it returns.")
-    func sections() {
+    @Test("@spec GIT-4.22: While a worktree is blocked or archived, the application shall keep it outside the active queue, showing blocked pins only on the pinned shelf, other blocked worktrees in Blocked, and archived worktrees in Archive.", arguments: [true, false])
+    func sections(pinned: Bool) {
         let rows = [WorktreeQueue.archived, .blocked(.init(reason: nil, interval: nil, now: Date()))].enumerated().map { i, queue in
-            var metadata = SidebarWorktreeMetadata(id: String(i), projectID: "p")
+            var metadata = SidebarWorktreeMetadata(id: String(i), projectID: "p", isPinned: pinned)
             metadata.queue = queue
             return WorktreePanes(path: "/w/\(i)", displayName: "w", repoDisplayName: "r", displayBranch: "b",
                                  state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: "Ask",
@@ -53,11 +53,12 @@ struct WorktreeQueueSectionTests {
                                                isBusy: true, attentionSource: nil), sidebar: metadata)
         }
         let parts = MergedWorktreeList.build(rows: rows, availability: { _ in .reachable }, projectIsOnSeveralHosts: false)
-        let result = WorktreeActivitySections.make(pinned: [], temporary: parts.temporary,
+        let result = WorktreeActivitySections.make(pinned: parts.pinned, temporary: parts.temporary,
             context: { SidebarWorktreeContext(worktree: $0) }, holding: nil)
         #expect(result.needsYou.isEmpty && result.recent.isEmpty && result.working.isEmpty)
         #expect(result.archived.map(\.row.path) == ["/w/0"])
-        #expect(result.blocked.map(\.row.path) == ["/w/1"])
+        #expect(result.pinned.map(\.row) == (pinned ? [rows[1]] : []))
+        #expect(result.blocked.map(\.row) == (pinned ? [] : [rows[1]]))
         #expect(SidebarProjection.activity(rows, activeOnly: true).isEmpty)
         #expect(SidebarProjection.activity(rows).filter { !$0.isBusy }.map(\.title) == ["Ask", "Ask"])
         #expect(SidebarWaitingCounts.byProject(rows, context: { SidebarWorktreeContext(worktree: $0) }).isEmpty)

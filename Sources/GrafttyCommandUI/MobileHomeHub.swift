@@ -227,14 +227,13 @@ public struct MobileHomeHub: Equatable {
                 && context.questionOccurrence != nil
             let isReady = canAnswerInline && (!context.questionOptions.isEmpty || preview != nil)
             let tier: MobileHomeDecisionTier = isReady ? .readyToDecide : .needsTerminal
-            let isPinned = wt.sidebar?.queue == nil && (wt.isMainCheckout || wt.sidebar?.isPinned == true)
 
             let item = MobileHomeDecisionItem(
                 row: row,
                 context: context,
                 card: card,
                 tier: tier,
-                isPinned: isPinned,
+                isPinned: wt.hasPinnedTile,
                 ageDate: ageDate,
                 previewReference: preview
             )
