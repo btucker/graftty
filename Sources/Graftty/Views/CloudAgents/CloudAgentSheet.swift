@@ -85,6 +85,7 @@ struct CloudAgentSheet: View {
     @State private var busy: String?
     @State private var launching = false
     @State private var problem: String?
+    @State private var profileChecked = false
     @State private var agents: [CloudResource] = []
     @State private var environments: [CloudResource] = []
     @State private var session: CloudSession?
@@ -193,6 +194,7 @@ struct CloudAgentSheet: View {
             .onChange(of: config.auth) { _, _ in
                 key = ""
                 problem = nil
+                profileChecked = false
             }
         }
         if config.isCodex {
@@ -212,14 +214,20 @@ struct CloudAgentSheet: View {
                 }
                 if config.auth == .profile {
                     TextField("AWS CLI profile", text: $config.profile)
-                    Button("Sign in with AWS SSO…") {
-                        perform("Waiting for AWS sign-in…") {
-                            try AWSProviderPreferences(profile: config.profile, regions: [config.region]).validate()
-                            do {
-                                _ = try await CLIRunner().run(command: "aws", args: ["sso","login","--profile",config.profile],
-                                                              at: NSHomeDirectory(), timeout: .seconds(180))
-                            } catch { throw ProviderError("Sign-in failed. Check AWS CLI v2 and your SSO profile.") }
+                        .onChange(of: config.profile) { profileChecked = false }
+                    Button("Check AWS Profile…") {
+                        profileChecked = false
+                        perform("Checking AWS credentials…") {
+                            try await config.checkAWSProfile()
+                            profileChecked = true
                         }
+                    }
+                    if profileChecked {
+                        Label("Credentials found. Use Test Connection to check workspace access.", systemImage: "checkmark.circle")
+                            .font(.caption)
+                    } else {
+                        Text("Already signed in? Choose Test Connection. Check AWS Profile can open AWS SSO if needed.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -305,6 +313,7 @@ struct CloudAgentSheet: View {
     }
 
     private func testConnection() {
+        profileChecked = false
         if config.isCodex {
             perform("Checking Codex CLI and ChatGPT login…") {
                 try await CodexCloudCLI.check(environment: step == .connect ? "" : config.environment)

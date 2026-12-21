@@ -6862,6 +6862,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.321** When launching the managed Codex TUI, the application shall disable timing-based paste detection by default so Return submits even when keyboard input arrives in a burst.
 
+**AGENT-6.322** When checking an AWS profile for a cloud connection, the Mac shall reuse credentials available through AWS CLI v2 and verify credentials again after SSO sign-in.
+
 ## CLI — CLI
 
 ### CLI-1.x
