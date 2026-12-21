@@ -231,4 +231,58 @@ struct AgentsSettingsPaneTests {
             .codex: .notInstalled, .claude: .installed, .antigravity: .installed
         ]) == Checkpoints(recordsIntegration: false, advancesIntegrationBuild: false, advancesAntigravityBuild: false))
     }
+
+    @Test("""
+    @spec TEAM-1.17: The Agents Settings routing matrix shall present all eight routable events (four PR/CI/merge events and four opt-in lifecycle events) with recipient toggles and a per-row Delivery mode selector that is disabled whenever a row has no recipients selected.
+    """)
+    func routingMatrixCoversAllEightEventsAndDisablesDeliveryPickerWhenEmpty() {
+        let rows = ChannelRoutingMatrixView.rows
+        #expect(rows.count == 8)
+        #expect(rows.map(\.event) == RoutableEvent.allCases)
+
+        var prefs = TeamEventRoutingPreferences()
+        for row in rows {
+            let recipients = prefs[keyPath: row.keyPath]
+            let isLifecycle = [
+                RoutableEvent.autoTrackFailed,
+                .worktreeAskPending,
+                .worktreeBlockerChanged,
+                .agentLifecycle,
+            ].contains(row.event)
+            #expect(ChannelRoutingMatrixView.isDeliveryDisabled(for: row, in: prefs) == recipients.isEmpty)
+            #expect(ChannelRoutingMatrixView.isDeliveryDisabled(for: row, in: prefs) == isLifecycle)
+        }
+
+        prefs.autoTrackFailed = [.root]
+        let autoTrackRow = rows.first { $0.event == .autoTrackFailed }!
+        #expect(!ChannelRoutingMatrixView.isDeliveryDisabled(for: autoTrackRow, in: prefs))
+
+        // Activity feed rows resolve distinct non-default icons for the 4 new lifecycle wire types.
+        let kinds = [
+            TeamChannelEvents.WireType.autoTrackFailed,
+            TeamChannelEvents.WireType.worktreeAskPending,
+            TeamChannelEvents.WireType.worktreeBlockerChanged,
+            TeamChannelEvents.WireType.agentLifecycle,
+        ]
+        for kind in kinds {
+            let message = TeamInboxMessage(
+                id: "id-\(kind)",
+                batchID: nil,
+                createdAt: Date(timeIntervalSince1970: 100),
+                team: "repo",
+                repoPath: "/repo",
+                from: .system(repoPath: "/repo"),
+                to: TeamInboxEndpoint(member: "main", worktree: "/repo", runtime: nil),
+                priority: .normal,
+                kind: kind,
+                body: "event body",
+                deliveryMode: .quiet
+            )
+            if case .system(_, let iconName, _, _) = ActivityFeedRow.resolve(message) {
+                #expect(iconName != "info.circle")
+            } else {
+                Issue.record("Expected .system ActivityFeedRow for \(kind)")
+            }
+        }
+    }
 }

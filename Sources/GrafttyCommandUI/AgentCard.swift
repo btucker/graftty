@@ -14,6 +14,7 @@ public struct AgentCard: View {
     let status: AgentTileStatus
     let role: String?
     /// Shown on a card with no parent card above it.
+    let requestedModel: String?
     let startedBy: String?
     let isOnStage: Bool
     let depth: Int
@@ -41,7 +42,7 @@ public struct AgentCard: View {
     /// `decorateBody` wraps the header and body, not the accessory or footer, so
     /// their controls never compete with the card's click and drag.
     public init(title: String, agentName: String? = nil, provider: String?, isPrimary: Bool = false,
-                status: AgentTileStatus, role: String?, startedBy: String? = nil,
+                status: AgentTileStatus, role: String?, requestedModel: String? = nil, startedBy: String? = nil,
                 isOnStage: Bool, depth: Int = 0, foreground: Color, background: Color,
                 decorateBody: @escaping (AnyView) -> AnyView = { $0 },
                 milestones: [AgentMilestone] = [],
@@ -53,6 +54,7 @@ public struct AgentCard: View {
         self.showsOutline = showsOutline
         self.nameKey = nameKey; self.hostName = hostName; self.onSuggestName = onSuggestName
         self.title = title; self.agentName = agentName; self.provider = provider; self.isPrimary = isPrimary
+        self.requestedModel = requestedModel
         self.status = status; self.role = role; self.startedBy = startedBy
         self.isOnStage = isOnStage; self.depth = depth; self.foreground = foreground; self.background = background
         self.decorateBody = decorateBody
@@ -223,6 +225,10 @@ public struct AgentCard: View {
                     .lineLimit(3).fixedSize(horizontal: false, vertical: true)
             case .nothing:
                 Text("Nothing reported yet").font(.system(size: 11)).foregroundStyle(foreground.opacity(ink(0.4)))
+            }
+            if let requestedModel {
+                Text("Requested model  \(requestedModel)").font(.caption).lineLimit(2)
+                    .foregroundStyle(foreground.opacity(ink(0.65)))
             }
             if let starter = Self.starterLabel(startedBy: startedBy, depth: depth) {
                 Text(starter).font(.system(size: 10.5)).foregroundStyle(foreground.opacity(ink(0.45))).lineLimit(1)

@@ -1441,10 +1441,17 @@ final class RemoteMacsModel: ObservableObject {
     ) async -> WorktreeManagementResponse? {
         switch request {
         case .compute, .hostFile, .projectSetup, .setupProject, .agentSkills, .placement, .renameRemoteMac, .renameByAddress: return nil // Admission belongs to the directly authenticated parent.
-        case let .addAgent(worktreeID, provider, operationID):
+        case let .agentModels(provider, target):
+            guard let target else { return nil }
+            if let route = router.resolveWorktree(target) {
+                return await forwardManagement(identity: route.identity, request: .agentModels(provider: provider, target: route.path))
+            }
+            guard let route = router.resolveRepository(target) else { return nil }
+            return await forwardManagement(identity: route.identity, request: .agentModels(provider: provider, target: route.repositoryID))
+        case let .addAgent(worktreeID, provider, model, operationID):
             guard let route = router.resolveWorktree(worktreeID) else { return nil }
             let response = await forwardManagement(identity: route.identity,
-                request: .addAgent(worktreeID: route.path, provider: provider, operationID: operationID))
+                request: .addAgent(worktreeID: route.path, provider: provider, model: model, operationID: operationID))
             guard case .created(let path, let pane) = response else { return response }
             let promoted = router.registerCreatedWorktree(identity: route.identity, path: path, paneSessionName: pane, downstreamOwner: route.downstreamOwnerID)
             return .created(worktreeID: promoted.worktreeID, paneID: promoted.paneID)
@@ -1653,11 +1660,11 @@ final class RemoteMacsModel: ObservableObject {
             return await forwardManagement(identity: route.identity, request: .terminalText(
                 worktreeID: route.path, paneID: pane.sessionName, lines: lines))
 
-        case let .answerRequest(worktreeID, paneID, occurrence, text):
+        case let .answerRequest(worktreeID, paneID, occurrence, text, sender):
             guard let route = router.resolveWorktree(worktreeID), let pane = router.resolvePane(paneID),
                   pane.identity == route.identity, pane.worktreePath == route.path else { return nil }
             return await forwardManagement(identity: route.identity, request: .answerRequest(
-                worktreeID: route.path, paneID: pane.sessionName, occurrence: occurrence, text: text))
+                worktreeID: route.path, paneID: pane.sessionName, occurrence: occurrence, text: text, sender: sender))
 
         case .acknowledge(let worktreeID, let paneID):
             guard let worktreeRoute = router.resolveWorktree(worktreeID)

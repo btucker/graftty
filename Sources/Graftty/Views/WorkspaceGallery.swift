@@ -104,6 +104,7 @@ struct WorkspaceGalleryTileModel: Identifiable {
     let scrollback: AgentScrollbackMap?
     var milestones: [AgentMilestone] = []
     var role: String? = nil
+    var requestedModel: String? = nil
     var startedBy: String? = nil
     /// The id of the card this one sits under.
     var parentID: String? = nil
@@ -175,7 +176,7 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
         let milestone = hoveredMilestone?.card == tile.id ? hoveredMilestone?.milestone : nil
         return AgentCard(title: tile.title, agentName: tile.agentName, provider: tile.provider,
                          isPrimary: tile.isPrimary, status: tile.status, role: tile.role,
-                         startedBy: tile.startedBy, isOnStage: tile.isOnStage, depth: depth,
+                         requestedModel: tile.requestedModel, startedBy: tile.startedBy, isOnStage: tile.isOnStage, depth: depth,
                          foreground: theme.foreground, background: theme.background,
                          decorateBody: { body in
                              AnyView(body.workspaceTabDragSource(tile.id, onSelect: { onStage(tile.id) }))

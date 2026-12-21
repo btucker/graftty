@@ -689,4 +689,151 @@ struct HeadlessWorktreeLifecycleTests {
         #expect(status.state == .failed)
         #expect(!status.forceAllowed)
     }
+
+    @Test("headless worktree remove --dry-run and --if-merged evaluate live Git and PR state")
+    func dryRunAndIfMergedGuardsInRealGitRepo() async throws {
+        let host = try await host()
+        defer { try? FileManager.default.removeItem(at: host.root) }
+        let path = try await createdWorktree(host, name: "feature-guard")
+
+        // Add an unmerged commit and an untracked file in the linked worktree.
+        try "feature work".write(toFile: path + "/feature.txt", atomically: true, encoding: .utf8)
+        try await git(["add", "feature.txt"], at: path)
+        try await git(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "feature"], at: path)
+        let firstFeatureHead = try await git(["rev-parse", "HEAD"], at: path).trimmingCharacters(in: .whitespacesAndNewlines)
+        try "scratch".write(toFile: path + "/scratch.txt", atomically: true, encoding: .utf8)
+
+        // Dry-run with --if-merged reports dirty + unmerged without deleting anything.
+        guard case .worktreeRemoveDryRun(let blocked) = await host.runtime.handle(
+            .removeWorktreeGuarded(worktreePath: path, force: false, pinned: false, dryRun: true, ifMerged: true)
+        ) else {
+            Issue.record("expected worktreeRemoveDryRun response")
+            return
+        }
+        #expect(!blocked.wouldRemove)
+        #expect(blocked.isDirty)
+        #expect(blocked.shortStatus == "?? scratch.txt")
+        #expect(blocked.isMerged == false)
+        #expect(!blocked.forceAllowed)
+        #expect(FileManager.default.fileExists(atPath: path))
+
+        // Actual removal with --if-merged refuses even with --force while unmerged.
+        guard case .error(let refused) = await host.runtime.handle(
+            .removeWorktreeGuarded(worktreePath: path, force: true, pinned: false, dryRun: false, ifMerged: true)
+        ) else {
+            Issue.record("expected --if-merged rejection for unmerged branch")
+            return
+        }
+        #expect(refused.contains("not merged"))
+        #expect(FileManager.default.fileExists(atPath: path))
+
+        // Cached .merged PR with matching headSHA satisfies --if-merged (e.g. squash-merge) even before git ancestor matches.
+        host.runtime.prStatusStore.applyInfoForTesting(
+            worktreePath: path,
+            info: PRInfo(number: 42, title: "Feature", url: URL(string: "https://example.com/pr/42")!,
+                         state: .merged, checks: .success, headSHA: firstFeatureHead, fetchedAt: Date())
+        )
+        guard case .worktreeRemoveDryRun(let squashMerged) = await host.runtime.handle(
+            .removeWorktreeGuarded(worktreePath: path, force: false, pinned: false, dryRun: true, ifMerged: true)
+        ) else {
+            Issue.record("expected worktreeRemoveDryRun response")
+            return
+        }
+        #expect(!squashMerged.wouldRemove)
+        #expect(squashMerged.isMerged == true)
+        #expect(squashMerged.forceAllowed)
+
+        // A new unmerged local commit after the PR merged MUST fail closed even while PR cache still says .merged.
+        try FileManager.default.removeItem(atPath: path + "/scratch.txt")
+        try "followup work".write(toFile: path + "/followup.txt", atomically: true, encoding: .utf8)
+        try await git(["add", "followup.txt"], at: path)
+        try await git(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "followup"], at: path)
+
+        guard case .worktreeRemoveDryRun(let postMergeCommit) = await host.runtime.handle(
+            .removeWorktreeGuarded(worktreePath: path, force: false, pinned: false, dryRun: true, ifMerged: true)
+        ) else {
+            Issue.record("expected worktreeRemoveDryRun response")
+            return
+        }
+        #expect(!postMergeCommit.wouldRemove)
+        #expect(postMergeCommit.isMerged == false)
+        #expect(postMergeCommit.blockers.first?.contains("PR #42") == true)
+
+        guard case .error(let refusedAfterNewCommit) = await host.runtime.handle(
+            .removeWorktreeGuarded(worktreePath: path, force: true, pinned: false, dryRun: false, ifMerged: true)
+        ) else {
+            Issue.record("expected --if-merged rejection after new unmerged commit")
+            return
+        }
+        #expect(refusedAfterNewCommit.contains("not merged"))
+        #expect(FileManager.default.fileExists(atPath: path))
+
+        // Merge into main in Git, clear PR cache -> dry-run passes and real removal succeeds.
+        host.runtime.prStatusStore.clear(worktreePath: path)
+        try await git(["merge", "--ff-only", "feature-guard"], at: host.repo)
+
+        guard case .worktreeRemoveDryRun(let ready) = await host.runtime.handle(
+            .removeWorktreeGuarded(worktreePath: path, force: false, pinned: false, dryRun: true, ifMerged: true)
+        ) else {
+            Issue.record("expected worktreeRemoveDryRun response")
+            return
+        }
+        #expect(ready.wouldRemove)
+        #expect(ready.blockers.isEmpty)
+        #expect(!ready.isDirty)
+        #expect(ready.isMerged == true)
+        #expect(FileManager.default.fileExists(atPath: path))
+
+        let removed = try await finished(
+            removal: await host.runtime.handle(
+                .removeWorktreeGuarded(worktreePath: path, force: false, pinned: false, dryRun: false, ifMerged: true)
+            ),
+            host
+        )
+        #expect(removed.state == .removed, "\(removed.error ?? "")")
+        #expect(!FileManager.default.fileExists(atPath: path))
+    }
+
+    @Test("worktree remove status checks ignore status.branch=true and status.showUntrackedFiles=no")
+    func removalStatusIgnoresUserStatusGitConfig() async throws {
+        let host = try await host()
+        defer { try? FileManager.default.removeItem(at: host.root) }
+        let path = try await createdWorktree(host, name: "configured-status")
+
+        try await git(["config", "status.branch", "true"], at: host.repo)
+        try await git(["config", "status.showUntrackedFiles", "no"], at: host.repo)
+
+        // Clean worktree with status.branch=true must NOT false-positive as dirty.
+        guard case .worktreeRemoveDryRun(let clean) = await host.runtime.handle(
+            .removeWorktreeGuarded(worktreePath: path, force: false, pinned: false, dryRun: true, ifMerged: false)
+        ) else {
+            Issue.record("expected worktreeRemoveDryRun response")
+            return
+        }
+        #expect(clean.wouldRemove)
+        #expect(!clean.isDirty)
+        #expect(clean.shortStatus == nil)
+
+        // Untracked file with status.showUntrackedFiles=no MUST still be reported as dirty and block non-forced removal.
+        try "secret draft".write(toFile: path + "/hidden.txt", atomically: true, encoding: .utf8)
+        guard case .worktreeRemoveDryRun(let dirty) = await host.runtime.handle(
+            .removeWorktreeGuarded(worktreePath: path, force: false, pinned: false, dryRun: true, ifMerged: false)
+        ) else {
+            Issue.record("expected worktreeRemoveDryRun response")
+            return
+        }
+        #expect(!dirty.wouldRemove)
+        #expect(dirty.isDirty)
+        #expect(dirty.shortStatus == "?? hidden.txt")
+        #expect(dirty.forceAllowed)
+
+        let refused = try await finished(
+            removal: await host.runtime.handle(.removeWorktree(worktreePath: path, force: false)),
+            host
+        )
+        #expect(refused.state == .failed)
+        #expect(refused.forceAllowed)
+        #expect(refused.shortStatus == "?? hidden.txt")
+        #expect(FileManager.default.fileExists(atPath: path + "/hidden.txt"))
+    }
 }

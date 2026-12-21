@@ -132,9 +132,12 @@ struct MainWindow: View {
                 }, onPaneCommandTargetChange: { pane in
                     workspaceWindow.remotePaneID = pane
                 }, agentScrollbackMaps: agentScrollbackMaps(for: context), attentionContext: context,
-                contextActions: contextActions, showsSidebar: showsWorktreeContext, requestedAgent: requestedRemoteAgent, consumeAgentRequest: { requestedRemoteAgent = nil }, launchAgent: { provider, operationID in
+                contextActions: contextActions, showsSidebar: showsWorktreeContext, requestedAgent: requestedRemoteAgent, consumeAgentRequest: { requestedRemoteAgent = nil },
+                loadModels: AgentModelPicker.remote(target: snapshot.path) { request in
+                    try await remoteMacsModel.sendWorktreeManagement(identity: RemoteMacIdentity(remote), request: request)
+                }, launchAgent: { provider, model, operationID in
                     let response = try await remoteMacsModel.sendWorktreeManagement(identity: RemoteMacIdentity(remote),
-                        request: .addAgent(worktreeID: snapshot.path, provider: provider, operationID: operationID))
+                        request: .addAgent(worktreeID: snapshot.path, provider: provider, model: model, operationID: operationID))
                     switch response {
                     case .created(_, let session): return session
                     case .error(_, let message, _, _): throw AgentLaunchError(message)
@@ -170,6 +173,7 @@ struct MainWindow: View {
                 claudeSessionRegistry: claudeSessionRegistry,
                 remoteBranchStore: remoteBranchStore,
                 remoteMacsModel: remoteMacsModel,
+                teamEventDispatcher: teamEventDispatcher,
                 selectedLocalWorktreePath: selectedLocalWorktreePath,
                 selectedRemoteIdentity: selectedRemoteIdentity,
                 selectedRemoteWorktreePath: selectedRemoteWorktreePath,

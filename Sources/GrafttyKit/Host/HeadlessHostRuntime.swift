@@ -21,6 +21,7 @@ public final class HeadlessHostRuntime {
         try $0.listAll()
     }
     let recaps = AttentionRecapCoordinator()
+    let attentionAnswerDeduplicator = AttentionAnswerDeduplicator()
     var projectSetup = PairedProjectSetup.shared
     let agentSetup: HostAgentSetup
     let portScanner: PortScanner
@@ -48,7 +49,11 @@ public final class HeadlessHostRuntime {
     /// Provider hook busy/idle state per pane session, fed by the shared
     /// control core. The headless host does not poll `claude agents`.
     let agentLiveness = ClaudeSessionRegistry()
-    lazy var controlPlatform = HeadlessControlPlatform(runtime: self)
+    private let teamEventRoutingPreferencesProvider: @Sendable () -> TeamEventRoutingPreferences
+    lazy var controlPlatform = HeadlessControlPlatform(
+        runtime: self,
+        preferencesProvider: teamEventRoutingPreferencesProvider
+    )
     var deliveryTask: Task<Void, Never>?
     package var remoteTeamMembers: (@MainActor @Sendable () async -> [TeamListMember])?
     public var remoteTeamSender: (@MainActor @Sendable (TeamSendRequest) async -> ResponseMessage)?
@@ -73,8 +78,13 @@ public final class HeadlessHostRuntime {
                 initialState: AppState? = nil, portScanner: PortScanner? = nil,
                 agentSetup: HostAgentSetup? = nil, devContainers: DevContainerPreparer? = nil,
                 gitExecutor: CLIExecutor? = nil,
+                teamEventRoutingPreferencesProvider: (@Sendable () -> TeamEventRoutingPreferences)? = nil,
                 monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) throws {
         self.gitExecutor = gitExecutor
+        let stateDirectory = configuration.stateDirectory
+        self.teamEventRoutingPreferencesProvider = teamEventRoutingPreferencesProvider ?? {
+            HostConfiguration.loadTeamEventRoutingPreferences(stateDirectory: stateDirectory)
+        }
         self.commitStatsCache = GitCommitStatsCache(monotonicNow: monotonicNow)
         placements = try HostPlacementLedger(fileURL: configuration.stateDirectory.appendingPathComponent("placements.json"))
         skillTransfers = RemoteSkillTransferReceiver(directory: configuration.stateDirectory.appendingPathComponent("agent-skills"))
@@ -431,6 +441,10 @@ public final class HeadlessHostRuntime {
         try? save()
     }
 
+    struct WorktreeRemovalGuardRejection: Error {
+        let error: WorktreeRemovalError
+    }
+
     /// Removes a linked worktree. The row reads `.deleting` while Git runs
     /// and gets its prior state back if Git refuses. Git's and the final
     /// save's errors are thrown unchanged, so each caller keeps its own wire:
@@ -438,7 +452,15 @@ public final class HeadlessHostRuntime {
     /// the Mac's failure responses. `pruneVanished` is GIT-4.13: when Git
     /// refuses a worktree whose directory is already gone, attempt a prune
     /// and report a dismissal. Git can retain a locked registration.
-    func removeWorktree(_ path: String, force: Bool, pruneVanished: Bool = false) async throws -> WorktreeRemovalOutcome {
+    /// `beforeGitRemove` runs after any dev-container stop and immediately
+    /// before Git worktree deletion so pin / `--if-merged` guards cannot be
+    /// bypassed while awaiting container stop.
+    func removeWorktree(
+        _ path: String,
+        force: Bool,
+        pruneVanished: Bool = false,
+        beforeGitRemove: (@MainActor () async -> WorktreeRemovalError?)? = nil
+    ) async throws -> WorktreeRemovalOutcome {
         let index = try indices(path)
         let repo = state.repos[index.repo]
         let worktree = repo.worktrees[index.worktree]
@@ -449,9 +471,16 @@ public final class HeadlessHostRuntime {
         let containerID: String?
         if let placement, placement.intent.devContainer != nil {
             // Refuse an already-dirty deletion before interrupting its running processes.
-            if !force, FileManager.default.fileExists(atPath: path),
-               !(try await GitRunner.run(args: ["status", "--porcelain"], at: path)).isEmpty {
-                throw GitWorktreeRemove.Error.gitFailed(exitCode: 128, stderr: "Worktree contains modified or untracked files; use --force to delete it")
+            if !force, FileManager.default.fileExists(atPath: path) {
+                guard let porcelain = await WorktreeGitStatus.capturePorcelainZ(at: path) else {
+                    throw HostRuntimeError.invalid("could not verify working tree status")
+                }
+                if !porcelain.isEmpty {
+                    throw GitWorktreeRemove.Error.gitFailed(
+                        exitCode: 128,
+                        stderr: "Worktree contains modified or untracked files; use --force to delete it"
+                    )
+                }
             }
             if let retained = placement.environment?.containerID { containerID = retained }
             else { containerID = try await devContainers.findPlacementContainer(operationID: placement.operationID, workspace: path) }
@@ -460,13 +489,20 @@ public final class HeadlessHostRuntime {
         if let containerID { restartContainer = try await devContainers.stopForDeletion(containerID: containerID) }
         else { restartContainer = false }
         var priorState = worktree.state
+        var markedDeleting = false
         var dismissed = false
         do {
-            // Preflight and Docker suspend. Another worktree can be deleted or
-            // reordered while this path is leased, invalidating its old index.
+            // Preflight and Docker suspend. Revalidate removal guards after
+            // container stop and before touching `.deleting` or running Git.
+            if let rejection = await beforeGitRemove?() {
+                throw WorktreeRemovalGuardRejection(error: rejection)
+            }
+            // Another worktree can be deleted or reordered while this path is
+            // leased, invalidating its old index.
             let current = try indices(path)
             priorState = state.repos[current.repo].worktrees[current.worktree].state
             state.repos[current.repo].worktrees[current.worktree].state = .deleting
+            markedDeleting = true
             try? save()
             try await GitWorktreeRemove.remove(repoPath: repo.path, worktreePath: path, force: force)
         } catch GitWorktreeRemove.Error.gitFailed where pruneVanished && !FileManager.default.fileExists(atPath: path) {
@@ -474,7 +510,7 @@ public final class HeadlessHostRuntime {
             dismissed = true
         } catch {
             let deletionError = error
-            if let current = state.indices(forWorktreePath: path) {
+            if markedDeleting, let current = state.indices(forWorktreePath: path) {
                 state.repos[current.repo].worktrees[current.worktree].state = priorState
                 try? save()
             }
@@ -524,7 +560,23 @@ public final class HeadlessHostRuntime {
         guard !repo.worktrees[index.worktree].isPinned || allowPinned else {
             throw HostRuntimeError.invalid(WorktreeRemovalError.unpinBeforeDeletionMessage)
         }
-        _ = try await removeWorktree(path, force: force)
+        let beforeGitRemove: (@MainActor () async -> WorktreeRemovalError?)? = allowPinned ? nil : { [weak self] in
+            guard let self, let worktree = self.state.worktree(forPath: path) else { return .notFound }
+            guard !worktree.isPinned else {
+                return .gitFailedFinal(WorktreeRemovalError.unpinBeforeDeletionMessage)
+            }
+            return nil
+        }
+        do {
+            _ = try await removeWorktree(path, force: force, beforeGitRemove: beforeGitRemove)
+        } catch let rejection as WorktreeRemovalGuardRejection {
+            switch rejection.error {
+            case .notFound: throw HostRuntimeError.invalid("unknown worktree")
+            case .mainCheckoutRejected: throw HostRuntimeError.invalid("cannot delete the main checkout")
+            case .gitFailedFinal(let message): throw HostRuntimeError.invalid(message)
+            case .gitFailedForceable(let stderr, _): throw HostRuntimeError.invalid(stderr)
+            }
+        }
     }
 
     public func shutdown() async throws {

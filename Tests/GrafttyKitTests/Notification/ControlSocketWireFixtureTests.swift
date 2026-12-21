@@ -60,6 +60,9 @@ struct ControlSocketWireFixtureTests {
                                                    messageAddress: "/r/wt", error: "boom")
     static let removeStatus = WorktreeRemoveStatus(operationID: "op", state: .failed, worktreePath: "/r/wt",
                                                    error: "dirty", forceAllowed: true, shortStatus: "M a")
+    static let removeDryRun = WorktreeRemoveDryRunResult(
+        worktreePath: "/r/wt", wouldRemove: false, blockers: ["contains modified or untracked files"],
+        isDirty: true, shortStatus: "M a", isPinned: false, isMerged: true, activeAgentCount: 1, forceAllowed: true)
     static let hookWithRecap = TeamHookRequest(
         callerWorktree: "/r", callerAgentID: "claude-1", runtime: .claude, event: .stop,
         sessionID: "sess", paneSessionName: "s", attentionReason: .planReview, stopHookActive: true,
@@ -170,6 +173,8 @@ struct ControlSocketWireFixtureTests {
             (.worktreeCreateStatus(operationID: "op"), #"{"operation_id":"op","type":"worktree_create_status"}"#),
             (.removeWorktree(worktreePath: "/r/wt", force: true, pinned: false),
              #"{"force":true,"pinned":false,"type":"remove_worktree","worktree_path":"/r/wt"}"#),
+            (.removeWorktreeGuarded(worktreePath: "/r/wt", force: false, pinned: true, dryRun: true, ifMerged: true),
+             #"{"dry_run":true,"force":false,"if_merged":true,"pinned":true,"type":"remove_worktree_guarded","worktree_path":"/r/wt"}"#),
             (.worktreeRemoveCapability, #"{"type":"worktree_remove_capability"}"#),
             (.worktreePinnedRemovalCapability, #"{"type":"worktree_pinned_removal_capability"}"#),
             (.worktreePinCapability, #"{"type":"worktree_pin_capability"}"#),
@@ -187,6 +192,21 @@ struct ControlSocketWireFixtureTests {
             (.chatPermissionPoll(requestID: "r", secret: "s"), #"{"request_id":"r","secret":"s","type":"chat_permission_poll"}"#),
             (.chatPermissionWithdraw(requestID: "r", secret: "s"),
              #"{"request_id":"r","secret":"s","type":"chat_permission_withdraw"}"#),
+            (.listWorktrees(project: "app", remote: "Studio", localOnly: false, includeGit: true),
+             #"{"include_git":true,"project":"app","remote":"Studio","type":"list_worktrees"}"#),
+            (.listWorktrees(project: nil, remote: nil, localOnly: true, includeGit: false),
+             #"{"local_only":true,"type":"list_worktrees"}"#),
+            (.showWorktreeContext(target: "fix-auth", remote: "Studio"),
+             #"{"remote":"Studio","target":"fix-auth","type":"show_worktree_context"}"#),
+            (.listAttention(worktree: "/r/wt", project: "app", remote: nil, localOnly: true),
+             #"{"local_only":true,"project":"app","type":"list_attention","worktree":"/r/wt"}"#),
+            (.answerAttention(target: "/r/wt", remote: "Studio", paneID: "p1", occurrence: "0123456789abcdef",
+                              text: "Ship", option: "Ship", callerWorktree: "/r", callerAgentID: "codex-1"),
+             #"{"caller_agent_id":"codex-1","caller_worktree":"/r","occurrence":"0123456789abcdef","option":"Ship","pane_id":"p1","remote":"Studio","target":"/r/wt","text":"Ship","type":"answer_attention"}"#),
+            (.dismissAttention(target: "/r/wt", remote: "Studio", paneID: nil, occurrence: nil, allNotices: true),
+             #"{"all_notices":true,"remote":"Studio","target":"/r/wt","type":"dismiss_attention"}"#),
+            (.dismissAttention(target: "/r/wt", remote: nil, paneID: "p1", occurrence: "0123456789abcdef", allNotices: false),
+             #"{"occurrence":"0123456789abcdef","pane_id":"p1","target":"/r/wt","type":"dismiss_attention"}"#),
         ]
     }
 
@@ -228,8 +248,30 @@ struct ControlSocketWireFixtureTests {
             (.worktreeCreateRetry(operationID: "op"), #"{"operation_id":"op","type":"worktree_create_retry"}"#),
             (.worktreeRemove(removeStatus),
              #"{"operation":{"error":"dirty","force_allowed":true,"operation_id":"op","short_status":"M a","state":"failed","worktree_path":"/r/wt"},"type":"worktree_remove"}"#),
+            (.worktreeRemoveDryRun(removeDryRun),
+             #"{"result":{"active_agent_count":1,"blockers":["contains modified or untracked files"],"force_allowed":true,"is_dirty":true,"is_merged":true,"is_pinned":false,"short_status":"M a","worktree_path":"/r/wt","would_remove":false},"type":"worktree_remove_dry_run"}"#),
             (.chatPermission(.pending), #"{"state":{"pending":{}},"type":"chat_permission"}"#),
             (.chatPermission(.deny(message: "no")), #"{"state":{"deny":{"message":"no"}},"type":"chat_permission"}"#),
+            (.worktreeList(WorktreeListResult(
+                hosts: [WorktreeListHostStatus(id: "local", label: "Mac", isLocal: true, status: .connected)],
+                worktrees: []
+            )),
+             #"{"type":"worktree_list","worktree_list":{"hosts":[{"id":"local","isLocal":true,"label":"Mac","status":"connected"}],"worktrees":[]}}"#),
+            (.worktreeContext(WorktreeContextShowResult(
+                worktreePath: "/r", worktreeName: "main", projectName: "app",
+                hostID: "local", hostLabel: "Mac", isLocal: true, branch: "main",
+                brief: nil, revisions: [], attention: WorktreeAttentionSummary()
+            )),
+             #"{"type":"worktree_context","worktree_context":{"attention":{"unreadNotices":[]},"branch":"main","hostID":"local","hostLabel":"Mac","isLocal":true,"projectName":"app","revisions":[],"worktreeName":"main","worktreePath":"/r"}}"#),
+            (.attentionList([AttentionListItem(
+                kind: .ask, worktreePath: "/r/wt", worktreeName: "wt", projectName: "app",
+                hostID: "local", hostLabel: "Mac", isLocal: true,
+                occurrenceID: "0123456789abcdef",
+                occurrence: SidebarAttentionOccurrence(timestamp: Date(timeIntervalSinceReferenceDate: 0), text: "Codex stopped", source: .agentStop),
+                paneID: "p1", agentName: "Codex", agentID: "codex-1", text: "Ship?",
+                background: nil, options: nil, files: nil, createdAt: Date(timeIntervalSinceReferenceDate: 0)
+            )]),
+             #"{"attention_items":[{"agentID":"codex-1","agentName":"Codex","createdAt":0,"hostID":"local","hostLabel":"Mac","isLocal":true,"kind":"ask","occurrence":{"source":"agentStop","text":"Codex stopped","timestamp":0,"timestampExact":0},"occurrenceID":"0123456789abcdef","paneID":"p1","projectName":"app","text":"Ship?","worktreeName":"wt","worktreePath":"/r/wt"}],"type":"attention_list"}"#),
         ]
     }
 
@@ -245,13 +287,16 @@ struct ControlSocketWireFixtureTests {
              .providerActivity, .attentionReport, .teamInbox, .teamInboxAdvance, .teamMembers, .teamList,
              .createWorktree, .agentPromptStagingCapability, .worktreeBaseCapability,
              .worktreeCreateIdempotencyCapability, .remoteWorktreeCapability, .worktreeCreateStatus, .removeWorktree,
+             .removeWorktreeGuarded,
              .worktreeRemoveCapability, .worktreePinnedRemovalCapability, .worktreePinCapability, .setWorktreePinned, .worktreeQueue,
              .worktreeRemoveStatus, .agent, .capabilities, .mcpConnection, .mcpBridge, .hostFile, .remoteSkills, .remotePlacement, .compute, .listRemoteHosts,
-             .chatPermissionRegister, .chatPermissionPoll, .chatPermissionWithdraw: break
+             .chatPermissionRegister, .chatPermissionPoll, .chatPermissionWithdraw,
+             .listWorktrees, .showWorktreeContext, .listAttention, .answerAttention, .dismissAttention: break
         }
         switch response {
         case .linuxSetupIdentity, .ok, .error, .serverBusy, .paneList, .paneShow, .teamList, .teamHookOutput, .worktreeQueue,
-             .agents, .teamInbox, .worktreeCreate, .worktreeCreateRetry, .worktreeRemove, .capabilities, .mcpConnections, .mcpProxy, .hostFile, .agentSkills, .compute, .placement, .remoteHosts, .chatPermission: break
+             .agents, .teamInbox, .worktreeCreate, .worktreeCreateRetry, .worktreeRemove, .worktreeRemoveDryRun, .capabilities, .mcpConnections, .mcpProxy, .hostFile, .agentSkills, .compute, .placement, .remoteHosts, .chatPermission,
+             .worktreeList, .worktreeContext, .attentionList: break
         }
     }
 
@@ -414,6 +459,16 @@ struct ControlSocketWireFixtureTests {
                              command: nil, agentRuntime: nil, agentPrompt: nil, operationID: nil)),
             (#"{"type":"remove_worktree","worktree_path":"/r/wt","force":false}"#,
              .removeWorktree(worktreePath: "/r/wt", force: false, pinned: false)),
+            (#"{"type":"remove_worktree","worktree_path":"/r/wt","force":false,"pinned":true}"#,
+             .removeWorktree(worktreePath: "/r/wt", force: false, pinned: true)),
+            (#"{"type":"remove_worktree_guarded","worktree_path":"/r/wt","force":false,"dry_run":true}"#,
+             .removeWorktreeGuarded(worktreePath: "/r/wt", force: false, pinned: false, dryRun: true, ifMerged: false)),
+            (#"{"type":"list_worktrees"}"#,
+             .listWorktrees(project: nil, remote: nil, localOnly: false, includeGit: false)),
+            (#"{"type":"list_attention"}"#,
+             .listAttention(worktree: nil, project: nil, remote: nil, localOnly: false)),
+            (#"{"type":"dismiss_attention","target":"/r/wt","occurrence":"abc"}"#,
+             .dismissAttention(target: "/r/wt", remote: nil, paneID: nil, occurrence: "abc", allNotices: false)),
         ]
         for (json, expected) in cases {
             #expect(try JSONDecoder().decode(NotificationMessage.self, from: Data(json.utf8)) == expected)
@@ -460,8 +515,9 @@ struct ControlSocketWireFixtureTests {
     @Test func enumWireValuesStayFrozen() {
         #expect(TeamHookRuntime.allCases.map(\.rawValue) == ["codex", "claude", "antigravity"])
         #expect(ControlCapability.allCases.map(\.rawValue) == [
-            "managed_agents", "agent_prompt_staging", "pane_agent", "worktree_base", "worktree_create_idempotency", "remote_worktree",
+            "agent_model", "managed_agents", "agent_prompt_staging", "pane_agent", "worktree_base", "worktree_create_idempotency", "remote_worktree",
             "worktree_remove", "worktree_pinned_removal", "worktree_pin", "project_add",
+            "worktree_list", "attention_control", "worktree_remove_preflight",
         ])
         #expect(TeamHookEvent.allCases.map(\.rawValue) == [
             "session-start", "user-prompt-submit", "pre-tool-use", "post-tool-use", "post-tool-use-failure",

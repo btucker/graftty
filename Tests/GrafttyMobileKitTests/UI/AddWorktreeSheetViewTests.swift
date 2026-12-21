@@ -24,15 +24,17 @@ struct AddWorktreeSheetViewTests {
         #expect(AddWorktreeSheetView.migrationDestinations(in: [source, relay] + copies, from: source).map(\.id) == ["one", "two"])
     }
 
-    @Test("Mobile creation retains selected provider and exact optional initial task")
+    @Test("Mobile creation retains selected provider, model and exact optional initial task")
     func requestRetainsAgentConfiguration() {
         let empty = CreateWorktreeClient.Request(repoPath: "repo", worktreeName: "feature", branchName: "feature")
         #expect(empty.agent.provider == nil)
+        #expect(empty.agent.model == nil)
         #expect(empty.agent.initialPrompt == nil)
         let prompt = "Fix the tests.\nKeep $(literal syntax).\n"
         let request = CreateWorktreeClient.Request(repoPath: "repo", worktreeName: "feature", branchName: "feature",
-            agent: .init(provider: "claude", taskDescription: prompt))
+            agent: .init(provider: "claude", model: "custom", taskDescription: prompt))
         #expect(request.agent.provider == "claude")
+        #expect(request.agent.model == "custom")
         #expect(request.agent.initialPrompt == prompt)
     }
     @Test("""

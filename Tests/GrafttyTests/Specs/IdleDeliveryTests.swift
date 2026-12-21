@@ -459,6 +459,50 @@ struct CodexAppServerInboxDeliveryWiringTests {
         #expect(await delivery.calls.isEmpty)
     }
 
+    @Test("Observer state and presence retry ignore quiet-only inbox rows so sleeping worktrees are not woken.")
+    func observerAndPresenceRetrySkipQuietOnlyRows() async throws {
+        let state = GrafttyApp.CodexAppServerInboxObserverDeliveryState()
+        let quietMsg = TeamInboxMessage(
+            id: "q1",
+            batchID: nil,
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            team: "repo",
+            repoPath: "/repo",
+            from: .system(repoPath: "/repo"),
+            to: TeamInboxEndpoint(member: "main", worktree: "/repo", runtime: nil),
+            priority: .normal,
+            kind: TeamChannelEvents.WireType.agentLifecycle,
+            body: "quiet event",
+            deliveryMode: .quiet
+        )
+        let claimedQuietOnly = await state.claimRecipientWorktrees(in: [quietMsg])
+        #expect(claimedQuietOnly.isEmpty)
+
+        let wakeMsg = Self.message(id: "w1", worktree: "/repo")
+        let claimedWithWake = await state.claimRecipientWorktrees(in: [quietMsg, wakeMsg])
+        #expect(claimedWithWake == ["/repo"])
+
+        let inbox = try Self.makeInbox()
+        _ = try inbox.appendMessage(
+            teamID: "/repo",
+            teamName: "repo",
+            repoPath: "/repo",
+            from: .system(repoPath: "/repo"),
+            to: TeamInboxEndpoint(member: "alice", worktree: "/repo/.worktrees/alice", runtime: "codex"),
+            priority: .normal,
+            kind: TeamChannelEvents.WireType.worktreeAskPending,
+            body: "unanswered ask",
+            deliveryMode: .quiet
+        )
+        let delivery = RecordingCodexDelivery()
+        await GrafttyApp.retryNativeDeliveryForPresenceWorktrees(
+            inbox: inbox,
+            records: [Self.presence(team: "/repo", worktree: "/repo/.worktrees/alice", runtime: .codex, pane: "graftty-a")],
+            deliveries: [delivery]
+        )
+        #expect(await delivery.calls.isEmpty)
+    }
+
     private static func waitUntil(
         timeout: TimeInterval = 1.0,
         condition: () async -> Bool

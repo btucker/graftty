@@ -107,11 +107,15 @@ final class WorktreeManagement: CLIWorktreeCreationPlatform, CLIWorktreeRemovalP
         let source: BranchSelection.ExistingSource?
         if case .useExisting(_, let existing) = branch { source = existing } else { source = nil }
         let operationID = UUID().uuidString
-        let request = CreateWorktreeRequest(callerWorktree: repoPath,
+        var request = CreateWorktreeRequest(callerWorktree: repoPath,
             worktreeName: worktreeName, branchName: branch.branchName, existing: source != nil, base: nil,
             command: nil, agentRuntime: explicit, agentPrompt: agent.initialPrompt,
             operationID: operationID, selectTab: false, existingBranchSource: source)
             .withPrimaryAgent(provider: provider, operationID: operationID)
+        if let selection = AgentLaunchSelection(model: agent.model, effort: nil, role: nil) {
+            do { try request.managedAgent?.apply(selection, stateDirectory: AppState.defaultDirectory) }
+            catch { return .failure(.invalidInput(error.localizedDescription)) }
+        }
         let response = await CLIWorktreeCreationRequestHandler.begin(request,
             creationOrigin: .init(date: Date(), source: .user), automaticWorktreeName: agent.automaticWorktreeName,
             promptImages: agent.promptImages, promptFiles: agent.promptFiles, platform: self)
@@ -148,11 +152,17 @@ final class WorktreeManagement: CLIWorktreeCreationPlatform, CLIWorktreeRemovalP
     /// Removes a linked worktree (`DeleteWorktreeFlow`, which refuses a row
     /// whose creation or removal is still running, WEB-7.16). Confirmation
     /// is the caller's job.
-    func delete(worktreePath: String, force: Bool, allowPinned: Bool = true) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError> {
+    func delete(
+        worktreePath: String,
+        force: Bool,
+        allowPinned: Bool = true,
+        beforeGitRemove: (@MainActor () async -> WorktreeRemovalError?)? = nil
+    ) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError> {
         await DeleteWorktreeFlow.delete(
             worktreePath: worktreePath,
             force: force,
             allowPinned: allowPinned,
+            beforeGitRemove: beforeGitRemove,
             appState: appState,
             terminalManager: terminalManager,
             statsStore: statsStore,
@@ -309,8 +319,20 @@ final class WorktreeManagement: CLIWorktreeCreationPlatform, CLIWorktreeRemovalP
 
     func wakeWorktree(_ path: String) -> Bool { terminalManager.wakeWorktree(path) }
 
-    func removeWorktree(_ path: String, force: Bool) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError> {
-        await delete(worktreePath: path, force: force)
+    func removeWorktree(
+        _ path: String,
+        force: Bool,
+        beforeGitRemove: (@MainActor () async -> WorktreeRemovalError?)?
+    ) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError> {
+        await delete(worktreePath: path, force: force, beforeGitRemove: beforeGitRemove)
+    }
+
+    func prInfo(for worktreePath: String) -> PRInfo? {
+        prStatusStore.infos[worktreePath]
+    }
+
+    func defaultBranchHint(for repo: RepoEntry) -> String? {
+        remoteBranchStore.resolvedDefaultBranch(forRepoAt: repo.path, hint: repo.defaultBranchHint)
     }
 }
 

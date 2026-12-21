@@ -28,11 +28,14 @@ func renderSidebarCard(_ view: some View) async throws -> NSBitmapImageRep {
 
 @MainActor
 struct SidebarRowTintSpacingTests {
-    @Test("@spec LAYOUT-2.213: While a Mac Needs you card is selected, the application shall highlight the whole card including the space beside its artwork.")
-    func selectionCoversCard() async throws {
+    @Test("@spec LAYOUT-2.213: While a Needs you card is selected, the application shall highlight the whole card including the space beside its artwork and draw a contrasting outline that is absent from unselected cards.", arguments: [ColorScheme.dark, .light])
+    func selectionCoversCard(scheme: ColorScheme) async throws {
+        let theme = scheme == .dark ? GhosttyTheme.fallback : GhosttyTheme(core: .init(
+            backgroundRGB: .init(r: 1, g: 1, b: 1), foregroundRGB: .init(r: 0, g: 0, b: 0)))
+        let wash = WorktreeHeaderWash(emoji: "🟠", background: theme.sidebarBackground, isDark: theme.isDark)
         func render(selected: Bool) async throws -> NSBitmapImageRep {
-            let card = MacWorktreeRowLayout(blocker: nil, needsAttention: true,
-                menu: { _ in NSMenu() }, theme: .fallback, isActive: selected) {
+            let card = MacWorktreeRowLayout(blocker: nil, needsAttention: true, wash: wash,
+                menu: { _ in NSMenu() }, theme: theme, isActive: selected) {
                 Color.gray
             } logos: {
                 EmptyView()
@@ -42,16 +45,27 @@ struct SidebarRowTintSpacingTests {
                 SidebarWorktreeStatusTarget(status: .question("Merge main?", paneID: "a"),
                     secondary: .secondary, onCard: true, onOpen: {})
             }
-            return try await renderSidebarCard(card.frame(width: 300).background(Color.black)
-                .environment(\.colorScheme, .dark))
+            return try await renderSidebarCard(card.frame(width: 300).background(theme.sidebarBackground)
+                .environment(\.colorScheme, scheme))
         }
         let selected = try await render(selected: true)
         let regular = try await render(selected: false)
-        for x in [4, 270] {
+        for x in [26, 270] {
             let active = try #require(selected.colorAt(x: x, y: 12)?.usingColorSpace(.sRGB))
             let idle = try #require(regular.colorAt(x: x, y: 12)?.usingColorSpace(.sRGB))
-            #expect(active.redComponent > idle.redComponent + 0.04)
+            let direction: CGFloat = theme.isDark ? 1 : -1
+            #expect((active.redComponent - idle.redComponent) * direction > 0.04)
         }
+        // Sample two points into the leading edge, clear of the glass hairline.
+        let x = Int(SidebarWorktreeListStyle.contentInset) + 1
+        func edgeContrast(_ bitmap: NSBitmapImageRep) throws -> CGFloat {
+            let y = bitmap.pixelsHigh / 2
+            let edge = try #require(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+            let fill = try #require(bitmap.colorAt(x: x + 5, y: y)?.usingColorSpace(.sRGB))
+            return abs(edge.redComponent - fill.redComponent)
+        }
+        #expect(try edgeContrast(selected) > 0.3)
+        #expect(try edgeContrast(regular) < 0.15)
     }
 
     @Test("@spec LAYOUT-2.214: While the sidebar lists worktrees with status lines, the application shall leave at least twice as much space between a status line and the next worktree's name as between a name and its own status line, so each row reads as one group.")

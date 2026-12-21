@@ -1,7 +1,13 @@
+import Combine
 import GrafttyProtocol
 import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
+
+// Request every dropped item immediately, but decode only one image at a
+// time so large selections don't allocate multiple full-size bitmaps.
+private let promptImageQueue = DispatchQueue(label: "graftty.prompt-images", qos: .userInitiated,
+                                             autoreleaseFrequency: .workItem)
 
 /// The sheet owns the batch so reloading a host or scrolling the editor
 /// out of the form doesn't discard pending files or their errors.
@@ -66,13 +72,13 @@ public struct WorktreePromptImages<Editor: View>: View {
         self.trailing = nil
     }
     #else
-    public init<Trailing: View>(images: Binding<[Data]>, preparation: Binding<WorktreePromptPreparation>,
+    public init<Trailing: View>(images: Binding<[Data]>, files: Binding<[WorktreePromptFile]>, preparation: Binding<WorktreePromptPreparation>,
                                 editorDisabled: Bool = false,
                                 @ViewBuilder editor: () -> Editor,
                                 @ViewBuilder trailing: () -> Trailing) {
         destination = .worktree
         _images = images
-        _files = .constant([])
+        _files = files
         _preparation = preparation
         self.editorDisabled = editorDisabled
         let content = editor()
@@ -80,12 +86,12 @@ public struct WorktreePromptImages<Editor: View>: View {
         self.trailing = AnyView(trailing())
     }
 
-    public init(images: Binding<[Data]>, preparation: Binding<WorktreePromptPreparation>,
+    public init(images: Binding<[Data]>, files: Binding<[WorktreePromptFile]>, preparation: Binding<WorktreePromptPreparation>,
                 editorDisabled: Bool = false,
                 @ViewBuilder editor: () -> Editor) {
         destination = .worktree
         _images = images
-        _files = .constant([])
+        _files = files
         _preparation = preparation
         self.editorDisabled = editorDisabled
         let content = editor()
@@ -120,7 +126,8 @@ public struct WorktreePromptImages<Editor: View>: View {
                 }
                 editor(paste).environment(\.pasteComposerImages, paste)
             } else {
-                pasteAwareEditor
+                editor(paste)
+                    .environment(\.pasteComposerImages, paste)
                     .disabled(editorDisabled)
                 attachmentControls
             }
@@ -206,7 +213,10 @@ public struct WorktreePromptImages<Editor: View>: View {
             .disabled(isLoading || atLimit)
             .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
                 switch result {
-                case .success(let urls): prepare(urls.map(Input.file))
+                case .success(let urls):
+                    prepare(count: urls.count) {
+                        urls.map { url in .file { try await PromptFileReader.selectedFile(url) } }
+                    }
                 case .failure(let failure): preparation.error = failure.localizedDescription
                 }
             }
@@ -221,14 +231,6 @@ public struct WorktreePromptImages<Editor: View>: View {
             .controlSize(.small)
             .accessibilityLabel("Paste images")
             .disabled(isLoading || atLimit)
-        #endif
-    }
-
-    @ViewBuilder private var pasteAwareEditor: some View {
-        #if os(macOS)
-        editor(paste).onPasteCommand(of: [.image], perform: paste)
-        #else
-        editor(paste)
         #endif
     }
 
@@ -309,23 +311,41 @@ public struct WorktreePromptImages<Editor: View>: View {
     private var atLimit: Bool { images.count + files.count >= WorktreeAgentConfiguration.maximumPromptImageCount }
 
     private enum Input {
-        case provider(NSItemProvider)
-        case file(URL)
+        case chatDocument(NSItemProvider, UTType, acceptsDocuments: Bool)
+        case image(Future<Data?, Never>)
+        case file(() async throws -> WorktreePromptFile)
     }
 
-    private func paste(_ providers: [NSItemProvider]) { prepare(providers.map(Input.provider)) }
+    private func paste(_ providers: [NSItemProvider]) {
+        prepare(count: providers.count) {
+            providers.map { provider in
+                // A document may also advertise a thumbnail.
+                let type = provider.composerDocumentType
+                if case .chat(let acceptsDocuments) = destination, let type {
+                    return .chatDocument(provider, type, acceptsDocuments: acceptsDocuments)
+                }
+                if isChat || (type == nil && provider.isPromptImage) {
+                    return .image(Self.png(from: provider))
+                }
+                return .file(PromptFileReader.document(from: provider, preferredType: type))
+            }
+        }
+    }
 
-    private func prepare(_ inputs: [Input]) {
-        guard !inputs.isEmpty else { return }
+    private func prepare(count: Int, start: () -> [Input]) {
+        guard count > 0 else { return }
         guard !isLoading else {
             preparation.error = "Wait for the current attachments to finish, then paste again."
             return
         }
-        guard inputs.count <= WorktreeAgentConfiguration.maximumPromptImageCount - images.count - files.count else {
+        guard count <= WorktreeAgentConfiguration.maximumPromptImageCount - images.count - files.count else {
             preparation.error = "Attach up to \(WorktreeAgentConfiguration.maximumPromptImageCount) items."
             return
         }
         preparation.error = nil
+        // UIKit grants access to external providers only during performDrop.
+        // Start every read now, then consume the results in drag order.
+        let inputs = start()
         preparation.task = Task { @MainActor in
             defer { preparation.task = nil }
             var pictures: [Data] = []
@@ -333,30 +353,24 @@ public struct WorktreePromptImages<Editor: View>: View {
             for input in inputs {
                 do {
                     switch input {
-                    case .provider(let provider):
-                        // A document can also advertise a thumbnail. Chat must send
-                        // the original file when the provider offers both.
-                        if case .chat(let acceptsDocuments) = destination, let type = provider.chatDocumentType {
-                            guard acceptsDocuments else {
-                                preparation.error = "Update the host to paste documents in Chat."
-                                return
-                            }
-                            guard let file = await Self.document(from: provider, type: type) else {
-                                preparation.error = "Couldn’t read the document. Choose a file up to 4 MB."
-                                return
-                            }
-                            documents.append(file)
-                        } else if isChat || provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                            guard let image = await Self.png(from: provider) else {
-                                preparation.error = "A clipboard attachment could not be prepared."
-                                return
-                            }
-                            pictures.append(image)
-                        } else {
-                            documents.append(try await PromptFileReader.document(from: provider))
+                    case .chatDocument(let provider, let type, let acceptsDocuments):
+                        guard acceptsDocuments else {
+                            preparation.error = "Update the host to paste documents in Chat."
+                            return
                         }
-                    case .file(let url):
-                        documents.append(try await PromptFileReader.selectedFile(url))
+                        guard let file = await Self.document(from: provider, type: type) else {
+                            preparation.error = "Couldn’t read the document. Choose a file up to 4 MB."
+                            return
+                        }
+                        documents.append(file)
+                    case .image(let request):
+                        guard let image = await request.value else {
+                            preparation.error = "A clipboard attachment could not be prepared."
+                            return
+                        }
+                        pictures.append(image)
+                    case .file(let load):
+                        documents.append(try await load())
                     }
                 } catch let failure {
                     preparation.error = failure.localizedDescription
@@ -398,14 +412,16 @@ public struct WorktreePromptImages<Editor: View>: View {
         }
     }
 
-    private static func png(from provider: NSItemProvider) async -> Data? {
-        let types = provider.registeredContentTypes
-        guard let type = types.first(where: { $0 == .png }) ?? types.first(where: { $0.conforms(to: .image) }) else {
-            return nil
-        }
-        return await withCheckedContinuation { continuation in
+    private static func png(from provider: NSItemProvider) -> Future<Data?, Never> {
+        Future { complete in
+            let types = provider.registeredContentTypes
+            guard let type = types.first(where: { $0 == .png }) ?? types.first(where: { $0.conforms(to: .image) }) else {
+                return complete(.success(nil))
+            }
             _ = provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
-                continuation.resume(returning: data.flatMap { Self.normalizedPNG($0) })
+                promptImageQueue.async {
+                    complete(.success(data.flatMap { Self.normalizedPNG($0) }))
+                }
             }
         }
     }
@@ -473,39 +489,52 @@ private enum PromptFileReader {
         return WorktreePromptFile(name: name, data: data)
     }
 
-    @MainActor static func document(from provider: NSItemProvider) async throws -> WorktreePromptFile {
+    @MainActor static func document(from provider: NSItemProvider, preferredType: UTType?) -> () async throws -> WorktreePromptFile {
+        #if os(iOS)
         let hasFileURL = provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
-        if hasFileURL {
-            // A bare URL on the clipboard isn't permission to read a local file.
-            // Files may supply a scoped URL or a separate file representation.
-            let url: URL? = await withCheckedContinuation { continuation in
-                _ = provider.loadObject(ofClass: NSURL.self) { value, _ in
-                    continuation.resume(returning: value as? URL)
-                }
-            }
-            if let url, url.isFileURL, let file = try? await selectedFile(url, requireScope: true) {
-                return file
+        let scopedURL = Future<URL?, Never> { complete in
+            guard hasFileURL else { return complete(.success(nil)) }
+            _ = provider.loadObject(ofClass: NSURL.self) { value, _ in
+                complete(.success(value as? URL))
             }
         }
         // Files can include a plain-text name or path alongside the URL.
         // Never use that label as the contents of an inaccessible document.
         let candidates = provider.registeredContentTypes.filter { type in
             type.conforms(to: .data) && !type.conforms(to: .url)
+                && !type.conforms(to: .image)
                 && (!hasFileURL || (!type.isDynamic && !type.conforms(to: .text) && type != .data))
         }
-        let suggested = provider.suggestedName
-        let preferred = suggested.flatMap { UTType(filenameExtension: ($0 as NSString).pathExtension) }
-        guard let type = candidates.first(where: { $0 == preferred }) ?? candidates.first else {
-            throw ReadError.unavailable
+        #else
+        // The Mac editor creates providers from Finder URLs. A text file's
+        // plain-text representation contains the file itself, not a path label.
+        let candidates = provider.registeredContentTypes.filter {
+            $0.conforms(to: .data) && !$0.conforms(to: .url)
         }
-        return try await withCheckedThrowingContinuation { continuation in
+        #endif
+        let suggested = provider.suggestedName
+        let preferred = preferredType ?? suggested.flatMap { UTType(filenameExtension: ($0 as NSString).pathExtension) }
+        let file = Future<WorktreePromptFile, Error> { complete in
+            guard let type = candidates.first(where: { $0 == preferred }) ?? candidates.first else {
+                return complete(.failure(ReadError.unavailable))
+            }
             // The system removes the temporary copy when this callback returns.
             _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
-                continuation.resume(with: Result {
+                complete(Result {
                     guard let url else { throw error ?? CocoaError(.fileReadUnknown) }
                     return try readFile(url, name: suggested ?? url.lastPathComponent)
                 })
             }
+        }
+        return {
+            #if os(iOS)
+            // A bare clipboard URL isn't permission to read a local file.
+            if let url = await scopedURL.value, url.isFileURL,
+               let original = try? await selectedFile(url, requireScope: true) {
+                return original
+            }
+            #endif
+            return try await file.value
         }
     }
 }
@@ -522,15 +551,29 @@ extension EnvironmentValues {
 }
 
 extension NSItemProvider {
+    private var suggestedFileType: UTType? {
+        suggestedName.flatMap { UTType(filenameExtension: ($0 as NSString).pathExtension) }
+    }
+
+    // A file URL may be accompanied only by a preview. Let the file
+    // reader request the original unless the file itself is an image.
+    fileprivate var isPromptImage: Bool {
+        guard hasItemConformingToTypeIdentifier(UTType.image.identifier) else { return false }
+        if hasItemConformingToTypeIdentifier(UTType.fileURL.identifier), let type = suggestedFileType {
+            return type.conforms(to: .image)
+        }
+        return true
+    }
+
     /// Keep plain text and links on the system paste path. Files may also
     /// advertise a thumbnail, which must not replace the original document.
-    var chatDocumentType: UTType? {
+    package var composerDocumentType: UTType? {
         let types = registeredContentTypes
-        if types.contains(.pdf) { return .pdf }
-        if let suggestedName, let type = UTType(filenameExtension: (suggestedName as NSString).pathExtension),
-           !type.conforms(to: .image), hasItemConformingToTypeIdentifier(type.identifier) {
-            return type
+        if let type = suggestedFileType, type != .data, !type.conforms(to: .image), !type.conforms(to: .url),
+           let registered = types.first(where: { $0.conforms(to: type) }) {
+            return registered
         }
+        if types.contains(.pdf) { return .pdf }
         if types.contains(where: { $0.conforms(to: .image) }) { return nil }
         if types.contains(where: { $0.conforms(to: .text) }) { return nil }
         return types.first(where: \.isChatDocument)

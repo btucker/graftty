@@ -32,6 +32,25 @@ public enum GitdirResolver {
         return CanonicalPath.canonicalize(absolute)
     }
 
+    /// Match Git's default filesystem boundary and stop even at a broken
+    /// marker so a nested checkout cannot inherit the outer checkout's trust.
+    static func enclosingCheckout(for directory: String) -> String? {
+        var origin = stat()
+        guard directory.hasPrefix("/"), lstat(directory, &origin) == 0,
+              MaterializedFilesystemEntry.isDirectory(origin) else { return nil }
+        var current = directory
+        var st = stat()
+        while current != "/" {
+            if lstat(current + "/.git", &st) == 0 { return current }
+            guard errno == ENOENT, !current.hasSuffix("/.git"),
+                  !isMaterializedBareGitDirectory(current) else { return nil }
+            current = (current as NSString).deletingLastPathComponent
+            guard lstat(current, &st) == 0, st.st_dev == origin.st_dev,
+                  MaterializedFilesystemEntry.isDirectory(st) else { return nil }
+        }
+        return nil
+    }
+
     /// Trust requires the main repository to point back to this checkout.
     /// A one-way .git file can name any repository, including a submodule's parent.
     static func verifiedMainCheckout(for worktree: String) -> String? {

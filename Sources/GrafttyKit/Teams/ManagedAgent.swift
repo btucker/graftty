@@ -176,6 +176,10 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
     /// Host-owned archive. `transcript` is retained only for legacy decoding and full detail transport.
     public var transcriptArchive: AgentTranscriptArchive?
     public var transcriptHistory: [UUID: AgentTranscriptArchive]?
+    /// Requested for the initial launch and retries of that task. Resume uses the saved conversation.
+    public var launchModel: String?
+    public var launchEffort: String?
+    public var launchSelection: AgentLaunchSelection?
     public var initialPrompt: String?
     var promptImageSet: WorktreePromptImageSet?
     public private(set) var completion: Completion?
@@ -400,6 +404,8 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
               [.interrupted, .failed, .awaitingCleanup].contains(status) else { return }
         resetConversationAssignment()
         launchOrigin = .observedSession
+        launchModel = nil
+        launchEffort = nil
         resumingSessionID = nil
         status = .running
     }

@@ -127,7 +127,8 @@ public struct AgentPluginInstaller: Sendable {
     /// who declined revision 9 while legacy wrapper hooks still worked must
     /// be offered again.
     // Revision 11: unified agent creation and explicit parent cleanup instructions.
-    public static let integrationRevision = 11
+    // Revision 12: bundled graftty MCP server registration for Codex, Claude, and Antigravity.
+    public static let integrationRevision = 12
 
     private let resourceRoot: URL?
     private let grafttyCLIPath: String
@@ -237,12 +238,14 @@ public struct AgentPluginInstaller: Sendable {
             defer { try? FileManager.default.removeItem(at: staging) }
             try materializeResource(source, at: staging)
             try materializeHookCommands(at: staging.appendingPathComponent("plugins/graftty/hooks/hooks.json"))
+            try materializeMCPConfig(at: staging.appendingPathComponent("plugins/graftty/.mcp.json"))
             for path in [
                 "skills/graftty/SKILL.md", "skills/graftty-team/SKILL.md",
                 "skills/graftty-open/SKILL.md", "skills/graftty-preview/SKILL.md",
                 "skills/graftty-why/SKILL.md", "skills/graftty-blocked/SKILL.md",
                 "skills/project-setup/SKILL.md", "skills/remote-host/SKILL.md",
                 ".\(provider.rawValue)-plugin/plugin.json",
+                ".mcp.json",
             ] {
                 let file = staging.appendingPathComponent("plugins/graftty/\(path)")
                 let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
@@ -332,6 +335,7 @@ public struct AgentPluginInstaller: Sendable {
         let destination = plugin.appendingPathComponent("skills", isDirectory: true)
         try materializeResource(skills, at: destination)
         try materializeHookCommands(at: plugin.appendingPathComponent("hooks.json"))
+        try materializeMCPConfig(at: plugin.appendingPathComponent("mcp_config.json"))
         try stampPluginVersion(at: plugin.appendingPathComponent("plugin.json"))
         _ = try await executor.run(command: TeamHookRuntime.antigravity.executable,
             args: ["plugin", "install", plugin.path], at: staging.path, timeout: timeout)
@@ -556,6 +560,30 @@ public struct AgentPluginInstaller: Sendable {
             options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         )
         try rewritten.write(to: hooksURL, options: .atomic)
+    }
+
+    /// Rewrites `"command": "graftty"` in a provider MCP configuration to the
+    /// raw, unquoted `grafttyCLIPath` because MCP hosts spawn `command` via
+    /// `execve` / `posix_spawn` rather than evaluating a shell string.
+    private func materializeMCPConfig(at configURL: URL) throws {
+        let data = try Data(contentsOf: configURL)
+        guard var document = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var servers = document["mcpServers"] as? [String: Any] else {
+            throw AgentPluginInstallerError.invalidPluginManifest
+        }
+        for (name, value) in servers {
+            guard var entry = value as? [String: Any] else { continue }
+            if entry["command"] as? String == "graftty" {
+                entry["command"] = grafttyCLIPath
+                servers[name] = entry
+            }
+        }
+        document["mcpServers"] = servers
+        let rewritten = try JSONSerialization.data(
+            withJSONObject: document,
+            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        )
+        try rewritten.write(to: configURL, options: .atomic)
     }
 
     /// Runs the structured installation plan only after the caller has

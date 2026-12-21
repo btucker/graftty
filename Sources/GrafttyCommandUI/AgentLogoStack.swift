@@ -220,7 +220,7 @@ public struct AgentCardPreview: View {
         // On stage, so the card is the expanded one with its earlier steps.
         AgentCard(title: logo.title, agentName: agent?.name, provider: logo.provider,
                   isPrimary: logo.id == context.worktree.primaryAgentID, status: logo.status,
-                  role: agent?.role, startedBy: agent?.startedBy, isOnStage: true,
+                  role: agent?.role, requestedModel: agent?.requestedModel, startedBy: agent?.startedBy, isOnStage: true,
                   foreground: foreground, background: background,
                   milestones: Self.milestones(context: context, logo: logo),
                   footer: AgentCardRequest(context: context, session: logo.session, foreground: foreground).map { AnyView($0) },

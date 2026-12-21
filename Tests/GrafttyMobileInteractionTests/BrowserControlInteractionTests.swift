@@ -140,6 +140,25 @@ final class RecentPaneInteractionTests: XCTestCase {
         }
     }
 
+    func testAgentMenuLaunchesChosenModel() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--agent-menu-delay-fixture"]
+        app.launch()
+        defer { app.terminate() }
+        let menu = app.buttons["Agent menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        app.buttons["Choose provider and model…"].tap()
+        let provider = app.buttons["agent.provider"]
+        XCTAssertTrue(provider.waitForExistence(timeout: 5))
+        provider.tap()
+        app.buttons["Claude"].tap()
+        app.buttons["agent.model"].tap()
+        app.buttons["sample-claude"].tap()
+        app.buttons["Start agent"].tap()
+        XCTAssertTrue(app.staticTexts["claude / sample-claude"].waitForExistence(timeout: 5))
+    }
+
     /// @spec AGENT-6.156: While an iPhone agent launch awaits the host's response, the application shall keep existing-agent selection and Terminal available in the agent dropdown and disable additional launches.
     func testAgentMenuRemainsUsableWhileLaunchIsPending() throws {
         let app = XCUIApplication()
@@ -446,7 +465,22 @@ final class ScrollbackInteractionTests: XCTestCase {
 }
 
 final class BrowserControlInteractionTests: XCTestCase {
-    /// @spec PREVIEW-2.17: While an iPad preview is open, the application shall offer controls to expand the selected file to full screen, return to the sheet, and open the file in the default browser for HTML or a compatible app for other file types.
+    /// @spec PREVIEW-2.21: When the user chooses Open in Browser for a mobile Markdown preview, the application shall send the rendered document to the default browser.
+    func testMarkdownInBrowser() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--image-controls-fixture", "--preview-html", "--preview-collection"]
+        app.launch()
+        let open = app.buttons["Open in Browser"]
+        XCTAssertTrue(open.waitForExistence(timeout: 15))
+        let heading = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Notes sample'")).firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 15), app.debugDescription)
+        let expected = heading.label
+        open.tap()
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        XCTAssertTrue(safari.staticTexts[expected].waitForExistence(timeout: 15), safari.debugDescription)
+    }
+
+    /// @spec PREVIEW-2.17: While an iPad preview is open, the application shall offer controls to expand the selected file to full screen, return to the sheet, and open HTML and rendered Markdown in the default browser or use a compatible app for other file types.
     func testIPadPreviewControls() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         let app = XCUIApplication()

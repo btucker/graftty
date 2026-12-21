@@ -17,10 +17,22 @@ struct ControlCapabilityTests {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
         platform.controlCapabilities = [.worktreeBase]
         for capability in ControlCapability.allCases {
+            guard let legacyProbe = capability.legacyProbe else {
+                #expect([ControlCapability.worktreeList, .agentModel, .attentionControl, .worktreeRemovePreflight].contains(capability))
+                continue
+            }
             let expected: ResponseMessage = capability == .worktreeBase
                 ? .ok : .error("operation is unavailable on this host")
-            #expect(await ControlRequestCore.handleRequest(capability.legacyProbe, platform: platform) == expected)
+            #expect(await ControlRequestCore.handleRequest(legacyProbe, platform: platform) == expected)
         }
         #expect(platform.platformRequests.isEmpty)
+    }
+
+    @Test func postCapabilitiesFeaturesAdvertiseOnlyThroughCapabilities() async throws {
+        #expect(ControlCapability.worktreeRemovePreflight.legacyProbe == nil)
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        platform.controlCapabilities = [.worktreePinnedRemoval, .worktreeRemovePreflight]
+        #expect(await ControlRequestCore.handleRequest(.capabilities, platform: platform)
+            == .capabilities(["worktree_pinned_removal", "worktree_remove_preflight"]))
     }
 }

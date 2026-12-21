@@ -46,11 +46,13 @@ enum WorktreeAgentLogoTint {
 }
 
 /// Local and remote Mac rows keep their existing drag, selection and menu
-/// targets while sharing a single leading artwork column.
+/// targets when Needs you moves the artwork to the trailing edge.
 struct MacWorktreeRowLayout<Identity: View, Logos: View, Heading: View, Status: View>: View {
     let blocker: WorktreeBlocker?
     let needsAttention: Bool
     var isWorking = false
+    var wash: WorktreeHeaderWash? = nil
+    var cardRemovalButton: SidebarRemoveWorktreeButton? = nil
     let menu: (NSView) -> NSMenu
     let theme: GhosttyTheme
     let isActive: Bool
@@ -60,6 +62,35 @@ struct MacWorktreeRowLayout<Identity: View, Logos: View, Heading: View, Status: 
     @ViewBuilder let heading: () -> Heading
     @ViewBuilder let status: () -> Status
 
+    @ViewBuilder
+    private var clearButton: some View {
+        if let onClearAttention {
+            Button(action: onClearAttention) {
+                Image(systemName: "checkmark.circle")
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Clear attention")
+            .accessibilityLabel("Clear attention")
+            .anchorPreference(key: WorktreeControlAnchors.self, value: .bounds) { [.clearAttention: $0] }
+        }
+    }
+
+    private func cardActions(_ removal: SidebarRemoveWorktreeButton) -> some View {
+        HStack(spacing: 0) {
+            removal
+                .frame(width: 24, height: 24)
+                .anchorPreference(key: WorktreeControlAnchors.self, value: .bounds) { [.removeWorktree: $0] }
+            if onClearAttention != nil {
+                Rectangle().fill(theme.foreground.opacity(0.22)).frame(width: 1, height: 12)
+                    .padding(.horizontal, 1.5)
+                clearButton
+            }
+        }
+        .padding(.horizontal, 7)
+    }
+
     var body: some View {
         if let blocker {
             BlockedWorktreeCard(blocker: blocker, isActive: isActive, foreground: theme.foreground,
@@ -68,25 +99,27 @@ struct MacWorktreeRowLayout<Identity: View, Logos: View, Heading: View, Status: 
                 logos()
             }
             .rightClickMenu(anchored: menu)
+        } else if needsAttention {
+            SidebarAttentionCard(wash: wash, isSidebar: true, isActive: isActive,
+                                 foreground: theme.foreground, background: theme.sidebarBackground,
+                                 actions: cardRemovalButton.map(cardActions)) { _ in
+                identity()
+            } heading: {
+                HStack(spacing: 0) {
+                    heading()
+                    if cardRemovalButton == nil {
+                        clearButton.foregroundStyle(theme.sidebarSecondaryText)
+                    }
+                }
+            } content: {
+                status()
+                logos()
+            }
+            .rightClickMenu(anchored: menu)
+            .padding(.horizontal, SidebarWorktreeListStyle.contentInset).padding(.vertical, 2)
         } else {
             SidebarWorktreeRowLayout(identity: identity) {
-                if needsAttention, let onClearAttention {
-                    HStack(spacing: 0) {
-                        heading()
-                        Button(action: onClearAttention) {
-                            Image(systemName: "checkmark.circle")
-                                .frame(width: 24, height: 24)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(theme.sidebarSecondaryText)
-                        .help("Clear attention")
-                        .accessibilityLabel("Clear attention")
-                        .anchorPreference(key: WorktreeControlAnchors.self, value: .bounds) { [.clearAttention: $0] }
-                    }
-                } else {
-                    heading()
-                }
+                heading()
                 if isWorking {
                     SidebarWorkingLine(logos: logos, status: status)
                 } else {
@@ -95,8 +128,6 @@ struct MacWorktreeRowLayout<Identity: View, Logos: View, Heading: View, Status: 
                 }
             }
             .padding(.leading, SidebarWorktreeListStyle.contentInset)
-            .padding(.trailing, needsAttention ? SidebarWorktreeListStyle.contentInset : 0)
-            .padding(.bottom, needsAttention ? 6 : 0)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(isActive ? theme.highlightedWorktreeBackground : .clear)
@@ -119,6 +150,8 @@ struct WorktreeBlock<Identity: View, Heading: View, Status: View>: View {
     let menu: (NSView) -> NSMenu
     var needsAttention = false
     var isWorking = false
+    var wash: WorktreeHeaderWash? = nil
+    var cardRemovalButton: SidebarRemoveWorktreeButton? = nil
     var onClearAttention: (() -> Void)? = nil
     var dragProjectID: String? = nil
     var dragRowID: String? = nil
@@ -140,7 +173,7 @@ struct WorktreeBlock<Identity: View, Heading: View, Status: View>: View {
 
     var body: some View {
         MacWorktreeRowLayout(blocker: worktree.queue?.blocker, needsAttention: needsAttention, isWorking: isWorking,
-                             menu: menu, theme: theme, isActive: isActive,
+                             wash: wash, cardRemovalButton: cardRemovalButton, menu: menu, theme: theme, isActive: isActive,
                              onClearAttention: onClearAttention) {
             Button(action: onSelect) { identity().contentShape(Rectangle()) }
                 .buttonStyle(.plain)

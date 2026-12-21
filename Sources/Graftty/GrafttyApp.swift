@@ -861,8 +861,11 @@ struct GrafttyApp: App {
         services.remoteAttachmentRegistry.wakeBeforeAttach = { session in
             sleepCoordinator.wake(session: session)
         }
+        let remoteActivity = RemoteTerminalActivity()
         services.remoteAttachmentRegistry.wakeBeforeInput = { session in
-            sleepCoordinator.wakeForInput(session: session)
+            guard sleepCoordinator.wakeForInput(session: session) else { return false }
+            remoteActivity.recordInput()
+            return true
         }
         let teamInbox = services.teamInbox
         let remoteTeamRouter = services.remoteTeamRouter

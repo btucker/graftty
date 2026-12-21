@@ -117,9 +117,10 @@ struct CodexBrowserLauncherTests {
         #expect(try String(contentsOf: backend, encoding: .utf8) == "original-native")
         #expect(try String(contentsOf: offer, encoding: .utf8) == "2\nopen\n\(url)\ngraftty-fixture-pane\n")
         let tuiArguments = try String(contentsOf: arguments, encoding: .utf8).split(separator: "\n").map(String.init)
-        try #require(tuiArguments.count == 7)
+        try #require(tuiArguments.count == 8)
         #expect(tuiArguments.prefix(3) == ["--enable", "hooks", "--remote"])
         #expect(tuiArguments[3].hasPrefix("unix://"))
+        #expect(tuiArguments[4] == "--config=disable_paste_burst=true")
         // AGENT-6.59: the managed TUI always runs inline.
         #expect(tuiArguments.suffix(3) == ["--no-alt-screen", "resume", "thread-fixture"])
     }

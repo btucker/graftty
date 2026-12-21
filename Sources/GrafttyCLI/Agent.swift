@@ -38,6 +38,7 @@ struct AgentAdd: ParsableCommand {
     @Option(name: .long, help: "Existing worktree name or path") var worktree: String?
     @Option(name: .long, help: "Local project name or repository path for a new worktree") var project: String?
     @Option(name: .long, help: "codex, claude, or antigravity; defaults to the host's preference") var provider: String?
+    @OptionGroup var launch: AgentLaunchOptions
     @Option(name: .long, help: "Initial task") var prompt: String?
     @Flag(name: .long, help: "Read the initial task from stdin") var promptStdin = false
     @Flag(name: .long, help: "Select the new agent tab on the host after launch") var selectTab = false
@@ -48,6 +49,7 @@ struct AgentAdd: ParsableCommand {
     @Flag(name: .long, help: "Print structured agent records") var json = false
 
     func validate() throws {
+        try launch.validateAgentLaunch()
         if let provider, TeamHookRuntime(rawValue: provider) == nil { throw ValidationError("--provider must be one of: codex, claude, antigravity") }
         if prompt != nil && promptStdin { throw ValidationError("Use --prompt or --prompt-stdin, not both") }
         if worktree != nil && base != nil { throw ValidationError("--base applies only to a new worktree") }
@@ -93,6 +95,7 @@ struct AgentAdd: ParsableCommand {
         request.worktree = target
         request.selectTab = selectTab
         request.provider = provider.flatMap(TeamHookRuntime.init(rawValue:))
+        launch.apply(to: &request)
         request.prompt = initialTask
         request.base = base
         return request
@@ -140,6 +143,8 @@ struct AgentShow: ParsableCommand {
         else {
             let agent = try JSONDecoder().decode(ManagedAgent.self, from: data)
             print("\(agent.id)  \(agent.status.rawValue)  \(agent.name)")
+            if let model = agent.launchModel { print("Requested model  \(model)") }
+            if let effort = agent.launchEffort { print("Requested effort  \(effort)") }
             for result in agent.results { print("\(result.id): \(result.result)") }
             if let transcript = agent.transcript { print(transcript) }
         }
@@ -148,6 +153,8 @@ struct AgentShow: ParsableCommand {
     static func summary(_ record: AgentControlRecord) -> String {
         let agent = record.agent
         var lines = ["\(agent.id)  \(agent.status.rawValue)  \(agent.name)", "Worktree  \(record.worktree)"]
+        if let model = agent.launchModel { lines.append("Requested model  \(model)") }
+        if let effort = agent.launchEffort { lines.append("Requested effort  \(effort)") }
         if let result = agent.completion?.result ?? agent.failure {
             lines += ["", result]
         }
@@ -293,7 +300,7 @@ enum AgentCLI {
     }
 
     static func exchange(_ request: AgentControlRequest, deadline: Date = Date().addingTimeInterval(10)) throws -> [AgentControlRecord] {
-        try CapabilityProbe.require([.managedAgents], retryTransportFailuresUntil: min(deadline, Date().addingTimeInterval(5)))
+        try CapabilityProbe.require(request.selection == nil ? [.managedAgents] : [.managedAgents, .agentModel], retryTransportFailuresUntil: min(deadline, Date().addingTimeInterval(5)))
         let response: ResponseMessage
         if request.action == .add, let operation = request.operationID {
             response = try WorktreeAdd.sendRequestRetryingTimeout(.agent(request), operationID: operation,

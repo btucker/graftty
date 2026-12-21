@@ -32,11 +32,13 @@ import GrafttyRemoteClient
              .setWorktreeQueue(let repositoryID, _, _, _),
              .setPinnedRank(let repositoryID, _, _), .setWorktreePinned(let repositoryID, _, _, _), .setProjectRank(let repositoryID, _, _):
             return repositoryID.hasPrefix("relay-repository-")
-        case .addAgent(let worktreeID, _, _), .agentConversation(let worktreeID, _, _), .worktreeAgentCompletions(let worktreeID), .openResource(let worktreeID, _), .open(let worktreeID),
+        case .agentModels(_, let target):
+            return target?.hasPrefix("relay-repository-") == true || target?.hasPrefix("relay-worktree-") == true
+        case .addAgent(let worktreeID, _, _, _), .agentConversation(let worktreeID, _, _), .worktreeAgentCompletions(let worktreeID), .openResource(let worktreeID, _), .open(let worktreeID),
              .delete(let worktreeID, _), .rename(let worktreeID, _),
              .acknowledge(let worktreeID, _), .acknowledgeOccurrence(let worktreeID, _, _), .worktreeIcon(let worktreeID, _, _),
              .worktreeDetail(let worktreeID, _),
-             .explainRequest(let worktreeID, _), .answerRequest(let worktreeID, _, _, _), .terminalText(let worktreeID, _, _):
+             .explainRequest(let worktreeID, _), .answerRequest(let worktreeID, _, _, _, _), .terminalText(let worktreeID, _, _):
             return worktreeID.hasPrefix("relay-worktree-")
         }
     }
@@ -280,9 +282,11 @@ extension GrafttyApp {
             }
 
             switch request {
-            case let .addAgent(path, provider, operationID):
+            case let .agentModels(provider, _):
+                return await ViewerAgentLaunch.models(provider: provider)
+            case let .addAgent(path, provider, model, operationID):
                 let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
-                return await ViewerAgentLaunch.add(path: path, provider: provider, operationID: operationID, platform: router)
+                return await ViewerAgentLaunch.add(path: path, provider: provider, model: model, operationID: operationID, platform: router)
             case .projectSetup:
                 return .error(code: "setup-forbidden", message: "Open a paired project setup connection.", forceAllowed: false, shortStatus: nil)
             case .setupProject(let setup):
@@ -380,14 +384,35 @@ extension GrafttyApp {
                     }
                 }
             case let .setWorktreeQueue(repositoryID, worktreeID, entryID, action):
-                return await MainActor.run {
+                let outcome: Result<(TeamEventDispatcher, WorktreeQueue?, WorktreeQueue?, [RepoEntry]), Error> = await MainActor.run {
                     do {
+                        let previousQueue = appStateBinding.wrappedValue.worktree(forPath: worktreeID)?.queue
                         try appStateBinding.wrappedValue.applyMenuAction(action, path: worktreeID, repository: repositoryID, entryID: entryID)
                         GrafttyApp.persistAppState(appStateBinding.wrappedValue)
-                        return .ok
+                        return .success((
+                            services.teamEventDispatcher,
+                            previousQueue,
+                            appStateBinding.wrappedValue.worktree(forPath: worktreeID)?.queue,
+                            appStateBinding.wrappedValue.repos
+                        ))
                     } catch {
-                        return .error(code: "invalid-queue", message: error.localizedDescription, forceAllowed: false, shortStatus: nil)
+                        return .failure(error)
                     }
+                }
+                switch outcome {
+                case .success(let (dispatcher, previousQueue, updatedQueue, repos)):
+                    await OffMainIO.run {
+                        try? dispatcher.dispatchWorktreeQueueTransition(
+                            worktreePath: worktreeID,
+                            before: previousQueue,
+                            after: updatedQueue,
+                            action: action,
+                            repos: repos
+                        )
+                    }
+                    return .ok
+                case .failure(let error):
+                    return .error(code: "invalid-queue", message: error.localizedDescription, forceAllowed: false, shortStatus: nil)
                 }
             case let .setWorktreePinned(repositoryID, worktreeID, isPinned, rank):
                 return await MainActor.run {
@@ -452,11 +477,11 @@ extension GrafttyApp {
                     return .error(code: "watch-unavailable", message: "Direct Watch access is not configured on this Mac.", forceAllowed: false, shortStatus: nil)
                 }
                 return await service.access(hostID: hostID, identity: PairedHostRequest.identity)
-            case let .answerRequest(worktreeID, paneID, occurrence, text):
+            case let .answerRequest(worktreeID, paneID, occurrence, text, sender):
                 if let service = await services.watchService { return await service.host.answer(request) }
                 let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
                 return await AttentionAnswerDelivery.deliver(worktreeID: worktreeID, paneID: paneID, occurrence: occurrence,
-                                                             text: text, platform: router)
+                                                             text: text, sender: sender, platform: router)
             case let .terminalText(worktreeID, paneID, lines):
                 let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
                 return await TerminalTextDelivery.read(worktreeID: worktreeID, paneID: paneID, lines: lines, platform: router)

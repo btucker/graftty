@@ -23,6 +23,8 @@ struct AddWorktreeSheet: View {
     let onSubmit: (String, BranchSelection, WorktreeAgentConfiguration) async -> String?
     let onCancel: () -> Void
     let hostContext: AddWorktreeHostContext?
+    let defaultProvider: TeamHookRuntime?
+    let loadModels: AgentModelPicker.Loader
 
     @State private var useRunnerProfile = true
     @State private var overwriteExistingSkills = false
@@ -37,9 +39,12 @@ struct AddWorktreeSheet: View {
     @State private var errorMessage: String?
     @State private var submissionTask: Task<Void, Never>?
     @State private var optionsExpanded: Bool
+    @State private var sheetWindow = WeakWindow()
+    @State private var formHeight: CGFloat = 0
+    @State private var heightLimit: CGFloat?
 
     @FocusState private var worktreeFieldFocused: Bool
-    @FocusState private var taskFieldFocused: Bool
+    @State private var taskFieldFocused = false
 
     init(
         repoDisplayName: String,
@@ -52,7 +57,9 @@ struct AddWorktreeSheet: View {
         onSubmit: @escaping (String, BranchSelection, WorktreeAgentConfiguration) async -> String?,
         onCancel: @escaping () -> Void,
         draft: AddWorktreeFormController? = nil,
-        hostContext: AddWorktreeHostContext? = nil
+        hostContext: AddWorktreeHostContext? = nil,
+        defaultProvider: TeamHookRuntime? = nil,
+        loadModels: @escaping AgentModelPicker.Loader = { _ in [] }
     ) {
         self.repoDisplayName = repoDisplayName
         self.initialWorktreeName = initialWorktreeName
@@ -64,6 +71,8 @@ struct AddWorktreeSheet: View {
         self.onSubmit = onSubmit
         self.onCancel = onCancel
         self.hostContext = hostContext
+        self.defaultProvider = defaultProvider
+        self.loadModels = loadModels
         let controller = AddWorktreeFormController(initialWorktreeName: initialWorktreeName)
         if let draft {
             controller.worktreeName = draft.worktreeName
@@ -106,7 +115,7 @@ struct AddWorktreeSheet: View {
         )
     }
 
-    var body: some View {
+    private var form: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Add Worktree to \(hostContext?.projectName ?? repoDisplayName)")
                 .font(.headline)
@@ -114,13 +123,11 @@ struct AddWorktreeSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 WorktreePromptImages(
                     images: $controller.agent.promptImages,
+                    files: $controller.agent.promptFiles,
                     preparation: $promptPreparation,
                     editorDisabled: isSubmitting || isLoadingHost || !controller.agent.launchAgent
                 ) {
-                    TextEditor(text: $controller.agent.taskDescription)
-                        .focused($taskFieldFocused)
-                        .font(.body)
-                        .scrollContentBackground(.hidden)
+                    WorktreePromptTextView(text: $controller.agent.taskDescription, focus: $taskFieldFocused)
                         .frame(height: 96)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 2)
@@ -135,9 +142,8 @@ struct AddWorktreeSheet: View {
                                     .accessibilityHidden(true)
                             }
                         }
-                        .accessibilityLabel("What do you want to do?")
                 } trailing: {
-                    WorktreeAgentPicker(agent: $controller.agent)
+                    WorktreeAgentPicker(agent: $controller.agent, defaultProvider: defaultProvider, loadModels: loadModels)
                         .disabled(isSubmitting || isLoadingHost)
                 }
                 .padding(10)
@@ -276,7 +282,24 @@ struct AddWorktreeSheet: View {
             }
         }
         .padding(20)
+    }
+
+    var body: some View {
+        ScrollView {
+            form
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    formHeight = height
+                    fitSheet()
+                }
+        }
         .frame(width: 460)
+        .frame(maxHeight: heightLimit)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(HostWindowReader { window in
+            sheetWindow.window = window
+            heightLimit = window?.screen.map { $0.visibleFrame.height * 0.9 }
+            fitSheet()
+        })
         .sheet(item: $migration) { WorktreeMigrationSheet(request: $0) }
         .sheet(item: $setupChoice) { choice in
             if let hostID = choice.setupHost, let hostContext {
@@ -317,6 +340,15 @@ struct AddWorktreeSheet: View {
                 worktreeFieldFocused = true
             }
         }
+    }
+
+    // A fitted sheet can keep its opening height after the form changes.
+    // The first measurement and the window attachment can arrive in either order.
+    private func fitSheet() {
+        guard let window = sheetWindow.window, window.sheetParent != nil, formHeight > 0 else { return }
+        let height = min(formHeight, heightLimit ?? formHeight)
+        guard abs(window.contentLayoutRect.height - height) > 0.5 else { return }
+        window.setContentSize(CGSize(width: window.contentLayoutRect.width, height: height))
     }
 
     @ViewBuilder

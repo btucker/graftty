@@ -228,7 +228,7 @@ struct WorkspaceContentViewTests {
         let label = AnyView(AgentGalleryEmptyTile(worktreePath: "/repo/.worktrees/upgrade-to-modern-dotnet-framework-and-linux-hosting",
                                                   foreground: .white))
         let column = VStack(spacing: 10) {
-            WorkspaceGalleryNewAgent.tile(NewAgentMenu(label: label) { _, _ in })
+            WorkspaceGalleryNewAgent.tile(NewAgentMenu(label: label) { _, _, _ in })
                 .frame(height: 44)
                 .background(GeometryReader { Color.clear.preference(key: Width.self, value: $0.size.width) })
         }

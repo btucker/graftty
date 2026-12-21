@@ -20,7 +20,8 @@ struct RemoteWorkspaceContentView: View {
     var showsSidebar = true
     var requestedAgent: String? = nil
     var consumeAgentRequest: () -> Void = {}
-    var launchAgent: @MainActor (String?, UUID) async throws -> String = { _, _ in
+    var loadModels: AgentModelPicker.Loader = { _ in [] }
+    var launchAgent: @MainActor (String?, String?, UUID) async throws -> String = { _, _, _ in
         throw AgentLaunchError("The host connection is unavailable.")
     }
     var conversationRequest: @MainActor (String, AgentConversationAction) async throws -> WorktreeManagementResponse = { _, _ in
@@ -196,6 +197,7 @@ struct RemoteWorkspaceContentView: View {
             uncommittedChurn: worktree.stats?.uncommittedCodeChurn
         )
         model.role = info?.role
+        model.requestedModel = info?.requestedModel
         model.startedBy = info?.startedBy
         model.parentID = parent.flatMap { galleryAgents.contains($0) ? $0 : nil }
         model.chatSwitch = chatSwitch(session)
@@ -291,8 +293,8 @@ struct RemoteWorkspaceContentView: View {
     }
 
     private func newAgentMenu(label: AnyView? = nil) -> some View {
-        NewAgentMenu(label: label) { provider, operationID in
-            let session = try await launchAgent(provider, operationID)
+        NewAgentMenu(label: label, loadModels: loadModels) { provider, model, operationID in
+            let session = try await launchAgent(provider, model, operationID)
             try Task.checkCancellation()
             pendingAgentSession = session
             showNewAgent()

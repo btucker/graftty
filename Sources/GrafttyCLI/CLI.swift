@@ -53,7 +53,7 @@ struct GrafttyCLI: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "graftty",
         abstract: "Graftty terminal multiplexer CLI",
-        subcommands: [Project.self, Open.self, Image.self, Notify.self, Agent.self, Pane.self, Worktree.self, Host.self, Remote.self, Provider.self, Team.self, Attention.self, Context.self, Why.self, InternalGroup.self]
+        subcommands: [Project.self, Open.self, Image.self, Notify.self, Agent.self, Pane.self, Worktree.self, Host.self, Remote.self, Provider.self, Team.self, Attention.self, Context.self, Why.self, MCPCommand.self, InternalGroup.self]
     )
 }
 
@@ -249,6 +249,8 @@ struct PaneAdd: ParsableCommand {
     @Option(name: .long, help: "Agent runtime to launch in the new pane: codex, claude, or antigravity")
     var agent: String?
 
+    @OptionGroup var launch: AgentLaunchOptions
+
     @Option(name: .long, help: "Initial prompt passed to --agent")
     var prompt: String?
 
@@ -264,6 +266,7 @@ struct PaneAdd: ParsableCommand {
         guard PaneSplit(rawValue: direction) != nil else {
             throw ValidationError("--direction must be one of: right, left, up, down")
         }
+        try launch.validateAgentLaunch(enabled: agent != nil)
         try AgentLaunchFlags.validate(agent: agent, prompt: prompt, promptStdin: promptStdin, command: command)
     }
 
@@ -281,6 +284,7 @@ struct PaneAdd: ParsableCommand {
         request.name = provider.displayName
         request.worktree = path
         request.provider = provider
+        launch.apply(to: &request)
         request.prompt = initialTask
         return request
     }

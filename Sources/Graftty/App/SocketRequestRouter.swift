@@ -29,6 +29,7 @@ final class SocketRequestRouter {
     let agentRegistry: ClaudeSessionRegistry
     let remoteMacsModel: RemoteMacsModel
     let remoteTeamRouter: RemoteTeamRouter
+    let attentionAnswerDeduplicator: AttentionAnswerDeduplicator
     /// AGENT-6.225: nil leaves Claude's permission hook with the terminal.
     let chatPermissions: ClaudeChatPermissionRegistry?
     var onAntigravityHook: (@MainActor () -> Void)?
@@ -47,6 +48,7 @@ final class SocketRequestRouter {
         agentRegistry: ClaudeSessionRegistry,
         remoteMacsModel: RemoteMacsModel,
         remoteTeamRouter: RemoteTeamRouter,
+        attentionAnswerDeduplicator: AttentionAnswerDeduplicator = AttentionAnswerDeduplicator(),
         chatPermissions: ClaudeChatPermissionRegistry? = nil
     ) {
         self.appState = appState
@@ -65,6 +67,7 @@ final class SocketRequestRouter {
         self.agentRegistry = agentRegistry
         self.remoteMacsModel = remoteMacsModel
         self.remoteTeamRouter = remoteTeamRouter
+        self.attentionAnswerDeduplicator = attentionAnswerDeduplicator
         self.chatPermissions = chatPermissions
     }
 
@@ -92,6 +95,7 @@ final class SocketRequestRouter {
             agentRegistry: services.claudeSessionRegistry,
             remoteMacsModel: services.remoteMacsModel,
             remoteTeamRouter: services.remoteTeamRouter,
+            attentionAnswerDeduplicator: services.attentionAnswerDeduplicator,
             chatPermissions: services.claudeChatPermissions
         )
         parentMCPConnections = services.parentMCPConnections
@@ -105,6 +109,19 @@ final class SocketRequestRouter {
         ControlRequestCore.handleMessage(message, platform: self)
     }
 
+    /// Scoped to one authorized `.answerAttention` request so the inner
+    /// `.sendPane` delivered by `AttentionAnswerDelivery` does not prompt twice.
+    @TaskLocal private static var authorizedAttentionSendPath: String?
+
+    /// Exact authenticated remote host + canonical worktree path bound before
+    /// requesting user consent, so execution never re-resolves mutable display
+    /// labels or redirects if a remote Mac or worktree is renamed/re-paired.
+    private struct BoundRemoteAttentionTarget: Sendable {
+        let identity: RemoteMacIdentity
+        let worktreePath: String
+    }
+    @TaskLocal private static var authorizedRemoteAttentionTarget: BoundRemoteAttentionTarget?
+
     /// Request/response path (`SocketServer.onAsyncRequest`). The shared
     /// core answers attention, recap, team, capability, and worktree
     /// create/remove messages (routing `graftty-mac:` recipients through
@@ -117,6 +134,9 @@ final class SocketRequestRouter {
             }
             return await remoteMacsModel.compute.submit(offer, tree: tree, repo: repo, router: self)
         }
+        var effectiveMessage = message
+        var authorizedLocalAnswerPath: String?
+        var boundRemoteAttentionTarget: BoundRemoteAttentionTarget?
         if let peer = SocketServer.requestPeer {
             switch message {
             case .addPane(let request) where request.managedAgent != nil:
@@ -125,12 +145,13 @@ final class SocketRequestRouter {
                 return .error("Pane and session reservations are host-managed.")
             case .createWorktree(let request):
                 let detail = Self.launchDetail(command: request.command, runtime: request.agentRuntime?.rawValue ?? "the configured agent",
-                                               prompt: request.agentPrompt)
+                                               prompt: request.agentPrompt, selection: request.selection)
                 let reason = "Create worktree \(Self.quoted(request.worktreeName)) from \(Self.quoted(request.callerWorktree)) and launch \(detail)."
                 guard await authorizeSocketWorktree(request.callerWorktree, peer: peer, reason: reason) else { return approvalRefusal }
             case .agent(let request) where request.action == .add:
                 let scope = request.worktree ?? request.callerWorktree
-                let detail = Self.launchDetail(command: nil, runtime: request.provider?.rawValue ?? "the configured agent", prompt: request.prompt)
+                let detail = Self.launchDetail(command: nil, runtime: request.provider?.rawValue ?? "the configured agent",
+                                               prompt: request.prompt, selection: request.selection)
                 let destination = request.worktree.map(Self.quoted) ??
                     "new worktree \(Self.quoted(request.name ?? "")) from \(Self.quoted(request.callerWorktree))"
                 guard await authorizeSocketWorktree(scope, peer: peer, reason: "Launch \(detail) in \(destination).") else {
@@ -151,11 +172,116 @@ final class SocketRequestRouter {
                 guard let current = target(), current.path == before.path, current.agent.assignmentID == before.agent.assignmentID else {
                     return .error("The target agent changed. Retry the request.")
                 }
+            case let .answerAttention(target, remote, paneID, occurrence, text, option, callerWorktree, callerAgentID):
+                let trimmedOccurrence = occurrence.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmedOccurrence.isEmpty else {
+                    return .error("An occurrence ID is required. Run `graftty attention list` first.")
+                }
+                if remote != nil || target.hasPrefix(WorktreeReference.remotePrefix) {
+                    let resolved: (mac: RemoteMac, identity: RemoteMacIdentity, row: WorktreePanes)
+                    switch await resolveRemoteTarget(target: target, remote: remote) {
+                    case .success(let value): resolved = value
+                    case .failure(let error): return .error(error.description)
+                    }
+                    guard let stop = resolved.row.sidebar?.unseenAgentStop, stop.question != nil,
+                          AttentionOccurrenceToken.id(for: stop.occurrence) == trimmedOccurrence else {
+                        return .error("This request has changed or already cleared.")
+                    }
+                    let host = RemoteMacConnectionSummary.ID(deviceID: resolved.mac.id, fingerprint: resolved.mac.fingerprint)
+                    let destination = Self.hostDescription(resolved.mac.id, label: resolved.mac.label)
+                    let reason = "Answer Attention ask in \(Self.quoted(resolved.row.path)) on \(destination) with \(Self.quoted(option ?? text))."
+                    guard await authorizeRemote(
+                        peer: peer, caller: callerWorktree, operation: .attention(host),
+                        scope: "answer or dismiss Attention items on \(destination)",
+                        reason: reason
+                    ) else { return approvalRefusal }
+                    boundRemoteAttentionTarget = BoundRemoteAttentionTarget(
+                        identity: resolved.identity,
+                        worktreePath: resolved.row.path
+                    )
+                    effectiveMessage = .answerAttention(
+                        target: WorktreeReference.qualifiedAddress(host: resolved.mac.id, path: resolved.row.path),
+                        remote: nil,
+                        paneID: paneID,
+                        occurrence: trimmedOccurrence,
+                        text: text,
+                        option: option,
+                        callerWorktree: callerWorktree,
+                        callerAgentID: callerAgentID
+                    )
+                } else {
+                    let worktree: WorktreeEntry
+                    switch WorktreeSummaryBuilder.resolveLocalWorktree(target: target, in: state.repos) {
+                    case .found(_, let resolved): worktree = resolved
+                    case .notFound(let msg): return .error(msg)
+                    case .ambiguous(let msg, _): return .error(msg)
+                    }
+                    guard let stop = worktree.unseenAgentStop, stop.question != nil,
+                          AttentionOccurrenceToken.id(for: stop.occurrence) == trimmedOccurrence else {
+                        return .error("This request has changed or already cleared.")
+                    }
+                    let reason = "Answer Attention ask in \(Self.quoted(worktree.path)) with \(Self.quoted(option ?? text))."
+                    guard await authorizeSocketWorktree(worktree.path, peer: peer, reason: reason) else { return approvalRefusal }
+                    authorizedLocalAnswerPath = worktree.path
+                    effectiveMessage = .answerAttention(
+                        target: worktree.path,
+                        remote: nil,
+                        paneID: paneID,
+                        occurrence: trimmedOccurrence,
+                        text: text,
+                        option: option,
+                        callerWorktree: callerWorktree,
+                        callerAgentID: callerAgentID
+                    )
+                }
+            case let .dismissAttention(target, remote, paneID, occurrence, allNotices):
+                let trimmedOccurrence = occurrence?.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard (trimmedOccurrence != nil && !(trimmedOccurrence?.isEmpty ?? true)) != allNotices else {
+                    return .error("Specify either --occurrence <id> or --all-notices.")
+                }
+                if remote != nil || target.hasPrefix(WorktreeReference.remotePrefix) {
+                    let resolved: (mac: RemoteMac, identity: RemoteMacIdentity, row: WorktreePanes)
+                    switch await resolveRemoteTarget(target: target, remote: remote) {
+                    case .success(let value): resolved = value
+                    case .failure(let error): return .error(error.description)
+                    }
+                    let host = RemoteMacConnectionSummary.ID(deviceID: resolved.mac.id, fingerprint: resolved.mac.fingerprint)
+                    let destination = Self.hostDescription(resolved.mac.id, label: resolved.mac.label)
+                    let itemKind = allNotices ? "notices" : "item"
+                    let reason = "Dismiss Attention \(itemKind) in \(Self.quoted(resolved.row.path)) on \(destination)."
+                    guard await authorizeRemote(
+                        peer: peer, caller: nil, operation: .attention(host),
+                        scope: "answer or dismiss Attention items on \(destination)",
+                        reason: reason
+                    ) else { return approvalRefusal }
+                    boundRemoteAttentionTarget = BoundRemoteAttentionTarget(
+                        identity: resolved.identity,
+                        worktreePath: resolved.row.path
+                    )
+                    effectiveMessage = .dismissAttention(
+                        target: WorktreeReference.qualifiedAddress(host: resolved.mac.id, path: resolved.row.path),
+                        remote: nil,
+                        paneID: paneID,
+                        occurrence: occurrence,
+                        allNotices: allNotices
+                    )
+                }
             default: break
             }
         }
-        let response = await ControlRequestCore.handleRequest(message, platform: self)
-        if case .teamHook(let request) = message, request.runtime != .antigravity,
+        let response: ResponseMessage?
+        if let authorizedLocalAnswerPath {
+            response = await Self.$authorizedAttentionSendPath.withValue(authorizedLocalAnswerPath) {
+                await ControlRequestCore.handleRequest(effectiveMessage, platform: self)
+            }
+        } else if let boundRemoteAttentionTarget {
+            response = await Self.$authorizedRemoteAttentionTarget.withValue(boundRemoteAttentionTarget) {
+                await ControlRequestCore.handleRequest(effectiveMessage, platform: self)
+            }
+        } else {
+            response = await ControlRequestCore.handleRequest(effectiveMessage, platform: self)
+        }
+        if case .teamHook(let request) = effectiveMessage, request.runtime != .antigravity,
            case .teamHookOutput(let output) = response, let repo = state.repo(forWorktreePath: request.callerWorktree) {
             return .teamHookOutput(remoteMacsModel.compute.hook(request, repo: repo, model: remoteMacsModel, output: output))
         }
@@ -218,9 +344,12 @@ final class SocketRequestRouter {
         return scalars.count > limit ? "\(preview) (first \(limit) of \(scalars.count) Unicode scalars)" : preview
     }
 
-    private static func launchDetail(command: String?, runtime: String, prompt: String?) -> String {
-        if let command { return "command \(quoted(command))" }
-        var detail = runtime
+    private static func launchDetail(command: String?, runtime: String, prompt: String?,
+                                     selection: AgentLaunchSelection? = nil) -> String {
+        var detail = command.map { "command \(quoted($0))" } ?? runtime
+        if let model = selection?.model { detail += " with model \(quoted(model))" }
+        if let effort = selection?.effort { detail += " with effort \(quoted(effort))" }
+        if let role = selection?.role { detail += " for role \(quoted(role))" }
         if let prompt { detail += " with prompt \(quoted(prompt))" }
         return detail
     }
@@ -314,6 +443,7 @@ final class SocketRequestRouter {
             let detail = Self.launchDetail(command: request.command, runtime: request.agentRuntime?.rawValue ?? "the default shell", prompt: request.agentPrompt)
             return await authorizeSocketWorktree(request.path, peer: peer, reason: "Open a pane in \(Self.quoted(request.path)) with \(detail).")
         case .sendPane(let path, let index, let text, let enter):
+            if Self.authorizedAttentionSendPath == path { return SocketServer.requestIsActive() }
             let action = "Send \(Self.quoted(text)) to pane \(index) in \(Self.quoted(path))\(enter ? " and press Enter" : "")."
             return await authorizeSocketWorktree(path, peer: peer, reason: action)
         default: return true
@@ -329,6 +459,7 @@ final class SocketRequestRouter {
         let defaultAgent: Bool
         switch request {
         case .create(let options): creation = options; defaultAgent = false
+        case .createWithSelection(let options, _): creation = options; defaultAgent = options.agentRuntime == nil
         case .createDefaultAgent(let options): creation = options; defaultAgent = true
         case .status: return nil
         }
@@ -348,11 +479,11 @@ final class SocketRequestRouter {
         } else {
             revision = creation.base.map { " from \(Self.quoted($0))" } ?? ""
         }
-        var detail = creation.command.map { "command \(Self.quoted($0))" } ?? "the remote host’s default agent"
-        if let runtime = creation.agentRuntime { detail += " (\(runtime.rawValue))" }
-        if let prompt = creation.agentPrompt { detail += " with prompt \(Self.quoted(prompt))" }
+        let detail = Self.launchDetail(command: creation.command,
+            runtime: creation.agentRuntime?.rawValue ?? "the remote host’s default agent",
+            prompt: creation.agentPrompt, selection: request.selection)
         let operation = RemoteSocketApprovals.Operation.launch(device: device, connection: connection,
-            creation: creation, defaultAgent: defaultAgent)
+            creation: creation, defaultAgent: defaultAgent, selection: request.selection)
         // --remote with --project omits the caller path. The socket peer's
         // live shell still has to identify a unique local worktree.
         let caller = creation.project != nil && creation.callerWorktree.isEmpty ? nil : creation.callerWorktree
@@ -977,6 +1108,520 @@ extension SocketRequestRouter {
             return .ok
         } catch {
             return .error("zmx send failed: \(error.localizedDescription)")
+        }
+    }
+}
+
+// MARK: - Multi-host worktree read & Attention forwarding
+
+extension SocketRequestRouter: ControlRemoteWorktreeReadPlatform {
+    private func savedRemotesLoaded() async -> [RemoteMac] {
+        if remoteMacsModel.savedRemoteMacs.isEmpty {
+            await remoteMacsModel.loadSavedRemotes()
+        }
+        return remoteMacsModel.savedRemoteMacs
+    }
+
+    private func resolveRemoteMac(_ selector: String, in remotes: [RemoteMac]) -> Result<RemoteMac, ControlRemoteReadError> {
+        let byID = remotes.filter { $0.id.value == selector }
+        let matches = byID.isEmpty ? remotes.filter { $0.label == selector } : byID
+        guard !matches.isEmpty else {
+            return .failure(.init("Unknown Remote Host '\(selector)'. Use a saved name or device ID from the Remote Hosts sidebar."))
+        }
+        guard matches.count == 1 else {
+            let choices = matches.map { "\($0.label): \($0.id.value)" }.joined(separator: ", ")
+            return .failure(.init("Ambiguous remote host '\(selector)'; use a unique device ID or name: \(choices)"))
+        }
+        return .success(matches[0])
+    }
+
+    private static let remoteGitOmittedReason = "Git summaries are only collected for local on-disk worktrees."
+
+    private func hostStatus(
+        for mac: RemoteMac,
+        sleepingHostIDs: Set<RemoteDeviceID>,
+        includeGit: Bool = false
+    ) -> WorktreeListHostStatus {
+        let identity = RemoteMacIdentity(mac)
+        let connState = remoteMacsModel.connectionState(for: identity)
+        let failure = remoteMacsModel.paneFeedFailure(for: identity)
+        let status: WorktreeListHostStatus.Status
+        if connState == .connected {
+            if let failure {
+                let lowered = failure.lowercased()
+                status = (lowered.contains("unsupported") || lowered.contains("version") || lowered.contains("protocol"))
+                    ? .unsupported : .unreachable
+            } else if remoteMacsModel.worktreePanesByRemote[identity] == nil {
+                status = .awaitingSnapshot
+            } else {
+                status = .connected
+            }
+        } else if sleepingHostIDs.contains(mac.id) {
+            status = .asleep
+        } else {
+            status = .unreachable
+        }
+        return WorktreeListHostStatus(
+            id: mac.id.value,
+            label: mac.label,
+            isLocal: false,
+            status: status,
+            gitStatusOmittedReason: includeGit ? Self.remoteGitOmittedReason : nil
+        )
+    }
+
+    private func directRemoteRows(
+        for mac: RemoteMac,
+        matchingLocalRepos: [RepoEntry],
+        localOriginKeys: Set<String>,
+        projectSelector: String?
+    ) -> [WorktreePanes] {
+        let identity = RemoteMacIdentity(mac)
+        let allDirect = (remoteMacsModel.worktreePanesByRemote[identity] ?? [])
+            .filter { ($0.origin?.relayDepth ?? 0) == 0 }
+        // Unfiltered queries (no --project, outside a worktree) include every direct
+        // remote worktree, including remote-only and origin-less projects.
+        guard let projectSelector else {
+            return allDirect
+        }
+        let remoteRepos = remoteMacsModel.repositoriesByRemote[identity] ?? []
+        if !localOriginKeys.isEmpty, !remoteRepos.isEmpty {
+            let matchingRepoIDs = Set(remoteRepos.filter { repo in
+                repo.originKey.map { localOriginKeys.contains($0) } == true
+            }.map(\.id))
+            return allDirect.filter { row in
+                row.repositoryID.map { matchingRepoIDs.contains($0) } == true
+            }
+        }
+        if !matchingLocalRepos.isEmpty {
+            let localNames = Set(matchingLocalRepos.map(\.displayName))
+            let repoOriginByID = Dictionary(remoteRepos.map { ($0.id, $0.originKey) }, uniquingKeysWith: { first, _ in first })
+            return allDirect.filter { row in
+                guard localNames.contains(row.repoDisplayName) else { return false }
+                // When the local repo has no Git origin, do not merge it with a remote repo
+                // that belongs to a different explicit Git origin.
+                if let repoID = row.repositoryID, let remoteOrigin = repoOriginByID[repoID] ?? nil,
+                   !localOriginKeys.contains(remoteOrigin) {
+                    return false
+                }
+                return true
+            }
+        }
+        let matchingRepoIDs = Set(remoteRepos.filter {
+            $0.id == projectSelector || $0.displayName == projectSelector
+        }.map(\.id))
+        return allDirect.filter { row in
+            row.repoDisplayName == projectSelector
+                || row.repositoryID == projectSelector
+                || row.repositoryID.map { matchingRepoIDs.contains($0) } == true
+        }
+    }
+
+    private func resolveLocalOriginKeys(for repos: [RepoEntry]) async -> Set<String> {
+        var keys = Set(repos.compactMap(\.originKey))
+        let missing = repos.filter { $0.originKey == nil && $0.isGitTracked }
+        for repo in missing {
+            if let key = try? await GitRepositoryOrigin.advertised(repoPath: repo.path)?.identityKey {
+                keys.insert(key)
+            }
+        }
+        return keys
+    }
+
+    private func resolveRemoteTarget(
+        target: String,
+        remote: String?
+    ) async -> Result<(mac: RemoteMac, identity: RemoteMacIdentity, row: WorktreePanes), ControlRemoteReadError> {
+        let remotes = await savedRemotesLoaded()
+        if let bound = Self.authorizedRemoteAttentionTarget {
+            guard let currentMac = remotes.first(where: { RemoteMacIdentity($0) == bound.identity }) else {
+                return .failure(.init("The target host changed during approval. Retry the request."))
+            }
+            let sleeping = remoteMacsModel.sleepingSnapshot().hostIDs
+            let status = hostStatus(for: currentMac, sleepingHostIDs: sleeping).status
+            guard status == .connected else {
+                return .failure(.init("Remote host '\(currentMac.label)' is \(status.rawValue)."))
+            }
+            let directRows = (remoteMacsModel.worktreePanesByRemote[bound.identity] ?? [])
+                .filter { ($0.origin?.relayDepth ?? 0) == 0 }
+            let standardizedBound = URL(fileURLWithPath: bound.worktreePath).standardizedFileURL.path
+            guard let row = directRows.first(where: {
+                URL(fileURLWithPath: $0.path).standardizedFileURL.path == standardizedBound
+            }) else {
+                return .failure(.init("The approved worktree '\(bound.worktreePath)' is no longer available on '\(currentMac.label)'."))
+            }
+            return .success((currentMac, bound.identity, row))
+        }
+
+        let mac: RemoteMac
+        let lookupTarget: String
+        if let address = RemoteTeamAddress(rawValue: target) {
+            if let remote {
+                switch resolveRemoteMac(remote, in: remotes) {
+                case .success(let explicit) where explicit.id == address.deviceID:
+                    mac = explicit
+                case .success(let explicit):
+                    return .failure(.init("Target address belongs to host '\(address.deviceID.value)', not '\(explicit.label)'."))
+                case .failure(let error):
+                    return .failure(error)
+                }
+            } else if let found = remotes.first(where: { $0.id == address.deviceID }) {
+                mac = found
+            } else {
+                return .failure(.init("Unknown Remote Host '\(address.deviceID.value)'."))
+            }
+            lookupTarget = address.worktreePath
+        } else if let remote {
+            switch resolveRemoteMac(remote, in: remotes) {
+            case .success(let resolved): mac = resolved
+            case .failure(let error): return .failure(error)
+            }
+            lookupTarget = target
+        } else {
+            return .failure(.init("Specify --remote <host> or a graftty-mac:// address for remote targets."))
+        }
+
+        let identity = RemoteMacIdentity(mac)
+        let sleeping = remoteMacsModel.sleepingSnapshot().hostIDs
+        let status = hostStatus(for: mac, sleepingHostIDs: sleeping).status
+        guard status == .connected else {
+            return .failure(.init("Remote host '\(mac.label)' is \(status.rawValue)."))
+        }
+        let directRows = (remoteMacsModel.worktreePanesByRemote[identity] ?? [])
+            .filter { ($0.origin?.relayDepth ?? 0) == 0 }
+        let matches: [WorktreePanes]
+        if lookupTarget.hasPrefix("/") {
+            let standardized = URL(fileURLWithPath: lookupTarget).standardizedFileURL.path
+            matches = directRows.filter {
+                URL(fileURLWithPath: $0.path).standardizedFileURL.path == standardized
+            }
+        } else {
+            matches = directRows.filter { row in
+                row.displayName == lookupTarget
+                    || row.sidebar?.originalDisplayName == lookupTarget
+                    || WorktreeNameSanitizer.sanitize(row.displayBranch) == lookupTarget
+            }
+        }
+        guard !matches.isEmpty else {
+            return .failure(.init("Unknown worktree '\(lookupTarget)' on host '\(mac.label)'."))
+        }
+        guard matches.count == 1 else {
+            let choices = matches.map { WorktreeReference.qualifiedAddress(host: mac.id, path: $0.path) }.joined(separator: ", ")
+            return .failure(.init("Ambiguous worktree '\(lookupTarget)' on host '\(mac.label)'. Use a canonical address: \(choices)"))
+        }
+        return .success((mac, identity, matches[0]))
+    }
+
+    func remoteWorktreeList(
+        matchingLocalRepos: [RepoEntry],
+        projectSelector: String?,
+        remote: String?,
+        includeGit: Bool
+    ) async -> Result<WorktreeListResult, ControlRemoteReadError> {
+        let remotes = await savedRemotesLoaded()
+        let sleepingHostIDs = remoteMacsModel.sleepingSnapshot().hostIDs
+        let targetRemotes: [RemoteMac]
+        if let remote {
+            switch resolveRemoteMac(remote, in: remotes) {
+            case .success(let mac): targetRemotes = [mac]
+            case .failure(let error): return .failure(error)
+            }
+        } else {
+            targetRemotes = remotes
+        }
+
+        let localOriginKeys = await resolveLocalOriginKeys(for: matchingLocalRepos)
+        var hostStatuses: [WorktreeListHostStatus] = []
+        var connectedTargets: [RemoteMac] = []
+        for mac in targetRemotes {
+            let status = hostStatus(for: mac, sleepingHostIDs: sleepingHostIDs, includeGit: includeGit)
+            hostStatuses.append(status)
+            if status.status == .connected {
+                connectedTargets.append(mac)
+            }
+        }
+        var rosterByWorktreePath: [String: [TeamListAgent]] = [:]
+        if !connectedTargets.isEmpty {
+            let rosterMembers = await remoteTeamRouter.members()
+            for member in rosterMembers {
+                rosterByWorktreePath[member.worktreePath, default: []].append(contentsOf: member.agents)
+            }
+        }
+
+        var items: [WorktreeListItem] = []
+        for mac in connectedTargets {
+            let rows = directRemoteRows(
+                for: mac,
+                matchingLocalRepos: matchingLocalRepos,
+                localOriginKeys: localOriginKeys,
+                projectSelector: projectSelector
+            )
+            items += rows.map { row in
+                let canonical = WorktreeReference.qualifiedAddress(host: mac.id, path: row.path)
+                return WorktreeSummaryBuilder.listItem(
+                    fromRemote: row,
+                    hostID: mac.id,
+                    hostLabel: mac.label,
+                    rosterAgents: rosterByWorktreePath[canonical] ?? []
+                )
+            }
+        }
+        return .success(WorktreeListResult(hosts: hostStatuses, worktrees: items))
+    }
+
+    func showRemoteWorktreeContext(
+        target: String,
+        remote: String?
+    ) async -> ResponseMessage {
+        let resolved: (mac: RemoteMac, identity: RemoteMacIdentity, row: WorktreePanes)
+        switch await resolveRemoteTarget(target: target, remote: remote) {
+        case .success(let value): resolved = value
+        case .failure(let error): return .error(error.description)
+        }
+        var row = resolved.row
+        if let reply = try? await remoteMacsModel.sendWorktreeManagement(
+            identity: resolved.identity,
+            request: .worktreeDetail(worktreeID: row.path, knownRevision: nil)
+        ), case .worktreeDetail(.detail(let detail)) = reply {
+            row = row.applying(detail: detail)
+        }
+        return .worktreeContext(WorktreeSummaryBuilder.contextResult(
+            fromRemote: row,
+            hostID: resolved.mac.id,
+            hostLabel: resolved.mac.label
+        ))
+    }
+
+    func remoteAttentionItems(
+        worktree: String?,
+        matchingLocalRepos: [RepoEntry],
+        projectSelector: String?,
+        remote: String?
+    ) async -> Result<[AttentionListItem], ControlRemoteReadError> {
+        if let worktree {
+            switch await resolveRemoteTarget(target: worktree, remote: remote) {
+            case .success(let resolved):
+                let summary = WorktreeSummaryBuilder.attentionSummary(forRemote: resolved.row)
+                let canonical = WorktreeReference.qualifiedAddress(host: resolved.mac.id, path: resolved.row.path)
+                return .success(WorktreeSummaryBuilder.attentionItems(
+                    from: summary,
+                    worktreePath: canonical,
+                    worktreeName: resolved.row.displayName,
+                    projectName: resolved.row.repoDisplayName,
+                    hostID: resolved.mac.id.value,
+                    hostLabel: resolved.mac.label,
+                    isLocal: false
+                ))
+            case .failure(let error):
+                return .failure(error)
+            }
+        }
+
+        let remotes = await savedRemotesLoaded()
+        let sleepingHostIDs = remoteMacsModel.sleepingSnapshot().hostIDs
+        let targetRemotes: [RemoteMac]
+        if let remote {
+            switch resolveRemoteMac(remote, in: remotes) {
+            case .success(let mac):
+                let status = hostStatus(for: mac, sleepingHostIDs: sleepingHostIDs).status
+                guard status == .connected else {
+                    return .failure(.init("Remote host '\(mac.label)' is \(status.rawValue)."))
+                }
+                targetRemotes = [mac]
+            case .failure(let error):
+                return .failure(error)
+            }
+        } else {
+            targetRemotes = remotes
+        }
+
+        let localOriginKeys = await resolveLocalOriginKeys(for: matchingLocalRepos)
+        var items: [AttentionListItem] = []
+        for mac in targetRemotes {
+            guard hostStatus(for: mac, sleepingHostIDs: sleepingHostIDs).status == .connected else { continue }
+            let rows = directRemoteRows(
+                for: mac,
+                matchingLocalRepos: matchingLocalRepos,
+                localOriginKeys: localOriginKeys,
+                projectSelector: projectSelector
+            )
+            for row in rows {
+                let summary = WorktreeSummaryBuilder.attentionSummary(forRemote: row)
+                let canonical = WorktreeReference.qualifiedAddress(host: mac.id, path: row.path)
+                items += WorktreeSummaryBuilder.attentionItems(
+                    from: summary,
+                    worktreePath: canonical,
+                    worktreeName: row.displayName,
+                    projectName: row.repoDisplayName,
+                    hostID: mac.id.value,
+                    hostLabel: mac.label,
+                    isLocal: false
+                )
+            }
+        }
+        return .success(items)
+    }
+
+    func answerRemoteAttention(
+        target: String,
+        remote: String?,
+        paneID: String?,
+        occurrence: String,
+        text: String,
+        option: String?,
+        sender: String
+    ) async -> ResponseMessage {
+        let resolved: (mac: RemoteMac, identity: RemoteMacIdentity, row: WorktreePanes)
+        switch await resolveRemoteTarget(target: target, remote: remote) {
+        case .success(let value): resolved = value
+        case .failure(let error): return .error(error.description)
+        }
+        guard let stop = resolved.row.sidebar?.unseenAgentStop, stop.question != nil,
+              AttentionOccurrenceToken.id(for: stop.occurrence) == occurrence else {
+            return .error("This request has changed or already cleared.")
+        }
+        let effectiveText: String
+        if let option {
+            guard let liveOptions = stop.recap?.options, !liveOptions.isEmpty else {
+                return .error("This ask does not offer predefined options; use --text or --stdin.")
+            }
+            guard let matched = liveOptions.first(where: { $0.label == option }) else {
+                let choices = liveOptions.map { "'\($0.label)'" }.joined(separator: ", ")
+                return .error("Option '\(option)' does not match any live option on this ask. Available options: \(choices).")
+            }
+            effectiveText = matched.label
+        } else {
+            effectiveText = text
+        }
+        let resolvedPaneID: String
+        if let paneID, !paneID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            resolvedPaneID = paneID
+        } else if let askerSlotID = stop.paneSlotID,
+                  let session = resolved.row.sidebar?.paneIDs?.first(where: { $0.value == askerSlotID })?.key {
+            resolvedPaneID = session
+        } else {
+            return .error("This agent isn't in a Graftty pane. Answer in its terminal.")
+        }
+        // Pre-wrap here and pass sender: nil so both older remote hosts (without
+        // `sender` support) and newer hosts record `.agent` provenance without
+        // double-wrapping or clipping the closing tag.
+        guard let wrapped = AttentionAnswerDelivery.formatAnswer(effectiveText, sender: sender) else {
+            return .error("Type an answer first.")
+        }
+        do {
+            let reply = try await remoteMacsModel.sendWorktreeManagement(
+                identity: resolved.identity,
+                request: .answerRequest(
+                    worktreeID: resolved.row.path,
+                    paneID: resolvedPaneID,
+                    occurrence: stop.occurrence,
+                    text: wrapped,
+                    sender: nil
+                )
+            )
+            switch reply {
+            case .ok: return .ok
+            case .error(_, let message, _, _): return .error(message)
+            default: return .error("Unexpected response while answering remote Attention request.")
+            }
+        } catch {
+            return .error("Couldn't reach '\(resolved.mac.label)' to answer: \(error.localizedDescription)")
+        }
+    }
+
+    func dismissRemoteAttention(
+        target: String,
+        remote: String?,
+        paneID: String?,
+        occurrence: String?,
+        allNotices: Bool
+    ) async -> ResponseMessage {
+        let resolved: (mac: RemoteMac, identity: RemoteMacIdentity, row: WorktreePanes)
+        switch await resolveRemoteTarget(target: target, remote: remote) {
+        case .success(let value): resolved = value
+        case .failure(let error): return .error(error.description)
+        }
+        if allNotices {
+            let notices = resolved.row.sidebar?.unreadAgentNotices ?? []
+            guard !notices.isEmpty else { return .ok }
+            for notice in notices {
+                do {
+                    let reply = try await remoteMacsModel.sendWorktreeManagement(
+                        identity: resolved.identity,
+                        request: .acknowledgeOccurrence(
+                            worktreeID: resolved.row.path,
+                            paneID: nil,
+                            occurrence: notice.occurrence
+                        )
+                    )
+                    if case .error(_, let message, _, _) = reply {
+                        return .error(message)
+                    }
+                } catch {
+                    return .error("Couldn't reach '\(resolved.mac.label)' to dismiss notices: \(error.localizedDescription)")
+                }
+            }
+            return .ok
+        }
+        guard let token = occurrence else {
+            return .error("Specify either --occurrence <id> or --all-notices.")
+        }
+        func paneMatches(_ stop: SidebarAgentStop) -> Bool {
+            guard let paneID else { return true }
+            guard let slotID = stop.paneSlotID else { return false }
+            return resolved.row.sidebar?.paneIDs?[paneID] == slotID
+        }
+        // Asks, notices, and worktree-level userNotify are acknowledged with
+        // `paneID: nil` (`SidebarHostNavigation.acknowledge`); non-nil `paneID`
+        // is forwarded only for pane-scoped `paneAttention`.
+        var matchedOccurrence: SidebarAttentionOccurrence?
+        var ackPaneID: String?
+        if let stop = resolved.row.sidebar?.unseenAgentStop,
+           AttentionOccurrenceToken.id(for: stop.occurrence) == token,
+           paneMatches(stop) {
+            matchedOccurrence = stop.occurrence
+            ackPaneID = nil
+        } else if let notice = resolved.row.sidebar?.unreadAgentNotices?.first(where: {
+            AttentionOccurrenceToken.id(for: $0.occurrence) == token && paneMatches($0)
+        }) {
+            matchedOccurrence = notice.occurrence
+            ackPaneID = nil
+        } else if paneID == nil, let att = resolved.row.attention,
+                  AttentionOccurrenceToken.id(for: att) == token {
+            matchedOccurrence = att
+            ackPaneID = nil
+        } else if let paneID,
+                  let leaf = resolved.row.layout?.leaves.first(where: { $0.sessionName == paneID }),
+                  let text = leaf.attentionText {
+            let occ = SidebarAttentionOccurrence(
+                timestamp: leaf.attentionTimestamp,
+                text: text,
+                source: leaf.attentionSource
+            )
+            if AttentionOccurrenceToken.id(for: occ) == token {
+                matchedOccurrence = occ
+                ackPaneID = paneID
+            }
+        }
+        guard let matchedOccurrence else {
+            return .error("This request has changed or already cleared.")
+        }
+        do {
+            let reply = try await remoteMacsModel.sendWorktreeManagement(
+                identity: resolved.identity,
+                request: .acknowledgeOccurrence(
+                    worktreeID: resolved.row.path,
+                    paneID: ackPaneID,
+                    occurrence: matchedOccurrence
+                )
+            )
+            switch reply {
+            case .ok: return .ok
+            case .error(_, let message, _, _): return .error(message)
+            default: return .error("Unexpected response while dismissing remote Attention item.")
+            }
+        } catch {
+            return .error("Couldn't reach '\(resolved.mac.label)' to dismiss: \(error.localizedDescription)")
         }
     }
 }

@@ -5,11 +5,18 @@ public enum RemoteWorktreeRequest: Codable, Sendable, Equatable {
     case create(RemoteWorktreeCreation)
     /// Older hosts reject this case instead of creating a shell-only worktree.
     case createDefaultAgent(RemoteWorktreeCreation)
+    /// A new case prevents older hosts from ignoring explicit launch settings.
+    case createWithSelection(RemoteWorktreeCreation, AgentLaunchSelection)
     case status(operationID: String)
+
+    public var selection: AgentLaunchSelection? {
+        if case .createWithSelection(_, let selection) = self { return selection }
+        return nil
+    }
 
     public var operationID: String {
         switch self {
-        case .create(let request), .createDefaultAgent(let request): request.operationID
+        case .create(let request), .createDefaultAgent(let request), .createWithSelection(let request, _): request.operationID
         case .status(let operationID): operationID
         }
     }

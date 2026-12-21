@@ -20,6 +20,8 @@ final class WorktreeBlockClickHarness: ObservableObject {
     @Published var clearFrames: [String: CGRect] = [:]
     var selections: [String] = []
     var cleared: [String] = []
+    var removablePath: String?
+    var removed: [String] = []
     var paneSelections: [PaneSlotID] = []
 
     init(state: AppState) { self.state = state }
@@ -50,6 +52,12 @@ private struct WorktreeBlockClickColumn: View {
         let repo = harness.repo
         let isActive = harness.state.selectedWorktreePath == worktree.path
         let paneLeaves = worktree.state == .running ? worktree.splitTree.allLeaves : []
+        let onCard = worktree.unseenAgentStop != nil
+        let badge: PRBadge? = harness.removablePath == worktree.path
+            ? .init(number: 42, state: .merged, checks: .success, url: URL(string: "https://example.org/42")!) : nil
+        let row = WorktreeRow(entry: worktree, isActive: isActive, displayName: worktree.branch,
+            isMainCheckout: worktree.path == repo.path, theme: .fallback, stats: nil, baseRef: nil,
+            prBadge: badge, onRemove: { _ in harness.removed.append(worktree.path) }, onCard: onCard)
         return WorktreeBlock(
             worktree: worktree, repoID: repo.id, isActive: isActive, theme: .fallback,
             appState: Binding(get: { harness.state }, set: { harness.state = $0 }),
@@ -60,13 +68,11 @@ private struct WorktreeBlockClickColumn: View {
                 menu.addItem(withTitle: worktree.path, action: nil, keyEquivalent: "")
                 return menu
             },
-            needsAttention: worktree.unseenAgentStop != nil,
+            needsAttention: onCard, cardRemovalButton: row.cardRemovalButton,
             onClearAttention: { harness.cleared.append(worktree.path) },
             identity: { EmptyView() }
         ) {
-            WorktreeRow(entry: worktree, isActive: isActive, displayName: worktree.branch,
-                        isMainCheckout: worktree.path == repo.path, theme: .fallback,
-                        stats: nil, baseRef: nil, prBadge: nil)
+            row
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
@@ -215,11 +221,12 @@ struct WorktreeBlockClickTargetTests {
         #expect(outcome.selections.isEmpty)
     }
 
-    @Test("@spec LAYOUT-2.326: When the user clicks Clear attention on a Mac worktree card, the application shall dismiss the current request without selecting the worktree or opening the requesting pane.")
-    func clearAttentionBypassesRowSelection() async throws {
+    @Test("@spec LAYOUT-2.326: When the user clicks Clear attention on a Mac worktree card, the application shall dismiss the current request without selecting the worktree or opening the requesting pane.", arguments: [false, true])
+    func clearAttentionBypassesRowSelection(removable: Bool) async throws {
         let hosted = try await Hosted.make(rowCount: 3)
         defer { hosted.tearDown() }
         let path = hosted.harness.repo.worktrees[1].path
+        if removable { hosted.harness.removablePath = path }
         hosted.harness.state.repos[0].worktrees[1].recordAgentStop(.init(
             agentName: "Codex", stoppedAt: Date(),
             recap: .init(title: "Sidebar", completed: "Updated clicks", next: "Review", need: "Ship this?")))
@@ -227,6 +234,22 @@ struct WorktreeBlockClickTargetTests {
         let clear = try #require(hosted.harness.clearFrames[path])
         let outcome = try await hosted.click(at: CGPoint(x: clear.midX, y: clear.midY))
         #expect(hosted.harness.cleared == [path])
+        #expect(hosted.harness.removed.isEmpty)
+        if removable {
+            let remove = try #require(hosted.removalButton)
+            let frame = remove.convert(remove.bounds, to: hosted.hosting)
+            // AppKit rounds the native trash button to the display grid. The
+            // SwiftUI clear anchor can differ by one point on a 1× display.
+            #expect(abs(frame.midY - clear.midY) <= 1)
+            #expect(abs(clear.midX - frame.midX - 28) < 1)
+            try hosted.expectRemovalBypassesSelection(remove)
+            // Dispatch directly so performClick's nested event loop cannot end the async runner.
+            let action = try #require(remove.action)
+            #expect(NSApp.sendAction(action, to: remove.target, from: remove))
+            #expect(hosted.harness.removed == [path])
+            #expect(hosted.harness.cleared == [path])
+            #expect(hosted.harness.selections.isEmpty)
+        }
         #expect(outcome.selections.isEmpty)
         #expect(outcome.paneSelections.isEmpty)
     }
@@ -288,6 +311,20 @@ struct WorktreeBlockClickTargetTests {
             window.titleVisibility = .hidden
             window.contentView = hosting
             window.orderFront(nil)
+        }
+
+        var removalButton: SidebarRemoveWorktreeButtonView? {
+            Self.find(SidebarRemoveWorktreeButtonView.self, in: hosting).first
+        }
+
+        func expectRemovalBypassesSelection(_ button: NSButton) throws {
+            let location = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+            let event = try NSEvent.syntheticClick(.leftMouseDown, at: location, in: window)
+            let overlay = try #require(Self.find(WorktreeDragSourceView.self, in: hosting).first {
+                $0.bounds.contains($0.convert(location, from: nil))
+            })
+            let parent = try #require(overlay.superview)
+            #expect(overlay.hitTest(parent.convert(location, from: nil), event: event) == nil)
         }
 
         func tearDown() { window.orderOut(nil) }

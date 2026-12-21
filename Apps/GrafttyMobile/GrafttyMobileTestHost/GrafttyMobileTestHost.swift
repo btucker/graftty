@@ -78,6 +78,7 @@ private struct DelayedAgentMenuFixture: View {
     @State private var started = false
     @State private var finishLaunch = false
     @State private var selectedAgent = false
+    @State private var launchSelection = ""
     @State private var openedTerminal = false
 
     var body: some View {
@@ -85,11 +86,13 @@ private struct DelayedAgentMenuFixture: View {
             NewAgentMenu(menuContent: AnyView(Group {
                 Button("Existing agent") { selectedAgent = true }
                 Button("Terminal") { openedTerminal = true }
-            }), label: AnyView(Text("Agent menu").frame(minWidth: 44, minHeight: 44))) { _, _ in
+            }), label: AnyView(Text("Agent menu").frame(minWidth: 44, minHeight: 44)),
+               loadModels: { ["sample-\($0.rawValue)"] }) { provider, model, _ in
+                launchSelection = "\(provider ?? "default") / \(model ?? "default")"
                 started = true
                 while !finishLaunch { try await Task.sleep(for: .milliseconds(100)) }
             }
-            if started { Text("Starting fixture agent") }
+            if started { Text("Starting fixture agent"); Text(launchSelection) }
             if selectedAgent { Text("Selected existing agent") }
             if openedTerminal { Text("Opened Terminal") }
             Button("Finish launch") { finishLaunch = true }
@@ -362,6 +365,7 @@ private struct ImageControlsFixture: View {
     @State private var selectionWord = "sample" + UUID().uuidString.prefix(8).lowercased()
     @State private var pastedSelection = false
     private let device = RemoteDeviceID(value: "fixture-phone")
+    private var markdown: Data { Data("# Notes \(selectionWord)".utf8) }
     private var bytes: Data {
         if previewsHTML {
             let title = ProcessInfo.processInfo.arguments.contains("--preview-collection") ? "<h1>Résumé — preview</h1>" : ""
@@ -411,7 +415,7 @@ private struct ImageControlsFixture: View {
                 RemoteOpenButton(host: host, worktree: "/fixture", coordinator: coordinator, sessionName: "pane",
                     ownerDeviceID: device, isActive: true, managementTransport: { request, _ in
                         if case .openResource(_, .read(let id, _)) = request {
-                            let data = offers.first(where: { $0.id == id })?.filename == "notes.md" ? Data("# Notes".utf8) : bytes
+                            let data = offers.first(where: { $0.id == id })?.filename == "notes.md" ? markdown : bytes
                             return .openResource(.chunk(data))
                         }
                         return .openResource(.offers(offers))
@@ -428,7 +432,7 @@ private struct ImageControlsFixture: View {
                 guard offers.isEmpty else { return }
                 let group = UUID()
                 if ProcessInfo.processInfo.arguments.contains("--preview-collection") {
-                    offers.append(RemoteOpenOffer(id: UUID(), filename: "notes.md", byteCount: "# Notes".utf8.count,
+                    offers.append(RemoteOpenOffer(id: UUID(), filename: "notes.md", byteCount: markdown.count,
                         paneSessionName: "pane", previewKind: "file", previewOwnerDeviceID: device, previewGroupID: group))
                 }
                 offers.append(RemoteOpenOffer(id: UUID(), filename: previewsHTML ? "report.html" : "image.png", byteCount: bytes.count,

@@ -9,10 +9,17 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
     unowned let runtime: HeadlessHostRuntime
     let teamEventDispatcher: TeamEventDispatcher
 
-    init(runtime: HeadlessHostRuntime) {
+    init(
+        runtime: HeadlessHostRuntime,
+        preferencesProvider: @escaping @Sendable () -> TeamEventRoutingPreferences = { TeamEventRoutingPreferences() },
+        templateProvider: @escaping @Sendable () -> String = { "" }
+    ) {
         self.runtime = runtime
-        teamEventDispatcher = TeamEventDispatcher(inbox: runtime.inbox, preferencesProvider: { TeamEventRoutingPreferences() },
-                                                  templateProvider: { "" })
+        teamEventDispatcher = TeamEventDispatcher(
+            inbox: runtime.inbox,
+            preferencesProvider: preferencesProvider,
+            templateProvider: templateProvider
+        )
     }
 
     var state: AppState {
@@ -22,8 +29,13 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
     var teamInbox: TeamInbox { runtime.inbox }
     var teamPresence: TeamPresenceStorage { runtime.presence }
     var attentionRecaps: AttentionRecapCoordinator { runtime.recaps }
+    var attentionAnswerDeduplicator: AttentionAnswerDeduplicator { runtime.attentionAnswerDeduplicator }
     var remoteTeamRouting: (any ControlRemoteTeamRouting)? { runtime.remoteTeamSender == nil ? nil : self }
     var instructionsDirectory: URL { runtime.configuration.stateDirectory }
+    var localHostIdentity: (id: String, label: String) {
+        (runtime.origin?.deviceID.value ?? "local", runtime.origin?.deviceLabel ?? "Host")
+    }
+    func prInfo(forWorktreePath path: String) -> PRInfo? { runtime.prStatusStore.infos[path] }
 
     func stateDidChange() throws { try runtime.save() }
     func drainAttentionHandoff() async -> Bool {
@@ -146,9 +158,20 @@ final class HeadlessWorktreeLifecycle: CLIWorktreeCreationPlatform, CLIWorktreeR
     /// Headless panes never sleep.
     func wakeWorktree(_ path: String) -> Bool { true }
     /// The Mac's `DeleteWorktreeFlow` results, from the runtime's raw errors.
-    func removeWorktree(_ path: String, force: Bool) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError> {
+    func removeWorktree(
+        _ path: String,
+        force: Bool,
+        beforeGitRemove: (@MainActor () async -> WorktreeRemovalError?)?
+    ) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError> {
         do {
-            return .success(try await runtime.removeWorktree(path, force: force, pruneVanished: true))
+            return .success(try await runtime.removeWorktree(
+                path,
+                force: force,
+                pruneVanished: true,
+                beforeGitRemove: beforeGitRemove
+            ))
+        } catch let rejection as HeadlessHostRuntime.WorktreeRemovalGuardRejection {
+            return .failure(rejection.error)
         } catch GitWorktreeRemove.Error.gitFailed(_, let stderr) {
             if force { return .failure(.gitFailedFinal(stderr.isEmpty ? "git worktree remove --force failed" : stderr)) }
             return .failure(.gitFailedForceable(stderr: stderr.isEmpty ? "git worktree remove failed" : stderr,
@@ -156,5 +179,13 @@ final class HeadlessWorktreeLifecycle: CLIWorktreeCreationPlatform, CLIWorktreeR
         } catch {
             return .failure(.gitFailedFinal(String(describing: error)))
         }
+    }
+
+    func prInfo(for worktreePath: String) -> PRInfo? {
+        runtime.prStatusStore.infos[worktreePath]
+    }
+
+    func defaultBranchHint(for repo: RepoEntry) -> String? {
+        runtime.remoteBranchStore.resolvedDefaultBranch(forRepoAt: repo.path, hint: repo.defaultBranchHint)
     }
 }

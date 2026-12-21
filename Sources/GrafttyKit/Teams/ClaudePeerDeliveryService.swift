@@ -10,7 +10,8 @@ public final class ClaudePeerDeliveryService: Sendable {
         client: ClaudePeerClienting = ClaudePeerClient(),
         eventLog: TeamEventLog? = TeamEventLog.defaultLog(),
         replyBridge: ClaudePeerReplyBridge? = nil,
-        wakeBeforeDelivery: @escaping @Sendable (String) -> Bool = { _ in true }
+        wakeBeforeDelivery: @escaping @Sendable (String) -> Bool = { _ in true },
+        systemEventCoalesceDelay: Duration = .seconds(2)
     ) {
         let logger = TeamDeliveryEventLogger(
             eventLog: eventLog,
@@ -23,12 +24,17 @@ public final class ClaudePeerDeliveryService: Sendable {
             isReachable: agentReachability,
             wakeBeforeDelivery: wakeBeforeDelivery,
             logger: logger,
-            transport: ClaudePeerTransport(client: client, replyBridge: replyBridge, logger: logger)
+            transport: ClaudePeerTransport(client: client, replyBridge: replyBridge, logger: logger),
+            systemEventCoalesceDelay: systemEventCoalesceDelay
         )
     }
 
     public func onMessageArrival(team: String, worktree: String) async {
         await pipeline.onMessageArrival(team: team, worktree: worktree)
+    }
+
+    func cancelCoalesceIfImmediateWakePending(team: String, worktree: String) async {
+        await pipeline.cancelCoalesceIfImmediateWakePending(team: team, worktree: worktree)
     }
 }
 

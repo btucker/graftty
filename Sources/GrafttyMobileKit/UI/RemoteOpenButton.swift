@@ -713,6 +713,30 @@ private struct MountedResourceContent<Content: View>: View {
     }
 }
 
+private final class PreviewWebController: UIViewController {
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        becomeFirstResponder()
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        let shortcuts: [(String, UIKeyModifierFlags)] = [
+            ("+", .command), ("=", .command), ("=", [.command, .shift]), ("-", .command)
+        ]
+        return shortcuts.map { input, flags in
+            let command = UIKeyCommand(input: input, modifierFlags: flags, action: #selector(zoom(_:)))
+            command.wantsPriorityOverSystemBehavior = true
+            return command
+        }
+    }
+
+    @objc private func zoom(_ command: UIKeyCommand) {
+        (view as? SelectableFilePreview)?.adjustZoom(increase: command.input != "-")
+    }
+}
+
 /// Preview collections use selectable rich text. Other files use the system preview or sharing UI.
 struct NativeFilePreview: UIViewControllerRepresentable {
     let url: URL
@@ -740,8 +764,14 @@ struct NativeFilePreview: UIViewControllerRepresentable {
     static func makeController(url: URL, dataSource: any QLPreviewControllerDataSource,
                                collectionTheme: GhosttyThemeColors? = nil) -> UIViewController {
         if SelectableFilePreview.rendersRichText(url) {
-            let controller = UIViewController()
+            let controller = PreviewWebController()
             if let web = SelectableFilePreview.displaying(url, markdownTheme: collectionTheme ?? .fallback) {
+                web.onLinkOpened = { [weak controller] success in
+                    guard !success else { return }
+                    let alert = UIAlertController(title: "Could not open link", message: nil, preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: "OK", style: .default))
+                    controller?.present(alert, animated: true)
+                }
                 controller.view = web
             } else {
                 let message = UILabel()

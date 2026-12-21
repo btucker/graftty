@@ -339,6 +339,8 @@ struct RemoteMacsSection: View {
         let isCached: Bool
         /// Draws the pinned agent as a tile in the grid instead of a row.
         var isTile = false
+        /// Styles the pinned tile as the shelf's leading default-branch anchor (LAYOUT-2.330).
+        var isAnchorTile = false
         /// The tile's word, chosen with its neighbours so no two clash.
         var tileWord: String? = nil
         /// Merged project ID for active drag hover filtering.
@@ -580,6 +582,7 @@ struct RemoteMacsSection: View {
             ?? SidebarProject(id: projectID, repositoryID: worktree.repositoryID ?? projectID, name: worktree.repoDisplayName)
         let entry = sidebarEntry(for: worktree)
         let resolvedDisplayName = displayName ?? worktree.displayName
+        let onCard = status.needsAttention && worktree.sidebarQueue == nil
         let row = WorktreeRow(
             entry: entry,
             isActive: isActive,
@@ -591,9 +594,8 @@ struct RemoteMacsSection: View {
             prBadge: worktree.prBadge,
             hostLabel: hostLabel,
             brief: context.brief,
-            onRemove: { _ in onDeleteRemoteWorktree(remoteMac, worktree) }
+            onRemove: { _ in onDeleteRemoteWorktree(remoteMac, worktree) }, onCard: onCard
         )
-        let onCard = status.needsAttention && worktree.sidebar?.queue == nil
         let divergence = row.statusLineDivergence
         let heading = row
         .frame(minHeight: 24)
@@ -621,7 +623,7 @@ struct RemoteMacsSection: View {
             ActiveWorktreeDrag.Info(projectID: $0, rowID: singleRow?.rowID ?? MergedWorktreeList.identity(worktree), isPinned: isPinnedRow)
         }
         let block = MacWorktreeRowLayout(blocker: worktree.sidebar?.queue?.blocker, needsAttention: onCard,
-            isWorking: status.isWorking,
+            isWorking: status.isWorking, wash: onCard ? identityView.wash : nil, cardRemovalButton: row.cardRemovalButton,
             menu: { _ in remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac) },
             theme: theme, isActive: isActive,
             onClearAttention: { dismissRequest(context, worktree: worktree, remoteMac: remoteMac) }) {
@@ -750,7 +752,7 @@ struct RemoteMacsSection: View {
         let face = PinnedTileFace(identity: worktree.iconIdentity, project: project,
                                   imageData: worktree.isMainCheckout ? projectIcons[.init(worktree)] : drawingData(for: worktree),
                                   word: tile.tileWord ?? PinnedTile.word(for: worktree, displayName: tile.displayName),
-                                  hostBadge: badge, state: state, isSelected: isActive)
+                                  hostBadge: badge, state: state, isSelected: isActive, isAnchor: tile.isAnchorTile)
         let payload: RemoteWorktreeDragPayload? = canDrag(worktree, on: tile.remoteMac)
             ? .init(identity: identity, path: worktree.path) : nil
         return face

@@ -362,6 +362,7 @@ public enum AgentControl {
         guard let name = request.name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AgentControlError.invalidRequest
         }
+        if let error = WorktreeAgentLaunchCommand.modelError(request.model) { return .error(error) }
         if let error = WorktreeAgentLaunchCommand.validationError(prompt: request.prompt) { return .error(error) }
         let repoPath = platform.state.repos[repoIndex].path
         // The caller's turn-start event may still be a pending handoff file (CONTEXT-107). Only a caller's turn is read.
@@ -386,6 +387,9 @@ public enum AgentControl {
                 }
                 if let provider = request.provider, provider != agent.provider {
                     return .error("This launch operation ID belongs to a different provider.")
+                }
+                if request.selection != agent.launchSelection {
+                    return .error("This launch operation ID belongs to a different model, effort or role.")
                 }
                 // Resume and observed continuation can clear the original task.
                 let taskRetained = agent.initialPrompt != nil
@@ -418,6 +422,7 @@ public enum AgentControl {
             launchOrigin: request.launchOrigin)
         agent.paneSlotID = PaneSlotID()
         agent.paneSessionID = PaneSessionID()
+        if let selection = request.selection { try agent.apply(selection, stateDirectory: platform.instructionsDirectory) }
         agent.initialPrompt = request.prompt
         agent.launchOperationID = request.operationID ?? UUID().uuidString.lowercased()
         agent.parentManagedAgentID = owner?.id
@@ -975,6 +980,18 @@ public enum AgentControl {
         catch {
             platform.state.repos[index.repo].worktrees[index.worktree].agents[agentIndex] = previous
             throw error
+        }
+        if let transition = AgentLifecycleTransition.classify(previous: previous, current: agent) {
+            let dispatcher = platform.teamEventDispatcher
+            let repos = platform.state.repos
+            OffMainIO.enqueue {
+                try? dispatcher.dispatchAgentLifecycle(
+                    worktreePath: path,
+                    agent: agent,
+                    transition: transition,
+                    repos: repos
+                )
+            }
         }
     }
 

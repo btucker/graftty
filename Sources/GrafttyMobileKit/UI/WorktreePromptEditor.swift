@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import GrafttyCommandUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -40,6 +41,10 @@ struct WorktreePromptEditor: UIViewRepresentable {
         view.textContainer.lineFragmentPadding = 0
         view.textContainerInset = UIEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
         view.delegate = context.coordinator
+        // UITextView's built-in interaction can consume file drops before
+        // the attachment handler sees them. Use one target for the batch.
+        if let interaction = view.textDropInteraction { view.removeInteraction(interaction) }
+        view.addInteraction(UIDropInteraction(delegate: view))
         view.accessibilityLabel = "What do you want to do?"
         return view
     }
@@ -76,7 +81,7 @@ struct WorktreePromptEditor: UIViewRepresentable {
         }
     }
 
-    final class Editor: UITextView {
+    final class Editor: UITextView, UIDropInteractionDelegate {
         var attach: (([NSItemProvider]) -> Void)?
         var pendingAutoFocus = false
         var autoFocusCancelled = false
@@ -104,9 +109,13 @@ struct WorktreePromptEditor: UIViewRepresentable {
 
         override func paste(_ sender: Any?) {
             guard isEditable else { return }
-            let providers = UIPasteboard.general.itemProviders
+            let board = UIPasteboard.general
+            let providers = board.itemProviders
             if providers.contains(where: Self.isAttachment) {
                 paste(itemProviders: providers)
+            } else if board.hasImages, let images = board.images, !images.isEmpty {
+                // Some clipboard images are only available through UIImage.
+                paste(itemProviders: providers + images.map { NSItemProvider(object: $0) })
             } else {
                 super.paste(sender)
             }
@@ -115,7 +124,27 @@ struct WorktreePromptEditor: UIViewRepresentable {
         private static func isAttachment(_ item: NSItemProvider) -> Bool {
             item.hasItemConformingToTypeIdentifier(UTType.image.identifier)
                 || item.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
-                || (!item.canLoadObject(ofClass: NSString.self) && !item.canLoadObject(ofClass: NSURL.self))
+                || item.composerDocumentType != nil
+                || (!item.hasItemConformingToTypeIdentifier(UTType.text.identifier)
+                    && !item.canLoadObject(ofClass: NSString.self) && !item.canLoadObject(ofClass: NSURL.self))
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+            isEditable && session.hasItemsConforming(toTypeIdentifiers: [UTType.data.identifier])
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+            UIDropProposal(operation: isEditable ? .copy : .cancel)
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+            guard isEditable else { return }
+            let providers = session.items.map(\.itemProvider)
+            if providers.contains(where: { !Self.isAttachment($0) }),
+               let position = closestPosition(to: session.location(in: self)) {
+                selectedTextRange = textRange(from: position, to: position)
+            }
+            paste(itemProviders: providers)
         }
 
         override func paste(itemProviders: [NSItemProvider]) {

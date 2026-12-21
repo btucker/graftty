@@ -5,7 +5,12 @@ import GrafttyProtocol
 /// Their worktree IDs are resolved by the relay before reaching this service.
 @MainActor
 public enum ViewerAgentLaunch {
-    public static func add(path: String, provider: String?, operationID: UUID,
+    public static func models(provider: String) async -> WorktreeManagementResponse {
+        guard let runtime = TeamHookRuntime(rawValue: provider) else { return failure("Unknown agent provider.") }
+        return .agentModels(await AgentModelDiscovery.shared.models(for: runtime))
+    }
+
+    public static func add(path: String, provider: String?, model: String? = nil, operationID: UUID,
                            platform: any ControlPlatform) async -> WorktreeManagementResponse {
         guard let worktree = platform.state.worktree(forPath: path) else {
             return failure("This worktree is no longer available.")
@@ -15,7 +20,7 @@ public enum ViewerAgentLaunch {
         }
         let explicit = provider.flatMap(TeamHookRuntime.init(rawValue:))
         let response = await AgentControl.handle(.init(action: .add, callerWorktree: path,
-            name: "Agent \(worktree.agents.count + 1)", worktree: path, provider: explicit,
+            name: "Agent \(worktree.agents.count + 1)", worktree: path, provider: explicit, model: model,
             operationID: operationID.uuidString, selectTab: false, launchOrigin: .userInterface), platform: platform)
         return result(response)
     }
@@ -51,7 +56,7 @@ public enum ViewerAgentLaunch {
         case nil: branchSource = nil
         }
         let response = await AgentControl.handle(.init(action: .add, callerWorktree: repository,
-            name: name, provider: provider, prompt: agent.initialPrompt, operationID: UUID().uuidString, branch: branch,
+            name: name, provider: provider, model: agent.model, prompt: agent.initialPrompt, operationID: UUID().uuidString, branch: branch,
             existing: existingSource != nil, selectTab: false, existingBranchSource: branchSource,
             launchOrigin: .userInterface), promptImages: agent.promptImages, promptFiles: agent.promptFiles,
             automaticWorktreeName: agent.automaticWorktreeName, platform: platform)

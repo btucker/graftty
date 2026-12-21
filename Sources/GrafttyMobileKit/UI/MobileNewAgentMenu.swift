@@ -34,10 +34,14 @@ struct MobileNewAgentMenu: View {
     }
 
     var body: some View {
-        NewAgentMenu(menuContent: sessions.isEmpty ? menuContent : AnyView(choices), label: label) { provider, operationID in
+        NewAgentMenu(menuContent: sessions.isEmpty ? menuContent : AnyView(choices), label: label,
+                     loadModels: AgentModelPicker.remote(target: worktree) { request in
+                         guard let coordinator else { throw AgentLaunchError("The host connection is unavailable.") }
+                         return try await coordinator.sendWorktreeManagement(request, to: host)
+                     }) { provider, model, operationID in
             guard let coordinator else { throw AgentLaunchError("The host connection is unavailable.") }
             let response = try await coordinator.sendWorktreeManagement(.addAgent(worktreeID: worktree,
-                provider: provider, operationID: operationID), to: host)
+                provider: provider, model: model, operationID: operationID), to: host)
             try Task.checkCancellation()
             switch response {
             case .created(_, let session): onSelect(session)

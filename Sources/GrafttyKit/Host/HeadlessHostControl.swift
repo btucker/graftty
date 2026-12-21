@@ -96,8 +96,10 @@ public extension HeadlessHostRuntime {
     func manage(_ request: WorktreeManagementRequest) async -> WorktreeManagementResponse {
         do {
             switch request {
-            case let .addAgent(path, provider, operationID):
-                return await ViewerAgentLaunch.add(path: path, provider: provider, operationID: operationID, platform: controlPlatform)
+            case let .agentModels(provider, _):
+                return await ViewerAgentLaunch.models(provider: provider)
+            case let .addAgent(path, provider, model, operationID):
+                return await ViewerAgentLaunch.add(path: path, provider: provider, model: model, operationID: operationID, platform: controlPlatform)
             case let .agentConversation(path, agentID, action):
                 return await AgentControl.conversation(path: path, agentID: agentID, action: action, platform: controlPlatform)
             case .agentCompletions, .worktreeAgentCompletions:
@@ -175,11 +177,21 @@ public extension HeadlessHostRuntime {
                 return await AttentionExplainDelivery.deliver(worktreeID: path, paneID: pane, platform: controlPlatform)
             case let .terminalText(path, pane, lines):
                 return await TerminalTextDelivery.read(worktreeID: path, paneID: pane, lines: lines, platform: controlPlatform)
-            case let .answerRequest(path, pane, occurrence, text):
-                return await AttentionAnswerDelivery.deliver(worktreeID: path, paneID: pane, occurrence: occurrence,
-                                                             text: text, platform: controlPlatform)
+            case let .answerRequest(path, pane, occurrence, text, sender):
+                let idempotent = sender == nil && !AttentionAnswerDelivery.isPeerEnvelope(text)
+                return await AttentionAnswerDelivery.deliver(
+                    worktreeID: path,
+                    paneID: pane,
+                    occurrence: occurrence,
+                    text: text,
+                    sender: sender,
+                    allowIdempotentRepeat: idempotent,
+                    platform: controlPlatform
+                )
             case .acknowledgeOccurrence(let path, let pane, let occurrence):
-                _ = SidebarHostNavigation.acknowledge(in: &state, worktreeID: path, paneID: pane, occurrence: occurrence)
+                guard SidebarHostNavigation.acknowledge(in: &state, worktreeID: path, paneID: pane, occurrence: occurrence) else {
+                    return .error(code: "occurrence-changed", message: "This request has changed or already cleared.", forceAllowed: false, shortStatus: nil)
+                }
                 try save()
             case .watchAccess:
                 return .error(code: "unsupported", message: "Direct Watch access requires a Mac.", forceAllowed: false, shortStatus: nil)
@@ -210,10 +222,23 @@ public extension HeadlessHostRuntime {
                 }
                 try save()
             case let .setWorktreeQueue(repo, path, entryID, action):
+                let previousQueue = state.worktree(forPath: path)?.queue
                 var candidate = state
                 try candidate.applyMenuAction(action, path: path, repository: repo, entryID: entryID)
                 try candidate.save(to: configuration.stateDirectory)
                 state = candidate
+                let updatedQueue = state.worktree(forPath: path)?.queue
+                let dispatcher = controlPlatform.teamEventDispatcher
+                let repos = state.repos
+                await OffMainIO.run {
+                    try? dispatcher.dispatchWorktreeQueueTransition(
+                        worktreePath: path,
+                        before: previousQueue,
+                        after: updatedQueue,
+                        action: action,
+                        repos: repos
+                    )
+                }
             case .setWorktreePinned(let repo, let path, let isPinned, let rank):
                 guard SidebarHostNavigation.setWorktreePinned(isPinned, repositoryID: repo, worktreeID: path, rank: rank, in: &state) else {
                     return .error(code: "invalid-pin", message: "This worktree's pin state could not be changed.", forceAllowed: false, shortStatus: nil)
@@ -285,7 +310,25 @@ public extension HeadlessHostRuntime {
         guard !worktree.isPinned else {
             return .init(removal: .failure(.gitFailedFinal(WorktreeRemovalError.unpinBeforeDeletionMessage)))
         }
-        return .init(removal: await controlPlatform.worktreeRemoval.removeWorktree(path, force: force))
+        return .init(removal: await controlPlatform.worktreeRemoval.removeWorktree(
+            path,
+            force: force,
+            beforeGitRemove: { [weak self] in
+                guard let self, let (r, w) = self.state.indices(forWorktreePath: path) else {
+                    return .notFound
+                }
+                let currentRepo = self.state.repos[r]
+                let currentWorktree = currentRepo.worktrees[w]
+                guard path != currentRepo.path else { return .mainCheckoutRejected }
+                guard !currentWorktree.state.isInFlight else {
+                    return .gitFailedFinal(WorktreeRemovalError.operationInProgressMessage)
+                }
+                guard !currentWorktree.isPinned else {
+                    return .gitFailedFinal(WorktreeRemovalError.unpinBeforeDeletionMessage)
+                }
+                return nil
+            }
+        ))
     }
 
     /// Control-socket entry point. Attention, recap, team, capability, and

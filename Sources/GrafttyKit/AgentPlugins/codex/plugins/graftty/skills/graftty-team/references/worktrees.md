@@ -55,11 +55,31 @@ The host opens a closed worktree as needed. The agent starts even if its views a
 
 Use `graftty agent show <managed-id>` to [inspect the agent's work](../SKILL.md#inspect-another-agents-work). To browse the worktree's panes directly, run `graftty pane list '<worktree-name>'` and use the 1-based pane ID with `graftty pane show '<worktree-name>:<id>'`. `graftty pane send` writes directly to the PTY with no inbox or consent layer and presses Return by default. Run `graftty pane send --help` before using it. Use team messages for coordination.
 
+## List worktrees
+
+Inspect tracked worktrees across the local host and directly connected paired Macs:
+
+```sh
+graftty worktree list
+graftty worktree list --json
+graftty worktree list --json --git
+graftty worktree list --project '<project-name-or-path>' --local-only
+graftty worktree list --remote '<Mac-name-or-device-ID>' --json
+```
+
+- `--json` returns `hosts[]` (with reachability status) and `worktrees[]` (status, brief, PR/CI, Attention items, blockers, active agents, and optional git summaries).
+- `--git` adds bounded dirty, divergence, and changed-file summaries for local on-disk worktrees.
+- `--remote` and `--local-only` are mutually exclusive.
+
 ## Remove a worktree
 
 Removal keeps the branch. Pinned targets require `--pinned`; dirty files separately require `--force`. Remove pinned roles only when retiring them is authorized; do not unpin to bypass the guard. The default-branch checkout cannot be removed.
 
+Pass `--dry-run` to evaluate removal guards (main checkout, pin, in-flight operation, uncommitted or untracked files, optional `--if-merged`, and active agent count) without waking or deleting the worktree. Pass `--if-merged` to refuse removal unless the branch has a merged PR or `HEAD` is an ancestor of the repository's default branch. Pass `--json` for machine-readable output.
+
 ```sh
+graftty worktree remove feature-auth --dry-run --if-merged --json
+graftty worktree remove feature-auth --if-merged
 graftty worktree remove feature-auth
 graftty worktree remove release-manager --pinned
 ```
