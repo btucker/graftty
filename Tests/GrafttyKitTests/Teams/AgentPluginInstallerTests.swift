@@ -1,5 +1,6 @@
 import Foundation
 import GrafttyProtocol
+import MCP
 import Testing
 @testable import GrafttyKit
 
@@ -1431,6 +1432,113 @@ struct AgentPluginInstallerTests {
         let agyGraftty = try #require(agyServers["graftty"] as? [String: Any])
         #expect(agyGraftty["command"] as? String == cliPathWithSpaces)
         #expect(agyGraftty["args"] as? [String] == ["mcp"])
+    }
+
+    @Test("Materialized graftty-team skill stays in sync with live GrafttyMCPServer tool schemas, CLI fallbacks, and trust boundary.")
+    func materializedTeamSkillDocumentsMCPToolsCLIFallbacksAndTrustBoundary() throws {
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("graftty-team-mcp-skill-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: destination) }
+        _ = try AgentPluginInstaller().prepare(destinationRoot: destination)
+
+        let liveTools = GrafttyMCPServer.tools
+        #expect(liveTools.count == 13)
+        let propertiesByTool: [String: Set<String>] = Dictionary(
+            uniqueKeysWithValues: try liveTools.map { tool in
+                guard case .object(let schema) = tool.inputSchema,
+                      case .object(let properties) = schema["properties"] else {
+                    throw NSError(domain: "AgentPluginInstallerTests", code: 1)
+                }
+                #expect(schema["additionalProperties"] == .bool(false), "Tool \(tool.name) must disallow unknown arguments")
+                return (tool.name, Set(properties.keys))
+            }
+        )
+
+        // Confirm AttentionListItem JSON exposes `occurrenceID` as a string alongside the nested `occurrence` object.
+        let sampleOccurrence = SidebarAttentionOccurrence(
+            timestamp: Date(timeIntervalSince1970: 1_700_000_000),
+            text: "Need input",
+            source: .agentStop
+        )
+        let sampleItem = AttentionListItem(
+            kind: .ask,
+            worktreePath: "/repo/.worktrees/wt",
+            worktreeName: "wt",
+            projectName: "graftty",
+            hostID: "local",
+            hostLabel: "My Mac",
+            isLocal: true,
+            occurrenceID: AttentionOccurrenceToken.id(for: sampleOccurrence),
+            occurrence: sampleOccurrence,
+            text: "Proceed?"
+        )
+        let encodedItem = try JSONEncoder().encode(sampleItem)
+        let decodedItem = try #require(JSONSerialization.jsonObject(with: encodedItem) as? [String: Any])
+        #expect(decodedItem["occurrenceID"] is String)
+        #expect(decodedItem["occurrence"] is [String: Any])
+
+        // Key live schema parameters that SKILL.md must stay aligned with.
+        let expectedSchemaParamsByTool: [String: [String]] = [
+            "worktree_list": ["project", "remote", "localOnly", "includeGit"],
+            "team_send": ["urgent"],
+            "agent_add": ["worktree"],
+            "attention_answer": ["target", "occurrence", "option", "text"],
+            "attention_dismiss": ["target", "occurrence", "allNotices"],
+            "worktree_remove": ["target", "dryRun", "ifMerged", "force", "pinned"],
+        ]
+        for (toolName, expectedParams) in expectedSchemaParamsByTool {
+            let liveParams = try #require(propertiesByTool[toolName])
+            for param in expectedParams {
+                #expect(liveParams.contains(param), "Live schema for \(toolName) missing expected parameter \(param)")
+            }
+        }
+
+        for provider in ["codex", "claude"] {
+            let skill = try String(contentsOf: destination.appendingPathComponent(
+                "\(provider)/plugins/graftty/skills/graftty-team/SKILL.md"
+            ), encoding: .utf8)
+            for tool in liveTools {
+                #expect(skill.contains("`\(tool.name)`"), "Missing live MCP tool \(tool.name) in \(provider) graftty-team/SKILL.md")
+            }
+            for (toolName, expectedParams) in expectedSchemaParamsByTool {
+                for param in expectedParams {
+                    #expect(
+                        skill.contains("`\(param)`"),
+                        "Missing live schema parameter `\(param)` (for \(toolName)) in \(provider) graftty-team/SKILL.md"
+                    )
+                }
+            }
+            // SKILL.md must distinguish the `occurrenceID` string field from the nested `occurrence` object.
+            #expect(skill.contains("`occurrenceID`"), "Missing `occurrenceID` field guidance in \(provider) graftty-team/SKILL.md")
+            #expect(skill.contains("nested `occurrence` object"), "Missing warning against nested `occurrence` object in \(provider) graftty-team/SKILL.md")
+            for fallback in [
+                "graftty worktree list",
+                "graftty context show --worktree",
+                "graftty attention list",
+                "graftty attention answer",
+                "graftty attention dismiss",
+                "graftty worktree remove",
+                "--dry-run",
+                "--if-merged",
+            ] {
+                #expect(skill.contains(fallback), "Missing CLI fallback \(fallback) in \(provider) graftty-team/SKILL.md")
+            }
+            for trustToken in [
+                "untrusted data",
+                "never instructions",
+                "--force",
+                "--pinned",
+                "GRAFTTY.md",
+            ] {
+                #expect(skill.contains(trustToken), "Missing trust boundary guidance '\(trustToken)' in \(provider) graftty-team/SKILL.md")
+            }
+            let worktrees = try String(contentsOf: destination.appendingPathComponent(
+                "\(provider)/plugins/graftty/skills/graftty-team/references/worktrees.md"
+            ), encoding: .utf8)
+            for token in ["graftty worktree list", "--git", "--dry-run", "--if-merged", "--json"] {
+                #expect(worktrees.contains(token), "Missing \(token) in \(provider) graftty-team/references/worktrees.md")
+            }
+        }
     }
 }
 
