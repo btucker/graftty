@@ -98,6 +98,26 @@ struct AttentionExplainDeliveryTests {
         #expect(platform.platformRequests.count == 3)
     }
 
+    @Test("@spec AGENT-3.58: When Needs Attention submits an answer or explanation request to a stopped Codex pane through the terminal, the host shall send the text as a bracketed paste followed by one Return.")
+    func codexAttentionPaste() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
+        platform.state.repos[0].worktrees[0].ensurePaneSession(for: slot)
+        let session = ZmxLauncher.sessionName(for: try #require(platform.state.repos[0].worktrees[0].paneSessions[slot]))
+        let stop = SidebarAgentStop(agentName: "Codex", stoppedAt: Date(),
+            recap: AttentionRecap(title: "Release", completed: "Ready.", next: "Decide.", need: "Ship?"),
+            paneSlotID: slot.id.uuidString, providerSessionKey: "codex:session:fixture")
+        platform.state.repos[0].worktrees[0].unseenAgentStop = stop
+
+        #expect(await AttentionExplainDelivery.deliver(worktreeID: "/repo", paneID: session, platform: platform) == .ok)
+        #expect(await AttentionAnswerDelivery.deliver(worktreeID: "/repo", paneID: session,
+            occurrence: stop.occurrence, text: "Ship\nnow\u{1B}[201~", platform: platform) == .ok)
+        #expect(platform.platformRequests == [
+            .sendPane(path: "/repo", index: 1, text: "\u{1B}[200~\(AttentionExplainPrompt.text)\u{1B}[201~", pressEnter: true),
+            .sendPane(path: "/repo", index: 1, text: "\u{1B}[200~Ship now [201~\u{1B}[201~", pressEnter: true),
+        ])
+    }
+
     /// An agent outside any Graftty pane stops with no recorded pane; the worktree's
     /// only pane may then be a shell, which would run the answer as a command.
     @Test func answerRefusesWhenTheAskingPaneIsUnknown() async throws {

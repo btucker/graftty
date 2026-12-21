@@ -1116,6 +1116,13 @@ public final class SessionClient {
             submitReturn()
             return
         }
+        // A text replacement can commit several lines at once. A raw CR
+        // would submit the preceding line in Codex. Check bytes so CRLF
+        // (one Swift Character) is covered too.
+        if text.utf8.contains(0x0D) {
+            sendPaste(text)
+            return
+        }
         sendInput(Data(text.utf8))
     }
 
