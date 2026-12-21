@@ -4590,6 +4590,26 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.88** When WorktreeMigrationSheet opens for a specific worktree path, the application shall preselect that worktree's live entry rather than require picking it again.
 
+**REMOTE-13.89** When the agent Mac sustains pressure, the application shall offer expansion once per busy period and stop dispatch after sustained recovery or stale measurements.
+
+**REMOTE-13.90** When a user allows Compute Expansion, the application shall remember the paired identity and approved project across restarts and stop new transfers on revocation or unpairing.
+
+**REMOTE-13.91** When an agent offers independent work, the application shall use a private verified working copy, preserve the relative directory and arguments, exclude ignored files, and leave subsequent edits untouched.
+
+**REMOTE-13.92** While a paired host has a compute reservation, the application shall reject competing reservations and only return a job’s result to its authenticated owner.
+
+**REMOTE-13.93** When local pressure changes, the application shall give supported agents temporary guidance at an existing hook without dropping inbox context or changing stop decisions.
+
+**REMOTE-13.94** While a paired viewer is connected, the application shall include compute activity in host summaries and preserve compute requests and results across both control channels.
+
+**REMOTE-13.95** When an agent offers work through remote run, the CLI shall preserve every argument after the separator and keep job status queries separate from submissions.
+
+**REMOTE-13.96** When a directly paired computer submits a compute job, the host shall verify terminal and worktree access, require the matching project and commit, and reconcile repeated starts without running twice.
+
+**REMOTE-13.97** When the agent Mac restarts with pending work, the application shall recover the original host, job, snapshot and assignment without replaying source or arguments.
+
+**REMOTE-13.98** When Graftty first offers compute for a project and destination, the Mac shall explain automatic reuse, identify the project and computer, and allow deferring the offer.
+
 ### REMOTE-14.x — Shared project navigation
 
 **REMOTE-14.1** When a host publishes sidebar metadata, the application shall preserve the original worktree snapshot fields and decode older snapshots without navigation metadata.

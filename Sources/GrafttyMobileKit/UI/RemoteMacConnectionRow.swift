@@ -18,6 +18,9 @@ struct RemoteMacConnectionRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(remoteMac.label)
                     .lineLimit(1)
+                if isIntermediaryConnected, let activity = remoteMac.computeStatus {
+                    Text(activity).font(.caption).foregroundStyle(.secondary)
+                }
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)

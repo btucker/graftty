@@ -96,6 +96,7 @@ public enum NotificationMessage: Sendable, Equatable {
     case mcpConnection(MCPConnectionRequest)
     case hostFile(host: RemoteMacConnectionSummary.ID, request: HostFileRequest)
     case remoteSkills(host: RemoteMacConnectionSummary.ID, request: RemoteSkillTransferRequest)
+    case compute(ComputeOffer)
     case remotePlacement(host: RemoteMacConnectionSummary.ID, request: HostPlacementRequest)
     case renameRemoteMac(target: String, name: String)
     case reconnectRemoteMac(target: String)
@@ -152,6 +153,7 @@ public extension NotificationMessage {
     /// Only requests that can lead to a Mac host confirmation need time for human input.
     var hostConfirmationTimeoutSeconds: Int? {
         switch self {
+        case .compute: return 120
         case .hostFile(_, .openSource), .hostFile(_, .openDestination), .mcpConnection(.start), .mcpConnection(.stop), .completeLinuxSetup, .addInvitedRunner, .addPane, .sendPane,
              .createWorktree, .remoteWorktree(_, .create), .remoteWorktree(_, .createDefaultAgent):
             return 75
@@ -323,6 +325,9 @@ extension NotificationMessage: Codable {
             try container.encode("remote_skills", forKey: .type)
             try container.encode(host, forKey: .host)
             try container.encode(request, forKey: .request)
+        case .compute(let offer):
+            try container.encode("compute", forKey: .type)
+            try container.encode(offer, forKey: .request)
         case .remotePlacement(let host, let request):
             try container.encode("remote_placement", forKey: .type)
             try container.encode(host, forKey: .host)
@@ -528,6 +533,8 @@ extension NotificationMessage: Codable {
             self = .hostFile(host: try container.decode(RemoteMacConnectionSummary.ID.self, forKey: .host), request: try container.decode(HostFileRequest.self, forKey: .request))
         case "remote_skills":
             self = .remoteSkills(host: try container.decode(RemoteMacConnectionSummary.ID.self, forKey: .host), request: try container.decode(RemoteSkillTransferRequest.self, forKey: .request))
+        case "compute":
+            self = .compute(try container.decode(ComputeOffer.self, forKey: .request))
         case "remote_placement":
             self = .remotePlacement(host: try container.decode(RemoteMacConnectionSummary.ID.self, forKey: .host), request: try container.decode(HostPlacementRequest.self, forKey: .request))
         case "list_remote_hosts":
@@ -983,6 +990,7 @@ public enum ResponseMessage: Sendable, Equatable {
     case mcpConnections([MCPConnectionStatus])
     case hostFile(HostFileReply)
     case agentSkills(RemoteSkillTransferStatus)
+    case compute(ComputeReply)
     case placement(HostPlacementRecord)
     case remoteHosts([RemoteMacConnectionSummary])
     case ok
@@ -1011,6 +1019,7 @@ public extension ResponseMessage {
         case .mcpProxy: "mcp_proxy"
         case .hostFile: "host_file"
         case .agentSkills: "agent_skills"
+        case .compute: "compute"
         case .placement: "placement"
         case .remoteHosts: "remote_hosts"
         case .linuxSetupIdentity: "linux_setup_identity"
@@ -1034,7 +1043,7 @@ public extension ResponseMessage {
 
 extension ResponseMessage: Codable {
     private enum CodingKeys: String, CodingKey {
-        case type, code, message, panes, output, messages, text, operation, identity, capabilities, hosts, placement, hostFile, agentSkills, mcpProxy, mcpConnections
+        case type, code, message, panes, output, messages, text, operation, identity, capabilities, hosts, compute, placement, hostFile, agentSkills, mcpProxy, mcpConnections
         case operationID = "operation_id"
         case teamName = "team_name"
         case members, agents, state
@@ -1055,6 +1064,8 @@ extension ResponseMessage: Codable {
             try container.encode(reply, forKey: .hostFile)
         case .agentSkills(let status):
             try container.encode(status, forKey: .agentSkills)
+        case .compute(let reply):
+            try container.encode(reply, forKey: .compute)
         case .placement(let record):
             try container.encode(record, forKey: .placement)
         case .linuxSetupIdentity(let identity):
@@ -1111,6 +1122,8 @@ extension ResponseMessage: Codable {
             self = .hostFile(try container.decode(HostFileReply.self, forKey: .hostFile))
         case "agent_skills":
             self = .agentSkills(try container.decode(RemoteSkillTransferStatus.self, forKey: .agentSkills))
+        case "compute":
+            self = .compute(try container.decode(ComputeReply.self, forKey: .compute))
         case "placement":
             self = .placement(try container.decode(HostPlacementRecord.self, forKey: .placement))
         case "linux_setup_identity":

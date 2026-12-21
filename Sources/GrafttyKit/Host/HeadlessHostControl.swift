@@ -120,6 +120,9 @@ public extension HeadlessHostRuntime {
                 return await projectSetup.run(setup, repositories: state.repos, register: registerSetupCheckout)
             case .projectSetup:
                 return .error(code: "setup-forbidden", message: "Open a paired project setup connection.", forceAllowed: false, shortStatus: nil)
+            case .compute(let action):
+                return await ComputeWorker.shared.handle(action, store: TrustedPeerStore(directory: configuration.identityDirectory),
+                    repositories: state.repos, accepting: !isShuttingDown && drain == nil && placements.pendingCount == 0)
             case .listRepositories:
                 return .repositories(await repositoryInfo())
             case .create(let repository, let name, let branch, let source, let launchDefaultAgent, let agent):

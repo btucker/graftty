@@ -5,13 +5,86 @@ import Network
 import NIOCore
 import NIOPosix
 import GrafttyHostAgent
-import GrafttyKit
+@testable import GrafttyKit
 import GrafttyProtocol
 import GrafttyRemoteClient
 import Testing
 
 @Suite("Mac-to-Mac authenticated SSH loopback", .serialized)
 struct RemoteMacConnectionLoopbackTests {
+    @Test("Compute Expansion sends the working copy over authenticated SSH and leaves both checkouts alone",
+          .timeLimit(.minutes(1)))
+    func computeExpansionOverSSH() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let source = root.appendingPathComponent("source")
+        let destination = root.appendingPathComponent("destination")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let origin = "https://example.org/team/project"
+        func git(_ folder: URL, _ args: String...) async throws {
+            _ = try await GitRunner.run(args: args, at: folder.path)
+        }
+        try await git(source, "init")
+        try await git(source, "remote", "add", "origin", origin)
+        try Data("base".utf8).write(to: source.appendingPathComponent("item"))
+        try await git(source, "add", "item")
+        try await git(source, "-c", "user.name=Tester", "-c", "user.email=test@example.com", "commit", "-m", "base")
+        try await git(root, "clone", source.path, destination.path)
+        try await git(destination, "remote", "set-url", "origin", origin)
+        try Data("incoming".utf8).write(to: source.appendingPathComponent("item"))
+        try Data("unrelated".utf8).write(to: destination.appendingPathComponent("item"))
+        let snapshot = try await ComputeCheckout.capture(at: source.path)
+        var repo = RepoEntry(path: destination.path, displayName: "Project")
+        repo.originKey = origin
+
+        let hostKey = Curve25519.Signing.PrivateKey()
+        let clientKey = Curve25519.Signing.PrivateKey()
+        let hostPub = try RemoteIdentityPublicKey(rawRepresentation: hostKey.publicKey.rawRepresentation)
+        let store = TrustedPeerStore(directory: root.appendingPathComponent("trust"))
+        try store.add(TrustedPeer(id: .generate(), kind: .mac,
+            publicKey: try .init(rawRepresentation: clientKey.publicKey.rawRepresentation),
+            displayName: "Mac", capabilities: .defaultsAfterPairing, pairedAt: Date(), lastSeenAt: nil))
+        let worker = await ComputeWorker(measure: {
+            .init(sampledAt: Date().timeIntervalSince1970, architecture: "arm64", operatingSystem: "macos", diskPath: "/")
+        })
+        let server = DirectSSHHostServer(hostKey: hostKey, trustedPeerStore: store,
+            streamFactory: { _, _ in EchoTerminalStream() },
+            panesStateSubscribe: { _ in .init {} }, paneControlMutator: { _ in .ok },
+            worktreeManagementMutator: { [repo] request in
+                guard case .compute(let action) = request else { return .ok }
+                return await worker.handle(action, store: store, repositories: [repo])
+            }, displayOwnershipStore: .init())
+        let client = DirectSSHHostConnection(clientKey: clientKey, expectedHostFingerprint: RemoteIdentityFingerprint(of: hostPub))
+        do {
+            let port = try await server.start(host: "127.0.0.1", port: 0)
+            try await client.connect(host: "127.0.0.1", port: port)
+            func send(_ action: ComputeRequest) async throws -> WorktreeManagementResponse {
+                try await client.sendWorktreeManagement(.compute(action))
+            }
+            #expect(try await send(.probe) == .compute(.available(origins: [origin], system: "macos", architecture: "arm64")))
+            let reservation = try await send(.reserve(origin: origin, base: snapshot.base, system: nil, architecture: nil))
+            let id: UUID? = if case .compute(.reserved(let job)) = reservation { job } else { nil }
+            let job = try #require(id)
+            #expect(try await send(.start(job, snapshot, directory: "", arguments: ["cat", "item"])) == .compute(.running))
+            try Data("later".utf8).write(to: source.appendingPathComponent("item"))
+            var response = try await send(.status(job))
+            let deadline = ContinuousClock.now + .seconds(10)
+            while response == .compute(.running), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+                response = try await send(.status(job))
+            }
+            #expect(response == .compute(.finished(.init(exitCode: 0, stdout: Data("incoming".utf8), stderr: Data()))))
+            #expect(try String(contentsOf: source.appendingPathComponent("item"), encoding: .utf8) == "later")
+            #expect(try String(contentsOf: destination.appendingPathComponent("item"), encoding: .utf8) == "unrelated")
+        } catch {
+            await client.close()
+            await server.close()
+            throw error
+        }
+        await client.close()
+        await server.close()
+    }
+
     @Test(
         "@spec IOS-12.5: When a mobile browser requests an approved loopback endpoint through its authenticated SOCKS proxy, the application shall relay HTTP bytes through authenticated SSH to the paired host.",
         .timeLimit(.minutes(1))

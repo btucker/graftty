@@ -110,6 +110,13 @@ final class SocketRequestRouter {
     /// create/remove messages (routing `graftty-mac:` recipients through
     /// `remoteTeamRouter`) and hands the rest to `handlePaneRequest`.
     func handleRequest(_ message: NotificationMessage) async -> ResponseMessage? {
+        if case .compute(let offer) = message {
+            guard let peer = SocketServer.requestPeer, let tree = await callerWorktree(peer: peer),
+                  let repo = state.repo(forWorktreePath: tree.path), repo.isGitTracked else {
+                return .error("Compute Expansion requires a live Graftty pane in a tracked project.")
+            }
+            return await remoteMacsModel.compute.submit(offer, tree: tree, repo: repo, router: self)
+        }
         if let peer = SocketServer.requestPeer {
             switch message {
             case .addPane(let request) where request.managedAgent != nil:
@@ -148,6 +155,10 @@ final class SocketRequestRouter {
             }
         }
         let response = await ControlRequestCore.handleRequest(message, platform: self)
+        if case .teamHook(let request) = message, request.runtime != .antigravity,
+           case .teamHookOutput(let output) = response, let repo = state.repo(forWorktreePath: request.callerWorktree) {
+            return .teamHookOutput(remoteMacsModel.compute.hook(request, repo: repo, model: remoteMacsModel, output: output))
+        }
         if case .teamHook(let request) = message, request.runtime == .antigravity {
             onAntigravityHook?()
         }
@@ -247,7 +258,7 @@ final class SocketRequestRouter {
         await requestHostConfirmation(SocketApprovalPrompt(reason: reason)) != .deny
     }
 
-    private func requestHostConfirmation(_ prompt: SocketApprovalPrompt) async -> SocketApprovalPrompt.Decision {
+    func requestHostConfirmation(_ prompt: SocketApprovalPrompt) async -> SocketApprovalPrompt.Decision {
         guard SocketServer.requestIsActive(), !awaitingSocketConfirmation else { return .deny }
         awaitingSocketConfirmation = true
         defer { awaitingSocketConfirmation = false }

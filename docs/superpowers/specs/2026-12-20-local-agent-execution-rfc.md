@@ -13,6 +13,34 @@ The agents, their sign-ins, and the writable worktrees stay on the first Mac.
 The other computer works on copies and sends results back. Either computer
 can host its own agents and help another computer at the same time.
 
+## Implementation on this branch
+
+The [agent interface](../../cli.md#compute-expansion) supports a Mac hosting
+the agent and a directly paired Mac or Linux runner. A 15-second period of
+high CPU utilization or memory pressure triggers a capacity check. Claude
+receives guidance between tools and at turn start. Codex receives it at turn
+start. Agents can offer work with `graftty remote run`. Existing shell
+sessions keep their ordinary behavior.
+
+The initial implementation makes the project part of the first approval.
+Graftty has no existing persistent grant for sharing a whole project with a
+destination. The user authorizes working changes and execution together for
+one named project on that particular computer. A different project needs
+its own approval. Settings can revoke every grant for the destination.
+
+Each receiver admits one job at a time. It needs the base commit and tools
+already installed. The Mac transfers a Git binary patch over the paired
+connection. The receiver verifies the resulting tree, runs the program in a
+temporary clone, and removes that clone afterwards. Affinity favors the last
+approved computer for the worktree. Only caches outside the temporary clone
+can survive.
+
+The Mac saves pending job IDs for reconnection and recovery. A receiver
+keeps the latest 32 results in memory. If it restarts or evicts a result,
+the outcome can be unknown. A managed agent still on its original assignment
+gets an inbox message. The status command returns output on the original Mac.
+Provider provisioning and managed cloud sessions remain future work.
+
 ## What the user sees
 
 Four agents are working on MacBook Pro. It has been struggling for a while.
@@ -24,8 +52,8 @@ The user sees one request on MacBook Pro, even if all four agents need help.
 > MacBook Pro has been under heavy load. With your permission, Studio Mac
 > will help now and whenever MacBook Pro gets busy again.
 >
-> Graftty will send copies of working files only for projects you’ve shared
-> with Studio Mac. Agents and sign-ins stay on MacBook Pro.
+> Studio Mac can run work on copies of files from the Orchard project,
+> including nonignored new files. Agents and sign-ins stay on MacBook Pro.
 >
 > **Not Now** · **Allow Automatically**
 
@@ -102,9 +130,8 @@ Bind the grant to the authenticated pair and direction, MacBook Pro using
 Studio Mac. A rename preserves the grant. Replacing or unpairing a device
 invalidates it. A different destination needs its own approval.
 
-For the first version, require existing project sharing permission covering
-the source and destination. Pairing or finding the same repository on both
-computers is insufficient. Check current file access and execution permissions
+Require a grant covering the project and destination. Pairing or finding
+the same repository on both computers is insufficient. Check current file access and execution permissions
 before each transfer and start. A missing grant keeps that work local.
 Existing [remote approvals](../../cli.md#remember-remote-approvals-on-mac)
 for copying files or launching worktrees keep their original scope.
@@ -127,9 +154,8 @@ every agent with a message or waking idle agents to announce load. Recheck
 actual pressure at dispatch so an old hint cannot keep sending work away.
 
 Start with a single agent integration and one way to submit independent work.
-Keep the proposed `graftty remote run -- …` as a possible low-level way to
-exercise sync and execution. Automatic expansion should work without users
-or projects adopting a wrapper. Ordinary terminal sessions and agents without
+The agent uses `graftty remote run -- …` to submit the work. Users and
+projects can keep their existing workflows. Ordinary terminal sessions and agents without
 the integration continue to run locally.
 
 The first experiment should establish how much work reaches this point in

@@ -265,7 +265,7 @@ function details(active, offer) {
   );
   const diagram = `<div class="wrap"><div class="route">${laptop}${wire(active)}${studio}</div></div>`;
   const scope =
-    "Graftty will send copies of working files only for projects you’ve shared with Studio Mac. Agents and sign-ins stay on MacBook Pro.";
+    "Studio Mac can run work on copies of files from the Orchard project, including nonignored new files. Agents and sign-ins stay on MacBook Pro.";
   const saved = permission === "allowed";
   if (settings)
     return `<div class="banner flex">${btn("back", icon("back"), "iconbtn", 'aria-label="Back"')}<h2>Devices · Studio Mac</h2></div>
