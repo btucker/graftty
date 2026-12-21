@@ -446,7 +446,22 @@ final class ScrollbackInteractionTests: XCTestCase {
 }
 
 final class BrowserControlInteractionTests: XCTestCase {
-    /// @spec PREVIEW-2.17: While an iPad preview is open, the application shall offer controls to expand the selected file to full screen, return to the sheet, and open the file in the default browser for HTML or a compatible app for other file types.
+    /// @spec PREVIEW-2.21: When the user chooses Open in Browser for a mobile Markdown preview, the application shall send the rendered document to the default browser.
+    func testMarkdownInBrowser() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--image-controls-fixture", "--preview-html", "--preview-collection"]
+        app.launch()
+        let open = app.buttons["Open in Browser"]
+        XCTAssertTrue(open.waitForExistence(timeout: 15))
+        let heading = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Notes sample'")).firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 15), app.debugDescription)
+        let expected = heading.label
+        open.tap()
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        XCTAssertTrue(safari.staticTexts[expected].waitForExistence(timeout: 15), safari.debugDescription)
+    }
+
+    /// @spec PREVIEW-2.17: While an iPad preview is open, the application shall offer controls to expand the selected file to full screen, return to the sheet, and open HTML and rendered Markdown in the default browser or use a compatible app for other file types.
     func testIPadPreviewControls() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         let app = XCUIApplication()

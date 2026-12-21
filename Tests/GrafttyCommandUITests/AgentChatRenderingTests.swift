@@ -79,7 +79,7 @@ struct AgentChatRenderingTests {
         pasteboard.writeObjects([url as NSURL])
         #expect(view.readSelection(from: pasteboard))
         let provider = try #require(received.first)
-        let type = try #require(provider.chatDocumentType)
+        let type = try #require(provider.composerDocumentType)
         let file = await WorktreePromptImages<EmptyView>.document(from: provider, type: type)
         #expect(file == .init(name: url.lastPathComponent, data: data))
         pasteboard.clearContents()
@@ -87,11 +87,11 @@ struct AgentChatRenderingTests {
         pasteboard.setData(pdf, forType: .pdf)
         #expect(view.readSelection(from: pasteboard))
         let other = try #require(received.first)
-        #expect(other.chatDocumentType == .pdf)
+        #expect(other.composerDocumentType == .pdf)
         let loaded = await WorktreePromptImages<EmptyView>.document(from: other, type: .pdf)
         #expect(loaded?.data == pdf)
         #expect(view.string.isEmpty)
-        #expect(NSItemProvider(object: "Hello" as NSString).chatDocumentType == nil)
+        #expect(NSItemProvider(object: "Hello" as NSString).composerDocumentType == nil)
     }
 
     @Test("@spec AGENT-6.200: When a viewer opens agent Chat, the application shall render the conversation with the viewer's Ghostty background and foreground and use its readable ANSI blue for links.")

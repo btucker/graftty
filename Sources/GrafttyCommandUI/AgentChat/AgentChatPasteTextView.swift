@@ -11,14 +11,16 @@ struct AgentChatPasteTextView {
     @Binding var text: String
     var focus: Binding<Bool>
     var foreground: Color
+    var editorLabel: String
     var handleKey: (KeyEquivalent, EventModifiers) -> Bool
     @Environment(\.pasteComposerImages) private var pasteImages
 
-    init(text: Binding<String>, focus: Binding<Bool>, foreground: Color,
+    init(text: Binding<String>, focus: Binding<Bool>, foreground: Color, editorLabel: String = "Message",
          handleKey: @escaping (KeyEquivalent, EventModifiers) -> Bool) {
         _text = text
         self.focus = focus
         self.foreground = foreground
+        self.editorLabel = editorLabel
         self.handleKey = handleKey
     }
 }
@@ -69,7 +71,7 @@ extension AgentChatPasteTextView: UIViewRepresentable {
             if let pasteImages {
                 let board = UIPasteboard.general
                 var items = board.itemProviders.filter { provider in
-                    provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) || provider.chatDocumentType != nil
+                    provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) || provider.composerDocumentType != nil
                 }
                 // Some Files copies expose only a file URL, and some clipboard
                 // images are available through UIImage but not item providers.
@@ -115,7 +117,7 @@ extension AgentChatPasteTextView: UIViewRepresentable {
         view.backgroundColor = .clear
         view.font = .preferredFont(forTextStyle: .body)
         view.adjustsFontForContentSizeCategory = true
-        view.accessibilityLabel = "Message"
+        view.accessibilityLabel = editorLabel
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return view
     }
@@ -135,11 +137,42 @@ extension AgentChatPasteTextView: UIViewRepresentable {
 #endif
 
 #if os(macOS)
+public struct WorktreePromptTextView: View {
+    @Binding private var text: String
+    private let focus: Binding<Bool>
+
+    public init(text: Binding<String>, focus: Binding<Bool>) {
+        _text = text
+        self.focus = focus
+    }
+
+    public var body: some View {
+        AgentChatPasteTextView(text: $text, focus: focus, foreground: Color(nsColor: .textColor),
+                               editorLabel: "What do you want to do?") { _, _ in false }
+    }
+}
+
 extension AgentChatPasteTextView: NSViewRepresentable {
     final class Editor: NSTextView {
         var pasteImages: (([NSItemProvider]) -> Void)?
         var handleKey: ((KeyEquivalent, EventModifiers) -> Bool)?
         var wantsFocus = false
+
+        // The sheet's Return shortcut changes as soon as focus moves,
+        // even before NSTextView sends its first editing notification.
+        var focus: Binding<Bool>?
+
+        override func becomeFirstResponder() -> Bool {
+            guard super.becomeFirstResponder() else { return false }
+            if focus?.wrappedValue == false { focus?.wrappedValue = true }
+            return true
+        }
+
+        override func resignFirstResponder() -> Bool {
+            guard super.resignFirstResponder() else { return false }
+            if focus?.wrappedValue == true { focus?.wrappedValue = false }
+            return true
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -163,27 +196,59 @@ extension AgentChatPasteTextView: NSViewRepresentable {
             super.keyDown(with: event)
         }
 
+        private static let attachmentTypes: [NSPasteboard.PasteboardType] = [.fileURL, .pdf] +
+            NSImage.imageTypes.compactMap { identifier in
+                UTType(identifier)?.conforms(to: .image) == true ? .init(identifier) : nil
+            }
+
         override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
-            super.readablePasteboardTypes + [.fileURL, .pdf, .png, .tiff]
+            super.readablePasteboardTypes + Self.attachmentTypes + [.URL, .rtf]
         }
 
-        override func readSelection(from pasteboard: NSPasteboard) -> Bool {
-            guard let pasteImages else { return super.readSelection(from: pasteboard) }
+        override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+            super.acceptableDragTypes + Self.attachmentTypes
+        }
+
+        override func updateDragTypeRegistration() {
+            super.updateDragTypeRegistration()
+            if isEditable { registerForDraggedTypes(acceptableDragTypes) }
+        }
+
+        // AppKit negotiates one type for a drop. Read the whole batch so a
+        // Finder selection or a mixed paste keeps every attachment.
+        override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+            guard isEditable else { return false }
+            guard let pasteImages else { return super.readSelection(from: pasteboard, type: type) }
+            var strings: [String] = []
             let providers = (pasteboard.pasteboardItems ?? []).compactMap { item -> NSItemProvider? in
                 if let path = item.string(forType: .fileURL), let url = URL(string: path), url.isFileURL,
                    let provider = NSItemProvider(contentsOf: url) {
                     provider.suggestedName = url.lastPathComponent
                     return provider
                 }
-                for type in item.types where type == .pdf || UTType(type.rawValue)?.conforms(to: .image) == true {
+                let types = item.types.contains(.pdf) ? [.pdf] : item.types
+                for type in types where type == .pdf || UTType(type.rawValue)?.conforms(to: .image) == true {
                     if let data = item.data(forType: type) {
                         return NSItemProvider(item: data as NSData, typeIdentifier: type.rawValue)
                     }
                 }
+                // Only separate text items belong in the prompt. A file or
+                // image may advertise a text label for the same item.
+                if let text = item.string(forType: .string) {
+                    strings.append(text)
+                } else if let link = item.string(forType: .URL), URL(string: link)?.isFileURL == false {
+                    strings.append(link)
+                } else if let data = item.data(forType: .rtf),
+                          let text = NSAttributedString(rtf: data, documentAttributes: nil) {
+                    strings.append(text.string)
+                }
                 return nil
             }
-            guard !providers.isEmpty else { return super.readSelection(from: pasteboard) }
-            pasteImages(providers)
+            if providers.isEmpty, pasteboard.availableType(from: [.string]) != nil || strings.isEmpty {
+                return super.readSelection(from: pasteboard, type: type)
+            }
+            if !strings.isEmpty { insertText(strings.joined(separator: "\n"), replacementRange: selectedRange()) }
+            if !providers.isEmpty { pasteImages(providers) }
             return true
         }
     }
@@ -194,8 +259,6 @@ extension AgentChatPasteTextView: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             if let view = notification.object as? Editor { parent.text = view.string }
         }
-        func textDidBeginEditing(_ notification: Notification) { parent.focus.wrappedValue = true }
-        func textDidEndEditing(_ notification: Notification) { parent.focus.wrappedValue = false }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -209,7 +272,7 @@ extension AgentChatPasteTextView: NSViewRepresentable {
         view.allowsUndo = true
         view.font = .preferredFont(forTextStyle: .body)
         view.delegate = context.coordinator
-        view.setAccessibilityLabel("Message")
+        view.setAccessibilityLabel(editorLabel)
         return scroll
     }
 
@@ -219,10 +282,16 @@ extension AgentChatPasteTextView: NSViewRepresentable {
         if view.string != text { view.string = text }
         view.textColor = NSColor(foreground)
         view.insertionPointColor = NSColor(foreground)
+        // Reflect user-driven focus changes only. SwiftUI can disable this
+        // editor or request focus while it is already updating the binding.
+        view.focus = nil
+        defer { view.focus = focus }
+        view.isEditable = context.environment.isEnabled
+        view.isSelectable = context.environment.isEnabled
         view.pasteImages = pasteImages
         view.handleKey = handleKey
         let wasRequested = view.wantsFocus
-        view.wantsFocus = focus.wrappedValue
+        view.wantsFocus = view.isEditable && focus.wrappedValue
         if !wasRequested, view.wantsFocus { view.window?.makeFirstResponder(view) }
         if wasRequested, !view.wantsFocus, view.window?.firstResponder === view {
             view.window?.makeFirstResponder(nil)
