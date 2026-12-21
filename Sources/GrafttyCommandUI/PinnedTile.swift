@@ -49,14 +49,22 @@ public enum PinnedTileState: Sendable, Equatable {
 public enum PinnedTile {
     /// Four tiles across at the default sidebar width.
     public static let minimumWidth: CGFloat = 56
+    /// Wider tiles on iPhone so four fit across typical phone widths (IOS-13.25).
+    public static let phoneMinimumWidth: CGFloat = 72
+    /// Spacing between pinned tiles on mobile shelves.
+    public static let mobileSpacing: CGFloat = 8
     /// Adaptive grid columns for macOS pinned tile shelves.
     public static var macColumns: [GridItem] {
         [GridItem(.adaptive(minimum: minimumWidth), spacing: 6)]
     }
+    /// Adaptive grid columns for mobile (iPhone / iPad) pinned tile shelves.
+    public static func mobileColumns(isPhone: Bool) -> [GridItem] {
+        [GridItem(.adaptive(minimum: isPhone ? phoneMinimumWidth : minimumWidth), spacing: mobileSpacing)]
+    }
 
     /// An adaptive grid would reserve unused slots for a short shelf.
     static func shelfColumns(_ columns: [GridItem], count: Int, available: CGFloat) -> [GridItem] {
-        guard (2...3).contains(count), columns.count == 1,
+        guard available.isFinite, (2...3).contains(count), columns.count == 1,
               case .adaptive(let minimum, _) = columns[0].size,
               let gap = columns[0].spacing,
               available >= CGFloat(count) * minimum + CGFloat(count - 1) * gap else { return columns }

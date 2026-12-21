@@ -339,6 +339,8 @@ struct RemoteMacsSection: View {
         let isCached: Bool
         /// Draws the pinned agent as a tile in the grid instead of a row.
         var isTile = false
+        /// Styles the pinned tile as the shelf's leading default-branch anchor (LAYOUT-2.330).
+        var isAnchorTile = false
         /// The tile's word, chosen with its neighbours so no two clash.
         var tileWord: String? = nil
         /// Merged project ID for active drag hover filtering.
@@ -750,7 +752,7 @@ struct RemoteMacsSection: View {
         let face = PinnedTileFace(identity: worktree.iconIdentity, project: project,
                                   imageData: worktree.isMainCheckout ? projectIcons[.init(worktree)] : drawingData(for: worktree),
                                   word: tile.tileWord ?? PinnedTile.word(for: worktree, displayName: tile.displayName),
-                                  hostBadge: badge, state: state, isSelected: isActive)
+                                  hostBadge: badge, state: state, isSelected: isActive, isAnchor: tile.isAnchorTile)
         let payload: RemoteWorktreeDragPayload? = canDrag(worktree, on: tile.remoteMac)
             ? .init(identity: identity, path: worktree.path) : nil
         return face

@@ -2,8 +2,9 @@ import SwiftUI
 import GrafttyProtocol
 
 /// Shared chrome for `PinnedTileFace` and `PinnedTilePileFace` (LAYOUT-2.242,
-/// LAYOUT-2.318): bare icon + caption + optional subtitle, concentric selected
-/// pad, opening spinner / sleeping moon indicator, and asleep fade.
+/// LAYOUT-2.318, LAYOUT-2.330): icon + caption + optional subtitle, soft resting
+/// pad for the default-branch anchor, concentric selected pad, opening spinner /
+/// sleeping moon indicator, and asleep fade.
 struct PinnedTileChrome<Icon: View>: View {
     @Environment(\.colorScheme) private var colorScheme
 
@@ -11,9 +12,30 @@ struct PinnedTileChrome<Icon: View>: View {
     let hostBadge: String?
     let state: PinnedTileState
     let isSelected: Bool
+    let isAnchor: Bool
     let isOpening: Bool
     let statusCorner: Alignment
     @ViewBuilder let icon: () -> Icon
+
+    init(
+        word: String,
+        hostBadge: String?,
+        state: PinnedTileState,
+        isSelected: Bool,
+        isAnchor: Bool = false,
+        isOpening: Bool = false,
+        statusCorner: Alignment,
+        @ViewBuilder icon: @escaping () -> Icon
+    ) {
+        self.word = word
+        self.hostBadge = hostBadge
+        self.state = state
+        self.isSelected = isSelected
+        self.isAnchor = isAnchor
+        self.isOpening = isOpening
+        self.statusCorner = statusCorner
+        self.icon = icon
+    }
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: PinnedTileFace.cornerRadius, style: .continuous) }
     private var isDark: Bool { colorScheme == .dark }
@@ -48,6 +70,10 @@ struct PinnedTileChrome<Icon: View>: View {
                 } else {
                     shape.fill(Color.white).shadow(color: .black.opacity(0.12), radius: 1.5, y: 0.5)
                 }
+            } else if isAnchor {
+                // Soft concentric resting pad on the default-branch anchor, dimmer than
+                // selection and without border or shadow (LAYOUT-2.330).
+                shape.fill(Color.white.opacity(isDark ? 0.06 : 0.48))
             }
         }
         .overlay(alignment: statusCorner) {
@@ -63,9 +89,10 @@ struct PinnedTileChrome<Icon: View>: View {
 }
 
 /// A pinned agent's tile, the same on Mac and mobile: its icon with its name
-/// below, sitting bare on the shared glass shelf (LAYOUT-2.242). Only the
-/// selected tile gets a pad of its own, and status is one small pip before the
-/// name (LAYOUT-2.225), so a tile never carries more than one cue.
+/// below, sitting bare on the shared glass shelf (LAYOUT-2.242), except the
+/// leading default-branch anchor which rests on a soft borderless pad dimmer
+/// than selection (LAYOUT-2.330). Status is one small pip before the name
+/// (LAYOUT-2.225), so a tile never carries more than one cue.
 public struct PinnedTileFace: View {
     public static let height: CGFloat = 64
     /// Concentric with the shelf, like a selected item in a glass toolbar.
@@ -79,17 +106,20 @@ public struct PinnedTileFace: View {
     let hostBadge: String?
     let state: PinnedTileState
     let isSelected: Bool
+    let isAnchor: Bool
     let isOpening: Bool
 
     public init(identity: WorktreeIconIdentity, project: SidebarProject, imageData: Data? = nil, word: String,
-                hostBadge: String?, state: PinnedTileState, isSelected: Bool, isOpening: Bool = false) {
+                hostBadge: String?, state: PinnedTileState, isSelected: Bool, isAnchor: Bool = false,
+                isOpening: Bool = false) {
         self.identity = identity; self.project = project; self.imageData = imageData; self.word = word
-        self.hostBadge = hostBadge; self.state = state; self.isSelected = isSelected; self.isOpening = isOpening
+        self.hostBadge = hostBadge; self.state = state; self.isSelected = isSelected; self.isAnchor = isAnchor
+        self.isOpening = isOpening
     }
 
     public var body: some View {
         PinnedTileChrome(word: word, hostBadge: hostBadge, state: state, isSelected: isSelected,
-                         isOpening: isOpening, statusCorner: .topTrailing) {
+                         isAnchor: isAnchor, isOpening: isOpening, statusCorner: .topTrailing) {
             if identity == .none {
                 Image(systemName: "arrow.triangle.branch").font(.system(size: 17)).foregroundStyle(.secondary)
             } else {

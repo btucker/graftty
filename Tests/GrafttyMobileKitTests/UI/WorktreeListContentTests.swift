@@ -573,6 +573,71 @@ struct WorktreeListContentTests {
         #expect(frames.allSatisfy { $0.width >= 71 })
     }
 
+    @Test("Mobile pinned shelf anchors default branch ahead of peers and falls back to 1 column when narrow", .timeLimit(.minutes(1)))
+    func mobilePinnedShelfAnchorsDefaultBranchAndFallsBackWhenNarrow() async throws {
+        let main = WorktreePanes(
+            path: "/repo",
+            displayName: "main-root",
+            repoDisplayName: "repo",
+            displayBranch: "main",
+            state: .running,
+            isMainCheckout: true,
+            prBadge: nil,
+            stats: nil,
+            attentionText: nil,
+            layout: nil,
+            sidebar: .init(id: "repo:main", projectID: "repo", isPinned: true)
+        )
+        let peerA = activityWorktree("alpha", pinned: true)
+        let peerB = activityWorktree("beta", pinned: true)
+        let rows = [main, peerA, peerB]
+        let project = SidebarProjection.projects(rows).first
+        let mainLabel = PinnedTile.accessibilityLabel(name: main.displayName, host: nil, state: .idle)
+        let alphaLabel = PinnedTile.accessibilityLabel(name: peerA.displayName, host: nil, state: .idle)
+        let betaLabel = PinnedTile.accessibilityLabel(name: peerB.displayName, host: nil, state: .idle)
+
+        func hostShelf(width: Double) throws -> UIWindow {
+            let suite = "worktree-anchor-shelf-\(UUID())"
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defaults.set(false, forKey: SidebarLayoutPolicy.projectRailSettingKey)
+            let frames = AsyncStream<RemoteWorktreeUpdate>.makeStream()
+            frames.continuation.yield(.frame(.snapshot(rows)))
+            frames.continuation.finish()
+            let list = WorktreeListContent(
+                feed: makeFeed(frames.stream),
+                onSelect: { _, _ in },
+                onSelectPane: { _, _, _ in },
+                navigation: SidebarNavigationState(prefix: "test", defaults: defaults, collapsed: true),
+                project: project
+            )
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 700))
+            window.rootViewController = UIHostingController(rootView: rendered(list, defaults: defaults))
+            window.makeKeyAndVisible()
+            return window
+        }
+
+        // Wide layout (iPhone portrait / iPad sidebar): anchor leads peers on the first row.
+        let wideWindow = try hostShelf(width: 390)
+        defer { wideWindow.isHidden = true }
+        try await waitUntilRendered(wideWindow, [mainLabel, alphaLabel, betaLabel])
+        let wideObjects = renderedObjects(in: wideWindow)
+        let mainFrame = try #require(wideObjects[mainLabel]).accessibilityFrame
+        let alphaFrame = try #require(wideObjects[alphaLabel]).accessibilityFrame
+        let betaFrame = try #require(wideObjects[betaLabel]).accessibilityFrame
+        #expect(abs(mainFrame.minY - alphaFrame.minY) < 1)
+        #expect(mainFrame.minX < alphaFrame.minX)
+        #expect(alphaFrame.minX < betaFrame.minX)
+
+        // Narrow 1-column fallback: anchor stacks above peers without overlap.
+        let narrowWindow = try hostShelf(width: 150)
+        defer { narrowWindow.isHidden = true }
+        try await waitUntilRendered(narrowWindow, [mainLabel, alphaLabel])
+        let narrowObjects = renderedObjects(in: narrowWindow)
+        let narrowMain = try #require(narrowObjects[mainLabel]).accessibilityFrame
+        let narrowAlpha = try #require(narrowObjects[alphaLabel]).accessibilityFrame
+        #expect(narrowMain.maxY <= narrowAlpha.minY + 1)
+    }
+
     private func hostProjects(_ rows: [WorktreePanes], project: SidebarProject? = nil, width: Double = 400,
                               onSelectPane: @escaping (Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void = { _, _, _ in }) throws -> UIWindow {
         let frames = AsyncStream<RemoteWorktreeUpdate>.makeStream()

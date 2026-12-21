@@ -16,11 +16,12 @@ public struct PinnedTilePileFace: View {
     let hostCount: Int
     let state: PinnedTileState
     let isSelected: Bool
+    let isAnchor: Bool
     let isOpening: Bool
 
     public init(identity: WorktreeIconIdentity, project: SidebarProject, imageData: Data? = nil,
                 word: String, hostBadge: String?, hostCount: Int, state: PinnedTileState,
-                isSelected: Bool, isOpening: Bool = false) {
+                isSelected: Bool, isAnchor: Bool = false, isOpening: Bool = false) {
         self.identity = identity
         self.project = project
         self.imageData = imageData
@@ -29,6 +30,7 @@ public struct PinnedTilePileFace: View {
         self.hostCount = hostCount
         self.state = state
         self.isSelected = isSelected
+        self.isAnchor = isAnchor
         self.isOpening = isOpening
     }
 
@@ -36,7 +38,7 @@ public struct PinnedTilePileFace: View {
 
     public var body: some View {
         PinnedTileChrome(word: word, hostBadge: hostBadge, state: state, isSelected: isSelected,
-                         isOpening: isOpening, statusCorner: .topLeading) {
+                         isAnchor: isAnchor, isOpening: isOpening, statusCorner: .topLeading) {
             fannedIcon
                 .overlay(alignment: .topTrailing) {
                     countPill
@@ -183,6 +185,7 @@ public struct PinnedTilePileTray<Content: View>: View {
 /// slot wherever a dragged worktree hovers (LAYOUT-2.324).
 public struct PinnedTileShelfContent<SingleTile: View, PileTile: View, FannedTile: View, Placeholder: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var shelfWidth: CGFloat = 0
     let items: [PinnedTileItem]
@@ -190,6 +193,8 @@ public struct PinnedTileShelfContent<SingleTile: View, PileTile: View, FannedTil
     let dragPreview: PinnedShelfDragPreview?
     let columns: [GridItem]
     let spacing: CGFloat
+    let availableWidth: CGFloat?
+    let onWidthMeasured: ((CGFloat) -> Void)?
     let onCollapse: () -> Void
     @ViewBuilder let single: (MergedWorktreeRow) -> SingleTile
     @ViewBuilder let pile: (PinnedTilePile) -> PileTile
@@ -208,16 +213,52 @@ public struct PinnedTileShelfContent<SingleTile: View, PileTile: View, FannedTil
         @ViewBuilder fanned: @escaping (PinnedTilePile, MergedWorktreeRow) -> FannedTile,
         @ViewBuilder placeholder: @escaping () -> Placeholder
     ) {
+        self.init(
+            items: items,
+            expandedPileID: expandedPileID,
+            dragPreview: dragPreview,
+            columns: columns,
+            spacing: spacing,
+            availableWidth: nil,
+            onWidthMeasured: nil,
+            onCollapse: onCollapse,
+            single: single,
+            pile: pile,
+            fanned: fanned,
+            placeholder: placeholder
+        )
+    }
+
+    init(
+        items: [PinnedTileItem],
+        expandedPileID: String?,
+        dragPreview: PinnedShelfDragPreview? = nil,
+        columns: [GridItem],
+        spacing: CGFloat,
+        availableWidth: CGFloat?,
+        onWidthMeasured: ((CGFloat) -> Void)? = nil,
+        onCollapse: @escaping () -> Void,
+        @ViewBuilder single: @escaping (MergedWorktreeRow) -> SingleTile,
+        @ViewBuilder pile: @escaping (PinnedTilePile) -> PileTile,
+        @ViewBuilder fanned: @escaping (PinnedTilePile, MergedWorktreeRow) -> FannedTile,
+        @ViewBuilder placeholder: @escaping () -> Placeholder
+    ) {
         self.items = items
         self.expandedPileID = expandedPileID
         self.dragPreview = dragPreview
         self.columns = columns
         self.spacing = spacing
+        self.availableWidth = availableWidth
+        self.onWidthMeasured = onWidthMeasured
         self.onCollapse = onCollapse
         self.single = single
         self.pile = pile
         self.fanned = fanned
         self.placeholder = placeholder
+    }
+
+    private var resolvedWidth: CGFloat {
+        availableWidth ?? shelfWidth
     }
 
     public var body: some View {
@@ -226,10 +267,30 @@ public struct PinnedTileShelfContent<SingleTile: View, PileTile: View, FannedTil
             expandedPileID: expandedPileID,
             preview: dragPreview
         )
+        let beforeResolved = PinnedTileShelfSlotSplit.resolvedShelfLayout(
+            columns: columns,
+            slotCount: split.before.count,
+            width: resolvedWidth,
+            spacing: spacing
+        )
+        let dividerSlotIndex = split.anchorDividerSlotIndex(columnCount: beforeResolved.columnCount)
+        let dividerSlotID = dividerSlotIndex.map { split.before[$0].id }
+        let dividerGutter: CGFloat = {
+            guard let index = dividerSlotIndex, beforeResolved.columnCount > 0, !beforeResolved.columns.isEmpty else {
+                return spacing
+            }
+            let column = index % beforeResolved.columnCount
+            return max(0, beforeResolved.columns[min(column, beforeResolved.columns.count - 1)].spacing ?? spacing)
+        }()
         let missingExpandedPile = expandedPileID != nil && split.expanded == nil
         VStack(alignment: .leading, spacing: spacing) {
             if !split.before.isEmpty {
-                grid(split.before)
+                grid(
+                    split.before,
+                    layout: beforeResolved.columns,
+                    dividerSlotID: dividerSlotID,
+                    dividerGutter: dividerGutter
+                )
             }
             if let grouped = split.expanded {
                 PinnedTilePileTray(
@@ -247,10 +308,14 @@ public struct PinnedTileShelfContent<SingleTile: View, PileTile: View, FannedTil
                 .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
             }
             if !split.after.isEmpty {
-                grid(split.after)
+                let afterLayout = PinnedTile.shelfColumns(columns, count: split.after.count, available: resolvedWidth)
+                grid(split.after, layout: afterLayout)
             }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { shelfWidth = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            shelfWidth = width
+            onWidthMeasured?(width)
+        }
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: expandedPileID)
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: dragPreview)
         .onChange(of: missingExpandedPile, initial: true) { _, isMissing in
@@ -258,18 +323,43 @@ public struct PinnedTileShelfContent<SingleTile: View, PileTile: View, FannedTil
         }
     }
 
-    private func grid(_ slice: [PinnedTileShelfSlot]) -> some View {
-        let layout = PinnedTile.shelfColumns(columns, count: slice.count, available: shelfWidth)
-        return LazyVGrid(columns: layout, spacing: spacing) {
+    private func grid(
+        _ slice: [PinnedTileShelfSlot],
+        layout: [GridItem],
+        dividerSlotID: String? = nil,
+        dividerGutter: CGFloat = 0
+    ) -> some View {
+        LazyVGrid(columns: layout, spacing: spacing) {
             // LAYOUT-2.232: items are keyed by host+worktree identity, never path alone.
             ForEach(slice) { slot in
-                switch slot {
-                case .item(.single(let row)): single(row)
-                case .item(.pile(let grouped)): pile(grouped)
-                case .placeholder: placeholder()
-                }
+                slotView(slot)
+                    .overlay(alignment: .trailing) {
+                        if slot.id == dividerSlotID {
+                            anchorDivider(gutter: dividerGutter)
+                        }
+                    }
             }
         }
+    }
+
+    @ViewBuilder
+    private func slotView(_ slot: PinnedTileShelfSlot) -> some View {
+        switch slot {
+        case .item(.single(let row)): single(row)
+        case .item(.pile(let grouped)): pile(grouped)
+        case .placeholder: placeholder()
+        }
+    }
+
+    private func anchorDivider(gutter: CGFloat) -> some View {
+        let isDark = colorScheme == .dark
+        return Rectangle()
+            .fill(Color.primary.opacity(isDark ? 0.14 : 0.12))
+            .frame(width: 1)
+            .padding(.vertical, 10)
+            .offset(x: (gutter + 1) / 2)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 

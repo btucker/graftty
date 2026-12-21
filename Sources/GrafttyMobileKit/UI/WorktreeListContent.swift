@@ -1386,11 +1386,10 @@ public struct WorktreeListContent: View {
         let items = PinnedTilePile.items(from: rows, localDeviceID: nil)
         let selectedRowID = rows.first(where: { isSelected($0.row) })?.id
         let labels = PinnedTilePile.singleTileLabels(for: items, selectedRowID: selectedRowID)
-        let spacing: CGFloat = 8
-        let minimumWidth: CGFloat = isPhone ? 72 : PinnedTile.minimumWidth
+        let spacing = PinnedTile.mobileSpacing
         // Limit the available width to five columns even on a landscape phone.
         let maximumWidth: CGFloat = isPhone ? 5 * 86 + 4 * spacing : .infinity
-        let columns = [GridItem(.adaptive(minimum: minimumWidth), spacing: spacing)]
+        let columns = PinnedTile.mobileColumns(isPhone: isPhone)
         let activePreview = dragPreview.pinned?.projectID == projectID ? dragPreview.pinned : nil
         return PinnedTileShelfContent(
             items: items,
@@ -1401,6 +1400,7 @@ public struct WorktreeListContent: View {
             onCollapse: { expandedPinnedPile = nil },
             single: { row in
                 pinnedTile(row, word: labels.words[row.id] ?? row.relativeName, badge: labels.badges[row.id] ?? nil,
+                           isAnchor: row.row.isMainCheckout,
                            context: projection.context(for: row.row))
                     .modifier(OptionalMobileWorktreeDraggable(
                         id: MobileWorktreePinDrop.canDrag(row, searching: false) ? row.id : nil,
@@ -1442,6 +1442,7 @@ public struct WorktreeListContent: View {
                     row,
                     word: pile.hostDisplayName(for: row, localDeviceID: nil),
                     badge: pile.fannedSubtitle(for: row),
+                    isAnchor: false,
                     context: projection.context(for: row.row),
                     onDidSelect: { expandedPinnedPile = nil }
                 )
@@ -1594,6 +1595,7 @@ public struct WorktreeListContent: View {
             hostCount: pile.rows.count,
             state: state,
             isSelected: isSelected,
+            isAnchor: pile.isMainCheckout,
             isOpening: opening
         )
         .onTapGesture(perform: expand)
@@ -1605,7 +1607,9 @@ public struct WorktreeListContent: View {
         .accessibilityValue(opening ? "Opening" : "")
     }
 
-    private func pinnedTile(_ row: MergedWorktreeRow, word: String, badge: String?, context: SidebarWorktreeContext,
+    private func pinnedTile(_ row: MergedWorktreeRow, word: String, badge: String?,
+                            isAnchor: Bool = false,
+                            context: SidebarWorktreeContext,
                             onDidSelect: (() -> Void)? = nil) -> some View {
         let wt = row.row
         let isCached = row.availability == .wakeable
@@ -1648,7 +1652,7 @@ public struct WorktreeListContent: View {
             PinnedTileFace(identity: wt.iconIdentity, project: project,
                            imageData: MobileWorktreeIdentity.iconData(for: wt, in: projectIcons, drawings: worktreeDrawingCache.images),
                            word: word,
-                           hostBadge: badge, state: state, isSelected: isSelected(wt), isOpening: opening)
+                           hostBadge: badge, state: state, isSelected: isSelected(wt), isAnchor: isAnchor, isOpening: opening)
         } primaryAction: {
             open()
         }
