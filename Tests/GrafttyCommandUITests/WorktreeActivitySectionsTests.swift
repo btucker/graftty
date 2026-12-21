@@ -403,6 +403,26 @@ struct WorktreeActivitySectionsTests {
         #expect(names(make(temporary: [active.with(sidebar: metadata)]).needsYou) == ["wt"])
     }
 
+    @Test func blockingDuringAHoldKeepsTheTileInRankOrderAndDropsTheAsk() throws {
+        let first = row(worktree("first", pinned: true))
+        let task = worktree("task", pinned: true, asked: 5)
+        let last = row(worktree("last", pinned: true))
+        let before = make(pinned: [first, row(task), last])
+        #expect(names(before.needsYou) == ["task"])
+
+        var metadata = try #require(task.sidebar)
+        metadata.queue = .blocked(.init(reason: "Waiting for CI", interval: 300, now: .now))
+        let blocked = task.with(sidebar: metadata)
+        let held = make(pinned: [first, row(blocked), last], holding: before.hold)
+        #expect(names(held.pinned) == ["first", "task", "last"])
+        #expect(held.needsYou.isEmpty && held.blocked.isEmpty)
+
+        metadata.isPinned = false
+        let unpinned = make(pinned: [first, last], temporary: [task.with(sidebar: metadata)], holding: held.hold)
+        #expect(names(unpinned.blocked) == ["task"])
+        #expect(unpinned.blocked.first?.row.sidebar?.queue == blocked.sidebar?.queue)
+    }
+
     @Test("@spec IOS-13.4: When a temporary worktree finishes a routine turn, the application shall list it under Recent and reserve Needs you for explicit requests and notices.")
     func routineStopStaysInRecent() {
         let sections = make(temporary: [worktree("a", unreadStop: true, activity: 5), worktree("b", asked: 9, activity: 4)])

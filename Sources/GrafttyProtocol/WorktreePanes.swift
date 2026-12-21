@@ -184,6 +184,11 @@ public struct WorktreePanes: Codable, Sendable, Hashable {
         return sidebar?.queue
     }
 
+    /// A blocker pauses activity without displacing the tile. Archive hides it.
+    public var hasPinnedTile: Bool {
+        (isMainCheckout || sidebar?.isPinned == true) && sidebarQueue != .archived
+    }
+
     public var showsCreationProgress: Bool {
         state != .deleting && creationProgress?.showsInTerminalArea(isRunning: state == .running) == true
     }
