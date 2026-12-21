@@ -7478,6 +7478,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.98** While a terminal surface receives burst output, libghostty shall coalesce redundant frame rebuilds and layer updates while keeping parsing immediate, guaranteeing the final frame appears when output stops, preserving synchronized updates (DEC mode 2026), suppressing draws while hidden, and rendering immediately for interactive input and reveal.
 
+**PERF-1.99** While remote terminal input is arriving, the Mac host shall hold one latency-critical user-initiated activity that allows idle system sleep and release it after five seconds without input.
+
 ## PORTS — PORTS
 
 ### PORTS-1.x
