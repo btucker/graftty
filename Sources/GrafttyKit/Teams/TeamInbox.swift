@@ -11,6 +11,14 @@ public enum TeamInboxPriority: String, Codable, Sendable, Equatable {
     case urgent
 }
 
+public enum TeamInboxDeliveryMode: String, Codable, Sendable, Equatable, CaseIterable {
+    /// Wake the target agent via TeamDeliveryPipeline (existing behavior).
+    case wake
+    /// Append to TeamInbox without waking an idle agent; rides along on the
+    /// next wake, next user turn, or explicit `graftty team inbox` read.
+    case quiet
+}
+
 public struct TeamInboxEndpoint: Codable, Sendable, Equatable, Hashable {
     public let member: String
     public let worktree: String
@@ -76,6 +84,18 @@ public struct TeamInboxMessage: Codable, Sendable, Equatable {
     /// authored messages and non-forge system rows. Optional and additive:
     /// rows written before this field decode with nil.
     public let source: String?
+    /// Delivery behavior for native wakeups. Omitted (`nil`) on disk for `.wake`
+    /// so existing JSONL readers and fixtures stay byte-compatible; encoded as
+    /// `"quiet"` when `.quiet`.
+    public let deliveryMode: TeamInboxDeliveryMode?
+
+    public var effectiveDeliveryMode: TeamInboxDeliveryMode {
+        deliveryMode ?? .wake
+    }
+
+    public var isQuiet: Bool {
+        effectiveDeliveryMode == .quiet
+    }
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -86,6 +106,7 @@ public struct TeamInboxMessage: Codable, Sendable, Equatable {
         case from, to, priority, kind, body
         case agentPrompt = "agent_prompt"
         case source
+        case deliveryMode = "delivery_mode"
     }
 
     public init(
@@ -100,7 +121,8 @@ public struct TeamInboxMessage: Codable, Sendable, Equatable {
         kind: String = "team_message",
         body: String,
         agentPrompt: String? = nil,
-        source: String? = nil
+        source: String? = nil,
+        deliveryMode: TeamInboxDeliveryMode? = nil
     ) {
         self.id = id
         self.batchID = batchID
@@ -114,6 +136,28 @@ public struct TeamInboxMessage: Codable, Sendable, Equatable {
         self.body = body
         self.agentPrompt = agentPrompt
         self.source = source
+        self.deliveryMode = deliveryMode == .wake ? nil : deliveryMode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedDeliveryMode = try c.decodeIfPresent(String.self, forKey: .deliveryMode)
+            .flatMap(TeamInboxDeliveryMode.init(rawValue:))
+        self.init(
+            id: try c.decode(String.self, forKey: .id),
+            batchID: try c.decodeIfPresent(String.self, forKey: .batchID),
+            createdAt: try c.decode(Date.self, forKey: .createdAt),
+            team: try c.decode(String.self, forKey: .team),
+            repoPath: try c.decode(String.self, forKey: .repoPath),
+            from: try c.decode(TeamInboxEndpoint.self, forKey: .from),
+            to: try c.decode(TeamInboxEndpoint.self, forKey: .to),
+            priority: try c.decode(TeamInboxPriority.self, forKey: .priority),
+            kind: try c.decodeIfPresent(String.self, forKey: .kind) ?? "team_message",
+            body: try c.decode(String.self, forKey: .body),
+            agentPrompt: try c.decodeIfPresent(String.self, forKey: .agentPrompt),
+            source: try c.decodeIfPresent(String.self, forKey: .source),
+            deliveryMode: decodedDeliveryMode
+        )
     }
 }
 
@@ -191,6 +235,8 @@ public enum TeamInboxError: Error, Equatable, CustomStringConvertible {
 public final class TeamInbox {
     private static let worktreeWatermarkProcessLocksGuard = NSLock()
     private static var worktreeWatermarkProcessLocks: [String: NSLock] = [:]
+    private static let deliveryReservationsGuard = NSLock()
+    private static var deliveryReservations: [String: [UUID: Set<String>]] = [:]
 
     public let rootDirectory: URL
     private let idGenerator: () -> String
@@ -249,7 +295,8 @@ public final class TeamInbox {
         kind: String = "team_message",
         body: String,
         agentPrompt: String? = nil,
-        source: String? = nil
+        source: String? = nil,
+        deliveryMode: TeamInboxDeliveryMode? = nil
     ) throws -> TeamInboxMessage {
         let message = TeamInboxMessage(
             id: idGenerator(),
@@ -263,7 +310,8 @@ public final class TeamInbox {
             kind: kind,
             body: body,
             agentPrompt: agentPrompt,
-            source: source
+            source: source,
+            deliveryMode: deliveryMode
         )
         try append(message, teamID: teamID)
         return message
@@ -588,6 +636,111 @@ public final class TeamInbox {
                 messageIDs: messageIDs
             )
         }
+    }
+
+    /// Atomically selects a subset of pending messages for `worktree` and
+    /// acknowledges them under the worktree watermark lock. Any unchosen
+    /// pending rows (including earlier unconsumed `.wake` rows or rows
+    /// targeted to another runtime/agent) remain retained in
+    /// `pendingBeforeWatermarkIDs`. Rows currently reserved by an active
+    /// native delivery pass are excluded so concurrent `userPromptSubmit`
+    /// claims and native delivery never duplicate a row.
+    public func claimPendingMessages(
+        teamID: String,
+        worktree: String,
+        selecting select: ([TeamInboxMessage]) -> [TeamInboxMessage]
+    ) throws -> [TeamInboxMessage] {
+        try withWorktreeWatermarkLock(teamID: teamID, worktree: worktree) {
+            let allMessages = try messages(teamID: teamID)
+            let current = try worktreeWatermark(teamID: teamID, worktree: worktree)
+            let pending = pendingMessages(
+                from: allMessages,
+                recipientWorktree: worktree,
+                watermark: current
+            )
+            let reserved = reservedMessageIDs(teamID: teamID, worktree: worktree)
+            let available = reserved.isEmpty
+                ? pending
+                : pending.filter { !reserved.contains($0.id) }
+            let chosen = select(available)
+            guard !chosen.isEmpty else { return [] }
+            let changed = try acknowledgeMessagesUnlocked(
+                teamID: teamID,
+                worktree: worktree,
+                messageIDs: chosen.map(\.id),
+                allMessages: allMessages,
+                currentWatermark: current
+            )
+            return changed ? chosen : []
+        }
+    }
+
+    /// Re-verifies under the worktree watermark lock which of `messageIDs`
+    /// remain unacknowledged and unreserved, and marks those surviving IDs
+    /// in-flight until `releasePendingReservation` runs. This keeps
+    /// `TeamDeliveryPipeline` from duplicating rows that a simultaneous
+    /// `userPromptSubmit` hook already claimed (or vice versa) without
+    /// holding the file lock across async transport I/O.
+    func reservePendingMessages(
+        teamID: String,
+        worktree: String,
+        messageIDs: [String]
+    ) throws -> (token: UUID, survivingIDs: Set<String>) {
+        let token = UUID()
+        guard !messageIDs.isEmpty else { return (token, []) }
+        let key = deliveryReservationKey(teamID: teamID, worktree: worktree)
+        let surviving: Set<String> = try withWorktreeWatermarkLock(teamID: teamID, worktree: worktree) {
+            let allMessages = try messages(teamID: teamID)
+            let current = try worktreeWatermark(teamID: teamID, worktree: worktree)
+            let pendingIDs = Set(pendingMessages(
+                from: allMessages,
+                recipientWorktree: worktree,
+                watermark: current
+            ).map(\.id))
+            return Self.deliveryReservationsGuard.withLock {
+                var reserved: Set<String> = []
+                if let entries = Self.deliveryReservations[key] {
+                    for ids in entries.values { reserved.formUnion(ids) }
+                }
+                let matched = Set(messageIDs.filter { pendingIDs.contains($0) && !reserved.contains($0) })
+                if !matched.isEmpty {
+                    Self.deliveryReservations[key, default: [:]][token] = matched
+                }
+                return matched
+            }
+        }
+        return (token, surviving)
+    }
+
+    func releasePendingReservation(
+        teamID: String,
+        worktree: String,
+        token: UUID
+    ) {
+        let key = deliveryReservationKey(teamID: teamID, worktree: worktree)
+        Self.deliveryReservationsGuard.withLock {
+            guard var entries = Self.deliveryReservations[key] else { return }
+            entries.removeValue(forKey: token)
+            if entries.isEmpty {
+                Self.deliveryReservations.removeValue(forKey: key)
+            } else {
+                Self.deliveryReservations[key] = entries
+            }
+        }
+    }
+
+    private func reservedMessageIDs(teamID: String, worktree: String) -> Set<String> {
+        let key = deliveryReservationKey(teamID: teamID, worktree: worktree)
+        return Self.deliveryReservationsGuard.withLock {
+            guard let entries = Self.deliveryReservations[key] else { return [] }
+            var reserved: Set<String> = []
+            for ids in entries.values { reserved.formUnion(ids) }
+            return reserved
+        }
+    }
+
+    private func deliveryReservationKey(teamID: String, worktree: String) -> String {
+        watermarkURL(teamID: teamID, worktree: worktree).standardizedFileURL.path
     }
 
     /// Reads the log once and chooses the later known append-order anchor for

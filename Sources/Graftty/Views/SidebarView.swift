@@ -41,6 +41,7 @@ struct SidebarView: View {
     let claudeSessionRegistry: ClaudeSessionRegistry
     let remoteBranchStore: RemoteBranchStore
     @ObservedObject var remoteMacsModel: RemoteMacsModel
+    var teamEventDispatcher: TeamEventDispatcher? = nil
     let selectedLocalWorktreePath: String?
     let selectedRemoteIdentity: RemoteMacIdentity?
     let selectedRemoteWorktreePath: String?
@@ -2131,8 +2132,23 @@ struct SidebarView: View {
             for action in WorktreeQueueAction.menu(for: worktree.queue) {
                 menu.addItem(ClosureMenuItem(title: action.title) {
                     do {
+                        let previousQueue = appState.worktree(forPath: worktree.path)?.queue
                         try appState.applyMenuAction(action, path: worktree.path, repository: repo.path, entryID: worktree.id)
                         GrafttyApp.persistAppState(appState)
+                        let updatedQueue = appState.worktree(forPath: worktree.path)?.queue
+                        if let dispatcher = teamEventDispatcher {
+                            let repos = appState.repos
+                            let worktreePath = worktree.path
+                            OffMainIO.enqueue {
+                                try? dispatcher.dispatchWorktreeQueueTransition(
+                                    worktreePath: worktreePath,
+                                    before: previousQueue,
+                                    after: updatedQueue,
+                                    action: action,
+                                    repos: repos
+                                )
+                            }
+                        }
                     } catch { navigationError = error.localizedDescription }
                 })
             }

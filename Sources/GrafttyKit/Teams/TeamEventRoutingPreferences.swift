@@ -14,9 +14,13 @@ public struct RecipientSet: OptionSet, Codable, Equatable, Sendable {
     public static let otherWorktrees = RecipientSet(rawValue: 1 << 2)
 }
 
+/// @spec TEAM-1.14
+/// When TeamEventRoutingPreferences initializes with defaults or decodes legacy JSON missing newer keys, the application shall default autoTrackFailed, worktreeAskPending, worktreeBlockerChanged, and agentLifecycle to empty recipients with quiet delivery mode, default PR routing rows to wake delivery mode, and treat explicit default delivery-mode entries as equal to omitted entries.
+///
 /// User-configurable team event routing matrix for the routable team
-/// events (TEAM-1.8). Each field is a `RecipientSet` controlling which
-/// recipient classes the corresponding event type fans out to.
+/// events (TEAM-1.8, TEAM-1.14). Each field is a `RecipientSet` controlling
+/// which recipient classes the corresponding event type fans out to, paired
+/// with an additive `deliveryModes` map for Wake vs. Quiet delivery.
 ///
 /// **Codable / RawRepresentable interaction:** this type adopts both protocols
 /// (Codable for JSON, RawRepresentable<String> for `@AppStorage`). When the
@@ -32,17 +36,56 @@ public struct TeamEventRoutingPreferences: Sendable {
     public var prMerged: RecipientSet
     public var ciConclusionChanged: RecipientSet
     public var mergabilityChanged: RecipientSet
+    public var autoTrackFailed: RecipientSet
+    public var worktreeAskPending: RecipientSet
+    public var worktreeBlockerChanged: RecipientSet
+    public var agentLifecycle: RecipientSet
+    /// Explicit per-event delivery overrides keyed by `RoutableEvent.rawValue`.
+    /// Omitted keys resolve to `RoutableEvent.defaultDeliveryMode`.
+    public var deliveryModes: [String: TeamInboxDeliveryMode]
 
     public init(
         prStateChanged: RecipientSet = .worktree,
         prMerged: RecipientSet = .root,
         ciConclusionChanged: RecipientSet = .worktree,
-        mergabilityChanged: RecipientSet = .worktree
+        mergabilityChanged: RecipientSet = .worktree,
+        autoTrackFailed: RecipientSet = [],
+        worktreeAskPending: RecipientSet = [],
+        worktreeBlockerChanged: RecipientSet = [],
+        agentLifecycle: RecipientSet = [],
+        deliveryModes: [String: TeamInboxDeliveryMode] = [:]
     ) {
         self.prStateChanged = prStateChanged
         self.prMerged = prMerged
         self.ciConclusionChanged = ciConclusionChanged
         self.mergabilityChanged = mergabilityChanged
+        self.autoTrackFailed = autoTrackFailed
+        self.worktreeAskPending = worktreeAskPending
+        self.worktreeBlockerChanged = worktreeBlockerChanged
+        self.agentLifecycle = agentLifecycle
+        self.deliveryModes = deliveryModes
+    }
+
+    public func deliveryMode(for event: RoutableEvent) -> TeamInboxDeliveryMode {
+        deliveryModes[event.rawValue] ?? event.defaultDeliveryMode
+    }
+
+    public mutating func setDeliveryMode(_ mode: TeamInboxDeliveryMode, for event: RoutableEvent) {
+        if mode == event.defaultDeliveryMode {
+            deliveryModes.removeValue(forKey: event.rawValue)
+        } else {
+            deliveryModes[event.rawValue] = mode
+        }
+    }
+
+    private func normalizedDeliveryModes() -> [String: TeamInboxDeliveryMode] {
+        var normalized = deliveryModes
+        for event in RoutableEvent.allCases {
+            if normalized[event.rawValue] == event.defaultDeliveryMode {
+                normalized.removeValue(forKey: event.rawValue)
+            }
+        }
+        return normalized
     }
 }
 
@@ -52,6 +95,11 @@ extension TeamEventRoutingPreferences: Equatable {
             && lhs.prMerged == rhs.prMerged
             && lhs.ciConclusionChanged == rhs.ciConclusionChanged
             && lhs.mergabilityChanged == rhs.mergabilityChanged
+            && lhs.autoTrackFailed == rhs.autoTrackFailed
+            && lhs.worktreeAskPending == rhs.worktreeAskPending
+            && lhs.worktreeBlockerChanged == rhs.worktreeBlockerChanged
+            && lhs.agentLifecycle == rhs.agentLifecycle
+            && lhs.normalizedDeliveryModes() == rhs.normalizedDeliveryModes()
     }
 }
 
@@ -63,24 +111,43 @@ extension TeamEventRoutingPreferences: Codable {
         case prMerged
         case ciConclusionChanged
         case mergabilityChanged
+        case autoTrackFailed
+        case worktreeAskPending
+        case worktreeBlockerChanged
+        case agentLifecycle
+        case deliveryModes
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawDeliveryModes = try c.decodeIfPresent([String: String].self, forKey: .deliveryModes) ?? [:]
         self.init(
-            prStateChanged:      try c.decodeIfPresent(RecipientSet.self, forKey: .prStateChanged)      ?? .worktree,
-            prMerged:            try c.decodeIfPresent(RecipientSet.self, forKey: .prMerged)            ?? .root,
-            ciConclusionChanged: try c.decodeIfPresent(RecipientSet.self, forKey: .ciConclusionChanged) ?? .worktree,
-            mergabilityChanged:  try c.decodeIfPresent(RecipientSet.self, forKey: .mergabilityChanged)  ?? .worktree
+            prStateChanged:         try c.decodeIfPresent(RecipientSet.self, forKey: .prStateChanged)         ?? .worktree,
+            prMerged:               try c.decodeIfPresent(RecipientSet.self, forKey: .prMerged)               ?? .root,
+            ciConclusionChanged:    try c.decodeIfPresent(RecipientSet.self, forKey: .ciConclusionChanged)    ?? .worktree,
+            mergabilityChanged:     try c.decodeIfPresent(RecipientSet.self, forKey: .mergabilityChanged)     ?? .worktree,
+            autoTrackFailed:        try c.decodeIfPresent(RecipientSet.self, forKey: .autoTrackFailed)        ?? [],
+            worktreeAskPending:     try c.decodeIfPresent(RecipientSet.self, forKey: .worktreeAskPending)     ?? [],
+            worktreeBlockerChanged: try c.decodeIfPresent(RecipientSet.self, forKey: .worktreeBlockerChanged) ?? [],
+            agentLifecycle:         try c.decodeIfPresent(RecipientSet.self, forKey: .agentLifecycle)         ?? [],
+            deliveryModes:          rawDeliveryModes.compactMapValues(TeamInboxDeliveryMode.init(rawValue:))
         )
     }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(prStateChanged,      forKey: .prStateChanged)
-        try c.encode(prMerged,            forKey: .prMerged)
-        try c.encode(ciConclusionChanged, forKey: .ciConclusionChanged)
-        try c.encode(mergabilityChanged,  forKey: .mergabilityChanged)
+        try c.encode(prStateChanged,         forKey: .prStateChanged)
+        try c.encode(prMerged,               forKey: .prMerged)
+        try c.encode(ciConclusionChanged,    forKey: .ciConclusionChanged)
+        try c.encode(mergabilityChanged,     forKey: .mergabilityChanged)
+        try c.encode(autoTrackFailed,        forKey: .autoTrackFailed)
+        try c.encode(worktreeAskPending,     forKey: .worktreeAskPending)
+        try c.encode(worktreeBlockerChanged, forKey: .worktreeBlockerChanged)
+        try c.encode(agentLifecycle,         forKey: .agentLifecycle)
+        let normalized = normalizedDeliveryModes()
+        if !normalized.isEmpty {
+            try c.encode(normalized, forKey: .deliveryModes)
+        }
     }
 }
 

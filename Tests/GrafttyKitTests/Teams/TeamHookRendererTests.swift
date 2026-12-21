@@ -237,6 +237,31 @@ struct TeamHookRendererTests {
         """))
     }
 
+    @Test("UserPromptSubmit appends quiet inbox messages when provided and leaves empty output unchanged.")
+    func userPromptSubmitRendersQuietMessages() throws {
+        let empty = try TeamHookRenderer.userPromptSubmit()
+        let explicitEmpty = try TeamHookRenderer.userPromptSubmit(messages: [])
+        #expect(empty == explicitEmpty)
+
+        let quiet = TeamInboxMessage(
+            id: "q1",
+            batchID: nil,
+            createdAt: Date(timeIntervalSince1970: 1_800),
+            team: "acme-web",
+            repoPath: "/repo/acme",
+            from: .system(repoPath: "/repo/acme"),
+            to: TeamInboxEndpoint(member: "main", worktree: "/repo/acme", runtime: nil),
+            priority: .normal,
+            kind: TeamChannelEvents.WireType.worktreeBlockerChanged,
+            body: "Worktree feat blocker blocked: Waiting on CI",
+            deliveryMode: .quiet
+        )
+        let withQuiet = try TeamHookRenderer.userPromptSubmit(messages: [quiet])
+        let context = try additionalContext(from: withQuiet)
+        #expect(context.contains("Worktree feat blocker blocked: Waiting on CI"))
+        #expect(context.contains("<graftty-system-message>"))
+    }
+
     private func message(
         id: String,
         priority: TeamInboxPriority,

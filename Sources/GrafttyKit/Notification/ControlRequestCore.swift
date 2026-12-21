@@ -152,11 +152,24 @@ public enum ControlRequestCore {
                 if case .block(_, .some, _) = action, agentID == nil && row.queueLead == nil {
                     throw QueueChangeError.missingAgent
                 }
+                let previousQueue = row.queue
                 let before = platform.state
                 try platform.state.changeQueue(path, action, agentID: agentID)
                 do { try platform.stateDidChange() }
                 catch { platform.state = before; throw error }
-                return .worktreeQueue(platform.state.worktree(forPath: path)?.queue)
+                let updatedQueue = platform.state.worktree(forPath: path)?.queue
+                let dispatcher = platform.teamEventDispatcher
+                let repos = platform.state.repos
+                await OffMainIO.run {
+                    try? dispatcher.dispatchWorktreeQueueTransition(
+                        worktreePath: path,
+                        before: previousQueue,
+                        after: updatedQueue,
+                        action: action,
+                        repos: repos
+                    )
+                }
+                return .worktreeQueue(updatedQueue)
             } catch { return .error(error.localizedDescription) }
         case .createWorktree(let request):
             return await CLIWorktreeCreationRequestHandler.begin(request, platform: platform.worktreeCreation)
@@ -552,17 +565,33 @@ public enum ControlRequestCore {
             await AttentionFileHandoff.finishContextWrites()
         }
 
-        // These hooks skip inbox scans. Turn start adds current lifetime guidance
-        // so an already-running primary does not retain old completion instructions.
+        // These hooks skip full inbox wake scans. Turn start adds current lifetime
+        // guidance and delivers any queued `.quiet` inbox rows (preserving any
+        // earlier unconsumed `.wake` rows in `pendingBeforeWatermarkIDs`).
         if isAttentionOnlyTeamHook(runtime: runtime, event: event) {
-            return .teamHookOutput(event == .userPromptSubmit && platform.state.worktree(forPath: callerPath) != nil
-                ? (try? TeamHookRenderer.userPromptSubmit(assignmentContext: AgentControl.currentSessionInstructions(
-                    path: callerPath, agentID: callerAgentID, paneSessionName: paneSessionName,
-                    provider: runtime, platform: platform),
-                    drawingRedraw: WorktreeDrawing.turnStartRequest(forWorktreePath: callerPath, in: platform.state.repos),
-                    drawingThemeContext: platform.drawingThemeContext,
-                    drawingsInUse: WorktreeDrawing.descriptionsInUse(besidesWorktreePath: callerPath,
-                                                                     in: platform.state.repos), checkDue: checkDue())) ?? "{}" : "{}")
+            guard event == .userPromptSubmit, platform.state.worktree(forPath: callerPath) != nil else {
+                return .teamHookOutput("{}")
+            }
+            let assignmentContext = AgentControl.currentSessionInstructions(
+                path: callerPath, agentID: callerAgentID, paneSessionName: paneSessionName,
+                provider: runtime, platform: platform)
+            let drawingRedraw = WorktreeDrawing.turnStartRequest(forWorktreePath: callerPath, in: platform.state.repos)
+            let drawingThemeContext = platform.drawingThemeContext
+            let drawingsInUse = WorktreeDrawing.descriptionsInUse(besidesWorktreePath: callerPath,
+                                                                 in: platform.state.repos)
+            let isCheckDue = checkDue()
+            let quietMessages = await claimQuietMessagesForUserPromptSubmit(
+                callerPath: callerPath, callerAgentID: callerAgentID, runtime: runtime,
+                sessionID: sessionID, paneSessionName: paneSessionName, platform: platform
+            )
+            return .teamHookOutput((try? TeamHookRenderer.userPromptSubmit(
+                assignmentContext: assignmentContext,
+                drawingRedraw: drawingRedraw,
+                drawingThemeContext: drawingThemeContext,
+                drawingsInUse: drawingsInUse,
+                checkDue: isCheckDue,
+                messages: quietMessages
+            )) ?? "{}")
         }
 
         do {
@@ -623,6 +652,75 @@ public enum ControlRequestCore {
             return .error(error.description)
         } catch {
             return .error("failed to render team hook context: \(error)")
+        }
+    }
+
+    /// Claims any deliverable `.quiet` rows queued for `callerPath` so they
+    /// ride along on the next `UserPromptSubmit` turn without waking an idle
+    /// agent. Preserves all `TEAM-11.7`/`11.12`/`11.13`/`11.14` watermark
+    /// invariants by acknowledging only the claimed quiet IDs so any earlier
+    /// unconsumed `.wake` rows stay in `pendingBeforeWatermarkIDs`.
+    private static func claimQuietMessagesForUserPromptSubmit(
+        callerPath: String,
+        callerAgentID: String?,
+        runtime: TeamHookRuntime,
+        sessionID: String?,
+        paneSessionName: String?,
+        platform: any ControlPlatform
+    ) async -> [TeamInboxMessage] {
+        guard let repo = platform.state.repo(forWorktreePath: callerPath) else { return [] }
+        let teamID = TeamLookup.id(forRepoPath: repo.path)
+        let inbox = platform.teamInbox
+        // Fast path: reuse the inbox parse cache (TEAM-11.11) and skip
+        // presence scans and watermark locks when no quiet rows are pending.
+        let hasQuiet = await OffMainIO.run {
+            ((try? inbox.worktreePendingMessages(
+                teamID: teamID,
+                recipientWorktree: callerPath
+            )) ?? []).contains(where: \.isQuiet)
+        }
+        guard hasQuiet else { return [] }
+
+        let presence = platform.teamPresence
+        let readPresence = presenceRecordsReader
+        let presenceRecords = await OffMainIO.run { (try? readPresence(presence)) ?? [] }
+        let policy = platform.hookDeliveryPolicy(presence: presenceRecords)
+        if let ownerCheck = policy.automaticDeliveryOwner,
+           !ownerCheck(teamID, callerPath, runtime, paneSessionName) {
+            return []
+        }
+        let memberName = WorktreeNameSanitizer.sanitize(
+            platform.state.worktree(forPath: callerPath)?.branch ?? ""
+        )
+        let effectiveSessionID = sessionID ?? "\(runtime.rawValue):\(memberName):\(callerPath)"
+        let currentAgentID = callerAgentID
+            ?? TeamAgentSessionIdentityResolver.agentID(
+                records: presenceRecords,
+                teamID: teamID,
+                worktree: callerPath,
+                runtime: runtime,
+                sessionID: sessionID,
+                paneSessionName: paneSessionName
+            )
+            ?? TeamAgentIdentity(runtime: runtime, nativeSessionID: effectiveSessionID).rawValue
+        let agentReachability = policy.agentReachability
+
+        return await OffMainIO.run {
+            let directory = TeamAgentDirectory(
+                records: presenceRecords.filter { $0.teamID == teamID },
+                isReachable: agentReachability
+            )
+            let defaultAgent = try? directory.resolve(worktreePath: callerPath, explicitAgentID: nil)
+            let acceptsUntargeted = defaultAgent == nil
+                || (defaultAgent?.runtime == runtime && defaultAgent?.id.rawValue == currentAgentID)
+            return (try? inbox.claimPendingMessages(teamID: teamID, worktree: callerPath) { pending in
+                TeamInbox.runtimeDeliverableMessages(
+                    pending.filter(\.isQuiet),
+                    runtime: runtime.rawValue,
+                    agentID: currentAgentID,
+                    acceptsUntargeted: acceptsUntargeted
+                )
+            }) ?? []
         }
     }
 }

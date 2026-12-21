@@ -9,10 +9,17 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
     unowned let runtime: HeadlessHostRuntime
     let teamEventDispatcher: TeamEventDispatcher
 
-    init(runtime: HeadlessHostRuntime) {
+    init(
+        runtime: HeadlessHostRuntime,
+        preferencesProvider: @escaping @Sendable () -> TeamEventRoutingPreferences = { TeamEventRoutingPreferences() },
+        templateProvider: @escaping @Sendable () -> String = { "" }
+    ) {
         self.runtime = runtime
-        teamEventDispatcher = TeamEventDispatcher(inbox: runtime.inbox, preferencesProvider: { TeamEventRoutingPreferences() },
-                                                  templateProvider: { "" })
+        teamEventDispatcher = TeamEventDispatcher(
+            inbox: runtime.inbox,
+            preferencesProvider: preferencesProvider,
+            templateProvider: templateProvider
+        )
     }
 
     var state: AppState {

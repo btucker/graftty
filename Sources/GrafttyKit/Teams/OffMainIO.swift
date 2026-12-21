@@ -42,4 +42,18 @@ public enum OffMainIO {
             }
         }
     }
+
+    /// Enqueues fire-and-forget inbox work onto the off-main serial I/O queue
+    /// from synchronous `@MainActor` mutation paths without blocking the main
+    /// thread while preserving FIFO event ordering.
+    public static func enqueue(
+        _ body: @escaping @Sendable () -> Void
+    ) {
+        queue.async(execute: body)
+    }
+
+    /// Waits until every previously enqueued `OffMainIO` block has finished.
+    public static func drain() async {
+        await run {}
+    }
 }

@@ -55,7 +55,8 @@ public enum TeamHookRenderer {
     /// while this worktree needs a drawing (AGENT-3.44, AGENT-3.46, AGENT-3.47).
     public static func userPromptSubmit(assignmentContext: String = "", drawingRedraw: WorktreeDrawing.Redraw? = nil,
                                         drawingThemeContext: String? = nil,
-                                        drawingsInUse: [String] = [], checkDue: Bool? = nil) throws -> String {
+                                        drawingsInUse: [String] = [], checkDue: Bool? = nil,
+                                        messages: [TeamInboxMessage] = []) throws -> String {
         let check = switch checkDue {
         case true: " A Context check is due. Read retained Context and report this turn."
         case false: " Context is fresh. Skip routine checks."
@@ -77,7 +78,8 @@ public enum TeamHookRenderer {
             } ?? "")
             + (drawingsInUse.isEmpty ? "" : " Drawings already used in this project: "
                 + drawingsInUse.joined(separator: "; ") + ". Draw a different subject and composition with a distinct silhouette.")
-            + (assignmentContext.isEmpty ? "" : "\n\n" + assignmentContext))
+            + (assignmentContext.isEmpty ? "" : "\n\n" + assignmentContext)
+            + (messages.isEmpty ? "" : "\n\nQuiet team inbox updates queued since your last turn:\n\n" + format(messages: messages)))
     }
 
     static let recapGuidance = reportingPolicy + " For updates load the `graftty` skill and send changed groups only with `graftty context update --stdin`. On first use send purpose, now, and emoji; send an `icon` once the purpose is clear or when a redraw is requested. Write `now.summary` in one plain sentence and keep `historyEntry` headlines short. Use attention.kind ask for input and include `background` needed to answer. For clear choices, give `options` with a few words of cost each and your suggested pick. Use notice for a reviewable result; routine progress updates Context only. Do not mention the report unless it fails. Do not acknowledge routine team notifications."

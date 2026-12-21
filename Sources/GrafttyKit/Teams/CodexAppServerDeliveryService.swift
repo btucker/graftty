@@ -11,7 +11,8 @@ public final class CodexAppServerDeliveryService: Sendable {
         client: CodexAppServerClienting,
         eventLog: TeamEventLog? = TeamEventLog.defaultLog(),
         now: @escaping @Sendable () -> Date = { Date() },
-        wakeBeforeDelivery: @escaping @Sendable (String) -> Bool = { _ in true }
+        wakeBeforeDelivery: @escaping @Sendable (String) -> Bool = { _ in true },
+        systemEventCoalesceDelay: Duration = .seconds(2)
     ) {
         let logger = TeamDeliveryEventLogger(
             eventLog: eventLog,
@@ -31,12 +32,17 @@ public final class CodexAppServerDeliveryService: Sendable {
                 sessionStorage: sessionStorage,
                 liveness: liveness,
                 client: client
-            )
+            ),
+            systemEventCoalesceDelay: systemEventCoalesceDelay
         )
     }
 
     public func onMessageArrival(team: String, worktree: String) async {
         await pipeline.onMessageArrival(team: team, worktree: worktree)
+    }
+
+    func cancelCoalesceIfImmediateWakePending(team: String, worktree: String) async {
+        await pipeline.cancelCoalesceIfImmediateWakePending(team: team, worktree: worktree)
     }
 }
 
