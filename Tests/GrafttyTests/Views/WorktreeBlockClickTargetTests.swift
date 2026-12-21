@@ -243,7 +243,9 @@ struct WorktreeBlockClickTargetTests {
             #expect(abs(frame.midY - clear.midY) <= 1)
             #expect(abs(clear.midX - frame.midX - 28) < 1)
             try hosted.expectRemovalBypassesSelection(remove)
-            remove.performClick(nil)
+            // Dispatch directly so performClick's nested event loop cannot end the async runner.
+            let action = try #require(remove.action)
+            #expect(NSApp.sendAction(action, to: remove.target, from: remove))
             #expect(hosted.harness.removed == [path])
             #expect(hosted.harness.cleared == [path])
             #expect(hosted.harness.selections.isEmpty)
