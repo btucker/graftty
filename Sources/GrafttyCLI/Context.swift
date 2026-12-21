@@ -67,12 +67,7 @@ struct ContextUpdate: ParsableCommand {
                 throw ValidationError("the worktree drawing in \"icon\" was rejected: \(error)")
             }
         }
-        if let illustration = update.attention?.illustration, !illustration.isValid {
-            throw ValidationError("attention.illustration needs a valid 96 by 64 worktree SVG and a one-line description of up to 300 characters")
-        }
-        guard update.isValid else {
-            throw ValidationError("supply changed context groups, an ask (question and optional background, options, and up to four files of at most 200 characters), a notice (message), or unchanged: true by itself; fields must be brief and valid")
-        }
+        if let error = update.validationError { throw ValidationError(error) }
         return AttentionRecap(update: update)
     }
 }

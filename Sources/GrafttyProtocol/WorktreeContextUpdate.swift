@@ -16,15 +16,17 @@ public struct ContextRevision: Codable, Sendable, Hashable {
     public static let maximumSubjectLength = 60
     public static let maximumValueLength = 200
 
-    public var isValid: Bool {
-        func fits(_ text: String, _ limit: Int) -> Bool {
-            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.count <= limit
-                && !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
-        }
-        guard fits(subject, Self.maximumSubjectLength), fits(now, Self.maximumValueLength) else { return false }
+    public var isValid: Bool { validationError == nil }
+
+    fileprivate var validationError: String? {
+        if let error = AttentionRecap.textError(subject, "subject", Self.maximumSubjectLength)
+            ?? AttentionRecap.textError(now, "now", Self.maximumValueLength) { return error }
         switch kind {
-        case .revise: return was.map { fits($0, Self.maximumValueLength) } ?? false
-        case .extend: return was == nil
+        case .revise:
+            guard let was else { return "was is required for revise" }
+            return AttentionRecap.textError(was, "was", Self.maximumValueLength)
+        case .extend:
+            return was == nil ? nil : "was must be omitted for extend"
         }
     }
 }
@@ -114,41 +116,45 @@ public struct WorktreeContextUpdate: Codable, Sendable, Hashable {
             || worktreeName != nil || role != nil || revisions != nil
     }
 
-    public var isValid: Bool {
-        if unchanged == true { return !hasChanges }
-        guard hasChanges else { return false }
-        if let next = now?.next, next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
+    public var isValid: Bool { validationError == nil }
+
+    /// Use the same checks at the command boundary and when validating a received update.
+    public var validationError: String? {
+        if unchanged == true { return hasChanges ? "send unchanged: true by itself or omit unchanged" : nil }
+        guard hasChanges else { return "supply a changed context group, attention, or unchanged: true by itself" }
+        if let next = now?.next, next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "omit now.next to clear it or supply a nonblank next step"
+        }
         if let request = attention {
             switch request.kind {
             case .ask:
-                guard request.question != nil, request.message == nil else { return false }
+                guard request.question != nil else { return "an ask requires attention.question" }
+                guard request.message == nil else { return "omit attention.message for an ask" }
             case .notice:
-                guard let message = request.message, request.question == nil,
-                      request.options == nil, request.background == nil, request.files == nil, request.illustration == nil,
-                      !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      message.count <= 300,
-                      !message.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return false }
+                guard request.message != nil else { return "a notice requires attention.message" }
+                guard request.question == nil, request.options == nil, request.background == nil,
+                      request.files == nil, request.illustration == nil else {
+                    return "a notice accepts only attention.kind and attention.message"
+                }
             }
         }
-        if (iconDescription != nil || worktreeName != nil) && icon == nil { return false }
-        if let worktreeName, worktreeName.utf8.count > Self.maximumNameBytes { return false }
-        if let role, AgentRole.valid(role) == nil { return false }
-        if let revisions {
-            guard (1...ContextRevision.maximumPerUpdate).contains(revisions.count),
-                  revisions.allSatisfy(\.isValid) else { return false }
+        if iconDescription != nil && icon == nil { return "iconDescription requires icon" }
+        if worktreeName != nil && icon == nil { return "worktreeName requires icon" }
+        if let worktreeName, worktreeName.utf8.count > Self.maximumNameBytes {
+            return "worktreeName must fit in \(Self.maximumNameBytes) bytes"
         }
-        // Reuse the established text, option, emoji, and drawing size limits.
-        var validation = AttentionRecap(title: purpose?.title ?? "Context", context: purpose?.context,
-            completed: now?.summary ?? "Context updated.", next: now?.next ?? "None.",
-            need: attention?.question, emoji: emoji, emojiAlternatives: emojiAlternatives,
-            decisions: decisions, historyEntry: historyEntry)
-        validation.catchUp = attention?.background
-        validation.options = attention?.options
-        validation.files = attention?.files
-        validation.illustration = attention?.illustration
-        validation.icon = icon
-        validation.iconDescription = iconDescription
-        return validation.isValid
+        if let role, AgentRole.valid(role) == nil {
+            return "role must be one nonblank line of at most \(AgentRole.maximumLength) characters without control characters"
+        }
+        if let revisions {
+            guard (1...ContextRevision.maximumPerUpdate).contains(revisions.count) else {
+                return "revisions must contain 1 to \(ContextRevision.maximumPerUpdate) entries"
+            }
+            for (index, revision) in revisions.enumerated() {
+                if let error = revision.validationError { return "revisions[\(index)].\(error)" }
+            }
+        }
+        return AttentionRecap(update: self).fieldsError
     }
 }
 

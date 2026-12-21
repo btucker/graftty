@@ -225,52 +225,105 @@ public struct AttentionRecap: Codable, Sendable, Hashable {
 
     /// True when `options` is absent, or holds 2 to 4 distinct, brief choices
     /// with at most one suggested, for a report that asks a question.
-    public var hasValidOptions: Bool {
-        guard let options else { return true }
-        let labels = options.map { $0.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-        // A picked label is typed into the agent's input, where a leading ! or / runs a command.
-        guard !labels.contains(where: { $0.hasPrefix("!") || $0.hasPrefix("/") }) else { return false }
-        return need.map { Self.validText($0, limit: 300) } == true
-            && Self.optionCount.contains(options.count)
-            && Set(labels).count == labels.count
-            && options.filter { $0.suggested == true }.count <= 1
-            && options.allSatisfy {
-                Self.validText($0.label, limit: Self.maxOptionLabelLength)
-                    && ($0.cost.map { Self.validText($0, limit: Self.maxOptionCostLength) } ?? true)
+    public var hasValidOptions: Bool { optionsError == nil }
+
+    private var optionsError: String? {
+        guard let options else { return nil }
+        guard need.map({ Self.validText($0, limit: 300) }) == true else {
+            return "attention.options requires a valid attention.question"
+        }
+        guard Self.optionCount.contains(options.count) else {
+            return "attention.options must contain \(Self.optionCount.lowerBound) to \(Self.optionCount.upperBound) choices"
+        }
+        var labels = Set<String>()
+        var hasSuggestion = false
+        for (index, option) in options.enumerated() {
+            let field = "attention.options[\(index)]"
+            let label = option.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            // A picked label is typed into the agent's input, where a leading ! or / runs a command.
+            if label.hasPrefix("!") || label.hasPrefix("/") { return "\(field).label cannot start with ! or /" }
+            if !labels.insert(label).inserted { return "\(field).label must be distinct from earlier choices" }
+            if option.suggested == true {
+                if hasSuggestion { return "only one attention.options entry can be suggested" }
+                hasSuggestion = true
             }
+            if let error = Self.textError(option.label, "\(field).label", Self.maxOptionLabelLength)
+                ?? Self.textError(option.cost, "\(field).cost", Self.maxOptionCostLength) { return error }
+        }
+        return nil
     }
 
-    /// True when `files` is absent, or holds one to four brief paths for a report that asks a question.
-    public var hasValidFiles: Bool {
-        guard let files else { return true }
-        return need != nil && (1...Self.maxFileCount).contains(files.count)
-            && files.allSatisfy { Self.validText($0, limit: Self.maxFilePathLength) }
+    public var hasValidFiles: Bool { filesError == nil }
+
+    private var filesError: String? {
+        guard let files else { return nil }
+        guard need != nil else { return "attention.files requires attention.question" }
+        guard (1...Self.maxFileCount).contains(files.count) else {
+            return "attention.files must contain 1 to \(Self.maxFileCount) paths"
+        }
+        for (index, path) in files.enumerated() {
+            if let error = Self.textError(path, "attention.files[\(index)]", Self.maxFilePathLength) { return error }
+        }
+        return nil
+    }
+
+    private var emojiError: String? {
+        guard emoji != nil else { return emojiAlternatives == nil ? nil : "emojiAlternatives requires emoji" }
+        guard (emojiAlternatives?.count ?? 0) <= 3 else { return "emojiAlternatives allows at most 3 alternatives" }
+        var seen = Set<String>()
+        for (index, value) in proposedEmojis.enumerated() {
+            let field = index == 0 ? "emoji" : "emojiAlternatives[\(index - 1)]"
+            guard Self.isSingleEmoji(value) else {
+                if value.unicodeScalars.count == 1, let scalar = value.unicodeScalars.first,
+                   scalar.properties.isEmoji, !scalar.isASCII {
+                    return "\(field) defaults to text. Append the emoji presentation selector U+FE0F or choose another emoji."
+                }
+                return "\(field) must be a single emoji glyph"
+            }
+            guard seen.insert(value).inserted else { return "\(field) must be distinct from emoji and earlier alternatives" }
+        }
+        return nil
+    }
+
+    static func textError(_ text: String?, _ field: @autoclosure () -> String, _ limit: Int) -> String? {
+        guard let text, !validText(text, limit: limit) else { return nil }
+        if text.count > limit { return "\(field()) has \(text.count) characters. Shorten it to at most \(limit)." }
+        return "\(field()) must contain nonblank text without control characters"
     }
 
     public var isValid: Bool {
-        if let illustration, need == nil || !illustration.isValid { return false }
-        let updateValid = contextUpdate?.isValid ?? true
-        let requiredValid = [(title, 100), (completed, 300)].allSatisfy { text, limit in Self.validText(text, limit: limit) }
-            && (next.isEmpty || Self.validText(next, limit: 300))
-        let contextValid = context.map { Self.validText($0, limit: 200) } ?? true
-        let needValid = need.map { Self.validText($0, limit: 300) } ?? true
-        let noticeValid = notice.map { Self.validText($0, limit: 300) && need == nil && options == nil && files == nil } ?? true
+        (contextUpdate?.isValid ?? true) && fieldsError == nil
+    }
+
+    /// Validate the shared fields without recursing into the nested update.
+    var fieldsError: String? {
+        if let illustration, need == nil || !illustration.isValid {
+            return "attention.illustration needs an ask, a valid 96 by 64 SVG and a one-line description of up to 300 characters"
+        }
+        if notice != nil && (need != nil || options != nil || files != nil) {
+            return "attention.message cannot be combined with a question, options or files"
+        }
         // A catch-up lays out choices, so a line break must not reject the whole report.
-        let catchUpValid = catchUp.map { Self.validText($0.replacingOccurrences(of: "\n", with: " "), limit: Self.maxCatchUpLength) } ?? true
-        let candidates = proposedEmojis
-        let emojiValid = (emojiAlternatives == nil || emoji != nil)
-            && candidates.count <= 4
-            && Set(candidates).count == candidates.count
-            && candidates.allSatisfy(Self.isSingleEmoji)
-        let checkpointValid = checkpoint.map { Self.validText($0, limit: 100) } ?? true
-        let decisionsValid = decisions.map { $0.count <= 8 && $0.allSatisfy { Self.validText($0, limit: 200) } } ?? true
-        let historyValid = historyEntry.map {
-            Self.validText($0.headline, limit: 160) && ($0.detail.map { Self.validText($0, limit: 300) } ?? true)
-        } ?? true
-        let iconValid = icon.map { $0.utf8.count <= Self.maxIconBytes } ?? true
-        let iconDescriptionValid = iconDescription.map { Self.validText($0, limit: Self.maxIconDescriptionLength) } ?? true
-        return updateValid && requiredValid && contextValid && needValid && noticeValid && catchUpValid && emojiValid && checkpointValid && decisionsValid && historyValid
-            && iconValid && iconDescriptionValid && hasValidOptions && hasValidFiles
+        let background = catchUp?.replacingOccurrences(of: "\n", with: " ")
+        if let error = Self.textError(title, "purpose.title", 100)
+            ?? Self.textError(context, "purpose.context", 200)
+            ?? Self.textError(completed, "now.summary", 300)
+            ?? Self.textError(next.isEmpty ? nil : next, "now.next", 300)
+            ?? Self.textError(need, "attention.question", 300)
+            ?? Self.textError(notice, "attention.message", 300)
+            ?? Self.textError(background, "attention.background", Self.maxCatchUpLength) { return error }
+        if let decisions {
+            guard decisions.count <= 8 else { return "decisions allows at most 8 entries" }
+            for (index, decision) in decisions.enumerated() {
+                if let error = Self.textError(decision, "decisions[\(index)]", 200) { return error }
+            }
+        }
+        if let icon, icon.utf8.count > Self.maxIconBytes { return "icon exceeds \(Self.maxIconBytes) bytes" }
+        return Self.textError(checkpoint, "checkpoint", 100)
+            ?? Self.textError(historyEntry?.headline, "historyEntry.headline", 160)
+            ?? Self.textError(historyEntry?.detail, "historyEntry.detail", 300)
+            ?? Self.textError(iconDescription, "iconDescription", Self.maxIconDescriptionLength)
+            ?? emojiError ?? optionsError ?? filesError
     }
 }
 

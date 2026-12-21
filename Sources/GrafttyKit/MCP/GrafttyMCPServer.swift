@@ -622,16 +622,7 @@ public struct GrafttyMCPServer: Sendable {
                 throw GrafttyMCPError.message("the worktree drawing in \"icon\" was rejected: \(error)")
             }
         }
-        if let illustration = update.attention?.illustration, !illustration.isValid {
-            throw GrafttyMCPError.message(
-                "attention.illustration needs a valid 96 by 64 worktree SVG and a one-line description of up to 300 characters"
-            )
-        }
-        guard update.isValid else {
-            throw GrafttyMCPError.message(
-                "supply changed context groups, an ask, a notice, or unchanged: true by itself; fields must be brief and valid"
-            )
-        }
+        if let error = update.validationError { throw GrafttyMCPError.message(error) }
         let callerWorktree = try dependencies.resolveCallerWorktree(callerIdentity)
         guard let agentID = dependencies.resolveCallerAgentID(callerIdentity, callerWorktree) else {
             throw GrafttyMCPError.message("an active agent session is required")
@@ -1170,15 +1161,15 @@ public struct GrafttyMCPServer: Sendable {
             description: "Publish changed retained context groups or explicit Attention asks/notices for the caller's worktree.",
             inputSchema: schema(
                 properties: [
-                    "purpose": prop("object", "Purpose group with title and optional context."),
+                    "purpose": prop("object", "Purpose group with required title and context."),
                     "now": prop("object", "Current progress group with summary and optional next."),
                     "decisions": .object(["type": .string("array"), "items": .object(["type": .string("string")]), "description": .string("Durable decisions for this worktree.")]),
                     "historyEntry": prop("object", "Milestone entry with headline and optional detail."),
                     "revisions": .object(["type": .string("array"), "items": .object(["type": .string("object")]), "description": .string("Reported revisions.")]),
                     "attention": prop("object", "Explicit Attention ask, notice, or illustration."),
                     "unchanged": prop("boolean", "Set true by itself when nothing in context changed."),
-                    "emoji": prop("string", "Single-glyph task emoji."),
-                    "emojiAlternatives": .object(["type": .string("array"), "items": .object(["type": .string("string")]), "description": .string("Up to three alternative emojis.")]),
+                    "emoji": prop("string", "Single task emoji. Keep U+FE0F for symbols that default to text."),
+                    "emojiAlternatives": .object(["type": .string("array"), "items": .object(["type": .string("string")]), "description": .string("With emoji, up to three distinct alternatives. Keep U+FE0F for symbols that default to text.")]),
                     "icon": prop("string", "Valid 96x64 worktree SVG drawing."),
                     "iconDescription": prop("string", "Short description of the worktree drawing."),
                     "worktreeName": prop("string", "Suggested worktree name."),

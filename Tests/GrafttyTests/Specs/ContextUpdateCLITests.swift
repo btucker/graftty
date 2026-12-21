@@ -5,6 +5,29 @@ import GrafttyKit
 @testable import GrafttyCLI
 
 struct ContextUpdateCLITests {
+    @Test("@spec CONTEXT-128: When a decoded context update fails validation, the CLI and MCP shall identify the offending field or combination and explain how to correct it.")
+    func contextUpdateDiagnostics() throws {
+        let cases = [
+            (#"{"emoji":"📐","emojiAlternatives":["📊","🧭","\uD83C\uDFDB"]}"#, "emojiAlternatives[2]", "U+FE0F"),
+            (#"{"emoji":"📐","emojiAlternatives":["📐"]}"#, "emojiAlternatives[0]", "distinct"),
+            (#"{"role":"\#(String(repeating: "x", count: 81))"}"#, "role", "80"),
+            (#"{"now":{"summary":"\#(String(repeating: "x", count: 301))"}}"#, "now.summary", "300"),
+            (#"{"unchanged":true,"role":"Reviewer"}"#, "unchanged", "by itself"),
+            (#"{"attention":{"kind":"ask","question":"Ship?","options":[{"label":"Yes"},{"label":"/wait"}]}}"#, "attention.options[1].label", "/"),
+        ]
+        for (json, field, correction) in cases {
+            do {
+                _ = try ContextUpdate.decodeUpdate(Data(json.utf8))
+                Issue.record("Accepted invalid \(field)")
+            } catch {
+                let message = String(describing: error)
+                #expect(message.contains(field))
+                #expect(message.contains(correction))
+            }
+        }
+        #expect(try ContextUpdate.decodeUpdate(Data(#"{"emoji":"🗺️","emojiAlternatives":["🏘️","📐","📊"]}"#.utf8)).isValid)
+    }
+
     @Test func onlyAcceptedFinishRequiresTheFinishingAgentsReport() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
