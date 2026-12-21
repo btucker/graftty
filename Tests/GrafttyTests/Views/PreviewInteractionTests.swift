@@ -12,7 +12,12 @@ struct PreviewInteractionTests {
         let link = "[Docs](https://example.org/docs#here)"
         let file = try FilePreviewFile(.init(filename: "notes.md", bytes: Data(link.utf8)))
         let html = try FilePreviewFile(.init(filename: "notes.html", bytes: Data()))
-        let view = try #require(SelectableFilePreview.displaying(file.url))
+        let tray = NativeFilePreviewTray(preview: .init(files: [file, html]), onDismiss: {}, onInteraction: { _ in })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = tray
+        defer { tray.tearDown(); window.contentView = nil }
+        let view = try #require(tray.subviews.compactMap { $0 as? SelectableFilePreview }.first)
         let url = try #require(URL(string: "https://example.org/docs#here"))
         #expect(view.shouldOpenExternally(url, type: .linkActivated))
         #expect(!view.shouldOpenExternally(url, type: .other))
@@ -21,15 +26,20 @@ struct PreviewInteractionTests {
             #expect(!view.shouldOpenExternally(blocked, type: .linkActivated))
         }
         var opened: [URL] = []
-        view.openLink = { opened.append($0) }
+        view.openLink = { _ in throw URLError(.cannotLoadFromNetwork) }
         let deadline = ContinuousClock.now + .seconds(15)
         while view.isLoading && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
         let document = view.url
         _ = try await view.evaluateJavaScript("document.querySelector('a').click()")
+        while tray.openErrorMessage == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(tray.openErrorMessage != nil)
+        view.openLink = { opened.append($0) }
+        _ = try await view.evaluateJavaScript("document.querySelector('a').click()")
         while opened.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(tray.openErrorMessage == nil)
         #expect(opened == [url])
         #expect(view.url == document)
-        _ = SelectableFilePreview.displaying(html.url, reusing: view)
+        tray.nextFile()
         #expect(!view.shouldOpenExternally(url, type: .linkActivated))
     }
 

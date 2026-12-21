@@ -12,6 +12,7 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
     // Both the native viewer and mobile browser handoff render one self-contained snapshot.
     public nonisolated static let htmlContentSecurityPolicy = "sandbox allow-scripts; script-src 'unsafe-inline'; " + staticContentPolicy
     var openLink: @MainActor (URL) async throws -> Void = PreviewBrowserHandoff.openBrowser
+    package var onLinkOpened: ((_ success: Bool) -> Void)?
     private var loadedDocumentURL: URL?
     private var installedSyntaxHighlighting = false
 
@@ -148,7 +149,10 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
                navigationAction.sourceFrame.request.url?.absoluteString.components(separatedBy: "#").first == Self.markdownURL.absoluteString,
                let target = navigationAction.request.url,
                shouldOpenExternally(target, type: navigationAction.navigationType) {
-                Task { try? await openLink(target) }
+                Task { [weak self, openLink, onLinkOpened] in
+                    let success = (try? await openLink(target)) != nil
+                    if self?.window != nil { onLinkOpened?(success) }
+                }
             }
             return
         }

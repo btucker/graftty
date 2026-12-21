@@ -722,8 +722,11 @@ private final class PreviewWebController: UIViewController {
     }
 
     override var keyCommands: [UIKeyCommand]? {
-        ["+", "=", "-"].map { input in
-            let command = UIKeyCommand(input: input, modifierFlags: .command, action: #selector(zoom(_:)))
+        let shortcuts: [(String, UIKeyModifierFlags)] = [
+            ("+", .command), ("=", .command), ("=", [.command, .shift]), ("-", .command)
+        ]
+        return shortcuts.map { input, flags in
+            let command = UIKeyCommand(input: input, modifierFlags: flags, action: #selector(zoom(_:)))
             command.wantsPriorityOverSystemBehavior = true
             return command
         }
@@ -763,6 +766,12 @@ struct NativeFilePreview: UIViewControllerRepresentable {
         if SelectableFilePreview.rendersRichText(url) {
             let controller = PreviewWebController()
             if let web = SelectableFilePreview.displaying(url, markdownTheme: collectionTheme ?? .fallback) {
+                web.onLinkOpened = { [weak controller] success in
+                    guard !success else { return }
+                    let alert = UIAlertController(title: "Could not open link", message: nil, preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: "OK", style: .default))
+                    controller?.present(alert, animated: true)
+                }
                 controller.view = web
             } else {
                 let message = UILabel()

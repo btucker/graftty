@@ -26,10 +26,16 @@ struct NativeFilePreviewTests {
         defer { try? FileManager.default.removeItem(at: url) }
         let controller = NativeFilePreview.makeController(url: url, dataSource: NativeFilePreview.Coordinator(url: url))
         let web = try #require(controller.view as? WKWebView)
-        for input in ["+", "-"] {
-            let command = try #require(controller.keyCommands?.first { $0.input == input && $0.modifierFlags == .command })
-            _ = controller.perform(command.action, with: command)
-            #expect(input == "+" ? web.pageZoom > 1 : web.pageZoom == 1)
+        let shortcuts: [(String, UIKeyModifierFlags)] = [
+            ("+", .command), ("-", .command), ("=", [.command, .shift]), ("-", .command)
+        ]
+        for (input, flags) in shortcuts {
+            let command = try #require(controller.keyCommands?.first { $0.input == input && $0.modifierFlags == flags })
+            let action = try #require(command.action)
+            // This test bundle runs without a host application.
+            try #require(controller.canPerformAction(action, withSender: command))
+            _ = controller.perform(action, with: command)
+            #expect(input == "-" ? web.pageZoom == 1 : web.pageZoom > 1)
         }
     }
 

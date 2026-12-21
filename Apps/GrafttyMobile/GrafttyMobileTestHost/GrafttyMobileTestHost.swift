@@ -362,6 +362,7 @@ private struct ImageControlsFixture: View {
     @State private var selectionWord = "sample" + UUID().uuidString.prefix(8).lowercased()
     @State private var pastedSelection = false
     private let device = RemoteDeviceID(value: "fixture-phone")
+    private var markdown: Data { Data("# Notes \(selectionWord)".utf8) }
     private var bytes: Data {
         if previewsHTML {
             let title = ProcessInfo.processInfo.arguments.contains("--preview-collection") ? "<h1>Résumé — preview</h1>" : ""
@@ -411,7 +412,7 @@ private struct ImageControlsFixture: View {
                 RemoteOpenButton(host: host, worktree: "/fixture", coordinator: coordinator, sessionName: "pane",
                     ownerDeviceID: device, isActive: true, managementTransport: { request, _ in
                         if case .openResource(_, .read(let id, _)) = request {
-                            let data = offers.first(where: { $0.id == id })?.filename == "notes.md" ? Data("# Notes".utf8) : bytes
+                            let data = offers.first(where: { $0.id == id })?.filename == "notes.md" ? markdown : bytes
                             return .openResource(.chunk(data))
                         }
                         return .openResource(.offers(offers))
@@ -428,7 +429,7 @@ private struct ImageControlsFixture: View {
                 guard offers.isEmpty else { return }
                 let group = UUID()
                 if ProcessInfo.processInfo.arguments.contains("--preview-collection") {
-                    offers.append(RemoteOpenOffer(id: UUID(), filename: "notes.md", byteCount: "# Notes".utf8.count,
+                    offers.append(RemoteOpenOffer(id: UUID(), filename: "notes.md", byteCount: markdown.count,
                         paneSessionName: "pane", previewKind: "file", previewOwnerDeviceID: device, previewGroupID: group))
                 }
                 offers.append(RemoteOpenOffer(id: UUID(), filename: previewsHTML ? "report.html" : "image.png", byteCount: bytes.count,

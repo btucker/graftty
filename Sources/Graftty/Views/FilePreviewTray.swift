@@ -202,8 +202,7 @@ final class NativeFilePreviewTray: NSView {
             self.preview = preview
             if !isRevision || !preview.files.indices.contains(selectedIndex) {
                 selectedIndex = 0
-                openErrorMessage = nil
-                errorLabel.isHidden = true
+                showOpenError(nil)
             }
             loadSelection()
         }
@@ -280,6 +279,10 @@ final class NativeFilePreviewTray: NSView {
         let url = previewURL
         if openErrorMessage == nil { errorLabel.isHidden = true }
         if let view = SelectableFilePreview.displaying(url, markdownTheme: theme.core, reusing: textPreview) {
+            view.onLinkOpened = { [weak self] success in
+                guard let self, self.previewURL == url else { return }
+                self.showOpenError(success ? nil : "Could not open link.")
+            }
             if textPreview == nil {
                 textPreview = view
                 quickLook.previewItem = nil
@@ -401,8 +404,7 @@ final class NativeFilePreviewTray: NSView {
         browser.isEnabled = false
         let id = preview.id
         let file = preview.files[selectedIndex]
-        openErrorMessage = nil
-        errorLabel.isHidden = true
+        showOpenError(nil)
         defer {
             isOpening = false
             open.isEnabled = true
@@ -422,11 +424,15 @@ final class NativeFilePreviewTray: NSView {
         }
         catch {
             guard !isTornDown, id == preview.id, preview.files[selectedIndex].url == file.url else { return }
-            openErrorMessage = error.localizedDescription
-            errorLabel.stringValue = "Could not open file: " + error.localizedDescription
-            errorLabel.setAccessibilityLabel(errorLabel.stringValue)
-            errorLabel.isHidden = false
+            showOpenError("Could not open file: " + error.localizedDescription)
         }
+    }
+
+    private func showOpenError(_ message: String?) {
+        openErrorMessage = message
+        errorLabel.stringValue = message ?? ""
+        errorLabel.setAccessibilityLabel(errorLabel.stringValue)
+        errorLabel.isHidden = message == nil
     }
     @objc func previousFile() { select(selectedIndex - 1) }
     @objc func nextFile() { select(selectedIndex + 1) }
@@ -440,8 +446,7 @@ final class NativeFilePreviewTray: NSView {
         guard !isTornDown, preview.files.indices.contains(index) else { return }
         claimFocus()
         selectedIndex = index
-        openErrorMessage = nil
-        errorLabel.isHidden = true
+        showOpenError(nil)
         loadSelection()
         rebuildMenus()
     }
