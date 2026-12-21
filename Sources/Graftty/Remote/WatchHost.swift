@@ -39,7 +39,7 @@ final class WatchHost {
     /// A retry can have a different transport or request UUID. Only an exact
     /// repeat may receive an earlier acknowledgement.
     func answer(_ request: WorktreeManagementRequest) async -> WorktreeManagementResponse {
-        guard case let .answerRequest(path, pane, occurrence, text) = request else {
+        guard case let .answerRequest(path, pane, occurrence, text, _) = request else {
             return .error(code: "invalid-request", message: "Expected an answer.", forceAllowed: false, shortStatus: nil)
         }
         let key = Question(path: path, pane: pane, occurrence: occurrence)
@@ -228,9 +228,9 @@ extension WatchService {
                            identity: @escaping WatchHost.Identity, platform: any ControlPlatform) async -> WatchService? {
         let host = WatchHost(rows: rows, identity: identity) { request in
             switch request {
-            case let .answerRequest(path, pane, occurrence, text):
+            case let .answerRequest(path, pane, occurrence, text, sender):
                 return await AttentionAnswerDelivery.deliver(worktreeID: path, paneID: pane, occurrence: occurrence,
-                                                             text: text, platform: platform)
+                                                             text: text, sender: sender, platform: platform)
             case let .terminalText(path, pane, lines):
                 return await TerminalTextDelivery.read(worktreeID: path, paneID: pane, lines: lines, platform: platform)
             default:

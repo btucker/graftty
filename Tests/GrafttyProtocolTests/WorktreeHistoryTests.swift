@@ -164,6 +164,21 @@ struct WorktreeHistoryTests {
         #expect(events.map(\.completed) == [body, "Keep my request."])
     }
 
+    @Test func singleLineXMLPeerAnswerRecordsAgentProvenanceAndEscapesClosingTag() {
+        let wrapped = "<graftty-peer-message agent=\"/repo/main#codex-1\" graftty-history-encoding=\"xml-v1\">Use &lt;/graftty-peer-message&gt; &amp; &quot;strict&quot; &lt;mode&gt;.</graftty-peer-message>"
+        let input = WorktreeHistory.UserInput(text: wrapped, at: start)
+        #expect(input.source == .agent("/repo/main#codex-1"))
+        #expect(!input.isFromUser)
+        #expect(input.text == "Use </graftty-peer-message> & \"strict\" <mode>.")
+        var history = WorktreeHistory()
+        history.record(input)
+        let events = WorktreeTimeline(history: history, brief: nil).events
+        #expect(events.count == 1)
+        #expect(events.first?.kind == .agentMessage)
+        #expect(events.first?.sourceWorktreePath == "/repo/main")
+        #expect(events.first?.completed == "Use </graftty-peer-message> & \"strict\" <mode>.")
+    }
+
     @Test("@spec CONTEXT-12: When a worktree creation is recorded, the application shall retain its timestamp and distinguish human UI creation from creation in another worktree, without inferring an unknown creator from the Git base branch.")
     func creationIsFirstAndUnknownOriginsStayUnknown() throws {
         let origin = WorktreeHistory.Origin(date: start, source: .worktree, worktreePath: "/repo/main", worktreeName: "main")

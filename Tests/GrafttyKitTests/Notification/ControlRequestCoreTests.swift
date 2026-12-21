@@ -489,4 +489,142 @@ struct ControlRequestCoreTests {
         #expect(platform.state.persistenceRevision == revisionAfterFirst)
         #expect(platform.stateChanges == changesAfterFirst)
     }
+
+    @Test("worktree list, context show, and attention control work locally and report a clear error for remote on headless hosts")
+    func crossWorktreeReadAndAttentionCore() async throws {
+        let platform = try RecordingPlatform()
+        let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
+        var recap = AttentionRecap(title: "Auth", context: "Login cleanup", completed: "Refactored tokens", next: "Ship", need: "Ship now?")
+        recap.options = [.init(label: "Ship", suggested: true), .init(label: "Hold")]
+        let askStop = SidebarAgentStop(
+            agentName: "Codex",
+            stoppedAt: Date(timeIntervalSinceReferenceDate: 100),
+            recap: recap,
+            paneSlotID: slot.id.uuidString,
+            providerSessionKey: "codex-1"
+        )
+        var noticeRecap = AttentionRecap(title: "Auth", completed: "Refactored tokens", next: "Ship")
+        noticeRecap.notice = "Migration passed"
+        let noticeStop = SidebarAgentStop(
+            agentName: "Codex",
+            stoppedAt: Date(timeIntervalSinceReferenceDate: 110),
+            recap: noticeRecap,
+            paneSlotID: slot.id.uuidString,
+            providerSessionKey: "codex-1"
+        )
+        platform.state.repos[0].worktrees[0].recordAgentRecap(recap, at: Date(timeIntervalSinceReferenceDate: 100))
+        platform.state.repos[0].worktrees[0].unseenAgentStop = askStop
+        platform.state.repos[0].worktrees[0].unreadAgentNotices = [noticeStop]
+
+        guard case .worktreeList(let list)? = await ControlRequestCore.handleRequest(
+            .listWorktrees(project: nil, remote: nil, localOnly: false, includeGit: false),
+            platform: platform
+        ) else { Issue.record("expected worktreeList"); return }
+        #expect(list.hosts.count == 1)
+        #expect(list.hosts[0].isLocal && list.hosts[0].status == .connected)
+        #expect(list.worktrees.count == 1)
+        #expect(list.worktrees[0].brief?.title == "Auth")
+        #expect(list.worktrees[0].attention.pendingAsk?.question == "Ship now?")
+        #expect(list.worktrees[0].attention.unreadNotices.map(\.message) == ["Migration passed"])
+
+        // Remote requests without a remote platform return a clear error (Linux headless runner behavior).
+        guard case .error(let remoteErr)? = await ControlRequestCore.handleRequest(
+            .listWorktrees(project: nil, remote: "Studio", localOnly: false, includeGit: false),
+            platform: platform
+        ) else { Issue.record("expected error for --remote on headless platform"); return }
+        #expect(remoteErr.lowercased().contains("remote"))
+
+        // context show returns retained brief + attention without mutating state.
+        let changesBeforeShow = platform.stateChanges
+        guard case .worktreeContext(let ctx)? = await ControlRequestCore.handleRequest(
+            .showWorktreeContext(target: "/repo", remote: nil),
+            platform: platform
+        ) else { Issue.record("expected worktreeContext"); return }
+        #expect(ctx.brief?.title == "Auth")
+        #expect(ctx.attention.pendingAsk?.question == "Ship now?")
+        #expect(platform.stateChanges == changesBeforeShow)
+
+        // attention list returns ask + notice with deterministic occurrence tokens.
+        guard case .attentionList(let attnItems)? = await ControlRequestCore.handleRequest(
+            .listAttention(worktree: nil, project: nil, remote: nil, localOnly: true),
+            platform: platform
+        ) else { Issue.record("expected attentionList"); return }
+        #expect(attnItems.map(\.kind) == [.ask, .notice])
+        let askOcc = attnItems[0].occurrenceID
+        let noticeOcc = attnItems[1].occurrenceID
+        #expect(askOcc == AttentionOccurrenceToken.id(for: askStop.occurrence))
+        #expect(noticeOcc == AttentionOccurrenceToken.id(for: noticeStop.occurrence))
+
+        // Invalid option is rejected before touching any pane.
+        guard case .error(let badOpt)? = await ControlRequestCore.handleRequest(
+            .answerAttention(target: "/repo", remote: nil, paneID: nil, occurrence: askOcc,
+                             text: "Wrong", option: "Wrong", callerWorktree: "/repo/main", callerAgentID: "codex-main"),
+            platform: platform
+        ) else { Issue.record("expected error for invalid option"); return }
+        #expect(badOpt.contains("Available options"))
+        #expect(platform.platformRequests.isEmpty)
+
+        // Stale occurrence is rejected.
+        #expect(await ControlRequestCore.handleRequest(
+            .answerAttention(target: "/repo", remote: nil, paneID: nil, occurrence: "deadbeef00000000",
+                             text: "Ship", option: "Ship", callerWorktree: "/repo/main", callerAgentID: "codex-main"),
+            platform: platform
+        ) == .error("This request has changed or already cleared."))
+
+        // Valid option delivers wrapped <graftty-peer-message> for .agent provenance.
+        #expect(await ControlRequestCore.handleRequest(
+            .answerAttention(target: "/repo", remote: nil, paneID: nil, occurrence: askOcc,
+                             text: "Ship", option: "Ship", callerWorktree: "/repo/main", callerAgentID: "codex-main"),
+            platform: platform
+        ) == .ok)
+        guard case .sendPane("/repo", 1, let sent, true)? = platform.platformRequests.last else {
+            Issue.record("expected sendPane")
+            return
+        }
+        #expect(sent == "<graftty-peer-message agent=\"/repo/main#codex-main\" graftty-history-encoding=\"xml-v1\">Ship</graftty-peer-message>")
+
+        // Dismiss all notices leaves the pending ask intact and persists state.
+        #expect(await ControlRequestCore.handleRequest(
+            .dismissAttention(target: "/repo", remote: nil, paneID: nil, occurrence: nil, allNotices: true),
+            platform: platform
+        ) == .ok)
+        #expect(platform.state.repos[0].worktrees[0].unreadAgentNotices.isEmpty)
+        #expect(platform.state.repos[0].worktrees[0].unseenAgentStop?.occurrence == askStop.occurrence)
+
+        // Dismissing the ask by exact occurrence + asking pane clears it; mismatched pane is rejected.
+        #expect(await ControlRequestCore.handleRequest(
+            .dismissAttention(target: "/repo", remote: nil, paneID: "wrong-pane", occurrence: askOcc, allNotices: false),
+            platform: platform
+        ) == .error("This request has changed or already cleared."))
+        #expect(await ControlRequestCore.handleRequest(
+            .dismissAttention(target: "/repo", remote: nil, paneID: platform.paneSession, occurrence: askOcc, allNotices: false),
+            platform: platform
+        ) == .ok)
+        #expect(platform.state.repos[0].worktrees[0].unseenAgentStop == nil)
+    }
+
+    @Test("WorktreeGitStatus caps changed files at 200 and parses staged, unstaged, untracked, and renames")
+    func gitStatusPorcelainParserCapsAt200() {
+        var entries: [String] = [
+            "M  staged.swift",
+            " M unstaged.swift",
+            "MM both.swift",
+            "R  new-name.swift\0old-name.swift",
+        ]
+        for i in 0..<205 {
+            entries.append("?? file-\(i).txt")
+        }
+        let raw = entries.joined(separator: "\0") + "\0"
+        let status = WorktreeGitStatus.parsePorcelainZ(raw, aheadOfDefault: 3, behindDefault: 1)
+        #expect(status.isDirty)
+        #expect(status.stagedCount == 3)
+        #expect(status.unstagedCount == 2)
+        #expect(status.untrackedCount == 205)
+        #expect(status.aheadOfDefault == 3)
+        #expect(status.behindDefault == 1)
+        #expect(status.changedFiles.count == WorktreeGitStatus.maxChangedFiles)
+        #expect(status.changedFilesTruncated)
+        #expect(status.changedFiles.prefix(4) == ["staged.swift", "unstaged.swift", "both.swift", "new-name.swift"])
+        #expect(!status.changedFiles.contains("old-name.swift"))
+    }
 }

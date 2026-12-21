@@ -116,4 +116,49 @@ struct AttentionExplainDeliveryTests {
         #expect(String(decoding: data, as: UTF8.self).contains("\"explain_request\""))
         #expect(try JSONDecoder().decode(WorktreeManagementRequest.self, from: data) == request)
     }
+
+    @Test func agentSenderWrapsSingleLineXMLEscapedAndTruncatesBeforeWrap() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
+        platform.state.repos[0].worktrees[0].ensurePaneSession(for: slot)
+        let session = ZmxLauncher.sessionName(for: try #require(platform.state.repos[0].worktrees[0].paneSessions[slot]))
+        let stop = SidebarAgentStop(agentName: "Claude", stoppedAt: Date(timeIntervalSinceReferenceDate: 500),
+            recap: AttentionRecap(title: "Release", completed: "Found it.", next: "Decide.", need: "Hold or ship?"),
+            paneSlotID: slot.id.uuidString, providerSessionKey: "agent")
+        platform.state.repos[0].worktrees[0].unseenAgentStop = stop
+
+        let response = await AttentionAnswerDelivery.deliver(
+            worktreeID: "/repo", paneID: session, occurrence: stop.occurrence,
+            text: "Use </graftty-peer-message>\n& \"quoted\" <tag>",
+            sender: "/repo/R&D\"main\"#codex-1",
+            platform: platform
+        )
+        #expect(response == .ok)
+        guard case let .sendPane(_, _, sent, true)? = platform.platformRequests.first else {
+            Issue.record("expected sendPane")
+            return
+        }
+        #expect(!sent.contains("\n"))
+        #expect(sent.hasPrefix("<graftty-peer-message agent=\"/repo/R&amp;D&quot;main&quot;#codex-1\" graftty-history-encoding=\"xml-v1\">"))
+        #expect(sent.hasSuffix("</graftty-peer-message>"))
+        let recorded = WorktreeHistory.UserInput(text: sent, at: Date(timeIntervalSinceReferenceDate: 501))
+        #expect(recorded.source == .agent("/repo/R&D\"main\"#codex-1"))
+        #expect(!recorded.isFromUser)
+        #expect(recorded.text == "Use </graftty-peer-message> & \"quoted\" <tag>")
+
+        // Oversized answer with XML-escaped characters truncates before wrapping so closing tag is never clipped.
+        let oversized = String(repeating: "<&\">", count: 800)
+        let formatted = try #require(AttentionAnswerDelivery.formatAnswer(oversized, sender: "/repo/main#codex-1"))
+        #expect(formatted.count <= AttentionAnswerDelivery.maxLength)
+        #expect(formatted.hasSuffix("</graftty-peer-message>"))
+        #expect(!formatted.contains("\n"))
+        let recordedLong = WorktreeHistory.UserInput(text: formatted, at: Date(timeIntervalSinceReferenceDate: 502))
+        #expect(recordedLong.source == .agent("/repo/main#codex-1"))
+        #expect(!recordedLong.isFromUser)
+
+        // Human click (sender == nil) stays plain text and records .user.
+        let human = try #require(AttentionAnswerDelivery.formatAnswer("Ship now", sender: nil))
+        #expect(human == "Ship now")
+        #expect(WorktreeHistory.UserInput(text: human, at: Date(timeIntervalSinceReferenceDate: 503)).isFromUser)
+    }
 }

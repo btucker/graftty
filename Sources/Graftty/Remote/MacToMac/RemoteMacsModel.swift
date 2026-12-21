@@ -1649,11 +1649,11 @@ final class RemoteMacsModel: ObservableObject {
             return await forwardManagement(identity: route.identity, request: .terminalText(
                 worktreeID: route.path, paneID: pane.sessionName, lines: lines))
 
-        case let .answerRequest(worktreeID, paneID, occurrence, text):
+        case let .answerRequest(worktreeID, paneID, occurrence, text, sender):
             guard let route = router.resolveWorktree(worktreeID), let pane = router.resolvePane(paneID),
                   pane.identity == route.identity, pane.worktreePath == route.path else { return nil }
             return await forwardManagement(identity: route.identity, request: .answerRequest(
-                worktreeID: route.path, paneID: pane.sessionName, occurrence: occurrence, text: text))
+                worktreeID: route.path, paneID: pane.sessionName, occurrence: occurrence, text: text, sender: sender))
 
         case .acknowledge(let worktreeID, let paneID):
             guard let worktreeRoute = router.resolveWorktree(worktreeID)

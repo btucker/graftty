@@ -39,4 +39,18 @@ struct CLICapabilityProbeTests {
         })
         #expect(probes == [.capabilities, .remoteWorktreeCapability, .worktreeCreateIdempotencyCapability])
     }
+
+    @Test func postATTN227CapabilitiesWithoutLegacyProbeFailCleanlyOnOlderApps() {
+        for capability in [ControlCapability.worktreeList, .attentionControl] {
+            #expect(capability.legacyProbe == nil)
+            var probes: [NotificationMessage] = []
+            #expect(throws: ExitCode(1)) {
+                try CapabilityProbe.require([capability], send: { request in
+                    probes.append(request)
+                    throw CLIError.socketClosedWithoutResponse
+                })
+            }
+            #expect(probes == [.capabilities])
+        }
+    }
 }

@@ -10,6 +10,7 @@ final class RemoteSocketApprovals {
     enum Operation: Hashable {
         case read(RemoteMacConnectionSummary.ID)
         case write(RemoteMacConnectionSummary.ID)
+        case attention(RemoteMacConnectionSummary.ID)
         case launch(RemoteDeviceID, connection: UUID, parameters: [SHA256.Digest?])
 
         /// Hash the full UTF-8 request fields, never the truncated dialog preview.

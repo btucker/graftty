@@ -54,10 +54,19 @@ public protocol ControlPlatform: ControlTeamPlatform {
     @discardableResult func drainAttentionHandoff() async -> Bool
     /// Claude permission requests Chat can answer; nil on a host without Chat.
     var chatPermissions: ClaudeChatPermissionRegistry? { get }
+    /// Local host identity `(id, label)` used by `worktree list`, `context show`, and `attention list`.
+    var localHostIdentity: (id: String, label: String) { get }
+    /// Cached PR status for a local worktree path (no extra forge network calls).
+    func prInfo(forWorktreePath path: String) -> PRInfo?
+    /// Multi-host remote aggregation & forwarding hook; nil on hosts without paired remote peers.
+    var remoteWorktreeReadPlatform: (any ControlRemoteWorktreeReadPlatform)? { get }
 }
 
 public extension ControlPlatform {
     var contextHandoff: AttentionFileHandoff { AttentionFileHandoff() }
+    var localHostIdentity: (id: String, label: String) { ("local", "Local") }
+    func prInfo(forWorktreePath path: String) -> PRInfo? { nil }
+    var remoteWorktreeReadPlatform: (any ControlRemoteWorktreeReadPlatform)? { nil }
     func postUserAttention(worktreePath: String, pane: PaneSlotID?, timestamp: Date) {}
     func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn? { nil }
     @discardableResult func drainAttentionHandoff() async -> Bool { true }
@@ -121,6 +130,53 @@ public protocol ControlRemoteTeamRouting: AnyObject {
     func members() async -> [TeamListMember]
     func send(callerWorktree: String, callerAgentID: String?, recipient: String,
               text: String, priority: TeamInboxPriority) async -> ResponseMessage
+}
+
+/// Multi-host read and cross-worktree Attention forwarding hooks implemented by
+/// the Mac app over `RemoteMacsModel`. Headless hosts leave this nil and report
+/// a clear error when `--remote` or `graftty-mac://` targets are requested.
+@MainActor
+public protocol ControlRemoteWorktreeReadPlatform: AnyObject {
+    func remoteWorktreeList(
+        matchingLocalRepos: [RepoEntry],
+        projectSelector: String?,
+        remote: String?
+    ) async -> Result<WorktreeListResult, ControlRemoteReadError>
+
+    func showRemoteWorktreeContext(
+        target: String,
+        remote: String?
+    ) async -> ResponseMessage
+
+    func remoteAttentionItems(
+        worktree: String?,
+        matchingLocalRepos: [RepoEntry],
+        projectSelector: String?,
+        remote: String?
+    ) async -> Result<[AttentionListItem], ControlRemoteReadError>
+
+    func answerRemoteAttention(
+        target: String,
+        remote: String?,
+        paneID: String?,
+        occurrence: String,
+        text: String,
+        option: String?,
+        sender: String
+    ) async -> ResponseMessage
+
+    func dismissRemoteAttention(
+        target: String,
+        remote: String?,
+        paneID: String?,
+        occurrence: String?,
+        allNotices: Bool
+    ) async -> ResponseMessage
+}
+
+public struct ControlRemoteReadError: Error, Sendable, Equatable, CustomStringConvertible {
+    public let description: String
+    public init(_ description: String) { self.description = description }
 }
 
 public extension ControlRemoteTeamRouting {

@@ -31,6 +31,10 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
     var attentionRecaps: AttentionRecapCoordinator { runtime.recaps }
     var remoteTeamRouting: (any ControlRemoteTeamRouting)? { runtime.remoteTeamSender == nil ? nil : self }
     var instructionsDirectory: URL { runtime.configuration.stateDirectory }
+    var localHostIdentity: (id: String, label: String) {
+        (runtime.origin?.deviceID.value ?? "local", runtime.origin?.deviceLabel ?? "Host")
+    }
+    func prInfo(forWorktreePath path: String) -> PRInfo? { runtime.prStatusStore.infos[path] }
 
     func stateDidChange() throws { try runtime.save() }
     func drainAttentionHandoff() async -> Bool {

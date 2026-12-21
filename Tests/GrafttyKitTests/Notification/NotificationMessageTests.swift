@@ -628,4 +628,24 @@ struct NotificationMessageTests {
         #expect(members[0]["is_main_worktree"] as? Bool == true)
         #expect(members[0]["is_running"] as? Bool == true)
     }
+
+    @Test("answerAttention and remote dismissAttention allow host confirmation time while read-only queries do not")
+    func crossWorktreeHostConfirmationTimeouts() {
+        #expect(NotificationMessage.answerAttention(
+            target: "/r/wt", remote: nil, paneID: nil, occurrence: "occ",
+            text: "Ship", option: nil, callerWorktree: "/r", callerAgentID: "codex-1"
+        ).hostConfirmationTimeoutSeconds == 75)
+        #expect(NotificationMessage.dismissAttention(
+            target: "graftty-mac://studio/r/wt", remote: nil, paneID: nil, occurrence: "occ", allNotices: false
+        ).hostConfirmationTimeoutSeconds == 75)
+        #expect(NotificationMessage.dismissAttention(
+            target: "/r/wt", remote: "Studio", paneID: nil, occurrence: nil, allNotices: true
+        ).hostConfirmationTimeoutSeconds == 75)
+        #expect(NotificationMessage.dismissAttention(
+            target: "/r/wt", remote: nil, paneID: nil, occurrence: "occ", allNotices: false
+        ).hostConfirmationTimeoutSeconds == nil)
+        #expect(NotificationMessage.listWorktrees(project: nil, remote: nil, localOnly: false, includeGit: false).hostConfirmationTimeoutSeconds == nil)
+        #expect(NotificationMessage.showWorktreeContext(target: "/r/wt", remote: nil).hostConfirmationTimeoutSeconds == nil)
+        #expect(NotificationMessage.listAttention(worktree: nil, project: nil, remote: nil, localOnly: false).hostConfirmationTimeoutSeconds == nil)
+    }
 }

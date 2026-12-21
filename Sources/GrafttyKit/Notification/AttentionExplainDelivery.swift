@@ -32,7 +32,7 @@ public enum AttentionAnswerDelivery {
 
     @MainActor
     public static func deliver(worktreeID: String, paneID: String, occurrence: SidebarAttentionOccurrence, text: String,
-                               platform: any ControlPlatform) async -> WorktreeManagementResponse {
+                               sender: String? = nil, platform: any ControlPlatform) async -> WorktreeManagementResponse {
         let worktree = platform.state.worktree(forPath: worktreeID)
         guard let stop = worktree?.unseenAgentStop, stop.question != nil, stop.occurrence == occurrence else {
             return .error(code: "occurrence-changed", message: "This request has changed or already cleared.", forceAllowed: false, shortStatus: nil)
@@ -45,12 +45,84 @@ public enum AttentionAnswerDelivery {
         guard worktree?.paneSlot(forSessionName: paneID)?.id.uuidString == asker else {
             return .error(code: "not-found", message: "This agent's pane is no longer open.", forceAllowed: false, shortStatus: nil)
         }
-        let line = text.components(separatedBy: breaks).map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }.joined(separator: " ")
-        guard !line.isEmpty else {
+        guard let payload = formatAnswer(text, sender: sender) else {
             return .error(code: "empty-answer", message: "Type an answer first.", forceAllowed: false, shortStatus: nil)
         }
-        return await AttentionPaneInput.submit(String(line.prefix(maxLength)), worktreeID: worktreeID, paneID: paneID, platform: platform)
+        return await AttentionPaneInput.submit(payload, worktreeID: worktreeID, paneID: paneID, platform: platform)
+    }
+
+    public static func normalizeLine(_ text: String) -> String {
+        text.components(separatedBy: breaks)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    /// Escapes `&`, `"`, `<`, `>` for XML attribute values and element text so
+    /// `WorktreePromptContent` decodes the body back faithfully and literal closing
+    /// tags inside an answer can never break out of `<graftty-peer-message>`.
+    public static func escapeXML(_ value: String) -> String {
+        value.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+    }
+
+    /// Escapes `value` character-by-character so the escaped output never exceeds
+    /// `limit` characters and never splits an XML entity.
+    private static func escapedPrefix(_ value: String, limit: Int) -> String {
+        guard limit > 0 else { return "" }
+        var output = ""
+        output.reserveCapacity(min(value.count, limit))
+        var used = 0
+        for ch in value {
+            let piece: String
+            switch ch {
+            case "&": piece = "&amp;"
+            case "\"": piece = "&quot;"
+            case "<": piece = "&lt;"
+            case ">": piece = "&gt;"
+            default: piece = String(ch)
+            }
+            if used + piece.count > limit { break }
+            output += piece
+            used += piece.count
+        }
+        return output
+    }
+
+    /// Formats an answer into one line bounded to `maxLength` characters.
+    /// Human UI clicks pass `sender == nil` and stay plain text. CLI/agent
+    /// answers pass a non-nil `sender` and are wrapped in a single-line
+    /// `<graftty-peer-message ...>` envelope (truncating the body before
+    /// wrapping so `</graftty-peer-message>` is never clipped) so
+    /// `WorktreeHistory.UserInput` always records `.agent` provenance (`CONTEXT-115`).
+    public static func formatAnswer(_ text: String, sender: String? = nil) -> String? {
+        let line = normalizeLine(text)
+        guard !line.isEmpty else { return nil }
+        guard let sender else {
+            return String(line.prefix(maxLength))
+        }
+        let cleanSender = normalizeLine(sender)
+        let escapedSender = escapedPrefix(cleanSender, limit: 256)
+        let agentAttr = escapedSender.isEmpty ? "" : " agent=\"\(escapedSender)\""
+        let openTag = "<graftty-peer-message\(agentAttr) graftty-history-encoding=\"xml-v1\">"
+        let closeTag = "</graftty-peer-message>"
+        let bodyBudget = max(0, maxLength - openTag.count - closeTag.count)
+        let escapedBody = escapedPrefix(line, limit: bodyBudget)
+        guard !escapedBody.isEmpty else { return nil }
+        return openTag + escapedBody + closeTag
+    }
+
+    /// Canonical sender string for CLI/agent answers (always non-empty so
+    /// answers are never misattributed as human words).
+    public static func cliSender(callerWorktree: String?, callerAgentID: String?) -> String {
+        let worktree = callerWorktree.map(normalizeLine) ?? ""
+        let agent = callerAgentID.map(normalizeLine) ?? ""
+        if !worktree.isEmpty && !agent.isEmpty { return "\(worktree)#\(agent)" }
+        if !worktree.isEmpty { return worktree }
+        if !agent.isEmpty { return agent }
+        return "graftty-cli"
     }
 }
 
