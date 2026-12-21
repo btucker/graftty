@@ -60,13 +60,13 @@ struct RemoteWorktreeDrawingTests {
         #expect(controller.remoteDrawingData(for: row) != nil)
     }
 
-    @Test("@spec LAYOUT-2.325: While a local or remote worktree appears in Needs you on Mac, the application shall align its artwork, heading and summary with Recent.")
-    func macAttentionRowAlignsWithRecent() async throws {
+    @Test("@spec LAYOUT-2.325: While a local or remote worktree appears in Needs you on Mac, the application shall display its heading and summary on the leading side of an icon-tinted Liquid Glass card with large trailing artwork.")
+    func macAttentionCardPlacesLargeArtAfterTheHeading() async throws {
         let row = row()
         let slot = WorktreeRowIdentitySlot(entry: .init(path: row.path, branch: row.displayBranch),
             displayName: row.displayName, isMainCheckout: false, theme: .fallback, prBadge: nil,
             drawingData: try png(), identity: row.iconIdentity)
-        let card = MacWorktreeRowLayout(blocker: nil, needsAttention: true,
+        let card = MacWorktreeRowLayout(blocker: nil, needsAttention: true, wash: slot.wash,
             menu: { _ in NSMenu() }, theme: .fallback, isActive: false) {
             slot
         } logos: {
@@ -77,13 +77,21 @@ struct RemoteWorktreeDrawingTests {
             Color(.sRGB, red: 0, green: 1, blue: 0).frame(height: 18)
         }
         let image = try await renderSidebarCard(card.frame(width: 324))
+        try #require(image.pixelsHigh >= 86)
         func pixel(_ x: Int, _ y: Int) -> NSColor {
             image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) ?? .clear
         }
-        #expect(pixel(26, 18).redComponent > 0.9)
-        #expect(pixel(26, 18).greenComponent < 0.1)
-        #expect(pixel(58, 18).blueComponent > 0.9)
-        #expect(pixel(58, 36).greenComponent > 0.9)
+        let mid = image.pixelsHigh / 2
+        #expect(pixel(24, mid - 10).blueComponent > 0.9)
+        #expect(pixel(24, mid + 10).greenComponent > 0.9)
+        // Sample the wash just outside the solid red artwork.
+        let wash = pixel(222, mid)
+        #expect(wash.redComponent > wash.greenComponent + 0.05)
+        // The test image is square, so it fills the art's height.
+        for y in [mid - 30, mid + 30] {
+            #expect(pixel(260, y).redComponent > 0.9)
+            #expect(pixel(260, y).greenComponent < 0.1)
+        }
     }
 
     @Test func rowUsesRemoteDrawingIdentityWithoutLocalSVG() throws {

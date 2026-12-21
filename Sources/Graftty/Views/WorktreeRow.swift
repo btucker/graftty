@@ -164,6 +164,12 @@ struct WorktreeRowIdentitySlot: View {
         project ?? SidebarProject(id: entry.path, repositoryID: entry.path, name: displayName)
     }
 
+    var wash: WorktreeHeaderWash? {
+        WorktreeHeaderWash(identity: drawingIdentity, project: resolvedProject,
+                           iconData: isMainCheckout ? projectIconData : drawingData,
+                           background: theme.sidebarBackground, isDark: theme.isDark)
+    }
+
     private var drawingIdentity: WorktreeIconIdentity {
         identity ?? .resolve(isMainCheckout: isMainCheckout, emoji: entry.emoji, drawingRevision: entry.drawing?.revision,
                  emojiChosenByUser: entry.emojiChosenByUser)
