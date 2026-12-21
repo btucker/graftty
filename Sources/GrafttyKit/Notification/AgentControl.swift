@@ -976,6 +976,14 @@ public enum AgentControl {
             platform.state.repos[index.repo].worktrees[index.worktree].agents[agentIndex] = previous
             throw error
         }
+        if let transition = AgentLifecycleTransition.classify(previous: previous, current: agent) {
+            try? platform.teamEventDispatcher.dispatchAgentLifecycle(
+                worktreePath: path,
+                agent: agent,
+                transition: transition,
+                repos: platform.state.repos
+            )
+        }
     }
 
     /// The saved completion is the outbox. Inbox delivery never clears cleanup state.

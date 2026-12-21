@@ -440,7 +440,8 @@ struct ClaudePeerDeliveryServiceTests {
                 client: client,
                 eventLog: TeamEventLog(rootDirectory: root),
                 replyBridge: replyBridge,
-                wakeBeforeDelivery: wakeBeforeDelivery
+                wakeBeforeDelivery: wakeBeforeDelivery,
+                systemEventCoalesceDelay: .zero
             )
         }
 

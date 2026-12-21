@@ -379,8 +379,16 @@ extension GrafttyApp {
             case let .setWorktreeQueue(repositoryID, worktreeID, entryID, action):
                 return await MainActor.run {
                     do {
+                        let previousQueue = appStateBinding.wrappedValue.worktree(forPath: worktreeID)?.queue
                         try appStateBinding.wrappedValue.applyMenuAction(action, path: worktreeID, repository: repositoryID, entryID: entryID)
                         GrafttyApp.persistAppState(appStateBinding.wrappedValue)
+                        try? services.teamEventDispatcher.dispatchWorktreeQueueTransition(
+                            worktreePath: worktreeID,
+                            before: previousQueue,
+                            after: appStateBinding.wrappedValue.worktree(forPath: worktreeID)?.queue,
+                            action: action,
+                            repos: appStateBinding.wrappedValue.repos
+                        )
                         return .ok
                     } catch {
                         return .error(code: "invalid-queue", message: error.localizedDescription, forceAllowed: false, shortStatus: nil)

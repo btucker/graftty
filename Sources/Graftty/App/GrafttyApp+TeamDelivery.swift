@@ -30,7 +30,8 @@ extension GrafttyApp {
 
             var seenWorktrees: Set<String> = []
             var recipientWorktrees: [String] = []
-            for message in messages[previousCount..<currentCount] where seenWorktrees.insert(message.to.worktree).inserted {
+            for message in messages[previousCount..<currentCount]
+                where !message.isQuiet && seenWorktrees.insert(message.to.worktree).inserted {
                 recipientWorktrees.append(message.to.worktree)
             }
             return recipientWorktrees
@@ -109,9 +110,10 @@ extension GrafttyApp {
                 worktree: record.worktree
             )
             // Do not gate on the oldest row's runtime: each delivery service
-            // scans the pending set for rows it can consume.
+            // scans the pending set for rows it can consume. Ignore quiet-only
+            // pending rows so presence retries never wake sleeping worktrees.
             guard seen.insert(key).inserted,
-                  !Self.pendingUnreadMessages(inbox: inbox, key: key).isEmpty else {
+                  Self.pendingUnreadMessages(inbox: inbox, key: key).contains(where: { !$0.isQuiet }) else {
                 continue
             }
             keys.append(key)

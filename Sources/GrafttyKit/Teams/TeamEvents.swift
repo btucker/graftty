@@ -46,13 +46,17 @@ public enum TeamChannelEvents {
 
     /// Wire-format event-type strings used in inbox `kind` fields and as
     /// `ChannelServerMessage.event(type:)` discriminators for the routable
-    /// PR/CI/merge events. Constants rather than an enum so the codebase
+    /// team events. Constants rather than an enum so the codebase
     /// can round-trip unknown types (e.g., a future event added by a
     /// downstream tool).
     public enum WireType {
-        public static let prStateChanged       = "pr_state_changed"
-        public static let ciConclusionChanged  = "ci_conclusion_changed"
-        public static let mergeStateChanged    = "merge_state_changed"
+        public static let prStateChanged         = "pr_state_changed"
+        public static let ciConclusionChanged    = "ci_conclusion_changed"
+        public static let mergeStateChanged      = "merge_state_changed"
+        public static let autoTrackFailed        = "auto_track_failed"
+        public static let worktreeAskPending     = "worktree_ask_pending"
+        public static let worktreeBlockerChanged = "worktree_blocker_changed"
+        public static let agentLifecycle         = "agent_lifecycle"
     }
 
     // MARK: - team_message (TEAM-5.1)
@@ -160,5 +164,130 @@ public enum TeamChannelEvents {
             \(handoff.detail)
             """
         )
+    }
+
+    // MARK: - Opt-in lifecycle events (TEAM-1.15)
+
+    public static func autoTrackFailed(_ handoff: GitAutoTracking.Handoff) -> ChannelServerMessage {
+        let mode = handoff.isMerge ? "merge" : "pull"
+        var attrs: [String: String] = [
+            "worktree": handoff.path,
+            "branch": handoff.branch,
+            "mode": mode,
+            "detail": handoff.detail,
+        ]
+        if let commit = handoff.stashCommit { attrs["stash"] = commit }
+        return .event(
+            type: WireType.autoTrackFailed,
+            attrs: attrs,
+            body: RoutableEvent.autoTrackFailed.defaultBody(attrs: attrs)
+        )
+    }
+
+    public static func worktreeAskPending(
+        worktree: String,
+        worktreeName: String,
+        branch: String,
+        agent: String,
+        question: String,
+        elapsedSeconds: Int
+    ) -> ChannelServerMessage {
+        let attrs: [String: String] = [
+            "worktree": worktree,
+            "worktree_name": worktreeName,
+            "branch": branch,
+            "agent": agent,
+            "question": question,
+            "elapsed_seconds": String(elapsedSeconds),
+        ]
+        return .event(
+            type: WireType.worktreeAskPending,
+            attrs: attrs,
+            body: RoutableEvent.worktreeAskPending.defaultBody(attrs: attrs)
+        )
+    }
+
+    public static func worktreeBlockerChanged(
+        worktree: String,
+        worktreeName: String,
+        branch: String,
+        transition: WorktreeBlockerTransition,
+        blockerID: UUID?,
+        reason: String?,
+        detail: String? = nil
+    ) -> ChannelServerMessage {
+        var attrs: [String: String] = [
+            "worktree": worktree,
+            "worktree_name": worktreeName,
+            "branch": branch,
+            "transition": transition.rawValue,
+        ]
+        if let blockerID { attrs["blocker_id"] = blockerID.uuidString }
+        if let reason, !reason.isEmpty { attrs["reason"] = reason }
+        if let detail, !detail.isEmpty { attrs["detail"] = detail }
+        return .event(
+            type: WireType.worktreeBlockerChanged,
+            attrs: attrs,
+            body: RoutableEvent.worktreeBlockerChanged.defaultBody(attrs: attrs)
+        )
+    }
+
+    public static func agentLifecycle(
+        worktree: String,
+        worktreeName: String,
+        branch: String,
+        agentID: String,
+        agentName: String,
+        provider: TeamHookRuntime,
+        transition: AgentLifecycleTransition,
+        detail: String? = nil
+    ) -> ChannelServerMessage {
+        var attrs: [String: String] = [
+            "worktree": worktree,
+            "worktree_name": worktreeName,
+            "branch": branch,
+            "agent_id": agentID,
+            "agent_name": agentName,
+            "agent_provider": provider.rawValue,
+            "status": transition.rawValue,
+        ]
+        if let detail, !detail.isEmpty { attrs["detail"] = detail }
+        return .event(
+            type: WireType.agentLifecycle,
+            attrs: attrs,
+            body: RoutableEvent.agentLifecycle.defaultBody(attrs: attrs)
+        )
+    }
+}
+
+public enum WorktreeBlockerTransition: String, Codable, Sendable, Equatable {
+    case blocked
+    case unblocked
+    case checkFailed = "check_failed"
+}
+
+public enum AgentLifecycleTransition: String, Codable, Sendable, Equatable {
+    case completed
+    case exited
+    case failed
+    case closed
+
+    /// Maps a persisted `ManagedAgent` status change to a routable lifecycle
+    /// transition, ignoring routine `starting`/`running`/`waiting`/`closing`
+    /// updates and `closeFailed` reversions back from `.closing`.
+    public static func classify(previous: ManagedAgent, current: ManagedAgent) -> AgentLifecycleTransition? {
+        guard previous.status != current.status else { return nil }
+        switch current.status {
+        case .awaitingCleanup:
+            return previous.status == .closing ? nil : .completed
+        case .interrupted:
+            return previous.status == .closing ? nil : .exited
+        case .failed:
+            return previous.status == .closing ? nil : .failed
+        case .closed:
+            return .closed
+        case .starting, .running, .waiting, .closing:
+            return nil
+        }
     }
 }

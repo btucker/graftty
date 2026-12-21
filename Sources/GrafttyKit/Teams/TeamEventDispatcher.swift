@@ -125,20 +125,39 @@ public final class TeamEventDispatcher {
         subjectWorktreePath: String,
         repos: [RepoEntry]
     ) throws {
+        try dispatchRoutableEvent(
+            event,
+            subjectWorktreePath: subjectWorktreePath,
+            repos: repos,
+            excludingWorktreePath: nil
+        )
+    }
+
+    private func dispatchRoutableEvent(
+        _ event: ChannelServerMessage,
+        subjectWorktreePath: String,
+        repos: [RepoEntry],
+        excludingWorktreePath: String?
+    ) throws {
         guard case let .event(type, attrs, _) = event else { return }
         guard let routable = RoutableEvent(channelEventType: type, attrs: attrs) else { return }
         guard let repo = repos.first(where: { repo in
             repo.worktrees.contains(where: { $0.path == subjectWorktreePath })
         }) else { return }
 
-        let recipients = TeamEventRouter.recipients(
+        let prefs = preferencesProvider()
+        var recipients = TeamEventRouter.recipients(
             event: routable,
             subjectWorktreePath: subjectWorktreePath,
             repos: repos,
-            preferences: preferencesProvider()
+            preferences: prefs
         )
+        if let excludingWorktreePath {
+            recipients.removeAll { $0 == excludingWorktreePath }
+        }
         guard !recipients.isEmpty else { return }
 
+        let deliveryMode = routable.deliveryMode(in: prefs)
         for recipientPath in recipients {
             let rendered = renderBody(
                 event: event,
@@ -161,7 +180,8 @@ public final class TeamEventDispatcher {
                 kind: type,
                 body: rendered.body,
                 agentPrompt: rendered.agentPrompt,
-                source: attrs["provider"]
+                source: attrs["provider"],
+                deliveryMode: deliveryMode
             )
         }
     }
@@ -271,10 +291,12 @@ public final class TeamEventDispatcher {
         )
     }
 
-    // MARK: - Auto-track handoff (GIT-6.11, GIT-6.15)
+    // MARK: - Auto-track handoff (GIT-6.11, GIT-6.15) & opt-in auto_track_failed (TEAM-1.15)
 
-    /// Writes one `auto_track_handoff` row addressed to the affected worktree,
-    /// which need not belong to a team.
+    /// Writes one `auto_track_handoff` row addressed directly to the affected
+    /// worktree (which need not belong to a team), then fans opt-in
+    /// `auto_track_failed` rows to any other configured recipients excluding
+    /// `handoff.path`.
     @discardableResult
     public func dispatchAutoTrackHandoff(
         _ handoff: GitAutoTracking.Handoff,
@@ -285,7 +307,7 @@ public final class TeamEventDispatcher {
         let event = TeamChannelEvents.autoTrackHandoff(handoff)
         guard case let .event(type, _, _) = event else { return nil }
         let rendered = renderBody(event: event, recipientWorktreePath: target.path, subjectWorktreePath: target.path, repos: repos)
-        return try inbox.appendMessage(
+        let direct = try inbox.appendMessage(
             teamID: TeamLookup.id(forRepoPath: repo.path),
             teamName: repo.displayName,
             repoPath: repo.path,
@@ -300,6 +322,132 @@ public final class TeamEventDispatcher {
             body: rendered.body,
             agentPrompt: rendered.agentPrompt
         )
+        try dispatchRoutableEvent(
+            TeamChannelEvents.autoTrackFailed(handoff),
+            subjectWorktreePath: handoff.path,
+            repos: repos,
+            excludingWorktreePath: handoff.path
+        )
+        return direct
+    }
+
+    // MARK: - Opt-in lifecycle dispatchers (TEAM-1.15)
+
+    public func dispatchWorktreeBlockerChanged(
+        worktreePath: String,
+        transition: WorktreeBlockerTransition,
+        blockerID: UUID?,
+        reason: String?,
+        detail: String? = nil,
+        repos: [RepoEntry]
+    ) throws {
+        guard let worktree = repos.lazy.flatMap(\.worktrees).first(where: { $0.path == worktreePath }) else { return }
+        let name = WorktreeNameSanitizer.sanitize(worktree.branch)
+        let event = TeamChannelEvents.worktreeBlockerChanged(
+            worktree: worktreePath,
+            worktreeName: name,
+            branch: worktree.branch,
+            transition: transition,
+            blockerID: blockerID,
+            reason: reason,
+            detail: detail
+        )
+        try dispatchRoutableEvent(event, subjectWorktreePath: worktreePath, repos: repos)
+    }
+
+    public func dispatchWorktreeQueueTransition(
+        worktreePath: String,
+        before: WorktreeQueue?,
+        after: WorktreeQueue?,
+        action: WorktreeQueueAction,
+        repos: [RepoEntry]
+    ) throws {
+        switch action {
+        case .block:
+            guard let blocker = after?.blocker else { return }
+            try dispatchWorktreeBlockerChanged(
+                worktreePath: worktreePath,
+                transition: .blocked,
+                blockerID: blocker.id,
+                reason: blocker.reason,
+                repos: repos
+            )
+        case .unblock(_, let explanation):
+            guard let blocker = before?.blocker, after?.blocker == nil else { return }
+            try dispatchWorktreeBlockerChanged(
+                worktreePath: worktreePath,
+                transition: .unblocked,
+                blockerID: blocker.id,
+                reason: blocker.reason,
+                detail: explanation,
+                repos: repos
+            )
+        case .checked(_, let result, let failed):
+            guard failed, let blocker = after?.blocker ?? before?.blocker else { return }
+            try dispatchWorktreeBlockerChanged(
+                worktreePath: worktreePath,
+                transition: .checkFailed,
+                blockerID: blocker.id,
+                reason: blocker.reason,
+                detail: result,
+                repos: repos
+            )
+        case .archive:
+            guard let blocker = before?.blocker, after == .archived else { return }
+            try dispatchWorktreeBlockerChanged(
+                worktreePath: worktreePath,
+                transition: .unblocked,
+                blockerID: blocker.id,
+                reason: blocker.reason,
+                detail: "Worktree archived",
+                repos: repos
+            )
+        case .restore:
+            return
+        }
+    }
+
+    public func dispatchWorktreeAskPending(
+        _ pending: WorktreeAskPendingTracker.PendingAskEvent,
+        repos: [RepoEntry]
+    ) throws {
+        let name = WorktreeNameSanitizer.sanitize(pending.branch)
+        let event = TeamChannelEvents.worktreeAskPending(
+            worktree: pending.worktreePath,
+            worktreeName: name,
+            branch: pending.branch,
+            agent: pending.agentName,
+            question: pending.question,
+            elapsedSeconds: pending.elapsedSeconds
+        )
+        try dispatchRoutableEvent(event, subjectWorktreePath: pending.worktreePath, repos: repos)
+    }
+
+    public func dispatchAgentLifecycle(
+        worktreePath: String,
+        agent: ManagedAgent,
+        transition: AgentLifecycleTransition,
+        repos: [RepoEntry]
+    ) throws {
+        guard let worktree = repos.lazy.flatMap(\.worktrees).first(where: { $0.path == worktreePath }) else { return }
+        let name = WorktreeNameSanitizer.sanitize(worktree.branch)
+        let detail: String? = switch transition {
+        case .completed:
+            agent.completion.map { AgentTextPreview.prefix($0.result, bytes: 256) }
+        case .exited, .failed, .closed:
+            agent.failure ?? agent.completion.map { AgentTextPreview.prefix($0.result, bytes: 256) }
+        }
+        let event = TeamChannelEvents.agentLifecycle(
+            worktree: worktreePath,
+            worktreeName: name,
+            branch: worktree.branch,
+            agentID: agent.id,
+            agentName: agent.name,
+            provider: agent.provider,
+            transition: transition,
+            detail: detail
+        )
+        try dispatchRoutableEvent(event, subjectWorktreePath: worktreePath, repos: repos)
     }
 
     // MARK: - Body rendering

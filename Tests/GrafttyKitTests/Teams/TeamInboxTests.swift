@@ -464,5 +464,91 @@ struct TeamInboxMessageAgentPromptCodableTests {
         let decoded = try decoder.decode(TeamInboxMessage.self, from: Data(legacy.utf8))
         #expect(decoded.agentPrompt == nil)
         #expect(decoded.body == "legacy")
+        #expect(decoded.deliveryMode == nil)
+        #expect(decoded.effectiveDeliveryMode == .wake)
+        #expect(!decoded.isQuiet)
+    }
+
+    @Test("Delivery mode omits delivery_mode when wake and persists quiet when quiet.")
+    func deliveryModeWireCompatibility() throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+
+        let wakeMsg = TeamInboxMessage(
+            id: "w1",
+            batchID: nil,
+            createdAt: Date(timeIntervalSince1970: 1_800),
+            team: "team",
+            repoPath: "/repo",
+            from: .system(repoPath: "/repo"),
+            to: TeamInboxEndpoint(member: "main", worktree: "/repo", runtime: nil),
+            priority: .normal,
+            kind: "pr_merged",
+            body: "merged",
+            deliveryMode: .wake
+        )
+        let wakeJSON = try #require(String(data: try encoder.encode(wakeMsg), encoding: .utf8))
+        #expect(!wakeJSON.contains("delivery_mode"))
+        #expect(!wakeMsg.isQuiet)
+        #expect(try decoder.decode(TeamInboxMessage.self, from: Data(wakeJSON.utf8)) == wakeMsg)
+
+        let quietMsg = TeamInboxMessage(
+            id: "q1",
+            batchID: nil,
+            createdAt: Date(timeIntervalSince1970: 1_800),
+            team: "team",
+            repoPath: "/repo",
+            from: .system(repoPath: "/repo"),
+            to: TeamInboxEndpoint(member: "main", worktree: "/repo", runtime: nil),
+            priority: .normal,
+            kind: TeamChannelEvents.WireType.agentLifecycle,
+            body: "done",
+            deliveryMode: .quiet
+        )
+        let quietJSON = try #require(String(data: try encoder.encode(quietMsg), encoding: .utf8))
+        #expect(quietJSON.contains("\"delivery_mode\":\"quiet\""))
+        #expect(quietMsg.isQuiet)
+        #expect(try decoder.decode(TeamInboxMessage.self, from: Data(quietJSON.utf8)) == quietMsg)
+    }
+
+    @Test("Claiming quiet rows keeps earlier unconsumed wake rows in pendingBeforeWatermarkIDs.")
+    func claimQuietRowsPreservesEarlierWakeRows() throws {
+        let inbox = TeamInbox(
+            rootDirectory: try makeTempDir(),
+            idGenerator: IncrementingIDGenerator(prefix: "m").next
+        )
+        defer { try? FileManager.default.removeItem(at: inbox.rootDirectory) }
+        let recipient = TeamInboxEndpoint(member: "main", worktree: "/repo", runtime: nil)
+        let wake = try inbox.appendMessage(
+            teamID: "/repo",
+            teamName: "repo",
+            repoPath: "/repo",
+            from: TeamInboxEndpoint(member: "alice", worktree: "/repo/.worktrees/alice", runtime: nil),
+            to: recipient,
+            priority: .normal,
+            body: "earlier wake"
+        )
+        let quiet = try inbox.appendMessage(
+            teamID: "/repo",
+            teamName: "repo",
+            repoPath: "/repo",
+            from: .system(repoPath: "/repo"),
+            to: recipient,
+            priority: .normal,
+            kind: TeamChannelEvents.WireType.worktreeBlockerChanged,
+            body: "later quiet",
+            deliveryMode: .quiet
+        )
+
+        let claimed = try inbox.claimPendingMessages(teamID: "/repo", worktree: "/repo") { pending in
+            pending.filter(\.isQuiet)
+        }
+        #expect(claimed.map(\.id) == [quiet.id])
+        let watermark = try #require(try inbox.worktreeWatermark(teamID: "/repo", worktree: "/repo"))
+        #expect(watermark.lastDeliveredToAnySessionID == quiet.id)
+        #expect(watermark.pendingBeforeWatermarkIDs == [wake.id])
+        #expect(try inbox.worktreePendingMessages(teamID: "/repo", recipientWorktree: "/repo").map(\.id) == [wake.id])
     }
 }

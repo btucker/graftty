@@ -140,6 +140,167 @@ struct TeamDeliveryPipelineTests {
         #expect(event.detail["error"]?.contains("not-in-inbox") == true)
     }
 
+    @Test("""
+    @spec TEAM-11.15: When a worktree's pending inbox rows are all marked quiet, the application shall leave them queued without waking the worktree or contacting native delivery transports; when a wake row or a user prompt turn delivers, the application shall include deliverable quiet rows in chronological order and acknowledge them without dropping earlier unconsumed wake rows.
+    """)
+    func quietOnlySkipsWakeAndPiggybacksOnWakeDelivery() async throws {
+        let wakes = MutableBox<[String]>([])
+        let fixture = try Fixture(
+            wake: { path in
+                wakes.value.append(path)
+                return true
+            },
+            systemEventCoalesceDelay: .zero
+        )
+        let quiet1 = try fixture.append(body: "quiet-1", fromSystem: true, deliveryMode: .quiet)
+        let quiet2 = try fixture.append(body: "quiet-2", fromSystem: true, deliveryMode: .quiet)
+
+        // Quiet-only pending rows must not wake the worktree or call the transport.
+        await fixture.pipeline.onMessageArrival(team: fixture.teamID, worktree: fixture.worktree)
+        #expect(wakes.value.isEmpty)
+        #expect(await fixture.transport.calls.isEmpty)
+        #expect(try fixture.watermark() == nil)
+        #expect(try fixture.events().isEmpty)
+
+        // A wake row for ANOTHER runtime must not wake Claude for Claude's quiet rows.
+        _ = try fixture.append(body: "codex-wake", runtime: "codex", deliveryMode: .wake)
+        await fixture.pipeline.onMessageArrival(team: fixture.teamID, worktree: fixture.worktree)
+        #expect(await fixture.transport.calls.isEmpty)
+
+        // Once a wake row deliverable to Claude arrives, quiet rows piggyback in chronological order.
+        let wake = try fixture.append(body: "peer-wake", deliveryMode: .wake)
+        await fixture.pipeline.onMessageArrival(team: fixture.teamID, worktree: fixture.worktree)
+
+        let calls = await fixture.transport.calls
+        #expect(calls.count == 1)
+        #expect(calls[0].pendingIDs == [quiet1.id, quiet2.id, wake.id])
+        #expect(try fixture.watermark()?.lastDeliveredToAnySessionID == wake.id)
+    }
+
+    @Test("""
+    @spec TEAM-11.16: When only normal-priority automated system wake rows are pending for a worktree, the application shall coalesce delivery across a fixed system-event coalesce window before invoking the native transport, and shall cancel the wait immediately if a peer-authored or urgent wake row arrives.
+    """, .timeLimit(.minutes(1)))
+    func normalSystemWakeRowsCoalesceAndCancelImmediatelyOnPeerOrUrgent() async throws {
+        // 1. Multiple normal system wake rows arriving within the fixed window collapse into one delivery.
+        let coalesceFixture = try Fixture(systemEventCoalesceDelay: .milliseconds(150))
+        let sys1 = try coalesceFixture.append(body: "sys-1", fromSystem: true)
+        let firstArrival = Task {
+            await coalesceFixture.pipeline.onMessageArrival(
+                team: coalesceFixture.teamID,
+                worktree: coalesceFixture.worktree
+            )
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(await coalesceFixture.transport.calls.isEmpty)
+        let sys2 = try coalesceFixture.append(body: "sys-2", fromSystem: true)
+        await coalesceFixture.pipeline.onMessageArrival(
+            team: coalesceFixture.teamID,
+            worktree: coalesceFixture.worktree
+        )
+        await firstArrival.value
+
+        let coalescedCalls = await coalesceFixture.transport.calls
+        #expect(coalescedCalls.count == 1)
+        #expect(coalescedCalls[0].pendingIDs == [sys1.id, sys2.id])
+
+        // 2. Peer-authored wake row cancels a long coalesce window immediately.
+        let peerCancelFixture = try Fixture(systemEventCoalesceDelay: .seconds(10))
+        let sysPending = try peerCancelFixture.append(body: "sys-pending", fromSystem: true)
+        let start = ContinuousClock.now
+        let waitTask = Task {
+            await peerCancelFixture.pipeline.onMessageArrival(
+                team: peerCancelFixture.teamID,
+                worktree: peerCancelFixture.worktree
+            )
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(await peerCancelFixture.transport.calls.isEmpty)
+        let peer = try peerCancelFixture.append(body: "peer-now", fromSystem: false)
+        await peerCancelFixture.pipeline.onMessageArrival(
+            team: peerCancelFixture.teamID,
+            worktree: peerCancelFixture.worktree
+        )
+        await waitTask.value
+        let elapsedPeer = ContinuousClock.now - start
+        #expect(elapsedPeer < .seconds(2))
+        let peerCalls = await peerCancelFixture.transport.calls
+        #expect(peerCalls.count == 1)
+        #expect(peerCalls[0].pendingIDs == [sysPending.id, peer.id])
+
+        // 3. Urgent system wake row also cancels a long coalesce window immediately.
+        let urgentCancelFixture = try Fixture(systemEventCoalesceDelay: .seconds(10))
+        let sysNormal = try urgentCancelFixture.append(body: "sys-normal", fromSystem: true)
+        let urgentStart = ContinuousClock.now
+        let urgentWaitTask = Task {
+            await urgentCancelFixture.pipeline.onMessageArrival(
+                team: urgentCancelFixture.teamID,
+                worktree: urgentCancelFixture.worktree
+            )
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        let sysUrgent = try urgentCancelFixture.append(body: "sys-urgent", priority: .urgent, fromSystem: true)
+        await urgentCancelFixture.pipeline.onMessageArrival(
+            team: urgentCancelFixture.teamID,
+            worktree: urgentCancelFixture.worktree
+        )
+        await urgentWaitTask.value
+        #expect(ContinuousClock.now - urgentStart < .seconds(2))
+        let urgentCalls = await urgentCancelFixture.transport.calls
+        #expect(urgentCalls.count == 1)
+        #expect(urgentCalls[0].pendingIDs == [sysNormal.id, sysUrgent.id])
+    }
+
+    @Test("External task cancellation during coalesce wait returns without contacting the transport.", .timeLimit(.minutes(1)))
+    func externalCancellationDuringCoalesceSkipsTransport() async throws {
+        let fixture = try Fixture(systemEventCoalesceDelay: .seconds(10))
+        _ = try fixture.append(body: "sys-1", fromSystem: true)
+        let start = ContinuousClock.now
+        let delivery = Task {
+            await fixture.pipeline.onMessageArrival(team: fixture.teamID, worktree: fixture.worktree)
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        delivery.cancel()
+        await delivery.value
+
+        #expect(ContinuousClock.now - start < .seconds(2))
+        #expect(await fixture.transport.calls.isEmpty)
+        #expect(try fixture.watermark() == nil)
+    }
+
+    @Test("A peer wake row for a second reachable same-runtime agent bypasses the coalesce window for an earlier system row.", .timeLimit(.minutes(1)))
+    func multiAgentSameRuntimePeerWakeBypassesCoalesce() async throws {
+        let secondAgentID = TeamAgentIdentity(runtime: .claude, nativeSessionID: "session-2").rawValue
+        let secondRecord = TeamPresenceRecord(
+            teamID: "/repo",
+            worktree: "/repo/feature",
+            runtime: .claude,
+            paneSessionName: "graftty-second",
+            pid: 102,
+            processStartTimeMicroseconds: 1_002,
+            registeredAt: Date(timeIntervalSince1970: 20),
+            runtimeSessionID: "session-2",
+            agentID: secondAgentID
+        )
+        let fixture = try Fixture(
+            extraRecords: [secondRecord],
+            systemEventCoalesceDelay: .seconds(10)
+        )
+        let sysForA = try fixture.append(body: "sys-for-a", exactAgent: true, fromSystem: true)
+        let peerForB = try fixture.append(body: "peer-for-b", explicitAgentID: secondAgentID, fromSystem: false)
+
+        let start = ContinuousClock.now
+        await fixture.pipeline.onMessageArrival(team: fixture.teamID, worktree: fixture.worktree)
+
+        #expect(ContinuousClock.now - start < .seconds(2))
+        let calls = await fixture.transport.calls
+        #expect(calls.count == 2)
+        #expect(calls[0].agentID == fixture.agentID)
+        #expect(calls[0].pendingIDs == [sysForA.id])
+        #expect(calls[1].agentID == secondAgentID)
+        #expect(calls[1].pendingIDs == [peerForB.id])
+        #expect(try fixture.watermark()?.lastDeliveredToAnySessionID == peerForB.id)
+    }
+
     private struct Fixture {
         let teamID = "/repo"
         let worktree = "/repo/feature"
@@ -153,7 +314,9 @@ struct TeamDeliveryPipelineTests {
             blockedCalls: Int = 0,
             reachable: Bool = true,
             mayServe: Bool = true,
+            extraRecords: [TeamPresenceRecord] = [],
             wake: @escaping @Sendable (String) -> Bool = { _ in true },
+            systemEventCoalesceDelay: Duration = .zero,
             behavior: @escaping @Sendable ([TeamInboxMessage]) -> TeamDeliveryOutcome = { pending in
                 .acknowledged(pending.map(\.id), TeamDeliveryLogEntry(outcome: "sent"))
             }
@@ -175,9 +338,10 @@ struct TeamDeliveryPipelineTests {
                 runtimeSessionID: "session-1",
                 agentID: agentID
             )
+            let allRecords = [record] + extraRecords
             pipeline = TeamDeliveryPipeline(
                 inbox: inbox,
-                presenceRecords: { [record] },
+                presenceRecords: { allRecords },
                 isReachable: { _ in reachable },
                 wakeBeforeDelivery: wake,
                 logger: TeamDeliveryEventLogger(
@@ -185,24 +349,36 @@ struct TeamDeliveryPipelineTests {
                     kind: .nativePeerDeliveryAttempt,
                     runtime: .claude
                 ),
-                transport: transport
+                transport: transport,
+                systemEventCoalesceDelay: systemEventCoalesceDelay
             )
         }
 
-        func append(body: String, runtime: String? = nil, exactAgent: Bool = false) throws -> TeamInboxMessage {
+        func append(
+            body: String,
+            runtime: String? = nil,
+            exactAgent: Bool = false,
+            explicitAgentID: String? = nil,
+            priority: TeamInboxPriority = .normal,
+            fromSystem: Bool = false,
+            deliveryMode: TeamInboxDeliveryMode? = nil
+        ) throws -> TeamInboxMessage {
             try inbox.appendMessage(
                 teamID: teamID,
                 teamName: "repo",
                 repoPath: teamID,
-                from: TeamInboxEndpoint(member: "main", worktree: teamID, runtime: nil),
+                from: fromSystem
+                    ? .system(repoPath: teamID)
+                    : TeamInboxEndpoint(member: "main", worktree: teamID, runtime: nil),
                 to: TeamInboxEndpoint(
                     member: "feature",
                     worktree: worktree,
                     runtime: runtime,
-                    agentID: exactAgent ? agentID : nil
+                    agentID: explicitAgentID ?? (exactAgent ? agentID : nil)
                 ),
-                priority: .normal,
-                body: body
+                priority: priority,
+                body: body,
+                deliveryMode: deliveryMode
             )
         }
 

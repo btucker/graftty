@@ -3750,6 +3750,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TEAM-1.13** When the user activates Restore Graftty Default for the per-event prompt editor, the application shall immediately replace the editor text with the built-in prompt and remove the persistent `UserDefaults` key so later built-in updates continue to apply.
 
+**TEAM-1.14** When TeamEventRoutingPreferences initializes with defaults or decodes legacy JSON missing newer keys, the application shall default autoTrackFailed, worktreeAskPending, worktreeBlockerChanged, and agentLifecycle to empty recipients with quiet delivery mode, default PR routing rows to wake delivery mode, and treat explicit default delivery-mode entries as equal to omitted entries.
+
+**TEAM-1.15** When an opt-in worktree lifecycle event (auto_track_failed, worktree_ask_pending, worktree_blocker_changed, or agent_lifecycle) is dispatched, the application shall route it to recipients configured in TeamEventRoutingPreferences using that row's configured delivery mode, while auto-track handoffs continue to write auto_track_handoff directly to the affected worktree and fan auto_track_failed only to other configured recipients.
+
+**TEAM-1.16** When a worktree has an unanswered agent ask that started after the tracker began observing, the application shall emit worktree_ask_pending at most once per occurrence after the debounce window elapses, and shall suppress emission for pre-launch asks or asks answered, dismissed, or resumed before the window expires.
+
+**TEAM-1.17** The Agents Settings routing matrix shall present all eight routable events (four PR/CI/merge events and four opt-in lifecycle events) with recipient toggles and a per-row Delivery mode selector that is disabled whenever a row has no recipients selected.
+
 ### TEAM-2.x — Team Identity & Membership
 
 **TEAM-2.1** The application shall provide team identity and inbox delivery for every tracked repository, including a single worktree that communicates with a remote Mac.
@@ -3927,6 +3935,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TEAM-11.13** When a native transport acknowledges only some of the rows it was offered, the application shall advance shared delivery state for exactly those rows, offer the remainder in a follow-up pass, and keep rows reserved for another runtime as pending gaps.
 
 **TEAM-11.14** If no pending row resolves to a reachable agent of a native transport's runtime, then the application shall leave every row pending without contacting that transport.
+
+**TEAM-11.15** When a worktree's pending inbox rows are all marked quiet, the application shall leave them queued without waking the worktree or contacting native delivery transports; when a wake row or a user prompt turn delivers, the application shall include deliverable quiet rows in chronological order and acknowledge them without dropping earlier unconsumed wake rows.
+
+**TEAM-11.16** When only normal-priority automated system wake rows are pending for a worktree, the application shall coalesce delivery across a fixed system-event coalesce window before invoking the native transport, and shall cancel the wait immediately if a peer-authored or urgent wake row arrives.
 
 ### TEAM-12.x
 

@@ -52,6 +52,8 @@ public extension HeadlessHostRuntime {
                 }
             }
         )
+        let askPendingTracker = WorktreeAskPendingTracker()
+        askPendingTracker.seed(repos: state.repos)
         deliveryTask = Task { [weak self] in
             defer {
                 Task {
@@ -65,6 +67,10 @@ public extension HeadlessHostRuntime {
                 presenceSnapshot.replace(records)
                 let topLevel = records.filter { $0.isSubagent != true }
                 await antigravityAttention.reconcile(records: topLevel)
+                let repos = self.state.repos
+                for due in askPendingTracker.poll(repos: repos) {
+                    try? self.controlPlatform.teamEventDispatcher.dispatchWorktreeAskPending(due, repos: repos)
+                }
                 await WorktreeCheck.deliverDue(on: self.controlPlatform, records: topLevel)
                 let needsSessions = !topLevel.isEmpty || self.hasActiveManagedAgents()
                 let names: Set<String>?

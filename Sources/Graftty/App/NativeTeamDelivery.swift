@@ -135,11 +135,17 @@ final class NativeTeamDelivery {
         services.refreshAntigravityAttention = {
             Task { await reconcileAntigravityAttention() }
         }
+        let askPendingTracker = WorktreeAskPendingTracker()
+        askPendingTracker.seed(repos: binding.wrappedValue.repos)
         let lifecycleTicker = PollingTicker(interval: .seconds(2), criticalBehavior: .reconcile, pauseWhenInactive: { false })
         self.lifecycleTicker = lifecycleTicker
         // Each pass can newly record providers that a host stop ended; restart those conversations.
         let reconcile: @MainActor () async -> Void = {
             await reconcileAntigravityAttention()
+            let repos = binding.wrappedValue.repos
+            for due in askPendingTracker.poll(repos: repos) {
+                try? services.teamEventDispatcher.dispatchWorktreeAskPending(due, repos: repos)
+            }
             await WorktreeCheck.deliverDue(on: lifecycleRouter, records: presenceIndex.allRecords())
             await AgentControl.reconcileOutbox(platform: lifecycleRouter)
             await AgentControl.resumeHostStoppedConversations(platform: lifecycleRouter)

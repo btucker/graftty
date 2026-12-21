@@ -75,14 +75,20 @@ struct TeamDeliveryEventLogger: Sendable {
 }
 
 /// Shared spine of the native team-delivery services: coalesces arrivals
-/// per worktree, selects the agent of the transport's runtime that owns the
-/// earliest resolvable pending row, offers it every row it may consume, and
-/// acknowledges only what the transport reports consumed.
+/// per worktree, skips waking on quiet-only rows, applies a short fixed
+/// coalesce window to normal automated system wake rows (cancelled
+/// immediately on peer or urgent arrival), selects the agent of the
+/// transport's runtime that owns the earliest resolvable wake row, offers
+/// it every row it may consume (piggybacking deliverable quiet rows in
+/// chronological order), and acknowledges only what the transport reports
+/// consumed.
 actor TeamDeliveryPipeline<Transport: TeamDeliveryTransport> {
     private struct DeliveryKey: Hashable, Sendable {
         let team: String
         let worktree: String
     }
+
+    static var defaultSystemEventCoalesceDelay: Duration { .seconds(2) }
 
     private let inbox: TeamInbox
     private let presenceRecords: @Sendable () -> [TeamPresenceRecord]
@@ -90,8 +96,10 @@ actor TeamDeliveryPipeline<Transport: TeamDeliveryTransport> {
     private let wakeBeforeDelivery: @Sendable (String) -> Bool
     private let logger: TeamDeliveryEventLogger
     private let transport: Transport
+    private let systemEventCoalesceDelay: Duration
     private var inFlight: Set<DeliveryKey> = []
     private var dirty: Set<DeliveryKey> = []
+    private var coalesceWaiters: [DeliveryKey: Task<Void, Never>] = [:]
 
     init(
         inbox: TeamInbox,
@@ -99,7 +107,8 @@ actor TeamDeliveryPipeline<Transport: TeamDeliveryTransport> {
         isReachable: @escaping @Sendable (TeamPresenceRecord) -> Bool,
         wakeBeforeDelivery: @escaping @Sendable (String) -> Bool,
         logger: TeamDeliveryEventLogger,
-        transport: Transport
+        transport: Transport,
+        systemEventCoalesceDelay: Duration = .seconds(2)
     ) {
         self.inbox = inbox
         self.presenceRecords = presenceRecords
@@ -107,6 +116,7 @@ actor TeamDeliveryPipeline<Transport: TeamDeliveryTransport> {
         self.wakeBeforeDelivery = wakeBeforeDelivery
         self.logger = logger
         self.transport = transport
+        self.systemEventCoalesceDelay = systemEventCoalesceDelay
     }
 
     /// @spec TEAM-11.12
@@ -114,17 +124,33 @@ actor TeamDeliveryPipeline<Transport: TeamDeliveryTransport> {
         let key = DeliveryKey(team: team, worktree: worktree)
         guard inFlight.insert(key).inserted else {
             dirty.insert(key)
+            if let waiter = coalesceWaiters[key],
+               hasImmediateWakePending(team: team, worktree: worktree) {
+                waiter.cancel()
+            }
             return
         }
         defer { inFlight.remove(key) }
+        var allowCoalesce = true
         repeat {
             dirty.remove(key)
-            let advanced = await deliverOnce(team: team, worktree: worktree)
+            let advanced = await deliverOnce(
+                team: team,
+                worktree: worktree,
+                allowCoalesce: allowCoalesce,
+                alreadyWoken: false
+            )
+            allowCoalesce = false
             if !advanced, dirty.remove(key) == nil { break }
         } while true
     }
 
-    private func deliverOnce(team: String, worktree: String) async -> Bool {
+    private func deliverOnce(
+        team: String,
+        worktree: String,
+        allowCoalesce: Bool,
+        alreadyWoken: Bool
+    ) async -> Bool {
         let allUnread: [TeamInboxMessage]
         do {
             allUnread = try inbox.worktreePendingMessages(
@@ -141,16 +167,25 @@ actor TeamDeliveryPipeline<Transport: TeamDeliveryTransport> {
         }
         guard !allUnread.isEmpty else { return false }
 
+        // TEAM-11.15: quiet-only pending rows never wake the worktree or
+        // contact native transports; they ride along on the next wake or turn.
+        let wakeRows = allUnread.filter { !$0.isQuiet }
+        guard !wakeRows.isEmpty else { return false }
+
         let records = worktreeRecords(team: team, worktree: worktree)
         guard transport.mayServe(records) else { return false }
-        guard wakeBeforeDelivery(worktree) else { return false }
+        if !alreadyWoken {
+            guard wakeBeforeDelivery(worktree) else { return false }
+        }
 
         // Every native transport and the hook-side default-agent computation
         // must share one reachability view: if they diverge, an untargeted
         // head row is double-sent or claimed by none and the queue wedges.
+        // Select exclusively from wake rows so a quiet row for this runtime
+        // cannot hijack a wake row targeted to a different runtime.
         let directory = TeamAgentDirectory(records: records, isReachable: isReachable)
         let runtime = transport.runtime
-        let selected = allUnread.lazy.compactMap { message -> TeamAgentDescriptor? in
+        let selected = wakeRows.lazy.compactMap { message -> TeamAgentDescriptor? in
             let targetRuntime = message.to.runtime.flatMap(TeamHookRuntime.init(rawValue:))
             let candidate = try? directory.resolve(
                 worktreePath: worktree,
@@ -175,6 +210,34 @@ actor TeamDeliveryPipeline<Transport: TeamDeliveryTransport> {
             agentID: selected.id.rawValue,
             acceptsUntargeted: defaultAgent?.id == selected.id
         )
+        guard pending.isEmpty || pending.contains(where: { !$0.isQuiet }) else {
+            return false
+        }
+
+        // TEAM-11.16: coalesce rapid normal-priority automated system wake
+        // rows across a fixed window; peer-authored or urgent wake rows
+        // deliverable to any reachable agent of this runtime deliver
+        // immediately (and cancel an active coalesce wait).
+        if allowCoalesce,
+           systemEventCoalesceDelay > .zero,
+           !pending.isEmpty,
+           !containsImmediateWake(
+               in: allUnread,
+               worktree: worktree,
+               directory: directory,
+               defaultAgent: defaultAgent
+           ) {
+            let key = DeliveryKey(team: team, worktree: worktree)
+            await waitForSystemEventCoalesce(key: key)
+            guard !Task.isCancelled else { return false }
+            dirty.remove(key)
+            return await deliverOnce(
+                team: team,
+                worktree: worktree,
+                allowCoalesce: false,
+                alreadyWoken: true
+            )
+        }
 
         switch await transport.deliver(pending, to: selected, team: team, worktree: worktree) {
         case .pending(let entry):
@@ -198,6 +261,69 @@ actor TeamDeliveryPipeline<Transport: TeamDeliveryTransport> {
             }
             logger.log(team: team, worktree: worktree, entry)
             return true
+        }
+    }
+
+    private func waitForSystemEventCoalesce(key: DeliveryKey) async {
+        let delay = systemEventCoalesceDelay
+        guard delay > .zero else { return }
+        let waiter = Task<Void, Never> {
+            _ = try? await Task.sleep(for: delay)
+        }
+        coalesceWaiters[key] = waiter
+        await withTaskCancellationHandler {
+            await waiter.value
+        } onCancel: {
+            waiter.cancel()
+        }
+        if coalesceWaiters[key] == waiter {
+            coalesceWaiters.removeValue(forKey: key)
+        }
+    }
+
+    private func hasImmediateWakePending(team: String, worktree: String) -> Bool {
+        guard let allUnread = try? inbox.worktreePendingMessages(
+            teamID: team,
+            recipientWorktree: worktree
+        ) else {
+            return false
+        }
+        let records = worktreeRecords(team: team, worktree: worktree)
+        let directory = TeamAgentDirectory(records: records, isReachable: isReachable)
+        let defaultAgent = try? directory.resolve(worktreePath: worktree, explicitAgentID: nil)
+        return containsImmediateWake(
+            in: allUnread,
+            worktree: worktree,
+            directory: directory,
+            defaultAgent: defaultAgent
+        )
+    }
+
+    private func containsImmediateWake(
+        in messages: [TeamInboxMessage],
+        worktree: String,
+        directory: TeamAgentDirectory,
+        defaultAgent: TeamAgentDescriptor?
+    ) -> Bool {
+        let runtime = transport.runtime
+        return messages.contains { message in
+            guard !message.isQuiet, !message.from.isSystem || message.priority == .urgent else {
+                return false
+            }
+            let targetRuntime = message.to.runtime.flatMap(TeamHookRuntime.init(rawValue:))
+            guard let candidate = try? directory.resolve(
+                worktreePath: worktree,
+                runtime: targetRuntime,
+                explicitAgentID: message.to.agentID
+            ), candidate.runtime == runtime else {
+                return false
+            }
+            return TeamInbox.isDeliverable(
+                message,
+                toRuntime: runtime.rawValue,
+                agentID: candidate.id.rawValue,
+                acceptsUntargeted: defaultAgent?.id == candidate.id
+            )
         }
     }
 

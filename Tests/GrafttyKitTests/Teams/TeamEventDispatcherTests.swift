@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import GrafttyKit
+import GrafttyProtocol
 import GrafttyTestSupport
 
 @Suite("TeamEventDispatcher")
@@ -356,5 +357,99 @@ struct TeamEventDispatcherTests {
         let messages = try inbox.messages(teamID: TeamLookup.id(forRepoPath: "/repo"))
         #expect(!messages.isEmpty)
         #expect(messages.allSatisfy { $0.source == "github" })
+    }
+
+    @Test("""
+    @spec TEAM-1.15: When an opt-in worktree lifecycle event (auto_track_failed, worktree_ask_pending, worktree_blocker_changed, or agent_lifecycle) is dispatched, the application shall route it to recipients configured in TeamEventRoutingPreferences using that row's configured delivery mode, while auto-track handoffs continue to write auto_track_handoff directly to the affected worktree and fan auto_track_failed only to other configured recipients.
+    """)
+    func optInLifecycleEventsRouteWithDeliveryModeAndPreserveAutoTrackHandoff() throws {
+        let root = try makeTempDir()
+        let repo = TeamTestFixtures.makeRepo(path: "/repo", displayName: "repo", branches: ["main", "alice", "bob"])
+        let inbox = TeamInbox(rootDirectory: root)
+        var prefs = TeamEventRoutingPreferences()
+        prefs.autoTrackFailed = [.root, .worktree, .otherWorktrees]
+        prefs.worktreeAskPending = [.root]
+        prefs.worktreeBlockerChanged = [.root]
+        prefs.agentLifecycle = [.root]
+        prefs.setDeliveryMode(.wake, for: .worktreeBlockerChanged)
+
+        let dispatcher = TeamEventDispatcher(
+            inbox: inbox,
+            preferencesProvider: { prefs },
+            templateProvider: { "" }
+        )
+
+        // 1. Auto-track handoff writes direct wake auto_track_handoff to alice
+        // and fans quiet auto_track_failed to main + bob, excluding alice.
+        let handoff = GitAutoTracking.Handoff(
+            path: "/repo/.worktrees/alice",
+            branch: "alice",
+            stash: nil,
+            detail: "CONFLICT in file.swift",
+            repoPath: "/repo"
+        )
+        let directResult = try dispatcher.dispatchAutoTrackHandoff(handoff, repos: [repo])
+        let direct = try #require(directResult)
+        #expect(direct.kind == TeamChannelEvents.EventType.autoTrackHandoff)
+        #expect(direct.to.worktree == "/repo/.worktrees/alice")
+        #expect(!direct.isQuiet)
+
+        let afterAutoTrack = try inbox.messages(teamID: TeamLookup.id(forRepoPath: "/repo"))
+        let autoTrackFailedRows = afterAutoTrack.filter { $0.kind == TeamChannelEvents.WireType.autoTrackFailed }
+        #expect(Set(autoTrackFailedRows.map(\.to.worktree)) == ["/repo", "/repo/.worktrees/bob"])
+        #expect(autoTrackFailedRows.allSatisfy { $0.isQuiet })
+
+        // 2. Blocker transition routes with configured .wake override.
+        let blocker = WorktreeBlocker(reason: "Waiting on CI", interval: 60, now: Date(timeIntervalSince1970: 100))
+        try dispatcher.dispatchWorktreeQueueTransition(
+            worktreePath: "/repo/.worktrees/alice",
+            before: nil,
+            after: .blocked(blocker),
+            action: .block(reason: "Waiting on CI", interval: 60, checked: nil),
+            repos: [repo]
+        )
+        let blockerRows = try inbox.messages(teamID: TeamLookup.id(forRepoPath: "/repo"))
+            .filter { $0.kind == TeamChannelEvents.WireType.worktreeBlockerChanged }
+        #expect(blockerRows.count == 1)
+        #expect(blockerRows[0].to.worktree == "/repo")
+        #expect(!blockerRows[0].isQuiet)
+        #expect(blockerRows[0].body.contains("blocked"))
+        #expect(blockerRows[0].body.contains("Waiting on CI"))
+
+        // 3. Debounced ask pending routes quietly to root.
+        let askEvent = WorktreeAskPendingTracker.PendingAskEvent(
+            worktreePath: "/repo/.worktrees/alice",
+            repoPath: "/repo",
+            branch: "alice",
+            agentName: "Claude",
+            question: "Deploy now?",
+            occurrence: SidebarAttentionOccurrence(timestamp: Date(timeIntervalSince1970: 200), text: "Claude stopped", source: .agentStop),
+            stoppedAt: Date(timeIntervalSince1970: 200),
+            elapsedSeconds: 300
+        )
+        try dispatcher.dispatchWorktreeAskPending(askEvent, repos: [repo])
+        let askRows = try inbox.messages(teamID: TeamLookup.id(forRepoPath: "/repo"))
+            .filter { $0.kind == TeamChannelEvents.WireType.worktreeAskPending }
+        #expect(askRows.count == 1)
+        #expect(askRows[0].to.worktree == "/repo")
+        #expect(askRows[0].isQuiet)
+        #expect(askRows[0].body.contains("Deploy now?"))
+
+        // 4. Agent lifecycle transition routes quietly to root.
+        var agent = ManagedAgent(name: "Reviewer", provider: .claude, parent: nil, launchOrigin: .cliAgentAdd, isPrimary: false)
+        agent.sessionEnded(reason: "Exited with status 1", failedLaunch: true)
+        try dispatcher.dispatchAgentLifecycle(
+            worktreePath: "/repo/.worktrees/alice",
+            agent: agent,
+            transition: .failed,
+            repos: [repo]
+        )
+        let lifecycleRows = try inbox.messages(teamID: TeamLookup.id(forRepoPath: "/repo"))
+            .filter { $0.kind == TeamChannelEvents.WireType.agentLifecycle }
+        #expect(lifecycleRows.count == 1)
+        #expect(lifecycleRows[0].to.worktree == "/repo")
+        #expect(lifecycleRows[0].isQuiet)
+        #expect(lifecycleRows[0].body.contains("Reviewer"))
+        #expect(lifecycleRows[0].body.contains("failed"))
     }
 }

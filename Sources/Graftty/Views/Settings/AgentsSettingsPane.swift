@@ -221,7 +221,7 @@ struct AgentsSettingsPane: View {
 
             Section {
                 ChannelRoutingMatrixView(prefs: $teamEventRoutingPreferences)
-                Text("Choose which agents receive each automated team event. \"Worktree agent\" is the agent in the event's worktree; \"Other worktree agents\" are agents in every other linked worktree in the same repo.")
+                Text("Choose which agents receive each automated team event and how it is delivered. \"Worktree agent\" is the agent in the event's worktree; \"Other worktree agents\" are agents in every other linked worktree in the same repo. \"Wake\" delivers immediately (coalescing rapid system events); \"Quiet\" queues the event until the next wake or user turn.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -525,6 +525,10 @@ private struct AgentVariablesDocs: View {
                     wireTypeRow(TeamChannelEvents.WireType.prStateChanged, "PR opened/closed/draft/merged.")
                     wireTypeRow(TeamChannelEvents.WireType.ciConclusionChanged, "PR's CI conclusion changed.")
                     wireTypeRow(TeamChannelEvents.WireType.mergeStateChanged, "Branch mergeability vs. default branch changed.")
+                    wireTypeRow(TeamChannelEvents.WireType.autoTrackFailed, "Auto-track pull or merge failed and handed off.")
+                    wireTypeRow(TeamChannelEvents.WireType.worktreeAskPending, "Worktree has an unanswered ask past the debounce window.")
+                    wireTypeRow(TeamChannelEvents.WireType.worktreeBlockerChanged, "Worktree blocker was added, cleared, or failed a check.")
+                    wireTypeRow(TeamChannelEvents.WireType.agentLifecycle, "Managed agent completed, exited, failed, or closed.")
                     wireTypeRow(TeamChannelEvents.EventType.memberJoined, "New worktree joined the team.")
                     wireTypeRow(TeamChannelEvents.EventType.memberLeft, "Worktree left the team.")
                 }

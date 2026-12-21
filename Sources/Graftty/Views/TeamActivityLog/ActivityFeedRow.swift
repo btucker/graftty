@@ -61,6 +61,10 @@ enum ActivityFeedRow: Equatable {
         case TeamChannelEvents.WireType.prStateChanged: return "circle.fill"
         case TeamChannelEvents.WireType.ciConclusionChanged: return "checkmark.seal"
         case TeamChannelEvents.WireType.mergeStateChanged: return "arrow.triangle.merge"
+        case TeamChannelEvents.WireType.autoTrackFailed: return "exclamationmark.triangle"
+        case TeamChannelEvents.WireType.worktreeAskPending: return "questionmark.bubble"
+        case TeamChannelEvents.WireType.worktreeBlockerChanged: return "hand.raised"
+        case TeamChannelEvents.WireType.agentLifecycle: return "cpu"
         default: return "info.circle"
         }
     }
