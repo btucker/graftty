@@ -39,6 +39,9 @@ struct AddWorktreeSheet: View {
     @State private var errorMessage: String?
     @State private var submissionTask: Task<Void, Never>?
     @State private var optionsExpanded: Bool
+    @State private var sheetWindow = WeakWindow()
+    @State private var formHeight: CGFloat = 0
+    @State private var heightLimit: CGFloat?
 
     @FocusState private var worktreeFieldFocused: Bool
     @State private var taskFieldFocused = false
@@ -112,7 +115,7 @@ struct AddWorktreeSheet: View {
         )
     }
 
-    var body: some View {
+    private var form: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Add Worktree to \(hostContext?.projectName ?? repoDisplayName)")
                 .font(.headline)
@@ -279,7 +282,24 @@ struct AddWorktreeSheet: View {
             }
         }
         .padding(20)
+    }
+
+    var body: some View {
+        ScrollView {
+            form
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    formHeight = height
+                    fitSheet()
+                }
+        }
         .frame(width: 460)
+        .frame(maxHeight: heightLimit)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(HostWindowReader { window in
+            sheetWindow.window = window
+            heightLimit = window?.screen.map { $0.visibleFrame.height * 0.9 }
+            fitSheet()
+        })
         .sheet(item: $migration) { WorktreeMigrationSheet(request: $0) }
         .sheet(item: $setupChoice) { choice in
             if let hostID = choice.setupHost, let hostContext {
@@ -320,6 +340,15 @@ struct AddWorktreeSheet: View {
                 worktreeFieldFocused = true
             }
         }
+    }
+
+    // A fitted sheet can keep its opening height after the form changes.
+    // The first measurement and the window attachment can arrive in either order.
+    private func fitSheet() {
+        guard let window = sheetWindow.window, window.sheetParent != nil, formHeight > 0 else { return }
+        let height = min(formHeight, heightLimit ?? formHeight)
+        guard abs(window.contentLayoutRect.height - height) > 0.5 else { return }
+        window.setContentSize(CGSize(width: window.contentLayoutRect.width, height: height))
     }
 
     @ViewBuilder

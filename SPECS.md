@@ -1332,6 +1332,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.54** When the user drags images or files into the Add Worktree prompt on Mac or iPad, the application shall attach their contents to the draft without replacing the prompt text.
 
+**GIT-5.55** When the user expands Worktree options on Mac, the Add Worktree sheet shall grow to keep the prompt and creation controls visible, including when an image is attached.
+
 ### GIT-6.x — Auto-tracking Pinned Agents
 
 **GIT-6.1** When the user enables auto-tracking on a pinned agent or main checkout, the application shall persist the opt-in across relaunches and default older worktrees to disabled.
@@ -7341,6 +7343,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-126.x
 
 **CONTEXT-126** When `graftty context show --worktree` inspects a local or paired remote worktree, the application shall return retained brief, decisions, revisions, milestones, and pending Attention items without modifying delivery state while preserving the fast private file handoff when omitted, and CLI Attention answers shall always record `.agent` provenance rather than human input.
+
+### CONTEXT-127.x
+
+**CONTEXT-127** When the user selects an option in Needs Attention on Mac or mobile, the application shall keep that first selection even if the reply field writes back its unchanged draft as it loses focus.
 
 ## MEM — MEM
 
