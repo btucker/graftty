@@ -76,6 +76,20 @@ struct SavedHostsSection: View {
                 // Two records can share a device ID, so key rows on the full identity.
                 ForEach(model.savedRemoteMacs.map { (RemoteMacIdentity($0), $0) }, id: \.0) { row in
                     hostRow(row.1)
+                    let peer = RemoteMacConnectionSummary.ID(deviceID: row.1.id, fingerprint: row.1.fingerprint)
+                    let permissions = model.compute.permissions
+                    if permissions.enabled(peer) {
+                        LabeledContent {
+                            Button("Revoke") { permissions.revoke(peer) }
+                        } label: {
+                            Text("Compute Expansion · \(row.1.label)")
+                            Text("Automatic when this Mac is busy. Revoking stops new transfers. Work already sent can finish.")
+                        }
+                    } else if permissions.blocked(peer) {
+                        LabeledContent("Compute Expansion · \(row.1.label)") {
+                            Button("Allow Requests") { permissions.forget(peer) }
+                        }
+                    }
                 }
             }
             ForEach(removalErrors.entries) { entry in

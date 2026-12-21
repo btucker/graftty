@@ -82,6 +82,8 @@ struct ControlSocketWireFixtureTests {
             (.agent(.init(action: .list, callerWorktree: "/r")), #"{"request":{"action":"list","callerWorktree":"/r"},"type":"agent"}"#),
             (.mcpBridge(.init(parent: try host(), request: .close(sessionID: operationID))),
              #"{"request":{"parent":{"deviceID":{"value":"worker"},"fingerprint":{"rawBytes":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}},"request":{"close":{"sessionID":"00000000-0000-0000-0000-000000000001"}}},"type":"mcp_bridge"}"#),
+            (.compute(.status(operationID)),
+             #"{"request":{"status":{"_0":"00000000-0000-0000-0000-000000000001"}},"type":"compute"}"#),
             (.listRemoteHosts,
              #"{"type":"list_remote_hosts"}"#),
             (.hostFile(host: try host(), request: .openSource(path: "/tmp/report")),
@@ -214,6 +216,7 @@ struct ControlSocketWireFixtureTests {
             (.worktreeQueue(nil), #"{"type":"worktree_queue"}"#),
             (.worktreeQueue(.archived), #"{"state":{"archived":{}},"type":"worktree_queue"}"#),
             (.mcpConnections([]), #"{"mcpConnections":[],"type":"mcp_connections"}"#),
+            (.compute(.running), #"{"compute":{"running":{}},"type":"compute"}"#),
             (.remoteHosts([]),
              #"{"hosts":[],"type":"remote_hosts"}"#),
             (.hostFile(.bytes(Data([1, 2, 3]))), #"{"hostFile":{"bytes":{"_0":"AQID"}},"type":"host_file"}"#),
@@ -286,13 +289,13 @@ struct ControlSocketWireFixtureTests {
              .worktreeCreateIdempotencyCapability, .remoteWorktreeCapability, .worktreeCreateStatus, .removeWorktree,
              .removeWorktreeGuarded,
              .worktreeRemoveCapability, .worktreePinnedRemovalCapability, .worktreePinCapability, .setWorktreePinned, .worktreeQueue,
-             .worktreeRemoveStatus, .agent, .capabilities, .mcpConnection, .mcpBridge, .hostFile, .remoteSkills, .remotePlacement, .listRemoteHosts,
+             .worktreeRemoveStatus, .agent, .capabilities, .mcpConnection, .mcpBridge, .hostFile, .remoteSkills, .remotePlacement, .compute, .listRemoteHosts,
              .chatPermissionRegister, .chatPermissionPoll, .chatPermissionWithdraw,
              .listWorktrees, .showWorktreeContext, .listAttention, .answerAttention, .dismissAttention: break
         }
         switch response {
         case .linuxSetupIdentity, .ok, .error, .serverBusy, .paneList, .paneShow, .teamList, .teamHookOutput, .worktreeQueue,
-             .agents, .teamInbox, .worktreeCreate, .worktreeCreateRetry, .worktreeRemove, .worktreeRemoveDryRun, .capabilities, .mcpConnections, .mcpProxy, .hostFile, .agentSkills, .placement, .remoteHosts, .chatPermission,
+             .agents, .teamInbox, .worktreeCreate, .worktreeCreateRetry, .worktreeRemove, .worktreeRemoveDryRun, .capabilities, .mcpConnections, .mcpProxy, .hostFile, .agentSkills, .compute, .placement, .remoteHosts, .chatPermission,
              .worktreeList, .worktreeContext, .attentionList: break
         }
     }

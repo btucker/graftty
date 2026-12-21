@@ -8,6 +8,34 @@ import Glibc
 
 /// Sampling runs off the main actor and does not launch subprocesses.
 public actor HostResourceSampler {
+    #if os(macOS)
+    private var previousTicks: [UInt32]?
+
+    private func cpuLoad() -> Double? {
+        var load = host_cpu_load_info()
+        var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: load) / MemoryLayout<integer_t>.size)
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
+        let result = withUnsafeMutablePointer(to: &load) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                host_statistics(host, HOST_CPU_LOAD_INFO, $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        let ticks = [load.cpu_ticks.0, load.cpu_ticks.1, load.cpu_ticks.2, load.cpu_ticks.3]
+        defer { previousTicks = ticks }
+        guard let previousTicks else { return nil }
+        let delta = zip(ticks, previousTicks).map { Double($0 &- $1) }
+        let total = delta.reduce(0, +)
+        return total > 0 ? 1 - delta[Int(CPU_STATE_IDLE)] / total : nil
+    }
+
+    public nonisolated static var memoryPressure: Bool {
+        var level: Int32 = 0
+        var size = MemoryLayout.size(ofValue: level)
+        return sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 && level > 1
+    }
+    #endif
     private var linux = LinuxHostResourceMeasurements()
     private var lastSampleInstant: ContinuousClock.Instant?
     public init() {}
@@ -30,7 +58,8 @@ public actor HostResourceSampler {
         #else
         let operatingSystem = "macos"
         let measurements = LinuxHostResourceMeasurements.Measurements(cpuCount: ProcessInfo.processInfo.activeProcessorCount,
-            cpuUtilization: nil, memoryTotalBytes: Int64(exactly: ProcessInfo.processInfo.physicalMemory), memoryAvailableBytes: nil)
+            cpuUtilization: cpuLoad(), memoryTotalBytes: Int64(exactly: ProcessInfo.processInfo.physicalMemory),
+            memoryAvailableBytes: nil)
         #endif
         #if arch(arm64)
         let architecture = "arm64"

@@ -516,6 +516,40 @@ struct SocketRouterCharacterizationTests {
         #expect(alert.informativeText.contains("For this worktree"))
     }
 
+    @Test("@spec REMOTE-13.98: When Graftty first offers compute for a project and destination, the Mac shall explain automatic reuse, identify the project and computer, and allow deferring the offer.")
+    func computeExpansionPrompt() throws {
+        let prompt = SocketApprovalPrompt.compute(host: "Studio", fingerprint: "ABCD", origin: "example.org/project")
+        let alert = prompt.makeAlert(context: LAContext(), scope: try #require(prompt.scope))
+        #expect(alert.messageText.contains("Studio"))
+        #expect(alert.informativeText.contains("example.org/project"))
+        #expect(alert.informativeText.contains("ABCD"))
+        #expect(!alert.showsSuppressionButton)
+        #expect(alert.buttons.map(\.title) == ["Allow Automatically…", "Not Now"])
+    }
+
+    @Test func computeNeedsLiveCallerAndSustainedPressure() async throws {
+        let fixture = try RequestRouter()
+        let (box, slots, _) = Self.fixture()
+        let listing = try ZmxListFixture()
+        defer { listing.remove() }
+        let session = try #require(box.worktree.paneSessions[slots[0]])
+        try listing.setListing([session: getppid()])
+        fixture.terminalManager.zmxLauncher = listing.launcher
+        let router = fixture.router(for: box)
+        router.confirmSocketAction = { _ in Issue.record("Unexpected compute approval"); return .deny }
+        let offer = NotificationMessage.compute(.run(directory: Self.worktreePath, arguments: ["true"],
+                                                      system: nil, architecture: nil, agentID: nil))
+        guard case .error = await router.handleRequest(offer) else {
+            Issue.record("An unverified process could submit work"); return
+        }
+        let start = try #require(ProcessIdentityReader.startTimeMicroseconds(ofPID: getpid()))
+        await SocketServer.$requestPeer.withValue(.init(pid: getpid(), startTime: start)) {
+            guard case .compute(.unavailable) = await router.handleRequest(offer) else {
+                Issue.record("A healthy Mac accepted a compute offer"); return
+            }
+        }
+    }
+
     @Test func onlyLiveShellAncestryGrantsWorktreeScope() async throws {
         let fixture = try RequestRouter()
         let (box, slots, sessions) = Self.fixture()
