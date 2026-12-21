@@ -88,6 +88,20 @@ struct GrafttyMCPServerTests {
             #expect(annotations["openWorldHint"] as? Bool == expected.openWorld)
         }
 
+        let update = try #require(byName["context_update"]?["inputSchema"] as? [String: Any])
+        let fields = try #require(update["properties"] as? [String: [String: Any]])
+        let attention = try #require(fields["attention"]?["properties"] as? [String: [String: Any]])
+        let options = try #require(attention["options"])
+        #expect(options["type"] as? String == "array")
+        #expect(options["minItems"] as? Int == AttentionRecap.optionCount.lowerBound)
+        #expect(options["maxItems"] as? Int == AttentionRecap.optionCount.upperBound)
+        let item = try #require(options["items"] as? [String: Any])
+        #expect(item["required"] as? [String] == ["label"])
+        let choice = try #require(item["properties"] as? [String: [String: Any]])
+        #expect(choice["label"]?["type"] as? String == "string")
+        #expect(choice["cost"]?["type"] as? String == "string")
+        #expect(choice["suggested"]?["type"] as? String == "boolean")
+
         let removeSchema = try #require(byName["worktree_remove"]?["inputSchema"] as? [String: Any])
         let removeProperties = try #require(removeSchema["properties"] as? [String: Any])
         #expect(Set(removeProperties.keys) == ["target", "dryRun", "ifMerged", "force", "pinned"])
@@ -352,12 +366,15 @@ struct GrafttyMCPServerTests {
         #expect(!Self.isError(corrected))
         let cu = try await Self.callTool(transport: transport, id: 18, name: "context_update", arguments: [
             "now": ["summary": "Wired MCP server", "next": "Verify tests"],
+            "attention": ["kind": "ask", "question": "Run the suite?",
+                          "options": [["label": "Run", "cost": "5 minutes", "suggested": true], ["label": "Skip"]]],
         ])
         #expect(Self.isError(cu) == false)
         let published = await recorder.publishedContexts()
         #expect(published.count == 2)
         #expect(published.first?.recap.emojiAlternatives == ["📊", "🧭", "🏛️"])
         #expect(published.last?.recap.contextUpdate?.now?.summary == "Wired MCP server")
+        #expect(published.last?.recap.options == [.init(label: "Run", cost: "5 minutes", suggested: true), .init(label: "Skip")])
         for record in published {
             #expect(record.worktree == "/repo/.worktrees/feature-a")
             #expect(record.agentID == "codex-a1b2c3d4e5f6")
