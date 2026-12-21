@@ -107,11 +107,15 @@ final class WorktreeManagement: CLIWorktreeCreationPlatform, CLIWorktreeRemovalP
         let source: BranchSelection.ExistingSource?
         if case .useExisting(_, let existing) = branch { source = existing } else { source = nil }
         let operationID = UUID().uuidString
-        let request = CreateWorktreeRequest(callerWorktree: repoPath,
+        var request = CreateWorktreeRequest(callerWorktree: repoPath,
             worktreeName: worktreeName, branchName: branch.branchName, existing: source != nil, base: nil,
             command: nil, agentRuntime: explicit, agentPrompt: agent.initialPrompt,
             operationID: operationID, selectTab: false, existingBranchSource: source)
             .withPrimaryAgent(provider: provider, operationID: operationID)
+        if let selection = AgentLaunchSelection(model: agent.model, effort: nil, role: nil) {
+            do { try request.managedAgent?.apply(selection, stateDirectory: AppState.defaultDirectory) }
+            catch { return .failure(.invalidInput(error.localizedDescription)) }
+        }
         let response = await CLIWorktreeCreationRequestHandler.begin(request,
             creationOrigin: .init(date: Date(), source: .user), automaticWorktreeName: agent.automaticWorktreeName,
             promptImages: agent.promptImages, promptFiles: agent.promptFiles, platform: self)

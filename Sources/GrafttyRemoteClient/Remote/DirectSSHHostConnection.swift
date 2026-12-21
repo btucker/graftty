@@ -283,6 +283,24 @@ public actor DirectSSHHostConnection {
     public func sendWorktreeManagement(
         _ request: WorktreeManagementRequest
     ) async throws -> WorktreeManagementResponse {
+        let response = try await exchangeWorktreeManagement(request)
+        return Self.launchResponse(response, for: request)
+    }
+
+    static func launchResponse(_ response: WorktreeManagementResponse,
+                               for request: WorktreeManagementRequest) -> WorktreeManagementResponse {
+        guard case .error("malformed-request", _, _, _) = response else { return response }
+        switch request {
+        case .addAgent(_, _, .some, _): break
+        case .create(_, _, _, _, _, let agent) where agent.model != nil: break
+        default: return response
+        }
+        return .error(code: "unsupported-model",
+            message: "The host rejected model selection. Update Graftty on the destination and any relay, then retry.",
+            forceAllowed: false, shortStatus: nil)
+    }
+
+    private func exchangeWorktreeManagement(_ request: WorktreeManagementRequest) async throws -> WorktreeManagementResponse {
         let canRetryAfterClose = Self.isIdempotentRead(request)
         if supportsWorktreeManagementV2 != false {
             var client: WorktreeManagementV2ChannelClient?
@@ -309,7 +327,7 @@ public actor DirectSSHHostConnection {
     private static func isIdempotentRead(_ request: WorktreeManagementRequest) -> Bool {
         switch request {
         case .listRepositories, .hostPresentation, .wakeOnLAN, .tailcatEndpoint,
-             .agentCompletions, .worktreeAgentCompletions, .listRemoteMacConnections,
+             .agentModels, .agentCompletions, .worktreeAgentCompletions, .listRemoteMacConnections,
              .projectIcon, .worktreeIcon, .worktreeDetail, .terminalText:
             return true
         case .openResource(_, let resource):

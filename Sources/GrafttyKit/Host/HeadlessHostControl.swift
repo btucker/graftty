@@ -96,8 +96,10 @@ public extension HeadlessHostRuntime {
     func manage(_ request: WorktreeManagementRequest) async -> WorktreeManagementResponse {
         do {
             switch request {
-            case let .addAgent(path, provider, operationID):
-                return await ViewerAgentLaunch.add(path: path, provider: provider, operationID: operationID, platform: controlPlatform)
+            case let .agentModels(provider, _):
+                return await ViewerAgentLaunch.models(provider: provider)
+            case let .addAgent(path, provider, model, operationID):
+                return await ViewerAgentLaunch.add(path: path, provider: provider, model: model, operationID: operationID, platform: controlPlatform)
             case let .agentConversation(path, agentID, action):
                 return await AgentControl.conversation(path: path, agentID: agentID, action: action, platform: controlPlatform)
             case .agentCompletions, .worktreeAgentCompletions:

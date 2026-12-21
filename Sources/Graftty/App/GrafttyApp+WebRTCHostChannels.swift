@@ -32,7 +32,9 @@ import GrafttyRemoteClient
              .setWorktreeQueue(let repositoryID, _, _, _),
              .setPinnedRank(let repositoryID, _, _), .setWorktreePinned(let repositoryID, _, _, _), .setProjectRank(let repositoryID, _, _):
             return repositoryID.hasPrefix("relay-repository-")
-        case .addAgent(let worktreeID, _, _), .agentConversation(let worktreeID, _, _), .worktreeAgentCompletions(let worktreeID), .openResource(let worktreeID, _), .open(let worktreeID),
+        case .agentModels(_, let target):
+            return target?.hasPrefix("relay-repository-") == true || target?.hasPrefix("relay-worktree-") == true
+        case .addAgent(let worktreeID, _, _, _), .agentConversation(let worktreeID, _, _), .worktreeAgentCompletions(let worktreeID), .openResource(let worktreeID, _), .open(let worktreeID),
              .delete(let worktreeID, _), .rename(let worktreeID, _),
              .acknowledge(let worktreeID, _), .acknowledgeOccurrence(let worktreeID, _, _), .worktreeIcon(let worktreeID, _, _),
              .worktreeDetail(let worktreeID, _),
@@ -280,9 +282,11 @@ extension GrafttyApp {
             }
 
             switch request {
-            case let .addAgent(path, provider, operationID):
+            case let .agentModels(provider, _):
+                return await ViewerAgentLaunch.models(provider: provider)
+            case let .addAgent(path, provider, model, operationID):
                 let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
-                return await ViewerAgentLaunch.add(path: path, provider: provider, operationID: operationID, platform: router)
+                return await ViewerAgentLaunch.add(path: path, provider: provider, model: model, operationID: operationID, platform: router)
             case .projectSetup:
                 return .error(code: "setup-forbidden", message: "Open a paired project setup connection.", forceAllowed: false, shortStatus: nil)
             case .setupProject(let setup):
