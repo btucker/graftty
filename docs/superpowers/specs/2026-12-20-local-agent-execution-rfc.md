@@ -14,6 +14,43 @@ First prove that repeating a remote test after a local edit is as convenient
 as repeating it locally. Then add background execution and local overflow as
 separate steps. The commands below are proposals.
 
+## Where users manage runs
+
+Open the [interactive Mac and iPhone study](../../design/remote-hosts-and-runs.html)
+in a browser. It uses sample data and never connects to a host. In **Explicit
+run**, review the files for a test, then allow a second destination. In
+**Overflow**, change the local limit from one to two and watch the next
+test move back to the Mac.
+
+| Surface | Decision |
+| --- | --- |
+| **Remote Hosts** in the Mac sidebar | Which hosts are connected and ready for this project? Inspect a host, reconnect, or review a run. |
+| **Settings → Devices** | Which machines can this Mac connect to? Pair and maintain hosts here. |
+| **Settings → Runs** | Which runners can receive this project's source? Review setup and the proposed command. Add concurrency limits here when overflow ships. |
+| **Settings → Agents** | Where does the agent session live? A cloud login alone grants no access to source. |
+| **Hosts** on iPhone and iPad | Inspect the coordinating Mac's runners and jobs. Keep changes to source permissions on that Mac. |
+
+The study shows a proposed **Runs** tab so users can compare destinations for
+one project. If the first release only needs a host permission, a link from
+**Devices** to a project sheet could avoid another top-level tab.
+
+### What the screens need from the host
+
+Connection state belongs to the paired device. Setup and source access belong
+to a project on that device. A connected Mac can be ready for one project and
+missing dependencies for another. A busy runner keeps its project access.
+
+The CLI, review sheet, and paired devices need the same placement decision
+and reason. The coordinator can preview a choice without reserving it. Check
+the destination, inputs, and capacity again when the user confirms. If an
+explicit choice no longer works, show the problem before sending files.
+
+For queued overflow, record the destinations the user approved at submission.
+Intersect that list with current grants when dispatching. Removing access
+prevents new transfers. Adding a runner later cannot send an earlier snapshot
+there. Show running work separately because revoking access cannot recall
+files already sent.
+
 ## First release: run the current worktree remotely
 
 ```sh
