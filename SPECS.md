@@ -3922,6 +3922,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TEAM-10.29** When refreshing the managed Codex home, the application shall retain project trust decisions made there without restoring removed durable decisions or changing the durable config.
 
+**TEAM-10.30** When managed Codex starts inside a linked worktree of a trusted main checkout, the application shall pass launch-only trust for the exact subdirectory while respecting explicit denials and repository boundaries.
+
 ### TEAM-11.x — Idle Delivery
 
 **TEAM-11.6** If the worktree watermark lock cannot be acquired within the configured timeout, the application shall throw a lock-timeout error instead of blocking the calling thread indefinitely.

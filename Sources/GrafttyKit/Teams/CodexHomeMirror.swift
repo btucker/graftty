@@ -1263,11 +1263,17 @@ extension CodexHomeMirror {
     /// an exact key without persisting inherited trust in either Codex home.
     public func worktreeTrustOverride(at path: String) throws -> String? {
         guard let cwd = CanonicalPath.canonicalizeExisting(path),
-              let repo = GitdirResolver.verifiedMainCheckout(for: cwd) else { return nil }
+              let worktree = GitdirResolver.enclosingCheckout(for: cwd),
+              let repo = GitdirResolver.verifiedMainCheckout(for: worktree) else { return nil }
         let config = try String(contentsOf: mirrorDirectory.appendingPathComponent("config.toml"), encoding: .utf8)
         guard let projects = ProjectTrust(config),
               projects.levels[Data(repo.utf8)] == .trusted,
               projects.levels[Data(cwd.utf8)] == nil else { return nil }
+        var directory = cwd
+        while !directory.utf8.elementsEqual(worktree.utf8) {
+            directory = (directory as NSString).deletingLastPathComponent
+            if let level = projects.levels[Data(directory.utf8)], level != .trusted { return nil }
+        }
         return "projects={ \(try Self.quotedPath(cwd)) = { trust_level = \"trusted\" } }"
     }
 
