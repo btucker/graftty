@@ -1,3 +1,4 @@
+import SwiftUI
 import Testing
 import GrafttyProtocol
 @testable import GrafttyCommandUI
@@ -164,5 +165,190 @@ struct PinnedTileDropPreviewTests {
         #expect(UnpinListDragPreview.insertionIndex(forRowAt: 0, after: false, count: 2) == 0)
         #expect(UnpinListDragPreview.insertionIndex(forRowAt: 0, after: true, count: 2) == 1)
         #expect(UnpinListDragPreview.insertionIndex(forRowAt: 1, after: true, count: 2) == 2)
+    }
+
+    @Test func columnCountMatchesAdaptiveAndExplicitGridColumns() {
+        let macColumns = PinnedTile.macColumns // minimum 56, spacing 6
+        #expect(PinnedTileShelfSlotSplit.columnCount(forWidth: 0, columns: macColumns, spacing: 6) == 0)
+        #expect(PinnedTileShelfSlotSplit.columnCount(forWidth: -20, columns: macColumns, spacing: 6) == 0)
+        #expect(PinnedTileShelfSlotSplit.columnCount(forWidth: .nan, columns: macColumns, spacing: 6) == 0)
+        #expect(PinnedTileShelfSlotSplit.columnCount(forWidth: 200, columns: [], spacing: 6) == 0)
+        #expect(PinnedTileShelfSlotSplit.columnCount(forWidth: 40, columns: macColumns, spacing: 6) == 1)
+        #expect(PinnedTileShelfSlotSplit.columnCount(forWidth: 117, columns: macColumns, spacing: 6) == 1)
+        #expect(PinnedTileShelfSlotSplit.columnCount(forWidth: 118, columns: macColumns, spacing: 6) == 2)
+        #expect(PinnedTileShelfSlotSplit.columnCount(forWidth: 180, columns: macColumns, spacing: 6) == 3)
+        #expect(PinnedTileShelfSlotSplit.columnCount(forWidth: 242, columns: macColumns, spacing: 6) == 4)
+
+        let phoneColumns = PinnedTile.mobileColumns(isPhone: true) // minimum 72, spacing 8
+        #expect(PinnedTileShelfSlotSplit.columnCount(forWidth: 151, columns: phoneColumns, spacing: PinnedTile.mobileSpacing) == 1)
+        #expect(PinnedTileShelfSlotSplit.columnCount(forWidth: 152, columns: phoneColumns, spacing: PinnedTile.mobileSpacing) == 2)
+        #expect(PinnedTileShelfSlotSplit.columnCount(forWidth: 232, columns: phoneColumns, spacing: PinnedTile.mobileSpacing) == 3)
+        #expect(PinnedTileShelfSlotSplit.columnCount(forWidth: 356, columns: phoneColumns, spacing: PinnedTile.mobileSpacing) == 4)
+
+        let padColumns = PinnedTile.mobileColumns(isPhone: false) // minimum 56, spacing 8
+        #expect(PinnedTileShelfSlotSplit.columnCount(forWidth: 119, columns: padColumns, spacing: PinnedTile.mobileSpacing) == 1)
+        #expect(PinnedTileShelfSlotSplit.columnCount(forWidth: 120, columns: padColumns, spacing: PinnedTile.mobileSpacing) == 2)
+        #expect(PinnedTileShelfSlotSplit.columnCount(forWidth: 260, columns: padColumns, spacing: PinnedTile.mobileSpacing) == 4)
+
+        let fixedColumns = [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())]
+        #expect(PinnedTileShelfSlotSplit.columnCount(forWidth: 120, columns: fixedColumns, spacing: 6) == 3)
+    }
+
+    @Test func resolvedShelfLayoutKeepsSparseShelfColumnsAndDividerInLockstepAcrossMacAndMobile() {
+        let macColumns = PinnedTile.macColumns
+        // Mac sparse 2- and 3-slot shelves expand to exact flexible column counts.
+        let macSparse2 = PinnedTileShelfSlotSplit.resolvedShelfLayout(columns: macColumns, slotCount: 2, width: 330, spacing: 6)
+        #expect(macSparse2.columns.count == 2)
+        #expect(macSparse2.columnCount == 2)
+
+        let macSparse3 = PinnedTileShelfSlotSplit.resolvedShelfLayout(columns: macColumns, slotCount: 3, width: 330, spacing: 6)
+        #expect(macSparse3.columns.count == 3)
+        #expect(macSparse3.columnCount == 3)
+
+        // When 3 items don't fit on one row, sparse expansion declines and adaptive count (2) governs wrapping.
+        let macWrap3 = PinnedTileShelfSlotSplit.resolvedShelfLayout(columns: macColumns, slotCount: 3, width: 170, spacing: 6)
+        #expect(macWrap3.columns.count == 1)
+        #expect(macWrap3.columnCount == 2)
+
+        // Four or more items use adaptive columns directly.
+        let macFull = PinnedTileShelfSlotSplit.resolvedShelfLayout(columns: macColumns, slotCount: 4, width: 330, spacing: 6)
+        #expect(macFull.columns.count == 1)
+        #expect(macFull.columnCount == 5)
+
+        // Unmeasured width (0) reports 0 columns so no premature divider draws.
+        let unmeasured = PinnedTileShelfSlotSplit.resolvedShelfLayout(columns: macColumns, slotCount: 2, width: 0, spacing: 6)
+        #expect(unmeasured.columns.count == 1)
+        #expect(unmeasured.columnCount == 0)
+
+        // Mobile iPhone (min 72, spacing 8): sparse 2-col at 356pt, 4-col adaptive at 356pt, narrow 1-col fallback at 140pt.
+        let phoneColumns = PinnedTile.mobileColumns(isPhone: true)
+        let phoneSparse2 = PinnedTileShelfSlotSplit.resolvedShelfLayout(columns: phoneColumns, slotCount: 2, width: 356, spacing: PinnedTile.mobileSpacing)
+        #expect(phoneSparse2.columns.count == 2)
+        #expect(phoneSparse2.columnCount == 2)
+
+        let phoneAdaptive4 = PinnedTileShelfSlotSplit.resolvedShelfLayout(columns: phoneColumns, slotCount: 4, width: 356, spacing: PinnedTile.mobileSpacing)
+        #expect(phoneAdaptive4.columns.count == 1)
+        #expect(phoneAdaptive4.columnCount == 4)
+
+        let phoneNarrow = PinnedTileShelfSlotSplit.resolvedShelfLayout(columns: phoneColumns, slotCount: 2, width: 140, spacing: PinnedTile.mobileSpacing)
+        #expect(phoneNarrow.columns.count == 1)
+        #expect(phoneNarrow.columnCount == 1)
+
+        // Mobile iPad (min 56, spacing 8): sparse 3-col at 260pt, 4-col adaptive at 260pt, narrow 1-col fallback at 110pt.
+        let padColumns = PinnedTile.mobileColumns(isPhone: false)
+        let padSparse3 = PinnedTileShelfSlotSplit.resolvedShelfLayout(columns: padColumns, slotCount: 3, width: 260, spacing: PinnedTile.mobileSpacing)
+        #expect(padSparse3.columns.count == 3)
+        #expect(padSparse3.columnCount == 3)
+
+        let padAdaptive4 = PinnedTileShelfSlotSplit.resolvedShelfLayout(columns: padColumns, slotCount: 4, width: 260, spacing: PinnedTile.mobileSpacing)
+        #expect(padAdaptive4.columns.count == 1)
+        #expect(padAdaptive4.columnCount == 4)
+
+        let padNarrow = PinnedTileShelfSlotSplit.resolvedShelfLayout(columns: padColumns, slotCount: 2, width: 110, spacing: PinnedTile.mobileSpacing)
+        #expect(padNarrow.columns.count == 1)
+        #expect(padNarrow.columnCount == 1)
+
+        // End-to-end divider index check on mobile widths: narrow omits, multi-column places at anchor slot.
+        let main = mergedRow("main", origin: local, isMain: true)
+        let peerA = mergedRow("alpha")
+        let peerB = mergedRow("beta")
+        let twoSlotSplit = PinnedShelfDragPreview.slotSplit(items: [.single(main), .single(peerA)], expandedPileID: nil, preview: nil)
+        #expect(twoSlotSplit.anchorDividerSlotIndex(columnCount: phoneNarrow.columnCount) == nil)
+        #expect(twoSlotSplit.anchorDividerSlotIndex(columnCount: phoneSparse2.columnCount) == 0)
+        #expect(twoSlotSplit.anchorDividerSlotIndex(columnCount: padNarrow.columnCount) == nil)
+
+        let threeSlotSplit = PinnedShelfDragPreview.slotSplit(items: [.single(main), .single(peerA), .single(peerB)], expandedPileID: nil, preview: nil)
+        #expect(threeSlotSplit.anchorDividerSlotIndex(columnCount: padSparse3.columnCount) == 0)
+    }
+
+    @Test func anchorDividerSlotIndexCoversAnchorPeerPileDragAndWrapScenarios() {
+        let mainMac = mergedRow("main", origin: local, isMain: true)
+        let mainLinux = mergedRow("main", origin: linux, isMain: true)
+        let peerA = mergedRow("alpha")
+        let peerB = mergedRow("beta")
+        let sharedMac = mergedRow("shared", origin: local)
+        let sharedLinux = mergedRow("shared", origin: linux)
+
+        // No anchor -> no divider.
+        let noAnchor = PinnedShelfDragPreview.slotSplit(
+            items: [.single(peerA), .single(peerB)],
+            expandedPileID: nil,
+            preview: nil
+        )
+        #expect(noAnchor.anchorDividerSlotIndex(columnCount: 4) == nil)
+
+        // Sole anchor -> no divider; entering a drag placeholder shows divider at 0, exit removes it.
+        let soleAnchor = PinnedShelfDragPreview.slotSplit(
+            items: [.single(mainMac)],
+            expandedPileID: nil,
+            preview: nil
+        )
+        #expect(soleAnchor.anchorDividerSlotIndex(columnCount: 4) == nil)
+
+        let soleAnchorWithDrag = PinnedShelfDragPreview.slotSplit(
+            items: [.single(mainMac)],
+            expandedPileID: nil,
+            preview: .init(projectID: "p", liftedRowID: nil, insertionIndex: 1)
+        )
+        #expect(soleAnchorWithDrag.anchorDividerSlotIndex(columnCount: 4) == 0)
+
+        // Single anchor + peers -> divider at 0 when >= 2 columns, nil when 1 column or unmeasured.
+        let anchorAndPeers = PinnedShelfDragPreview.slotSplit(
+            items: [.single(mainMac), .single(peerA), .single(peerB)],
+            expandedPileID: nil,
+            preview: nil
+        )
+        #expect(anchorAndPeers.anchorDividerSlotIndex(columnCount: 4) == 0)
+        #expect(anchorAndPeers.anchorDividerSlotIndex(columnCount: 2) == 0)
+        #expect(anchorAndPeers.anchorDividerSlotIndex(columnCount: 1) == nil)
+        #expect(anchorAndPeers.anchorDividerSlotIndex(columnCount: 0) == nil)
+
+        // Multi-host anchor pile: collapsed -> divider at 0; expanded -> nil (tray spans full-width).
+        let mainPileItems = PinnedTilePile.items(from: [mainMac, mainLinux, peerA], localDeviceID: local.deviceID)
+        let collapsedMainPile = PinnedShelfDragPreview.slotSplit(
+            items: mainPileItems,
+            expandedPileID: nil,
+            preview: nil
+        )
+        #expect(collapsedMainPile.anchorDividerSlotIndex(columnCount: 4) == 0)
+        if case .pile(let mainPile) = mainPileItems[0] {
+            let expandedMainPile = PinnedShelfDragPreview.slotSplit(
+                items: mainPileItems,
+                expandedPileID: mainPile.id,
+                preview: nil
+            )
+            #expect(expandedMainPile.anchorDividerSlotIndex(columnCount: 4) == nil)
+        } else {
+            Issue.record("expected main pile at index 0")
+        }
+
+        // Expanded peer pile directly after anchor -> nil, unless a drag placeholder sits between them.
+        let peerPileItems = PinnedTilePile.items(from: [mainMac, sharedMac, sharedLinux, peerB], localDeviceID: local.deviceID)
+        if case .pile(let peerPile) = peerPileItems[1] {
+            let expandedPeerDirectlyAfter = PinnedShelfDragPreview.slotSplit(
+                items: peerPileItems,
+                expandedPileID: peerPile.id,
+                preview: nil
+            )
+            #expect(expandedPeerDirectlyAfter.anchorDividerSlotIndex(columnCount: 4) == nil)
+
+            let dragBeforeExpandedPeer = PinnedShelfDragPreview.slotSplit(
+                items: peerPileItems,
+                expandedPileID: peerPile.id,
+                preview: .init(projectID: "p", liftedRowID: nil, insertionIndex: 1)
+            )
+            #expect(dragBeforeExpandedPeer.anchorDividerSlotIndex(columnCount: 4) == 0)
+        } else {
+            Issue.record("expected peer pile at index 1")
+        }
+
+        // Multi-anchor row wrap: 2 anchors + peer -> nil at 2 columns (wraps to row 2), 1 at 3 columns.
+        let twoAnchorsAndPeer = PinnedShelfDragPreview.slotSplit(
+            items: [.single(mainMac), .single(mainLinux), .single(peerA)],
+            expandedPileID: nil,
+            preview: nil
+        )
+        #expect(twoAnchorsAndPeer.anchorDividerSlotIndex(columnCount: 2) == nil)
+        #expect(twoAnchorsAndPeer.anchorDividerSlotIndex(columnCount: 3) == 1)
     }
 }

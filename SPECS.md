@@ -438,7 +438,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.241** While a compact worktree row is shown in Recent on Mac, the application shall add six points of top padding above its icon and text.
 
-**LAYOUT-2.242** While pinned agents are shown as tiles on Mac or mobile, the application shall place them in one shared niche, darker than the sidebar and inset into it, and draw each tile as its icon with its name below, without a fill, band, or frame of its own, raising only the selected tile on a borderless pad concentric with the shelf, and naming a tile's host only when another tile shows the same caption.
+**LAYOUT-2.242** While pinned agents are shown as tiles on Mac or mobile, the application shall place them in one shared niche, darker than the sidebar and inset into it, and draw each non-anchor tile as its icon with its name below, without a fill, band, or frame of its own, raising the selected tile on a borderless pad concentric with the shelf, and naming a tile's host only when another tile shows the same caption.
 
 **LAYOUT-2.243** When a connected remote worktree advertises a drawing, the Mac application shall fetch its matching revision through the delivering host, cache the image, and show it in sidebar rows, pinned tiles, and the selected worktree header, while preserving user-chosen emoji and home checkout icons.
 
@@ -579,6 +579,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **LAYOUT-2.328** While two or three pins fit in a single row, the application shall share the available width between them without reserving empty columns.
 
 **LAYOUT-2.329** While a worktree is working, the application shall keep agent shortcuts beside its status in wide rows and below it in narrow rows without changing sides when the shortcuts expand.
+
+**LAYOUT-2.330** While Pinned Agents displays a default-branch checkout on Mac or mobile, the application shall anchor it in the leading slot with a soft borderless resting pad dimmer than selection, draw a vertical hairline divider in its trailing gutter when trailing peers or a drag placeholder share the row (omitting the divider when sole, narrow to one column, wrapped at row end, or adjacent to an expanded pile), keep fanned pile tiles bare, and span an expanded multi-host default-branch pile full-width.
 
 ### LAYOUT-3.x — Adding Repositories
 

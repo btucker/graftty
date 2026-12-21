@@ -39,6 +39,50 @@ public struct PinnedTileShelfSlotSplit: Equatable, Sendable {
         self.expanded = expanded
         self.after = after
     }
+
+    /// Index in `before` whose trailing gutter carries the anchor divider
+    /// separating leading default-branch checkouts from trailing peers or a
+    /// live drag placeholder (LAYOUT-2.330). Returns `nil` when there is no
+    /// leading anchor, nothing follows it in `before` (sole anchor or expanded
+    /// pile directly after), the grid has a single column, or the last anchor
+    /// ends a row so the next slot wraps onto the following line.
+    public func anchorDividerSlotIndex(columnCount: Int) -> Int? {
+        guard columnCount > 1 else { return nil }
+        let anchorCount = before.prefix(while: { slot in
+            if case .item(let item) = slot { return item.isMainCheckout }
+            return false
+        }).count
+        guard anchorCount > 0, anchorCount < before.count, anchorCount % columnCount != 0 else {
+            return nil
+        }
+        return anchorCount - 1
+    }
+
+    /// Computes how many columns `LazyVGrid(columns:spacing:)` fits into `width`.
+    public static func columnCount(forWidth width: CGFloat, columns: [GridItem], spacing: CGFloat) -> Int {
+        guard width.isFinite, width > 0, !columns.isEmpty else { return 0 }
+        if columns.count == 1, case .adaptive(let minimum, _) = columns[0].size {
+            let gutter = max(0, columns[0].spacing ?? spacing)
+            let stride = minimum + gutter
+            guard stride > 0 else { return 1 }
+            return max(1, Int(floor((width + gutter) / stride)))
+        }
+        return columns.count
+    }
+
+    /// Resolves the effective shelf columns and column count for `slotCount`
+    /// items at `width`, keeping sparse-shelf expansion (`PinnedTile.shelfColumns`,
+    /// LAYOUT-2.328) and anchor divider placement (LAYOUT-2.330) in lockstep.
+    static func resolvedShelfLayout(
+        columns: [GridItem],
+        slotCount: Int,
+        width: CGFloat,
+        spacing: CGFloat
+    ) -> (columns: [GridItem], columnCount: Int) {
+        let layout = PinnedTile.shelfColumns(columns, count: slotCount, available: width)
+        let count = columnCount(forWidth: width, columns: layout, spacing: spacing)
+        return (layout, count)
+    }
 }
 
 /// Live drag-preview state for the Pinned Agents shelf (LAYOUT-2.324).

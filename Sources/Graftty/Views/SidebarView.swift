@@ -1073,6 +1073,7 @@ struct SidebarView: View {
                     shelfItems: items,
                     word: labels.words[row.id] ?? row.relativeName,
                     badge: labels.badges[row.id] ?? nil,
+                    isAnchor: row.row.isMainCheckout,
                     projection: projection
                 )
             },
@@ -1086,6 +1087,7 @@ struct SidebarView: View {
                     shelfItems: items,
                     word: pile.hostDisplayName(for: row, localDeviceID: owner.deviceID),
                     badge: pile.fannedSubtitle(for: row),
+                    isAnchor: false,
                     hostForLabel: row.hostID == owner.deviceID ? "This Mac" : nil,
                     onSelectOverride: {
                         openMergedRow(row)
@@ -1243,7 +1245,8 @@ struct SidebarView: View {
             hostBadge: hostBadge,
             hostCount: pile.rows.count,
             state: state,
-            isSelected: isSelected
+            isSelected: isSelected,
+            isAnchor: pile.isMainCheckout
         )
         .overlay {
             WorktreeDragSourceOverlay(payload: nil, onClick: expand)
@@ -1285,17 +1288,18 @@ struct SidebarView: View {
     @ViewBuilder
     private func pinnedTile(_ row: MergedWorktreeRow, projectID: String, shelfItems: [PinnedTileItem],
                             word: String, badge: String?,
+                            isAnchor: Bool = false,
                             hostForLabel: String? = nil, onSelectOverride: (() -> Void)? = nil,
                             projection: Projection) -> some View {
         if row.hostID == owner.deviceID,
            let local = localWorktreesByPath[row.row.path] {
             localPinnedTile(local.worktree, repo: local.repo, row: row, mergedProjectID: projectID, shelfItems: shelfItems,
-                            word: word, badge: badge, hostForLabel: hostForLabel,
+                            word: word, badge: badge, isAnchor: isAnchor, hostForLabel: hostForLabel,
                             onSelectOverride: onSelectOverride, context: projection.list.context(for: row.row),
                             projectsByID: projection.projectsByID)
         } else if let mac = remoteMacsModel.remoteMac(delivering: row.row) {
             remoteSection(projection: projection, projectFilter: nil, singleRow: .init(worktree: row.row, remoteMac: mac, displayName: row.relativeName,
-                          hostLabel: badge, isCached: row.availability == .wakeable, isTile: true, tileWord: word, projectID: projectID, rowID: row.id,
+                          hostLabel: badge, isCached: row.availability == .wakeable, isTile: true, isAnchorTile: isAnchor, tileWord: word, projectID: projectID, rowID: row.id,
                           onOpen: onSelectOverride ?? { openMergedRow(row) },
                           onOpenPane: { context in Task { _ = await openReport(context) } },
                           onHover: { after in
@@ -1309,20 +1313,21 @@ struct SidebarView: View {
                               return handlePinnedDrop(drop, targetRowID: row.id, after: after, projectID: projectID)
                           }))
         } else {
-            unreachablePinnedTile(row, word: word, badge: badge, projectsByID: projection.projectsByID)
+            unreachablePinnedTile(row, word: word, badge: badge, isAnchor: isAnchor, projectsByID: projection.projectsByID)
         }
     }
 
     /// A pinned agent this Mac can't route to right now keeps its place in the
     /// grid, drawn like a sleeping host's tile, instead of leaving an empty cell.
     private func unreachablePinnedTile(_ row: MergedWorktreeRow, word: String, badge: String?,
+                                       isAnchor: Bool = false,
                                        projectsByID: [String: SidebarProject]) -> some View {
         let projectID = SidebarProjection.projectID(row.row)
         let project = projectsByID[projectID]
             ?? SidebarProject(id: projectID, repositoryID: row.row.repositoryID ?? projectID, name: row.row.repoDisplayName)
         let host = row.hostLabel.isEmpty ? nil : row.hostLabel
         return PinnedTileFace(identity: row.row.iconIdentity, project: project, imageData: nil, word: word,
-                              hostBadge: badge, state: .asleep, isSelected: false)
+                              hostBadge: badge, state: .asleep, isSelected: false, isAnchor: isAnchor)
             .help(PinnedTile.hoverText(name: row.relativeName, host: host, status: .none) + "\nCan't be opened from this Mac right now")
             .pinnedTileAccessibility(name: row.relativeName, host: host, state: .asleep, isSelected: false) {}
     }
@@ -1330,6 +1335,7 @@ struct SidebarView: View {
     private func localPinnedTile(_ worktree: WorktreeEntry, repo: RepoEntry, row: MergedWorktreeRow,
                                  mergedProjectID: String, shelfItems: [PinnedTileItem],
                                  word: String, badge: String?,
+                                 isAnchor: Bool = false,
                                  hostForLabel: String? = nil, onSelectOverride: (() -> Void)? = nil,
                                  context: SidebarWorktreeContext,
                                  projectsByID: [String: SidebarProject]) -> some View {
@@ -1344,7 +1350,7 @@ struct SidebarView: View {
         return PinnedTileFace(identity: context.worktree.iconIdentity, project: project,
                               imageData: isMain ? iconStore.iconData(for: repo) : iconStore.drawingData(for: worktree),
                               word: word,
-                              hostBadge: badge, state: state, isSelected: isActive)
+                              hostBadge: badge, state: state, isSelected: isActive, isAnchor: isAnchor)
             .rightClickMenu(anchored: { anchor in buildWorktreeMenu(worktree, repo: repo, context: context, window: anchor.window) })
             .overlay {
                 WorktreeDragSourceOverlay(
