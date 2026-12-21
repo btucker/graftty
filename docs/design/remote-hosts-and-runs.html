@@ -198,10 +198,10 @@ function row(title, sub = "", end = "", pic = "", action = "") {
 const group = (...children) => `<div class="group">${children.join("")}</div>`;
 const note = (text) => `<small class="note">${text}</small>`;
 const dot = (cls = "up") => `<i class="dot ${cls}"></i>`;
-// One project can have an agent on each Mac. A test only borrows a machine.
+// Compute Expansion sends a command to another computer while the agent stays in place.
 let view = "mac",
   panel = "work",
-  example = "test",
+  example = "compute",
   connected = true,
   task = "idle",
   second = false;
@@ -231,11 +231,11 @@ function route(key) {
       (!phone() ? equipment("laptop", "View & reply") + wire("Chat") : "") +
       equipment("studio", "New agent & files");
   else {
-    scene += equipment("laptop", key === "same" ? "Agent, files & tests" : "Agent & files");
-    if (key === "test")
+    scene += equipment("laptop", key === "same" ? "Agent, files & commands" : "Agent & files");
+    if (key === "compute")
       scene +=
         wire(task === "done" ? "Result" : "Copy", task === "done") +
-        equipment("studio", task === "done" ? "Tests passed" : "Runs tests");
+        equipment("studio", task === "done" ? "Result returned" : "Runs the command");
   }
   return `<div class="wrap"><div class="route">${scene}</div></div>`;
 }
@@ -243,13 +243,13 @@ function detail() {
   const data = {
     same: [
       "Work on MacBook Pro",
-      "By default the agent edits files and runs tests on MacBook Pro. You can send individual tests elsewhere.",
-      "If MacBook Pro sleeps, its agent and local tests pause.",
+      "By default, the agent edits files and runs commands on MacBook Pro. You can use another computer for heavier work.",
+      "If MacBook Pro sleeps, its agent and local commands pause.",
     ],
-    test: [
-      "Run tests on Studio Mac",
-      "MacBook Pro keeps the agent and original files. Studio Mac gets a copy, runs the tests, and sends the result back.",
-      "Studio Mac needs the test tools. It can do this without signing in to Codex.",
+    compute: [
+      "Compute Expansion",
+      "Use Studio Mac to run a command on a copy of your files. The agent and your working copy stay on MacBook Pro.",
+      "Studio Mac needs the tools for this command. It can return the result without signing in to Codex.",
     ],
     agent: [
       second ? "Codex on Studio Mac" : "Start a new agent on Studio Mac",
@@ -259,19 +259,19 @@ function detail() {
   }[example];
   const active = task === "running",
     done = task === "done";
-  const isTest = example === "test";
+  const isCompute = example === "compute";
   const bottom =
     example === "same"
       ? row("checkout-fix", "Codex · MacBook Pro", "", bubble("branch"))
-      : isTest
+      : isCompute
         ? row(
-            "pnpm test:e2e",
+            "pnpm build",
             active
               ? connected
                 ? "Studio Mac · Running"
                 : "Connection lost · Outcome unknown"
               : done
-                ? "Studio Mac · 48 tests passed"
+                ? "Studio Mac · Exit code 0"
                 : "checkout-fix · 3 changed files",
             !connected
               ? btn("connect", "Reconnect")
@@ -297,7 +297,7 @@ function detail() {
  ${seg(
    [
      ["same", "On one Mac"],
-     ["test", "Send tests"],
+     ["compute", "Compute"],
      ["agent", "New agent"],
    ],
    "example",
@@ -306,29 +306,29 @@ function detail() {
  ${route(example)}
  <p class="info">${data[1]}</p>
  ${phone() ? '<p class="effect">You can close Graftty on iPhone. The computers keep working.</p>' : ""}
- <h3>${isTest ? "Test run" : example === "agent" ? "Agent on Studio Mac" : "Current worktree"}</h3>
+ <h3>${isCompute ? "Command on Studio Mac" : example === "agent" ? "Agent on Studio Mac" : "Current worktree"}</h3>
  ${group(bottom)}
  <div class="info">${data[2]}</div>
  </div></div>`;
 }
 function hosts() {
   const agentRemote = second ? "Runs Codex for review-cart" : "";
-  let test =
+  const commandStatus =
     task === "running"
-      ? "Running tests for checkout-fix"
+      ? "Running pnpm build for checkout-fix"
       : task === "done"
-        ? "Tests passed for checkout-fix"
+        ? "pnpm build finished for checkout-fix"
         : "";
-  const subtitle = [agentRemote, test].filter(Boolean).join("<br>") || "Can run an agent or just the tests";
+  const subtitle = [agentRemote, commandStatus].filter(Boolean).join("<br>") || "Available for agents and compute";
   const status = connected ? subtitle : "Offline · Last status unavailable";
   return `<div class="popover"><div class="title"><h2 class="grow">${phone() ? "Hosts" : "Remote Hosts"}</h2>${btn("settings", icon("gear", 18), "iconbtn", 'aria-label="Manage devices"')}</div><div class="rule"></div>
  <div class="sect">Storefront</div>
  ${row("MacBook Pro", dot() + "Runs Codex for checkout-fix", arrow, bubble("mac"), "example:same")}
  ${row("Studio Mac", dot(connected ? "up" : "") + status, connected ? arrow : btn("connect", "Connect"), bubble("mini"), connected ? "studio" : "")}
  <div class="rule"></div>
- <div class="sect">${connected ? "Use Studio Mac" : "Studio Mac is offline"}</div>
- ${row("Run tests there…", "Keep this agent on MacBook Pro.", arrow, icon("runs", 20), "example:test")}
- ${row(second ? "View remote agent" : "Start a new agent there…", second ? "Open review-cart on Studio Mac." : "Work in a separate checkout.", arrow, icon("agents", 20), "example:agent")}
+ <div class="sect">${connected ? "On Studio Mac" : "Studio Mac is offline"}</div>
+ ${row("Use for Compute…", "Run commands while your agent stays on MacBook Pro.", arrow, icon("runs", 20), "example:compute")}
+ ${row(second ? "View Remote Agent" : "Start a New Agent…", second ? "Open review-cart on Studio Mac." : "Work in a separate checkout.", arrow, icon("agents", 20), "example:agent")}
  <div class="rule"></div>
  ${row(phone() ? "About this iPhone" : "iPhone", "View work and reply to agents.", arrow, icon("phone", 20), "viewer")}
  </div>`;
@@ -368,13 +368,13 @@ function settings() {
  ${note("Your phone can follow the session without running the agent or receiving a checkout.")}`
  }
  <h3>Recent access</h3>
- ${group(row("Studio Mac", task === "idle" ? "No test files sent." : task === "done" ? "Received checkout-fix for one test run." : "Received a copy of checkout-fix.", arrow, icon("folder"), "history"))}
+ ${group(row("Studio Mac", task === "idle" ? "No working copies sent." : task === "done" ? "Ran pnpm build for checkout-fix." : "Received a copy of checkout-fix.", arrow, icon("folder"), "history"))}
  ${note("Agent accounts and cloud connections stay in Agents settings.")}
  </div></div>`;
 }
 function render() {
   $("head").innerHTML =
-    `<div class="brand flex grow"><div class="logo">${icon("terminal", 22)}</div><div><h1>Graftty</h1><small>Device roles · Design study</small></div></div>
+    `<div class="brand flex grow"><div class="logo">${icon("terminal", 22)}</div><div><h1>Graftty</h1><small>Compute Expansion · Design study</small></div></div>
  ${seg(
    [
      ["mac", icon("mac", 15) + "Mac"],
@@ -388,7 +388,7 @@ function render() {
     `<div class="desk"><section class="popwrap"><div class="caption">${phone() ? "Host picker" : "Sidebar popover"}</div>${hosts()}</section>
  <section class="settingswrap" id="page"><div class="caption">${panel === "settings" ? "Device connections" : "Where work happens · Try each example"}</div>
  ${panel === "settings" ? settings() : detail()}</section></div>
- <aside class="flex">${icon("info")}<p>${panel === "settings" ? "Devices remembers connections. The action you choose determines what the other computer does." : "Try sending tests and starting a new agent on the same Studio Mac. Then switch to iPhone to see who keeps working."} <span class="muted">Simulated activity only.</span></p></aside>`;
+ <aside class="flex">${icon("info")}<p>${panel === "settings" ? "Devices remembers connections. The action you choose determines what the other computer does." : "Try Compute and New agent on the same Studio Mac. Switch to iPhone to see where the work stays."} <span class="muted">Simulated activity only.</span></p></aside>`;
 }
 function sheet(title, copy, actions = btn("dismiss", "Done", "pill big")) {
   const d = $("sheet");
@@ -420,19 +420,19 @@ document.addEventListener("click", (e) => {
     case "viewer":
       return sheet(
         "Follow the work on iPhone",
-        "Read the conversation, reply to Codex, and watch test results. Closing the phone app leaves the session on its computer.",
+        "Read the conversation, reply to Codex, and follow command output. Closing the phone app leaves the session on its computer.",
         btn("device:phone", "View on iPhone", "pill primary big"),
       );
     case "studio":
       return sheet(
         "Studio Mac",
         connected
-          ? "MacBook Pro can send tests here. Studio Mac can also run its own agents. Disconnecting stops live updates. Work already running there can continue."
+          ? "Studio Mac can run commands for an agent on MacBook Pro or host its own agents. Disconnecting stops live updates. Work already running there can continue."
           : "Reconnect to check the status of work on Studio Mac.",
         connected
           ? btn("disconnect", "Disconnect", "pill big") +
-              btn("example:test", "Test Run", "pill big") +
-              btn("example:agent", "Agent", "pill big")
+              btn("example:compute", "Use for Compute", "pill big") +
+              btn("example:agent", "New Agent", "pill big")
           : btn("connect", "Connect", "pill primary big"),
       );
     case "connect":
@@ -445,22 +445,22 @@ document.addEventListener("click", (e) => {
       return sheet(
         "Access from MacBook Pro",
         task === "idle"
-          ? "No test files have been sent."
-          : "Studio Mac received a copy of checkout-fix for one test. A later run requires a new approval.",
+          ? "No working copies have been sent."
+          : "Studio Mac received a copy of checkout-fix to run pnpm build. A later run requires a new approval.",
       );
     case "approve":
       return sheet(
-        "Send these files to Studio Mac?",
-        "Run <code>pnpm test:e2e</code> once on a copy of checkout-fix. Codex and your original files stay on MacBook Pro." +
+        "Run pnpm build on Studio Mac?",
+        "Send a copy of checkout-fix for this command only. Codex and your original files stay on MacBook Pro." +
           group(
             row("Modified", "src/cart.tsx"),
-            row("New test", "tests/cart.spec.ts"),
+            row("New file", "src/price.ts"),
             row("Deleted", "src/old-cart.tsx"),
           ) +
-          note("Studio Mac returns the test result. Changes there do not overwrite your work."),
-        cancel + btn("test", "Send and Run", "pill primary big"),
+          note("Studio Mac returns the output and exit status. Your local files stay unchanged."),
+        cancel + btn("compute", "Send and Run", "pill primary big"),
       );
-    case "test":
+    case "compute":
       task = "running";
       break;
     case "finish":
@@ -476,7 +476,7 @@ document.addEventListener("click", (e) => {
       second = true;
       break;
     case "reset":
-      example = "test";
+      example = "compute";
       connected = true;
       task = "idle";
       second = false;

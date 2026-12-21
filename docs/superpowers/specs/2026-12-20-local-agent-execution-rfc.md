@@ -1,33 +1,35 @@
-# RFC: Keep more agents local by offloading builds and tests
+# RFC: Compute Expansion for local agents
 
 Draft for discussion · December 20, 2026
 
 ## Decision requested
 
-Start with one command that runs a build or test on a prepared runner using
-the caller's current files. Leave the agent, its login, and its working copy
-in place. A second agent can send its tests elsewhere while the first agent
-uses the local machine.
+**Compute Expansion** lets an agent use another computer to run a command
+on a copy of its working files. The agent, its login, and the original
+worktree stay in place. For example, while one agent runs a build locally,
+another can run a test suite on a paired machine.
 
 The goal is to let more agents make progress on one Mac while someone uses it.
-First prove that repeating a remote test after a local edit is as convenient
+First prove that repeating a remote command after a local edit is as convenient
 as repeating it locally. Then add background execution and local overflow as
 separate steps. The commands below are proposals.
 
 ## Explain the action when the user chooses it
 
-A computer can run its own agent while it tests a copy of another agent's
-work. Assigning it one permanent role would hide that possibility.
+A computer can host its own agent while running commands for another agent.
+In **Remote Hosts**, offer **Use for Compute…** alongside **Start a New
+Agent…**. Use the actual command name in approvals, activity, and results.
+The choice applies to one command at a time.
 
 In the [interactive device study](../../design/remote-hosts-and-runs.html),
-choose **Send tests** and run the example. While the tests run, choose
+choose **Compute** and run the example. While the build runs, choose
 **New agent** and start a second session. The same Studio Mac now appears
 once with two activities. Switch to **iPhone** to follow the work.
 
 | User action | What stays put | What the other device does |
 | --- | --- | --- |
 | View and reply on iPhone | The agent and files stay on their computer. | The phone displays the conversation and sends replies. |
-| Run tests on Studio Mac | The agent and original worktree stay on MacBook Pro. | Studio Mac tests a copy and returns the result. It needs no agent login for that job. |
+| Use Studio Mac for compute | The agent and original worktree stay on MacBook Pro. | Studio Mac runs a command on a copy and returns the result. It needs no agent login for that job. |
 | Start an agent on Studio Mac | The existing agent and local edits stay on MacBook Pro. | Studio Mac starts another agent with its own sign-in and worktree. |
 
 In **Remote Hosts**, describe what each computer is doing for the current
