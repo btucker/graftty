@@ -226,7 +226,7 @@ struct CloudAgentSheet: View {
                         Label("Credentials found. Use Test Connection to check workspace access.", systemImage: "checkmark.circle")
                             .font(.caption)
                     } else {
-                        Text("Already signed in? Choose Test Connection. Check AWS Profile can open AWS SSO if needed.")
+                        Text("Check AWS Profile can verify temporary credentials with AWS STS or open AWS login or SSO. If another tool manages the profile, use it to refresh the session.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
