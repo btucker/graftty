@@ -512,7 +512,7 @@ struct ControlSocketWireFixtureTests {
     @Test func enumWireValuesStayFrozen() {
         #expect(TeamHookRuntime.allCases.map(\.rawValue) == ["codex", "claude", "antigravity"])
         #expect(ControlCapability.allCases.map(\.rawValue) == [
-            "managed_agents", "agent_prompt_staging", "pane_agent", "worktree_base", "worktree_create_idempotency", "remote_worktree",
+            "agent_model", "managed_agents", "agent_prompt_staging", "pane_agent", "worktree_base", "worktree_create_idempotency", "remote_worktree",
             "worktree_remove", "worktree_pinned_removal", "worktree_pin", "project_add",
             "worktree_list", "attention_control", "worktree_remove_preflight",
         ])
