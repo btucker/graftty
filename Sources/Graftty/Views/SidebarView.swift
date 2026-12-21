@@ -970,7 +970,8 @@ struct SidebarView: View {
     @ViewBuilder
     private func mergedProjectRows(_ project: MergedProject, merged: SidebarMergedRows, section: SidebarWorktreeSection,
                                    projection: Projection) -> some View {
-        let activity = projection.list.sections(projectID: project.id).placed(in: section)
+        let projectSections = projection.list.sections(projectID: project.id)
+        let activity = projectSections.placed(in: section)
         if section != .tasks {
             pinnedTiles(activity.pinned, project: project, projection: projection)
             // Without the rail every project is listed, each with its own line (LAYOUT-2.227).
@@ -1020,7 +1021,8 @@ struct SidebarView: View {
                 )
                 temporarySectionRows(activity.recent, section: .recent, projectID: project.id, projection: projection)
             }
-            WorktreeQueueSections(sections: activity, color: theme.sidebarDimIcon, dirty: { item in
+            // Branch restoration needs occupied names from the separate pin shelf too.
+            WorktreeQueueSections(sections: projectSections, color: theme.sidebarDimIcon, dirty: { item in
                 if item.hostID == owner.deviceID { return statsStore.stats[item.row.path]?.hasUncommittedChanges == true }
                 return item.row.stats?.hasUncommittedChanges == true
             }) { item in

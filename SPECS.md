@@ -1196,7 +1196,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-4.21** If the user confirms Delete Worktree or Force Delete for a worktree whose creation or removal is already in progress, then the application shall refuse the deletion with a single-button error alert, without running Git or changing the worktree's row.
 
-**GIT-4.22** When a worktree is blocked or archived, the application shall keep it in its own section outside the active queue until it returns.
+**GIT-4.22** While a worktree is blocked or archived, the application shall keep it outside the active queue, showing blocked pins only on the pinned shelf, other blocked worktrees in Blocked, and archived worktrees in Archive.
 
 **GIT-4.23** When an agent registers a recurring blocker, the host shall persist its condition and cadence, record verified check times separately from failures and reject stale results after an unblock.
 
@@ -1210,7 +1210,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-4.28** When Graftty prepares provider plugins, the application shall direct agents to reserve scheduled blocks for external waits and request user actions through Needs you, including when a scheduled check requires intervention.
 
-**GIT-4.29** While a Mac or mobile sidebar shows a blocked worktree, the application shall align the waiting condition under the title beside the same full-strength artwork slot as Recent.
+**GIT-4.29** While a Mac or mobile sidebar shows a blocked worktree row, the application shall align the waiting condition under the title beside the same full-strength artwork slot as Recent.
 
 **GIT-4.30** When a blocker has a check result, the application shall show it only if it adds information to the condition and replace it with any later check failure without changing the verified time.
 
@@ -3362,7 +3362,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.40** While a mobile project is open, the application shall offer New worktree above the pinned shelf and show the worktree list without row dividers or opaque section bands.
 
-**IOS-13.41** While a mobile worktree is blocked, the application shall show the last verified check beside the heading or beneath it on narrow screens, the waiting condition aligned below the name, and any check failure or latest result on a separate line.
+**IOS-13.41** While mobile shows a blocked worktree row, the application shall show the last verified check beside the heading or beneath it on narrow screens, the waiting condition aligned below the name, and any check failure or latest result on a separate line.
 
 **IOS-13.42** When a search matches a blocked worktree’s condition or latest check message, the application shall include that worktree in the results.
 

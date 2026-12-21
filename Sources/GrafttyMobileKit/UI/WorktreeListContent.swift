@@ -2165,12 +2165,6 @@ public struct WorktreeListContent: View {
 
 }
 
-private extension WorktreePanes {
-    var hasPinnedTile: Bool {
-        sidebar?.queue == nil && (isMainCheckout || sidebar?.isPinned == true)
-    }
-}
-
 struct PendingWorktreeDelete: Equatable {
     enum Anchor: Equatable {
         case tile

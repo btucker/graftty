@@ -40,7 +40,7 @@ struct WideIdentitySlotTests {
         #expect(pixel(80, 8).blueComponent > 0.9)
     }
 
-    @Test("@spec GIT-4.29: While a Mac or mobile sidebar shows a blocked worktree, the application shall align the waiting condition under the title beside the same full-strength artwork slot as Recent.")
+    @Test("@spec GIT-4.29: While a Mac or mobile sidebar shows a blocked worktree row, the application shall align the waiting condition under the title beside the same full-strength artwork slot as Recent.")
     func blockedRowAlignsWithRecent() throws {
         let project = SidebarProject(id: "p", repositoryID: "/p", name: "Project")
         let data = try widePNG()

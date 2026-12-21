@@ -72,12 +72,16 @@ public struct WorktreeActivitySections: Sendable, Equatable {
     public static func make(pinned: [MergedWorktreeRow], temporary: [MergedWorktreeRow],
                             context: (WorktreePanes) -> SidebarWorktreeContext, holding hold: Hold?) -> WorktreeActivitySections {
         var result = WorktreeActivitySections()
-        func active(_ row: MergedWorktreeRow) -> Bool {
+        func collectAndCheckActivity(_ row: MergedWorktreeRow) -> Bool {
             if row.row.isMainCheckout, row.row.repositoryID != nil {
                 result.repositories.append(row)
             }
             if let records = row.row.sidebar?.deletedWorktrees, row.row.isMainCheckout {
                 result.deleted += records.map { Deletion(parent: row, item: $0) }
+            }
+            if row.row.hasPinnedTile {
+                result.pinned.append(row)
+                return row.row.sidebarQueue == nil
             }
             switch row.row.sidebarQueue {
             case nil: return true
@@ -86,9 +90,6 @@ public struct WorktreeActivitySections: Sendable, Equatable {
             }
             return false
         }
-        let pinned = pinned.filter(active)
-        let temporary = temporary.filter(active)
-        result.deleted.sort { $0.item.deletedAt > $1.item.deletedAt }
         var asked: [String: Double] = [:]
         // A sleeping host's status never says working, so only creation has to ask.
         func livePlacement(_ row: MergedWorktreeRow) -> Placement {
@@ -102,8 +103,8 @@ public struct WorktreeActivitySections: Sendable, Equatable {
             if case .working = status { return .working }
             return row.row.state == .creating && !isCached ? .working : .recent
         }
-        result.pinned = pinned
         for row in pinned {
+            guard collectAndCheckActivity(row) else { continue }
             let held = hold?.placements[row.id]
             if held == .needsYou || (held != .pinned && SidebarListProjection.canWaitForUser(row.row)
                                      && livePlacement(row) == .needsYou) {
@@ -111,6 +112,7 @@ public struct WorktreeActivitySections: Sendable, Equatable {
             }
         }
         for row in temporary {
+            guard collectAndCheckActivity(row) else { continue }
             // A pin change applies even while held: see above.
             let held = hold?.placements[row.id].flatMap { $0 == .pinned ? nil : $0 }
             switch held ?? livePlacement(row) {
@@ -119,6 +121,7 @@ public struct WorktreeActivitySections: Sendable, Equatable {
             case .recent, .pinned: result.recent.append(row)
             }
         }
+        result.deleted.sort { $0.item.deletedAt > $1.item.deletedAt }
         if let hold {
             func heldOrder(_ rows: [MergedWorktreeRow]) -> [MergedWorktreeRow] {
                 rows.enumerated().sorted {

@@ -64,7 +64,7 @@ struct MobileAttentionPaneTests {
         #expect(size.height <= 72)
     }
 
-    @Test("@spec IOS-13.41: While a mobile worktree is blocked, the application shall show the last verified check beside the heading or beneath it on narrow screens, the waiting condition aligned below the name, and any check failure or latest result on a separate line.", arguments: [true, false])
+    @Test("@spec IOS-13.41: While mobile shows a blocked worktree row, the application shall show the last verified check beside the heading or beneath it on narrow screens, the waiting condition aligned below the name, and any check failure or latest result on a separate line.", arguments: [true, false])
     func blockedConditionAlignsWithTitle(sidebar: Bool) async throws {
         let row = waitingRow(failed: sidebar, merged: sidebar)
         let width: CGFloat = sidebar ? 210 : 360
