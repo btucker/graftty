@@ -2037,7 +2037,7 @@ struct SidebarView: View {
             SleepingWorktreeIndicator(state: terminalManager.worktreeSleepState, path: worktree.path)
         }
         .contentShape(Rectangle())
-        let onCard = status.needsAttention && worktree.queue == nil
+        let onCard = status.needsAttention && context.worktree.sidebarQueue == nil
         let identityView = WorktreeRowIdentitySlot(entry: worktree, displayName: displayName, isMainCheckout: worktree.path == repo.path, theme: theme,
                 prBadge: prBadge, project: project, projectIconData: iconStore.iconData(for: repo),
                 drawingData: iconStore.drawingData(for: worktree),

@@ -174,6 +174,16 @@ public struct WorktreePanes: Codable, Sendable, Hashable {
     /// the mobile client can render it directly without re-running
     /// the Trojan-Source defense (`GIT-2.10`).
     public let displayBranch: String
+
+    /// Stale tasks remain recoverable until dismissal. Derive their placement
+    /// without persisting an archive action that would survive recovery.
+    public var sidebarQueue: WorktreeQueue? {
+        if state == .stale, !isMainCheckout, sidebar?.isPinned != true, !showsCreationProgress {
+            return .archived
+        }
+        return sidebar?.queue
+    }
+
     public var showsCreationProgress: Bool {
         state != .deleting && creationProgress?.showsInTerminalArea(isRunning: state == .running) == true
     }

@@ -108,7 +108,21 @@ class NotificationEvidenceTests(unittest.TestCase):
             self.assertIs(failure, raised.exception)
             self.assertEqual(['suspended'], runner.summary['diagnosticErrors'])
 
-    def test_next_stop_waits_for_rendered_input_then_submits_once(self):
+    def test_codex_next_stop_submits_with_no_pause_after_typing(self):
+        runner = NotificationRun.__new__(NotificationRun)
+        runner.act = Mock()
+        runner.wait_model = Mock()
+        runner.model_prompt_receipt = Mock(return_value={'requestID': 'request', 'occurrences': 1})
+        runner.summary = {'assertions': []}
+        runner.wait_snapshot = Mock()
+        with patch('notifications.time.sleep') as settle:
+            prompt = runner.submit_next_stop('codex')
+        settle.assert_not_called()
+        runner.act.assert_called_once_with(Action('input', 'codex', {'text': prompt}))
+        self.assertTrue(prompt.startswith('GRAFTTY_TEST_NEXT_STOP codex '))
+        self.assertEqual('request', runner.summary['assertions'][0]['nextStopSubmission']['requestID'])
+
+    def test_claude_next_stop_waits_for_rendered_input_then_submits_once(self):
         runner = NotificationRun.__new__(NotificationRun)
         runner.act = Mock()
         runner.wait_snapshot = Mock()
@@ -116,11 +130,11 @@ class NotificationEvidenceTests(unittest.TestCase):
         runner.model_prompt_receipt = Mock(return_value={'requestID': 'request', 'occurrences': 1})
         runner.summary = {'assertions': []}
         with patch('notifications.time.sleep') as settle:
-            runner.submit_next_stop('codex')
+            runner.submit_next_stop('claude')
         actions = [call.args[0] for call in runner.act.call_args_list]
         self.assertEqual(2, len(actions))
         prompt = actions[0].parameters['text']
-        self.assertTrue(prompt.startswith('GRAFTTY_TEST_NEXT_STOP codex '))
+        self.assertTrue(prompt.startswith('GRAFTTY_TEST_NEXT_STOP claude '))
         self.assertEqual('false', actions[0].parameters['submit'])
         self.assertEqual({}, actions[1].parameters)
         predicate = runner.wait_snapshot.call_args.args[1]

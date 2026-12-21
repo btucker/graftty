@@ -79,7 +79,7 @@ public struct WorktreeActivitySections: Sendable, Equatable {
             if let records = row.row.sidebar?.deletedWorktrees, row.row.isMainCheckout {
                 result.deleted += records.map { Deletion(parent: row, item: $0) }
             }
-            switch row.row.sidebar?.queue {
+            switch row.row.sidebarQueue {
             case nil: return true
             case .blocked: result.blocked.append(row)
             case .archived: result.archived.append(row)

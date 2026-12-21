@@ -5,6 +5,43 @@ import GrafttyProtocol
 
 struct WorktreeQueueSectionTests {
     @MainActor
+    @Test("@spec GIT-4.34: While a temporary worktree is stale and has no creation diagnostics to show, the application shall list it in Archive under All and Deleted and exclude it from active sidebar sections and counts.")
+    func staleTemporaryWorktree() {
+        func row(_ state: WorktreeWireState, pinned: Bool = false, main: Bool = false,
+                 progress: WorktreeCreationProgress? = nil) -> WorktreePanes {
+            WorktreePanes(path: "/w", displayName: "w", repoDisplayName: "r", displayBranch: "b",
+                          state: state, isMainCheckout: main, prBadge: nil, stats: nil, attentionText: "Ask",
+                          layout: .leaf(sessionName: "pane", title: "shell", attentionText: nil,
+                                        isBusy: true, attentionSource: nil),
+                          sidebar: SidebarWorktreeMetadata(id: "w", projectID: "p", isPinned: pinned),
+                          creationProgress: progress)
+        }
+        func list(_ row: WorktreePanes) -> SidebarListProjection {
+            let merged = SidebarMergedRows.make(projects: SidebarProjection.projects([row]), localRows: [row],
+                                                remoteRows: [], localDeviceID: nil, availability: { _ in .reachable })
+            return SidebarListProjection(merged: merged, live: [row]) { SidebarWorktreeContext(worktree: $0) }
+        }
+        let active = list(row(.running)).sections()
+        #expect(active.needsYou.count == 1)
+        let stale = row(.stale)
+        let projection = list(stale)
+        let sections = projection.sections(holding: active.hold)
+        #expect(sections.archived.map(\.row) == [stale])
+        #expect(ArchiveFilter.allCases.filter { $0.includes(stale, dirty: true) } == [.all, .deleted])
+        #expect(sections.needsYou.isEmpty && sections.working.isEmpty && sections.recent.isEmpty)
+        #expect(projection.waiting.isEmpty && projection.working.isEmpty)
+        #expect(SidebarWaitingCounts.byProject([stale], context: { SidebarWorktreeContext(worktree: $0) }).isEmpty)
+        #expect(SidebarProjection.activity([stale], activeOnly: true).isEmpty)
+        #expect(!SidebarProjection.activity([stale]).isEmpty)
+        #expect(list(row(.running)).sections(holding: sections.hold) == active)
+        #expect(list(row(.stale, pinned: true)).sections().pinned.count == 1)
+        #expect(list(row(.stale, main: true)).sections().pinned.count == 1)
+        var failed = WorktreeCreationProgress()
+        failed.transition(to: .failed)
+        #expect(list(row(.stale, progress: failed)).sections().archived.isEmpty)
+    }
+
+    @MainActor
     @Test("@spec GIT-4.22: When a worktree is blocked or archived, the application shall keep it in its own section outside the active queue until it returns.")
     func sections() {
         let rows = [WorktreeQueue.archived, .blocked(.init(reason: nil, interval: nil, now: Date()))].enumerated().map { i, queue in
