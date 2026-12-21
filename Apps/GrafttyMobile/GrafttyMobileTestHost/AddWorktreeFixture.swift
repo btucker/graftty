@@ -88,6 +88,13 @@ struct AddWorktreeFixture: View {
                     done(Data("sample".utf8), nil)
                     return nil
                 }
+                if arguments.contains("--file-thumbnail") {
+                    let thumbnail = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { _ in }
+                    file.registerDataRepresentation(for: .png, visibility: .all) { done in
+                        done(thumbnail, nil)
+                        return nil
+                    }
+                }
                 file.suggestedName = "Sketch.pdf"
                 let items: [NSItemProvider]
                 if arguments.contains("--file-only") || arguments.contains("--file-sidecar") {
@@ -177,6 +184,26 @@ struct AddWorktreeFixture: View {
             .safeAreaInset(edge: .bottom) {
                 if studioMissing {
                     Button("Restore Studio Mac") { studioMissing = false }
+                }
+                if arguments.contains("--prompt-drop") {
+                    HStack {
+                        Text("Drag PDF").padding().contentShape(Rectangle()).onDrag {
+                            let file = NSItemProvider()
+                            file.suggestedName = "Sketch.pdf"
+                            file.registerDataRepresentation(for: .pdf, visibility: .all) { done in
+                                done(Data("sample".utf8), nil)
+                                return nil
+                            }
+                            return file
+                        }
+                        Text("Drag image").padding().contentShape(Rectangle()).onDrag {
+                            let image = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 8)).image { context in
+                                UIColor.systemBlue.setFill()
+                                context.fill(CGRect(x: 0, y: 0, width: 16, height: 8))
+                            }
+                            return NSItemProvider(object: image)
+                        }
+                    }
                 }
                 if let finishFile {
                     Button("Finish file transfer") {
