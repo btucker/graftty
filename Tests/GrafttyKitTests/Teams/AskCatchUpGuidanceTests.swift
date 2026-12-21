@@ -10,7 +10,7 @@ private func skill(_ provider: String) throws -> String {
         "Sources/GrafttyKit/AgentPlugins/\(provider)/plugins/graftty/skills/graftty/SKILL.md"), encoding: .utf8)
 }
 
-@Suite("@spec AGENT-3.41: When the application renders context-update guidance, it shall request sparse updates with a summary in one plain sentence, short history headlines, and explicit asks with options, brief costs, and background, within the existing per-turn guidance limit.")
+@Suite("@spec AGENT-3.41: When the application renders context-update guidance, it shall request sparse updates with a summary in one plain sentence, short history headlines, and asks with background and brief costs, show structured options for decisions including yes/no questions, and reserve text-only replies for open-ended questions within the existing per-turn guidance limit.")
 struct AskCatchUpGuidanceTests {
     @Test func hookGuidanceUsesSparseAttention() {
         let guidance = TeamHookRenderer.recapGuidance
@@ -24,6 +24,17 @@ struct AskCatchUpGuidanceTests {
         #expect(!guidance.contains("Explain more"))
         // The per-turn text must not grow (1269 characters before options existed).
         #expect(guidance.count <= 1269)
+    }
+
+    @Test func hookShowsUsableOptionsForDecisions() throws {
+        let guidance = TeamHookRenderer.recapGuidance
+        #expect(guidance.contains("yes/no"))
+        #expect(guidance.contains("open-ended"))
+        let example = try #require(guidance.split(separator: "`").first { $0.hasPrefix("[{") })
+        let options = try JSONDecoder().decode([AttentionRecap.Option].self, from: Data(example.utf8))
+        let update = WorktreeContextUpdate(attention: .init(kind: .ask, question: "Proceed?", options: options))
+        #expect(update.isValid)
+        #expect(options.contains { $0.suggested == true })
     }
 
     @Test func skillsIllustrateWhyTheAgentNeedsInput() throws {
@@ -48,6 +59,9 @@ struct AskCatchUpGuidanceTests {
             #expect(text.contains("\"attention\":{\"kind\":\"ask\""))
             #expect(text.contains("\"background\":"))
             #expect(text.contains("few words of cost"))
+            #expect(text.contains("attention.options"))
+            #expect(text.contains("yes/no"))
+            #expect(text.contains("open-ended"))
             #expect(text.contains("one plain sentence"))
             #expect(text.contains("about 60 characters"))
             #expect(!text.contains("Explain more"))
