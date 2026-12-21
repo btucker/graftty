@@ -36,18 +36,23 @@ struct AddWorktreeSheetTests {
             window.orderOut(nil)
             window.contentView = nil
         }
-        try await waitForSidebarLayout(host) {
-            guard let sheet = window.attachedSheet, formHeight > 0 else { return nil as CGFloat? }
-            return abs(sheet.contentLayoutRect.height - formHeight) <= 1 ? formHeight : nil
+        // Allow layout passes even when other window tests occupy the main actor.
+        for _ in 0..<60 {
+            if let sheet = window.attachedSheet, formHeight > 0,
+               abs(sheet.contentLayoutRect.height - formHeight) <= 1 { break }
+            try await Task.sleep(for: .milliseconds(30))
         }
         let sheet = try #require(window.attachedSheet)
         let collapsed = formHeight
+        try #require(collapsed > 0)
+        try #require(abs(sheet.contentLayoutRect.height - collapsed) <= 1)
         // The collapsed options row sits just above the action buttons.
         let point = NSPoint(x: sheet.contentLayoutRect.midX, y: 72)
         sheet.sendEvent(try .syntheticClick(.leftMouseDown, at: point, in: sheet))
         sheet.sendEvent(try .syntheticClick(.leftMouseUp, at: point, in: sheet))
-        try await waitForSidebarLayout(host) {
-            formHeight > collapsed && sheet.contentLayoutRect.height >= formHeight - 1 ? formHeight : nil
+        for _ in 0..<60 {
+            if formHeight > collapsed && sheet.contentLayoutRect.height >= formHeight - 1 { break }
+            try await Task.sleep(for: .milliseconds(30))
         }
         #expect(formHeight > collapsed)
         #expect(sheet.contentLayoutRect.height >= formHeight - 1)

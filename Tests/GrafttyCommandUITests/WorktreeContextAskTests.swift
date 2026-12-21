@@ -318,6 +318,12 @@ struct WorktreeContextAskTests {
         #expect(model.answer == "Hold")
         #expect(accessibilityPress("worktree.context.ask.other", in: host))
         #expect(model.answer == draft)
+        await Task.yield()
+        try #require(accessibilityPress("worktree.context.ask.option.Hold", in: host))
+        await Task.yield()
+        #expect(model.answer == "Hold")
+        #expect(model.draft == draft)
+        #expect(model.state == .idle)
         host.rootView = view(context(worktree(stop: stop(nil))))
         try await waitForLayout {
             !accessibilityContainsText("Other", in: host) && accessibilityContainsText("Four", in: host)
@@ -379,12 +385,6 @@ struct WorktreeContextAskTests {
             try await Task.sleep(for: .milliseconds(30))
         }
         #expect(accessibilityContainsText("Only ship to testers", in: reopened))
-        try #require(accessibilityPress("worktree.context.ask.other", in: reopened))
-        await Task.yield()
-        try #require(accessibilityPress("worktree.context.ask.option.Hold", in: reopened))
-        await Task.yield()
-        #expect(model.answer == "Hold")
-        #expect(model.draft == "Only ship to testers")
         #expect(model.state == .idle)
     }
 
