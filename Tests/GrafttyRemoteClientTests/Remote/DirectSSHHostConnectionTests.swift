@@ -11,6 +11,26 @@ import Testing
 @testable import GrafttyRemoteClient
 
 struct DirectSSHHostConnectionTests {
+    @Test("An older host rejecting model selection tells the caller to update")
+    func unsupportedLaunch() {
+        let legacy = WorktreeManagementResponse.error(code: "malformed-request", message: "Unknown request",
+            forceAllowed: false, shortStatus: nil)
+        let requests: [WorktreeManagementRequest] = [
+            .addAgent(worktreeID: "tree", provider: "codex", model: "chosen", operationID: UUID()),
+            .create(repositoryID: "repo", worktreeName: "new", branchName: "new", existingSource: nil,
+                    agent: .init(model: "chosen"))
+        ]
+        for request in requests {
+            guard case .error("unsupported-model", let message, _, _) =
+                    DirectSSHHostConnection.launchResponse(legacy, for: request) else {
+                Issue.record("Missing model diagnostic")
+                return
+            }
+            #expect(message.contains("Update"))
+        }
+        #expect(DirectSSHHostConnection.launchResponse(legacy, for: .listRepositories) == legacy)
+    }
+
     @Test("@spec REMOTE-20.15: When a direct SSH connection dials its host, the application shall run the connection on NIO's shared event loop group rather than starting an event-loop thread per connection.", .timeLimit(.minutes(1)))
     func dialsOnSharedEventLoopGroup() async throws {
         let host = try await SilentSSHHost.start()

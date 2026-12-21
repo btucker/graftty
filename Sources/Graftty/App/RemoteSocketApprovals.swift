@@ -16,7 +16,7 @@ final class RemoteSocketApprovals {
         /// Hash the full UTF-8 request fields, never the truncated dialog preview.
         /// Each new worktree has its own name, branch and operation ID.
         static func launch(device: RemoteDeviceID, connection: UUID, creation: RemoteWorktreeCreation,
-                           defaultAgent: Bool) -> Self {
+                           defaultAgent: Bool, selection: AgentLaunchSelection? = nil) -> Self {
             // The display key collapses home-relative and absolute SSH paths.
             // Compare the same individual fields as destinationRepository.
             let origin = creation.project == nil ? creation.origin : nil
@@ -24,6 +24,7 @@ final class RemoteSocketApprovals {
                 creation.project, origin?.host, origin?.path, origin?.port.map(String.init),
                 origin?.transport, origin?.sshUser,
                 creation.command, creation.agentRuntime?.rawValue, creation.agentPrompt,
+                selection?.model, selection?.effort, selection?.role,
                 String(defaultAgent), creation.base, String(creation.existing),
                 creation.existing ? creation.branchName : nil
             ]

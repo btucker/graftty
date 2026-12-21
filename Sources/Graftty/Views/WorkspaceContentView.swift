@@ -159,6 +159,7 @@ struct WorkspaceContentView: View {
             uncommittedChurn: attentionContext?.worktree.stats?.uncommittedCodeChurn
         )
         model.role = agent?.role ?? agent?.launchRole
+        model.requestedModel = agent?.launchModel
         model.startedBy = parent?.name ?? agent?.parent.flatMap { $0.worktree == worktree.path ? nil : $0.member }
         model.parentID = parent?.presentationSlotID.flatMap { galleryAgents.contains($0) ? $0.id.uuidString : nil }
         model.chatSwitch = chatSwitch(slot)
@@ -402,11 +403,12 @@ struct WorkspaceContentView: View {
     }
     private func newAgentMenuContent(label: AnyView?) -> some View {
         NewAgentMenu(menuContent: AnyView(CloudAgentMenuItems(worktree: worktree) { cloud = $0 }),
-                     label: label) { provider, operationID in
+                     label: label, defaultProvider: AgentPreference.provider(),
+                     loadModels: { await AgentModelDiscovery.shared.models(for: $0) }) { provider, model, operationID in
             guard let request else { throw AgentLaunchError("Agent controls are not ready.") }
             let response = await request(.init(action: .add, callerWorktree: worktree.path,
                 name: "Agent \(worktree.agents.count + 1)", worktree: worktree.path,
-                provider: provider.flatMap(TeamHookRuntime.init(rawValue:)),
+                provider: provider.flatMap(TeamHookRuntime.init(rawValue:)), model: model,
                 operationID: operationID.uuidString, selectTab: true, launchOrigin: .userInterface))
             if case .error(let message) = response { throw AgentLaunchError(message) }
         }
@@ -565,6 +567,9 @@ struct CompletedAgentContent: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if let model = agent.launchModel {
+                        Text("Requested model  \(model)").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
                     if let result = agent.completion?.result { Text(result).textSelection(.enabled) }
                     if let transcript { Text(transcript).font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
                     if let failure = failure ?? agent.failure, failure != agent.completion?.result {

@@ -17,6 +17,7 @@ struct MobileGalleryAgent: Identifiable, Equatable {
     var role: String? = nil
     /// The session of the agent in this worktree that started this one.
     var parentID: String? = nil
+    var requestedModel: String? = nil
     var startedBy: String? = nil
     var offersChat = false
     var nowSummary: String? = nil
@@ -40,7 +41,7 @@ struct MobileGalleryAgent: Identifiable, Equatable {
                     isCompleted: agent.isCompleted, isCached: false, question: context.question(session: session),
                     result: agent.result, statusLabel: AgentAssignmentStatus(agent: agent, needsInput: needsInput).label,
                     finishedAt: agent.finishedAt),
-                role: agent.role, parentID: parent?.presentationSessionName, startedBy: agent.startedBy,
+                role: agent.role, parentID: parent?.presentationSessionName, requestedModel: agent.requestedModel, startedBy: agent.startedBy,
                 offersChat: agent.chatAvailable == true,
                 nowSummary: agent.nowSummary, nowUpdatedAt: agent.nowUpdatedAt,
                 milestones: agent.milestones ?? [], hostName: agent.suggestedName)
@@ -66,7 +67,7 @@ struct MobileGalleryTile: View {
     var body: some View {
         AgentCard(title: agent.title, agentName: agent.agentName, provider: agent.provider,
                   isPrimary: agent.isPrimary, status: agent.status, role: agent.role,
-                  startedBy: agent.startedBy, isOnStage: isOnStage, depth: depth,
+                  requestedModel: agent.requestedModel, startedBy: agent.startedBy, isOnStage: isOnStage, depth: depth,
                   foreground: theme.foreground, background: theme.background,
                   decorateBody: { body in AnyView(Button(action: onSelect) { body }.buttonStyle(.plain)) },
                   milestones: milestones,

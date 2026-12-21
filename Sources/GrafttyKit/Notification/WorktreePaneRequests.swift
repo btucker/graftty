@@ -17,11 +17,12 @@ public struct CreateWorktreeRequest: Codable, Sendable, Equatable {
     public var managedAgent: ManagedAgent?
     public var selectTab: Bool?
     public var agentPrompt: String?
+    public var selection: AgentLaunchSelection?
     public var operationID: String?
     public var existingBranchSource: BranchSelection.ExistingSource?
 
     public init(callerWorktree: String, worktreeName: String, branchName: String, existing: Bool, base: String?,
-                command: String?, agentRuntime: TeamHookRuntime?, agentPrompt: String?, operationID: String?, managedAgent: ManagedAgent? = nil, selectTab: Bool? = nil,
+                command: String?, agentRuntime: TeamHookRuntime?, agentPrompt: String?, operationID: String?, selection: AgentLaunchSelection? = nil, managedAgent: ManagedAgent? = nil, selectTab: Bool? = nil,
                 existingBranchSource: BranchSelection.ExistingSource? = nil, sourcePaneSessionName: String? = nil) {
         self.callerWorktree = callerWorktree
         self.sourcePaneSessionName = sourcePaneSessionName
@@ -34,6 +35,7 @@ public struct CreateWorktreeRequest: Codable, Sendable, Equatable {
         self.agentPrompt = agentPrompt
         self.managedAgent = managedAgent
         self.selectTab = selectTab
+        self.selection = selection
         self.operationID = operationID
         self.existingBranchSource = existingBranchSource
     }
@@ -56,7 +58,7 @@ public struct CreateWorktreeRequest: Codable, Sendable, Equatable {
         case callerWorktree = "caller_worktree"
         case worktreeName = "worktree_name"
         case branchName = "branch_name"
-        case existing, base, command
+        case existing, base, command, selection
         case agentRuntime = "agent_runtime"
         case agentPrompt = "agent_prompt"
         case managedAgent = "managed_agent"

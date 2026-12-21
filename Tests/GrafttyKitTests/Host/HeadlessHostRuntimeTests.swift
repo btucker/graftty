@@ -1682,7 +1682,7 @@ struct HeadlessHostRuntimeTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
         #expect(await runtime.handle(.capabilities) == .capabilities([
-            "managed_agents", "agent_prompt_staging", "pane_agent", "worktree_base", "worktree_create_idempotency", "worktree_remove",
+            "agent_model", "managed_agents", "agent_prompt_staging", "pane_agent", "worktree_base", "worktree_create_idempotency", "worktree_remove",
             "worktree_pinned_removal", "worktree_pin", "worktree_list", "attention_control", "worktree_remove_preflight",
         ]))
         #expect(await runtime.handle(.paneAgentCapability) == .ok)

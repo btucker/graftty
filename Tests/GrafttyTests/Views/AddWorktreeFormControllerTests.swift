@@ -47,7 +47,7 @@ struct AddWorktreeFormControllerTests {
 
     @Test func generatedSubmissionRetainsAgentAndExistingBranchSource() async throws {
         let form = AddWorktreeFormController(initialWorktreeName: "")
-        form.agent = .init(provider: "claude", taskDescription: "Fix login\nKeep sessions")
+        form.agent = .init(provider: "claude", model: "custom", taskDescription: "Fix login\nKeep sessions")
         let fresh = try #require(await form.submission(repositoryName: "App", generate: { _ in "Fix Login" }))
         #expect(fresh.worktree == "fix-login")
         #expect(fresh.branch == .createNew(name: "fix-login"))
@@ -61,6 +61,7 @@ struct AddWorktreeFormControllerTests {
             lastCommitDate: Date(), mountedWorktreePath: nil, pr: nil)
         let existing = try #require(await form.submission(repositoryName: "App", generate: { _ in "Fix Login" }))
         #expect(existing.worktree == "fix-login")
+        #expect(existing.agent.model == "custom")
         #expect(existing.branch == .useExisting(name: "feature/login", source: .remoteOnly))
         #expect(form.worktreeName.isEmpty)
     }

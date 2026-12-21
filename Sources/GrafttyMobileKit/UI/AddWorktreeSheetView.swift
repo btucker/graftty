@@ -333,6 +333,16 @@ public struct AddWorktreeSheetView: View {
         routes.filter { $0.isDirectCheckout && $0.host.remoteDeviceID != source.host.remoteDeviceID }
     }
 
+    private var defaultProvider: TeamHookRuntime? {
+        guard case .loaded(let repository) = reposState else { return nil }
+        return repository.defaultAgentProvider
+    }
+
+    private var modelLoader: AgentModelPicker.Loader {
+        guard let route = selectedRoute, let repository = route.repositoryID else { return { _ in [] } }
+        return AgentModelPicker.remote(target: repository) { request in try await send(route, request) }
+    }
+
     @ViewBuilder
     private var agentComposerSection: some View {
         Section {
@@ -358,9 +368,9 @@ public struct AddWorktreeSheetView: View {
                             .accessibilityHidden(true)
                     }
                 }
-            } trailing: {
-                WorktreeAgentPicker(agent: $agent)
             }
+            WorktreeAgentPicker(agent: $agent, defaultProvider: defaultProvider, loadModels: modelLoader)
+                .id(selectedRoute?.id)
         } footer: {
             Text(agent.launchAgent
                  ? "Blank name generates one automatically from your task."

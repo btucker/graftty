@@ -18,7 +18,7 @@ struct ControlCapabilityTests {
         platform.controlCapabilities = [.worktreeBase]
         for capability in ControlCapability.allCases {
             guard let legacyProbe = capability.legacyProbe else {
-                #expect([ControlCapability.worktreeList, .attentionControl, .worktreeRemovePreflight].contains(capability))
+                #expect([ControlCapability.worktreeList, .agentModel, .attentionControl, .worktreeRemovePreflight].contains(capability))
                 continue
             }
             let expected: ResponseMessage = capability == .worktreeBase

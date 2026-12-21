@@ -664,6 +664,11 @@ public struct GrafttyMCPServer: Sendable {
         let worktree = try optionalNonEmptyString("worktree", in: args)
         let project = try optionalNonEmptyString("project", in: args)
         let providerRaw = try optionalNonEmptyString("provider", in: args)
+        let model = try optionalString("model", in: args)
+        let effort = try optionalString("effort", in: args)
+        let role = try optionalString("role", in: args)
+        let selection = AgentLaunchSelection(model: model, effort: effort, role: role)
+        if let error = WorktreeAgentLaunchCommand.modelError(model) { throw GrafttyMCPError.message(error) }
         let prompt = try optionalString("prompt", in: args)
         let selectTab = try optionalBool("selectTab", in: args) ?? false
         let base = try optionalNonEmptyString("base", in: args)
@@ -732,7 +737,7 @@ public struct GrafttyMCPServer: Sendable {
             target = nil
         }
 
-        try await requireCapability(.managedAgents)
+        try await requireCapabilities(selection == nil ? [.managedAgents] : [.managedAgents, .agentModel])
         let request = AgentControlRequest(
             action: .add,
             callerWorktree: callerWorktree,
@@ -741,6 +746,7 @@ public struct GrafttyMCPServer: Sendable {
             name: name,
             worktree: target,
             provider: provider,
+            model: model, effort: effort, role: role,
             prompt: prompt,
             operationID: (operationID ?? UUID().uuidString).lowercased(),
             base: base,
@@ -1202,6 +1208,9 @@ public struct GrafttyMCPServer: Sendable {
                     "name": prop("string", "Agent name (also the worktree name when creating a new worktree)."),
                     "worktree": prop("string", "Existing worktree name or path to share instead of creating a new worktree."),
                     "project": prop("string", "Optional local project name or repository path; must match the caller's project over MCP."),
+                    "effort": prop("string", "Reasoning effort for this launch, or default."),
+                    "role": prop("string", "Apply delegation preferences for this task.", enumValues: AgentDelegationPreferences.roles),
+                    "model": prop("string", "Provider model ID for this launch only."),
                     "provider": prop("string", "Agent provider runtime.", enumValues: ["codex", "claude", "antigravity"]),
                     "prompt": prop("string", "Initial task prompt for the launched agent."),
                     "selectTab": prop("boolean", "Select the new agent tab on the host after launch."),

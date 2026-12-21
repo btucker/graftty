@@ -200,10 +200,11 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
     case hostFile(HostFileRequest)
     case agentSkills(RemoteSkillTransferRequest)
     case placement(HostPlacementRequest)
+    case agentModels(provider: String, target: String? = nil)
     case agentCompletions
     case worktreeAgentCompletions(worktreeID: String)
     case agentConversation(worktreeID: String, agentID: String, action: AgentConversationAction)
-    case addAgent(worktreeID: String, provider: String?, operationID: UUID)
+    case addAgent(worktreeID: String, provider: String?, model: String? = nil, operationID: UUID)
     case openResource(worktreeID: String, request: RemoteOpenRequest)
     /// A nil host ID revokes the calling phone’s Watch grant.
     case watchAccess(hostID: UUID?)
@@ -256,7 +257,7 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
 
 extension WorktreeManagementRequest: Codable {
     private enum CodingKeys: String, CodingKey {
-        case projectSetup, setupProject, openResource, placement, hostFile, agentSkills, agentID, action, conversation, provider, operationID, launchDefaultAgent, agent
+        case projectSetup, setupProject, openResource, placement, hostFile, agentSkills, agentID, action, conversation, provider, model, target, operationID, launchDefaultAgent, agent
         case type, repositoryID, worktreeID, worktreeName, branchName, name, address,
              existingSource, force, paneID, deviceID, fingerprint, id, relativeTo, after, revision, knownRevision, occurrence, mode, rank, isPinned, entryID, queueAction, changedAt, text, lines, preferSVG, sender
     }
@@ -273,8 +274,13 @@ extension WorktreeManagementRequest: Codable {
             try c.encode("worktree_detail", forKey: .type)
             try c.encode(worktreeID, forKey: .worktreeID)
             try c.encodeIfPresent(knownRevision, forKey: .knownRevision)
-        case let .addAgent(worktreeID, provider, operationID):
-            try c.encode("add_agent", forKey: .type)
+        case let .agentModels(provider, target):
+            try c.encode("agent_models", forKey: .type)
+            try c.encode(provider, forKey: .provider)
+            try c.encodeIfPresent(target, forKey: .target)
+        case let .addAgent(worktreeID, provider, model, operationID):
+            try c.encode(model == nil ? "add_agent" : "add_agent_with_model", forKey: .type)
+            try c.encodeIfPresent(model, forKey: .model)
             try c.encode(worktreeID, forKey: .worktreeID)
             try c.encodeIfPresent(provider, forKey: .provider)
             try c.encode(operationID, forKey: .operationID)
@@ -397,9 +403,13 @@ extension WorktreeManagementRequest: Codable {
         case let .create(repositoryID, worktreeName, branchName, existingSource, launchDefaultAgent, agent):
             // Older peers ignore unknown fields on `create`. Require them to
             // reject configured launches before they can discard the task.
+            guard launchDefaultAgent || agent.model == nil else {
+                throw EncodingError.invalidValue(agent, .init(codingPath: encoder.codingPath, debugDescription: "A model requires an agent."))
+            }
             var type = "create"
             if launchDefaultAgent {
-                if !agent.promptFiles.isEmpty { type = "create_with_prompt_files" }
+                if agent.model != nil { type = "create_with_model" }
+                else if !agent.promptFiles.isEmpty { type = "create_with_prompt_files" }
                 else if !agent.promptImages.isEmpty { type = "create_with_prompt_images" }
                 else if agent != .init() { type = "create_with_agent" }
                 try c.encode(agent, forKey: .agent)
@@ -437,11 +447,17 @@ extension WorktreeManagementRequest: Codable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        switch try c.decode(String.self, forKey: .type) {
+        let requestType = try c.decode(String.self, forKey: .type)
+        switch requestType {
         case "runner_update": self = .runnerUpdate(try c.decode(RunnerUpdateAction.self, forKey: .action))
-        case "add_agent":
+        case "agent_models":
+            self = .agentModels(provider: try c.decode(String.self, forKey: .provider),
+                                target: try c.decodeIfPresent(String.self, forKey: .target))
+        case "add_agent", "add_agent_with_model":
             self = .addAgent(worktreeID: try c.decode(String.self, forKey: .worktreeID),
                 provider: try c.decodeIfPresent(String.self, forKey: .provider),
+                model: requestType == "add_agent_with_model"
+                    ? try c.decode(String.self, forKey: .model) : nil,
                 operationID: try c.decode(UUID.self, forKey: .operationID))
         case "host_file": self = .hostFile(try c.decode(HostFileRequest.self, forKey: .hostFile))
         case "agent_skills": self = .agentSkills(try c.decode(RemoteSkillTransferRequest.self, forKey: .agentSkills))
@@ -528,7 +544,12 @@ extension WorktreeManagementRequest: Codable {
             self = .renameRemoteMac(deviceID: try c.decode(RemoteDeviceID.self, forKey: .deviceID),
                                     fingerprint: try c.decode(RemoteIdentityFingerprint.self, forKey: .fingerprint),
                                     name: try c.decode(String.self, forKey: .name))
-        case "create", "create_with_agent", "create_with_prompt_images", "create_with_prompt_files":
+        case "create", "create_with_model", "create_with_agent", "create_with_prompt_images", "create_with_prompt_files":
+            let launch = try c.decodeIfPresent(Bool.self, forKey: .launchDefaultAgent) ?? true
+            let agent = try c.decodeIfPresent(WorktreeAgentConfiguration.self, forKey: .agent) ?? .init()
+            guard requestType != "create_with_model" || (launch && agent.launchAgent && agent.model != nil) else {
+                throw DecodingError.dataCorruptedError(forKey: .agent, in: c, debugDescription: "An agent and model are required.")
+            }
             self = .create(
                 repositoryID: try c.decode(String.self, forKey: .repositoryID),
                 worktreeName: try c.decode(String.self, forKey: .worktreeName),
@@ -537,8 +558,7 @@ extension WorktreeManagementRequest: Codable {
                     RemoteRepositoryInfo.Branch.Source.self,
                     forKey: .existingSource
                 ),
-                launchDefaultAgent: try c.decodeIfPresent(Bool.self, forKey: .launchDefaultAgent) ?? true,
-                agent: try c.decodeIfPresent(WorktreeAgentConfiguration.self, forKey: .agent) ?? .init()
+                launchDefaultAgent: launch, agent: agent
             )
         case "pull_default_branch":
             self = .pullDefaultBranch(
@@ -580,6 +600,7 @@ public enum WorktreeManagementResponse: Sendable, Equatable {
     case hostFile(HostFileReply)
     case agentSkills(RemoteSkillTransferStatus)
     case placement(HostPlacementRecord)
+    case agentModels([String])
     case agentCompletions([AgentCompletionCandidate])
     case agentConversation(AgentConversationDetail)
     case openResource(RemoteOpenResponse)
@@ -602,7 +623,7 @@ public enum WorktreeManagementResponse: Sendable, Equatable {
 
 extension WorktreeManagementResponse: Codable {
     private enum CodingKeys: String, CodingKey {
-        case projectSetup, agentCompletions
+        case projectSetup, agentCompletions, agentModels
         case openResource, placement, hostFile, agentSkills, agentID, action, conversation
         case type, watchAccess, endpoint, wakeOnLAN, presentation, repositories, remoteMacConnections,
              worktreeID, paneID, dismissed, code, message, forceAllowed,
@@ -630,6 +651,9 @@ extension WorktreeManagementResponse: Codable {
         case .placement(let record):
             try c.encode("placement", forKey: .type)
             try c.encode(record, forKey: .placement)
+        case .agentModels(let models):
+            try c.encode("agent_models", forKey: .type)
+            try c.encode(models, forKey: .agentModels)
         case .agentCompletions(let candidates):
             try c.encode("agent_completions", forKey: .type)
             try c.encode(candidates, forKey: .agentCompletions)
@@ -692,6 +716,7 @@ extension WorktreeManagementResponse: Codable {
         case "placement": self = .placement(try c.decode(HostPlacementRecord.self, forKey: .placement))
         case "agent_conversation":
             self = .agentConversation(try c.decode(AgentConversationDetail.self, forKey: .conversation))
+        case "agent_models": self = .agentModels(try c.decode([String].self, forKey: .agentModels))
         case "agent_completions":
             self = .agentCompletions(try c.decode([AgentCompletionCandidate].self, forKey: .agentCompletions))
         case "open_resource":
