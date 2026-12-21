@@ -2,6 +2,33 @@
 import Foundation
 import CryptoKit
 
+extension CloudConnection {
+    public func checkAWSProfile(executor: any CLIExecutor = CLIRunner()) async throws {
+        try AWSProviderPreferences(profile: profile, regions: [region]).validate()
+        do {
+            do {
+                _ = try await CloudAWSSigner.exportCredentials(profile: profile, executor: executor)
+                return
+            } catch CLIError.nonZeroExit {
+                _ = try await executor.run(command: "aws", args: [
+                    "sso", "login", "--profile", profile, "--no-cli-pager", "--no-cli-auto-prompt"
+                ], at: NSHomeDirectory(), timeout: .seconds(180))
+            }
+        } catch CLIError.notFound {
+            throw ProviderError("Graftty couldn’t find AWS CLI v2 on this Mac.")
+        } catch CLIError.timedOut {
+            throw ProviderError("AWS profile check timed out. Finish signing in from Terminal, then try again.")
+        } catch {
+            throw ProviderError("AWS credentials unavailable. Check the profile name and sign in from Terminal using your profile’s login method.")
+        }
+        do {
+            _ = try await CloudAWSSigner.exportCredentials(profile: profile, executor: executor)
+        } catch {
+            throw ProviderError("AWS SSO sign-in succeeded, but the CLI couldn’t load credentials. Check the profile’s account and role access.")
+        }
+    }
+}
+
 /// IAM profile resolution stays with AWS CLI v2, including SSO and role profiles.
 /// Credentials never enter the connection model, command arguments or diagnostics.
 actor CloudAWSSigner {
@@ -16,17 +43,25 @@ actor CloudAWSSigner {
     private let profile: String
     init(profile: String) { self.profile = profile }
 
+    fileprivate static func exportCredentials(profile: String, executor: any CLIExecutor) async throws -> Credentials {
+        let output = try await executor.run(command: "aws", args: [
+            "configure", "export-credentials", "--format", "process", "--profile", profile,
+            "--no-cli-pager", "--no-cli-auto-prompt"
+        ], at: NSHomeDirectory(), timeout: .seconds(30))
+        let credentials = try JSONDecoder().decode(Credentials.self, from: Data(output.stdout.utf8))
+        guard !credentials.AccessKeyId.isEmpty, !credentials.SecretAccessKey.isEmpty else {
+            throw ProviderError("AWS CLI returned incomplete credentials.")
+        }
+        return credentials
+    }
+
     func signed(_ request: URLRequest, region: String) async throws -> URLRequest {
         let credentials: Credentials
         if let cached, cached.until > Date() {
             credentials = cached.credentials
         } else {
             do {
-                let output = try await CLIRunner().run(command: "aws", args: [
-                    "configure", "export-credentials", "--format", "process", "--profile", profile,
-                    "--no-cli-pager", "--no-cli-auto-prompt"
-                ], at: NSHomeDirectory(), timeout: .seconds(30))
-                credentials = try JSONDecoder().decode(Credentials.self, from: Data(output.stdout.utf8))
+                credentials = try await Self.exportCredentials(profile: profile, executor: CLIRunner())
                 let expiration = credentials.Expiration.flatMap { ISO8601DateFormatter().date(from: $0) }
                 cached = (credentials, min(Date().addingTimeInterval(300), expiration?.addingTimeInterval(-60) ?? .distantFuture))
             } catch {

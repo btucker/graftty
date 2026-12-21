@@ -5,6 +5,81 @@ import GrafttyProtocol
 @testable import GrafttyKit
 
 struct CloudAgentTests {
+    private let exportArgs = ["configure", "export-credentials", "--format", "process", "--profile", "team",
+                              "--no-cli-pager", "--no-cli-auto-prompt"]
+    private let loginArgs = ["sso", "login", "--profile", "team", "--no-cli-pager", "--no-cli-auto-prompt"]
+
+    @Test("@spec AGENT-6.322: When checking an AWS profile for a cloud connection, the Mac shall reuse credentials available through AWS CLI v2 and verify credentials again after SSO sign-in.")
+    func awsProfileSignIn() async throws {
+        var config = CloudConnection()
+        config.profile = "team"
+        let cli = FakeCLIExecutor()
+        let credentials = #"{"AccessKeyId":"test","SecretAccessKey":"testing","SessionToken":"temporary"}"#
+        cli.stub(command: "aws", args: exportArgs, output: .init(stdout: credentials, stderr: "", exitCode: 0))
+        try await config.checkAWSProfile(executor: cli)
+        #expect(cli.invocations.map(\.args) == [exportArgs])
+    }
+
+    @Test func awsProfileRequiresCredentialsAfterLogin() async throws {
+        var config = CloudConnection()
+        config.profile = "team"
+        let cli = FakeCLIExecutor()
+        cli.stub(command: "aws", args: exportArgs, output: .init(stdout: "", stderr: "private details", exitCode: 1))
+        cli.stub(command: "aws", args: loginArgs, output: .init(stdout: "", stderr: "", exitCode: 0))
+        do {
+            try await config.checkAWSProfile(executor: cli)
+            Issue.record("SSO succeeded but credentials are still unavailable")
+        } catch let error as ProviderError {
+            #expect(error.description.contains("SSO sign-in succeeded"))
+            #expect(error.description.contains("role"))
+            #expect(!error.description.contains("private details"))
+        }
+        #expect(cli.invocations.map(\.args) == [exportArgs, loginArgs, exportArgs])
+        #expect(cli.invocations.map(\.timeout) == [.seconds(30), .seconds(180), .seconds(30)])
+    }
+
+    @Test func awsProfileAcceptsCredentialsUnlockedBySSO() async throws {
+        actor LoginCLI: CLIExecutor {
+            private var signedIn = false
+
+            func run(command: String, args: [String], at directory: String) throws -> CLIOutput {
+                if args.starts(with: ["sso", "login"]) {
+                    signedIn = true
+                    return .init(stdout: "", stderr: "", exitCode: 0)
+                }
+                guard signedIn else { throw CLIError.nonZeroExit(command: command, exitCode: 1, stderr: "expired") }
+                return .init(stdout: #"{"AccessKeyId":"test","SecretAccessKey":"testing"}"#, stderr: "", exitCode: 0)
+            }
+
+            func capture(command: String, args: [String], at directory: String) throws -> CLIOutput {
+                try run(command: command, args: args, at: directory)
+            }
+        }
+        try await CloudConnection().checkAWSProfile(executor: LoginCLI())
+    }
+
+    @Test func awsProfileRejectsInvalidInputBeforeRunningCLI() async {
+        var config = CloudConnection()
+        config.profile = "--debug"
+        let cli = FakeCLIExecutor()
+        await #expect(throws: ProviderError.self) { try await config.checkAWSProfile(executor: cli) }
+        #expect(cli.invocations.isEmpty)
+    }
+
+    @Test func awsProfileRejectsMalformedOutputWithoutOpeningSSO() async throws {
+        var config = CloudConnection()
+        config.profile = "team"
+        let cli = FakeCLIExecutor()
+        cli.stub(command: "aws", args: exportArgs, output: .init(stdout: "private details", stderr: "", exitCode: 0))
+        do {
+            try await config.checkAWSProfile(executor: cli)
+            Issue.record("Expected an error for malformed credentials")
+        } catch let error as ProviderError {
+            #expect(!error.description.contains("private details"))
+        }
+        #expect(cli.invocations.map(\.args) == [exportArgs])
+    }
+
     @Test func signsRegionalRequestsWithEncodedCursor() throws {
         var config = CloudConnection()
         config.workspace = "wrkspc_team"
