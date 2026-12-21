@@ -6864,6 +6864,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.322** When checking an AWS profile for a cloud connection, the Mac shall reuse credentials available through AWS CLI v2 and verify credentials again after SSO sign-in.
 
+**AGENT-6.323** When credential export fails during Check AWS Profile, the Mac shall use the selected profile’s configured AWS login or SSO method and verify credentials again before reporting success.
+
 ## CLI — CLI
 
 ### CLI-1.x

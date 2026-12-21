@@ -10,21 +10,57 @@ extension CloudConnection {
                 _ = try await CloudAWSSigner.exportCredentials(profile: profile, executor: executor)
                 return
             } catch CLIError.nonZeroExit {
-                _ = try await executor.run(command: "aws", args: [
-                    "sso", "login", "--profile", profile, "--no-cli-pager", "--no-cli-auto-prompt"
-                ], at: NSHomeDirectory(), timeout: .seconds(180))
+                try await signInToAWS(executor: executor)
             }
         } catch CLIError.notFound {
             throw ProviderError("Graftty couldn’t find AWS CLI v2 on this Mac.")
         } catch CLIError.timedOut {
             throw ProviderError("AWS profile check timed out. Finish signing in from Terminal, then try again.")
+        } catch let error as ProviderError {
+            throw error
         } catch {
             throw ProviderError("AWS credentials unavailable. Check the profile name and sign in from Terminal using your profile’s login method.")
         }
+    }
+
+    private func signInToAWS(executor: any CLIExecutor) async throws {
+        let options = ["--profile", profile, "--no-cli-pager", "--no-cli-auto-prompt"]
+        func configured(_ key: String) async throws -> Bool {
+            let result = try await executor.capture(command: "aws", args: ["configure", "get", key] + options,
+                                                    at: NSHomeDirectory(), timeout: .seconds(10))
+            return result.exitCode == 0 && !result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+
+        // Match CLI precedence when an SSO profile retains an old login_session.
+        // Never run aws login on an unknown profile because it can create one.
+        let isSSO: Bool
+        if try await configured("sso_session") {
+            isSSO = true
+        } else {
+            isSSO = try await configured("sso_start_url")
+        }
+        var args: [String]
+        if isSSO {
+            args = ["sso", "login"] + options
+        } else if try await configured("login_session") {
+            args = ["login"] + options
+            // Without a region the CLI prompts on stdin, which the sheet cannot answer.
+            if try await !configured("region") { args += ["--region", region] }
+        } else {
+            throw ProviderError("AWS CLI couldn’t load credentials or find a browser sign-in method for the selected profile. Check the profile in Terminal.")
+        }
+
+        do {
+            _ = try await executor.run(command: "aws", args: args, at: NSHomeDirectory(), timeout: .seconds(180))
+        } catch CLIError.nonZeroExit {
+            let name = isSSO ? "aws sso login" : "aws login"
+            throw ProviderError("AWS sign-in failed. Run \(name) with --profile for the selected profile in Terminal, then try again.")
+        }
         do {
             _ = try await CloudAWSSigner.exportCredentials(profile: profile, executor: executor)
-        } catch {
-            throw ProviderError("AWS SSO sign-in succeeded, but the CLI couldn’t load credentials. Check the profile’s account and role access.")
+        } catch CLIError.nonZeroExit {
+            let name = isSSO ? "AWS SSO" : "AWS"
+            throw ProviderError("After \(name) sign-in, the CLI couldn’t load credentials. Check the profile’s account and role access.")
         }
     }
 }
