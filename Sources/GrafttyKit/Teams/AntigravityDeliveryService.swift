@@ -13,7 +13,8 @@ public final class AntigravityDeliveryService: Sendable {
             AntigravityServerBinder.ownsLoopbackPort($0, pid: $1, start: $2)
         },
         eventLog: TeamEventLog? = TeamEventLog.defaultLog(),
-        wakeBeforeDelivery: @escaping @Sendable (String) -> Bool = { _ in true }
+        wakeBeforeDelivery: @escaping @Sendable (String) -> Bool = { _ in true },
+        systemEventCoalesceDelay: Duration = .seconds(2)
     ) {
         pipeline = TeamDeliveryPipeline(
             inbox: inbox,
@@ -25,12 +26,17 @@ public final class AntigravityDeliveryService: Sendable {
                 kind: .nativePeerDeliveryAttempt,
                 runtime: .antigravity
             ),
-            transport: AntigravityTransport(client: client, readToken: readToken, ownsLoopbackPort: ownsLoopbackPort)
+            transport: AntigravityTransport(client: client, readToken: readToken, ownsLoopbackPort: ownsLoopbackPort),
+            systemEventCoalesceDelay: systemEventCoalesceDelay
         )
     }
 
     public func onMessageArrival(team: String, worktree: String) async {
         await pipeline.onMessageArrival(team: team, worktree: worktree)
+    }
+
+    func cancelCoalesceIfImmediateWakePending(team: String, worktree: String) async {
+        await pipeline.cancelCoalesceIfImmediateWakePending(team: team, worktree: worktree)
     }
 }
 

@@ -377,14 +377,35 @@ extension GrafttyApp {
                     }
                 }
             case let .setWorktreeQueue(repositoryID, worktreeID, entryID, action):
-                return await MainActor.run {
+                let outcome: Result<(TeamEventDispatcher, WorktreeQueue?, WorktreeQueue?, [RepoEntry]), Error> = await MainActor.run {
                     do {
+                        let previousQueue = appStateBinding.wrappedValue.worktree(forPath: worktreeID)?.queue
                         try appStateBinding.wrappedValue.applyMenuAction(action, path: worktreeID, repository: repositoryID, entryID: entryID)
                         GrafttyApp.persistAppState(appStateBinding.wrappedValue)
-                        return .ok
+                        return .success((
+                            services.teamEventDispatcher,
+                            previousQueue,
+                            appStateBinding.wrappedValue.worktree(forPath: worktreeID)?.queue,
+                            appStateBinding.wrappedValue.repos
+                        ))
                     } catch {
-                        return .error(code: "invalid-queue", message: error.localizedDescription, forceAllowed: false, shortStatus: nil)
+                        return .failure(error)
                     }
+                }
+                switch outcome {
+                case .success(let (dispatcher, previousQueue, updatedQueue, repos)):
+                    await OffMainIO.run {
+                        try? dispatcher.dispatchWorktreeQueueTransition(
+                            worktreePath: worktreeID,
+                            before: previousQueue,
+                            after: updatedQueue,
+                            action: action,
+                            repos: repos
+                        )
+                    }
+                    return .ok
+                case .failure(let error):
+                    return .error(code: "invalid-queue", message: error.localizedDescription, forceAllowed: false, shortStatus: nil)
                 }
             case let .setWorktreePinned(repositoryID, worktreeID, isPinned, rank):
                 return await MainActor.run {

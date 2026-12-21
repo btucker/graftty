@@ -377,6 +377,52 @@ struct ClaudePeerDeliveryServiceTests {
         #expect(try fixture.inbox.worktreePendingMessages(teamID: fixture.teamID, recipientWorktree: fixture.worktree).isEmpty)
     }
 
+    @Test("Claude sender-run splitting delivers both [quiet, wake] and [wake, quiet] batches without stranding trailing quiet rows.")
+    func senderSplitDeliversQuietWakeAndWakeQuietOrders() async throws {
+        // Order 1: [quiet(system), wake(peer)]
+        let quietFirst = try Fixture()
+        defer { try? FileManager.default.removeItem(at: quietFirst.root) }
+        _ = try quietFirst.append(
+            body: "blocker changed",
+            from: .system(repoPath: quietFirst.teamID),
+            deliveryMode: .quiet
+        )
+        let wake1 = try quietFirst.append(body: "please review", deliveryMode: .wake)
+        await quietFirst.service.onMessageArrival(team: quietFirst.teamID, worktree: quietFirst.worktree)
+
+        let calls1 = await quietFirst.client.calls
+        #expect(calls1.count == 2)
+        #expect(calls1[0].body.contains("blocker changed"))
+        #expect(calls1[1].body.contains("please review"))
+        #expect(try quietFirst.inbox.worktreeWatermark(teamID: quietFirst.teamID, worktree: quietFirst.worktree)?.lastDeliveredToAnySessionID == wake1.id)
+        #expect(try quietFirst.inbox.worktreePendingMessages(teamID: quietFirst.teamID, recipientWorktree: quietFirst.worktree).isEmpty)
+
+        // Order 2: [wake(peer), quiet1(github), quiet2(system)]
+        let wakeFirst = try Fixture()
+        defer { try? FileManager.default.removeItem(at: wakeFirst.root) }
+        _ = try wakeFirst.append(body: "peer ping", deliveryMode: .wake)
+        _ = try wakeFirst.append(
+            body: "ci updated",
+            from: .system(repoPath: wakeFirst.teamID),
+            source: "github",
+            deliveryMode: .quiet
+        )
+        let lastQuiet = try wakeFirst.append(
+            body: "agent exited",
+            from: .system(repoPath: wakeFirst.teamID),
+            deliveryMode: .quiet
+        )
+        await wakeFirst.service.onMessageArrival(team: wakeFirst.teamID, worktree: wakeFirst.worktree)
+
+        let calls2 = await wakeFirst.client.calls
+        #expect(calls2.count == 3)
+        #expect(calls2[0].body.contains("peer ping"))
+        #expect(calls2[1].body.contains("ci updated"))
+        #expect(calls2[2].body.contains("agent exited"))
+        #expect(try wakeFirst.inbox.worktreeWatermark(teamID: wakeFirst.teamID, worktree: wakeFirst.worktree)?.lastDeliveredToAnySessionID == lastQuiet.id)
+        #expect(try wakeFirst.inbox.worktreePendingMessages(teamID: wakeFirst.teamID, recipientWorktree: wakeFirst.worktree).isEmpty)
+    }
+
     private actor ReplyRecorder {
         var origins: [String] = []
         func append(_ origin: String) { origins.append(origin) }
@@ -440,7 +486,8 @@ struct ClaudePeerDeliveryServiceTests {
                 client: client,
                 eventLog: TeamEventLog(rootDirectory: root),
                 replyBridge: replyBridge,
-                wakeBeforeDelivery: wakeBeforeDelivery
+                wakeBeforeDelivery: wakeBeforeDelivery,
+                systemEventCoalesceDelay: .zero
             )
         }
 
@@ -452,7 +499,8 @@ struct ClaudePeerDeliveryServiceTests {
             body: String,
             exact: Bool = true,
             from: TeamInboxEndpoint? = nil,
-            source: String? = nil
+            source: String? = nil,
+            deliveryMode: TeamInboxDeliveryMode? = nil
         ) throws -> TeamInboxMessage {
             try inbox.appendMessage(
                 teamID: teamID,
@@ -467,7 +515,8 @@ struct ClaudePeerDeliveryServiceTests {
                 ),
                 priority: .normal,
                 body: body,
-                source: source
+                source: source,
+                deliveryMode: deliveryMode
             )
         }
     }
