@@ -21,6 +21,7 @@ public final class HeadlessHostRuntime {
         try $0.listAll()
     }
     let recaps = AttentionRecapCoordinator()
+    let attentionAnswerDeduplicator = AttentionAnswerDeduplicator()
     var projectSetup = PairedProjectSetup.shared
     let agentSetup: HostAgentSetup
     let portScanner: PortScanner

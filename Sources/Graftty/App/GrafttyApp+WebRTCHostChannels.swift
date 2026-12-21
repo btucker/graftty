@@ -36,7 +36,7 @@ import GrafttyRemoteClient
              .delete(let worktreeID, _), .rename(let worktreeID, _),
              .acknowledge(let worktreeID, _), .acknowledgeOccurrence(let worktreeID, _, _), .worktreeIcon(let worktreeID, _, _),
              .worktreeDetail(let worktreeID, _),
-             .explainRequest(let worktreeID, _), .answerRequest(let worktreeID, _, _, _), .terminalText(let worktreeID, _, _):
+             .explainRequest(let worktreeID, _), .answerRequest(let worktreeID, _, _, _, _), .terminalText(let worktreeID, _, _):
             return worktreeID.hasPrefix("relay-worktree-")
         }
     }
@@ -470,11 +470,11 @@ extension GrafttyApp {
                     return .error(code: "watch-unavailable", message: "Direct Watch access is not configured on this Mac.", forceAllowed: false, shortStatus: nil)
                 }
                 return await service.access(hostID: hostID, identity: PairedHostRequest.identity)
-            case let .answerRequest(worktreeID, paneID, occurrence, text):
+            case let .answerRequest(worktreeID, paneID, occurrence, text, sender):
                 if let service = await services.watchService { return await service.host.answer(request) }
                 let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
                 return await AttentionAnswerDelivery.deliver(worktreeID: worktreeID, paneID: paneID, occurrence: occurrence,
-                                                             text: text, platform: router)
+                                                             text: text, sender: sender, platform: router)
             case let .terminalText(worktreeID, paneID, lines):
                 let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
                 return await TerminalTextDelivery.read(worktreeID: worktreeID, paneID: paneID, lines: lines, platform: router)

@@ -13,6 +13,7 @@ private final class HostTerminalFake: HostTerminalDriver {
     var live: Set<String> = []
     var starts: [ZmxSpawnConfiguration] = []
     var killed: [String] = []
+    var sent: [(session: String, text: String)] = []
     var failStart = false
     var leavesSessionAliveAfterKill = false
     var duringStart: (@MainActor () async throws -> Void)?
@@ -24,7 +25,7 @@ private final class HostTerminalFake: HostTerminalDriver {
         live.insert(configuration.sessionName)
     }
     func kill(_ session: String) async throws { killed.append(session); if !leavesSessionAliveAfterKill { live.remove(session) } }
-    func send(_ text: String, to session: String) async throws {}
+    func send(_ text: String, to session: String) async throws { sent.append((session, text)) }
     func show(_ session: String, lines: Int) async throws -> String { "hello" }
     func detachAll() {}
 }
@@ -633,6 +634,86 @@ struct HeadlessHostRuntimeTests {
         let configuration = HostConfiguration(stateDirectory: root, runtimeDirectory: root.appendingPathComponent("run"), zmxExecutable: URL(fileURLWithPath: "/bin/true"))
         let state = AppState(repos: [RepoEntry(path: root.path, displayName: "project", worktrees: [WorktreeEntry(path: root.path, branch: "main")])])
         return (root, configuration, state)
+    }
+
+    @Test("Headless host supports local worktree list, context show, and attention control while rejecting --remote clearly")
+    func headlessCrossWorktreeReadAndAttention() async throws {
+        let (root, configuration, initialState) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let terminals = HostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: configuration, terminals: terminals, initialState: initialState)
+        _ = try await runtime.openWorktree(root.path)
+        let slot = try #require(runtime.state.repos[0].worktrees[0].splitTree.allLeaves.first)
+        var recap = AttentionRecap(title: "Runner Task", completed: "Built binary", next: "Verify", need: "Deploy?")
+        recap.options = [.init(label: "Deploy"), .init(label: "Hold")]
+        let stop = SidebarAgentStop(
+            agentName: "Codex",
+            stoppedAt: Date(timeIntervalSinceReferenceDate: 100),
+            recap: recap,
+            paneSlotID: slot.id.uuidString,
+            providerSessionKey: "codex-1"
+        )
+        runtime.state.repos[0].worktrees[0].recordAgentRecap(recap, at: Date(timeIntervalSinceReferenceDate: 100))
+        runtime.state.repos[0].worktrees[0].unseenAgentStop = stop
+
+        // Capabilities include worktree_list and attention_control.
+        guard case .capabilities(let caps) = await runtime.handle(.capabilities) else {
+            Issue.record("expected capabilities")
+            return
+        }
+        #expect(caps.contains("worktree_list"))
+        #expect(caps.contains("attention_control"))
+
+        // Local listWorktrees succeeds.
+        guard case .worktreeList(let list) = await runtime.handle(
+            .listWorktrees(project: nil, remote: nil, localOnly: false, includeGit: false)
+        ) else {
+            Issue.record("expected worktreeList")
+            return
+        }
+        #expect(list.hosts.count == 1 && list.hosts[0].isLocal)
+        #expect(list.worktrees.count == 1)
+        #expect(list.worktrees[0].attention.pendingAsk?.question == "Deploy?")
+
+        // --remote returns a clear error on headless host.
+        guard case .error(let remoteErr) = await runtime.handle(
+            .listWorktrees(project: nil, remote: "Studio", localOnly: false, includeGit: false)
+        ) else {
+            Issue.record("expected remote error")
+            return
+        }
+        #expect(remoteErr.lowercased().contains("remote"))
+
+        // Local context show succeeds.
+        guard case .worktreeContext(let ctx) = await runtime.handle(
+            .showWorktreeContext(target: root.path, remote: nil)
+        ) else {
+            Issue.record("expected worktreeContext")
+            return
+        }
+        #expect(ctx.brief?.title == "Runner Task")
+
+        // Local answerAttention wraps with .agent provenance, delivers once, and guards the occurrence against duplicate answers.
+        let token = AttentionOccurrenceToken.id(for: stop.occurrence)
+        #expect(await runtime.handle(.answerAttention(
+            target: root.path, remote: nil, paneID: nil, occurrence: token,
+            text: "Deploy", option: "Deploy", callerWorktree: root.path, callerAgentID: "codex-main"
+        )) == .ok)
+        #expect(terminals.sent.count == 1)
+        #expect(terminals.sent.last?.text == "<graftty-peer-message agent=\"\(root.path)#codex-main\" graftty-history-encoding=\"xml-v1\">Deploy</graftty-peer-message>\r")
+
+        // A duplicate answer for the same occurrence is refused by destination-side dedup without typing again.
+        #expect(await runtime.handle(.answerAttention(
+            target: root.path, remote: nil, paneID: nil, occurrence: token,
+            text: "Hold", option: "Hold", callerWorktree: root.path, callerAgentID: "codex-main"
+        )) == .error("An answer was already submitted. Refresh the inbox."))
+        #expect(terminals.sent.count == 1)
+
+        // Local dismissAttention clears the ask.
+        #expect(await runtime.handle(.dismissAttention(
+            target: root.path, remote: nil, paneID: nil, occurrence: token, allNotices: false
+        )) == .ok)
+        #expect(runtime.state.repos[0].worktrees[0].unseenAgentStop == nil)
     }
 
     @Test("@spec REMOTE-13.73: When a user finishes setting up an empty runner and creates a worktree, the runner shall start its pane in a linked worktree of the newly registered checkout.")
@@ -1511,7 +1592,7 @@ struct HeadlessHostRuntimeTests {
         let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
         #expect(await runtime.handle(.capabilities) == .capabilities([
             "managed_agents", "agent_prompt_staging", "pane_agent", "worktree_base", "worktree_create_idempotency", "worktree_remove",
-            "worktree_pinned_removal", "worktree_pin",
+            "worktree_pinned_removal", "worktree_pin", "worktree_list", "attention_control",
         ]))
         #expect(await runtime.handle(.paneAgentCapability) == .ok)
         #expect(await runtime.handle(.remoteWorktreeCapability) == .error("operation is unavailable on this host"))

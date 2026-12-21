@@ -106,6 +106,7 @@ extension WorktreePanes {
             info.suggestedName = agent.suggestedName
             info.launchSource = agent.launchSource
             info.revisions = agent.revisions
+            info.nativeAgentID = agent.nativeAgentID
             info.startedBy = parent.map { AgentTextPreview.prefix($0.name, bytes: 256) }
                 ?? agent.parent.flatMap { $0.worktree == entry.path ? nil : $0.member }
             return info

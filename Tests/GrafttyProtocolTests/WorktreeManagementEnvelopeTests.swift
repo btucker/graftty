@@ -20,6 +20,29 @@ struct WorktreeManagementEnvelopeTests {
         #expect(try JSONDecoder().decode(WorktreeManagementResponse.self, from: JSONEncoder().encode(response)) == response)
     }
 
+    @Test("answerRequest preserves optional sender and stays backwards-compatible when absent")
+    func answerRequestSenderRoundTrips() throws {
+        let occurrence = SidebarAttentionOccurrence(
+            timestamp: Date(timeIntervalSinceReferenceDate: 42),
+            text: "Codex stopped",
+            source: .agentStop
+        )
+        let human = WorktreeManagementRequest.answerRequest(
+            worktreeID: "/repo/wt", paneID: "pane-1", occurrence: occurrence, text: "Ship"
+        )
+        let humanData = try JSONEncoder().encode(human)
+        #expect(!String(decoding: humanData, as: UTF8.self).contains("\"sender\""))
+        #expect(try JSONDecoder().decode(WorktreeManagementRequest.self, from: humanData) == human)
+
+        let agent = WorktreeManagementRequest.answerRequest(
+            worktreeID: "/repo/wt", paneID: "pane-1", occurrence: occurrence, text: "Ship",
+            sender: "/repo/main#codex-1"
+        )
+        let agentData = try JSONEncoder().encode(agent)
+        #expect(String(decoding: agentData, as: UTF8.self).contains("\"sender\""))
+        #expect(try JSONDecoder().decode(WorktreeManagementRequest.self, from: agentData) == agent)
+    }
+
     @Test("""
     @spec REMOTE-13.3: When a paired Mac or GrafttyMobile client manages a \
     remote worktree or downstream Mac connection, the application shall \

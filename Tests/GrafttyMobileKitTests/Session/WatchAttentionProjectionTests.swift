@@ -34,7 +34,7 @@ struct WatchAttentionProjectionTests {
         #expect(card.context == "All checks passed.")
         #expect(card.options.map(\.label) == ["Ship", "Wait"])
         let request = try WatchAttentionProjection.answer(card, text: " Ship ", rows: [row()], host: host)
-        guard case .answerRequest(let path, let pane, let occurrence, let text) = request else {
+        guard case .answerRequest(let path, let pane, let occurrence, let text, _) = request else {
             Issue.record("Expected answer request"); return
         }
         #expect(path == "/wt")
