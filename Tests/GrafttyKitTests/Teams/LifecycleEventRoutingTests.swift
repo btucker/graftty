@@ -86,8 +86,15 @@ struct LifecycleEventRoutingTests {
         func hookDeliveryPolicy(presence: [TeamPresenceRecord]) -> TeamHookDeliveryPolicy { TeamHookDeliveryPolicy() }
         func finishWorktreeCreation(_ plan: CLIWorktreeCreationPlan) async -> String? { nil }
         func wakeWorktree(_ path: String) -> Bool { true }
-        func removeWorktree(_ path: String, force: Bool) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError> {
-            .success(WorktreeRemovalOutcome(dismissed: false))
+        func removeWorktree(
+            _ path: String,
+            force: Bool,
+            beforeGitRemove: (@MainActor () async -> WorktreeRemovalError?)?
+        ) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError> {
+            if let rejection = await beforeGitRemove?() {
+                return .failure(rejection)
+            }
+            return .success(WorktreeRemovalOutcome(dismissed: false))
         }
         func handlePlatformRequest(_ message: NotificationMessage) async -> ResponseMessage? { .ok }
         func agentSessionNames() async throws -> Set<String> { [] }

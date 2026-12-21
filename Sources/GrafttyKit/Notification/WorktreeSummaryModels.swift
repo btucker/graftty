@@ -151,6 +151,39 @@ public struct WorktreeGitStatus: Codable, Sendable, Equatable {
         )
     }
 
+    /// Formats raw `git status --porcelain=v1 -z --untracked-files=normal`
+    /// output as compact human-readable short-status lines (`" M path"`,
+    /// `"?? path"`, `"R  old -> new"`), ignoring branch and ignored headers.
+    public static func formatShortStatusFromPorcelainZ(_ output: String) -> String {
+        let records = output.split(separator: "\0", omittingEmptySubsequences: false)
+        var lines: [String] = []
+        var index = 0
+        while index < records.count {
+            let record = records[index]
+            index += 1
+            guard record.count >= 4 else { continue }
+            let prefix = record.prefix(3)
+            let chars = Array(prefix)
+            let x = chars[0]
+            let y = chars[1]
+            guard chars[2] == " " else { continue }
+            let path = String(record.dropFirst(3))
+            if (x == "!" && y == "!") || (x == "#" && y == "#") { continue }
+            if x == "R" || x == "C" || y == "R" || y == "C" {
+                let originalPath = index < records.count ? String(records[index]) : ""
+                index += 1
+                if !originalPath.isEmpty {
+                    lines.append("\(prefix)\(originalPath) -> \(path)")
+                } else {
+                    lines.append("\(prefix)\(path)")
+                }
+            } else {
+                lines.append("\(prefix)\(path)")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
     /// Runs `git status --porcelain=v1 -z --untracked-files=normal` at `path`
     /// and returns raw NUL-delimited stdout, or `nil` if Git fails or times out.
     public static func capturePorcelainZ(
