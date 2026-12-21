@@ -196,6 +196,8 @@ let package = Package(
                 "GrafttyWatchKit",
                 "GrafttyProtocol",
                 "GhosttyTerminal",
+                .product(name: "NIO", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
                 .product(name: "cmark-gfm", package: "swift-cmark"),
                 .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
             ],
