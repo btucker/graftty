@@ -8,20 +8,13 @@ import Foundation
 /// the stderr without an exception bubble.
 public enum GitStatusCapture {
 
-    /// Runs `git status --short` at `path` and returns the trimmed output.
-    /// `--short` is intentionally chosen over the full porcelain output —
-    /// it's the format users grep for ("M file.swift", "?? new.txt") and
-    /// stays compact in the alert's `informativeText`.
+    /// Runs `git status --porcelain=v1 -z --untracked-files=normal` at `path`
+    /// and returns formatted short-status lines, immune to user Git config
+    /// such as `status.branch=true` or `status.showUntrackedFiles=no`.
     public static func shortStatus(at path: String) async -> String {
-        do {
-            let result = try await GitRunner.captureAll(
-                args: ["status", "--short"],
-                at: path
-            )
-            guard result.exitCode == 0 else { return "" }
-            return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        } catch {
+        guard let raw = await WorktreeGitStatus.capturePorcelainZ(at: path) else {
             return ""
         }
+        return WorktreeGitStatus.formatShortStatusFromPorcelainZ(raw)
     }
 }

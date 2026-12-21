@@ -15,6 +15,120 @@ public enum GitOriginDefaultBranch {
         case failed
     }
 
+    /// An existing Git ref for a repository's default branch, unambiguous for
+    /// `git rev-list` and `git merge-base` comparisons.
+    public struct QualifiedDefaultBranchRef: Equatable, Sendable {
+        /// Full ref path (`refs/remotes/origin/<name>` or `refs/heads/<name>`).
+        public let fullRef: String
+        /// Short display label (`origin/<name>` or `<name>`).
+        public let displayName: String
+        /// Bare branch name (`<name>`).
+        public let branchName: String
+        /// True when resolved from `refs/remotes/origin/<name>`.
+        public let isRemoteTracking: Bool
+
+        public init(fullRef: String, displayName: String, branchName: String, isRemoteTracking: Bool) {
+            self.fullRef = fullRef
+            self.displayName = displayName
+            self.branchName = branchName
+            self.isRemoteTracking = isRemoteTracking
+        }
+    }
+
+    /// Resolves the repository's default branch to an existing qualified Git ref.
+    /// Prefers `refs/remotes/origin/<name>` when present and falls back to
+    /// `refs/heads/<name>` for local-only repositories. When `defaultBranchHint`
+    /// is nil or does not match an existing ref, probes `refs/remotes/origin/HEAD`
+    /// and then `main`, `master`, `develop` (remote-tracking first, then local heads).
+    public static func resolveQualifiedRef(
+        repoPath: String,
+        defaultBranchHint: String? = nil,
+        timeout: Duration = .seconds(3)
+    ) async -> QualifiedDefaultBranchRef? {
+        let deadline = GitCommandDeadline(timeout: timeout)
+        return await resolveQualifiedRef(repoPath: repoPath, defaultBranchHint: defaultBranchHint, deadline: deadline)
+    }
+
+    static func resolveQualifiedRef(
+        repoPath: String,
+        defaultBranchHint: String? = nil,
+        deadline: GitCommandDeadline?,
+        using executor: CLIExecutor? = nil
+    ) async -> QualifiedDefaultBranchRef? {
+        func verifyRef(_ fullRef: String) async -> Bool {
+            guard let timeout = try? deadline?.remaining() else { return false }
+            guard let captured = try? await GitRunner.captureAll(
+                args: ["show-ref", "--verify", "--quiet", fullRef],
+                at: repoPath,
+                timeout: timeout,
+                using: executor
+            ) else { return false }
+            return captured.exitCode == 0
+        }
+
+        func resolveCandidate(name raw: String, preferRemote: Bool = true) async -> QualifiedDefaultBranchRef? {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.utf8.first != 0x2D else { return nil }
+            if trimmed.hasPrefix("refs/remotes/origin/") {
+                let name = String(trimmed.dropFirst("refs/remotes/origin/".count))
+                guard !name.isEmpty, name.utf8.first != 0x2D else { return nil }
+                if await verifyRef(trimmed) {
+                    return QualifiedDefaultBranchRef(fullRef: trimmed, displayName: "origin/\(name)", branchName: name, isRemoteTracking: true)
+                }
+                let localRef = "refs/heads/\(name)"
+                if await verifyRef(localRef) {
+                    return QualifiedDefaultBranchRef(fullRef: localRef, displayName: name, branchName: name, isRemoteTracking: false)
+                }
+                return nil
+            }
+            if trimmed.hasPrefix("refs/heads/") {
+                let name = String(trimmed.dropFirst("refs/heads/".count))
+                guard !name.isEmpty, name.utf8.first != 0x2D else { return nil }
+                if preferRemote {
+                    let remoteRef = "refs/remotes/origin/\(name)"
+                    if await verifyRef(remoteRef) {
+                        return QualifiedDefaultBranchRef(fullRef: remoteRef, displayName: "origin/\(name)", branchName: name, isRemoteTracking: true)
+                    }
+                }
+                if await verifyRef(trimmed) {
+                    return QualifiedDefaultBranchRef(fullRef: trimmed, displayName: name, branchName: name, isRemoteTracking: false)
+                }
+                return nil
+            }
+            let bare: String
+            if trimmed.hasPrefix("origin/") {
+                bare = String(trimmed.dropFirst("origin/".count))
+            } else {
+                bare = trimmed
+            }
+            guard !bare.isEmpty, bare.utf8.first != 0x2D else { return nil }
+            let remoteRef = "refs/remotes/origin/\(bare)"
+            if preferRemote, await verifyRef(remoteRef) {
+                return QualifiedDefaultBranchRef(fullRef: remoteRef, displayName: "origin/\(bare)", branchName: bare, isRemoteTracking: true)
+            }
+            let localRef = "refs/heads/\(bare)"
+            if await verifyRef(localRef) {
+                return QualifiedDefaultBranchRef(fullRef: localRef, displayName: bare, branchName: bare, isRemoteTracking: false)
+            }
+            return nil
+        }
+
+        if let defaultBranchHint, let resolved = await resolveCandidate(name: defaultBranchHint) {
+            return resolved
+        }
+        if case .resolved(let originName) = await resolveResult(repoPath: repoPath, deadline: deadline, using: executor),
+           let resolved = await resolveCandidate(name: originName) {
+            return resolved
+        }
+        for candidate in ["main", "master", "develop"] {
+            let localRef = "refs/heads/\(candidate)"
+            if await verifyRef(localRef) {
+                return QualifiedDefaultBranchRef(fullRef: localRef, displayName: candidate, branchName: candidate, isRemoteTracking: false)
+            }
+        }
+        return nil
+    }
+
     /// Resolves the origin default branch **name** for a repository — e.g.
     /// `"main"`, `"master"`, `"trunk"`. Callers construct the ref they
     /// need (`origin/<name>` for remote-tracking comparison, `<name>` for

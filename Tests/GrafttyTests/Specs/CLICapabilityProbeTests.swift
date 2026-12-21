@@ -39,4 +39,30 @@ struct CLICapabilityProbeTests {
         })
         #expect(probes == [.capabilities, .remoteWorktreeCapability, .worktreeCreateIdempotencyCapability])
     }
+
+    @Test func postATTN227CapabilitiesWithoutLegacyProbeFailCleanlyOnOlderApps() {
+        for capability in [ControlCapability.worktreeList, .attentionControl, .worktreeRemovePreflight] {
+            #expect(capability.legacyProbe == nil)
+            var probes: [NotificationMessage] = []
+            #expect(throws: ExitCode(1)) {
+                try CapabilityProbe.require([capability], send: { request in
+                    probes.append(request)
+                    throw CLIError.socketClosedWithoutResponse
+                })
+            }
+            #expect(probes == [.capabilities])
+        }
+    }
+
+    @Test func preflightCapabilityFailsClosedOnPreCapabilitiesApps() {
+        var probes: [NotificationMessage] = []
+        #expect(throws: ExitCode(1)) {
+            try CapabilityProbe.require([.worktreePinnedRemoval, .worktreeRemovePreflight], send: { request in
+                probes.append(request)
+                if request == .capabilities { throw CLIError.socketClosedWithoutResponse }
+                return .ok
+            })
+        }
+        #expect(probes == [.capabilities, .worktreePinnedRemovalCapability])
+    }
 }

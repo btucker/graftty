@@ -13,6 +13,7 @@ private final class HostTerminalFake: HostTerminalDriver {
     var live: Set<String> = []
     var starts: [ZmxSpawnConfiguration] = []
     var killed: [String] = []
+    var sent: [(session: String, text: String)] = []
     var failStart = false
     var leavesSessionAliveAfterKill = false
     var duringStart: (@MainActor () async throws -> Void)?
@@ -24,7 +25,7 @@ private final class HostTerminalFake: HostTerminalDriver {
         live.insert(configuration.sessionName)
     }
     func kill(_ session: String) async throws { killed.append(session); if !leavesSessionAliveAfterKill { live.remove(session) } }
-    func send(_ text: String, to session: String) async throws {}
+    func send(_ text: String, to session: String) async throws { sent.append((session, text)) }
     func show(_ session: String, lines: Int) async throws -> String { "hello" }
     func detachAll() {}
 }
@@ -635,6 +636,86 @@ struct HeadlessHostRuntimeTests {
         return (root, configuration, state)
     }
 
+    @Test("Headless host supports local worktree list, context show, and attention control while rejecting --remote clearly")
+    func headlessCrossWorktreeReadAndAttention() async throws {
+        let (root, configuration, initialState) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let terminals = HostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: configuration, terminals: terminals, initialState: initialState)
+        _ = try await runtime.openWorktree(root.path)
+        let slot = try #require(runtime.state.repos[0].worktrees[0].splitTree.allLeaves.first)
+        var recap = AttentionRecap(title: "Runner Task", completed: "Built binary", next: "Verify", need: "Deploy?")
+        recap.options = [.init(label: "Deploy"), .init(label: "Hold")]
+        let stop = SidebarAgentStop(
+            agentName: "Codex",
+            stoppedAt: Date(timeIntervalSinceReferenceDate: 100),
+            recap: recap,
+            paneSlotID: slot.id.uuidString,
+            providerSessionKey: "codex-1"
+        )
+        runtime.state.repos[0].worktrees[0].recordAgentRecap(recap, at: Date(timeIntervalSinceReferenceDate: 100))
+        runtime.state.repos[0].worktrees[0].unseenAgentStop = stop
+
+        // Capabilities include worktree_list and attention_control.
+        guard case .capabilities(let caps) = await runtime.handle(.capabilities) else {
+            Issue.record("expected capabilities")
+            return
+        }
+        #expect(caps.contains("worktree_list"))
+        #expect(caps.contains("attention_control"))
+
+        // Local listWorktrees succeeds.
+        guard case .worktreeList(let list) = await runtime.handle(
+            .listWorktrees(project: nil, remote: nil, localOnly: false, includeGit: false)
+        ) else {
+            Issue.record("expected worktreeList")
+            return
+        }
+        #expect(list.hosts.count == 1 && list.hosts[0].isLocal)
+        #expect(list.worktrees.count == 1)
+        #expect(list.worktrees[0].attention.pendingAsk?.question == "Deploy?")
+
+        // --remote returns a clear error on headless host.
+        guard case .error(let remoteErr) = await runtime.handle(
+            .listWorktrees(project: nil, remote: "Studio", localOnly: false, includeGit: false)
+        ) else {
+            Issue.record("expected remote error")
+            return
+        }
+        #expect(remoteErr.lowercased().contains("remote"))
+
+        // Local context show succeeds.
+        guard case .worktreeContext(let ctx) = await runtime.handle(
+            .showWorktreeContext(target: root.path, remote: nil)
+        ) else {
+            Issue.record("expected worktreeContext")
+            return
+        }
+        #expect(ctx.brief?.title == "Runner Task")
+
+        // Local answerAttention wraps with .agent provenance, delivers once, and guards the occurrence against duplicate answers.
+        let token = AttentionOccurrenceToken.id(for: stop.occurrence)
+        #expect(await runtime.handle(.answerAttention(
+            target: root.path, remote: nil, paneID: nil, occurrence: token,
+            text: "Deploy", option: "Deploy", callerWorktree: root.path, callerAgentID: "codex-main"
+        )) == .ok)
+        #expect(terminals.sent.count == 1)
+        #expect(terminals.sent.last?.text == "\u{1B}[200~<graftty-peer-message agent=\"\(root.path)#codex-main\" graftty-history-encoding=\"xml-v1\">Deploy</graftty-peer-message>\u{1B}[201~\r")
+
+        // A duplicate answer for the same occurrence is refused by destination-side dedup without typing again.
+        #expect(await runtime.handle(.answerAttention(
+            target: root.path, remote: nil, paneID: nil, occurrence: token,
+            text: "Hold", option: "Hold", callerWorktree: root.path, callerAgentID: "codex-main"
+        )) == .error("An answer was already submitted. Refresh the inbox."))
+        #expect(terminals.sent.count == 1)
+
+        // Local dismissAttention clears the ask.
+        #expect(await runtime.handle(.dismissAttention(
+            target: root.path, remote: nil, paneID: nil, occurrence: token, allNotices: false
+        )) == .ok)
+        #expect(runtime.state.repos[0].worktrees[0].unseenAgentStop == nil)
+    }
+
     @Test("@spec REMOTE-13.73: When a user finishes setting up an empty runner and creates a worktree, the runner shall start its pane in a linked worktree of the newly registered checkout.")
     func firstProjectOnPairedRunner() async throws {
         let (root, configuration, _) = try fixture()
@@ -762,6 +843,97 @@ struct HeadlessHostRuntimeTests {
         #expect(fixture.runtime.state.worktree(forPath: following)?.state == .running)
         #expect(FileManager.default.fileExists(atPath: following))
         #expect(try fixture.runtime.placements.status(operationID: fixture.operationID, owner: fixture.owner)?.state == .released)
+    }
+
+    @Test("Pin or new unmerged commit arriving during dev-container stop blocks CLI removal and restarts container")
+    func containerStopRevalidatesPinAndIfMergedGuardsBeforeGitDeletion() async throws {
+        // Case 1: Pin arrives during container stop on CLI removal.
+        do {
+            let fixture = try await containerDeletionFixture()
+            defer { try? FileManager.default.removeItem(at: fixture.root) }
+            await fixture.executor.onNextStop {
+                #expect(await fixture.runtime.handle(.setWorktreePinned(worktreePath: fixture.path, isPinned: true)) == .ok)
+            }
+            guard case .worktreeRemove(var status) = await fixture.runtime.handle(
+                .removeWorktree(worktreePath: fixture.path, force: false, pinned: false)
+            ) else {
+                Issue.record("expected pending removal")
+                return
+            }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while status.state == .pending, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+                if case .worktreeRemove(let next) = await fixture.runtime.handle(.worktreeRemoveStatus(operationID: status.operationID)) {
+                    status = next
+                }
+            }
+            #expect(status.state == .failed)
+            #expect(status.error?.contains("--pinned") == true)
+            #expect(!status.forceAllowed)
+            #expect(FileManager.default.fileExists(atPath: fixture.path))
+            #expect(fixture.runtime.state.worktree(forPath: fixture.path)?.isPinned == true)
+            #expect(fixture.runtime.state.worktree(forPath: fixture.path)?.state == .running)
+            let calls = await fixture.executor.calls
+            #expect(calls.contains { $0.starts(with: ["docker", "stop"]) })
+            #expect(calls.contains { $0.starts(with: ["docker", "start"]) })
+            #expect(!calls.contains { $0.starts(with: ["docker", "rm"]) })
+        }
+
+        // Case 2: New unmerged commit lands during container stop on `--if-merged` CLI removal.
+        do {
+            let fixture = try await containerDeletionFixture()
+            defer { try? FileManager.default.removeItem(at: fixture.root) }
+            await fixture.executor.onNextStop {
+                try "late commit".write(toFile: fixture.path + "/late.txt", atomically: true, encoding: .utf8)
+                _ = try await GitRunner.run(args: ["add", "late.txt"], at: fixture.path)
+                _ = try await GitRunner.run(
+                    args: ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "late"],
+                    at: fixture.path
+                )
+            }
+            guard case .worktreeRemove(var status) = await fixture.runtime.handle(
+                .removeWorktreeGuarded(worktreePath: fixture.path, force: false, pinned: false, dryRun: false, ifMerged: true)
+            ) else {
+                Issue.record("expected pending guarded removal")
+                return
+            }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while status.state == .pending, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+                if case .worktreeRemove(let next) = await fixture.runtime.handle(.worktreeRemoveStatus(operationID: status.operationID)) {
+                    status = next
+                }
+            }
+            #expect(status.state == .failed)
+            #expect(status.error?.contains("not merged") == true)
+            #expect(!status.forceAllowed)
+            #expect(FileManager.default.fileExists(atPath: fixture.path + "/late.txt"))
+            #expect(fixture.runtime.state.worktree(forPath: fixture.path)?.state == .running)
+            let calls = await fixture.executor.calls
+            #expect(calls.contains { $0.starts(with: ["docker", "start"]) })
+            #expect(!calls.contains { $0.starts(with: ["docker", "rm"]) })
+        }
+
+        // Case 3: Pin arrives during container stop on paired-client delete (`manage(.delete)`).
+        do {
+            let fixture = try await containerDeletionFixture()
+            defer { try? FileManager.default.removeItem(at: fixture.root) }
+            await fixture.executor.onNextStop {
+                #expect(await fixture.runtime.handle(.setWorktreePinned(worktreePath: fixture.path, isPinned: true)) == .ok)
+            }
+            let response = await fixture.runtime.manage(.delete(worktreeID: fixture.path, force: false))
+            #expect(response == .error(
+                code: "git-failed",
+                message: WorktreeRemovalError.unpinBeforeDeletionMessage,
+                forceAllowed: false,
+                shortStatus: nil
+            ))
+            #expect(FileManager.default.fileExists(atPath: fixture.path))
+            #expect(fixture.runtime.state.worktree(forPath: fixture.path)?.isPinned == true)
+            let calls = await fixture.executor.calls
+            #expect(calls.contains { $0.starts(with: ["docker", "start"]) })
+            #expect(!calls.contains { $0.starts(with: ["docker", "rm"]) })
+        }
     }
 
     @Test("Vanished container worktrees retain the GIT-4.13 prune and dismissal behavior")
@@ -1511,7 +1683,7 @@ struct HeadlessHostRuntimeTests {
         let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
         #expect(await runtime.handle(.capabilities) == .capabilities([
             "managed_agents", "agent_prompt_staging", "pane_agent", "worktree_base", "worktree_create_idempotency", "worktree_remove",
-            "worktree_pinned_removal", "worktree_pin",
+            "worktree_pinned_removal", "worktree_pin", "worktree_list", "attention_control", "worktree_remove_preflight",
         ]))
         #expect(await runtime.handle(.paneAgentCapability) == .ok)
         #expect(await runtime.handle(.remoteWorktreeCapability) == .error("operation is unavailable on this host"))

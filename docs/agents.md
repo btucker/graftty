@@ -2,6 +2,25 @@
 
 How Graftty pins agents, gives them per-worktree instructions, and lets them coordinate as a team.
 
+## Trust a repository once in Codex
+
+If Codex asks **Trust this folder?** in each new worktree, open the main
+checkout once in a Graftty terminal on the host running Codex. Replace the
+example path with the path to your main checkout.
+
+```sh
+codex -C /path/to/main-checkout
+```
+
+Choose **Trust and continue** only if you trust the repository and its linked
+worktrees. Folder settings can run code at startup. Approving just one linked
+worktree covers only that folder.
+
+For each new managed launch, Graftty verifies the Git link and passes trust for
+the launch directory, including a subdirectory inside the worktree. It leaves
+explicit worktree decisions in place and saves no inherited approvals. This
+also applies when you start the session from your phone.
+
 ## Cloud agents
 
 On the Mac, choose **Remote Hosts → Add Cloud Connection…** or go to

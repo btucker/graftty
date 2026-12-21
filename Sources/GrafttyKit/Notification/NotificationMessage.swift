@@ -135,6 +135,7 @@ public enum NotificationMessage: Sendable, Equatable {
     case remoteWorktreeCapability
     case worktreeCreateStatus(operationID: String)
     case removeWorktree(worktreePath: String, force: Bool, pinned: Bool = false)
+    case removeWorktreeGuarded(worktreePath: String, force: Bool, pinned: Bool = false, dryRun: Bool = false, ifMerged: Bool = false)
     case worktreeRemoveCapability
     case worktreePinnedRemovalCapability
     case worktreePinCapability
@@ -146,6 +147,11 @@ public enum NotificationMessage: Sendable, Equatable {
     case chatPermissionRegister(ChatPermissionRequest)
     case chatPermissionPoll(requestID: String, secret: String)
     case chatPermissionWithdraw(requestID: String, secret: String)
+    case listWorktrees(project: String?, remote: String?, localOnly: Bool = false, includeGit: Bool = false)
+    case showWorktreeContext(target: String, remote: String?)
+    case listAttention(worktree: String?, project: String? = nil, remote: String?, localOnly: Bool = false)
+    case answerAttention(target: String, remote: String?, paneID: String?, occurrence: String, text: String, option: String? = nil, callerWorktree: String?, callerAgentID: String?)
+    case dismissAttention(target: String, remote: String?, paneID: String?, occurrence: String?, allNotices: Bool = false)
 }
 
 public extension NotificationMessage {
@@ -153,7 +159,9 @@ public extension NotificationMessage {
     var hostConfirmationTimeoutSeconds: Int? {
         switch self {
         case .hostFile(_, .openSource), .hostFile(_, .openDestination), .mcpConnection(.start), .mcpConnection(.stop), .completeLinuxSetup, .addInvitedRunner, .addPane, .sendPane,
-             .createWorktree, .remoteWorktree(_, .create), .remoteWorktree(_, .createDefaultAgent):
+             .createWorktree, .remoteWorktree(_, .create), .remoteWorktree(_, .createDefaultAgent), .answerAttention:
+            return 75
+        case .dismissAttention(let target, let remote, _, _, _) where remote != nil || target.hasPrefix(WorktreeReference.remotePrefix):
             return 75
         case .agent(let request) where request.action == .add || request.action == .resume:
             return 75
@@ -253,6 +261,8 @@ extension NotificationMessage: Codable {
         case throughID = "through_id"
         case worktreePath = "worktree_path"
         case force, pinned
+        case dryRun = "dry_run"
+        case ifMerged = "if_merged"
         case queueAction, queueAgent
         case isPinned = "is_pinned"
         case operationID = "operation_id"
@@ -261,6 +271,13 @@ extension NotificationMessage: Codable {
         case pressEnter = "press_enter"
         case requestID = "request_id"
         case secret
+        case project
+        case localOnly = "local_only"
+        case includeGit = "include_git"
+        case paneID = "pane_id"
+        case occurrence
+        case option
+        case allNotices = "all_notices"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -438,6 +455,13 @@ extension NotificationMessage: Codable {
             try container.encode(worktreePath, forKey: .worktreePath)
             try container.encode(force, forKey: .force)
             try container.encode(pinned, forKey: .pinned)
+        case .removeWorktreeGuarded(let worktreePath, let force, let pinned, let dryRun, let ifMerged):
+            try container.encode("remove_worktree_guarded", forKey: .type)
+            try container.encode(worktreePath, forKey: .worktreePath)
+            try container.encode(force, forKey: .force)
+            try container.encode(pinned, forKey: .pinned)
+            try container.encode(dryRun, forKey: .dryRun)
+            try container.encode(ifMerged, forKey: .ifMerged)
         case .worktreePinCapability:
             try container.encode("worktree_pin_capability", forKey: .type)
         case .renameWorktree(let target, let name, let remote):
@@ -472,6 +496,39 @@ extension NotificationMessage: Codable {
             try container.encode("chat_permission_withdraw", forKey: .type)
             try container.encode(requestID, forKey: .requestID)
             try container.encode(secret, forKey: .secret)
+        case let .listWorktrees(project, remote, localOnly, includeGit):
+            try container.encode("list_worktrees", forKey: .type)
+            try container.encodeIfPresent(project, forKey: .project)
+            try container.encodeIfPresent(remote, forKey: .remote)
+            if localOnly { try container.encode(localOnly, forKey: .localOnly) }
+            if includeGit { try container.encode(includeGit, forKey: .includeGit) }
+        case let .showWorktreeContext(target, remote):
+            try container.encode("show_worktree_context", forKey: .type)
+            try container.encode(target, forKey: .target)
+            try container.encodeIfPresent(remote, forKey: .remote)
+        case let .listAttention(worktree, project, remote, localOnly):
+            try container.encode("list_attention", forKey: .type)
+            try container.encodeIfPresent(worktree, forKey: .worktree)
+            try container.encodeIfPresent(project, forKey: .project)
+            try container.encodeIfPresent(remote, forKey: .remote)
+            if localOnly { try container.encode(localOnly, forKey: .localOnly) }
+        case let .answerAttention(target, remote, paneID, occurrence, text, option, callerWorktree, callerAgentID):
+            try container.encode("answer_attention", forKey: .type)
+            try container.encode(target, forKey: .target)
+            try container.encodeIfPresent(remote, forKey: .remote)
+            try container.encodeIfPresent(paneID, forKey: .paneID)
+            try container.encode(occurrence, forKey: .occurrence)
+            try container.encode(text, forKey: .text)
+            try container.encodeIfPresent(option, forKey: .option)
+            try container.encodeIfPresent(callerWorktree, forKey: .callerWorktree)
+            try container.encodeIfPresent(callerAgentID, forKey: .callerAgentID)
+        case let .dismissAttention(target, remote, paneID, occurrence, allNotices):
+            try container.encode("dismiss_attention", forKey: .type)
+            try container.encode(target, forKey: .target)
+            try container.encodeIfPresent(remote, forKey: .remote)
+            try container.encodeIfPresent(paneID, forKey: .paneID)
+            try container.encodeIfPresent(occurrence, forKey: .occurrence)
+            if allNotices { try container.encode(allNotices, forKey: .allNotices) }
         }
     }
 
@@ -661,6 +718,14 @@ extension NotificationMessage: Codable {
                 force: try container.decode(Bool.self, forKey: .force),
                 pinned: try container.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
             )
+        case "remove_worktree_guarded":
+            self = .removeWorktreeGuarded(
+                worktreePath: try container.decode(String.self, forKey: .worktreePath),
+                force: try container.decode(Bool.self, forKey: .force),
+                pinned: try container.decodeIfPresent(Bool.self, forKey: .pinned) ?? false,
+                dryRun: try container.decodeIfPresent(Bool.self, forKey: .dryRun) ?? false,
+                ifMerged: try container.decodeIfPresent(Bool.self, forKey: .ifMerged) ?? false
+            )
         case "worktree_pin_capability":
             self = .worktreePinCapability
         case "rename_worktree":
@@ -692,6 +757,44 @@ extension NotificationMessage: Codable {
         case "chat_permission_withdraw":
             self = .chatPermissionWithdraw(requestID: try container.decode(String.self, forKey: .requestID),
                                            secret: try container.decode(String.self, forKey: .secret))
+        case "list_worktrees":
+            self = .listWorktrees(
+                project: try container.decodeIfPresent(String.self, forKey: .project),
+                remote: try container.decodeIfPresent(String.self, forKey: .remote),
+                localOnly: try container.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false,
+                includeGit: try container.decodeIfPresent(Bool.self, forKey: .includeGit) ?? false
+            )
+        case "show_worktree_context":
+            self = .showWorktreeContext(
+                target: try container.decode(String.self, forKey: .target),
+                remote: try container.decodeIfPresent(String.self, forKey: .remote)
+            )
+        case "list_attention":
+            self = .listAttention(
+                worktree: try container.decodeIfPresent(String.self, forKey: .worktree),
+                project: try container.decodeIfPresent(String.self, forKey: .project),
+                remote: try container.decodeIfPresent(String.self, forKey: .remote),
+                localOnly: try container.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false
+            )
+        case "answer_attention":
+            self = .answerAttention(
+                target: try container.decode(String.self, forKey: .target),
+                remote: try container.decodeIfPresent(String.self, forKey: .remote),
+                paneID: try container.decodeIfPresent(String.self, forKey: .paneID),
+                occurrence: try container.decode(String.self, forKey: .occurrence),
+                text: try container.decode(String.self, forKey: .text),
+                option: try container.decodeIfPresent(String.self, forKey: .option),
+                callerWorktree: try container.decodeIfPresent(String.self, forKey: .callerWorktree),
+                callerAgentID: try container.decodeIfPresent(String.self, forKey: .callerAgentID)
+            )
+        case "dismiss_attention":
+            self = .dismissAttention(
+                target: try container.decode(String.self, forKey: .target),
+                remote: try container.decodeIfPresent(String.self, forKey: .remote),
+                paneID: try container.decodeIfPresent(String.self, forKey: .paneID),
+                occurrence: try container.decodeIfPresent(String.self, forKey: .occurrence),
+                allNotices: try container.decodeIfPresent(Bool.self, forKey: .allNotices) ?? false
+            )
         default:
             throw DecodingError.dataCorrupted(.init(codingPath: [CodingKeys.type], debugDescription: "Unknown message type: \(type)"))
         }
@@ -780,6 +883,54 @@ public struct WorktreeRemoveStatus: Codable, Sendable, Equatable {
         case worktreePath = "worktree_path"
         case forceAllowed = "force_allowed"
         case shortStatus = "short_status"
+    }
+}
+
+/// Structured preflight verdict returned by `graftty worktree remove --dry-run`
+/// without waking processes or deleting files.
+public struct WorktreeRemoveDryRunResult: Codable, Sendable, Equatable {
+    public let worktreePath: String
+    public let wouldRemove: Bool
+    public let blockers: [String]
+    public let isDirty: Bool
+    public let shortStatus: String?
+    public let isPinned: Bool
+    public let isMerged: Bool?
+    public let activeAgentCount: Int
+    public let forceAllowed: Bool
+
+    public init(
+        worktreePath: String,
+        wouldRemove: Bool,
+        blockers: [String],
+        isDirty: Bool,
+        shortStatus: String? = nil,
+        isPinned: Bool,
+        isMerged: Bool? = nil,
+        activeAgentCount: Int = 0,
+        forceAllowed: Bool = false
+    ) {
+        self.worktreePath = worktreePath
+        self.wouldRemove = wouldRemove
+        self.blockers = blockers
+        self.isDirty = isDirty
+        self.shortStatus = shortStatus
+        self.isPinned = isPinned
+        self.isMerged = isMerged
+        self.activeAgentCount = activeAgentCount
+        self.forceAllowed = forceAllowed
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case blockers
+        case worktreePath = "worktree_path"
+        case wouldRemove = "would_remove"
+        case isDirty = "is_dirty"
+        case shortStatus = "short_status"
+        case isPinned = "is_pinned"
+        case isMerged = "is_merged"
+        case activeAgentCount = "active_agent_count"
+        case forceAllowed = "force_allowed"
     }
 }
 
@@ -997,10 +1148,14 @@ public enum ResponseMessage: Sendable, Equatable {
     case worktreeCreate(WorktreeCreateStatus)
     case worktreeCreateRetry(operationID: String)
     case worktreeRemove(WorktreeRemoveStatus)
+    case worktreeRemoveDryRun(WorktreeRemoveDryRunResult)
     /// `ControlCapability` raw values; unknown names from a newer app are kept.
     case capabilities([String])
     case agents([AgentControlRecord])
     case chatPermission(ChatPermissionState)
+    case worktreeList(WorktreeListResult)
+    case worktreeContext(WorktreeContextShowResult)
+    case attentionList([AttentionListItem])
 }
 
 public extension ResponseMessage {
@@ -1025,22 +1180,29 @@ public extension ResponseMessage {
         case .worktreeCreate: "worktree_create"
         case .worktreeCreateRetry: "worktree_create_retry"
         case .worktreeRemove: "worktree_remove"
+        case .worktreeRemoveDryRun: "worktree_remove_dry_run"
         case .capabilities: "capabilities"
         case .agents: "agents"
         case .chatPermission: "chat_permission"
+        case .worktreeList: "worktree_list"
+        case .worktreeContext: "worktree_context"
+        case .attentionList: "attention_list"
         }
     }
 }
 
 extension ResponseMessage: Codable {
     private enum CodingKeys: String, CodingKey {
-        case type, code, message, panes, output, messages, text, operation, identity, capabilities, hosts, placement, hostFile, agentSkills, mcpProxy, mcpConnections
+        case type, code, message, panes, output, messages, text, operation, result, identity, capabilities, hosts, placement, hostFile, agentSkills, mcpProxy, mcpConnections
         case operationID = "operation_id"
         case teamName = "team_name"
         case members, agents, state
         case nextBeforeID = "next_before_id"
         case nextAfterID = "next_after_id"
         case snapshotThroughID = "snapshot_through_id"
+        case worktreeList = "worktree_list"
+        case worktreeContext = "worktree_context"
+        case attentionItems = "attention_items"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1090,12 +1252,20 @@ extension ResponseMessage: Codable {
             try container.encode(operation, forKey: .operation)
         case .worktreeRemove(let operation):
             try container.encode(operation, forKey: .operation)
+        case .worktreeRemoveDryRun(let result):
+            try container.encode(result, forKey: .result)
         case .agents(let records):
             try container.encode(records, forKey: .agents)
         case .capabilities(let names):
             try container.encode(names, forKey: .capabilities)
         case .chatPermission(let state):
             try container.encode(state, forKey: .state)
+        case .worktreeList(let result):
+            try container.encode(result, forKey: .worktreeList)
+        case .worktreeContext(let result):
+            try container.encode(result, forKey: .worktreeContext)
+        case .attentionList(let items):
+            try container.encode(items, forKey: .attentionItems)
         }
     }
 
@@ -1162,8 +1332,18 @@ extension ResponseMessage: Codable {
             self = .worktreeRemove(
                 try container.decode(WorktreeRemoveStatus.self, forKey: .operation)
             )
+        case "worktree_remove_dry_run":
+            self = .worktreeRemoveDryRun(
+                try container.decode(WorktreeRemoveDryRunResult.self, forKey: .result)
+            )
         case "chat_permission":
             self = .chatPermission(try container.decode(ChatPermissionState.self, forKey: .state))
+        case "worktree_list":
+            self = .worktreeList(try container.decode(WorktreeListResult.self, forKey: .worktreeList))
+        case "worktree_context":
+            self = .worktreeContext(try container.decode(WorktreeContextShowResult.self, forKey: .worktreeContext))
+        case "attention_list":
+            self = .attentionList(try container.decode([AttentionListItem].self, forKey: .attentionItems))
         default:
             throw DecodingError.dataCorrupted(.init(codingPath: [CodingKeys.type], debugDescription: "Unknown response type: \(type)"))
         }

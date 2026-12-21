@@ -70,6 +70,8 @@ public enum WorktreePromptContent {
     }()
     private static let inlineCode = try! NSRegularExpression(
         pattern: #"(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)"#)
+    private static let inlineEncodedPeerOpening = try! NSRegularExpression(
+        pattern: #"<graftty-peer-message(?=\s)[^>]*\bgraftty-history-encoding\s*=\s*"xml-v1"[^>]*>"#)
 
     private struct Fence {
         private var marker: Character?
@@ -203,6 +205,32 @@ public enum WorktreePromptContent {
                     }
                     cursor = close?.upperBound ?? text.endIndex
                     continue
+                }
+                // A CLI-attributed peer answer delivered into a terminal composer that already
+                // held an unsent human draft lands mid-line. Split only explicit xml-v1 encoded
+                // peer envelopes outside inline code and fenced blocks so literal mentions stay
+                // human text while attributed agent answers never degrade to `.user` (CONTEXT-115).
+                let lineRange = NSRange(line.startIndex..., in: line)
+                let codeRanges = inlineCode.matches(in: line, range: lineRange)
+                if let inlineMatch = inlineEncodedPeerOpening.matches(in: line, range: lineRange).first(where: { match in
+                    !codeRanges.contains(where: { NSLocationInRange(match.range.location, $0.range) })
+                }),
+                   let headerRange = Range(inlineMatch.range, in: line) {
+                    let bodyStart = text.index(cursor,
+                        offsetBy: line.distance(from: line.startIndex, to: headerRange.upperBound))
+                    if let close = closingTag("graftty-peer-message", in: text, from: bodyStart) {
+                        plain += String(line[..<headerRange.lowerBound])
+                        flush()
+                        suppressesGeneratedPreamble = false
+                        let header = String(line[headerRange])
+                        let body = String(text[bodyStart..<close.lowerBound])
+                        let content = unescape(body).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !content.isEmpty {
+                            result.append(Part(source: .agent(attribute("agent", in: header)), text: content))
+                        }
+                        cursor = close.upperBound
+                        continue
+                    }
                 }
             }
             plain += line

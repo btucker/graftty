@@ -11,10 +11,7 @@ struct CodexProjectTrustTests {
         return mirror
     }
 
-    @Test("@spec TEAM-10.28: When managed Codex starts in a linked Git worktree of a trusted main checkout, the application shall pass trust for that launch only, respecting explicit worktree decisions.")
-    func linkedWorktree() throws {
-        let root = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: root) }
+    private func makeWorktree(in root: URL) throws -> (repo: String, worktree: String, metadata: String) {
         let repo = CanonicalPath.canonicalize(root.path)
         let worktree = repo + "/.worktrees/feature.1"
         let metadata = repo + "/.git/worktrees/feature"
@@ -24,6 +21,44 @@ struct CodexProjectTrustTests {
         try "gitdir: ../../.git/worktrees/feature\n".write(toFile: worktree + "/.git", atomically: true, encoding: .utf8)
         try "../..\n".write(toFile: metadata + "/commondir", atomically: true, encoding: .utf8)
         try "../../../.worktrees/feature.1/.git\n".write(toFile: metadata + "/gitdir", atomically: true, encoding: .utf8)
+        return (repo, worktree, metadata)
+    }
+
+    @Test("@spec TEAM-10.30: When managed Codex starts inside a linked worktree of a trusted main checkout, the application shall pass launch-only trust for the exact subdirectory while respecting explicit denials and repository boundaries.")
+    func linkedSubdirectory() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (repo, worktree, _) = try makeWorktree(in: root)
+        let parent = worktree + "/Packages"
+        let cwd = parent + "/My App"
+        try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+        let mirror = try makeMirror(in: root)
+        let source = mirror.sourceDirectory.appendingPathComponent("config.toml")
+        let trusted = "[projects.'\(repo)']\ntrust_level = 'trusted'\n"
+        for path in [worktree, parent, cwd] {
+            try (trusted + "[projects.'\(path)']\ntrust_level = 'untrusted'\n")
+                .write(to: source, atomically: true, encoding: .utf8)
+            try mirror.rebuild()
+            #expect(try mirror.worktreeTrustOverride(at: cwd) == nil)
+        }
+        try trusted.write(to: source, atomically: true, encoding: .utf8)
+        try mirror.rebuild()
+        #expect(try mirror.worktreeTrustOverride(at: cwd) == "projects={ \"\(cwd)\" = { trust_level = \"trusted\" } }")
+        try (trusted + "[projects.'\(worktree)']\ntrust_level = 'trusted'\n")
+            .write(to: source, atomically: true, encoding: .utf8)
+        try mirror.rebuild()
+        #expect(try mirror.worktreeTrustOverride(at: cwd) != nil)
+        #expect(try mirror.worktreeTrustOverride(at: worktree) == nil)
+
+        try "gitdir: missing\n".write(toFile: parent + "/.git", atomically: true, encoding: .utf8)
+        #expect(try mirror.worktreeTrustOverride(at: cwd) == nil)
+    }
+
+    @Test("@spec TEAM-10.28: When managed Codex starts in a linked Git worktree of a trusted main checkout, the application shall pass trust for that launch only, respecting explicit worktree decisions.")
+    func linkedWorktree() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (repo, worktree, metadata) = try makeWorktree(in: root)
         let mirror = try makeMirror(in: root)
         let source = mirror.sourceDirectory.appendingPathComponent("config.toml")
         let managed = mirror.mirrorDirectory.appendingPathComponent("config.toml")

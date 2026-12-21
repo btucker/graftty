@@ -7,6 +7,10 @@ import SwiftUI
 public enum ArchiveFilter: String, CaseIterable, Hashable {
     case all = "All", merged = "Merged", open = "Open PR", edits = "Local edits", deleted = "Deleted"
 
+    func includes(_ row: WorktreePanes, dirty: Bool) -> Bool {
+        includes(pr: row.prBadge?.state, dirty: dirty, deleted: row.state == .stale)
+    }
+
     public func includes(pr: PRInfo.State?, dirty: Bool, deleted: Bool) -> Bool {
         switch self {
         case .all: true
@@ -88,14 +92,12 @@ public struct WorktreeQueueSections<Row: View>: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, SidebarWorktreeListStyle.contentInset)
-                let live = sections.archived.filter {
-                    filter.includes(pr: $0.row.prBadge?.state, dirty: dirty($0), deleted: false)
-                }
+                let archived = sections.archived.filter { filter.includes($0.row, dirty: dirty($0)) }
                 let deleted = sections.deleted.filter { filter.includes(pr: $0.item.pr, dirty: false, deleted: true) }
-                if live.isEmpty && deleted.isEmpty && filter != .all {
+                if archived.isEmpty && deleted.isEmpty && filter != .all {
                     Text("No matches").font(.caption).foregroundStyle(color).padding(.horizontal, 8)
                 }
-                ForEach(live) { item in row(item) }
+                ForEach(archived) { item in row(item) }
                 ForEach(deleted) { record in
                     let item = record.item
                     let host = record.parent.showsHostLabel ? record.parent.hostLabel : nil

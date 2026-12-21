@@ -186,12 +186,14 @@ class NotificationRun(Run):
 
     def submit_next_stop(self, provider):
         prompt = f'GRAFTTY_TEST_NEXT_STOP {provider} {uuid.uuid4().hex}'
-        self.act(Action('input', provider, {'text': prompt, 'submit': 'false'}))
-        self.wait_snapshot(provider, lambda value: prompt in value['text'])
-        # Codex 0.162.1 treats Enter within 120 ms of a paste burst as a
-        # newline. Let the observed text settle before one separate Return.
-        time.sleep(.25)
-        self.act(Action('input', provider))
+        if provider == 'codex':
+            # Exercise rapid keyboard input and Return in the same native action.
+            self.act(Action('input', provider, {'text': prompt}))
+        else:
+            self.act(Action('input', provider, {'text': prompt, 'submit': 'false'}))
+            self.wait_snapshot(provider, lambda value: prompt in value['text'])
+            time.sleep(.25)
+            self.act(Action('input', provider))
         self.wait_model(lambda: self.model_prompt_receipt(provider, prompt) is not None)
         self.summary['assertions'].append({'provider': provider, 'nextStopPrompt': prompt,
             'nextStopSubmission': self.model_prompt_receipt(provider, prompt)})

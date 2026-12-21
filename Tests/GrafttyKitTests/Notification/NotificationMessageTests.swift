@@ -485,7 +485,62 @@ struct NotificationMessageTests {
         #expect(json["type"] as? String == "remove_worktree")
         #expect(json["worktree_path"] as? String == "/repo/.worktrees/feature")
         #expect(json["force"] as? Bool == true)
+        #expect(json["dry_run"] == nil)
+        #expect(json["if_merged"] == nil)
         #expect(try JSONDecoder().decode(NotificationMessage.self, from: data) == original)
+
+        let guarded: NotificationMessage = .removeWorktreeGuarded(
+            worktreePath: "/repo/.worktrees/feature",
+            force: false,
+            pinned: true,
+            dryRun: true,
+            ifMerged: true
+        )
+        #expect(guarded.expectsResponse)
+        let guardedData = try JSONEncoder().encode(guarded)
+        let guardedJSON = try JSONSerialization.jsonObject(with: guardedData) as! [String: Any]
+        #expect(guardedJSON["type"] as? String == "remove_worktree_guarded")
+        #expect(guardedJSON["dry_run"] as? Bool == true)
+        #expect(guardedJSON["if_merged"] as? Bool == true)
+        #expect(try JSONDecoder().decode(NotificationMessage.self, from: guardedData) == guarded)
+
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(
+                NotificationMessage.self,
+                from: Data(#"{"type":"remove_worktree_guarded","worktree_path":"/repo/wt","force":false,"dry_run":"yes"}"#.utf8)
+            )
+        }
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(
+                NotificationMessage.self,
+                from: Data(#"{"type":"remove_worktree_guarded","worktree_path":"/repo/wt","force":false,"if_merged":"yes"}"#.utf8)
+            )
+        }
+    }
+
+    @Test func worktreeRemoveDryRunResponseRoundTrips() throws {
+        let result = WorktreeRemoveDryRunResult(
+            worktreePath: "/repo/.worktrees/feature",
+            wouldRemove: false,
+            blockers: ["contains modified or untracked files"],
+            isDirty: true,
+            shortStatus: "?? scratch.txt",
+            isPinned: false,
+            isMerged: false,
+            activeAgentCount: 2,
+            forceAllowed: false
+        )
+        let original: ResponseMessage = .worktreeRemoveDryRun(result)
+        let data = try JSONEncoder().encode(original)
+        let json = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        #expect(json["type"] as? String == "worktree_remove_dry_run")
+        let payload = json["result"] as! [String: Any]
+        #expect(payload["worktree_path"] as? String == "/repo/.worktrees/feature")
+        #expect(payload["would_remove"] as? Bool == false)
+        #expect(payload["is_dirty"] as? Bool == true)
+        #expect(payload["is_merged"] as? Bool == false)
+        #expect(payload["active_agent_count"] as? Int == 2)
+        #expect(try JSONDecoder().decode(ResponseMessage.self, from: data) == original)
     }
 
     @Test func worktreeRemoveCapabilityRequestRoundTrips() throws {
@@ -627,5 +682,25 @@ struct NotificationMessageTests {
         #expect(members[0]["worktree_path"] as? String == "/r")
         #expect(members[0]["is_main_worktree"] as? Bool == true)
         #expect(members[0]["is_running"] as? Bool == true)
+    }
+
+    @Test("answerAttention and remote dismissAttention allow host confirmation time while read-only queries do not")
+    func crossWorktreeHostConfirmationTimeouts() {
+        #expect(NotificationMessage.answerAttention(
+            target: "/r/wt", remote: nil, paneID: nil, occurrence: "occ",
+            text: "Ship", option: nil, callerWorktree: "/r", callerAgentID: "codex-1"
+        ).hostConfirmationTimeoutSeconds == 75)
+        #expect(NotificationMessage.dismissAttention(
+            target: "graftty-mac://studio/r/wt", remote: nil, paneID: nil, occurrence: "occ", allNotices: false
+        ).hostConfirmationTimeoutSeconds == 75)
+        #expect(NotificationMessage.dismissAttention(
+            target: "/r/wt", remote: "Studio", paneID: nil, occurrence: nil, allNotices: true
+        ).hostConfirmationTimeoutSeconds == 75)
+        #expect(NotificationMessage.dismissAttention(
+            target: "/r/wt", remote: nil, paneID: nil, occurrence: "occ", allNotices: false
+        ).hostConfirmationTimeoutSeconds == nil)
+        #expect(NotificationMessage.listWorktrees(project: nil, remote: nil, localOnly: false, includeGit: false).hostConfirmationTimeoutSeconds == nil)
+        #expect(NotificationMessage.showWorktreeContext(target: "/r/wt", remote: nil).hostConfirmationTimeoutSeconds == nil)
+        #expect(NotificationMessage.listAttention(worktree: nil, project: nil, remote: nil, localOnly: false).hostConfirmationTimeoutSeconds == nil)
     }
 }

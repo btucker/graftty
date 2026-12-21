@@ -6,8 +6,155 @@ import GrafttyProtocol
 struct Worktree: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Manage worktrees, pins and blockers",
-        subcommands: [WorktreeAdd.self, WorktreeRename.self, WorktreeStatus.self, WorktreeRemove.self, WorktreePin.self, WorktreeUnpin.self, WorktreeBlocked.self, WorktreeUnblocked.self, WorktreeKeepAwake.self]
+        subcommands: [WorktreeList.self, WorktreeAdd.self, WorktreeRename.self, WorktreeStatus.self, WorktreeRemove.self, WorktreePin.self, WorktreeUnpin.self, WorktreeBlocked.self, WorktreeUnblocked.self, WorktreeKeepAwake.self]
     )
+}
+
+struct WorktreeList: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "list",
+        abstract: "List worktrees across local and paired remote hosts",
+        discussion: """
+        Examples:
+          graftty worktree list
+          graftty worktree list --json
+          graftty worktree list --json --git
+          graftty worktree list --project graftty --local-only
+          graftty worktree list --remote "Studio Mac" --json
+        """
+    )
+
+    @Flag(name: .long, help: "Print the structured multi-host worktree inventory as JSON")
+    var json: Bool = false
+
+    @Option(name: .long, help: "Project name or path (defaults to the caller's project, or all tracked projects outside a worktree)")
+    var project: String?
+
+    @Option(name: .long, help: "Restrict to one paired remote host by name or device ID")
+    var remote: String?
+
+    @Flag(name: .long, help: "Query only local worktrees without paired remote hosts")
+    var localOnly: Bool = false
+
+    @Flag(name: .long, help: "Include bounded Git dirty/divergence/changed-file summaries for local on-disk worktrees")
+    var git: Bool = false
+
+    func validate() throws {
+        if localOnly, (remote != nil || project?.hasPrefix(WorktreeReference.remotePrefix) == true) {
+            throw ValidationError("--local-only cannot be combined with a remote target")
+        }
+        if let project, project.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw ValidationError("--project must not be empty")
+        }
+        if let remote, remote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw ValidationError("--remote must not be empty")
+        }
+    }
+
+    func run() throws {
+        try execute()
+    }
+
+    func resolvedProjectSelector(
+        workingDirectory: String = FileManager.default.currentDirectoryPath,
+        resolveCurrentWorktree: () -> String? = { try? WorktreeResolver.resolve() }
+    ) -> String? {
+        if let project {
+            if remote == nil, (project.contains("/") || project == "." || project == "..") {
+                let candidate = project.hasPrefix("/") ? project : workingDirectory + "/" + project
+                if let resolved = CanonicalPath.canonicalizeExisting(candidate) {
+                    return resolved
+                }
+            }
+            return project
+        }
+        if remote == nil {
+            return resolveCurrentWorktree()
+        }
+        return nil
+    }
+
+    func execute(
+        workingDirectory: String = FileManager.default.currentDirectoryPath,
+        resolveCurrentWorktree: () -> String? = { try? WorktreeResolver.resolve() },
+        send: (NotificationMessage) throws -> ResponseMessage = { try SocketClient.sendExpectingResponse($0) },
+        writeLine: (String) -> Void = { print($0) }
+    ) throws {
+        try CapabilityProbe.require([.worktreeList], send: send)
+        let selector = resolvedProjectSelector(
+            workingDirectory: workingDirectory,
+            resolveCurrentWorktree: resolveCurrentWorktree
+        )
+        let response = try CLIEnv.sendRequest(
+            .listWorktrees(project: selector, remote: remote, localOnly: localOnly, includeGit: git),
+            using: send,
+            writeError: CLIEnv.printError
+        )
+        let result = try CLIEnv.expect(response, for: "worktree list") {
+            if case .worktreeList(let result) = $0 { result } else { nil }
+        }
+        if json {
+            let encoder = JSONEncoder.iso8601()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            writeLine(String(decoding: try encoder.encode(result), as: UTF8.self))
+        } else {
+            for line in Self.formatHuman(result) {
+                writeLine(line)
+            }
+        }
+    }
+
+    static func formatHuman(_ result: WorktreeListResult) -> [String] {
+        var lines: [String] = []
+        let byHost = Dictionary(grouping: result.worktrees, by: \.hostID)
+        for host in result.hosts {
+            let suffix = host.isLocal ? "local" : host.status.rawValue
+            lines.append("[\(host.label) (\(suffix))]")
+            if let reason = host.gitStatusOmittedReason {
+                lines.append("  (git: \(reason))")
+            }
+            let rows = byHost[host.id] ?? []
+            if rows.isEmpty {
+                if host.status == .connected {
+                    lines.append("  (no matching worktrees)")
+                } else {
+                    lines.append("  (host \(host.status.rawValue))")
+                }
+                continue
+            }
+            let nameWidth = min(32, max(12, rows.map(\.name.count).max() ?? 12))
+            let branchWidth = min(28, max(10, rows.map(\.branch.count).max() ?? 10))
+            for item in rows {
+                let pin = item.isMain ? "*" : (item.isPinned ? "+" : " ")
+                let nameCol = item.name.padding(toLength: nameWidth, withPad: " ", startingAt: 0)
+                let branchCol = item.branch.padding(toLength: branchWidth, withPad: " ", startingAt: 0)
+                var badges: [String] = [item.state.rawValue]
+                if let pr = item.pr {
+                    badges.append("#\(pr.number):\(pr.state.rawValue)/\(pr.checks.rawValue)")
+                }
+                if item.attention.pendingAsk != nil {
+                    badges.append("ASK")
+                }
+                if !item.attention.unreadNotices.isEmpty {
+                    badges.append("NOTICE(\(item.attention.unreadNotices.count))")
+                }
+                if item.blocker != nil {
+                    badges.append("BLOCKED")
+                } else if item.isArchived {
+                    badges.append("ARCHIVED")
+                }
+                if let git = item.git, git.isDirty {
+                    let dirtyCount = git.stagedCount + git.unstagedCount + git.untrackedCount
+                    badges.append("dirty:\(dirtyCount)")
+                }
+                let badgeText = badges.joined(separator: " ")
+                let summary = item.brief?.completed ?? ""
+                let tail = summary.isEmpty ? "" : "  \(summary)"
+                lines.append("  \(pin) \(nameCol)  \(branchCol)  \(badgeText)\(tail)")
+            }
+        }
+        return lines
+    }
 }
 
 struct WorktreeAdd: ParsableCommand {
@@ -480,11 +627,20 @@ struct WorktreeRemove: ParsableCommand {
         Pinned linked worktrees also require --pinned. --force does not
         authorize removing a pinned worktree. The main checkout cannot be removed.
 
+        Pass --dry-run to evaluate guards (main checkout, pin, in-flight,
+        uncommitted/untracked files, optional --if-merged, and active agent
+        count) and print the verdict without waking or deleting anything.
+        Pass --if-merged to refuse removal unless the worktree has a merged PR
+        or HEAD is an ancestor of the repository's default branch.
+        Pass --json for machine-readable output.
+
         Examples:
           graftty worktree remove feature-auth
           graftty worktree remove /repo/.worktrees/feature-auth
           graftty worktree remove feature-auth --force
           graftty worktree remove release-agent --pinned
+          graftty worktree remove feature-auth --dry-run --if-merged --json
+          graftty worktree remove feature-auth --if-merged
         """
     )
 
@@ -496,6 +652,15 @@ struct WorktreeRemove: ParsableCommand {
 
     @Flag(name: .long, help: "Authorize removing a pinned linked worktree; required independently of --force")
     var pinned: Bool = false
+
+    @Flag(name: .long, help: "Evaluate guards and print the removal verdict without waking or deleting the worktree")
+    var dryRun: Bool = false
+
+    @Flag(name: .long, help: "Refuse removal unless the branch has a merged PR or HEAD is an ancestor of the default branch")
+    var ifMerged: Bool = false
+
+    @Flag(name: .long, help: "Print the result as JSON")
+    var json: Bool = false
 
     @Option(name: .long, help: "Maximum seconds to wait for worktree removal")
     var timeout: Int = 300
@@ -529,8 +694,52 @@ struct WorktreeRemove: ParsableCommand {
         try requirePinnedRemovalSupport()
 
         let response = try CLIEnv.sendRequest(removalRequest(worktreePath: worktreePath))
+        if dryRun {
+            try handleDryRunResponse(response)
+            return
+        }
         let deadline = Date().addingTimeInterval(TimeInterval(timeout))
         try waitForRemoval(response: response, deadline: deadline)
+    }
+
+    func handleDryRunResponse(
+        _ response: ResponseMessage,
+        writeLine: (String) -> Void = { print($0) },
+        writeError: (String) -> Void = CLIEnv.printError
+    ) throws {
+        let result = try CLIEnv.expect(response, for: "worktree remove --dry-run", writeError: writeError) {
+            if case .worktreeRemoveDryRun(let result) = $0 { result } else { nil }
+        }
+        if json {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            writeLine(String(decoding: try encoder.encode(result), as: UTF8.self))
+            return
+        }
+        for line in Self.dryRunLines(result) {
+            writeLine(line)
+        }
+    }
+
+    static func dryRunLines(_ result: WorktreeRemoveDryRunResult) -> [String] {
+        let path = WorktreeAgentLaunchCommand.shellLiteral(result.worktreePath)
+        var summary = "dry-run would-remove=\(result.wouldRemove)  worktree=\(path)"
+        summary += "  dirty=\(result.isDirty)  pinned=\(result.isPinned)"
+        if let isMerged = result.isMerged {
+            summary += "  merged=\(isMerged)"
+        }
+        summary += "  active-agents=\(result.activeAgentCount)"
+        var lines = [summary]
+        for blocker in result.blockers {
+            lines.append("blocker: \(blocker)")
+        }
+        if let shortStatus = result.shortStatus, !shortStatus.isEmpty {
+            lines.append(shortStatus)
+        }
+        if result.forceAllowed {
+            lines.append("Rerun with --force to remove it anyway.")
+        }
+        return lines
     }
 
     func waitForRemoval(
@@ -565,10 +774,16 @@ struct WorktreeRemove: ParsableCommand {
                     send: send, now: now, sleep: sleep, writeError: writeError
                 )
             case .removed:
-                let path = WorktreeAgentLaunchCommand.shellLiteral(
-                    operation.worktreePath
-                )
-                writeLine("removed worktree=\(path)  branch-preserved=true")
+                if json {
+                    let encoder = JSONEncoder()
+                    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                    writeLine(String(decoding: try encoder.encode(operation), as: UTF8.self))
+                } else {
+                    let path = WorktreeAgentLaunchCommand.shellLiteral(
+                        operation.worktreePath
+                    )
+                    writeLine("removed worktree=\(path)  branch-preserved=true")
+                }
                 return
             case .failed:
                 writeError(Self.failureMessage(operation))
@@ -578,7 +793,27 @@ struct WorktreeRemove: ParsableCommand {
     }
 
     func removalRequest(worktreePath: String) -> NotificationMessage {
-        .removeWorktree(worktreePath: worktreePath, force: force, pinned: pinned)
+        if dryRun || ifMerged {
+            return .removeWorktreeGuarded(
+                worktreePath: worktreePath,
+                force: force,
+                pinned: pinned,
+                dryRun: dryRun,
+                ifMerged: ifMerged
+            )
+        }
+        return .removeWorktree(
+            worktreePath: worktreePath,
+            force: force,
+            pinned: pinned
+        )
+    }
+
+    var requiredCapabilities: [ControlCapability] {
+        if dryRun || ifMerged {
+            return [.worktreePinnedRemoval, .worktreeRemovePreflight]
+        }
+        return [.worktreePinnedRemoval]
     }
 
     func requirePinnedRemovalSupport(
@@ -586,7 +821,9 @@ struct WorktreeRemove: ParsableCommand {
     ) throws {
         // Probe for the guard even without --pinned: an older app could
         // otherwise remove a pinned row using the legacy removal request.
-        try CapabilityProbe.require([.worktreePinnedRemoval], send: send)
+        // When --dry-run or --if-merged is set, also require preflight support
+        // so an older app cannot silently ignore safety flags and delete.
+        try CapabilityProbe.require(requiredCapabilities, send: send)
     }
 
     static func resolveTarget(
@@ -683,7 +920,11 @@ enum CapabilityProbe {
         }
         // Apps before ATTN-2.27 drop the unknown request without answering.
         for capability in needed {
-            switch try exchange(capability.legacyProbe, verificationMessage: capability.verificationMessage,
+            guard let legacyProbe = capability.legacyProbe else {
+                CLIEnv.printError(capability.unsupportedMessage)
+                throw ExitCode(1)
+            }
+            switch try exchange(legacyProbe, verificationMessage: capability.verificationMessage,
                                 retryingCloseWithoutResponse: true,
                                 deadline: deadline, send: send, now: now, sleep: sleep) {
             case .ok?:
@@ -766,6 +1007,12 @@ extension ControlCapability {
             "the running Graftty app does not support project add; quit and relaunch the updated app, then retry"
         case .worktreePin:
             "the running Graftty app does not support worktree pinning; relaunch the updated app, then retry"
+        case .worktreeList:
+            "the running Graftty app does not support cross-worktree listing and context reads; relaunch the updated app, then retry"
+        case .attentionControl:
+            "the running Graftty app does not support cross-worktree attention commands; relaunch the updated app, then retry"
+        case .worktreeRemovePreflight:
+            "the running Graftty app does not support worktree remove --dry-run or --if-merged; quit and relaunch the updated app, then retry"
         }
     }
 
@@ -791,6 +1038,12 @@ extension ControlCapability {
             "could not verify project add support; quit and relaunch the updated Graftty app, then retry"
         case .worktreePin:
             "could not verify worktree pinning support; relaunch the updated Graftty app, then retry"
+        case .worktreeList:
+            "could not verify cross-worktree read support; relaunch the updated Graftty app, then retry"
+        case .attentionControl:
+            "could not verify cross-worktree attention support; relaunch the updated Graftty app, then retry"
+        case .worktreeRemovePreflight:
+            "could not verify worktree remove preflight support; quit and relaunch Graftty, then retry"
         }
     }
 }

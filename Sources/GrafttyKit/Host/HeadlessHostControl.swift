@@ -172,11 +172,21 @@ public extension HeadlessHostRuntime {
                 return await AttentionExplainDelivery.deliver(worktreeID: path, paneID: pane, platform: controlPlatform)
             case let .terminalText(path, pane, lines):
                 return await TerminalTextDelivery.read(worktreeID: path, paneID: pane, lines: lines, platform: controlPlatform)
-            case let .answerRequest(path, pane, occurrence, text):
-                return await AttentionAnswerDelivery.deliver(worktreeID: path, paneID: pane, occurrence: occurrence,
-                                                             text: text, platform: controlPlatform)
+            case let .answerRequest(path, pane, occurrence, text, sender):
+                let idempotent = sender == nil && !AttentionAnswerDelivery.isPeerEnvelope(text)
+                return await AttentionAnswerDelivery.deliver(
+                    worktreeID: path,
+                    paneID: pane,
+                    occurrence: occurrence,
+                    text: text,
+                    sender: sender,
+                    allowIdempotentRepeat: idempotent,
+                    platform: controlPlatform
+                )
             case .acknowledgeOccurrence(let path, let pane, let occurrence):
-                _ = SidebarHostNavigation.acknowledge(in: &state, worktreeID: path, paneID: pane, occurrence: occurrence)
+                guard SidebarHostNavigation.acknowledge(in: &state, worktreeID: path, paneID: pane, occurrence: occurrence) else {
+                    return .error(code: "occurrence-changed", message: "This request has changed or already cleared.", forceAllowed: false, shortStatus: nil)
+                }
                 try save()
             case .watchAccess:
                 return .error(code: "unsupported", message: "Direct Watch access requires a Mac.", forceAllowed: false, shortStatus: nil)
@@ -295,7 +305,25 @@ public extension HeadlessHostRuntime {
         guard !worktree.isPinned else {
             return .init(removal: .failure(.gitFailedFinal(WorktreeRemovalError.unpinBeforeDeletionMessage)))
         }
-        return .init(removal: await controlPlatform.worktreeRemoval.removeWorktree(path, force: force))
+        return .init(removal: await controlPlatform.worktreeRemoval.removeWorktree(
+            path,
+            force: force,
+            beforeGitRemove: { [weak self] in
+                guard let self, let (r, w) = self.state.indices(forWorktreePath: path) else {
+                    return .notFound
+                }
+                let currentRepo = self.state.repos[r]
+                let currentWorktree = currentRepo.worktrees[w]
+                guard path != currentRepo.path else { return .mainCheckoutRejected }
+                guard !currentWorktree.state.isInFlight else {
+                    return .gitFailedFinal(WorktreeRemovalError.operationInProgressMessage)
+                }
+                guard !currentWorktree.isPinned else {
+                    return .gitFailedFinal(WorktreeRemovalError.unpinBeforeDeletionMessage)
+                }
+                return nil
+            }
+        ))
     }
 
     /// Control-socket entry point. Attention, recap, team, capability, and

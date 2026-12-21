@@ -14,8 +14,17 @@ extension SocketRequestRouter: ControlPlatform {
     var attentionRecaps: AttentionRecapCoordinator { .shared }
     var cloudTeamRouting: (any ControlCloudTeamRouting)? { CloudLibrary.shared }
     var remoteTeamRouting: (any ControlRemoteTeamRouting)? { remoteTeamRouter }
+    var remoteWorktreeReadPlatform: (any ControlRemoteWorktreeReadPlatform)? { self }
     var instructionsDirectory: URL { InstructionStore.defaultApplicationSupportDirectory }
     var drawingThemeContext: String? { terminalManager.drawingThemeContext() }
+    var localHostIdentity: (id: String, label: String) {
+        let id = (try? AppServices.localRemoteDeviceID().value) ?? "local"
+        return (id, AppServices.localHostDisplayName())
+    }
+
+    func prInfo(forWorktreePath path: String) -> PRInfo? {
+        worktreeManagement.prStatusStore.infos[path]
+    }
 
     func stateDidChange() { GrafttyApp.persistAppState(appState.wrappedValue) }
 

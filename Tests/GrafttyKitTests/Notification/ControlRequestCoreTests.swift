@@ -35,6 +35,9 @@ struct ControlRequestCoreTests {
         let teamEventDispatcher: TeamEventDispatcher
         let teamPresence: TeamPresenceStorage
         let attentionRecaps = AttentionRecapCoordinator()
+        let attentionAnswerDeduplicator = AttentionAnswerDeduplicator()
+        var attributedAnswerHandler: (@MainActor (_ worktreeID: String, _ paneID: String, _ sender: String, _ envelope: String, _ plainText: String) async -> AttributedAnswerChannelResult)?
+        var beforePlatformRequest: (@MainActor (NotificationMessage) async -> Void)?
         var cloudTeamRouting: (any ControlCloudTeamRouting)?
         var routing: RecordingRouting? = RecordingRouting()
         var remoteTeamRouting: (any ControlRemoteTeamRouting)? { routing }
@@ -121,13 +124,45 @@ struct ControlRequestCoreTests {
             if let saveStateNowError { throw saveStateNowError }
         }
         func finishWorktreeCreation(_ plan: CLIWorktreeCreationPlan) async -> String? { finishCreation?(plan) }
-        func wakeWorktree(_ path: String) -> Bool { true }
-        func removeWorktree(_ path: String, force: Bool) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError> {
-            .success(WorktreeRemovalOutcome(dismissed: false))
+        var wakeCalls: [String] = []
+        var deleteCalls: [(path: String, force: Bool)] = []
+        var prInfos: [String: PRInfo] = [:]
+        var defaultBranchRefs: [String: GitOriginDefaultBranch.QualifiedDefaultBranchRef] = [:]
+        func wakeWorktree(_ path: String) -> Bool {
+            wakeCalls.append(path)
+            return true
+        }
+        func removeWorktree(
+            _ path: String,
+            force: Bool,
+            beforeGitRemove: (@MainActor () async -> WorktreeRemovalError?)?
+        ) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError> {
+            if let rejection = await beforeGitRemove?() {
+                return .failure(rejection)
+            }
+            deleteCalls.append((path, force))
+            return .success(WorktreeRemovalOutcome(dismissed: false))
+        }
+        func prInfo(for worktreePath: String) -> PRInfo? { prInfos[worktreePath] }
+        func defaultBranchRef(for repo: RepoEntry) async -> GitOriginDefaultBranch.QualifiedDefaultBranchRef? {
+            defaultBranchRefs[repo.path]
         }
         func handlePlatformRequest(_ message: NotificationMessage) async -> ResponseMessage? {
+            await beforePlatformRequest?(message)
             platformRequests.append(message)
             return platformResponse
+        }
+        func deliverAttributedAttentionAnswer(
+            worktreeID: String,
+            paneID: String,
+            sender: String,
+            formattedEnvelope: String,
+            plainText: String
+        ) async -> AttributedAnswerChannelResult {
+            if let attributedAnswerHandler {
+                return await attributedAnswerHandler(worktreeID, paneID, sender, formattedEnvelope, plainText)
+            }
+            return .unavailable
         }
         func agentSessionNames() async throws -> Set<String> {
             liveAgentSessionNames ?? Set(state.repos.flatMap(\.worktrees).flatMap { $0.paneSessions.values }.map(ZmxLauncher.sessionName(for:)))
@@ -488,5 +523,416 @@ struct ControlRequestCoreTests {
         ), platform: platform)
         #expect(platform.state.persistenceRevision == revisionAfterFirst)
         #expect(platform.stateChanges == changesAfterFirst)
+    }
+
+    @Test("worktree list, context show, and attention control work locally and report a clear error for remote on headless hosts")
+    func crossWorktreeReadAndAttentionCore() async throws {
+        let platform = try RecordingPlatform()
+        let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
+        var recap = AttentionRecap(title: "Auth", context: "Login cleanup", completed: "Refactored tokens", next: "Ship", need: "Ship now?")
+        recap.options = [.init(label: "Ship", suggested: true), .init(label: "Hold")]
+        let askStop = SidebarAgentStop(
+            agentName: "Codex",
+            stoppedAt: Date(timeIntervalSinceReferenceDate: 100),
+            recap: recap,
+            paneSlotID: slot.id.uuidString,
+            providerSessionKey: "codex-1"
+        )
+        var noticeRecap = AttentionRecap(title: "Auth", completed: "Refactored tokens", next: "Ship")
+        noticeRecap.notice = "Migration passed"
+        let noticeStop = SidebarAgentStop(
+            agentName: "Codex",
+            stoppedAt: Date(timeIntervalSinceReferenceDate: 110),
+            recap: noticeRecap,
+            paneSlotID: slot.id.uuidString,
+            providerSessionKey: "codex-1"
+        )
+        platform.state.repos[0].worktrees[0].recordAgentRecap(recap, at: Date(timeIntervalSinceReferenceDate: 100))
+        platform.state.repos[0].worktrees[0].unseenAgentStop = askStop
+        platform.state.repos[0].worktrees[0].unreadAgentNotices = [noticeStop]
+
+        guard case .worktreeList(let list)? = await ControlRequestCore.handleRequest(
+            .listWorktrees(project: nil, remote: nil, localOnly: false, includeGit: false),
+            platform: platform
+        ) else { Issue.record("expected worktreeList"); return }
+        #expect(list.hosts.count == 1)
+        #expect(list.hosts[0].isLocal && list.hosts[0].status == .connected)
+        #expect(list.worktrees.count == 1)
+        #expect(list.worktrees[0].brief?.title == "Auth")
+        #expect(list.worktrees[0].attention.pendingAsk?.question == "Ship now?")
+        #expect(list.worktrees[0].attention.unreadNotices.map(\.message) == ["Migration passed"])
+
+        // Remote requests without a remote platform return a clear error (Linux headless runner behavior).
+        guard case .error(let remoteErr)? = await ControlRequestCore.handleRequest(
+            .listWorktrees(project: nil, remote: "Studio", localOnly: false, includeGit: false),
+            platform: platform
+        ) else { Issue.record("expected error for --remote on headless platform"); return }
+        #expect(remoteErr.lowercased().contains("remote"))
+
+        // context show returns retained brief + attention without mutating state.
+        let changesBeforeShow = platform.stateChanges
+        guard case .worktreeContext(let ctx)? = await ControlRequestCore.handleRequest(
+            .showWorktreeContext(target: "/repo", remote: nil),
+            platform: platform
+        ) else { Issue.record("expected worktreeContext"); return }
+        #expect(ctx.brief?.title == "Auth")
+        #expect(ctx.attention.pendingAsk?.question == "Ship now?")
+        #expect(platform.stateChanges == changesBeforeShow)
+
+        // attention list returns ask + notice with deterministic occurrence tokens.
+        guard case .attentionList(let attnItems)? = await ControlRequestCore.handleRequest(
+            .listAttention(worktree: nil, project: nil, remote: nil, localOnly: true),
+            platform: platform
+        ) else { Issue.record("expected attentionList"); return }
+        #expect(attnItems.map(\.kind) == [.ask, .notice])
+        let askOcc = attnItems[0].occurrenceID
+        let noticeOcc = attnItems[1].occurrenceID
+        #expect(askOcc == AttentionOccurrenceToken.id(for: askStop.occurrence))
+        #expect(noticeOcc == AttentionOccurrenceToken.id(for: noticeStop.occurrence))
+
+        // Invalid option is rejected before touching any pane.
+        guard case .error(let badOpt)? = await ControlRequestCore.handleRequest(
+            .answerAttention(target: "/repo", remote: nil, paneID: nil, occurrence: askOcc,
+                             text: "Wrong", option: "Wrong", callerWorktree: "/repo/main", callerAgentID: "codex-main"),
+            platform: platform
+        ) else { Issue.record("expected error for invalid option"); return }
+        #expect(badOpt.contains("Available options"))
+        #expect(platform.platformRequests.isEmpty)
+
+        // Stale occurrence is rejected.
+        #expect(await ControlRequestCore.handleRequest(
+            .answerAttention(target: "/repo", remote: nil, paneID: nil, occurrence: "deadbeef00000000",
+                             text: "Ship", option: "Ship", callerWorktree: "/repo/main", callerAgentID: "codex-main"),
+            platform: platform
+        ) == .error("This request has changed or already cleared."))
+
+        // Valid option delivers wrapped <graftty-peer-message> for .agent provenance.
+        #expect(await ControlRequestCore.handleRequest(
+            .answerAttention(target: "/repo", remote: nil, paneID: nil, occurrence: askOcc,
+                             text: "Ship", option: "Ship", callerWorktree: "/repo/main", callerAgentID: "codex-main"),
+            platform: platform
+        ) == .ok)
+        guard case .sendPane("/repo", 1, let sent, true)? = platform.platformRequests.last else {
+            Issue.record("expected sendPane")
+            return
+        }
+        #expect(sent == "\u{1B}[200~<graftty-peer-message agent=\"/repo/main#codex-main\" graftty-history-encoding=\"xml-v1\">Ship</graftty-peer-message>\u{1B}[201~")
+
+        // Dismiss all notices leaves the pending ask intact and persists state.
+        #expect(await ControlRequestCore.handleRequest(
+            .dismissAttention(target: "/repo", remote: nil, paneID: nil, occurrence: nil, allNotices: true),
+            platform: platform
+        ) == .ok)
+        #expect(platform.state.repos[0].worktrees[0].unreadAgentNotices.isEmpty)
+        #expect(platform.state.repos[0].worktrees[0].unseenAgentStop?.occurrence == askStop.occurrence)
+
+        // Dismissing the ask by exact occurrence + asking pane clears it; mismatched pane is rejected.
+        #expect(await ControlRequestCore.handleRequest(
+            .dismissAttention(target: "/repo", remote: nil, paneID: "wrong-pane", occurrence: askOcc, allNotices: false),
+            platform: platform
+        ) == .error("This request has changed or already cleared."))
+        #expect(await ControlRequestCore.handleRequest(
+            .dismissAttention(target: "/repo", remote: nil, paneID: platform.paneSession, occurrence: askOcc, allNotices: false),
+            platform: platform
+        ) == .ok)
+        #expect(platform.state.repos[0].worktrees[0].unseenAgentStop == nil)
+
+        // `--local-only` rejects remote `graftty-mac://` targets in both `listAttention` and `listWorktrees`.
+        #expect(await ControlRequestCore.handleRequest(
+            .listAttention(worktree: "graftty-mac://studio/repo", project: nil, remote: nil, localOnly: true),
+            platform: platform
+        ) == .error("--local-only cannot be combined with a remote target."))
+        #expect(await ControlRequestCore.handleRequest(
+            .listWorktrees(project: "graftty-mac://studio/repo", remote: nil, localOnly: true, includeGit: false),
+            platform: platform
+        ) == .error("--local-only cannot be combined with a remote target."))
+
+        // Pane-scoped `paneAttention` notifications appear in `attention list` with their paneSessionName
+        // and occurrence so `graftty attention dismiss --pane` can target and clear them cleanly.
+        let paneNotifyTime = Date(timeIntervalSinceReferenceDate: 200)
+        platform.state.repos[0].worktrees[0].paneAttention[slot] = Attention(
+            text: "Build finished in pane 1",
+            timestamp: paneNotifyTime,
+            source: .userNotify
+        )
+        guard case .attentionList(let paneItems)? = await ControlRequestCore.handleRequest(
+            .listAttention(worktree: "/repo", project: nil, remote: nil, localOnly: true),
+            platform: platform
+        ) else { Issue.record("expected pane attention list"); return }
+        #expect(paneItems.count == 1)
+        #expect(paneItems[0].kind == .userNotify)
+        #expect(paneItems[0].paneID == platform.paneSession)
+        #expect(paneItems[0].text == "Build finished in pane 1")
+        #expect(await ControlRequestCore.handleRequest(
+            .dismissAttention(target: "/repo", remote: nil, paneID: paneItems[0].paneID,
+                              occurrence: paneItems[0].occurrenceID, allNotices: false),
+            platform: platform
+        ) == .ok)
+        #expect(platform.state.repos[0].worktrees[0].paneAttention[slot] == nil)
+    }
+
+    @Test("WorktreeGitStatus caps changed files at 200, ignores branch headers, and parses staged, unstaged, untracked, and renames")
+    func gitStatusPorcelainParserCapsAt200() {
+        var entries: [String] = [
+            "## main...origin/main",
+            "M  staged.swift",
+            " M unstaged.swift",
+            "MM both.swift",
+            "R  new-name.swift\0old-name.swift",
+        ]
+        for i in 0..<205 {
+            entries.append("?? file-\(i).txt")
+        }
+        let raw = entries.joined(separator: "\0") + "\0"
+        let status = WorktreeGitStatus.parsePorcelainZ(raw, aheadOfDefault: 3, behindDefault: 1)
+        #expect(status.isDirty)
+        #expect(status.stagedCount == 3)
+        #expect(status.unstagedCount == 2)
+        #expect(status.untrackedCount == 205)
+        #expect(status.aheadOfDefault == 3)
+        #expect(status.behindDefault == 1)
+        #expect(status.changedFiles.count == WorktreeGitStatus.maxChangedFiles)
+        #expect(status.changedFilesTruncated)
+        #expect(status.changedFiles.prefix(4) == ["staged.swift", "unstaged.swift", "both.swift", "new-name.swift"])
+        #expect(!status.changedFiles.contains("old-name.swift"))
+    }
+
+    @Test("worktree remove --dry-run evaluates guards without waking or deleting")
+    func worktreeRemoveDryRunPreflight() async throws {
+        let platform = try RecordingPlatform()
+        var feature = WorktreeEntry(path: "/repo/.worktrees/feature", branch: "feature", state: .running)
+        feature.isPinned = true
+        feature.agents = [
+            ManagedAgent(name: "Codex", provider: .codex, parent: nil, status: .running),
+            ManagedAgent(name: "Claude", provider: .claude, parent: nil, status: .closed),
+        ]
+        platform.state.repos[0].worktrees.append(feature)
+        let originMain = GitOriginDefaultBranch.QualifiedDefaultBranchRef(
+            fullRef: "refs/remotes/origin/main", displayName: "origin/main",
+            branchName: "main", isRemoteTracking: true
+        )
+        platform.defaultBranchRefs["/repo"] = originMain
+
+        // Main checkout is blocked even with --force and --pinned.
+        let mainVerdict = try #require(await CLIWorktreeRemovalRequestHandler.preflight(
+            worktreePath: "/repo", force: true, pinned: true, ifMerged: false,
+            state: platform.state, hasPendingRemoval: false,
+            prInfo: { platform.prInfo(for: $0) },
+            defaultBranchRef: { await platform.defaultBranchRef(for: $0) },
+            shortStatus: { _ in "" },
+            headSHA: { _ in "abc1234" },
+            isAncestor: { _, _ in true }
+        ))
+        #expect(!mainVerdict.wouldRemove)
+        #expect(mainVerdict.blockers == ["cannot remove the main checkout"])
+        #expect(!mainVerdict.forceAllowed)
+
+        // Pinned + dirty + unmerged reports all blockers, active agent count, and forceAllowed == false.
+        let blockedVerdict = try #require(await CLIWorktreeRemovalRequestHandler.preflight(
+            worktreePath: feature.path, force: false, pinned: false, ifMerged: true,
+            state: platform.state, hasPendingRemoval: false,
+            prInfo: { platform.prInfo(for: $0) },
+            defaultBranchRef: { await platform.defaultBranchRef(for: $0) },
+            shortStatus: { _ in " M file.swift" },
+            headSHA: { _ in "abc1234" },
+            isAncestor: { _, ref in #expect(ref == originMain.fullRef); return false }
+        ))
+        #expect(!blockedVerdict.wouldRemove)
+        #expect(blockedVerdict.isPinned)
+        #expect(blockedVerdict.isDirty)
+        #expect(blockedVerdict.shortStatus == " M file.swift")
+        #expect(blockedVerdict.isMerged == false)
+        #expect(blockedVerdict.activeAgentCount == 1)
+        #expect(!blockedVerdict.forceAllowed)
+        #expect(blockedVerdict.blockers.count == 3)
+
+        // Cached .merged PR with matching headSHA proves merged (even for squash-merge where git merge-base is false).
+        let mergedHeadSHA = "1111111111111111111111111111111111111111"
+        platform.prInfos[feature.path] = PRInfo(
+            number: 42, title: "Feature", url: URL(string: "https://example.com/pr/42")!,
+            state: .merged, checks: .success, headSHA: mergedHeadSHA, fetchedAt: Date()
+        )
+        let dirtyVerdict = try #require(await CLIWorktreeRemovalRequestHandler.preflight(
+            worktreePath: feature.path, force: false, pinned: true, ifMerged: true,
+            state: platform.state, hasPendingRemoval: false,
+            prInfo: { platform.prInfo(for: $0) },
+            defaultBranchRef: { await platform.defaultBranchRef(for: $0) },
+            shortStatus: { _ in "?? scratch.txt" },
+            headSHA: { _ in mergedHeadSHA },
+            isAncestor: { _, _ in Issue.record("merged PR with matching HEAD should not need git merge-base"); return false }
+        ))
+        #expect(!dirtyVerdict.wouldRemove)
+        #expect(dirtyVerdict.isMerged == true)
+        #expect(dirtyVerdict.forceAllowed)
+        #expect(dirtyVerdict.blockers == ["contains modified or untracked files"])
+
+        // Adding --force makes it eligible.
+        let eligibleVerdict = try #require(await CLIWorktreeRemovalRequestHandler.preflight(
+            worktreePath: feature.path, force: true, pinned: true, ifMerged: true,
+            state: platform.state, hasPendingRemoval: false,
+            prInfo: { platform.prInfo(for: $0) },
+            defaultBranchRef: { await platform.defaultBranchRef(for: $0) },
+            shortStatus: { _ in "?? scratch.txt" },
+            headSHA: { _ in mergedHeadSHA },
+            isAncestor: { _, _ in false }
+        ))
+        #expect(eligibleVerdict.wouldRemove)
+        #expect(eligibleVerdict.blockers.isEmpty)
+        #expect(!eligibleVerdict.forceAllowed)
+
+        // Cached .merged PR MUST NOT pass when live HEAD moved to a new unmerged commit.
+        let newerCommitSHA = "2222222222222222222222222222222222222222"
+        let divergedVerdict = try #require(await CLIWorktreeRemovalRequestHandler.preflight(
+            worktreePath: feature.path, force: true, pinned: true, ifMerged: true,
+            state: platform.state, hasPendingRemoval: false,
+            prInfo: { platform.prInfo(for: $0) },
+            defaultBranchRef: { await platform.defaultBranchRef(for: $0) },
+            shortStatus: { _ in "" },
+            headSHA: { _ in newerCommitSHA },
+            isAncestor: { _, ref in #expect(ref == originMain.fullRef); return false }
+        ))
+        #expect(!divergedVerdict.wouldRemove)
+        #expect(divergedVerdict.isMerged == false)
+        #expect(divergedVerdict.blockers.first?.contains("PR #42") == true)
+        #expect(divergedVerdict.blockers.first?.contains("origin/main") == true)
+
+        // Cached .merged PR without headSHA falls back to Git ancestry and fails closed if unmerged.
+        platform.prInfos[feature.path] = PRInfo(
+            number: 42, title: "Feature", url: URL(string: "https://example.com/pr/42")!,
+            state: .merged, checks: .success, headSHA: nil, fetchedAt: Date()
+        )
+        let missingSHAVerdict = try #require(await CLIWorktreeRemovalRequestHandler.preflight(
+            worktreePath: feature.path, force: true, pinned: true, ifMerged: true,
+            state: platform.state, hasPendingRemoval: false,
+            prInfo: { platform.prInfo(for: $0) },
+            defaultBranchRef: { await platform.defaultBranchRef(for: $0) },
+            shortStatus: { _ in "" },
+            headSHA: { _ in mergedHeadSHA },
+            isAncestor: { _, _ in false }
+        ))
+        #expect(!missingSHAVerdict.wouldRemove)
+        #expect(missingSHAVerdict.isMerged == false)
+
+        // Git status failure / timeout fails closed without --force (wouldRemove == false, forceAllowed == false).
+        let failedStatusVerdict = try #require(await CLIWorktreeRemovalRequestHandler.preflight(
+            worktreePath: feature.path, force: false, pinned: true, ifMerged: false,
+            state: platform.state, hasPendingRemoval: false,
+            prInfo: { platform.prInfo(for: $0) },
+            defaultBranchRef: { await platform.defaultBranchRef(for: $0) },
+            shortStatus: { _ in nil },
+            headSHA: { _ in mergedHeadSHA },
+            isAncestor: { _, _ in true }
+        ))
+        #expect(!failedStatusVerdict.wouldRemove)
+        #expect(!failedStatusVerdict.isDirty)
+        #expect(failedStatusVerdict.shortStatus == nil)
+        #expect(!failedStatusVerdict.forceAllowed)
+        #expect(failedStatusVerdict.blockers == ["could not verify working tree status"])
+
+        // Real defaultShortStatus fails closed (nil) for an existing non-git directory and returns "" for a vanished path.
+        let nonGitDir = platform.root.appendingPathComponent("not-a-git-repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: nonGitDir, withIntermediateDirectories: true)
+        #expect(await CLIWorktreeRemovalRequestHandler.defaultShortStatus(at: nonGitDir.path) == nil)
+        #expect(await CLIWorktreeRemovalRequestHandler.defaultShortStatus(at: platform.root.appendingPathComponent("vanished").path) == "")
+
+        // formatShortStatusFromPorcelainZ ignores branch headers and formats renames cleanly.
+        let formatted = WorktreeGitStatus.formatShortStatusFromPorcelainZ(
+            "## main...origin/main\0 M tracked.swift\0R  new.swift\0old.swift\0?? untracked.txt\0"
+        )
+        #expect(formatted == " M tracked.swift\nR  old.swift -> new.swift\n?? untracked.txt")
+
+        // Through ControlRequestCore, guarded dryRun returns .worktreeRemoveDryRun without waking or deleting.
+        let socketDryRun = await ControlRequestCore.handleRequest(
+            .removeWorktreeGuarded(worktreePath: feature.path, force: false, pinned: true, dryRun: true, ifMerged: false),
+            platform: platform
+        )
+        guard case .worktreeRemoveDryRun(let result)? = socketDryRun else {
+            Issue.record("expected worktreeRemoveDryRun response, got \(String(describing: socketDryRun))")
+            return
+        }
+        #expect(result.wouldRemove)
+        #expect(result.isMerged == nil)
+        #expect(platform.wakeCalls.isEmpty)
+        #expect(platform.deleteCalls.isEmpty)
+    }
+
+    @Test("worktree remove --if-merged fails closed at admission and rechecks before background deletion")
+    func worktreeRemoveIfMergedAdmissionAndRecheck() async throws {
+        let platform = try RecordingPlatform()
+        let feature = WorktreeEntry(path: "/repo/.worktrees/feature", branch: "feature", state: .closed)
+        platform.state.repos[0].worktrees.append(feature)
+
+        // Unknown default branch and no merged PR fails closed without waking or deleting.
+        let noDefault = await ControlRequestCore.handleRequest(
+            .removeWorktreeGuarded(worktreePath: feature.path, force: true, pinned: false, dryRun: false, ifMerged: true),
+            platform: platform
+        )
+        guard case .error(let noDefaultMessage)? = noDefault else {
+            Issue.record("expected fail-closed error when default branch unknown")
+            return
+        }
+        #expect(noDefaultMessage.contains("default branch"))
+        #expect(platform.wakeCalls.isEmpty)
+        #expect(platform.deleteCalls.isEmpty)
+
+        // Known default branch with unmerged branch fails closed without waking.
+        let originMain = GitOriginDefaultBranch.QualifiedDefaultBranchRef(
+            fullRef: "refs/remotes/origin/main", displayName: "origin/main",
+            branchName: "main", isRemoteTracking: true
+        )
+        platform.defaultBranchRefs["/repo"] = originMain
+        let unmerged = await CLIWorktreeRemovalRequestHandler.handle(
+            worktreePath: feature.path, force: true, pinned: false, dryRun: false, ifMerged: true,
+            state: { platform.state },
+            worktreeRemovals: platform.worktreeRemovals,
+            prInfo: { platform.prInfo(for: $0) },
+            defaultBranchRef: { await platform.defaultBranchRef(for: $0) },
+            wakeWorktree: { platform.wakeWorktree($0) },
+            deleteWorktree: { await platform.removeWorktree($0, force: $1, beforeGitRemove: $2) },
+            headSHA: { _ in "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+            isAncestor: { _, _ in false }
+        )
+        guard case .error(let unmergedMessage) = unmerged else {
+            Issue.record("expected unmerged rejection")
+            return
+        }
+        #expect(unmergedMessage.contains("origin/main"))
+        #expect(platform.wakeCalls.isEmpty)
+        #expect(platform.deleteCalls.isEmpty)
+
+        // Merged at admission (matching headSHA), then new unmerged commit arrives before background task runs -> fails closed!
+        let mergedHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        var liveHead = mergedHead
+        platform.prInfos[feature.path] = PRInfo(
+            number: 99, title: "Merged", url: URL(string: "https://example.com/pr/99")!,
+            state: .merged, checks: .success, headSHA: mergedHead, fetchedAt: Date()
+        )
+        let admitted = await CLIWorktreeRemovalRequestHandler.handle(
+            worktreePath: feature.path, force: false, pinned: false, dryRun: false, ifMerged: true,
+            state: { platform.state },
+            worktreeRemovals: platform.worktreeRemovals,
+            prInfo: { platform.prInfo(for: $0) },
+            defaultBranchRef: { await platform.defaultBranchRef(for: $0) },
+            wakeWorktree: { platform.wakeWorktree($0) },
+            deleteWorktree: { await platform.removeWorktree($0, force: $1, beforeGitRemove: $2) },
+            headSHA: { _ in await MainActor.run { liveHead } },
+            isAncestor: { _, _ in false }
+        )
+        // New unmerged commit lands before the background task runs.
+        liveHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        guard case .worktreeRemove(let pending) = admitted else {
+            Issue.record("expected pending removal, got \(admitted)")
+            return
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while platform.worktreeRemovals.status(operationID: pending.operationID)?.state == .pending,
+              ContinuousClock.now < deadline {
+            await Task.yield()
+        }
+        let terminal = try #require(platform.worktreeRemovals.status(operationID: pending.operationID))
+        #expect(terminal.state == .failed)
+        #expect(terminal.error?.contains("origin/main") == true)
+        #expect(!terminal.forceAllowed)
+        #expect(platform.deleteCalls.isEmpty)
     }
 }

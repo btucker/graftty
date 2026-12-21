@@ -78,25 +78,121 @@ struct ContextUpdate: ParsableCommand {
 }
 
 struct ContextShow: ParsableCommand {
-    static let configuration = CommandConfiguration(commandName: "show", abstract: "Read the current host's retained context")
+    static let configuration = CommandConfiguration(commandName: "show", abstract: "Read retained context for the current or another worktree")
+
+    @Option(name: .long, help: "Target worktree name, path, or graftty-mac:// address")
+    var worktree: String?
+
+    @Option(name: .long, help: "Paired remote host name or device ID (requires --worktree)")
+    var remote: String?
+
     @Flag(name: .long, help: "Print the retained context snapshot as JSON")
     var json = false
 
-    func run() throws {
-        let snapshot = try Self.read(worktree: CLIEnv.resolveWorktree(), handoff: AttentionFileHandoff())
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if json {
-            print(String(decoding: try encoder.encode(snapshot), as: UTF8.self))
-        } else if let brief = snapshot.brief {
-            print(brief.title)
-            if let context = brief.context { print(context) }
-            print(brief.completed)
-            if !brief.next.isEmpty { print("Next: \(brief.next)") }
-            for decision in brief.decisions { print("Decision: \(decision)") }
-        } else {
-            print("No context yet. The first update needs purpose and now.")
+    func validate() throws {
+        if let worktree, worktree.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw ValidationError("--worktree must not be empty")
         }
+        if let remote, remote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw ValidationError("--remote must not be empty")
+        }
+        if remote != nil && worktree == nil {
+            throw ValidationError("--remote requires --worktree")
+        }
+    }
+
+    func run() throws {
+        try execute()
+    }
+
+    func execute(
+        handoff: AttentionFileHandoff = AttentionFileHandoff(),
+        resolveCurrentWorktree: () throws -> String = { try CLIEnv.resolveWorktree() },
+        send: (NotificationMessage) throws -> ResponseMessage = { try SocketClient.sendExpectingResponse($0) },
+        writeLine: (String) -> Void = { print($0) }
+    ) throws {
+        // Omitting both --worktree and --remote preserves the fast private-file-handoff path.
+        guard let worktree else {
+            let snapshot = try Self.read(worktree: resolveCurrentWorktree(), handoff: handoff)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if json {
+                writeLine(String(decoding: try encoder.encode(snapshot), as: UTF8.self))
+            } else if let brief = snapshot.brief {
+                writeLine(brief.title)
+                if let context = brief.context { writeLine(context) }
+                writeLine(brief.completed)
+                if !brief.next.isEmpty { writeLine("Next: \(brief.next)") }
+                for decision in brief.decisions { writeLine("Decision: \(decision)") }
+            } else {
+                writeLine("No context yet. The first update needs purpose and now.")
+            }
+            return
+        }
+
+        try CapabilityProbe.require([.worktreeList], send: send)
+        let resolvedTarget = (worktree == "." && remote == nil) ? try resolveCurrentWorktree() : worktree
+        let response = try CLIEnv.sendRequest(
+            .showWorktreeContext(target: resolvedTarget, remote: remote),
+            using: send,
+            writeError: CLIEnv.printError
+        )
+        let result = try CLIEnv.expect(response, for: "context show") {
+            if case .worktreeContext(let result) = $0 { result } else { nil }
+        }
+        if json {
+            let encoder = JSONEncoder.iso8601()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            writeLine(String(decoding: try encoder.encode(result), as: UTF8.self))
+        } else {
+            for line in Self.formatHuman(result) {
+                writeLine(line)
+            }
+        }
+    }
+
+    static func formatHuman(_ result: WorktreeContextShowResult) -> [String] {
+        var lines: [String] = []
+        lines.append("\(result.worktreeName) (\(result.branch)) — \(result.projectName) [\(result.hostLabel)]")
+        if let brief = result.brief {
+            lines.append(brief.title)
+            if let context = brief.context { lines.append(context) }
+            lines.append(brief.completed)
+            if !brief.next.isEmpty { lines.append("Next: \(brief.next)") }
+            for decision in brief.decisions { lines.append("Decision: \(decision)") }
+            if let changes = brief.purposeChanges, changes.count > 1 {
+                lines.append("Purpose evolution: " + changes.map(\.title).joined(separator: " -> "))
+            }
+            if !brief.history.isEmpty {
+                lines.append("Milestones:")
+                for checkpoint in brief.history.suffix(5) {
+                    let detail = checkpoint.completed.isEmpty ? "" : " — \(checkpoint.completed)"
+                    lines.append("  - \(checkpoint.title)\(detail)")
+                }
+            }
+        } else {
+            lines.append("No context yet.")
+        }
+        if !result.revisions.isEmpty {
+            lines.append("Revisions:")
+            for rev in result.revisions {
+                let previous = rev.was.map { " (was: \($0))" } ?? ""
+                lines.append("  - [\(rev.kind.rawValue)] \(rev.subject): \(rev.now)\(previous)")
+            }
+        }
+        if let ask = result.attention.pendingAsk {
+            lines.append("Pending ask [occurrence=\(ask.occurrenceID)]: \(ask.question)")
+            if let options = ask.options, !options.isEmpty {
+                lines.append("  Options: " + options.map(\.label).joined(separator: " | "))
+            }
+        }
+        for notice in result.attention.unreadNotices {
+            lines.append("Notice [occurrence=\(notice.occurrenceID)]: \(notice.message)")
+        }
+        if let notify = result.attention.userNotify {
+            lines.append("Notify [occurrence=\(notify.occurrenceID)]: \(notify.text)")
+        }
+        return lines
     }
 
     static func read(worktree: String, handoff: AttentionFileHandoff) throws -> WorktreeContextSnapshot {

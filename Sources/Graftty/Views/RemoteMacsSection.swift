@@ -582,7 +582,7 @@ struct RemoteMacsSection: View {
             ?? SidebarProject(id: projectID, repositoryID: worktree.repositoryID ?? projectID, name: worktree.repoDisplayName)
         let entry = sidebarEntry(for: worktree)
         let resolvedDisplayName = displayName ?? worktree.displayName
-        let onCard = status.needsAttention && worktree.sidebar?.queue == nil
+        let onCard = status.needsAttention && worktree.sidebarQueue == nil
         let row = WorktreeRow(
             entry: entry,
             isActive: isActive,

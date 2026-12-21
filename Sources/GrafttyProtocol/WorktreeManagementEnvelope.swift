@@ -244,7 +244,9 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
     case explainRequest(worktreeID: String, paneID: String)
     /// Types `text` into the pane of an agent stopped on `occurrence`'s question
     /// and submits it; refused once that question changed or cleared.
-    case answerRequest(worktreeID: String, paneID: String, occurrence: SidebarAttentionOccurrence, text: String)
+    /// `sender` is nil for human UI clicks and non-nil for CLI/agent replies so
+    /// `WorktreeHistory.UserInput` records `.agent` provenance (`CONTEXT-115`).
+    case answerRequest(worktreeID: String, paneID: String, occurrence: SidebarAttentionOccurrence, text: String, sender: String? = nil)
     /// Read the current rendered terminal and recent history without attaching or resizing it.
     case terminalText(worktreeID: String, paneID: String, lines: Int)
     /// Fetch cold worktree detail (history, brief checkpoints, full agent
@@ -256,7 +258,7 @@ extension WorktreeManagementRequest: Codable {
     private enum CodingKeys: String, CodingKey {
         case projectSetup, setupProject, openResource, placement, hostFile, agentSkills, agentID, action, conversation, provider, operationID, launchDefaultAgent, agent
         case type, repositoryID, worktreeID, worktreeName, branchName, name, address,
-             existingSource, force, paneID, deviceID, fingerprint, id, relativeTo, after, revision, knownRevision, occurrence, mode, rank, isPinned, entryID, queueAction, changedAt, text, lines, preferSVG
+             existingSource, force, paneID, deviceID, fingerprint, id, relativeTo, after, revision, knownRevision, occurrence, mode, rank, isPinned, entryID, queueAction, changedAt, text, lines, preferSVG, sender
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -355,12 +357,13 @@ extension WorktreeManagementRequest: Codable {
             try c.encode("explain_request", forKey: .type)
             try c.encode(worktreeID, forKey: .worktreeID)
             try c.encode(paneID, forKey: .paneID)
-        case let .answerRequest(worktreeID, paneID, occurrence, text):
+        case let .answerRequest(worktreeID, paneID, occurrence, text, sender):
             try c.encode("answer_request", forKey: .type)
             try c.encode(worktreeID, forKey: .worktreeID)
             try c.encode(paneID, forKey: .paneID)
             try c.encode(occurrence, forKey: .occurrence)
             try c.encode(text, forKey: .text)
+            try c.encodeIfPresent(sender, forKey: .sender)
         case let .acknowledgeOccurrence(worktreeID, paneID, occurrence):
             try c.encode("acknowledge_occurrence", forKey: .type)
             try c.encode(worktreeID, forKey: .worktreeID)
@@ -499,7 +502,8 @@ extension WorktreeManagementRequest: Codable {
             self = .answerRequest(worktreeID: try c.decode(String.self, forKey: .worktreeID),
                                   paneID: try c.decode(String.self, forKey: .paneID),
                                   occurrence: try c.decode(SidebarAttentionOccurrence.self, forKey: .occurrence),
-                                  text: try c.decode(String.self, forKey: .text))
+                                  text: try c.decode(String.self, forKey: .text),
+                                  sender: try c.decodeIfPresent(String.self, forKey: .sender))
         case "watch_access":
             self = .watchAccess(hostID: try c.decodeIfPresent(UUID.self, forKey: .id))
         case "tailcat_endpoint":

@@ -13,6 +13,9 @@ public enum ControlCapability: String, CaseIterable, Sendable {
     case worktreePinnedRemoval = "worktree_pinned_removal"
     case worktreePin = "worktree_pin"
     case projectAdd = "project_add"
+    case worktreeList = "worktree_list"
+    case attentionControl = "attention_control"
+    case worktreeRemovePreflight = "worktree_remove_preflight"
 
     /// The capability an older single-capability probe asks about.
     init?(legacyProbe: NotificationMessage) {
@@ -21,8 +24,9 @@ public enum ControlCapability: String, CaseIterable, Sendable {
     }
 
     /// The single-capability request apps before `capabilities` answer with
-    /// `.ok`.
-    public var legacyProbe: NotificationMessage {
+    /// `.ok`, or `nil` for capabilities introduced after `ATTN-2.27` (which
+    /// older apps cannot support).
+    public var legacyProbe: NotificationMessage? {
         switch self {
         case .managedAgents: .agent(.init(action: .capability, callerWorktree: ""))
         case .agentPromptStaging: .agentPromptStagingCapability
@@ -34,6 +38,7 @@ public enum ControlCapability: String, CaseIterable, Sendable {
         case .worktreePinnedRemoval: .worktreePinnedRemovalCapability
         case .projectAdd: .projectAddCapability
         case .worktreePin: .worktreePinCapability
+        case .worktreeList, .attentionControl, .worktreeRemovePreflight: nil
         }
     }
 }

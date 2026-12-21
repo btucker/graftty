@@ -54,10 +54,126 @@ public protocol ControlPlatform: ControlTeamPlatform {
     @discardableResult func drainAttentionHandoff() async -> Bool
     /// Claude permission requests Chat can answer; nil on a host without Chat.
     var chatPermissions: ClaudeChatPermissionRegistry? { get }
+    /// Local host identity `(id, label)` used by `worktree list`, `context show`, and `attention list`.
+    var localHostIdentity: (id: String, label: String) { get }
+    /// Cached PR status for a local worktree path (no extra forge network calls).
+    func prInfo(forWorktreePath path: String) -> PRInfo?
+    /// Multi-host remote aggregation & forwarding hook; nil on hosts without paired remote peers.
+    var remoteWorktreeReadPlatform: (any ControlRemoteWorktreeReadPlatform)? { get }
+    /// Destination-side occurrence deduplicator shared across CLI, remote, and Watch answer paths.
+    var attentionAnswerDeduplicator: AttentionAnswerDeduplicator { get }
+    /// Attempts to deliver a CLI/agent-attributed Attention answer through the
+    /// asking agent's isolated native channel (Claude peer socket, Codex
+    /// app-server, or Antigravity agent server) so it never touches the
+    /// terminal PTY composer or merges with a human draft.
+    func deliverAttributedAttentionAnswer(
+        worktreeID: String,
+        paneID: String,
+        sender: String,
+        formattedEnvelope: String,
+        plainText: String
+    ) async -> AttributedAnswerChannelResult
 }
 
 public extension ControlPlatform {
     var contextHandoff: AttentionFileHandoff { AttentionFileHandoff() }
+    var localHostIdentity: (id: String, label: String) { ("local", "Local") }
+    func prInfo(forWorktreePath path: String) -> PRInfo? { nil }
+    var remoteWorktreeReadPlatform: (any ControlRemoteWorktreeReadPlatform)? { nil }
+    var attentionAnswerDeduplicator: AttentionAnswerDeduplicator { AttentionAnswerDeduplicator() }
+    func deliverAttributedAttentionAnswer(
+        worktreeID: String,
+        paneID: String,
+        sender: String,
+        formattedEnvelope: String,
+        plainText: String
+    ) async -> AttributedAnswerChannelResult {
+        guard let repo = state.repo(forWorktreePath: worktreeID) else { return .unavailable }
+        let teamID = TeamLookup.id(forRepoPath: repo.path)
+        let presence = teamPresence
+        let records = await OffMainIO.run { (try? presence.listAll()) ?? [] }
+        guard let liveWorktree = state.worktree(forPath: worktreeID),
+              liveWorktree.unseenAgentStop?.question != nil,
+              let liveSlot = liveWorktree.paneSlot(forSessionName: paneID),
+              liveWorktree.paneAttention[liveSlot]?.source != .agentStop else {
+            return .unavailable
+        }
+        let policy = hookDeliveryPolicy(presence: records)
+        guard let record = records.first(where: {
+            $0.teamID == teamID
+                && $0.worktree == worktreeID
+                && $0.paneSessionName == paneID
+                && $0.isSubagent != true
+                && policy.agentReachability($0)
+        }) else {
+            return .unavailable
+        }
+        switch record.runtime {
+        case .claude:
+            guard case .claude(let socketPath, let protocolVersion) = record.transport,
+                  protocolVersion == ClaudePeerProtocol.version else {
+                return .unavailable
+            }
+            let client = ClaudePeerClient()
+            let senderName = sender.isEmpty ? "Graftty CLI" : sender
+            do {
+                _ = try await client.send(
+                    body: formattedEnvelope,
+                    socketPath: socketPath,
+                    replySocketPath: nil,
+                    senderName: senderName
+                )
+                return .delivered
+            } catch {
+                return .failed("Native Claude peer delivery failed: \(error.localizedDescription)")
+            }
+        case .codex:
+            let sessionStorage = CodexAppServerSessionStorage(rootDirectory: presence.rootDirectory)
+            guard let stored = await OffMainIO.run({
+                try? sessionStorage.read(teamID: teamID, worktree: worktreeID, paneSessionName: paneID)
+            }) else {
+                return .unavailable
+            }
+            guard let expectedStart = stored.appServerProcessStartTimeMicroseconds,
+                  ProcessIdentityReader.startTimeMicroseconds(ofPID: stored.appServerPID) == expectedStart else {
+                return .unavailable
+            }
+            let client = CodexAppServerClient()
+            do {
+                _ = try await client.deliver(
+                    socketPath: stored.socketPath,
+                    expectedCWD: worktreeID,
+                    message: formattedEnvelope,
+                    target: stored.threadID.map {
+                        CodexAppServerTarget(threadID: $0, activeTurnID: stored.activeTurnID)
+                    }
+                )
+                return .delivered
+            } catch {
+                return .failed("Native Codex delivery failed: \(error.localizedDescription)")
+            }
+        case .antigravity:
+            guard case .antigravity(let port, let conversationID, let tokenPath) = record.transport,
+                  (tokenPath as NSString).lastPathComponent == "\(record.pid).token",
+                  let token = AntigravityServerBinder.readToken(atPath: tokenPath),
+                  AntigravityServerBinder.ownsLoopbackPort(port, pid: record.pid, start: record.processStartTimeMicroseconds) else {
+                return .unavailable
+            }
+            let client = AntigravityAgentClient()
+            do {
+                try await client.send(
+                    content: formattedEnvelope,
+                    title: AntigravityTransport.messageTitle,
+                    conversationID: conversationID,
+                    port: port,
+                    token: token
+                )
+                return .delivered
+            } catch {
+                return .failed("Native Antigravity delivery failed: \(error.localizedDescription)")
+            }
+        }
+    }
     func postUserAttention(worktreePath: String, pane: PaneSlotID?, timestamp: Date) {}
     func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn? { nil }
     @discardableResult func drainAttentionHandoff() async -> Bool { true }
@@ -121,6 +237,54 @@ public protocol ControlRemoteTeamRouting: AnyObject {
     func members() async -> [TeamListMember]
     func send(callerWorktree: String, callerAgentID: String?, recipient: String,
               text: String, priority: TeamInboxPriority) async -> ResponseMessage
+}
+
+/// Multi-host read and cross-worktree Attention forwarding hooks implemented by
+/// the Mac app over `RemoteMacsModel`. Headless hosts leave this nil and report
+/// a clear error when `--remote` or `graftty-mac://` targets are requested.
+@MainActor
+public protocol ControlRemoteWorktreeReadPlatform: AnyObject {
+    func remoteWorktreeList(
+        matchingLocalRepos: [RepoEntry],
+        projectSelector: String?,
+        remote: String?,
+        includeGit: Bool
+    ) async -> Result<WorktreeListResult, ControlRemoteReadError>
+
+    func showRemoteWorktreeContext(
+        target: String,
+        remote: String?
+    ) async -> ResponseMessage
+
+    func remoteAttentionItems(
+        worktree: String?,
+        matchingLocalRepos: [RepoEntry],
+        projectSelector: String?,
+        remote: String?
+    ) async -> Result<[AttentionListItem], ControlRemoteReadError>
+
+    func answerRemoteAttention(
+        target: String,
+        remote: String?,
+        paneID: String?,
+        occurrence: String,
+        text: String,
+        option: String?,
+        sender: String
+    ) async -> ResponseMessage
+
+    func dismissRemoteAttention(
+        target: String,
+        remote: String?,
+        paneID: String?,
+        occurrence: String?,
+        allNotices: Bool
+    ) async -> ResponseMessage
+}
+
+public struct ControlRemoteReadError: Error, Sendable, Equatable, CustomStringConvertible {
+    public let description: String
+    public init(_ description: String) { self.description = description }
 }
 
 public extension ControlRemoteTeamRouting {

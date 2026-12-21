@@ -76,6 +76,8 @@ public struct AgentSessionInfo: Codable, Sendable, Hashable, Identifiable {
     public var launchSource: AgentLaunchSource?
     /// Facts this agent reported revising or extending, oldest first (CONTEXT-111). Absent from older hosts.
     public var revisions: [ReportedRevision]?
+    /// Exact native team agent identity (e.g. `codex-abcdef012345`) when bound. Absent from older hosts.
+    public var nativeAgentID: String?
 
     public init(id: String, name: String, provider: String, status: String, sessionName: String?,
                 assignmentID: String? = nil, completionID: String? = nil, result: String? = nil, previousResults: [String]? = nil,

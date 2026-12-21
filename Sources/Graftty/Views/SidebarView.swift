@@ -2016,7 +2016,7 @@ struct SidebarView: View {
             PRBadge(number: $0.number, state: $0.state, checks: $0.checks,
                     mergeable: $0.mergeable, url: $0.url)
         }
-        let onCard = status.needsAttention && worktree.queue == nil
+        let onCard = status.needsAttention && context.worktree.sidebarQueue == nil
         let heading = WorktreeRow(
             entry: worktree,
             isActive: isActive,

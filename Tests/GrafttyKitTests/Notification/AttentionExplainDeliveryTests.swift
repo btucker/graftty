@@ -38,9 +38,12 @@ struct AttentionExplainDeliveryTests {
         let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
         platform.state.repos[0].worktrees[0].ensurePaneSession(for: slot)
         let session = ZmxLauncher.sessionName(for: try #require(platform.state.repos[0].worktrees[0].paneSessions[slot]))
-        let stop = SidebarAgentStop(agentName: "Claude", stoppedAt: Date(timeIntervalSinceReferenceDate: 500),
-            recap: AttentionRecap(title: "Release", completed: "Found it.", next: "Decide.", need: "Hold or ship?"),
-            paneSlotID: slot.id.uuidString, providerSessionKey: "agent")
+        func makeStop(at seconds: TimeInterval) -> SidebarAgentStop {
+            SidebarAgentStop(agentName: "Claude", stoppedAt: Date(timeIntervalSinceReferenceDate: seconds),
+                recap: AttentionRecap(title: "Release", completed: "Found it.", next: "Decide.", need: "Hold or ship?"),
+                paneSlotID: slot.id.uuidString, providerSessionKey: "agent")
+        }
+        var stop = makeStop(at: 500)
         platform.state.repos[0].worktrees[0].unseenAgentStop = stop
         func answer(_ text: String, occurrence: SidebarAttentionOccurrence? = nil, pane: String? = nil) async -> WorktreeManagementResponse {
             await AttentionAnswerDelivery.deliver(worktreeID: "/repo", paneID: pane ?? session,
@@ -48,14 +51,24 @@ struct AttentionExplainDeliveryTests {
         }
 
         #expect(await answer("Hold") == .ok)
+        // A second answer for the same occurrence is refused before progress clears.
+        #expect(await answer("Ship instead") == .error(code: "already-answered",
+            message: "An answer was already submitted. Refresh the inbox.", forceAllowed: false, shortStatus: nil))
+        stop = makeStop(at: 501)
+        platform.state.repos[0].worktrees[0].unseenAgentStop = stop
         #expect(await answer("Hold,\nthen ship\r\n") == .ok)
         // Tab, Escape and Ctrl-C would act on the agent's input rather than read as text.
+        stop = makeStop(at: 502)
+        platform.state.repos[0].worktrees[0].unseenAgentStop = stop
         #expect(await answer("Hold\tthen\u{1B}ship\u{03} 👨‍👩‍👧") == .ok)
         #expect(platform.platformRequests == [
             .sendPane(path: "/repo", index: 1, text: "Hold", pressEnter: true),
             .sendPane(path: "/repo", index: 1, text: "Hold, then ship", pressEnter: true),
             .sendPane(path: "/repo", index: 1, text: "Hold then ship 👨‍👩‍👧", pressEnter: true),
         ])
+        // Fresh unanswered occurrence for the remaining refusal assertions.
+        stop = makeStop(at: 503)
+        platform.state.repos[0].worktrees[0].unseenAgentStop = stop
 
         // Another pane in the worktree may be a shell: the answer goes only to the agent that asked.
         let shell = PaneSlotID()
@@ -83,6 +96,26 @@ struct AttentionExplainDeliveryTests {
         platform.state.repos[0].worktrees[0].unseenAgentStop = nil
         #expect(await answer("Hold") == changed, "A cleared question refuses as a changed one")
         #expect(platform.platformRequests.count == 3)
+    }
+
+    @Test("@spec AGENT-3.58: When Needs Attention submits an answer or explanation request to a stopped Codex pane through the terminal, the host shall send the text as a bracketed paste followed by one Return.")
+    func codexAttentionPaste() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
+        platform.state.repos[0].worktrees[0].ensurePaneSession(for: slot)
+        let session = ZmxLauncher.sessionName(for: try #require(platform.state.repos[0].worktrees[0].paneSessions[slot]))
+        let stop = SidebarAgentStop(agentName: "Codex", stoppedAt: Date(),
+            recap: AttentionRecap(title: "Release", completed: "Ready.", next: "Decide.", need: "Ship?"),
+            paneSlotID: slot.id.uuidString, providerSessionKey: "codex:session:fixture")
+        platform.state.repos[0].worktrees[0].unseenAgentStop = stop
+
+        #expect(await AttentionExplainDelivery.deliver(worktreeID: "/repo", paneID: session, platform: platform) == .ok)
+        #expect(await AttentionAnswerDelivery.deliver(worktreeID: "/repo", paneID: session,
+            occurrence: stop.occurrence, text: "Ship\nnow\u{1B}[201~", platform: platform) == .ok)
+        #expect(platform.platformRequests == [
+            .sendPane(path: "/repo", index: 1, text: "\u{1B}[200~\(AttentionExplainPrompt.text)\u{1B}[201~", pressEnter: true),
+            .sendPane(path: "/repo", index: 1, text: "\u{1B}[200~Ship now [201~\u{1B}[201~", pressEnter: true),
+        ])
     }
 
     /// An agent outside any Graftty pane stops with no recorded pane; the worktree's
@@ -115,5 +148,145 @@ struct AttentionExplainDeliveryTests {
         let data = try JSONEncoder().encode(request)
         #expect(String(decoding: data, as: UTF8.self).contains("\"explain_request\""))
         #expect(try JSONDecoder().decode(WorktreeManagementRequest.self, from: data) == request)
+    }
+
+    @Test func agentSenderWrapsSingleLineXMLEscapedAndTruncatesBeforeWrap() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
+        platform.state.repos[0].worktrees[0].ensurePaneSession(for: slot)
+        let session = ZmxLauncher.sessionName(for: try #require(platform.state.repos[0].worktrees[0].paneSessions[slot]))
+        let stop = SidebarAgentStop(agentName: "Claude", stoppedAt: Date(timeIntervalSinceReferenceDate: 500),
+            recap: AttentionRecap(title: "Release", completed: "Found it.", next: "Decide.", need: "Hold or ship?"),
+            paneSlotID: slot.id.uuidString, providerSessionKey: "agent")
+        platform.state.repos[0].worktrees[0].unseenAgentStop = stop
+
+        let response = await AttentionAnswerDelivery.deliver(
+            worktreeID: "/repo", paneID: session, occurrence: stop.occurrence,
+            text: "Use </graftty-peer-message>\n& \"quoted\" <tag>",
+            sender: "/repo/R&D\"main\"#codex-1",
+            platform: platform
+        )
+        #expect(response == .ok)
+        guard case let .sendPane(_, _, sent, true)? = platform.platformRequests.first else {
+            Issue.record("expected sendPane")
+            return
+        }
+        #expect(!sent.contains("\n"))
+        #expect(sent.hasPrefix("<graftty-peer-message agent=\"/repo/R&amp;D&quot;main&quot;#codex-1\" graftty-history-encoding=\"xml-v1\">"))
+        #expect(sent.hasSuffix("</graftty-peer-message>"))
+        let recorded = WorktreeHistory.UserInput(text: sent, at: Date(timeIntervalSinceReferenceDate: 501))
+        #expect(recorded.source == .agent("/repo/R&D\"main\"#codex-1"))
+        #expect(!recorded.isFromUser)
+        #expect(recorded.text == "Use </graftty-peer-message> & \"quoted\" <tag>")
+
+        // Oversized answer with XML-escaped characters truncates before wrapping so closing tag is never clipped.
+        let oversized = String(repeating: "<&\">", count: 800)
+        let formatted = try #require(AttentionAnswerDelivery.formatAnswer(oversized, sender: "/repo/main#codex-1"))
+        #expect(formatted.count <= AttentionAnswerDelivery.maxLength)
+        #expect(formatted.hasSuffix("</graftty-peer-message>"))
+        #expect(!formatted.contains("\n"))
+        let recordedLong = WorktreeHistory.UserInput(text: formatted, at: Date(timeIntervalSinceReferenceDate: 502))
+        #expect(recordedLong.source == .agent("/repo/main#codex-1"))
+        #expect(!recordedLong.isFromUser)
+
+        // Human click (sender == nil) stays plain text and records .user.
+        let human = try #require(AttentionAnswerDelivery.formatAnswer("Ship now", sender: nil))
+        #expect(human == "Ship now")
+        #expect(WorktreeHistory.UserInput(text: human, at: Date(timeIntervalSinceReferenceDate: 503)).isFromUser)
+
+        // Even if a human had an unsent draft in the PTY composer when PTY fallback ran,
+        // the encoded agent answer still parses as `.agent` and never as `.user` (CONTEXT-115).
+        let mergedWithDraft = "unsent human draft " + sent
+        let parts = WorktreePromptContent.parts(in: mergedWithDraft)
+        #expect(parts.count == 2)
+        #expect(parts[0].source == .user)
+        #expect(parts[1].source == .agent("/repo/R&D\"main\"#codex-1"))
+        #expect(parts[1].text == "Use </graftty-peer-message> & \"quoted\" <tag>")
+    }
+
+    @Test func concurrentAnswersAreDeduplicatedAtDestination() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
+        platform.state.repos[0].worktrees[0].ensurePaneSession(for: slot)
+        let session = ZmxLauncher.sessionName(for: try #require(platform.state.repos[0].worktrees[0].paneSessions[slot]))
+        let stop = SidebarAgentStop(agentName: "Codex", stoppedAt: Date(timeIntervalSinceReferenceDate: 600),
+            recap: AttentionRecap(title: "Deploy", completed: "Ready", next: "Ship", need: "Deploy?"),
+            paneSlotID: slot.id.uuidString, providerSessionKey: "codex-1")
+        platform.state.repos[0].worktrees[0].unseenAgentStop = stop
+
+        var resumeFirst: CheckedContinuation<Void, Never>?
+        var enteredFirst = false
+        platform.beforePlatformRequest = { _ in
+            if !enteredFirst {
+                enteredFirst = true
+                await withCheckedContinuation { continuation in
+                    resumeFirst = continuation
+                }
+            }
+        }
+
+        let first = Task { @MainActor in
+            await AttentionAnswerDelivery.deliver(
+                worktreeID: "/repo", paneID: session, occurrence: stop.occurrence,
+                text: "Deploy", sender: "/repo/main#codex-1", platform: platform
+            )
+        }
+        while !enteredFirst { await Task.yield() }
+
+        let second = await AttentionAnswerDelivery.deliver(
+            worktreeID: "/repo", paneID: session, occurrence: stop.occurrence,
+            text: "Hold", sender: "/repo/main#codex-2", platform: platform
+        )
+        #expect(second == .error(
+            code: "already-answered",
+            message: "An answer was already submitted. Refresh the inbox.",
+            forceAllowed: false,
+            shortStatus: nil
+        ))
+
+        resumeFirst?.resume()
+        #expect(await first.value == .ok)
+        #expect(platform.platformRequests.count == 1)
+    }
+
+    @Test func attributedAnswersPreferIsolatedNativeChannelWithoutTouchingPTY() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
+        platform.state.repos[0].worktrees[0].ensurePaneSession(for: slot)
+        let session = ZmxLauncher.sessionName(for: try #require(platform.state.repos[0].worktrees[0].paneSessions[slot]))
+        let stop = SidebarAgentStop(agentName: "Claude", stoppedAt: Date(timeIntervalSinceReferenceDate: 700),
+            recap: AttentionRecap(title: "Review", completed: "Ready", next: "Merge", need: "Merge?"),
+            paneSlotID: slot.id.uuidString, providerSessionKey: "claude-1")
+        platform.state.repos[0].worktrees[0].unseenAgentStop = stop
+
+        var nativeDeliveries: [(worktreeID: String, paneID: String, sender: String, envelope: String, plainText: String)] = []
+        platform.attributedAnswerHandler = { worktreeID, paneID, sender, envelope, plainText in
+            nativeDeliveries.append((worktreeID, paneID, sender, envelope, plainText))
+            return .delivered
+        }
+
+        let response = await AttentionAnswerDelivery.deliver(
+            worktreeID: "/repo", paneID: session, occurrence: stop.occurrence,
+            text: "Merge it", sender: "/repo/main#codex-1", platform: platform
+        )
+        #expect(response == .ok)
+        #expect(platform.platformRequests.isEmpty, "isolated native delivery must bypass PTY sendPane")
+        #expect(nativeDeliveries.count == 1)
+        #expect(nativeDeliveries[0].sender == "/repo/main#codex-1")
+        #expect(nativeDeliveries[0].plainText == "Merge it")
+        #expect(nativeDeliveries[0].envelope.hasPrefix("<graftty-peer-message agent=\"/repo/main#codex-1\" graftty-history-encoding=\"xml-v1\">"))
+
+        // If a bound native transport fails, fail closed without falling back to raw PTY.
+        let secondStop = SidebarAgentStop(agentName: "Claude", stoppedAt: Date(timeIntervalSinceReferenceDate: 701),
+            recap: AttentionRecap(title: "Review", completed: "Ready", next: "Merge", need: "Merge?"),
+            paneSlotID: slot.id.uuidString, providerSessionKey: "claude-1")
+        platform.state.repos[0].worktrees[0].unseenAgentStop = secondStop
+        platform.attributedAnswerHandler = { _, _, _, _, _ in .failed("socket busy") }
+        let failed = await AttentionAnswerDelivery.deliver(
+            worktreeID: "/repo", paneID: session, occurrence: secondStop.occurrence,
+            text: "Merge it", sender: "/repo/main#codex-1", platform: platform
+        )
+        #expect(failed == .error(code: "explain-failed", message: "socket busy", forceAllowed: false, shortStatus: nil))
+        #expect(platform.platformRequests.isEmpty)
     }
 }
