@@ -7,6 +7,7 @@ import GrafttyProtocol
 struct CloudAgentTests {
     private let exportArgs = ["configure", "export-credentials", "--format", "process", "--profile", "team",
                               "--no-cli-pager", "--no-cli-auto-prompt"]
+    private let awsLoginArgs = ["login", "--profile", "team", "--no-cli-pager", "--no-cli-auto-prompt"]
     private let loginArgs = ["sso", "login", "--profile", "team", "--no-cli-pager", "--no-cli-auto-prompt"]
 
     @Test("@spec AGENT-6.322: When checking an AWS profile for a cloud connection, the Mac shall reuse credentials available through AWS CLI v2 and verify credentials again after SSO sign-in.")
@@ -14,10 +15,44 @@ struct CloudAgentTests {
         var config = CloudConnection()
         config.profile = "team"
         let cli = FakeCLIExecutor()
-        let credentials = #"{"AccessKeyId":"test","SecretAccessKey":"testing","SessionToken":"temporary"}"#
+        let credentials = #"{"AccessKeyId":"test","SecretAccessKey":"testing","SessionToken":"temporary","Expiration":"2099-01-01T00:00:00Z"}"#
         cli.stub(command: "aws", args: exportArgs, output: .init(stdout: credentials, stderr: "", exitCode: 0))
         try await config.checkAWSProfile(executor: cli)
         #expect(cli.invocations.map(\.args) == [exportArgs])
+    }
+
+    @Test("@spec AGENT-6.325: When Check AWS Profile exports a session token without an expiration, the Mac shall verify the selected profile with AWS STS and report an expired session without launching browser sign-in.",
+          arguments: ["", "ExpiredToken", "Could not connect", "timeout"])
+    func awsSessionCheck(failure: String) async throws {
+        var config = CloudConnection()
+        config.profile = "team"
+        config.region = "us-east-2"
+        let cli = FakeCLIExecutor()
+        let credentials = #"{"Version":1,"AccessKeyId":"test","SecretAccessKey":"testing","SessionToken":"temporary"}"#
+        let identity = ["sts", "get-caller-identity", "--profile", "team", "--region", "us-east-2",
+                        "--output", "json", "--no-cli-pager", "--no-cli-auto-prompt"]
+        cli.stub(command: "aws", args: exportArgs, output: .init(stdout: credentials, stderr: "", exitCode: 0))
+        if failure == "timeout" {
+            cli.stub(command: "aws", args: identity, error: .timedOut(command: "aws", seconds: 30))
+        } else {
+            cli.stub(command: "aws", args: identity,
+                     output: .init(stdout: "", stderr: "private details (\(failure))", exitCode: failure.isEmpty ? 0 : 254))
+        }
+        do {
+            try await config.checkAWSProfile(executor: cli)
+            #expect(failure.isEmpty)
+        } catch let error as ProviderError {
+            #expect(!failure.isEmpty)
+            #expect(error.description.contains("expired") == (failure == "ExpiredToken"))
+            #expect(error.description.contains("timed out") == (failure == "timeout"))
+            #expect(error.description.contains("STS"))
+            #expect(!error.description.contains("private details"))
+        }
+        #expect(cli.invocations.map(\.args) == [exportArgs, identity])
+    }
+
+    private func getArgs(_ key: String) -> [String] {
+        ["configure", "get", key, "--profile", "team", "--no-cli-pager", "--no-cli-auto-prompt"]
     }
 
     @Test func awsProfileRequiresCredentialsAfterLogin() async throws {
@@ -25,37 +60,117 @@ struct CloudAgentTests {
         config.profile = "team"
         let cli = FakeCLIExecutor()
         cli.stub(command: "aws", args: exportArgs, output: .init(stdout: "", stderr: "private details", exitCode: 1))
+        cli.stub(command: "aws", args: getArgs("sso_session"), output: .init(stdout: "session", stderr: "", exitCode: 0))
         cli.stub(command: "aws", args: loginArgs, output: .init(stdout: "", stderr: "", exitCode: 0))
         do {
             try await config.checkAWSProfile(executor: cli)
             Issue.record("SSO succeeded but credentials are still unavailable")
         } catch let error as ProviderError {
-            #expect(error.description.contains("SSO sign-in succeeded"))
+            #expect(error.description.contains("SSO"))
             #expect(error.description.contains("role"))
             #expect(!error.description.contains("private details"))
         }
-        #expect(cli.invocations.map(\.args) == [exportArgs, loginArgs, exportArgs])
-        #expect(cli.invocations.map(\.timeout) == [.seconds(30), .seconds(180), .seconds(30)])
+        #expect(cli.invocations.map(\.args) == [exportArgs, getArgs("sso_session"), loginArgs, exportArgs])
+        #expect(cli.invocations.map(\.timeout) == [.seconds(30), .seconds(10), .seconds(180), .seconds(30)])
     }
 
-    @Test func awsProfileAcceptsCredentialsUnlockedBySSO() async throws {
-        actor LoginCLI: CLIExecutor {
-            private var signedIn = false
+    private actor LoginCLI: CLIExecutor {
+        let settings: [String]
+        let retryError: CLIError?
+        var calls: [[String]] = []
+        private var signedIn = false
 
-            func run(command: String, args: [String], at directory: String) throws -> CLIOutput {
-                if args.starts(with: ["sso", "login"]) {
-                    signedIn = true
-                    return .init(stdout: "", stderr: "", exitCode: 0)
-                }
-                guard signedIn else { throw CLIError.nonZeroExit(command: command, exitCode: 1, stderr: "expired") }
-                return .init(stdout: #"{"AccessKeyId":"test","SecretAccessKey":"testing"}"#, stderr: "", exitCode: 0)
-            }
-
-            func capture(command: String, args: [String], at directory: String) throws -> CLIOutput {
-                try run(command: command, args: args, at: directory)
-            }
+        init(settings: [String], retryError: CLIError? = nil) {
+            self.settings = settings
+            self.retryError = retryError
         }
-        try await CloudConnection().checkAWSProfile(executor: LoginCLI())
+
+        func capture(command: String, args: [String], at directory: String) -> CLIOutput {
+            calls.append(args)
+            guard args.starts(with: ["configure", "get"]), args.count > 2, settings.contains(args[2]) else {
+                return .init(stdout: "", stderr: "", exitCode: 1)
+            }
+            return .init(stdout: "private session", stderr: "", exitCode: 0)
+        }
+
+        func run(command: String, args: [String], at directory: String) throws -> CLIOutput {
+            calls.append(args)
+            if args.starts(with: ["sso", "login"]) || args.first == "login" {
+                signedIn = true
+                return .init(stdout: "", stderr: "", exitCode: 0)
+            }
+            guard signedIn else { throw CLIError.nonZeroExit(command: command, exitCode: 253, stderr: "expired") }
+            if let retryError { throw retryError }
+            return .init(stdout: #"{"AccessKeyId":"test","SecretAccessKey":"testing"}"#, stderr: "", exitCode: 0)
+        }
+    }
+
+    @Test("@spec AGENT-6.323: When credential export fails during Check AWS Profile, the Mac shall use the selected profile’s configured AWS login or SSO method and verify credentials again before reporting success.",
+          arguments: [["login_session"], ["login_session", "region"], ["sso_session"], ["sso_start_url"],
+                      ["sso_session", "login_session"]])
+    func awsProfileLoginMethod(settings: [String]) async throws {
+        var config = CloudConnection()
+        config.profile = "team"
+        let cli = LoginCLI(settings: settings)
+        try await config.checkAWSProfile(executor: cli)
+        let setting = try #require(settings.first)
+        let region = settings.contains("region") ? [] : ["--region", config.region]
+        let login = setting == "login_session" ? awsLoginArgs + region : loginArgs
+        let calls = await cli.calls
+        #expect(calls.contains(getArgs(setting)))
+        #expect(calls.filter { !$0.starts(with: ["configure", "get"]) } == [exportArgs, login, exportArgs])
+    }
+
+    @Test func awsLoginFailureNamesCommandWithoutLeakingSession() async throws {
+        var config = CloudConnection()
+        config.profile = "team"
+        let cli = FakeCLIExecutor()
+        let failure = CLIOutput(stdout: "", stderr: "private error", exitCode: 1)
+        cli.stub(command: "aws", args: exportArgs, output: failure)
+        cli.stub(command: "aws", args: getArgs("login_session"), output: .init(stdout: "private session", stderr: "", exitCode: 0))
+        for key in ["sso_session", "sso_start_url"] {
+            cli.stub(command: "aws", args: getArgs(key), output: .init(stdout: "", stderr: "", exitCode: 1))
+        }
+        cli.stub(command: "aws", args: getArgs("region"), output: .init(stdout: "us-east-1", stderr: "", exitCode: 0))
+        cli.stub(command: "aws", args: awsLoginArgs, output: failure)
+        do {
+            try await config.checkAWSProfile(executor: cli)
+            Issue.record("Expected AWS login failure")
+        } catch let error as ProviderError {
+            #expect(error.description.contains("aws login"))
+            #expect(!error.description.contains("private"))
+        }
+    }
+
+    @Test func awsProfilePreservesTimeoutAfterLogin() async throws {
+        let cli = LoginCLI(settings: ["sso_session"], retryError: .timedOut(command: "aws", seconds: 30))
+        do {
+            try await CloudConnection().checkAWSProfile(executor: cli)
+            Issue.record("Expected timeout after login")
+        } catch let error as ProviderError {
+            #expect(error.description.contains("timed out"))
+        }
+    }
+
+    @Test("@spec AGENT-6.324: If the AWS CLI cannot export credentials for a profile without browser sign-in, then the Mac shall identify the failed step and give guidance for externally managed credentials without displaying CLI output.")
+    func awsProfileWithoutBrowserLoginDoesNotStartOne() async throws {
+        var config = CloudConnection()
+        config.profile = "team"
+        let cli = FakeCLIExecutor()
+        cli.stub(command: "aws", args: exportArgs, output: .init(stdout: "", stderr: "private details", exitCode: 253))
+        for args in [getArgs("login_session"), getArgs("sso_session"), getArgs("sso_start_url")] {
+            cli.stub(command: "aws", args: args, output: .init(stdout: "", stderr: "private details", exitCode: 1))
+        }
+        do {
+            try await config.checkAWSProfile(executor: cli)
+            Issue.record("Expected a credential export error")
+        } catch let error as ProviderError {
+            #expect(error.description.contains("export-credentials"))
+            #expect(error.description.contains("253"))
+            #expect(error.description.contains("credentials file"))
+            #expect(!error.description.contains("private details"))
+        }
+        #expect(cli.invocations.allSatisfy { $0.args.first == "configure" })
     }
 
     @Test func awsProfileRejectsInvalidInputBeforeRunningCLI() async {
@@ -75,6 +190,7 @@ struct CloudAgentTests {
             try await config.checkAWSProfile(executor: cli)
             Issue.record("Expected an error for malformed credentials")
         } catch let error as ProviderError {
+            #expect(error.description.contains("JSON"))
             #expect(!error.description.contains("private details"))
         }
         #expect(cli.invocations.map(\.args) == [exportArgs])
