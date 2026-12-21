@@ -15,10 +15,40 @@ struct CloudAgentTests {
         var config = CloudConnection()
         config.profile = "team"
         let cli = FakeCLIExecutor()
-        let credentials = #"{"AccessKeyId":"test","SecretAccessKey":"testing","SessionToken":"temporary"}"#
+        let credentials = #"{"AccessKeyId":"test","SecretAccessKey":"testing","SessionToken":"temporary","Expiration":"2099-01-01T00:00:00Z"}"#
         cli.stub(command: "aws", args: exportArgs, output: .init(stdout: credentials, stderr: "", exitCode: 0))
         try await config.checkAWSProfile(executor: cli)
         #expect(cli.invocations.map(\.args) == [exportArgs])
+    }
+
+    @Test("@spec AGENT-6.325: When Check AWS Profile exports a session token without an expiration, the Mac shall verify the selected profile with AWS STS and report an expired session without launching browser sign-in.",
+          arguments: ["", "ExpiredToken", "Could not connect", "timeout"])
+    func awsSessionCheck(failure: String) async throws {
+        var config = CloudConnection()
+        config.profile = "team"
+        config.region = "us-east-2"
+        let cli = FakeCLIExecutor()
+        let credentials = #"{"Version":1,"AccessKeyId":"test","SecretAccessKey":"testing","SessionToken":"temporary"}"#
+        let identity = ["sts", "get-caller-identity", "--profile", "team", "--region", "us-east-2",
+                        "--output", "json", "--no-cli-pager", "--no-cli-auto-prompt"]
+        cli.stub(command: "aws", args: exportArgs, output: .init(stdout: credentials, stderr: "", exitCode: 0))
+        if failure == "timeout" {
+            cli.stub(command: "aws", args: identity, error: .timedOut(command: "aws", seconds: 30))
+        } else {
+            cli.stub(command: "aws", args: identity,
+                     output: .init(stdout: "", stderr: "private details (\(failure))", exitCode: failure.isEmpty ? 0 : 254))
+        }
+        do {
+            try await config.checkAWSProfile(executor: cli)
+            #expect(failure.isEmpty)
+        } catch let error as ProviderError {
+            #expect(!failure.isEmpty)
+            #expect(error.description.contains("expired") == (failure == "ExpiredToken"))
+            #expect(error.description.contains("timed out") == (failure == "timeout"))
+            #expect(error.description.contains("STS"))
+            #expect(!error.description.contains("private details"))
+        }
+        #expect(cli.invocations.map(\.args) == [exportArgs, identity])
     }
 
     private func getArgs(_ key: String) -> [String] {
@@ -122,14 +152,24 @@ struct CloudAgentTests {
         }
     }
 
-    @Test func awsProfileWithoutBrowserLoginDoesNotStartOne() async throws {
+    @Test("@spec AGENT-6.324: If the AWS CLI cannot export credentials for a profile without browser sign-in, then the Mac shall identify the failed step and give guidance for externally managed credentials without displaying CLI output.")
+    func awsProfileWithoutBrowserLoginDoesNotStartOne() async throws {
         var config = CloudConnection()
         config.profile = "team"
         let cli = FakeCLIExecutor()
-        for args in [exportArgs, getArgs("login_session"), getArgs("sso_session"), getArgs("sso_start_url")] {
+        cli.stub(command: "aws", args: exportArgs, output: .init(stdout: "", stderr: "private details", exitCode: 253))
+        for args in [getArgs("login_session"), getArgs("sso_session"), getArgs("sso_start_url")] {
             cli.stub(command: "aws", args: args, output: .init(stdout: "", stderr: "private details", exitCode: 1))
         }
-        await #expect(throws: ProviderError.self) { try await config.checkAWSProfile(executor: cli) }
+        do {
+            try await config.checkAWSProfile(executor: cli)
+            Issue.record("Expected a credential export error")
+        } catch let error as ProviderError {
+            #expect(error.description.contains("export-credentials"))
+            #expect(error.description.contains("253"))
+            #expect(error.description.contains("credentials file"))
+            #expect(!error.description.contains("private details"))
+        }
         #expect(cli.invocations.allSatisfy { $0.args.first == "configure" })
     }
 
@@ -150,6 +190,7 @@ struct CloudAgentTests {
             try await config.checkAWSProfile(executor: cli)
             Issue.record("Expected an error for malformed credentials")
         } catch let error as ProviderError {
+            #expect(error.description.contains("JSON"))
             #expect(!error.description.contains("private details"))
         }
         #expect(cli.invocations.map(\.args) == [exportArgs])
