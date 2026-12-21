@@ -2016,6 +2016,7 @@ struct SidebarView: View {
             PRBadge(number: $0.number, state: $0.state, checks: $0.checks,
                     mergeable: $0.mergeable, url: $0.url)
         }
+        let onCard = status.needsAttention && context.worktree.sidebarQueue == nil
         let heading = WorktreeRow(
             entry: worktree,
             isActive: isActive,
@@ -2029,15 +2030,14 @@ struct SidebarView: View {
             ),
             prBadge: prBadge,
             hostLabel: hostLabel,
-            onRemove: { window in onDeleteWorktree(worktree.path, window) }
+            onRemove: { window in onDeleteWorktree(worktree.path, window) }, onCard: onCard
         )
-        let headingView = heading
-        .frame(minHeight: 24)
-        .overlay(alignment: .trailing) {
+        let headingView = HStack(spacing: 0) {
+            heading
             SleepingWorktreeIndicator(state: terminalManager.worktreeSleepState, path: worktree.path)
         }
+        .frame(minHeight: 24)
         .contentShape(Rectangle())
-        let onCard = status.needsAttention && context.worktree.sidebarQueue == nil
         let identityView = WorktreeRowIdentitySlot(entry: worktree, displayName: displayName, isMainCheckout: worktree.path == repo.path, theme: theme,
                 prBadge: prBadge, project: project, projectIconData: iconStore.iconData(for: repo),
                 drawingData: iconStore.drawingData(for: worktree),
@@ -2053,7 +2053,7 @@ struct SidebarView: View {
             onSelect: { onSelect(worktree.path) },
             menu: { anchor in buildWorktreeMenu(worktree, repo: repo, context: reportContext?() ?? context, window: anchor.window) },
             needsAttention: onCard, isWorking: status.isWorking,
-            wash: onCard ? identityView.wash : nil, canRemove: heading.canRemove,
+            wash: onCard ? identityView.wash : nil, cardRemovalButton: heading.cardRemovalButton,
             onClearAttention: { dismissRequest(context) },
             dragProjectID: dragProjectID,
             dragRowID: dragRowID,
