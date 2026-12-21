@@ -138,12 +138,13 @@ final class SocketRequestRouter {
                 return .error("Pane and session reservations are host-managed.")
             case .createWorktree(let request):
                 let detail = Self.launchDetail(command: request.command, runtime: request.agentRuntime?.rawValue ?? "the configured agent",
-                                               prompt: request.agentPrompt)
+                                               prompt: request.agentPrompt, selection: request.selection)
                 let reason = "Create worktree \(Self.quoted(request.worktreeName)) from \(Self.quoted(request.callerWorktree)) and launch \(detail)."
                 guard await authorizeSocketWorktree(request.callerWorktree, peer: peer, reason: reason) else { return approvalRefusal }
             case .agent(let request) where request.action == .add:
                 let scope = request.worktree ?? request.callerWorktree
-                let detail = Self.launchDetail(command: nil, runtime: request.provider?.rawValue ?? "the configured agent", prompt: request.prompt)
+                let detail = Self.launchDetail(command: nil, runtime: request.provider?.rawValue ?? "the configured agent",
+                                               prompt: request.prompt, selection: request.selection)
                 let destination = request.worktree.map(Self.quoted) ??
                     "new worktree \(Self.quoted(request.name ?? "")) from \(Self.quoted(request.callerWorktree))"
                 guard await authorizeSocketWorktree(scope, peer: peer, reason: "Launch \(detail) in \(destination).") else {
@@ -332,9 +333,12 @@ final class SocketRequestRouter {
         return scalars.count > limit ? "\(preview) (first \(limit) of \(scalars.count) Unicode scalars)" : preview
     }
 
-    private static func launchDetail(command: String?, runtime: String, prompt: String?) -> String {
-        if let command { return "command \(quoted(command))" }
-        var detail = runtime
+    private static func launchDetail(command: String?, runtime: String, prompt: String?,
+                                     selection: AgentLaunchSelection? = nil) -> String {
+        var detail = command.map { "command \(quoted($0))" } ?? runtime
+        if let model = selection?.model { detail += " with model \(quoted(model))" }
+        if let effort = selection?.effort { detail += " with effort \(quoted(effort))" }
+        if let role = selection?.role { detail += " for role \(quoted(role))" }
         if let prompt { detail += " with prompt \(quoted(prompt))" }
         return detail
     }
@@ -444,6 +448,7 @@ final class SocketRequestRouter {
         let defaultAgent: Bool
         switch request {
         case .create(let options): creation = options; defaultAgent = false
+        case .createWithSelection(let options, _): creation = options; defaultAgent = options.agentRuntime == nil
         case .createDefaultAgent(let options): creation = options; defaultAgent = true
         case .status: return nil
         }
@@ -463,11 +468,11 @@ final class SocketRequestRouter {
         } else {
             revision = creation.base.map { " from \(Self.quoted($0))" } ?? ""
         }
-        var detail = creation.command.map { "command \(Self.quoted($0))" } ?? "the remote host’s default agent"
-        if let runtime = creation.agentRuntime { detail += " (\(runtime.rawValue))" }
-        if let prompt = creation.agentPrompt { detail += " with prompt \(Self.quoted(prompt))" }
+        let detail = Self.launchDetail(command: creation.command,
+            runtime: creation.agentRuntime?.rawValue ?? "the remote host’s default agent",
+            prompt: creation.agentPrompt, selection: request.selection)
         let operation = RemoteSocketApprovals.Operation.launch(device: device, connection: connection,
-            creation: creation, defaultAgent: defaultAgent)
+            creation: creation, defaultAgent: defaultAgent, selection: request.selection)
         // --remote with --project omits the caller path. The socket peer's
         // live shell still has to identify a unique local worktree.
         let caller = creation.project != nil && creation.callerWorktree.isEmpty ? nil : creation.callerWorktree

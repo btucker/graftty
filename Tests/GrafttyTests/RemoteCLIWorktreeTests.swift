@@ -14,6 +14,23 @@ struct RemoteCLIWorktreeTests {
             agentPrompt: "fix tests", operationID: "op-1")
     }
 
+    @Test("A paired destination receives the model and effort before staging", arguments: [true, false])
+    func remoteSelection(defaultAgent: Bool) async throws {
+        let options = creation(project: "app", defaultAgent: defaultAgent)
+        let selection = try #require(AgentLaunchSelection(model: "custom", effort: "high", role: nil))
+        let request = RemoteWorktreeRequest.createWithSelection(options, selection)
+        let peer = RemoteDeviceID(value: "source")
+        let result = await RemoteCLIWorktreeService.handle(request, from: peer,
+            repos: [RepoEntry(path: "/destination", displayName: "app")], status: { _ in nil },
+            create: { request in
+                guard case .createWorktree(let local) = request else { return .error("Wrong request") }
+                #expect(local.selection == selection)
+                #expect(local.agentRuntime == options.agentRuntime)
+                return .error("Reached local staging")
+            })
+        #expect(result == .error("Reached local staging"))
+    }
+
     @Test("@spec AGENT-5.11: When remote worktree creation omits a project, the application shall match the caller's Git origin on the destination regardless of project names or checkout paths, treating equivalent GitHub and GitLab SSH and HTTPS origins as the same repository; an explicit project shall match an exact destination name or absolute repository path, and missing or ambiguous matches shall fail before mutation.")
     func resolvesDestinationProject() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -75,7 +92,7 @@ struct RemoteCLIWorktreeTests {
                 return try JSONEncoder().encode(RemoteTeamResponse.error("wrong request"))
             }
             switch request {
-            case .create(let options), .createDefaultAgent(let options):
+            case .create(let options), .createDefaultAgent(let options), .createWithSelection(let options, _):
                 #expect(options.project == "app")
                 #expect(options.agentPrompt == "fix tests")
                 #expect(options.base == "HEAD")

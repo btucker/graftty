@@ -157,6 +157,8 @@ final class RemoteTeamRouter {
         do {
             switch request {
             case .create(let creation): outgoing = .create(try await creation.resolvingSourceProject(in: repos, readOrigin: readOrigin))
+            case .createWithSelection(let creation, let selection):
+                outgoing = .createWithSelection(try await creation.resolvingSourceProject(in: repos, readOrigin: readOrigin), selection)
             case .createDefaultAgent(let creation):
                 outgoing = .createDefaultAgent(try await creation.resolvingSourceProject(in: repos, readOrigin: readOrigin))
             case .status: outgoing = request
@@ -183,7 +185,11 @@ final class RemoteTeamRouter {
                 let address = try RemoteTeamAddress(deviceID: device, worktreePath: status.worktreePath)
                 return .worktreeCreate(.init(operationID: status.operationID, state: status.state,
                     worktreePath: status.worktreePath, messageAddress: address.rawValue, error: status.error, progress: status.progress))
-            case .error(let message): return .error(message)
+            case .error(let message):
+                if request.selection != nil && message.hasPrefix("Invalid remote team request") {
+                    return .error("The destination rejected the model, effort or role request. Update Graftty on both Macs.")
+                }
+                return .error(message)
             case .ok, .members:
                 throw RemoteWorktreeError("Unexpected response; update Graftty on both Macs")
             }

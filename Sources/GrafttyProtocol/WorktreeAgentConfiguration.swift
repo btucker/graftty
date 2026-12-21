@@ -29,13 +29,15 @@ public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
     public var automaticWorktreeName = false
     /// nil selects the owning host's configured default when launching an agent.
     public var provider: String?
+    public var model: String?
     public var taskDescription: String
     public var promptImages: [Data]
     public var promptFiles: [WorktreePromptFile]
 
-    public init(provider: String? = nil, taskDescription: String = "", promptImages: [Data] = [],
+    public init(provider: String? = nil, model: String? = nil, taskDescription: String = "", promptImages: [Data] = [],
                 promptFiles: [WorktreePromptFile] = []) {
         self.provider = provider
+        self.model = model
         self.taskDescription = taskDescription
         self.promptImages = promptImages
         self.promptFiles = promptFiles
@@ -46,6 +48,15 @@ public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
         guard launchAgent, provider == nil else { return }
         provider = TeamHookRuntime.allCases.first(where: installed.contains)?.rawValue
         launchAgent = provider != nil
+    }
+
+    public static func modelError(_ model: String?) -> String? {
+        guard let model else { return nil }
+        guard model.utf8.count <= 512, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !model.hasPrefix("-"), model.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else {
+            return "--model requires a nonblank model ID of at most 512 UTF-8 bytes without control characters or a leading dash"
+        }
+        return nil
     }
 
     public var initialPrompt: String? {
@@ -83,6 +94,7 @@ public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
         launchAgent = try c.decodeIfPresent(Bool.self, forKey: .launchAgent) ?? true
         automaticWorktreeName = try c.decodeIfPresent(Bool.self, forKey: .automaticWorktreeName) ?? false
         provider = try c.decodeIfPresent(String.self, forKey: .provider)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
         taskDescription = try c.decodeIfPresent(String.self, forKey: .taskDescription) ?? ""
         promptImages = try c.decodeIfPresent([Data].self, forKey: .promptImages) ?? []
         promptFiles = try c.decodeIfPresent([WorktreePromptFile].self, forKey: .promptFiles) ?? []
@@ -93,10 +105,11 @@ public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
         if !launchAgent { try c.encode(false, forKey: .launchAgent) }
         if automaticWorktreeName { try c.encode(true, forKey: .automaticWorktreeName) }
         try c.encodeIfPresent(provider, forKey: .provider)
+        try c.encodeIfPresent(model, forKey: .model)
         try c.encode(taskDescription, forKey: .taskDescription)
         if !promptImages.isEmpty { try c.encode(promptImages, forKey: .promptImages) }
         if !promptFiles.isEmpty { try c.encode(promptFiles, forKey: .promptFiles) }
     }
 
-    private enum CodingKeys: String, CodingKey { case launchAgent, automaticWorktreeName, provider, taskDescription, promptImages, promptFiles }
+    private enum CodingKeys: String, CodingKey { case launchAgent, automaticWorktreeName, provider, model, taskDescription, promptImages, promptFiles }
 }

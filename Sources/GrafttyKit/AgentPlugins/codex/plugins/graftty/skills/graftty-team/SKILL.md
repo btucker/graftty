@@ -138,7 +138,11 @@ Replies arrive through hooks; do not poll for completion. For deliberate inspect
 
 Each worktree has exactly one implementer, the agent that edits its checkout. Never create worktrees yourself with `git worktree add`, provider worktree tools, worktree-isolated subagents, or other skills. Harness-native subagents sharing your current worktree remain available. Use them for work inside a provider session. Graftty agents are independent terminal sessions with their own assignments and cleanup; they do not replace native subagents.
 
-Use `graftty agent add` for a new agent. Omit `--worktree` to create a new worktree. Pass `--worktree <name-or-path>` to share an existing checkout. An added reviewer or pair does not edit files unless the implementer hands off. `--provider claude` or `--provider codex` overrides the host's Default agent selection; omit it to use that setting.
+Use `graftty agent add` for a new agent. Omit `--worktree` to create a new worktree. Pass `--worktree <name-or-path>` to share an existing checkout. An added reviewer or pair does not edit files unless the implementer hands off. Choose `codex`, `claude`, or `antigravity` with `--provider`, or omit it to use the host's default agent.
+
+For a delegation, set `role` in `agent_add` or use `--role` with the CLI. Choose `implementation` for changes, `review` for checking work, `research` for investigation, or `lightweight` for a small task. This applies the execution host's preferences for that provider and task. Omit the role when none fits.
+
+Honor the user's per-agent choices with `model` and `effort` in `agent_add` or `--model <id>` and `--effort <level>` with the CLI. Each choice overrides its role preference independently. Pass `default` for an explicit provider default. Leave unspecified fields out. If a host rejects a choice, report the reason and keep the user's choice intact.
 
 When the user requests delegation, give the child bounded independent work. Avoid tiny or overlapping tasks:
 

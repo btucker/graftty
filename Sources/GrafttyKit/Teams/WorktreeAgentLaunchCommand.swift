@@ -57,6 +57,10 @@ public enum WorktreeAgentLaunchCommand {
         )
     }
 
+    public static func modelError(_ model: String?) -> String? {
+        WorktreeAgentConfiguration.modelError(model)
+    }
+
     public static func validationError(prompt: String?) -> String? {
         guard let prompt else { return nil }
         if prompt.utf8.contains(0) {
@@ -165,6 +169,14 @@ public enum WorktreeAgentLaunchCommand {
             case .antigravity: "agy --conversation=\(argument)"
             }
         } else {
+            if let error = modelError(managedAgent?.launchModel) {
+                throw WorktreePromptImageSet.StagingError.invalid(error)
+            }
+            var modelArgument = managedAgent?.launchModel.map { " --model " + shellLiteral($0) } ?? ""
+            if let effort = managedAgent?.launchEffort {
+                let arguments = try AgentDelegationPreferences.effortArguments(provider: agent, effort: effort)
+                modelArgument += arguments.map { " " + shellLiteral($0) }.joined()
+            }
             let providerCommand: String
             if agent == .antigravity, let newWorktreePath {
                 // Give Antigravity the same logical path for cwd lookup and session trust, even through a symlink.
@@ -216,7 +228,7 @@ public enum WorktreeAgentLaunchCommand {
                 : ""
             let promptArgument = agent == .antigravity ? "--prompt-interactive=" : "-- "
             let invocation = (managedAgent?.paneSessionID == nil ? "exec " : "")
-                + "\(providerCommand)\(imageArguments) \(promptArgument)\"$_graftty_agent_prompt\""
+                + "\(providerCommand)\(modelArgument)\(imageArguments) \(promptArgument)\"$_graftty_agent_prompt\""
             // The sentinel preserves trailing newlines stripped by command substitution.
             loader = "_graftty_agent_prompt_file=\(shellLiteral(file.path)); _graftty_agent_prompt=\"$(/bin/cat \"$_graftty_agent_prompt_file\"; _graftty_status=$?; /usr/bin/printf x; exit \"$_graftty_status\")\" && /bin/rm -f \"$_graftty_agent_prompt_file\" && _graftty_agent_prompt=\"${_graftty_agent_prompt%x}\" && \(invocation)"
         }
