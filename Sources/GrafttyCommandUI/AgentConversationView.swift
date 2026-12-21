@@ -35,6 +35,9 @@ public struct AgentConversationView: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if let model = agent.requestedModel {
+                        Text("Requested model  \(model)").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
                     let result = content.detail?.result ?? agent.result
                     if let result { Text(result).textSelection(.enabled) }
                     if let transcript = content.detail?.transcript { Text(transcript).font(.system(.caption, design: .monospaced)).textSelection(.enabled) }

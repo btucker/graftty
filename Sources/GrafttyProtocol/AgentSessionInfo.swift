@@ -22,6 +22,8 @@ public struct AgentSessionInfo: Codable, Sendable, Hashable, Identifiable {
     public let id: String
     public let name: String
     public let provider: String
+    /// Requested at launch. A provider may subsequently switch models.
+    public var requestedModel: String?
     public let status: String
     public var sessionName: String?
     public let assignmentID: String?

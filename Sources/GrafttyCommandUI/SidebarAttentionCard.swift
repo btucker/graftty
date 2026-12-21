@@ -2,6 +2,8 @@ import SwiftUI
 
 /// Shared artwork, text geometry and surface for Needs you. The platform
 /// supplies the controls so their menus and click targets stay intact.
+/// @spec LAYOUT-2.213
+/// While a Needs you card is selected, the application shall highlight the whole card including the space beside its artwork and draw a contrasting outline that is absent from unselected cards.
 public struct SidebarAttentionCard<Identity: View, Heading: View, Content: View, Actions: View>: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private let wash: WorktreeHeaderWash?
@@ -96,14 +98,16 @@ public struct SidebarAttentionCard<Identity: View, Heading: View, Content: View,
             ZStack {
                 if #available(iOS 26, macOS 26, *), !reduceTransparency {
                     Color.clear.glassEffect(.regular, in: shape)
+                    // Keep the glass below the contrast of a selected worktree row.
+                    shape.fill(background.opacity(0.65))
                 } else {
                     shape.fill(background)
-                        .overlay(shape.fill(Color.primary.opacity(0.055)))
+                        .overlay(shape.fill(foreground.opacity(0.035)))
                 }
                 if let tint = wash?.primaryColor {
                     shape.fill(RadialGradient(colors: [tint.opacity(0.20), .clear],
                                              center: UnitPoint(x: 0.88, y: 0.45),
-                                             startRadius: 24, endRadius: 170))
+                                             startRadius: 24, endRadius: 125))
                 }
                 if isActive {
                     shape.fill(foreground.opacity(0.16))
@@ -113,7 +117,7 @@ public struct SidebarAttentionCard<Identity: View, Heading: View, Content: View,
         }
         .overlay {
             if isActive {
-                shape.strokeBorder(foreground.opacity(0.28), lineWidth: 1)
+                shape.strokeBorder(foreground.opacity(0.72), lineWidth: 2)
                     .allowsHitTesting(false)
             }
         }

@@ -16,6 +16,12 @@ public struct AgentControlRequest: Codable, Sendable, Equatable {
     public var name: String?
     public var worktree: String?
     public var provider: TeamHookRuntime?
+    public var model: String?
+    public var effort: String?
+    public var role: String?
+    public var selection: AgentLaunchSelection? {
+        AgentLaunchSelection(model: model, effort: effort, role: role)
+    }
     public var prompt: String?
     public var parent: String?
     public var status: ManagedAgent.Status?
@@ -30,7 +36,8 @@ public struct AgentControlRequest: Codable, Sendable, Equatable {
     public init(action: Action, callerWorktree: String, callerAgentID: String? = nil,
                 paneSessionName: String? = nil, agentID: String? = nil, assignmentID: UUID? = nil,
                 completionID: UUID? = nil, result: String? = nil, name: String? = nil,
-                worktree: String? = nil, provider: TeamHookRuntime? = nil, prompt: String? = nil,
+                worktree: String? = nil, provider: TeamHookRuntime? = nil, model: String? = nil,
+                effort: String? = nil, role: String? = nil, prompt: String? = nil,
                 parent: String? = nil, status: ManagedAgent.Status? = nil, operationID: String? = nil,
                 base: String? = nil, branch: String? = nil, existing: Bool? = nil, selectTab: Bool? = nil,
                 existingBranchSource: BranchSelection.ExistingSource? = nil,
@@ -38,6 +45,9 @@ public struct AgentControlRequest: Codable, Sendable, Equatable {
         self.action = action; self.callerWorktree = callerWorktree; self.callerAgentID = callerAgentID
         self.paneSessionName = paneSessionName; self.agentID = agentID; self.assignmentID = assignmentID
         self.completionID = completionID; self.result = result; self.name = name; self.worktree = worktree
+        self.model = model
+        self.effort = effort
+        self.role = role
         self.provider = provider; self.prompt = prompt; self.parent = parent; self.status = status
         self.selectTab = selectTab
         self.existingBranchSource = existingBranchSource

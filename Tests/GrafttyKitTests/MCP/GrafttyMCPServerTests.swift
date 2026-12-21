@@ -716,7 +716,7 @@ struct GrafttyMCPServerTests {
                 await recorder.recordMessage(message)
                 switch message {
                 case .capabilities:
-                    return .capabilities([ControlCapability.managedAgents.rawValue])
+                    return .capabilities([ControlCapability.managedAgents.rawValue, ControlCapability.agentModel.rawValue])
                 case .agent(let req) where req.action == .add:
                     return .agents([AgentControlRecord(
                         worktree: req.worktree ?? "/projects/graftty/.worktrees/child",
@@ -749,6 +749,7 @@ struct GrafttyMCPServerTests {
         // Same-project `project` argument keeps callerWorktree and callerAgentID bound to verified caller.
         let sameProjectReply = try await Self.callTool(transport: transport, id: 60, name: "agent_add", arguments: [
             "name": "child-1",
+            "model": "chosen", "role": "review", "effort": "low",
             "project": "graftty",
             "provider": "claude",
         ])
@@ -778,6 +779,8 @@ struct GrafttyMCPServerTests {
             #expect(req.callerWorktree == realWorktree)
             #expect(req.callerAgentID == realAgentID)
         }
+        #expect(sentAdds[0].selection == AgentLaunchSelection(model: "chosen", effort: "low", role: "review"))
+        #expect(sentAdds[1].selection == nil)
         #expect(sentAdds[0].worktree == nil)
         #expect(sentAdds[1].worktree == "/projects/graftty/.worktrees/peer-wt")
 

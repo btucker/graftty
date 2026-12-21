@@ -392,7 +392,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.212** While the Mac sidebar shows a project, the application shall keep its pinned tiles above the list and show Needs you, Working, and Recent in the list below them.
 
-**LAYOUT-2.213** While a Mac Needs you card is selected, the application shall highlight the whole card including the space beside its artwork.
+**LAYOUT-2.213** While a Needs you card is selected, the application shall highlight the whole card including the space beside its artwork and draw a contrasting outline that is absent from unselected cards.
 
 **LAYOUT-2.214** While the sidebar lists worktrees with status lines, the application shall leave at least twice as much space between a status line and the next worktree's name as between a name and its own status line, so each row reads as one group.
 
@@ -6181,6 +6181,24 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-5.33** When the application creates a worktree and launches Antigravity in it, the application shall grant workspace trust to the exact new checkout for that launch only.
 
 **AGENT-5.34** When `graftty worktree add` or `graftty agent add` specifies a local `--project`, the CLI shall select a unique tracked Git project by exact name or repository path without requiring a tracked caller and shall resolve explicit Git bases in the selected project's main checkout. If the project is unknown, ambiguous, or lacks a Git repository, then the CLI shall report the error before requesting creation.
+
+**AGENT-5.35** When agent add, pane add --agent, or worktree add launches an agent with --model, the CLI shall send the exact model to a capable host and reject a model on a shell launch.
+
+**AGENT-5.36** When launching Codex, Claude, or Antigravity, the application shall pass an explicit model as one literal option value for that launch and omit the option by default.
+
+**AGENT-5.37** When a paired client selects a model for a new or existing worktree, the application shall use a distinct request type so older hosts cannot discard the selection.
+
+**AGENT-5.38** When a client requests model suggestions, the execution host shall cache discovered IDs separately for each provider, share concurrent probes and return an empty list if discovery fails or times out.
+
+**AGENT-5.39** When starting an agent from Add Worktree or New Agent on Mac, iPhone, or iPad, the application shall offer Provider default, custom IDs and the selected host’s available models, and clear the model on a provider change.
+
+**AGENT-5.40** When suggesting a model in a new launch, the application shall keep the last UI choice separate for each provider and apply it only on explicit selection.
+
+**AGENT-5.41** When a delegation specifies implementation, review, research, or lightweight, the host shall resolve model and effort independently for that provider and role, giving explicit choices including provider defaults precedence.
+
+**AGENT-5.42** If the requested effort is unsupported by the provider, then the host shall reject the launch and identify the supported levels.
+
+**AGENT-5.43** When two agents share a worktree, the host shall retain each agent’s requested model and effort independently, publish the requested model to viewers and reuse that selection on a failed launch retry.
 
 ### AGENT-6.x
 

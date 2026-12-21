@@ -234,6 +234,56 @@ suggest concise instruction files when durable team structure would help, but
 to create or modify them only when authorized. Instruction files are how you
 customize agents; Graftty has no separate session prompt setting.
 
+## Model selection and delegation preferences
+
+Choose a provider and model in **Add Worktree** on Mac, iPhone or iPad.
+To start another agent alongside an existing one, open the new agent menu
+and choose **Choose provider and model…**. Quick starts use provider defaults.
+Each device remembers the last selection for each provider as a suggestion.
+Switching providers clears the model. The agent card and `graftty agent show`
+label the requested model because a provider can change models later.
+
+Suggestions come from the execution host. Graftty queries Codex with
+`codex debug models`, Claude through its stream-JSON initialization response,
+and Antigravity with `agy models`. The host caches results for five minutes
+and retries unavailable catalogs after 30 seconds. You can always choose
+**Provider default** or enter a custom ID. Model access depends on the
+provider version, account and model. The provider reports startup errors in
+the terminal. Update both Graftty hosts before sending an explicit selection
+to an older Mac. A failed launch retry reuses the original choices. Resuming
+a conversation uses the provider's saved session.
+
+### Optional task preferences
+
+Create `agent-delegation-preferences.json` in the execution host's Graftty
+state directory. On Mac this is `~/Library/Application Support/Graftty/`.
+Linux defaults to `~/.local/share/graftty/` unless you configured a different
+state directory. Set only the combinations you want to customize.
+
+```json
+{
+  "claude": {
+    "implementation": { "model": "sonnet" },
+    "review": { "effort": "high" }
+  },
+  "codex": { "research": { "effort": "medium" } },
+  "antigravity": { "lightweight": { "effort": "low" } }
+}
+```
+
+Use `--role implementation`, `--role review`, `--role research` or
+`--role lightweight` to apply the matching entry. Without a role, Graftty
+skips this file. The MCP `agent_add` tool accepts the same `role`, `model` and
+`effort` fields. A launch can override either preference independently.
+For example, `--role review --model default` keeps the review effort and
+lets the provider choose the model. Use `--effort default` to suppress an
+effort preference. Graftty never edits the provider's configuration.
+
+All three providers take `--model`. Claude and Antigravity take `--effort`.
+Codex receives a per-launch `-c model_reasoning_effort=…` override. The
+available effort levels also depend on the model. Graftty rejects unknown
+levels for the provider before starting an agent.
+
 ## Main-agent role recipes (`GRAFTTY.md`)
 
 Graftty anchors the repository's default-branch checkout (`main`) in the

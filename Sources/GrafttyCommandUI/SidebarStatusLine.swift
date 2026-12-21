@@ -6,7 +6,6 @@ import SwiftUI
 public struct SidebarStatusLine: View {
     @Environment(\.colorScheme) private var colorScheme
 
-    /// @spec LAYOUT-2.213
     /// Space below a line on the Mac. A tint needs the same inset as its trailing
     /// edge, so it sits evenly inside the selection.
     public static func macBottomInset(_ status: SidebarRowStatus) -> CGFloat {

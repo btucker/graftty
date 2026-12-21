@@ -115,7 +115,16 @@ public enum CLIWorktreeCreationRequestHandler {
             return .worktreeCreate(retained)
         }
 
-        if request.command == nil, request.agentRuntime == nil, request.managedAgent == nil {
+        if let selection = request.selection {
+            guard request.managedAgent == nil, request.command == nil || request.command == request.agentRuntime?.rawValue else {
+                return .error("Model, effort and role require an agent launch.")
+            }
+            do {
+                let provider = try AgentPreference.resolve(explicit: request.agentRuntime, configured: platform.defaultAgentProvider)
+                request = request.withPrimaryAgent(provider: provider, operationID: operationID)
+                try request.managedAgent?.apply(selection, stateDirectory: platform.agentPromptDirectory.deletingLastPathComponent())
+            } catch { return .error(error.localizedDescription) }
+        } else if request.command == nil, request.agentRuntime == nil, request.managedAgent == nil {
             let provider: TeamHookRuntime
             do { provider = try AgentPreference.resolve(explicit: request.agentRuntime, configured: platform.defaultAgentProvider) }
             catch { return .error(error.localizedDescription) }

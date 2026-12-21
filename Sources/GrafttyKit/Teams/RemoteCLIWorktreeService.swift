@@ -15,7 +15,7 @@ public enum RemoteCLIWorktreeService {
     ) async -> RemoteTeamResponse {
         let origin: WorktreeHistory.Origin?
         switch request {
-        case .create(let creation), .createDefaultAgent(let creation): origin = creation.historyOrigin()
+        case .create(let creation), .createDefaultAgent(let creation), .createWithSelection(let creation, _): origin = creation.historyOrigin()
         case .status: origin = nil
         }
         return await handle(request, from: device, repos: repos,
@@ -48,7 +48,7 @@ public enum RemoteCLIWorktreeService {
             switch request {
             case .status:
                 return .error("Unknown or expired remote worktree operation")
-            case .create(let options), .createDefaultAgent(let options):
+            case .create(let options), .createDefaultAgent(let options), .createWithSelection(let options, _):
                 do {
                     let repo = try await options.destinationRepository(in: repos, readOrigin: readOrigin)
                     // Another request can finish origin resolution while this
@@ -61,7 +61,7 @@ public enum RemoteCLIWorktreeService {
                             branchName: options.branchName, existing: options.existing,
                             base: options.base, command: options.command,
                             agentRuntime: options.agentRuntime, agentPrompt: options.agentPrompt,
-                            operationID: scopedID))
+                            operationID: scopedID, selection: request.selection))
                     }
                 } catch { return .error(String(describing: error)) }
             }

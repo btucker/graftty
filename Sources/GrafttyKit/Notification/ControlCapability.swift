@@ -3,6 +3,7 @@ import Foundation
 /// A control-socket feature the CLI checks before relying on it, so an older
 /// running app refuses a newer CLI's request instead of half-applying it.
 public enum ControlCapability: String, CaseIterable, Sendable {
+    case agentModel = "agent_model"
     case managedAgents = "managed_agents"
     case agentPromptStaging = "agent_prompt_staging"
     case paneAgent = "pane_agent"
@@ -38,7 +39,7 @@ public enum ControlCapability: String, CaseIterable, Sendable {
         case .worktreePinnedRemoval: .worktreePinnedRemovalCapability
         case .projectAdd: .projectAddCapability
         case .worktreePin: .worktreePinCapability
-        case .worktreeList, .attentionControl, .worktreeRemovePreflight: nil
+        case .agentModel, .worktreeList, .attentionControl, .worktreeRemovePreflight: nil
         }
     }
 }

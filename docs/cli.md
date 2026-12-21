@@ -56,6 +56,21 @@ The command does not initialize Git. For a directory without Git, use **Add Repo
 
 `graftty agent show <id>` prints a short summary and commands for inspecting the agent's work. Get the exact managed ID from `graftty agent list --json` in the same project. The summary includes a `graftty pane show` command when the agent has a current terminal. Run `graftty agent show <id> --retained` for full retained text or pass `--json` for the full retained record as JSON.
 
+To choose a model for one agent, pass `--model <id>`. These examples use
+provider-specific IDs or aliases available on the destination host.
+
+```sh
+graftty agent add fix-auth --provider codex --model "$CODEX_MODEL" --prompt "Fix the auth tests"
+graftty agent add reviewer --worktree fix-auth --provider claude --model sonnet --effort high
+graftty pane add fix-auth --agent antigravity --model "$AGY_MODEL"
+graftty worktree add investigate --remote Studio --agent codex --role research --model default
+```
+
+All three commands accept `--model`, `--effort` and `--role` for agent launches.
+A pane requires `--agent`. A worktree or `agent add` can use the host's default
+provider. Shell commands cannot take agent options. Omit the options to keep
+existing defaults. See [model selection and delegation preferences](agents.md#model-selection-and-delegation-preferences).
+
 `graftty agent log <id>` prints the absolute path to a Codex or Claude session's JSONL transcript. Run the command on the host that ran the session. It exits with an error if the transcript is unavailable.
 
 `graftty pane send` writes raw bytes to the addressed pane's PTY — there's no inbox or consent layer, so the keystrokes land in whatever process is reading that pane's stdin. Use `graftty team send` for cooperative messaging where the receiving agent decides what to do.

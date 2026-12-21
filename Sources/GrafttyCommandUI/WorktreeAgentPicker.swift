@@ -2,10 +2,29 @@ import GrafttyProtocol
 import SwiftUI
 
 public struct WorktreeAgentPicker: View {
-    private enum Choice: Hashable { case shell, hostDefault, provider(TeamHookRuntime) }
+    enum Choice: Hashable { case shell, hostDefault, provider(TeamHookRuntime) }
     @Binding private var agent: WorktreeAgentConfiguration
 
-    public init(agent: Binding<WorktreeAgentConfiguration>) { _agent = agent }
+    private let defaultProvider: TeamHookRuntime?
+    private let loadModels: AgentModelPicker.Loader
+    private let allowShell: Bool
+
+    public init(agent: Binding<WorktreeAgentConfiguration>, defaultProvider: TeamHookRuntime? = nil,
+                allowShell: Bool = true, loadModels: @escaping AgentModelPicker.Loader) {
+        _agent = agent
+        self.defaultProvider = defaultProvider
+        self.allowShell = allowShell
+        self.loadModels = loadModels
+    }
+
+    static func choose(_ choice: Choice, agent: inout WorktreeAgentConfiguration) {
+        let provider: String?
+        if case .provider(let runtime) = choice { provider = runtime.rawValue }
+        else { provider = nil }
+        if choice == .shell || agent.provider != provider { agent.model = nil }
+        agent.launchAgent = choice != .shell
+        agent.provider = provider
+    }
 
     private var selectedChoice: Choice {
         guard agent.launchAgent else { return .shell }
@@ -15,21 +34,30 @@ public struct WorktreeAgentPicker: View {
     private var selectedLabel: String {
         switch selectedChoice {
         case .shell: "Shell only"
-        case .hostDefault: "Default agent"
+        case .hostDefault: defaultProvider.map { "\($0.displayName) (default)" } ?? (allowShell ? "Default agent" : "Choose agent")
         case .provider(let provider): provider.displayName
         }
     }
 
     public var body: some View {
+        HStack(spacing: 12) {
+            providerMenu
+            if agent.launchAgent, let provider = agent.provider.flatMap(TeamHookRuntime.init(rawValue:)) ?? defaultProvider {
+                AgentModelPicker(provider: provider, agent: $agent, load: loadModels)
+                    .id(provider)
+            }
+        }
+    }
+
+    private var providerMenu: some View {
         Menu {
             Picker("Agent", selection: Binding(get: { selectedChoice }, set: { choice in
-                agent.launchAgent = choice != .shell
-                if case .provider(let provider) = choice { agent.provider = provider.rawValue }
-                else { agent.provider = nil }
+                Self.choose(choice, agent: &agent)
             })) {
-                Text("Default agent").tag(Choice.hostDefault)
+                if allowShell || defaultProvider != nil { Text("Default agent").tag(Choice.hostDefault) }
+                else { Text("Choose agent").tag(Choice.hostDefault).selectionDisabled(true) }
                 ForEach(TeamHookRuntime.allCases, id: \.self) { Text($0.displayName).tag(Choice.provider($0)) }
-                Text("Shell only").tag(Choice.shell)
+                if allowShell { Text("Shell only").tag(Choice.shell) }
             }
             .pickerStyle(.inline)
             .labelsHidden()
@@ -63,6 +91,7 @@ public struct WorktreeAgentPicker: View {
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
         .fixedSize(horizontal: true, vertical: false)
+        .accessibilityIdentifier("agent.provider")
         .accessibilityLabel("Agent")
         .accessibilityValue(selectedLabel)
     }

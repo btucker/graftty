@@ -104,6 +104,7 @@ extension WorktreePanes {
             info.milestones = agent.milestones
             info.isPrimary = entry.isLeadAgent(agent)
             info.suggestedName = agent.suggestedName
+            info.requestedModel = agent.launchModel
             info.launchSource = agent.launchSource
             info.revisions = agent.revisions
             info.nativeAgentID = agent.nativeAgentID

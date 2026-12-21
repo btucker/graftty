@@ -159,7 +159,7 @@ public extension NotificationMessage {
     var hostConfirmationTimeoutSeconds: Int? {
         switch self {
         case .hostFile(_, .openSource), .hostFile(_, .openDestination), .mcpConnection(.start), .mcpConnection(.stop), .completeLinuxSetup, .addInvitedRunner, .addPane, .sendPane,
-             .createWorktree, .remoteWorktree(_, .create), .remoteWorktree(_, .createDefaultAgent), .answerAttention:
+             .createWorktree, .remoteWorktree(_, .create), .remoteWorktree(_, .createDefaultAgent), .remoteWorktree(_, .createWithSelection), .answerAttention:
             return 75
         case .dismissAttention(let target, let remote, _, _, _) where remote != nil || target.hasPrefix(WorktreeReference.remotePrefix):
             return 75
@@ -220,11 +220,11 @@ public extension NotificationMessage {
 
     static func createWorktree(callerWorktree: String, worktreeName: String, branchName: String, existing: Bool,
                                base: String?, command: String?, agentRuntime: TeamHookRuntime?, agentPrompt: String?,
-                               operationID: String?, sourcePaneSessionName: String? = nil) -> Self {
+                               operationID: String?, selection: AgentLaunchSelection? = nil, sourcePaneSessionName: String? = nil) -> Self {
         .createWorktree(CreateWorktreeRequest(
             callerWorktree: callerWorktree, worktreeName: worktreeName, branchName: branchName, existing: existing,
             base: base, command: command, agentRuntime: agentRuntime, agentPrompt: agentPrompt,
-            operationID: operationID, sourcePaneSessionName: sourcePaneSessionName))
+            operationID: operationID, selection: selection, sourcePaneSessionName: sourcePaneSessionName))
     }
 
     static func providerActivity(callerWorktree: String, runtime: TeamHookRuntime, sessionID: String?,

@@ -226,6 +226,8 @@ struct WorktreeAdd: ParsableCommand {
     @Option(name: .long, help: "Agent runtime to launch: codex, claude, or antigravity (default: the destination host's default agent)")
     var agent: String?
 
+    @OptionGroup var launch: AgentLaunchOptions
+
     @Option(name: .long, help: "Initial task for the selected or default agent")
     var prompt: String?
 
@@ -253,6 +255,7 @@ struct WorktreeAdd: ParsableCommand {
                 throw ValidationError("\(flag) must not be empty")
             }
         }
+        try launch.validateAgentLaunch(enabled: command == nil)
         try AgentLaunchFlags.validate(agent: agent, prompt: prompt, promptStdin: promptStdin, command: command,
                                       usesDefaultAgent: command == nil)
         if base != nil && existing {
@@ -322,6 +325,7 @@ struct WorktreeAdd: ParsableCommand {
         var operation = try AgentCLI.request(.add, projectWorktree: projectWorktree)
         operation.name = name
         operation.provider = agent.flatMap(TeamHookRuntime.init(rawValue:))
+        launch.apply(to: &operation)
         operation.prompt = resolvedPrompt
         operation.base = base
         operation.branch = branch
@@ -393,6 +397,7 @@ struct WorktreeAdd: ParsableCommand {
         var needed: [ControlCapability] = remote == nil ? [] : [.remoteWorktree]
         needed.append(.worktreeCreateIdempotency)
         if agent != nil || command == nil { needed.append(.agentPromptStaging) }
+        if launch.selection != nil { needed.append(.agentModel) }
         if base != nil { needed.append(.worktreeBase) }
         return needed
     }
@@ -453,6 +458,9 @@ struct WorktreeAdd: ParsableCommand {
                 agentRuntime: agentRuntime, agentPrompt: resolvedPrompt,
                 operationID: operationID ?? UUID().uuidString.lowercased()
             )
+            if let selection = launch.selection {
+                return .remoteWorktree(target: remote, request: .createWithSelection(creation, selection))
+            }
             return .remoteWorktree(target: remote, request: command == nil && agentRuntime == nil
                 ? .createDefaultAgent(creation) : .create(creation))
         }
@@ -467,7 +475,7 @@ struct WorktreeAdd: ParsableCommand {
             command: command ?? agentRuntime?.rawValue,
             agentRuntime: agentRuntime,
             agentPrompt: resolvedPrompt,
-            operationID: operationID,
+            operationID: operationID, selection: launch.selection,
             sourcePaneSessionName: TeamRegisterPaneResolver.paneSessionName(env: environment)
         )
     }
@@ -987,6 +995,8 @@ enum CapabilityProbe {
 extension ControlCapability {
     var unsupportedMessage: String {
         switch self {
+        case .agentModel:
+            "the running Graftty app does not support --model, --effort or --role. Update and relaunch Graftty before retrying."
         case .managedAgents:
             "the running Graftty app does not support agent lifecycle commands; relaunch the updated app, then retry"
         case .agentPromptStaging:
@@ -1018,6 +1028,8 @@ extension ControlCapability {
 
     var verificationMessage: String {
         switch self {
+        case .agentModel:
+            "could not verify --model support. Update and relaunch Graftty before retrying."
         case .managedAgents:
             "could not verify agent lifecycle support; relaunch Graftty, then retry"
         case .agentPromptStaging:
