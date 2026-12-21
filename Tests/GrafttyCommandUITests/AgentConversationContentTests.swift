@@ -67,7 +67,7 @@ extension AgentConversationContentTests {
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: width, height: 220),
             styleMask: .borderless, backing: .buffered, defer: false)
         var operations: [AgentConversationAction.RecoveryOperation] = []
-        let menu = NewAgentMenu(label: AnyView(Text("New agent"))) { _, _ in }
+        let menu = NewAgentMenu(label: AnyView(Text("New agent"))) { _, _, _ in }
         let host = NSHostingView(rootView: AgentRecoveryControls(recovery: recovery, chooseAgent: AnyView(menu)) {
             operations.append($0)
         }.frame(width: width, height: 220).environment(\.accessibilityEnabled, true))

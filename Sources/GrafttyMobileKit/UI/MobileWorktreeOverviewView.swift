@@ -180,6 +180,9 @@ private struct MobileAgentCard: View {
                     Text(isWaiting ? "Your turn" : agent.status.label).font(.caption)
                         .foregroundStyle(theme.foreground.opacity(0.6)).lineLimit(1)
                 }
+                if let model = agent.info.requestedModel {
+                    Text("Requested model  \(model)").font(.caption).lineLimit(2)
+                }
                 if let message = agent.message {
                     Text(message).font(.subheadline).foregroundStyle(theme.foreground.opacity(0.82))
                         .lineLimit(isWaiting ? 4 : 2).multilineTextAlignment(.leading)

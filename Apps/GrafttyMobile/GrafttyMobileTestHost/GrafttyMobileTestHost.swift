@@ -78,6 +78,7 @@ private struct DelayedAgentMenuFixture: View {
     @State private var started = false
     @State private var finishLaunch = false
     @State private var selectedAgent = false
+    @State private var launchSelection = ""
     @State private var openedTerminal = false
 
     var body: some View {
@@ -85,11 +86,13 @@ private struct DelayedAgentMenuFixture: View {
             NewAgentMenu(menuContent: AnyView(Group {
                 Button("Existing agent") { selectedAgent = true }
                 Button("Terminal") { openedTerminal = true }
-            }), label: AnyView(Text("Agent menu").frame(minWidth: 44, minHeight: 44))) { _, _ in
+            }), label: AnyView(Text("Agent menu").frame(minWidth: 44, minHeight: 44)),
+               loadModels: { ["sample-\($0.rawValue)"] }) { provider, model, _ in
+                launchSelection = "\(provider ?? "default") / \(model ?? "default")"
                 started = true
                 while !finishLaunch { try await Task.sleep(for: .milliseconds(100)) }
             }
-            if started { Text("Starting fixture agent") }
+            if started { Text("Starting fixture agent"); Text(launchSelection) }
             if selectedAgent { Text("Selected existing agent") }
             if openedTerminal { Text("Opened Terminal") }
             Button("Finish launch") { finishLaunch = true }

@@ -140,6 +140,25 @@ final class RecentPaneInteractionTests: XCTestCase {
         }
     }
 
+    func testAgentMenuLaunchesChosenModel() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--agent-menu-delay-fixture"]
+        app.launch()
+        defer { app.terminate() }
+        let menu = app.buttons["Agent menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        app.buttons["Choose provider and model…"].tap()
+        let provider = app.buttons["agent.provider"]
+        XCTAssertTrue(provider.waitForExistence(timeout: 5))
+        provider.tap()
+        app.buttons["Claude"].tap()
+        app.buttons["agent.model"].tap()
+        app.buttons["sample-claude"].tap()
+        app.buttons["Start agent"].tap()
+        XCTAssertTrue(app.staticTexts["claude / sample-claude"].waitForExistence(timeout: 5))
+    }
+
     /// @spec AGENT-6.156: While an iPhone agent launch awaits the host's response, the application shall keep existing-agent selection and Terminal available in the agent dropdown and disable additional launches.
     func testAgentMenuRemainsUsableWhileLaunchIsPending() throws {
         let app = XCUIApplication()
