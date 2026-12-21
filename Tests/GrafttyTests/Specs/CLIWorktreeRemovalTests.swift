@@ -1,10 +1,12 @@
 import ArgumentParser
 import Foundation
+import GrafttyProtocol
+import SwiftUI
 import Testing
 @testable import Graftty
 @testable import GrafttyCLI
 @testable import enum GrafttyCLI.CLIError
-import GrafttyKit
+@testable import GrafttyKit
 
 @Suite("CLI worktree removal")
 struct CLIWorktreeRemovalTests {
@@ -295,5 +297,138 @@ struct CLIWorktreeRemovalTests {
 
         #expect(store.status(operationID: started.operationID)?.state == .removed)
         #expect(!store.hasPendingRemoval(worktreePath: started.worktreePath))
+    }
+}
+
+@Suite("@spec GIT-4.33: When `graftty worktree remove` is invoked with `--dry-run` or `--if-merged`, the application shall require the `worktree_remove_preflight` capability and dispatch the distinct `remove_worktree_guarded` wire request; evaluate main-checkout, pin, in-flight, dirty-tree (using porcelain status with untracked files enabled), and optional merge guards (cached `PRStatusStore` `.merged` whose `headSHA` matches live `HEAD` or `git merge-base --is-ancestor -- HEAD <qualifiedDefaultRef>`, failing closed otherwise); return a structured `WorktreeRemoveDryRunResult` without waking or deleting on `--dry-run`; and enforce pin and `--if-merged` guards at admission and immediately before Git worktree deletion (including after stopping any dev container).")
+struct CLIWorktreeRemovalGuardTests {
+    @Test func flagsReachRequestAndRequirePreflightCapability() throws {
+        let plain = try WorktreeRemove.parse(["feature-auth"])
+        #expect(plain.requiredCapabilities == [.worktreePinnedRemoval])
+        #expect(plain.removalRequest(worktreePath: "/repo/.worktrees/feature-auth")
+            == .removeWorktree(worktreePath: "/repo/.worktrees/feature-auth", force: false, pinned: false))
+
+        let dryOnly = try WorktreeRemove.parse(["feature-auth", "--dry-run", "--json"])
+        #expect(dryOnly.requiredCapabilities == [.worktreePinnedRemoval, .worktreeRemovePreflight])
+        #expect(dryOnly.json)
+        #expect(dryOnly.removalRequest(worktreePath: "/repo/.worktrees/feature-auth")
+            == .removeWorktreeGuarded(worktreePath: "/repo/.worktrees/feature-auth", force: false, pinned: false, dryRun: true, ifMerged: false))
+
+        let mergedOnly = try WorktreeRemove.parse(["feature-auth", "--if-merged"])
+        #expect(mergedOnly.requiredCapabilities == [.worktreePinnedRemoval, .worktreeRemovePreflight])
+        #expect(mergedOnly.removalRequest(worktreePath: "/repo/.worktrees/feature-auth")
+            == .removeWorktreeGuarded(worktreePath: "/repo/.worktrees/feature-auth", force: false, pinned: false, dryRun: false, ifMerged: true))
+
+        let help = WorktreeRemove.helpMessage()
+        #expect(help.contains("--dry-run"))
+        #expect(help.contains("--if-merged"))
+        #expect(help.contains("--json"))
+    }
+
+    @Test func dryRunOutputSupportsJSONAndHumanReadableVerdicts() throws {
+        let verdict = WorktreeRemoveDryRunResult(
+            worktreePath: "/repo/.worktrees/feature",
+            wouldRemove: false,
+            blockers: ["contains modified or untracked files"],
+            isDirty: true,
+            shortStatus: " M app.swift",
+            isPinned: false,
+            isMerged: true,
+            activeAgentCount: 1,
+            forceAllowed: true
+        )
+
+        let jsonCommand = try WorktreeRemove.parse(["feature", "--dry-run", "--if-merged", "--json"])
+        var jsonLines: [String] = []
+        try jsonCommand.handleDryRunResponse(.worktreeRemoveDryRun(verdict), writeLine: { jsonLines.append($0) })
+        let rawJSON = try #require(jsonLines.first)
+        #expect(try JSONDecoder().decode(WorktreeRemoveDryRunResult.self, from: Data(rawJSON.utf8)) == verdict)
+
+        let humanCommand = try WorktreeRemove.parse(["feature", "--dry-run", "--if-merged"])
+        var humanLines: [String] = []
+        try humanCommand.handleDryRunResponse(.worktreeRemoveDryRun(verdict), writeLine: { humanLines.append($0) })
+        #expect(humanLines.first?.contains("would-remove=false") == true)
+        #expect(humanLines.first?.contains("merged=true") == true)
+        #expect(humanLines.first?.contains("active-agents=1") == true)
+        #expect(humanLines.contains("blocker: contains modified or untracked files"))
+        #expect(humanLines.contains(" M app.swift"))
+        #expect(humanLines.contains("Rerun with --force to remove it anyway."))
+    }
+
+    @Test func normalRemovalSupportsJSONOutput() throws {
+        let command = try WorktreeRemove.parse(["feature", "--json"])
+        let status = WorktreeRemoveStatus(operationID: "op-1", state: .removed, worktreePath: "/repo/.worktrees/feature")
+        var lines: [String] = []
+        try command.waitForRemoval(response: .worktreeRemove(status), deadline: .distantFuture, writeLine: { lines.append($0) })
+        let decoded = try JSONDecoder().decode(WorktreeRemoveStatus.self, from: Data(try #require(lines.first).utf8))
+        #expect(decoded == status)
+    }
+
+    @Test func dryRunAndIfMergedProbeRefusesOlderApps() throws {
+        for arguments in [["feature", "--dry-run"], ["feature", "--if-merged"], ["feature", "--dry-run", "--if-merged"]] {
+            let command = try WorktreeRemove.parse(arguments)
+            #expect(throws: ExitCode(1)) {
+                try command.requirePinnedRemovalSupport(send: { _ in
+                    .capabilities(["worktree_pinned_removal"])
+                })
+            }
+            try command.requirePinnedRemovalSupport(send: { _ in
+                .capabilities(["worktree_pinned_removal", "worktree_remove_preflight"])
+            })
+        }
+    }
+
+    @MainActor
+    @Test func macWorktreeManagementResolvesPRInfoAndQualifiedDefaultBranchRef() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("graftty-wt-mgmt-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let originPath = dir.appendingPathComponent("origin.git").path
+        let repoPath = dir.appendingPathComponent("repo").path
+        _ = try await GitRunner.run(args: ["init", "--bare", "--initial-branch=main", originPath], at: dir.path)
+        _ = try await GitRunner.run(args: ["clone", originPath, repoPath], at: dir.path)
+        _ = try await GitRunner.run(args: ["-c", "user.name=Test", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "init"], at: repoPath)
+        _ = try await GitRunner.run(args: ["push", "-u", "origin", "main"], at: repoPath)
+
+        let featurePath = repoPath + "/.worktrees/feature"
+        let repo = RepoEntry(path: repoPath, displayName: "repo", worktrees: [
+            WorktreeEntry(path: repoPath, branch: "main"),
+            WorktreeEntry(path: featurePath, branch: "feature"),
+        ], defaultBranchHint: "main")
+        var state = AppState(repos: [repo])
+        let binding = Binding(get: { state }, set: { state = $0 })
+        let prStore = PRStatusStore()
+        let remoteBranchStore = RemoteBranchStore(list: { _ in
+            RemoteBranchSnapshot(
+                remoteBranches: [BranchRef(name: "main", lastCommitDate: Date())],
+                defaultBranch: "main"
+            )
+        })
+        let inbox = TeamInbox(rootDirectory: dir.appendingPathComponent("inbox"))
+        let management = WorktreeManagement(
+            appState: binding,
+            terminalManager: TerminalManager(socketPath: dir.appendingPathComponent("control.sock").path),
+            teamInbox: inbox,
+            teamEventDispatcher: TeamEventDispatcher(inbox: inbox, preferencesProvider: { .init() }, templateProvider: { "" }),
+            worktreeMonitor: WorktreeMonitor(),
+            statsStore: WorktreeStatsStore(),
+            prStatusStore: prStore,
+            remoteBranchStore: remoteBranchStore,
+            worktreeCreations: CLIWorktreeCreationStore(),
+            worktreeRemovals: CLIWorktreeRemovalStore()
+        )
+
+        #expect(management.prInfo(for: featurePath) == nil)
+        let resolvedRef = await management.defaultBranchRef(for: repo)
+        #expect(resolvedRef?.fullRef == "refs/remotes/origin/main")
+        #expect(resolvedRef?.displayName == "origin/main")
+
+        let expectedPR = PRInfo(
+            number: 7, title: "Fix", url: URL(string: "https://example.com/pr/7")!,
+            state: .merged, checks: .success, headSHA: "deadbeef", fetchedAt: Date()
+        )
+        prStore.applyInfoForTesting(worktreePath: featurePath, info: expectedPR)
+        #expect(management.prInfo(for: featurePath) == expectedPR)
+        #expect(management.prInfo(for: featurePath)?.headSHA == "deadbeef")
     }
 }
