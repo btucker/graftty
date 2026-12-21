@@ -205,18 +205,20 @@ final class AddWorktreeInteractionTests: XCTestCase {
 
     func testDropFilesAndImagesIntoPrompt() {
         let app = launch("--prompt-drop")
-        enterName("drop", in: app)
         let prompt = app.textViews["What do you want to do?"]
-        if !prompt.isHittable { app.swipeDown() }
-        prompt.tap()
-        prompt.typeText("Compare")
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        // Typing can move the sheet as the simulator switches keyboards.
+        // Finish both coordinate-based drags before entering any text.
         for (source, removal) in [("Drag PDF", "Remove Sketch.pdf"), ("Drag image", "Remove image 1")] {
             let start = app.staticTexts[source].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             let end = prompt.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             start.press(forDuration: 1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.7)
             XCTAssertTrue(app.buttons[removal].waitForExistence(timeout: 5), app.debugDescription)
         }
-        XCTAssertEqual(prompt.value as? String, "Compare")
+        XCTAssertEqual(prompt.value as? String ?? "", "")
+        prompt.tap()
+        prompt.typeText("Compare")
+        enterName("drop", in: app)
         create(in: app)
         expectReceipt("Desk Mac | /desk/fieldnotes | drop | drop | new | none | default | Compare | wide | Sketch.pdf sample", in: app)
     }
