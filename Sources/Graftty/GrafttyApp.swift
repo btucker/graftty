@@ -937,6 +937,7 @@ struct GrafttyApp: App {
                 services: services
             )
             socketRouter.installManagedPaneClose()
+            await services.remoteMacsModel.compute.restore(router: socketRouter)
             try SocketPathResolver.prepareMacDefaultDirectory()
             try SocketServerStartup.start(
                 server: services.socketServer,

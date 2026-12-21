@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Graftty · Compute Expansion</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#202328;--sub:#626873;--line:#151d301e;--blue:#0066d8;--green:#168055;--amber:#965900;--paper:#f4f4f6;--card:#fff;--hover:#5064820d}
+body{margin:0;min-height:100vh;background:#6a8cb0;color:var(--ink);font:13px/1.38 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+button,input,select{color:inherit;font:inherit}
+button,select{cursor:pointer}
+button{border:0;background:none;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:6px;text-align:left}
+button:hover{background:var(--hover)}
+button:active{opacity:.7}
+button:disabled{opacity:.47;cursor:default}
+:focus-visible{outline:3px solid #4ca2ff;outline-offset:2px}
+h1,h2,h3,p{margin:0}
+h1{font-size:16px;letter-spacing:-.4px}
+h2{font-size:15px;letter-spacing:-.25px}
+h3{font-size:13px;margin:19px 2px 6px;font-weight:600}
+small,.small{display:block;font-size:12px;line-height:1.42;color:var(--sub);font-weight:400}
+strong,b{font-weight:600}
+svg{flex:none;display:block}
+.backdrop{position:fixed;inset:0;width:100%;height:100%;z-index:-1}
+.flex,.row,header,.title,.sect,.tool,.caption{display:flex;align-items:center;gap:10px}
+.grow{flex:1;min-width:0;overflow-wrap:anywhere}
+.between{justify-content:space-between}
+.blue,.link{color:var(--blue)}.muted{color:var(--sub)}
+.link{border-radius:6px;padding:4px 6px}
+.green{color:var(--green)}.amber{color:var(--amber)}
+header{min-height:62px;padding:10px clamp(12px,3vw,50px);background:#f8fbfee3;border-bottom:1px solid #46556e25;gap:18px;flex-wrap:wrap}
+.logo{color:white;background:linear-gradient(145deg,#385678,#16243c);border-radius:9px;padding:6px;box-shadow:inset 0 0 0 1px #223347}
+header small{font-size:11.5px}
+.seg{display:inline-flex;background:#7e8da22b;border-radius:9px;padding:3px;gap:2px;white-space:nowrap}
+.seg button{font-size:12px;padding:5px 11px;border-radius:7px;min-height:27px;flex:1}
+.seg button[aria-pressed=true]{background:white;box-shadow:0 1px 4px #24324e24;font-weight:550}
+.caption{margin:0 0 10px 3px;color:#3c5269;font-size:12px;font-weight:560}
+.window,.popover,.phone{border-radius:18px;box-shadow:inset 0 0 0 1px #ffffffb5,0 0 0 1px #26395727,0 16px 45px #142c4c24,0 3px 8px #142c4c0e;overflow:hidden;background:var(--paper)}
+.popover{background:#f8fafdF5;border-radius:17px;padding:6px}
+.title{min-height:42px;padding:6px 10px}
+.iconbtn{width:29px;height:29px;color:var(--sub);border-radius:8px}
+.sect{font-weight:550;font-size:12px;color:var(--sub);padding:9px 10px 4px;justify-content:space-between}
+.row{padding:11px 13px;min-height:43px;width:100%}
+.popover .row{padding:10px;border-radius:10px}
+.row small{margin-top:2px}
+.rule{height:1px;background:var(--line);margin:5px 6px}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block;margin-right:5px;background:#9b9fa8;vertical-align:1px}
+.dot.up{background:#20ab6a}.dot.load{background:#e79726}
+.bubble{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:9px;background:#e6edf8;color:#315881}
+.pill,select{background:var(--card);box-shadow:0 1px 2px #0001,0 0 0 1px #00000015;border:0;border-radius:7px;font-size:12px;padding:4px 10px;min-height:25px;white-space:nowrap}
+.pill:hover{background:#f2f4f7}
+.primary{color:white;background:#0875ed;box-shadow:inset 0 -1px 1px #0052b1,inset 0 1px 1px #369cff}
+.primary:hover{background:#086bd7}
+.danger{color:#c5302b}
+.big{font-size:13px;padding:7px 14px;border-radius:9px}
+.group{background:var(--card);box-shadow:0 0 0 1px #142d4214,0 1px 2px #142d4209;border-radius:11px;overflow:hidden}
+.group>.row+.row,.group>details+.row{border-top:1px solid var(--line)}
+.note{margin:7px 2px 0}
+.actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+
+main{max-width:950px;padding:0 18px;margin:clamp(18px,4vh,50px) auto}
+.desk{display:grid;align-items:start;gap:24px;grid-template-columns:minmax(294px,340px) minmax(0,550px)}
+.popover .row{min-height:64px}
+.banner{padding:15px 18px;border-bottom:1px solid var(--line);background:#fcfcfd}
+.banner small{font-size:12px;margin-top:2px}
+.banner h2{font-weight:650;font-size:16px}
+.scene{padding:19px 18px}
+.scene h2{font-size:19px;letter-spacing:-.4px;line-height:1.25}
+.route{display:flex;justify-content:center;align-items:flex-start;gap:4px;margin:18px 0 16px}
+.machine{flex:1;text-align:center;min-width:0}
+.machine svg{width:100%;height:82px;max-width:130px;margin:auto}
+.machine b{display:block;line-height:1.3}
+.machine small{margin-top:3px;line-height:1.35}
+.wire{flex:0 0 58px;color:#47688c;text-align:center;padding-top:25px;font-size:10px;font-weight:600}
+.wire svg{width:100%}
+.wrap{background:#fff;border:1px solid var(--line);border-radius:13px;padding:11px 8px 0;margin:14px 0 12px}
+.info{line-height:1.48;font-size:13px;color:#4b5563;margin:7px 0}
+.effect{background:#edf4ff;color:#224d82;padding:11px 13px;border-radius:10px;line-height:1.5}
+.scene .row strong{font-weight:550}
+.scene .group .row{padding:12px}
+.actions{margin-top:13px}
+h3:first-child{margin-top:0}
+aside{max-width:914px;margin:18px auto;padding:12px 16px;border-radius:12px;background:#f6fbfff0;color:#2e455d}
+aside p{line-height:1.5}
+.wire span{display:block;min-height:14px}
+.demo{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:0 auto 20px;background:#f8fbffe0}
+.demo label{font-weight:600}
+.demo select{max-width:100%;padding:6px 9px}
+.phoneview{max-width:390px;margin:auto}
+.phoneview .window{border-radius:25px}
+.phoneview .scene{padding:16px}
+.phoneview .machine svg{height:70px}
+.scene .link{padding:0;margin-top:14px}
+@media(max-width:520px){
+ .demo{padding:10px 12px;gap:6px;margin-bottom:12px}
+ .demo select{width:100%}
+ .actions .big{flex:1;padding:7px 9px}
+ header .grow{flex-basis:125px}
+}
+@media(max-width:800px){
+  main{max-width:560px;padding:0 12px}
+  .desk{display:flex;flex-direction:column;align-items:stretch;gap:18px}
+  .desk .settingswrap{order:-1}
+  .caption{margin:0 4px 6px}
+  .popwrap .caption{color:white;text-shadow:0 1px 3px #24446e}
+  .scene{padding:16px}
+  .popover{padding:6px}
+  header{gap:9px;padding:10px 12px}
+}
+@media(max-width:520px){
+  .brand{min-width:135px}
+  header .seg button{padding:6px 8px}
+  header .seg button svg{display:none}
+  header small{display:none}
+  header h1{font-size:14px}
+  .logo{padding:5px}
+  .logo svg{width:17px;height:17px}
+  #reset{font-size:0;gap:0}
+  .wire{flex-basis:38px;padding-top:17px}
+  .wire span{font-size:9px}
+  .machine svg{height:62px}
+  .machine b{font-size:12px}
+  .machine small{font-size:11px}
+  .scene{padding:14px}
+  .scene h2{font-size:17px}
+  .wrap{padding:5px 4px 0}
+  .row{min-height:48px}
+  .big{min-height:40px}
+}
+</style>
+</head>
+<body>
+<svg class="backdrop" viewBox="0 0 1400 950" preserveAspectRatio="none" aria-hidden="true">
+<defs>
+<linearGradient id="ocean" x2=".7" y2="1"><stop stop-color="#90dded"/><stop offset="1" stop-color="#3571c8"/></linearGradient>
+<linearGradient id="edge"><stop stop-color="#a0aec3"/><stop offset=".23" stop-color="#e0e6ef"/><stop offset=".84" stop-color="#bcc6d4"/><stop offset="1" stop-color="#889ab6"/></linearGradient>
+<linearGradient id="alloy" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#bec9db"/></linearGradient>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#e9f0f9"/><stop offset=".58" stop-color="#c1d8ea"/><stop offset="1" stop-color="#96b6d9"/></linearGradient>
+<linearGradient id="hill" x2=".8" y2="1"><stop stop-color="#92b7d8"/><stop offset="1" stop-color="#557fb4"/></linearGradient>
+</defs>
+<rect width="1400" height="950" fill="url(#sky)"/>
+<path fill="#aec8df" d="M0 385 Q280 550 430 550 T980 480Q1170 400 1400 310V950H0Z"/>
+<path fill="url(#hill)" d="M0 500 C340 530 480 860 930 660 S1250 490 1400 460V950H0Z"/>
+<path fill="#476e9c" opacity=".55" d="M0 640Q290 700 650 815T1400 620V950H0Z"/>
+<path fill="#325b8d" opacity=".6" d="M0 725Q680 1040 1400 734V950H0Z"/>
+</svg>
+<header id="head"></header>
+<main id="app"></main>
+<script>
+"use strict";
+const paths = {
+  terminal: "M4 5h16v14H4z M7 9l3 3-3 3m6 0h4",
+  mac: "M5 5h14v12H5z M2 19h20",
+  mini: "M3 9q0-3 3-3h12q3 0 3 3v7q0 2-3 2H6q-3 0-3-2Z M4 13h16m-3 2.5h.5",
+  back: "M15 5l-7 7 7 7",
+  reset: "M4 10a8 8 0 1 1 2 7 M4 4v6h6",
+  gear: "M9 3l.6-1h4.8l.6 2 2 1 2-.6 2.6 4-1.5 1.7v3.8l1.5 1.7-2.6 4-2-.6-2 1-.6 2H9.6L9 20l-2-1-2 .6-2.6-4L4 14v-4L2.4 8.4 5 4.4l2 .6 2-1z M16 12a4 4 0 1 0-8 0 4 4 0 1 0 8 0",
+  devices: "M13 17H3V5h15v3M1 19h12m2-9h7v11h-7z",
+  phone: "M7 2h10q2 0 2 2v16q0 2-2 2H7q-2 0-2-2V4q0-2 2-2ZM10 19h4",
+};
+const $ = (id) => document.getElementById(id);
+const icon = (k, n = 18) =>
+  `<svg width="${n}" height="${n}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[k]}"/></svg>`;
+const bubble = (k) => `<span class="bubble">${icon(k, 21)}</span>`;
+const btn = (action, label, cls = "pill", extra = "") =>
+  `<button class="${cls}" data-do="${action}" ${extra}>${label}</button>`;
+const seg = (options, key, selected, id = "") =>
+  `<div class="seg" id="${id}">${options.map(([v, t]) => btn(key + ":" + v, t, "", `aria-pressed="${selected === v}"`)).join("")}</div>`;
+function row(title, sub = "", end = "", pic = "", action = "") {
+  const inner = `${pic}<span class="grow"><strong>${title}</strong>${sub ? `<small>${sub}</small>` : ""}</span>${end}`;
+  return action ? btn(action, inner, "row") : `<div class="row">${inner}</div>`;
+}
+const group = (...children) => `<div class="group">${children.join("")}</div>`;
+const note = (text) => `<small class="note">${text}</small>`;
+const dot = (cls = "up") => `<i class="dot ${cls}"></i>`;
+const devices = {
+  laptop: ["MacBook Pro", "mac"],
+  studio: ["Studio Mac", "mini"],
+};
+function equipment(id, caption) {
+  const [title, kind] = devices[id];
+  const face =
+    kind === "mac"
+      ? '<rect x="13" y="9" width="104" height="65" fill="#1a2838" rx="6"/><rect x="16" y="12" width="98" height="59" fill="url(#ocean)" rx="3"/><path d="M16 64Q44 22 70 46T114 28V71H16" fill="#527cc0"/><path d="M16 65Q42 41 73 57T114 46V71H16" fill="#254c82"/><rect x="57" y="11" width="16" height="3" fill="#17283a" rx="2"/><path d="M3 73h124l-5 5H8z" fill="url(#alloy)" stroke="#8998a8"/><path d="M55 73h20l-3 2H58z" fill="#708596"/>'
+      : '<path d="M18 35Q18 30 23 27L40 15Q42 13 48 13H82Q88 13 90 15L107 27Q112 30 112 35V62Q112 69 105 69H25Q18 69 18 62Z" fill="url(#alloy)" stroke="#8592a2"/><path d="M18 36Q18 31 25 31H105Q112 31 112 36V62Q112 69 105 69H25Q18 69 18 62Z" fill="url(#edge)"/><rect x="30" y="50" width="10" height="3" rx="1.5" fill="#34485d"/><rect x="44" y="50" width="10" height="3" rx="1.5" fill="#34485d"/><circle cx="98" cy="51" r="2" fill="#edfffa"/><path d="M31 69h68l-4 3H35z" fill="#414855"/>';
+  return `<div class="machine"><svg viewBox="0 0 130 90" aria-hidden="true"><ellipse cx="65" cy="80" rx="53" ry="4" opacity=".09"/>${face}</svg><b>${title}</b><small>${caption}</small></div>`;
+}
+function wire(active) {
+  return `<div class="wire" aria-hidden="true"><span>${active ? "Results" : " "}</span><svg viewBox="0 0 60 14"><path d="M2 7h54${active ? "m-6-5 6 5-6 5" : ""}" fill="none" stroke="${active ? "#0066d8" : "#a0b4ca"}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ${active ? 'transform="rotate(180 30 7)"' : 'stroke-dasharray="3 5"'}/></svg></div>`;
+}
+
+// Each scene represents the next decision after any earlier work has finished.
+const scenes = {
+  pressure: "MacBook Pro under heavy load",
+  normal: "MacBook Pro back to normal",
+  local: "Heavy load · Work needs a local service",
+  busy: "Heavy load · Studio Mac busy",
+};
+let view = "mac",
+  scene = "pressure",
+  permission = "unknown",
+  settings = false;
+
+function expansionStatus() {
+  if (scene === "normal") return ["MacBook Pro has room to spare", "Agents are working locally."];
+  if (scene === "local")
+    return [
+      "Work stays on MacBook Pro",
+      "The agent needs a service running on MacBook Pro. A copy of the files alone wouldn’t be enough.",
+    ];
+  if (scene === "busy")
+    return [
+      "Both Macs are busy",
+      "Studio Mac has no spare capacity. Graftty will check again as work becomes ready.",
+    ];
+  if (permission === "allowed")
+    return [
+      "Studio Mac is helping",
+      "Studio Mac is handling work for agents on MacBook Pro. New work will stay local once the load eases.",
+    ];
+  if (permission === "later")
+    return [
+      "Work stays on MacBook Pro",
+      "Graftty will wait for a new period of heavy load before asking again.",
+    ];
+  if (permission === "revoked")
+    return [
+      "Compute Expansion is off",
+      "New work stays on MacBook Pro. Work already on Studio Mac can finish.",
+    ];
+  if (view === "phone")
+    return ["MacBook Pro is busy", "Review the request on MacBook Pro to let Studio Mac help."];
+  return [
+    "Use Studio Mac for extra compute?",
+    "MacBook Pro has been under heavy load. With your permission, Studio Mac will help now and whenever MacBook Pro gets busy again.",
+  ];
+}
+
+function hosts(active) {
+  return `<section class="popwrap">
+ <div class="caption">Remote Hosts</div>
+ <div class="popover"><div class="title"><h2 class="grow">Remote Hosts</h2>
+ ${btn("settings", icon("gear"), "iconbtn", 'aria-label="Device Settings"')}</div>
+ <div class="sect">This Mac</div>
+ ${row("MacBook Pro", (scene === "normal" ? dot() + "Normal load" : dot("load") + "Heavy load") + " · 4 agents", "", bubble("mac"))}
+ <div class="rule"></div><div class="sect">Paired devices</div>
+ ${row("Studio Mac", scene === "busy" ? dot("load") + "Busy" : dot() + (active ? "Helping MacBook Pro" : permission === "allowed" ? "Ready when needed" : "Available"), icon("gear", 15), bubble("mini"), "settings")}
+ ${row("iPhone", dot() + "Viewing MacBook Pro", "", bubble("phone"))}
+ </div></section>`;
+}
+
+function details(active, offer) {
+  const [title, copy] = expansionStatus();
+  const laptop = equipment("laptop", "Agents & original files");
+  const studio = equipment(
+    "studio",
+    active
+      ? "Extra compute"
+      : scene === "busy"
+        ? "Busy"
+        : permission === "allowed"
+          ? "On standby"
+          : "Available",
+  );
+  const diagram = `<div class="wrap"><div class="route">${laptop}${wire(active)}${studio}</div></div>`;
+  const scope =
+    "Studio Mac can run work on copies of files from the Orchard project, including nonignored new files. Agents and sign-ins stay on MacBook Pro.";
+  const saved = permission === "allowed";
+  if (settings)
+    return `<div class="banner flex">${btn("back", icon("back"), "iconbtn", 'aria-label="Back"')}<h2>Devices · Studio Mac</h2></div>
+ <div class="scene">${group(row("Studio Mac", dot() + "Paired", "", bubble("mini")))}
+ <h3>Compute Expansion</h3>
+ ${group(row(saved ? "Automatic" : "Off", "For MacBook Pro", saved ? btn("revoke", "Revoke", "pill danger") : permission === "revoked" ? btn("restore", "Allow Requests") : ""))}
+ <p class="info">${saved ? scope : "No new work will go to Studio Mac without your permission."}</p>
+ ${note(saved ? "Revoking permission stops new transfers. Work already sent can finish." : permission === "revoked" ? "Allow requests to hear from Graftty the next time MacBook Pro needs help." : "Graftty can ask when MacBook Pro needs help.")}
+ </div>`;
+  return `<div class="banner flex">${bubble("devices")}<div class="grow"><h2>Compute Expansion</h2>
+ <small>${scene === "normal" ? dot() + "Normal load" : dot("load") + "Heavy load"} on MacBook Pro</small></div></div>
+ <div class="scene">
+ <h2>${title}</h2><p class="info">${copy}</p>
+ ${diagram}
+ ${
+   offer
+     ? `<p class="effect">${scope}</p>
+ ${note("You can revoke access in Settings → Devices.")}
+ <div class="actions">${btn("later", "Not Now", "pill big")}${btn("allow", "Allow Automatically", "pill primary big")}</div>`
+     : saved
+       ? group(
+           row(
+             "Compute Expansion",
+             "Automatic when MacBook Pro is busy",
+             active ? '<b class="green">Active</b>' : '<span class="muted">Idle</span>',
+           ),
+         )
+       : ""
+ }
+ ${!offer && view === "mac" ? btn("settings", icon("gear", 15) + "Device Settings", "link") : ""}
+ </div>`;
+}
+
+function render() {
+  const mac = view === "mac";
+  const active = scene === "pressure" && permission === "allowed";
+  const offer = mac && scene === "pressure" && permission === "unknown";
+  $("head").innerHTML =
+    `<div class="flex grow"><div class="logo">${icon("terminal", 22)}</div><div><h1>Compute Expansion</h1><small>Graftty · Interactive prototype</small></div></div>
+ ${seg(
+   [
+     ["mac", icon("mac", 16) + "Mac"],
+     ["phone", icon("phone", 16) + "iPhone"],
+   ],
+   "device",
+   view,
+ )}
+ ${btn("reset", icon("reset", 15) + "Reset", "link", 'id="reset" aria-label="Reset prototype"')}`;
+  $("app").innerHTML = `<aside class="demo"><label for="scene">Simulate</label>
+ <select id="scene">${Object.entries(scenes)
+   .map(([id, label]) => `<option value="${id}" ${scene === id ? "selected" : ""}>${label}</option>`)
+   .join("")}</select>
+ <small class="grow">${scene === "local" ? "The agent follows GRAFTTY.md guidance to keep this work local." : permission === "allowed" ? "Try normal load, then heavy load again. Graftty remembers your choice." : "Sample data only. No files are sent."}</small></aside>
+ <div class="${mac ? "desk" : "phoneview"}">
+ ${mac ? hosts(active) : ""}
+ <section class="settingswrap"><div class="caption">${mac ? (settings ? "Settings" : offer ? "First request" : "Activity") : "iPhone · MacBook Pro"}</div>
+ <div class="window" aria-live="polite">${details(active, offer)}</div></section></div>`;
+}
+document.addEventListener("change", (event) => {
+  if (event.target.id !== "scene") return;
+  scene = event.target.value;
+  if (scene === "normal" && permission === "later") permission = "unknown";
+  settings = false;
+  render();
+  $("scene").focus();
+});
+document.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-do]");
+  if (!button) return;
+  const [action, arg] = button.dataset.do.split(":");
+  settings = action === "settings";
+  switch (action) {
+    case "device":
+      view = arg;
+      break;
+    case "allow":
+      permission = "allowed";
+      break;
+    case "later":
+      permission = "later";
+      break;
+    case "revoke":
+      permission = "revoked";
+      break;
+    case "restore":
+      permission = "unknown";
+      break;
+    case "reset":
+      view = "mac";
+      scene = "pressure";
+      permission = "unknown";
+      break;
+  }
+  render();
+  if (action === "device") document.querySelector('[aria-pressed="true"]').focus();
+});
+render();
+</script>
+</body>
+</html>

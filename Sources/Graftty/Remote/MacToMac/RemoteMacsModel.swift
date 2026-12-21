@@ -33,6 +33,7 @@ final class RemoteMacsModel: ObservableObject {
     }
 
     @Published private(set) var savedRemoteMacs: [RemoteMac] = []
+    let compute = ComputeCoordinator()
     let socketApprovals: RemoteSocketApprovals
     let worktreeDetails = WorktreeDetailCache()
     let downstreamConnections = DownstreamHostConnections<RemoteMacIdentity>()
@@ -228,6 +229,7 @@ final class RemoteMacsModel: ObservableObject {
     }
 
     func connectSavedHostsAtLaunch() async {
+        compute.startSampling(model: self)
         await loadSavedRemotes()
         for remote in savedRemoteMacs where connectionState(for: RemoteMacIdentity(remote)) == .offline {
             _ = connectionTask(to: remote)
@@ -400,7 +402,8 @@ final class RemoteMacsModel: ObservableObject {
             summaries.append(RemoteMacConnectionSummary(
                 deviceID: remoteMac.id, fingerprint: remoteMac.fingerprint, label: remoteMac.label,
                 lastKnownHost: remoteMac.lastKnownBaseURL?.host,
-                state: state, kind: pairedKind(for: remoteMac), resourceObservation: observation))
+                state: state, kind: pairedKind(for: remoteMac), resourceObservation: observation,
+                computeStatus: compute.status(for: .init(deviceID: remoteMac.id, fingerprint: remoteMac.fingerprint))))
         }
         return summaries
     }
@@ -700,6 +703,7 @@ final class RemoteMacsModel: ObservableObject {
             worktreeDetails.removeEntries(matchingPrefix: "\(remote.id.value)\u{0}")
         }
         try store.delete(id: remote.id, fingerprint: remote.fingerprint)
+        compute.permissions.forget(.init(deviceID: remote.id, fingerprint: remote.fingerprint))
         // No await between the delete and this disconnect: a connect that
         // began during the awaits above is cancelled here, and later ones
         // are refused because the host is no longer saved.
@@ -1436,7 +1440,7 @@ final class RemoteMacsModel: ObservableObject {
         _ request: WorktreeManagementRequest, through router: RemoteWorktreeRelayRouter
     ) async -> WorktreeManagementResponse? {
         switch request {
-        case .hostFile, .projectSetup, .setupProject, .agentSkills, .placement, .renameRemoteMac, .renameByAddress: return nil // Admission belongs to the directly authenticated parent.
+        case .compute, .hostFile, .projectSetup, .setupProject, .agentSkills, .placement, .renameRemoteMac, .renameByAddress: return nil // Admission belongs to the directly authenticated parent.
         case let .agentModels(provider, target):
             guard let target else { return nil }
             if let route = router.resolveWorktree(target) {

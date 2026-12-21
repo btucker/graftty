@@ -105,6 +105,45 @@ Remote worktree launches can use a new worktree name with the same Git origin or
 
 Choose **Forget All Approvals**, turn off the setting, or quit Graftty to clear the approvals.
 
+## Compute Expansion
+
+When your Mac stays busy, Graftty can tell agents that a paired computer may
+be able to help. Claude gets this context between tools or at the start of a
+turn. Codex gets it at the start of a turn. You can give agents guidance in
+`.graftty/GRAFTTY.md`, for example “Keep work that uses my running database
+on this Mac.” Agents decide which upcoming work can use a copy. Ordinary
+shells and processes already running stay where they are.
+
+Graftty asks for permission the first time an agent offers independent work
+to a compatible computer. Approval covers all worktrees of that project on
+this Mac for the named destination. You can revoke it in **Settings →
+Devices**. Cancel to stay local for this busy period. Both hosts need the
+updated app or runner, an active direct connection, the project registered
+with the same Git origin and base commit, and terminal and worktree control
+on the receiving host.
+
+The agent can submit work from a Graftty pane with
+`graftty remote run [--system macos|linux] [--architecture arm64|x86_64] -- <program> [args]`.
+The destination runs the program as its paired account in a private checkout.
+Choose a computer you trust with the source and only run code you trust with
+that account. The program has the destination account’s normal access.
+Keep secrets out of arguments and working files. The copy includes
+nonignored new files, uncommitted edits and deletions. Graftty checks up to
+2,048 changed paths and 16 MiB of changed files, then sends a Git patch up
+to 2 MiB. Some common credential filenames block the transfer. This check
+cannot detect secrets in general. The destination needs its own tools and
+dependencies. The program has up to an hour to finish. Graftty removes the
+temporary checkout afterwards, including any files the program generated
+inside it.
+
+The command returns a job ID. Graftty messages the originating managed agent
+when it finishes. From the same worktree, use `graftty remote run --status <id>`
+to check progress or read the last 64 KiB of each output stream and the exit
+status. Each host keeps the latest 32 results in memory. A refusal starts
+nothing. Use the usual local tool if appropriate. A lost reply can mean
+work is still running. Check status before trying again. If the destination
+restarts or the result expires, Graftty reports an unknown outcome.
+
 ## Copy a file between hosts
 
 Run `graftty host cp SOURCE DESTINATION` on a Mac running Graftty. Use an exact paired host name or device ID from `graftty remote hosts`. Use the device ID for names containing a slash or colon. Each remote endpoint must be connected and running a version that supports file copy.

@@ -47,6 +47,7 @@ public struct RemoteMacConnectionSummary: Codable, Sendable, Hashable,
     public let state: State
     public let resourceObservation: HostResourceObservation?
     public let resourceStatus: String?
+    public let computeStatus: String?
 
     public var id: ID {
         ID(deviceID: deviceID, fingerprint: fingerprint)
@@ -59,7 +60,7 @@ public struct RemoteMacConnectionSummary: Codable, Sendable, Hashable,
         lastKnownHost: String?,
         state: State,
         kind: RemoteDeviceKind? = nil,
-        resourceObservation: HostResourceObservation? = nil
+        resourceObservation: HostResourceObservation? = nil, computeStatus: String? = nil
     ) {
         self.deviceID = deviceID
         self.fingerprint = fingerprint
@@ -68,6 +69,7 @@ public struct RemoteMacConnectionSummary: Codable, Sendable, Hashable,
         self.lastKnownHost = lastKnownHost
         self.state = state
         self.resourceObservation = state == .connected ? resourceObservation : nil
+        self.computeStatus = state == .connected ? computeStatus : nil
         self.resourceStatus = self.resourceObservation.map { $0.isFresh() ? "fresh" : "stale" }
     }
 }
@@ -197,6 +199,7 @@ public struct RemoteRepositoryInfo: Codable, Sendable, Hashable {
 
 /// Requests on `worktree-management@graftty.dev`.
 public enum WorktreeManagementRequest: Sendable, Equatable {
+    case compute(ComputeRequest)
     case hostFile(HostFileRequest)
     case agentSkills(RemoteSkillTransferRequest)
     case placement(HostPlacementRequest)
@@ -257,7 +260,7 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
 
 extension WorktreeManagementRequest: Codable {
     private enum CodingKeys: String, CodingKey {
-        case projectSetup, setupProject, openResource, placement, hostFile, agentSkills, agentID, action, conversation, provider, model, target, operationID, launchDefaultAgent, agent
+        case projectSetup, setupProject, compute, openResource, placement, hostFile, agentSkills, agentID, action, conversation, provider, model, target, operationID, launchDefaultAgent, agent
         case type, repositoryID, worktreeID, worktreeName, branchName, name, address,
              existingSource, force, paneID, deviceID, fingerprint, id, relativeTo, after, revision, knownRevision, occurrence, mode, rank, isPinned, entryID, queueAction, changedAt, text, lines, preferSVG, sender
     }
@@ -284,6 +287,9 @@ extension WorktreeManagementRequest: Codable {
             try c.encode(worktreeID, forKey: .worktreeID)
             try c.encodeIfPresent(provider, forKey: .provider)
             try c.encode(operationID, forKey: .operationID)
+        case .compute(let request):
+            try c.encode("compute", forKey: .type)
+            try c.encode(request, forKey: .compute)
         case .hostFile(let request):
             try c.encode("host_file", forKey: .type)
             try c.encode(request, forKey: .hostFile)
@@ -459,6 +465,7 @@ extension WorktreeManagementRequest: Codable {
                 model: requestType == "add_agent_with_model"
                     ? try c.decode(String.self, forKey: .model) : nil,
                 operationID: try c.decode(UUID.self, forKey: .operationID))
+        case "compute": self = .compute(try c.decode(ComputeRequest.self, forKey: .compute))
         case "host_file": self = .hostFile(try c.decode(HostFileRequest.self, forKey: .hostFile))
         case "agent_skills": self = .agentSkills(try c.decode(RemoteSkillTransferRequest.self, forKey: .agentSkills))
         case "project_setup_action": self = .projectSetup(try c.decode(ProjectSetupAction.self, forKey: .projectSetup))
@@ -597,6 +604,7 @@ extension WorktreeManagementRequest: Codable {
 public enum WorktreeManagementResponse: Sendable, Equatable {
     case projectSetup(ProjectSetupReply)
     case terminalText(String)
+    case compute(ComputeReply)
     case hostFile(HostFileReply)
     case agentSkills(RemoteSkillTransferStatus)
     case placement(HostPlacementRecord)
@@ -624,7 +632,7 @@ public enum WorktreeManagementResponse: Sendable, Equatable {
 extension WorktreeManagementResponse: Codable {
     private enum CodingKeys: String, CodingKey {
         case projectSetup, agentCompletions, agentModels
-        case openResource, placement, hostFile, agentSkills, agentID, action, conversation
+        case openResource, compute, placement, hostFile, agentSkills, agentID, action, conversation
         case type, watchAccess, endpoint, wakeOnLAN, presentation, repositories, remoteMacConnections,
              worktreeID, paneID, dismissed, code, message, forceAllowed,
              shortStatus, imageData, text, detailResult, svg, hue
@@ -642,6 +650,9 @@ extension WorktreeManagementResponse: Codable {
         case .agentConversation(let detail):
             try c.encode("agent_conversation", forKey: .type)
             try c.encode(detail, forKey: .conversation)
+        case .compute(let reply):
+            try c.encode("compute", forKey: .type)
+            try c.encode(reply, forKey: .compute)
         case .hostFile(let reply):
             try c.encode("host_file", forKey: .type)
             try c.encode(reply, forKey: .hostFile)
@@ -711,6 +722,7 @@ extension WorktreeManagementResponse: Codable {
         switch try c.decode(String.self, forKey: .type) {
         case "project_setup_reply": self = .projectSetup(try c.decode(ProjectSetupReply.self, forKey: .projectSetup))
         case "terminal_text": self = .terminalText(try c.decode(String.self, forKey: .text))
+        case "compute": self = .compute(try c.decode(ComputeReply.self, forKey: .compute))
         case "host_file": self = .hostFile(try c.decode(HostFileReply.self, forKey: .hostFile))
         case "agent_skills": self = .agentSkills(try c.decode(RemoteSkillTransferStatus.self, forKey: .agentSkills))
         case "placement": self = .placement(try c.decode(HostPlacementRecord.self, forKey: .placement))
