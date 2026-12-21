@@ -45,6 +45,7 @@ final class NativeFilePreviewTray: NSView {
     private var appearanceObservation: NSKeyValueObservation?
     let previous = FilePreviewButton(title: "", target: nil, action: nil)
     let next = FilePreviewButton(title: "", target: nil, action: nil)
+    let browser = FilePreviewButton(title: "Open in Browser", target: nil, action: nil)
     let open = FilePreviewButton(title: "Open…", target: nil, action: nil)
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let openFile: (URL) async throws -> Void
@@ -131,6 +132,7 @@ final class NativeFilePreviewTray: NSView {
         showInTerminal.previewTray = self
         showInTerminal.isBordered = false
         for (button, symbol, label, action) in [
+            (browser, "safari", "Open in Browser", #selector(openRenderedMarkdown)),
             (previous, "chevron.left", "Previous file", #selector(previousFile)),
             (next, "chevron.right", "Next file", #selector(nextFile)),
             (close, "xmark", "Close preview", #selector(closePreview)),
@@ -157,7 +159,7 @@ final class NativeFilePreviewTray: NSView {
         errorLabel.backgroundColor = .windowBackgroundColor
         errorLabel.isHidden = true
         for view in [quickLook, header, bottom, grip, errorLabel] { addSubview(view) }
-        for view in [previous, next, picker, open, close, popOut, worktreePicker, filenameLabel, worktreeLabel, separatorLabel, countLabel, showInTerminal] { header.addSubview(view) }
+        for view in [previous, next, picker, open, browser, close, popOut, worktreePicker, filenameLabel, worktreeLabel, separatorLabel, countLabel, showInTerminal] { header.addSubview(view) }
         popOut.isHidden = onPopOut == nil || isWindowed
         close.isHidden = isWindowed
         bottom.isHidden = isWindowed
@@ -253,7 +255,7 @@ final class NativeFilePreviewTray: NSView {
         for label in [filenameLabel, worktreeLabel, separatorLabel, countLabel] {
             label.textColor = label === filenameLabel ? foreground : secondary
         }
-        for button in [previous, next, open, close, popOut, showInTerminal] {
+        for button in [previous, next, open, browser, close, popOut, showInTerminal] {
             button.contentTintColor = foreground
             button.font = .systemFont(ofSize: 12)
         }
@@ -267,6 +269,7 @@ final class NativeFilePreviewTray: NSView {
         next.isEnabled = selectedIndex + 1 < preview.files.count
         loadDocument()
         let file = preview.files[selectedIndex]
+        browser.isHidden = !SelectableFilePreview.rendersMarkdown(file.url)
         if let app = NSWorkspace.shared.urlForApplication(toOpen: file.url) {
             let name = FileManager.default.displayName(atPath: app.path)
             open.title = "Open in " + (name as NSString).deletingPathExtension
@@ -390,17 +393,28 @@ final class NativeFilePreviewTray: NSView {
     }
     @objc private func returnToTerminal() { navigation?.onShowInTerminal() }
     @objc private func openSelectedFile() { Task { await openInDefaultApp() } }
-    func openInDefaultApp() async {
+    @objc private func openRenderedMarkdown() { Task { await openInDefaultApp(renderMarkdown: true) } }
+    func openInDefaultApp(renderMarkdown: Bool = false) async {
         guard !isTornDown, !isOpening else { return }
         isOpening = true
         open.isEnabled = false
+        browser.isEnabled = false
         let id = preview.id
         let file = preview.files[selectedIndex]
         openErrorMessage = nil
         errorLabel.isHidden = true
-        defer { isOpening = false; open.isEnabled = true }
+        defer {
+            isOpening = false
+            open.isEnabled = true
+            browser.isEnabled = true
+        }
         do {
             let target = file.url
+            if renderMarkdown {
+                guard SelectableFilePreview.rendersMarkdown(target) else { return }
+                try await PreviewBrowserHandoff.open(target, theme: theme.core)
+                return
+            }
             guard !file.executableSource, !EditorOpenRouter.requiresReveal(target, downloaded: file.sourceURL == nil) else {
                 throw FilePreviewExternalOpen.Failure.restricted
             }
@@ -445,6 +459,10 @@ final class NativeFilePreviewTray: NSView {
             right = max(0, right - width - 4)
         }
         for button in [close, popOut] where !button.isHidden { place(button, width: 24, y: y) }
+        if !browser.isHidden {
+            browser.imagePosition = width < 900 ? .imageOnly : .imageLeading
+            place(browser, width: width < 900 ? 24 : ceil(browser.intrinsicContentSize.width) + 4, y: y)
+        }
         let iconsOnly = width < 720
         for button in [open, showInTerminal] {
             button.imagePosition = iconsOnly ? .imageOnly : .imageLeading
@@ -509,6 +527,22 @@ final class NativeFilePreviewTray: NSView {
         }
         return hit
     }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let textPreview, isWindowed || ownsFocus, event.type == .keyDown {
+            let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
+            let key = event.charactersIgnoringModifiers
+            if (flags == .command || flags == [.command, .shift]), key == "+" || key == "=" {
+                textPreview.adjustZoom(increase: true)
+                return true
+            }
+            if flags == .command, key == "-" {
+                textPreview.adjustZoom(increase: false)
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { cancelOperation(self) } else { super.keyDown(with: event) }
     }

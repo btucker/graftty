@@ -758,27 +758,6 @@ struct ProjectStep: Hashable {
     let project: SidebarProject
 }
 
-@MainActor
-final class MobileBackgroundTask {
-    private var identifier: UIBackgroundTaskIdentifier = .invalid
-
-    init(name: String, onExpiration: @escaping @MainActor () -> Void = {}) {
-        identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
-            MainActor.assumeIsolated {
-                onExpiration()
-                self?.end()
-            }
-        }
-    }
-
-    func end() {
-        guard identifier != .invalid else { return }
-        let current = identifier
-        identifier = .invalid
-        UIApplication.shared.endBackgroundTask(current)
-    }
-}
-
 /// Runs the feed while the app can hold connections, and keeps the selected
 /// host's rows current on the compact path.
 private struct RootFeedObserver: ViewModifier {

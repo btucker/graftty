@@ -8,9 +8,10 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
     private static let htmlURL = URL(string: "graftty-preview://snapshot/document")!
     private static let textURL = URL(string: "graftty-preview://snapshot/text")!
     private static let markdownURL = URL(string: "graftty-preview://snapshot/markdown")!
-    private nonisolated static let staticContentPolicy = "default-src 'none'; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; base-uri 'none'; form-action 'none'"
+    nonisolated static let staticContentPolicy = "default-src 'none'; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; base-uri 'none'; form-action 'none'"
     // Both the native viewer and mobile browser handoff render one self-contained snapshot.
     public nonisolated static let htmlContentSecurityPolicy = "sandbox allow-scripts; script-src 'unsafe-inline'; " + staticContentPolicy
+    var openLink: @MainActor (URL) async throws -> Void = PreviewBrowserHandoff.openBrowser
     private var loadedDocumentURL: URL?
     private var installedSyntaxHighlighting = false
 
@@ -123,6 +124,18 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    package func adjustZoom(increase: Bool) {
+        // Use integer steps so a plus/minus pair returns to exactly 100%.
+        let step = (pageZoom * 10).rounded() + (increase ? 1 : -1)
+        pageZoom = min(30, max(5, step)) / 10
+    }
+
+    func shouldOpenExternally(_ url: URL, type: WKNavigationType) -> Bool {
+        loadedDocumentURL == Self.markdownURL && type == .linkActivated
+            && ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+            && url.host?.isEmpty == false
+    }
+
     public func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                         preferences: WKWebpagePreferences,
                         decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
@@ -131,6 +144,12 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
         guard let loadedDocumentURL, navigationAction.targetFrame?.isMainFrame == true,
               url == loadedDocumentURL.absoluteString else {
             decisionHandler(.cancel, preferences)
+            if navigationAction.sourceFrame.isMainFrame,
+               navigationAction.sourceFrame.request.url?.absoluteString.components(separatedBy: "#").first == Self.markdownURL.absoluteString,
+               let target = navigationAction.request.url,
+               shouldOpenExternally(target, type: navigationAction.navigationType) {
+                Task { try? await openLink(target) }
+            }
             return
         }
         preferences.allowsContentJavaScript = loadedDocumentURL == Self.htmlURL

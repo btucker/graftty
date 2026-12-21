@@ -19,6 +19,20 @@ struct NativeFilePreviewTests {
         #expect(controller.view is WKWebView)
     }
 
+    @Test("@spec PREVIEW-2.22: While a mobile Markdown or HTML preview is displayed, the application shall support Command-plus and Command-minus from a hardware keyboard.")
+    func keyboardZoom() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".md")
+        try Data("# Test".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let controller = NativeFilePreview.makeController(url: url, dataSource: NativeFilePreview.Coordinator(url: url))
+        let web = try #require(controller.view as? WKWebView)
+        for input in ["+", "-"] {
+            let command = try #require(controller.keyCommands?.first { $0.input == input && $0.modifierFlags == .command })
+            _ = controller.perform(command.action, with: command)
+            #expect(input == "+" ? web.pageZoom > 1 : web.pageZoom == 1)
+        }
+    }
+
     @Test("@spec PREVIEW-2.18: When a mobile preview displays HTML, the application shall run inline JavaScript in a sandbox with an opaque origin.")
     func sandboxedHTML() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".html")

@@ -86,14 +86,8 @@ private struct MobilePreviewPage: View {
                     .contentShape(Rectangle())
             }
             Spacer()
-            if SelectableFilePreview.rendersHTML(urls[index]) {
-                Button(action: openInBrowser) {
-                    Label("Open in Browser", systemImage: "safari")
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .disabled(openingBrowser)
-            } else {
+            if SelectableFilePreview.rendersRichText(urls[index]) { browserButton }
+            if !SelectableFilePreview.rendersHTML(urls[index]) {
                 PreviewOpenInButton(file: { selectedURL }, snapshot: snapshot) {
                     error = "No installed app can open this file."
                 }
@@ -105,6 +99,15 @@ private struct MobilePreviewPage: View {
         .background(.bar)
     }
 
+    private var browserButton: some View {
+        Button(action: openInBrowser) {
+            Label("Open in Browser", systemImage: "safari")
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .disabled(openingBrowser)
+    }
+
     private func openInBrowser() {
         let url = urls[index]
         openingBrowser = true
@@ -113,7 +116,7 @@ private struct MobilePreviewPage: View {
                 withExtendedLifetime(snapshot) {}
                 openingBrowser = false
             }
-            do { try await PreviewBrowserHandoff.open(url) }
+            do { try await PreviewBrowserHandoff.open(url, theme: theme) }
             catch { self.error = error.localizedDescription }
         }
     }
@@ -143,6 +146,9 @@ private struct MobilePreviewPage: View {
                             }
                             .pickerStyle(.menu)
                         }
+                    }
+                    if UIDevice.current.userInterfaceIdiom != .pad, SelectableFilePreview.rendersMarkdown(url) {
+                        ToolbarItem(placement: .primaryAction) { browserButton.labelStyle(.iconOnly) }
                     }
                     ToolbarItem(placement: .primaryAction) {
                         ShareLink(item: SharedPreviewFile(url: url, snapshot: snapshot),
