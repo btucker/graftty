@@ -242,6 +242,21 @@ struct WorktreeContextAskTests {
         #expect(store.model(for: context(worktree(stop: nil))) == nil)
     }
 
+    @Test("@spec CONTEXT-127: When the user selects an option in Needs Attention on Mac or mobile, the application shall keep that first selection even if the reply field writes back its unchanged draft as it loses focus.", arguments: ["", "Wait until tomorrow"])
+    func firstChoiceSurvivesReplyFieldBlur(draft: String) {
+        let model = WorktreeContextAskModel()
+        model.edit(draft)
+        model.select("Hold")
+        model.edit(draft)
+        #expect(model.selection == "Hold")
+        #expect(model.answer == "Hold")
+        #expect(model.draft == draft)
+
+        model.edit("Changed reply")
+        #expect(model.selection == nil)
+        #expect(model.answer == "Changed reply")
+    }
+
     @Test func hostResponsesBecomeMessages() {
         #expect(AttentionAnswer.failureMessage(for: .ok) == nil)
         #expect(AttentionAnswer.failureMessage(for: .error(code: "malformed-request", message: "x", forceAllowed: false, shortStatus: nil))
@@ -303,6 +318,12 @@ struct WorktreeContextAskTests {
         #expect(model.answer == "Hold")
         #expect(accessibilityPress("worktree.context.ask.other", in: host))
         #expect(model.answer == draft)
+        await Task.yield()
+        try #require(accessibilityPress("worktree.context.ask.option.Hold", in: host))
+        await Task.yield()
+        #expect(model.answer == "Hold")
+        #expect(model.draft == draft)
+        #expect(model.state == .idle)
         host.rootView = view(context(worktree(stop: stop(nil))))
         try await waitForLayout {
             !accessibilityContainsText("Other", in: host) && accessibilityContainsText("Four", in: host)

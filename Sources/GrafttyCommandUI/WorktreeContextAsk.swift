@@ -183,6 +183,8 @@ final class WorktreeContextAskModel {
     var answer: String { selection ?? draft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     func edit(_ value: String) {
+        // Losing focus can write the same reply back after an option was picked.
+        guard value != draft else { return }
         draft = value
         select(nil)
     }

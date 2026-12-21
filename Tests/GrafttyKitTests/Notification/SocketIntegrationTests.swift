@@ -574,7 +574,11 @@ struct SocketIntegrationTests {
             socklen_t(MemoryLayout<timeval>.size)
         )
         var byte: UInt8 = 0
-        #expect(GrafttyPOSIX.read(silentFD, &byte, 1) == 0)
+        // Admission doesn't guarantee the worker drained the notification.
+        // Linux can reset a Unix socket closed with unread data before we see EOF.
+        let count = GrafttyPOSIX.read(silentFD, &byte, 1)
+        let readErrno = errno
+        #expect(count == 0 || (count == -1 && readErrno == ECONNRESET))
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async {
                 continuation.resume()
