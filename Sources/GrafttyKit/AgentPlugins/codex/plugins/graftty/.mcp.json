@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "graftty": {
+      "command": "graftty",
+      "args": ["mcp"]
+    }
+  }
+}

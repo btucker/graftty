@@ -305,7 +305,25 @@ public extension HeadlessHostRuntime {
         guard !worktree.isPinned else {
             return .init(removal: .failure(.gitFailedFinal(WorktreeRemovalError.unpinBeforeDeletionMessage)))
         }
-        return .init(removal: await controlPlatform.worktreeRemoval.removeWorktree(path, force: force))
+        return .init(removal: await controlPlatform.worktreeRemoval.removeWorktree(
+            path,
+            force: force,
+            beforeGitRemove: { [weak self] in
+                guard let self, let (r, w) = self.state.indices(forWorktreePath: path) else {
+                    return .notFound
+                }
+                let currentRepo = self.state.repos[r]
+                let currentWorktree = currentRepo.worktrees[w]
+                guard path != currentRepo.path else { return .mainCheckoutRejected }
+                guard !currentWorktree.state.isInFlight else {
+                    return .gitFailedFinal(WorktreeRemovalError.operationInProgressMessage)
+                }
+                guard !currentWorktree.isPinned else {
+                    return .gitFailedFinal(WorktreeRemovalError.unpinBeforeDeletionMessage)
+                }
+                return nil
+            }
+        ))
     }
 
     /// Control-socket entry point. Attention, recap, team, capability, and

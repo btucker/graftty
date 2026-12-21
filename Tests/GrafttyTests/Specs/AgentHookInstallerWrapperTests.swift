@@ -689,7 +689,7 @@ struct AgentHookInstallerWrapperTests {
         #expect(run.forwardedArgs == ["--config=disable_paste_burst=true", "--no-alt-screen"] + arguments)
     }
 
-    @Test("@spec AGENT-6.319: When launching the managed Codex TUI, the application shall disable timing-based paste detection by default so Return submits even when keyboard input arrives in a burst.")
+    @Test("@spec AGENT-6.321: When launching the managed Codex TUI, the application shall disable timing-based paste detection by default so Return submits even when keyboard input arrives in a burst.")
     func codexKeyboardReturn() throws {
         let arguments = ["-c", "disable_paste_burst=false", "--", "prompt"]
         let run = try runCodexWrapperClassifier(arguments)

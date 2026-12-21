@@ -578,6 +578,7 @@ struct AgentPluginInstallerTests {
             "skills/graftty/SKILL.md": "../../../../../codex/plugins/graftty/skills/graftty/SKILL.md",
             "skills/graftty-team/SKILL.md": "../../../../../codex/plugins/graftty/skills/graftty-team/SKILL.md",
             ".claude-plugin/plugin.json": "../../../../codex/plugins/graftty/.codex-plugin/plugin.json",
+            ".mcp.json": "../../../codex/plugins/graftty/.mcp.json",
             "skills/graftty-open/SKILL.md": "../../../../../codex/plugins/graftty/skills/graftty-open/SKILL.md",
             "skills/graftty-preview/SKILL.md": "../../../../../codex/plugins/graftty/skills/graftty-preview/SKILL.md",
         ]
@@ -598,6 +599,8 @@ struct AgentPluginInstallerTests {
             .appendingPathComponent(".claude-plugin/plugin.json"))
         let destination = temporary.appendingPathComponent("prepared")
         _ = try AgentPluginInstaller(resourceRoot: source).prepare(destinationRoot: destination)
+        let expectedMCPConfig = try Data(contentsOf: destination
+            .appendingPathComponent("codex/plugins/graftty/.mcp.json"))
 
         for provider in ["codex", "claude"] {
             try fileManager.copyItem(
@@ -616,6 +619,7 @@ struct AgentPluginInstallerTests {
                 "skills/graftty-open/SKILL.md": expectedOpenSkill,
                 "skills/graftty-preview/SKILL.md": expectedImageSkill,
                 ".\(provider)-plugin/plugin.json": expectedManifest,
+                ".mcp.json": expectedMCPConfig,
             ] {
                 let file = cached.appendingPathComponent(path)
                 let attributes = try fileManager.attributesOfItem(atPath: file.path)
@@ -1281,6 +1285,12 @@ struct AgentPluginInstallerTests {
             #expect(await executor.capturedManifestVersion() == "100.60.0")
             let hooks = try #require(await executor.capturedHooksJSON())
             #expect(hooks.contains("/Applications/Graftty.app/Contents/Helpers/graftty team hook"))
+            let mcpConfig = try #require(await executor.capturedMCPConfigJSON())
+            let mcpJSON = try #require(JSONSerialization.jsonObject(with: Data(mcpConfig.utf8)) as? [String: Any])
+            let mcpServers = try #require(mcpJSON["mcpServers"] as? [String: Any])
+            let grafttyServer = try #require(mcpServers["graftty"] as? [String: Any])
+            #expect(grafttyServer["command"] as? String == "/Applications/Graftty.app/Contents/Helpers/graftty")
+            #expect(grafttyServer["args"] as? [String] == ["mcp"])
             #expect(await executor.capturedSkillExists())
         }
 
@@ -1376,6 +1386,52 @@ struct AgentPluginInstallerTests {
         #expect(script.contains("claude plugin"))
         #expect(script.contains("agent install-antigravity"))
     }
+
+    @Test("""
+    @spec AGENT-6.320: When Graftty prepares or installs provider plugins for Codex, Claude, and Antigravity, the application shall register the graftty MCP server in `.mcp.json` for Codex and Claude and `mcp_config.json` for Antigravity, materializing the CLI command path unquoted for direct `execve` execution.
+    """)
+    func materializesUnquotedMCPConfigForAllThreeProviders() async throws {
+        #expect(AgentPluginInstaller.integrationRevision >= 12)
+        let cliPathWithSpaces = "/Users/dev/My Apps/Graftty.app/Contents/Helpers/graftty"
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("graftty-mcp-plugin-config-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let installer = AgentPluginInstaller(
+            grafttyCLIPath: cliPathWithSpaces,
+            pluginVersion: "100.62.0"
+        )
+        _ = try installer.prepare(destinationRoot: destination)
+
+        for provider in ["codex", "claude"] {
+            let pluginRoot = destination.appendingPathComponent("\(provider)/plugins/graftty")
+            let manifestURL = pluginRoot.appendingPathComponent(".\(provider)-plugin/plugin.json")
+            let manifest = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
+            #expect(manifest["mcpServers"] as? String == "./.mcp.json")
+
+            let mcpURL = pluginRoot.appendingPathComponent(".mcp.json")
+            let attributes = try FileManager.default.attributesOfItem(atPath: mcpURL.path)
+            #expect(attributes[.type] as? FileAttributeType == .typeRegular)
+            let mcp = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: mcpURL)) as? [String: Any])
+            let servers = try #require(mcp["mcpServers"] as? [String: Any])
+            let graftty = try #require(servers["graftty"] as? [String: Any])
+            // Raw unquoted path for execve (NOT shell-quoted like hooks.json).
+            #expect(graftty["command"] as? String == cliPathWithSpaces)
+            #expect(graftty["args"] as? [String] == ["mcp"])
+
+            let hooks = try String(contentsOf: pluginRoot.appendingPathComponent("hooks/hooks.json"), encoding: .utf8)
+            #expect(hooks.contains("'\(cliPathWithSpaces)' team hook"))
+        }
+
+        let agyExecutor = AntigravityPluginCLIExecutor(inventory: "[]")
+        try await installer.installAntigravity(executor: agyExecutor, timeout: .seconds(5))
+        #expect(await agyExecutor.capturedDotMCPExists() == false)
+        let agyMCPText = try #require(await agyExecutor.capturedMCPConfigJSON())
+        let agyMCP = try #require(JSONSerialization.jsonObject(with: Data(agyMCPText.utf8)) as? [String: Any])
+        let agyServers = try #require(agyMCP["mcpServers"] as? [String: Any])
+        let agyGraftty = try #require(agyServers["graftty"] as? [String: Any])
+        #expect(agyGraftty["command"] as? String == cliPathWithSpaces)
+        #expect(agyGraftty["args"] as? [String] == ["mcp"])
+    }
 }
 
 private extension CLIError {
@@ -1425,6 +1481,8 @@ private actor AntigravityPluginCLIExecutor: CLIExecutor {
     private var recorded: [Invocation] = []
     private var manifestVersion: String?
     private var hooksJSON: String?
+    private var mcpConfigJSON: String?
+    private var dotMCPExists = false
     private var skillExists = false
 
     init(inventory: String) {
@@ -1450,6 +1508,10 @@ private actor AntigravityPluginCLIExecutor: CLIExecutor {
                 manifestVersion = json["version"] as? String
             }
             hooksJSON = try? String(contentsOf: root.appendingPathComponent("hooks.json"), encoding: .utf8)
+            mcpConfigJSON = try? String(contentsOf: root.appendingPathComponent("mcp_config.json"), encoding: .utf8)
+            dotMCPExists = FileManager.default.fileExists(
+                atPath: root.appendingPathComponent(".mcp.json").path
+            )
             skillExists = FileManager.default.fileExists(
                 atPath: root.appendingPathComponent("skills/graftty/SKILL.md").path
             )
@@ -1465,6 +1527,8 @@ private actor AntigravityPluginCLIExecutor: CLIExecutor {
     func invocations() -> [Invocation] { recorded }
     func capturedManifestVersion() -> String? { manifestVersion }
     func capturedHooksJSON() -> String? { hooksJSON }
+    func capturedMCPConfigJSON() -> String? { mcpConfigJSON }
+    func capturedDotMCPExists() -> Bool { dotMCPExists }
     func capturedSkillExists() -> Bool { skillExists }
 }
 

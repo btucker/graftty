@@ -26,12 +26,16 @@ enum DeleteWorktreeFlow {
         worktreePath: String,
         force: Bool,
         allowPinned: Bool = true,
+        beforeGitRemove: (@MainActor () async -> FlowError?)? = nil,
         appState: Binding<AppState>,
         terminalManager: TerminalManager,
         statsStore: WorktreeStatsStore,
         prStatusStore: PRStatusStore,
         teamEventDispatcher: TeamEventDispatcher
     ) async -> Swift.Result<Outcome, FlowError> {
+        if let rejection = await beforeGitRemove?() {
+            return .failure(rejection)
+        }
         var before = appState.wrappedValue.persistenceRevision
         defer { GrafttyApp.persistAppStateIfChanged(appState, from: before) }
         guard let (repoIdx, wtIdx) = appState.wrappedValue.indices(forWorktreePath: worktreePath) else {
