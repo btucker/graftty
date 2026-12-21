@@ -113,12 +113,12 @@ struct MobileAttentionPaneTests {
         #expect(failed.matches(query: "Forge unavailable"))
     }
 
-    @Test("@spec IOS-13.38: While a mobile worktree needs attention, the application shall align its leading artwork with the artwork in Recent.", arguments: [true, false])
-    func attentionArtworkMatchesRecent(sidebar: Bool) throws {
+    @Test("@spec IOS-13.38: While a mobile worktree needs attention, the application shall place large artwork at the trailing edge of an icon-tinted Liquid Glass card and keep the name and summary on the leading side.", arguments: [true, false])
+    func attentionArtworkTrailsTheText(sidebar: Bool) throws {
         let bounds = try drawingBounds(attention: true, sidebar: sidebar)
-        let recent = try drawingBounds(attention: false, sidebar: sidebar)
-        #expect(bounds.minX == recent.minX)
-        #expect(bounds.size == recent.size)
+        #expect(bounds.minX > 180)
+        #expect(bounds.width >= 90)
+        #expect(bounds.height >= 65)
     }
 
     @Test("@spec IOS-13.39: While a mobile worktree appears in Recent, the application shall show its drawing at full opacity to the left of its name, sized to 42 by 28 points in the iPad sidebar and 46 by 31 points in the phone list.", arguments: [true, false])
@@ -132,10 +132,11 @@ struct MobileAttentionPaneTests {
     @Test("In the narrowest split the drawing leaves two thirds of the card for text")
     func narrowSplitReservesSpaceForText() throws {
         let bounds = try drawingBounds(attention: true, sidebar: true, width: 210)
-        #expect(bounds.minX + bounds.width < 70)
-        #expect(bounds.width == 42)
+        #expect(bounds.minX >= 140)
+        #expect(bounds.width >= 60)
     }
 
+    // A saturated marker distinguishes the drawing from its translucent wash.
     private func drawingBounds(attention: Bool, sidebar: Bool, width: CGFloat = 320) throws -> CGRect {
         let marker = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 64)).pngData { ctx in
             UIColor.magenta.setFill()
@@ -322,8 +323,8 @@ struct MobileAttentionPaneTests {
         #expect(height(onRemove: {}) == height(onRemove: nil))
     }
 
-    @Test("@spec IOS-13.28: While a mobile worktree row offers removal, the application shall align the trash icon to the trailing edge of the row.")
-    func removeGlyphSitsAtTheTrailingEdge() throws {
+    @Test("@spec IOS-13.28: While a mobile worktree row offers removal, the application shall align the trash icon to the trailing edge of the row.", arguments: [true, false])
+    func removeGlyphSitsAtTheTrailingEdge(onCard: Bool) throws {
         let row = WorktreePanes(path: "/repo/done", displayName: "done", repoDisplayName: "graftty",
             displayBranch: "done", state: .running, isMainCheckout: false,
             prBadge: .init(number: 833, state: .merged, checks: .success,
@@ -331,7 +332,7 @@ struct MobileAttentionPaneTests {
             stats: nil, attentionText: nil, layout: nil)
         let width = 390
         let renderer = ImageRenderer(content: WorktreeBlock(worktree: row, theme: nil, isActive: false, isOpening: false,
-            context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {}, onRemove: {})
+            inNeedsYou: onCard, context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {}, onRemove: {})
             .frame(width: CGFloat(width)).background(Color.white).environment(\.colorScheme, .light))
         renderer.scale = 1
         let image = try #require(renderer.cgImage)
@@ -343,7 +344,7 @@ struct MobileAttentionPaneTests {
         pixels.draw(button, in: CGRect(x: 0, y: 0, width: button.width, height: button.height))
         let bytes = try #require(pixels.data).assumingMemoryBound(to: UInt8.self)
         let rightmostInk = (0..<button.width).last { column in
-            (0..<button.height).contains { bytes[$0 * pixels.bytesPerRow + column * 4] < 230 }
+            (0..<button.height).contains { bytes[$0 * pixels.bytesPerRow + column * 4] < 190 }
         }
         #expect((rightmostInk ?? 0) >= button.width - 4)
     }

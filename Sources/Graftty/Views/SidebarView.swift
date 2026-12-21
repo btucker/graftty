@@ -2045,7 +2045,9 @@ struct SidebarView: View {
             reorderingEnabled: navigation.query.isEmpty,
             onSelect: { onSelect(worktree.path) },
             menu: { anchor in buildWorktreeMenu(worktree, repo: repo, context: reportContext?() ?? context, window: anchor.window) },
-            needsAttention: onCard, isWorking: status.isWorking, onClearAttention: { dismissRequest(context) },
+            needsAttention: onCard, isWorking: status.isWorking,
+            wash: onCard ? identityView.wash : nil, canRemove: heading.canRemove,
+            onClearAttention: { dismissRequest(context) },
             dragProjectID: dragProjectID,
             dragRowID: dragRowID,
             onDrop: { drop, placement in

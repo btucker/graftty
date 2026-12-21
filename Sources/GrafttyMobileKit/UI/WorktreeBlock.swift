@@ -4,6 +4,7 @@ import GrafttyCommandUI
 import SwiftUI
 
 struct WorktreeBlock: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.editMode) private var editMode
     let worktree: WorktreePanes
     var project: SidebarProject? = nil
@@ -58,17 +59,17 @@ struct WorktreeBlock: View {
                     failedAgents
                     agentLogos
                 }
+            } else if card {
+                attentionCard.padding(.vertical, 3)
             } else {
                 SidebarWorktreeRowLayout(isSidebar: isSidebar) {
                     identity(size: compactSize)
                         .contentShape(Rectangle())
                         .onTapGesture(perform: selectFromCard)
                 } content: {
-                    details(onCard: card)
-                    if card && showsGitStatus {
-                        DivergenceGutter(stats: worktree.stats, theme: theme)
-                    }
-                    if card { agentLogos }
+                    eyebrowLabel
+                    worktreeRow
+                    details(onCard: false)
                 }
                 .background(highlightFill, in: RoundedRectangle(cornerRadius: 11))
             }
@@ -97,14 +98,45 @@ struct WorktreeBlock: View {
         SidebarWorktreeListStyle.artworkSize(isSidebar: isSidebar)
     }
 
+    private var attentionCard: some View {
+        let wash = WorktreeHeaderWash(identity: worktree.iconIdentity, project: project, iconData: projectIconData,
+            background: theme?.sidebarBackground ?? Color(.systemBackground), isDark: colorScheme == .dark)
+        let opening = isOpening || worktree.state.isInFlight
+        return SidebarAttentionCard(wash: wash, isSidebar: isSidebar, isActive: isActive,
+            foreground: theme?.foreground ?? .primary, background: theme?.sidebarBackground ?? Color(.secondarySystemBackground),
+            fullWidthHeading: removeAction != nil) { size in
+            if !opening {
+                identity(size: size)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: selectFromCard)
+            }
+        } heading: {
+            eyebrowLabel
+            worktreeRow.overlay(alignment: .trailing) {
+                if opening {
+                    // Keep progress beside the name, independent of the drawing's size.
+                    ProgressView().controlSize(.mini)
+                        .offset(x: removeAction == nil ? 28 : -28)
+                }
+            }
+        } content: {
+            details(onCard: true)
+            if showsGitStatus { DivergenceGutter(stats: worktree.stats, theme: theme) }
+            agentLogos
+        }
+    }
+
     @ViewBuilder
-    private func details(onCard: Bool) -> some View {
+    private var eyebrowLabel: some View {
         if let eyebrow {
             Text(eyebrow).font(.caption2)
                 .foregroundStyle(themedOrSecondary(theme?.sidebarSecondaryText))
                 .lineLimit(1)
         }
-        worktreeRow
+    }
+
+    @ViewBuilder
+    private func details(onCard: Bool) -> some View {
         if worktree.sidebar?.queue == .archived && worktree.stats?.hasUncommittedChanges == true {
             WorktreeQueueStatus(worktree)
             if !onCard { agentLogos }
