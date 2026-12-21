@@ -45,6 +45,7 @@ struct WorktreeRow: View {
     var hostLabel: String? = nil
     var brief: WorktreeBrief? = nil
     var onRemove: ((NSWindow) -> Void)? = nil
+    var onCard = false
 
     enum LeadingItem: Hashable {
         case projectIcon, emoji, typeIcon, prBadge, label
@@ -69,6 +70,11 @@ struct WorktreeRow: View {
     var canRemove: Bool {
         onRemove != nil && SidebarMergedWorktreeRemoval.isAvailable(
             prState: prBadge?.state, isMainCheckout: isMainCheckout, state: entry.state.wireState)
+    }
+
+    var cardRemovalButton: SidebarRemoveWorktreeButton? {
+        guard onCard, canRemove, let onRemove else { return nil }
+        return SidebarRemoveWorktreeButton(name: displayName, color: theme.foreground.opacity(0.92), onRemove: onRemove)
     }
 
     var body: some View {
@@ -104,7 +110,7 @@ struct WorktreeRow: View {
 
                 }
             }
-            if let onRemove, Self.trailingItems(canRemove: canRemove).nameLine.contains(.removeButton) {
+            if !onCard, let onRemove, Self.trailingItems(canRemove: canRemove).nameLine.contains(.removeButton) {
                 SidebarRemoveWorktreeButton(name: displayName, color: theme.sidebarSecondaryText, onRemove: onRemove)
                     .frame(width: 24, height: 20)
                     .anchorPreference(key: WorktreeControlAnchors.self, value: .bounds) { [.removeWorktree: $0] }
