@@ -133,6 +133,9 @@ final class AppServices {
     private var agentPromptRecoveryTask: Task<Void, Never>?
 
     var watchService: WatchService?
+    /// Destination-side occurrence deduplicator shared across local CLI,
+    /// remote WebRTC/SSH, Mac UI, and Watch/iPhone Attention answers.
+    let attentionAnswerDeduplicator = AttentionAnswerDeduplicator()
 
     /// The one `TrustedPeerStore` for this process. The Tailcat host listener
     /// and `PairedDevicesSection` (list/remove) share it, so writes from

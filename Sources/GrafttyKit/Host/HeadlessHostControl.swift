@@ -173,8 +173,16 @@ public extension HeadlessHostRuntime {
             case let .terminalText(path, pane, lines):
                 return await TerminalTextDelivery.read(worktreeID: path, paneID: pane, lines: lines, platform: controlPlatform)
             case let .answerRequest(path, pane, occurrence, text, sender):
-                return await AttentionAnswerDelivery.deliver(worktreeID: path, paneID: pane, occurrence: occurrence,
-                                                             text: text, sender: sender, platform: controlPlatform)
+                let idempotent = sender == nil && !AttentionAnswerDelivery.isPeerEnvelope(text)
+                return await AttentionAnswerDelivery.deliver(
+                    worktreeID: path,
+                    paneID: pane,
+                    occurrence: occurrence,
+                    text: text,
+                    sender: sender,
+                    allowIdempotentRepeat: idempotent,
+                    platform: controlPlatform
+                )
             case .acknowledgeOccurrence(let path, let pane, let occurrence):
                 guard SidebarHostNavigation.acknowledge(in: &state, worktreeID: path, paneID: pane, occurrence: occurrence) else {
                     return .error(code: "occurrence-changed", message: "This request has changed or already cleared.", forceAllowed: false, shortStatus: nil)

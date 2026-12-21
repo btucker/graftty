@@ -29,6 +29,7 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
     var teamInbox: TeamInbox { runtime.inbox }
     var teamPresence: TeamPresenceStorage { runtime.presence }
     var attentionRecaps: AttentionRecapCoordinator { runtime.recaps }
+    var attentionAnswerDeduplicator: AttentionAnswerDeduplicator { runtime.attentionAnswerDeduplicator }
     var remoteTeamRouting: (any ControlRemoteTeamRouting)? { runtime.remoteTeamSender == nil ? nil : self }
     var instructionsDirectory: URL { runtime.configuration.stateDirectory }
     var localHostIdentity: (id: String, label: String) {

@@ -89,8 +89,10 @@ struct AttentionList: ParsableCommand {
     var json: Bool = false
 
     func validate() throws {
-        if remote != nil && localOnly {
-            throw ValidationError("--remote and --local-only are mutually exclusive")
+        if localOnly, (remote != nil
+            || worktree?.hasPrefix(WorktreeReference.remotePrefix) == true
+            || project?.hasPrefix(WorktreeReference.remotePrefix) == true) {
+            throw ValidationError("--local-only cannot be combined with a remote target")
         }
         for (flag, value) in [("--worktree", worktree), ("--project", project), ("--remote", remote)] {
             if let value, value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -152,7 +154,8 @@ struct AttentionList: ParsableCommand {
                 case .userNotify: kindLabel = "NOTIFY"
                 }
                 let hostTag = item.isLocal ? "local" : item.hostLabel
-                writeLine("[\(kindLabel)] \(item.worktreeName) (\(hostTag))  occurrence=\(item.occurrenceID)  \(item.text)")
+                let paneTag = item.paneID.map { "  pane=\($0)" } ?? ""
+                writeLine("[\(kindLabel)] \(item.worktreeName) (\(hostTag))  occurrence=\(item.occurrenceID)\(paneTag)  \(item.text)")
                 if let options = item.options, !options.isEmpty {
                     writeLine("  options: " + options.map(\.label).joined(separator: " | "))
                 }

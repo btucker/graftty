@@ -35,6 +35,9 @@ struct ControlRequestCoreTests {
         let teamEventDispatcher: TeamEventDispatcher
         let teamPresence: TeamPresenceStorage
         let attentionRecaps = AttentionRecapCoordinator()
+        let attentionAnswerDeduplicator = AttentionAnswerDeduplicator()
+        var attributedAnswerHandler: (@MainActor (_ worktreeID: String, _ paneID: String, _ sender: String, _ envelope: String, _ plainText: String) async -> AttributedAnswerChannelResult)?
+        var beforePlatformRequest: (@MainActor (NotificationMessage) async -> Void)?
         var cloudTeamRouting: (any ControlCloudTeamRouting)?
         var routing: RecordingRouting? = RecordingRouting()
         var remoteTeamRouting: (any ControlRemoteTeamRouting)? { routing }
@@ -126,8 +129,21 @@ struct ControlRequestCoreTests {
             .success(WorktreeRemovalOutcome(dismissed: false))
         }
         func handlePlatformRequest(_ message: NotificationMessage) async -> ResponseMessage? {
+            await beforePlatformRequest?(message)
             platformRequests.append(message)
             return platformResponse
+        }
+        func deliverAttributedAttentionAnswer(
+            worktreeID: String,
+            paneID: String,
+            sender: String,
+            formattedEnvelope: String,
+            plainText: String
+        ) async -> AttributedAnswerChannelResult {
+            if let attributedAnswerHandler {
+                return await attributedAnswerHandler(worktreeID, paneID, sender, formattedEnvelope, plainText)
+            }
+            return .unavailable
         }
         func agentSessionNames() async throws -> Set<String> {
             liveAgentSessionNames ?? Set(state.repos.flatMap(\.worktrees).flatMap { $0.paneSessions.values }.map(ZmxLauncher.sessionName(for:)))
@@ -601,11 +617,45 @@ struct ControlRequestCoreTests {
             platform: platform
         ) == .ok)
         #expect(platform.state.repos[0].worktrees[0].unseenAgentStop == nil)
+
+        // `--local-only` rejects remote `graftty-mac://` targets in both `listAttention` and `listWorktrees`.
+        #expect(await ControlRequestCore.handleRequest(
+            .listAttention(worktree: "graftty-mac://studio/repo", project: nil, remote: nil, localOnly: true),
+            platform: platform
+        ) == .error("--local-only cannot be combined with a remote target."))
+        #expect(await ControlRequestCore.handleRequest(
+            .listWorktrees(project: "graftty-mac://studio/repo", remote: nil, localOnly: true, includeGit: false),
+            platform: platform
+        ) == .error("--local-only cannot be combined with a remote target."))
+
+        // Pane-scoped `paneAttention` notifications appear in `attention list` with their paneSessionName
+        // and occurrence so `graftty attention dismiss --pane` can target and clear them cleanly.
+        let paneNotifyTime = Date(timeIntervalSinceReferenceDate: 200)
+        platform.state.repos[0].worktrees[0].paneAttention[slot] = Attention(
+            text: "Build finished in pane 1",
+            timestamp: paneNotifyTime,
+            source: .userNotify
+        )
+        guard case .attentionList(let paneItems)? = await ControlRequestCore.handleRequest(
+            .listAttention(worktree: "/repo", project: nil, remote: nil, localOnly: true),
+            platform: platform
+        ) else { Issue.record("expected pane attention list"); return }
+        #expect(paneItems.count == 1)
+        #expect(paneItems[0].kind == .userNotify)
+        #expect(paneItems[0].paneID == platform.paneSession)
+        #expect(paneItems[0].text == "Build finished in pane 1")
+        #expect(await ControlRequestCore.handleRequest(
+            .dismissAttention(target: "/repo", remote: nil, paneID: paneItems[0].paneID,
+                              occurrence: paneItems[0].occurrenceID, allNotices: false),
+            platform: platform
+        ) == .ok)
+        #expect(platform.state.repos[0].worktrees[0].paneAttention[slot] == nil)
     }
 
-    @Test("WorktreeGitStatus caps changed files at 200 and parses staged, unstaged, untracked, and renames")
+    @Test("WorktreeGitStatus caps changed files at 200, ignores branch headers, and parses staged, unstaged, untracked, and renames")
     func gitStatusPorcelainParserCapsAt200() {
         var entries: [String] = [
+            "## main...origin/main",
             "M  staged.swift",
             " M unstaged.swift",
             "MM both.swift",

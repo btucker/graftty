@@ -1212,6 +1212,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-4.31** While Archive shows a deleted worktree, the application shall keep the host and omit the branch from the subtitle only when it matches the name.
 
+**GIT-4.32** When `graftty worktree list` is invoked, the application shall return local and paired remote worktrees with explicit host availability statuses, optional bounded `--git` summaries capped at 200 changed files, and capability gating.
+
 ### GIT-5.x — Creating a Worktree
 
 **GIT-5.1** When the user types or pastes into the "Worktree name" or "Branch" field of the Add Worktree sheet, the application shall replace any character outside the set `A-Z a-z 0-9 . _ - /` with `-`, and shall collapse any run of consecutive `-` (including dashes the user typed directly) into a single `-`. `/` is permitted so branch names can use the conventional namespace separator (`feature/foo`); the resulting worktree path becomes a nested `.worktrees/<ns>/<leaf>` directory that `git worktree add` creates. Ref-format rules git already enforces (`//`, leading/trailing `/`, components beginning with `.`) are not duplicated here — git reports them at submit time. The replacement shall apply live on every edit so the field shows only sanitized content.
@@ -1425,6 +1427,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **ATTN-1.30** When a CLI command needs app capabilities, the CLI shall check all of them with one `capabilities` request, and if the running app closes that request without a response or answers it with anything other than a capability list, then the CLI shall fall back to the single-capability probes that older apps answer.
 
 **ATTN-1.31** When a managed agent launch into an existing worktree is retried after a lost reply, the CLI shall reuse the operation ID during transport retries and accept the same ID on a later invocation.
+
+**ATTN-1.32** When `graftty attention list`, `answer`, or `dismiss` is invoked, the application shall require capability support, validate exact occurrence IDs and live options, authorize answers semantically without double-prompting `sendPane`, dismiss without changing worktree selection, and route local and paired remote targets cleanly.
 
 ### ATTN-2.x — Communication Protocol
 
@@ -7281,6 +7285,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-125.x
 
 **CONTEXT-125** While another pane is working on Mac or mobile, the sidebar shall keep unread notices from closed panes in Context without listing them in Needs you or counting them as waiting.
+
+### CONTEXT-126.x
+
+**CONTEXT-126** When `graftty context show --worktree` inspects a local or paired remote worktree, the application shall return retained brief, decisions, revisions, milestones, and pending Attention items without modifying delivery state while preserving the fast private file handoff when omitted, and CLI Attention answers shall always record `.agent` provenance rather than human input.
 
 ## MEM — MEM
 

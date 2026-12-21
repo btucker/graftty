@@ -14,6 +14,83 @@ public enum AttentionExplainDelivery {
     }
 }
 
+/// Guards against duplicate or concurrent delivery of an answer for the same
+/// `(worktreeID, paneID, occurrence)` before the asking agent's progress hook
+/// clears `unseenAgentStop`. Shared across local CLI, remote WebRTC/SSH,
+/// and Watch/iPhone answer paths.
+@MainActor
+public final class AttentionAnswerDeduplicator {
+    public struct Key: Hashable, Sendable {
+        public let worktreeID: String
+        public let paneID: String
+        public let occurrence: SidebarAttentionOccurrence
+
+        public init(worktreeID: String, paneID: String, occurrence: SidebarAttentionOccurrence) {
+            self.worktreeID = worktreeID
+            self.paneID = paneID
+            self.occurrence = occurrence
+        }
+    }
+
+    private var inFlight: Set<Key> = []
+    private var accepted: [Key: String] = [:]
+
+    nonisolated public init() {}
+
+    /// Runs `deliver` at most once per `(worktreeID, paneID, occurrence)`.
+    /// - When `allowIdempotentRepeat` is true (Watch/phone retry transports),
+    ///   an exact repeat of an already-accepted answer returns `.ok` without
+    ///   re-delivering.
+    /// - Concurrent in-flight calls and differing (or non-idempotent) repeats
+    ///   fail closed with `code: "already-answered"`.
+    public func run(
+        worktreeID: String,
+        paneID: String,
+        occurrence: SidebarAttentionOccurrence,
+        payload: String,
+        allowIdempotentRepeat: Bool = false,
+        activeOccurrences: () -> Set<SidebarAttentionOccurrence> = { [] },
+        deliver: () async -> WorktreeManagementResponse
+    ) async -> WorktreeManagementResponse {
+        let key = Key(worktreeID: worktreeID, paneID: paneID, occurrence: occurrence)
+        if let prior = accepted[key] {
+            if allowIdempotentRepeat, prior == payload { return .ok }
+            return .error(
+                code: "already-answered",
+                message: "An answer was already submitted. Refresh the inbox.",
+                forceAllowed: false,
+                shortStatus: nil
+            )
+        }
+        guard inFlight.insert(key).inserted else {
+            return .error(
+                code: "already-answered",
+                message: "An answer was already submitted. Refresh the inbox.",
+                forceAllowed: false,
+                shortStatus: nil
+            )
+        }
+        defer { inFlight.remove(key) }
+        let result = await deliver()
+        if result == .ok {
+            if accepted.count >= 100 {
+                let active = activeOccurrences()
+                accepted = accepted.filter { active.contains($0.key.occurrence) }
+            }
+            accepted[key] = payload
+        }
+        return result
+    }
+}
+
+/// Outcome of attempting to deliver an agent-attributed Attention answer
+/// through an isolated native agent channel (bypassing the terminal PTY).
+public enum AttributedAnswerChannelResult: Sendable, Equatable {
+    case delivered
+    case unavailable
+    case failed(String)
+}
+
 /// An answer picked or typed in Context becomes one submitted line in the
 /// asking agent's pane, only while its question is still the one pending.
 /// @spec AGENT-3.50
@@ -31,8 +108,15 @@ public enum AttentionAnswerDelivery {
     }()
 
     @MainActor
-    public static func deliver(worktreeID: String, paneID: String, occurrence: SidebarAttentionOccurrence, text: String,
-                               sender: String? = nil, platform: any ControlPlatform) async -> WorktreeManagementResponse {
+    public static func deliver(
+        worktreeID: String,
+        paneID: String,
+        occurrence: SidebarAttentionOccurrence,
+        text: String,
+        sender: String? = nil,
+        allowIdempotentRepeat: Bool = false,
+        platform: any ControlPlatform
+    ) async -> WorktreeManagementResponse {
         let worktree = platform.state.worktree(forPath: worktreeID)
         guard let stop = worktree?.unseenAgentStop, stop.question != nil, stop.occurrence == occurrence else {
             return .error(code: "occurrence-changed", message: "This request has changed or already cleared.", forceAllowed: false, shortStatus: nil)
@@ -42,13 +126,83 @@ public enum AttentionAnswerDelivery {
         guard let asker = stop.paneSlotID else {
             return .error(code: "not-found", message: "This agent isn't in a Graftty pane. Answer in its terminal.", forceAllowed: false, shortStatus: nil)
         }
-        guard worktree?.paneSlot(forSessionName: paneID)?.id.uuidString == asker else {
+        guard let slot = worktree?.paneSlot(forSessionName: paneID), slot.id.uuidString == asker else {
             return .error(code: "not-found", message: "This agent's pane is no longer open.", forceAllowed: false, shortStatus: nil)
+        }
+        guard worktree?.paneAttention[slot]?.source != .agentStop else {
+            return .error(code: "agent-prompting", message: "This agent is waiting at a prompt. Open it to answer.", forceAllowed: false, shortStatus: nil)
         }
         guard let payload = formatAnswer(text, sender: sender) else {
             return .error(code: "empty-answer", message: "Type an answer first.", forceAllowed: false, shortStatus: nil)
         }
-        return await AttentionPaneInput.submit(payload, worktreeID: worktreeID, paneID: paneID, platform: platform)
+        let attributed: (sender: String, plainText: String)?
+        if let sender {
+            attributed = (normalizeLine(sender), normalizeLine(text))
+        } else if let extracted = extractAttributedEnvelope(payload) {
+            attributed = extracted
+        } else {
+            attributed = nil
+        }
+
+        return await platform.attentionAnswerDeduplicator.run(
+            worktreeID: worktreeID,
+            paneID: paneID,
+            occurrence: occurrence,
+            payload: payload,
+            allowIdempotentRepeat: allowIdempotentRepeat,
+            activeOccurrences: {
+                Set(platform.state.repos.flatMap(\.worktrees).compactMap { $0.unseenAgentStop?.occurrence })
+            },
+            deliver: {
+                if let attributed {
+                    switch await platform.deliverAttributedAttentionAnswer(
+                        worktreeID: worktreeID,
+                        paneID: paneID,
+                        sender: attributed.sender,
+                        formattedEnvelope: payload,
+                        plainText: attributed.plainText
+                    ) {
+                    case .delivered:
+                        return .ok
+                    case .failed(let message):
+                        return .error(code: "explain-failed", message: message, forceAllowed: false, shortStatus: nil)
+                    case .unavailable:
+                        break
+                    }
+                    // Re-verify live state after the async native-channel probe before falling back to PTY.
+                    guard let liveWorktree = platform.state.worktree(forPath: worktreeID),
+                          let liveStop = liveWorktree.unseenAgentStop,
+                          liveStop.question != nil,
+                          liveStop.occurrence == occurrence,
+                          let liveSlot = liveWorktree.paneSlot(forSessionName: paneID),
+                          liveSlot == slot,
+                          liveStop.paneSlotID == liveSlot.id.uuidString else {
+                        return .error(code: "occurrence-changed", message: "This request has changed or already cleared.", forceAllowed: false, shortStatus: nil)
+                    }
+                }
+                return await AttentionPaneInput.submit(payload, worktreeID: worktreeID, paneID: paneID, platform: platform)
+            }
+        )
+    }
+
+    /// True when `text` is a single-line Graftty `xml-v1` peer message envelope
+    /// (for example, pre-wrapped by a remote Mac forwarding a CLI answer).
+    public static func isPeerEnvelope(_ text: String) -> Bool {
+        extractAttributedEnvelope(text) != nil
+    }
+
+    /// Extracts `(sender, plainText)` when `text` is a complete single-line
+    /// `<graftty-peer-message ... graftty-history-encoding="xml-v1">...</graftty-peer-message>`.
+    public static func extractAttributedEnvelope(_ text: String) -> (sender: String, plainText: String)? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("<graftty-peer-message"),
+              trimmed.hasSuffix("</graftty-peer-message>"),
+              trimmed.contains("graftty-history-encoding=\"xml-v1\"") else {
+            return nil
+        }
+        let parts = WorktreePromptContent.parts(in: trimmed)
+        guard parts.count == 1, case .agent(let agent) = parts[0].source else { return nil }
+        return (agent ?? "graftty-cli", parts[0].text)
     }
 
     public static func normalizeLine(_ text: String) -> String {

@@ -40,8 +40,8 @@ struct WorktreeList: ParsableCommand {
     var git: Bool = false
 
     func validate() throws {
-        if remote != nil && localOnly {
-            throw ValidationError("--remote and --local-only are mutually exclusive")
+        if localOnly, (remote != nil || project?.hasPrefix(WorktreeReference.remotePrefix) == true) {
+            throw ValidationError("--local-only cannot be combined with a remote target")
         }
         if let project, project.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw ValidationError("--project must not be empty")
@@ -110,6 +110,9 @@ struct WorktreeList: ParsableCommand {
         for host in result.hosts {
             let suffix = host.isLocal ? "local" : host.status.rawValue
             lines.append("[\(host.label) (\(suffix))]")
+            if let reason = host.gitStatusOmittedReason {
+                lines.append("  (git: \(reason))")
+            }
             let rows = byHost[host.id] ?? []
             if rows.isEmpty {
                 if host.status == .connected {

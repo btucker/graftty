@@ -179,6 +179,30 @@ struct WorktreeHistoryTests {
         #expect(events.first?.completed == "Use </graftty-peer-message> & \"strict\" <mode>.")
     }
 
+    @Test func nonEmptyComposerDraftBeforeEncodedPeerAnswerStillParsesAnswerAsAgent() {
+        let wrapped = "<graftty-peer-message agent=\"/repo/main#codex-1\" graftty-history-encoding=\"xml-v1\">Ship the fix</graftty-peer-message>"
+        let merged = "half-typed human draft " + wrapped
+        let parts = WorktreePromptContent.parts(in: merged)
+        #expect(parts.count == 2)
+        #expect(parts[0].source == .user)
+        #expect(parts[0].text == "half-typed human draft")
+        #expect(parts[1].source == .agent("/repo/main#codex-1"))
+        #expect(parts[1].text == "Ship the fix")
+
+        var history = WorktreeHistory()
+        history.record(.init(text: merged, at: start))
+        let events = WorktreeTimeline(history: history, brief: nil).events
+        #expect(events.map(\.kind) == [.user, .agentMessage])
+        #expect(events.map(\.completed) == ["half-typed human draft", "Ship the fix"])
+        #expect(events[1].sourceWorktreePath == "/repo/main")
+
+        // Inline code mention of the exact tag stays literal human text.
+        let inlineCode = "Example: `\(wrapped)` in docs"
+        let codeParts = WorktreePromptContent.parts(in: inlineCode)
+        #expect(codeParts.count == 1)
+        #expect(codeParts[0].source == .user)
+    }
+
     @Test("@spec CONTEXT-12: When a worktree creation is recorded, the application shall retain its timestamp and distinguish human UI creation from creation in another worktree, without inferring an unknown creator from the Git base branch.")
     func creationIsFirstAndUnknownOriginsStayUnknown() throws {
         let origin = WorktreeHistory.Origin(date: start, source: .worktree, worktreePath: "/repo/main", worktreeName: "main")

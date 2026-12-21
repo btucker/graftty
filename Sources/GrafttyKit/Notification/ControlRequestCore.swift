@@ -752,11 +752,19 @@ public enum ControlRequestCore {
         includeGit: Bool,
         platform: any ControlPlatform
     ) async -> ResponseMessage {
+        if localOnly, (remote != nil || project?.hasPrefix(WorktreeReference.remotePrefix) == true) {
+            return .error("--local-only cannot be combined with a remote target.")
+        }
         if let remote {
             guard let remotePlatform = platform.remoteWorktreeReadPlatform else {
                 return .error(remoteUnavailableMessage)
             }
-            switch await remotePlatform.remoteWorktreeList(matchingLocalRepos: [], projectSelector: project, remote: remote) {
+            switch await remotePlatform.remoteWorktreeList(
+                matchingLocalRepos: [],
+                projectSelector: project,
+                remote: remote,
+                includeGit: includeGit
+            ) {
             case .success(let result): return .worktreeList(result)
             case .failure(let error): return .error(error.description)
             }
@@ -770,7 +778,12 @@ public enum ControlRequestCore {
         case .failure(let error):
             // When querying across paired hosts, a project selector may match only a remote host.
             if !localOnly, let remotePlatform = platform.remoteWorktreeReadPlatform {
-                switch await remotePlatform.remoteWorktreeList(matchingLocalRepos: [], projectSelector: project, remote: nil) {
+                switch await remotePlatform.remoteWorktreeList(
+                    matchingLocalRepos: [],
+                    projectSelector: project,
+                    remote: nil,
+                    includeGit: includeGit
+                ) {
                 case .success(let remoteResult) where !remoteResult.worktrees.isEmpty:
                     return .worktreeList(WorktreeListResult(hosts: [localHost] + remoteResult.hosts, worktrees: remoteResult.worktrees))
                 case .failure(let remoteError):
@@ -790,9 +803,30 @@ public enum ControlRequestCore {
         // Compute bounded `--git` summaries off the main actor in parallel when requested.
         var gitByPath: [String: WorktreeGitStatus] = [:]
         if includeGit {
-            let targets: [(path: String, defaultRef: String?)] = matchedRepos.flatMap { repo in
+            let repoHints: [(repoPath: String, hint: String?, worktreePaths: [String])] = matchedRepos.map { repo in
                 let defaultBranch = platform.instructionsDefaultBranch(repoPath: repo.path, hint: repo.defaultBranchHint)
-                return repo.worktrees.filter { $0.state.hasOnDiskWorktree }.map { ($0.path, defaultBranch) }
+                let paths = repo.worktrees.filter { $0.state.hasOnDiskWorktree }.map(\.path)
+                return (repo.path, defaultBranch, paths)
+            }
+            let defaultRefByRepo: [String: String] = await withTaskGroup(of: (String, String?).self) { group in
+                for item in repoHints where !item.worktreePaths.isEmpty {
+                    group.addTask {
+                        let ref = await GitOriginDefaultBranch.resolveQualifiedRef(
+                            repoPath: item.repoPath,
+                            defaultBranchHint: item.hint
+                        )?.fullRef
+                        return (item.repoPath, ref)
+                    }
+                }
+                var resolved: [String: String] = [:]
+                for await (repoPath, ref) in group {
+                    if let ref { resolved[repoPath] = ref }
+                }
+                return resolved
+            }
+            let targets: [(path: String, defaultRef: String?)] = repoHints.flatMap { item in
+                let ref = defaultRefByRepo[item.repoPath]
+                return item.worktreePaths.map { ($0, ref) }
             }
             gitByPath = await withTaskGroup(of: (String, WorktreeGitStatus?).self) { group in
                 for target in targets {
@@ -827,7 +861,12 @@ public enum ControlRequestCore {
 
         var hosts = [localHost]
         if !localOnly, let remotePlatform = platform.remoteWorktreeReadPlatform {
-            switch await remotePlatform.remoteWorktreeList(matchingLocalRepos: matchedRepos, projectSelector: project, remote: nil) {
+            switch await remotePlatform.remoteWorktreeList(
+                matchingLocalRepos: matchedRepos,
+                projectSelector: project,
+                remote: nil,
+                includeGit: includeGit
+            ) {
             case .success(let remoteResult):
                 hosts += remoteResult.hosts
                 items += remoteResult.worktrees
@@ -873,8 +912,13 @@ public enum ControlRequestCore {
         localOnly: Bool,
         platform: any ControlPlatform
     ) async -> ResponseMessage {
-        let targetsRemote = remote != nil || (targetWorktree?.hasPrefix(WorktreeReference.remotePrefix) == true)
+        let targetsRemote = remote != nil
+            || (targetWorktree?.hasPrefix(WorktreeReference.remotePrefix) == true)
+            || (project?.hasPrefix(WorktreeReference.remotePrefix) == true)
         if targetsRemote {
+            if localOnly {
+                return .error("--local-only cannot be combined with a remote target.")
+            }
             guard let remotePlatform = platform.remoteWorktreeReadPlatform else {
                 return .error(remoteUnavailableMessage)
             }
@@ -919,7 +963,12 @@ public enum ControlRequestCore {
         case .failure(let error):
             // A project selector may match only a paired remote host.
             if !localOnly, let remotePlatform = platform.remoteWorktreeReadPlatform {
-                switch await remotePlatform.remoteWorktreeList(matchingLocalRepos: [], projectSelector: project, remote: nil) {
+                switch await remotePlatform.remoteWorktreeList(
+                    matchingLocalRepos: [],
+                    projectSelector: project,
+                    remote: nil,
+                    includeGit: false
+                ) {
                 case .success(let remoteResult) where !remoteResult.worktrees.isEmpty:
                     switch await remotePlatform.remoteAttentionItems(
                         worktree: nil,

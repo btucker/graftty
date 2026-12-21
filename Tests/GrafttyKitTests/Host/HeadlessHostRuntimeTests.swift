@@ -693,13 +693,21 @@ struct HeadlessHostRuntimeTests {
         }
         #expect(ctx.brief?.title == "Runner Task")
 
-        // Local answerAttention wraps with .agent provenance and sends to terminal.
+        // Local answerAttention wraps with .agent provenance, delivers once, and guards the occurrence against duplicate answers.
         let token = AttentionOccurrenceToken.id(for: stop.occurrence)
         #expect(await runtime.handle(.answerAttention(
             target: root.path, remote: nil, paneID: nil, occurrence: token,
             text: "Deploy", option: "Deploy", callerWorktree: root.path, callerAgentID: "codex-main"
         )) == .ok)
+        #expect(terminals.sent.count == 1)
         #expect(terminals.sent.last?.text == "<graftty-peer-message agent=\"\(root.path)#codex-main\" graftty-history-encoding=\"xml-v1\">Deploy</graftty-peer-message>\r")
+
+        // A duplicate answer for the same occurrence is refused by destination-side dedup without typing again.
+        #expect(await runtime.handle(.answerAttention(
+            target: root.path, remote: nil, paneID: nil, occurrence: token,
+            text: "Hold", option: "Hold", callerWorktree: root.path, callerAgentID: "codex-main"
+        )) == .error("An answer was already submitted. Refresh the inbox."))
+        #expect(terminals.sent.count == 1)
 
         // Local dismissAttention clears the ask.
         #expect(await runtime.handle(.dismissAttention(
@@ -1584,7 +1592,7 @@ struct HeadlessHostRuntimeTests {
         let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
         #expect(await runtime.handle(.capabilities) == .capabilities([
             "managed_agents", "agent_prompt_staging", "pane_agent", "worktree_base", "worktree_create_idempotency", "worktree_remove",
-            "worktree_pinned_removal", "worktree_pin",
+            "worktree_pinned_removal", "worktree_pin", "worktree_list", "attention_control",
         ]))
         #expect(await runtime.handle(.paneAgentCapability) == .ok)
         #expect(await runtime.handle(.remoteWorktreeCapability) == .error("operation is unavailable on this host"))

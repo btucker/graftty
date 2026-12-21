@@ -19,19 +19,15 @@ final class WatchHost {
     typealias Identity = (WorktreePanes) -> (project: SidebarProject?, imageData: Data?)
     private let identity: Identity
     private let perform: (WorktreeManagementRequest) async -> WorktreeManagementResponse
-    private struct Question: Hashable {
-        let path: String
-        let pane: String
-        let occurrence: SidebarAttentionOccurrence
-    }
-    private var sending: Set<Question> = []
-    private var accepted: [Question: String] = [:]
+    private let deduplicator: AttentionAnswerDeduplicator?
 
     init(rows: @escaping () -> [WorktreePanes],
          identity: @escaping Identity = { _ in (nil, nil) },
+         deduplicator: AttentionAnswerDeduplicator? = AttentionAnswerDeduplicator(),
          perform: @escaping (WorktreeManagementRequest) async -> WorktreeManagementResponse) {
         self.rows = rows
         self.identity = identity
+        self.deduplicator = deduplicator
         self.perform = perform
     }
 
@@ -42,21 +38,18 @@ final class WatchHost {
         guard case let .answerRequest(path, pane, occurrence, text, _) = request else {
             return .error(code: "invalid-request", message: "Expected an answer.", forceAllowed: false, shortStatus: nil)
         }
-        let key = Question(path: path, pane: pane, occurrence: occurrence)
-        if accepted[key] == text { return .ok }
-        guard accepted[key] == nil, sending.insert(key).inserted else {
-            return .error(code: "already-answered", message: "An answer was already submitted. Refresh the inbox.", forceAllowed: false, shortStatus: nil)
+        guard let deduplicator else {
+            return await perform(request)
         }
-        defer { sending.remove(key) }
-        let result = await perform(request)
-        if result == .ok {
-            if accepted.count >= 100 {
-                let active = Set(rows().compactMap { $0.sidebar?.unseenAgentStop?.occurrence })
-                accepted = accepted.filter { active.contains($0.key.occurrence) }
-            }
-            accepted[key] = text
-        }
-        return result
+        return await deduplicator.run(
+            worktreeID: path,
+            paneID: pane,
+            occurrence: occurrence,
+            payload: text,
+            allowIdempotentRepeat: true,
+            activeOccurrences: { Set(self.rows().compactMap { $0.sidebar?.unseenAgentStop?.occurrence }) },
+            deliver: { await self.perform(request) }
+        )
     }
 
     func handle(_ request: WatchRequest, hostID: UUID) async -> WatchResponse {
@@ -226,11 +219,22 @@ final class WatchService {
 extension WatchService {
     static func configured(address: String?, peers: TrustedPeerStore, rows: @escaping () -> [WorktreePanes],
                            identity: @escaping WatchHost.Identity, platform: any ControlPlatform) async -> WatchService? {
-        let host = WatchHost(rows: rows, identity: identity) { request in
+        // Deduplication is owned by `platform.attentionAnswerDeduplicator` inside
+        // `AttentionAnswerDelivery.deliver`, so Watch, iPhone, WebRTC, and local CLI
+        // answers share one destination guard without re-entering the same lock.
+        let host = WatchHost(rows: rows, identity: identity, deduplicator: nil) { request in
             switch request {
             case let .answerRequest(path, pane, occurrence, text, sender):
-                return await AttentionAnswerDelivery.deliver(worktreeID: path, paneID: pane, occurrence: occurrence,
-                                                             text: text, sender: sender, platform: platform)
+                let idempotent = sender == nil && !AttentionAnswerDelivery.isPeerEnvelope(text)
+                return await AttentionAnswerDelivery.deliver(
+                    worktreeID: path,
+                    paneID: pane,
+                    occurrence: occurrence,
+                    text: text,
+                    sender: sender,
+                    allowIdempotentRepeat: idempotent,
+                    platform: platform
+                )
             case let .terminalText(path, pane, lines):
                 return await TerminalTextDelivery.read(worktreeID: path, paneID: pane, lines: lines, platform: platform)
             default:

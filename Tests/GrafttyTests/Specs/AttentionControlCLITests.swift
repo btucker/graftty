@@ -42,9 +42,12 @@ struct AttentionControlCLITests {
         let validDismiss = try AttentionDismiss.parse(["fix-auth", "--all-notices"])
         #expect(validDismiss.allNotices)
 
-        // `attention list` rejects --remote + --local-only together.
+        // `attention list` rejects --remote or remote graftty-mac:// URI with --local-only.
         #expect(throws: (any Error).self) {
             try AttentionList.parse(["--remote", "Studio", "--local-only"])
+        }
+        #expect(throws: (any Error).self) {
+            try AttentionList.parse(["--worktree", "graftty-mac://studio/repo", "--local-only"])
         }
     }
 
@@ -336,6 +339,7 @@ struct AttentionControlCLITests {
             brief: WorktreeBrief(recap: recap, at: Date(timeIntervalSinceReferenceDate: 300))
         )
         sidebar.unreadAgentNotices = [noticeStop]
+        let paneNotifyTime = Date(timeIntervalSinceReferenceDate: 320)
         let remoteRow = WorktreePanes(
             path: "/studio/repo/.worktrees/fix",
             displayName: "fix",
@@ -347,7 +351,14 @@ struct AttentionControlCLITests {
             prBadge: nil,
             stats: nil,
             attentionText: nil,
-            layout: nil,
+            layout: .leaf(
+                sessionName: "remote-pane-2",
+                title: "tests",
+                attentionText: "Tests finished",
+                isBusy: false,
+                attentionSource: .userNotify,
+                attentionTimestamp: paneNotifyTime
+            ),
             origin: WorktreeOrigin(deviceID: remoteMac.id, deviceLabel: remoteMac.label, relayDepth: 0),
             sidebar: sidebar
         )
@@ -434,14 +445,30 @@ struct AttentionControlCLITests {
         )
         #expect(recorded.contains(expectedAnswer))
 
-        // Remote-only --project falls back to paired remote hosts instead of failing locally.
+        // Remote-only --project falls back to paired remote hosts and includes pane-scoped notifications.
         guard case .attentionList(let remoteProjectItems)? = await router.handleRequest(
             .listAttention(worktree: nil, project: "graftty", remote: nil, localOnly: false)
         ) else {
             Issue.record("expected remote-only project attention items")
             return
         }
-        #expect(remoteProjectItems.map(\.kind) == [.ask, .notice])
+        #expect(remoteProjectItems.map(\.kind) == [.ask, .notice, .userNotify])
+        let paneNotifyItem = try #require(remoteProjectItems.last)
+        #expect(paneNotifyItem.paneID == "remote-pane-2")
+        #expect(paneNotifyItem.text == "Tests finished")
+
+        // Dismissing the remote pane-scoped notification forwards its exact paneID and occurrence.
+        let paneDismissResp = await router.handleRequest(.dismissAttention(
+            target: canonical, remote: nil, paneID: paneNotifyItem.paneID,
+            occurrence: paneNotifyItem.occurrenceID, allNotices: false
+        ))
+        #expect(paneDismissResp == .ok)
+        let afterPaneDismiss = await recorder.sentRequests()
+        #expect(afterPaneDismiss.contains(.acknowledgeOccurrence(
+            worktreeID: "/studio/repo/.worktrees/fix",
+            paneID: "remote-pane-2",
+            occurrence: paneNotifyItem.occurrence
+        )))
 
         // Remote dismiss with asking --pane forwards paneID: nil for asks so remote acknowledge succeeds.
         let askDismissWithWrongPane = await router.handleRequest(.dismissAttention(
@@ -471,6 +498,259 @@ struct AttentionControlCLITests {
             paneID: nil,
             occurrence: noticeStop.occurrence
         )))
+    }
+
+    @MainActor
+    @Test func consentBindsExactHostAndCanonicalWorktreeAgainstRenameAndRepairRedirects() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("attn-consent-bind-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let macA = RemoteMac(
+            id: RemoteDeviceID(value: "studio-a"),
+            label: "Studio",
+            fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 11, count: 32))
+        )
+        let macB = RemoteMac(
+            id: RemoteDeviceID(value: "studio-b"),
+            label: "Backup",
+            fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 22, count: 32))
+        )
+        let store = RemoteMacStore(storeURL: dir.appendingPathComponent("remotes.json"))
+        try store.add(macA)
+        try store.add(macB)
+
+        var recapA = AttentionRecap(title: "A", completed: "Done", next: "Ship", need: "Ship A?")
+        recapA.notice = "Notice A"
+        let stopA = SidebarAgentStop(
+            agentName: "Codex",
+            stoppedAt: Date(timeIntervalSinceReferenceDate: 400),
+            recap: recapA,
+            paneSlotID: "slot-a",
+            providerSessionKey: "codex-a"
+        )
+        var sidebarA = SidebarWorktreeMetadata(
+            id: "a:wt-1",
+            projectID: "/studio/repo",
+            paneIDs: ["pane-a": "slot-a"],
+            unseenAgentStop: stopA
+        )
+        sidebarA.unreadAgentNotices = [stopA]
+        let rowA = WorktreePanes(
+            path: "/studio/repo/.worktrees/alpha",
+            displayName: "target",
+            repoDisplayName: "graftty",
+            repositoryID: "/studio/repo",
+            displayBranch: "alpha",
+            state: .running,
+            isMainCheckout: false,
+            prBadge: nil,
+            stats: nil,
+            attentionText: nil,
+            layout: nil,
+            origin: WorktreeOrigin(deviceID: macA.id, deviceLabel: macA.label, relayDepth: 0),
+            sidebar: sidebarA
+        )
+
+        var recapB = AttentionRecap(title: "B", completed: "Done", next: "Ship", need: "Ship B?")
+        recapB.notice = "Notice B"
+        let stopB = SidebarAgentStop(
+            agentName: "Codex",
+            stoppedAt: Date(timeIntervalSinceReferenceDate: 401),
+            recap: recapB,
+            paneSlotID: "slot-b",
+            providerSessionKey: "codex-b"
+        )
+        var sidebarB = SidebarWorktreeMetadata(
+            id: "b:wt-1",
+            projectID: "/backup/repo",
+            paneIDs: ["pane-b": "slot-b"],
+            unseenAgentStop: stopB
+        )
+        sidebarB.unreadAgentNotices = [stopB]
+        let rowB = WorktreePanes(
+            path: "/backup/repo/.worktrees/beta",
+            displayName: "target",
+            repoDisplayName: "graftty",
+            repositoryID: "/backup/repo",
+            displayBranch: "beta",
+            state: .running,
+            isMainCheckout: false,
+            prBadge: nil,
+            stats: nil,
+            attentionText: nil,
+            layout: nil,
+            origin: WorktreeOrigin(deviceID: macB.id, deviceLabel: macB.label, relayDepth: 0),
+            sidebar: sidebarB
+        )
+
+        let driverA = RemoteAttentionDriver(rows: [rowA], detail: WorktreeDetail(revision: "a"))
+        let driverB = RemoteAttentionDriver(rows: [rowB], detail: WorktreeDetail(revision: "b"))
+        let registry = RemoteMacConnectionRegistry(factory: { mac, identity in
+            let driver = mac.id == macA.id ? driverA : driverB
+            return RemoteMacConnectionRegistry.Entry(
+                id: UUID(),
+                identity: identity,
+                remoteMac: mac,
+                createdAt: Date(),
+                connection: RemoteAttentionLink(driver: driver),
+                paneEnvironment: .init(worktreePanesStore: WorktreePanesStore(driver: driver), paneControlClient: nil)
+            )
+        })
+        let remoteModel = RemoteMacsModel(
+            store: store,
+            connectionRegistry: registry,
+            hostSnapshotCache: HostSnapshotCache(directory: dir.appendingPathComponent("cache"))
+        )
+        await remoteModel.loadSavedRemotes()
+        _ = try await remoteModel.connect(to: macA)
+        _ = try await remoteModel.connect(to: macB)
+        registry.onPaneSnapshot(RemoteMacIdentity(macA), [rowA])
+        registry.onPaneSnapshot(RemoteMacIdentity(macB), [rowB])
+
+        // Also create two local worktrees to verify local rename-during-consent binding.
+        let localSlot1 = PaneSlotID()
+        let localSession1 = PaneSessionID()
+        let localStop1 = SidebarAgentStop(
+            agentName: "Codex",
+            stoppedAt: Date(timeIntervalSinceReferenceDate: 410),
+            recap: AttentionRecap(title: "Local 1", completed: "Done", next: "Go", need: "Go 1?"),
+            paneSlotID: localSlot1.id.uuidString,
+            providerSessionKey: "local-1"
+        )
+        var localWT1 = WorktreeEntry(path: "/local/.worktrees/one", branch: "one", state: .running)
+        localWT1.customName = "mutable-name"
+        localWT1.splitTree = SplitTree(root: .leaf(localSlot1))
+        localWT1.paneSessions = [localSlot1: localSession1]
+        localWT1.unseenAgentStop = localStop1
+
+        let localSlot2 = PaneSlotID()
+        let localSession2 = PaneSessionID()
+        var localWT2 = WorktreeEntry(path: "/local/.worktrees/two", branch: "two", state: .running)
+        localWT2.customName = "other-name"
+        localWT2.splitTree = SplitTree(root: .leaf(localSlot2))
+        localWT2.paneSessions = [localSlot2: localSession2]
+        localWT2.unseenAgentStop = SidebarAgentStop(
+            agentName: "Codex",
+            stoppedAt: Date(timeIntervalSinceReferenceDate: 410),
+            recap: AttentionRecap(title: "Local 1", completed: "Done", next: "Go", need: "Go 1?"),
+            paneSlotID: localSlot2.id.uuidString,
+            providerSessionKey: "local-2"
+        )
+
+        var state = AppState(repos: [RepoEntry(path: "/local", displayName: "local", worktrees: [localWT1, localWT2])])
+        let binding = Binding(get: { state }, set: { state = $0 })
+
+        let sentLog = dir.appendingPathComponent("local-sent.txt")
+        let fakeZmx = dir.appendingPathComponent("fake-zmx")
+        try """
+        #!/bin/sh
+        printf '%s\\n' "$@" >> "\(sentLog.path)"
+        """.write(to: fakeZmx, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeZmx.path)
+
+        let terminalManager = TerminalManager(socketPath: dir.appendingPathComponent("s.sock").path)
+        terminalManager.zmxLauncher = ZmxLauncher(executable: fakeZmx, zmxDir: dir.appendingPathComponent("zmx"))
+        let teamInbox = TeamInbox(rootDirectory: dir.appendingPathComponent("inbox"))
+        let router = SocketRequestRouter(
+            appState: binding,
+            terminalManager: terminalManager,
+            teamInbox: teamInbox,
+            teamEventDispatcher: TeamEventDispatcher(inbox: teamInbox, preferencesProvider: { TeamEventRoutingPreferences() }, templateProvider: { "" }),
+            worktreeMonitor: WorktreeMonitor(),
+            statsStore: WorktreeStatsStore(),
+            prStatusStore: PRStatusStore(remoteBranchStore: RemoteBranchStore()),
+            worktreeCreations: CLIWorktreeCreationStore(),
+            worktreeRemovals: CLIWorktreeRemovalStore(),
+            remoteBranchStore: RemoteBranchStore(),
+            agentRegistry: ClaudeSessionRegistry(),
+            remoteMacsModel: remoteModel,
+            remoteTeamRouter: RemoteTeamRouter()
+        )
+
+        // 1. Unresolvable remote target fails closed BEFORE consent (confirmSocketAction never called).
+        var promptCount = 0
+        router.confirmSocketAction = { _ in
+            promptCount += 1
+            return .once
+        }
+        await SocketServer.$requestPeer.withValue(.init(pid: nil, startTime: nil)) {
+            let unknown = await router.handleRequest(.dismissAttention(
+                target: "target", remote: "NoSuchHost", paneID: nil, occurrence: nil, allNotices: true
+            ))
+            guard case .error = unknown else { Issue.record("expected fail-closed error"); return }
+        }
+        #expect(promptCount == 0)
+
+        // 2. Remote rename of BOTH host display label AND worktree displayName during consent
+        //    must still execute dismiss --all-notices on the exact originally bound (macA, /studio/repo/.worktrees/alpha).
+        router.confirmSocketAction = { prompt in
+            #expect(prompt.reason.contains("/studio/repo/.worktrees/alpha"))
+            // Swap remote host display labels and rename rowA's displayName mid-approval!
+            var renamedA = macA; renamedA.label = "OldStudio"
+            var renamedB = macB; renamedB.label = "Studio"
+            try? store.update(renamedA)
+            try? store.update(renamedB)
+            await remoteModel.loadSavedRemotes()
+            var updatedRowA = rowA
+            updatedRowA.displayName = "renamed-away"
+            registry.onPaneSnapshot(RemoteMacIdentity(macA), [updatedRowA])
+            return .once
+        }
+        await SocketServer.$requestPeer.withValue(.init(pid: nil, startTime: nil)) {
+            let resp = await router.handleRequest(.dismissAttention(
+                target: "target", remote: "Studio", paneID: nil, occurrence: nil, allNotices: true
+            ))
+            #expect(resp == .ok)
+        }
+        let sentA = await driverA.sentRequests()
+        let sentB = await driverB.sentRequests()
+        #expect(sentA.contains(.acknowledgeOccurrence(worktreeID: "/studio/repo/.worktrees/alpha", paneID: nil, occurrence: stopA.occurrence)))
+        #expect(sentB.isEmpty, "must never redirect to macB after label swap during consent")
+
+        // 3. Re-pairing the remote host (fingerprint change) during consent FAILS CLOSED.
+        router.confirmSocketAction = { _ in
+            let repairedB = RemoteMac(
+                id: macB.id,
+                label: "Studio",
+                fingerprint: try! RemoteIdentityFingerprint(rawBytes: Data(repeating: 99, count: 32))
+            )
+            try! store.delete(id: macB.id, fingerprint: macB.fingerprint)
+            try! store.add(repairedB)
+            await remoteModel.loadSavedRemotes()
+            return .once
+        }
+        await SocketServer.$requestPeer.withValue(.init(pid: nil, startTime: nil)) {
+            let resp = await router.handleRequest(.dismissAttention(
+                target: "target", remote: "Studio", paneID: nil, occurrence: nil, allNotices: true
+            ))
+            guard case .error(let msg) = resp else {
+                Issue.record("expected fail-closed error on host re-pair during consent, got \(String(describing: resp))")
+                return
+            }
+            #expect(msg.contains("changed during approval"))
+        }
+        #expect(await driverB.sentRequests().isEmpty)
+
+        // 4. Local worktree display-name swap during consent still delivers to originally bound canonical path.
+        let localToken = AttentionOccurrenceToken.id(for: localStop1.occurrence)
+        router.confirmSocketAction = { prompt in
+            #expect(prompt.reason.contains("/local/.worktrees/one"))
+            state.repos[0].worktrees[0].customName = "renamed-one"
+            state.repos[0].worktrees[1].customName = "mutable-name"
+            return .once
+        }
+        await SocketServer.$requestPeer.withValue(.init(pid: nil, startTime: nil)) {
+            let resp = await router.handleRequest(.answerAttention(
+                target: "mutable-name", remote: nil, paneID: nil, occurrence: localToken,
+                text: "Proceed", option: nil, callerWorktree: "/local", callerAgentID: "codex-main"
+            ))
+            #expect(resp == .ok)
+        }
+        let loggedLocal = try String(contentsOf: sentLog, encoding: .utf8)
+        #expect(loggedLocal.contains(ZmxLauncher.sessionName(for: localSession1)))
+        #expect(!loggedLocal.contains(ZmxLauncher.sessionName(for: localSession2)))
     }
 }
 

@@ -8,7 +8,7 @@ import Testing
 import GrafttyProtocol
 import GrafttyRemoteClient
 
-@Suite("@spec GIT-4.31: When `graftty worktree list` is invoked, the application shall return local and paired remote worktrees with explicit host availability statuses, optional bounded `--git` summaries capped at 200 changed files, and capability gating.")
+@Suite("@spec GIT-4.32: When `graftty worktree list` is invoked, the application shall return local and paired remote worktrees with explicit host availability statuses, optional bounded `--git` summaries capped at 200 changed files, and capability gating.")
 struct CLIWorktreeListTests {
     @Test func cliParsingAndValidation() throws {
         let parsed = try WorktreeList.parse(["--json", "--project", "graftty", "--git"])
@@ -20,6 +20,9 @@ struct CLIWorktreeListTests {
 
         #expect(throws: (any Error).self) {
             try WorktreeList.parse(["--remote", "Studio", "--local-only"])
+        }
+        #expect(throws: (any Error).self) {
+            try WorktreeList.parse(["--project", "graftty-mac://studio/repo", "--local-only"])
         }
         #expect(throws: (any Error).self) {
             try WorktreeList.parse(["--project", "  "])
@@ -330,6 +333,217 @@ struct CLIWorktreeListTests {
         }
         #expect(sleepingOnly.hosts == [WorktreeListHostStatus(id: "mini-id", label: "Mac Mini", isLocal: false, status: .asleep)])
         #expect(sleepingOnly.worktrees.isEmpty)
+
+        // When --git is requested, remote hosts explicitly mark gitStatusOmittedReason while local stays nil.
+        guard case .worktreeList(let withGit)? = await router.handleRequest(
+            .listWorktrees(project: "/local/repo", remote: nil, localOnly: false, includeGit: true)
+        ) else {
+            Issue.record("expected worktreeList with --git")
+            return
+        }
+        let localHostStatus = try #require(withGit.hosts.first { $0.isLocal })
+        #expect(localHostStatus.gitStatusOmittedReason == nil)
+        let remoteHostStatuses = withGit.hosts.filter { !$0.isLocal }
+        #expect(!remoteHostStatuses.isEmpty)
+        for host in remoteHostStatuses {
+            #expect(host.gitStatusOmittedReason != nil)
+        }
+        let humanWithGit = WorktreeList.formatHuman(withGit)
+        #expect(humanWithGit.contains { $0.contains("(git:") })
+    }
+
+    @MainActor
+    @Test func connectedRemoteBeforeSnapshotReportsAwaitingSnapshotAndUsesExactRosterAgentIDs() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("worktree-list-partial-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let waitingMac = RemoteMac(
+            id: RemoteDeviceID(value: "waiting-id"),
+            label: "Waiting Mac",
+            fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 5, count: 32))
+        )
+        let readyMac = RemoteMac(
+            id: RemoteDeviceID(value: "ready-id"),
+            label: "Ready Mac",
+            fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 6, count: 32))
+        )
+        let store = RemoteMacStore(storeURL: dir.appendingPathComponent("remotes.json"))
+        try store.add(waitingMac)
+        try store.add(readyMac)
+
+        var firstCodex = AgentSessionInfo(
+            id: "managed-1", name: "Codex A", provider: "codex", status: "running", sessionName: "pane-a"
+        )
+        firstCodex.nativeAgentID = "codex-111111111111"
+        // Second agent simulates an older remote host snapshot omitting nativeAgentID, resolved via RemoteTeamRoster.
+        let secondCodex = AgentSessionInfo(
+            id: "managed-2", name: "Codex B", provider: "codex", status: "running", sessionName: "pane-b"
+        )
+        let readyRow = WorktreePanes(
+            path: "/ready/repo/.worktrees/dual",
+            displayName: "dual",
+            repoDisplayName: "graftty",
+            repositoryID: "/ready/repo",
+            displayBranch: "dual",
+            state: .running,
+            isMainCheckout: false,
+            prBadge: nil,
+            stats: nil,
+            attentionText: nil,
+            layout: nil,
+            origin: WorktreeOrigin(deviceID: readyMac.id, deviceLabel: readyMac.label, relayDepth: 0),
+            agents: [firstCodex, secondCodex]
+        )
+
+        let waitingDriver = DelayedPanesDriver()
+        let readyDriver = StaticPanesDriver(rows: [readyRow], repos: [])
+        let registry = RemoteMacConnectionRegistry(factory: { mac, identity in
+            let driver: any PanesStateSubscriptionDriver & WorktreeManagementChannelDriver =
+                mac.id == waitingMac.id ? waitingDriver : readyDriver
+            return RemoteMacConnectionRegistry.Entry(
+                id: UUID(),
+                identity: identity,
+                remoteMac: mac,
+                createdAt: Date(),
+                connection: FlexibleFakeLink(driver: driver),
+                paneEnvironment: .init(worktreePanesStore: WorktreePanesStore(driver: driver), paneControlClient: nil)
+            )
+        })
+        let remoteModel = RemoteMacsModel(
+            store: store,
+            connectionRegistry: registry,
+            hostSnapshotCache: HostSnapshotCache(directory: dir.appendingPathComponent("cache"))
+        )
+        await remoteModel.loadSavedRemotes()
+        _ = try await remoteModel.connect(to: waitingMac)
+        _ = try await remoteModel.connect(to: readyMac)
+        // Deliver snapshot ONLY for readyMac; waitingMac is connected but has no snapshot yet.
+        registry.onPaneSnapshot(RemoteMacIdentity(readyMac), [readyRow])
+
+        let remoteTeamRouter = RemoteTeamRouter()
+        let rosterReply = RemoteTeamResponse.members([
+            TeamListMember(
+                name: "dual",
+                branch: "dual",
+                worktreePath: "/ready/repo/.worktrees/dual",
+                isMainWorktree: false,
+                isRunning: true,
+                agents: [
+                    TeamListAgent(
+                        id: "codex-111111111111",
+                        address: "/ready/repo/.worktrees/dual#codex-111111111111",
+                        runtime: .codex,
+                        displayName: "Codex A",
+                        isReachable: true,
+                        paneSessionName: "pane-a"
+                    ),
+                    TeamListAgent(
+                        id: "codex-222222222222",
+                        address: "/ready/repo/.worktrees/dual#codex-222222222222",
+                        runtime: .codex,
+                        displayName: "Codex B",
+                        isReachable: true,
+                        paneSessionName: "pane-b"
+                    ),
+                ]
+            ),
+        ])
+        let encodedRoster = try JSONEncoder().encode(rosterReply)
+        remoteTeamRouter.register(
+            deviceID: readyMac.id,
+            connectionID: UUID(),
+            label: readyMac.label,
+            send: { _ in encodedRoster }
+        )
+
+        var state = AppState(repos: [])
+        let binding = Binding(get: { state }, set: { state = $0 })
+        let teamInbox = TeamInbox(rootDirectory: dir.appendingPathComponent("inbox"))
+        let router = SocketRequestRouter(
+            appState: binding,
+            terminalManager: TerminalManager(socketPath: dir.appendingPathComponent("s.sock").path),
+            teamInbox: teamInbox,
+            teamEventDispatcher: TeamEventDispatcher(inbox: teamInbox, preferencesProvider: { TeamEventRoutingPreferences() }, templateProvider: { "" }),
+            worktreeMonitor: WorktreeMonitor(),
+            statsStore: WorktreeStatsStore(),
+            prStatusStore: PRStatusStore(remoteBranchStore: RemoteBranchStore()),
+            worktreeCreations: CLIWorktreeCreationStore(),
+            worktreeRemovals: CLIWorktreeRemovalStore(),
+            remoteBranchStore: RemoteBranchStore(),
+            agentRegistry: ClaudeSessionRegistry(),
+            remoteMacsModel: remoteModel,
+            remoteTeamRouter: remoteTeamRouter
+        )
+
+        guard case .worktreeList(let result)? = await router.handleRequest(
+            .listWorktrees(project: nil, remote: nil, localOnly: false, includeGit: false)
+        ) else {
+            Issue.record("expected worktreeList response")
+            return
+        }
+        let statusByID = Dictionary(uniqueKeysWithValues: result.hosts.map { ($0.id, $0.status) })
+        #expect(statusByID[waitingMac.id.value] == .awaitingSnapshot, "must not report connected before snapshot arrives")
+        #expect(statusByID[readyMac.id.value] == .connected)
+
+        let dual = try #require(result.worktrees.first { $0.name == "dual" })
+        #expect(dual.agents.count == 2)
+        #expect(dual.agents.map(\.nativeAgentID) == ["codex-111111111111", "codex-222222222222"])
+        #expect(dual.agents.map(\.address) == [
+            "graftty-mac://ready-id/ready/repo/.worktrees/dual#codex-111111111111",
+            "graftty-mac://ready-id/ready/repo/.worktrees/dual#codex-222222222222",
+        ])
+    }
+
+    @Test func gitCaptureIsImmuneToStatusBranchAndShowUntrackedFilesConfigAndResolvesQualifiedDefaultRef() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("worktree-list-git-helpers-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let localRepo = root.appendingPathComponent("local-only", isDirectory: true)
+        try FileManager.default.createDirectory(at: localRepo, withIntermediateDirectories: true)
+        _ = try await GitRunner.run(args: ["init", "-b", "main"], at: localRepo.path)
+        _ = try await GitRunner.run(args: ["config", "user.email", "test@example.com"], at: localRepo.path)
+        _ = try await GitRunner.run(args: ["config", "user.name", "Test"], at: localRepo.path)
+        _ = try await GitRunner.run(args: ["config", "status.branch", "true"], at: localRepo.path)
+        _ = try await GitRunner.run(args: ["config", "status.showUntrackedFiles", "no"], at: localRepo.path)
+        try "init\n".write(to: localRepo.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        _ = try await GitRunner.run(args: ["add", "README.md"], at: localRepo.path)
+        _ = try await GitRunner.run(args: ["commit", "-m", "init"], at: localRepo.path)
+        try "untracked\n".write(to: localRepo.appendingPathComponent("new.txt"), atomically: true, encoding: .utf8)
+
+        let localQualified = try #require(await GitOriginDefaultBranch.resolveQualifiedRef(
+            repoPath: localRepo.path,
+            defaultBranchHint: "main"
+        ))
+        #expect(localQualified.fullRef == "refs/heads/main")
+        #expect(localQualified.displayName == "main")
+        #expect(!localQualified.isRemoteTracking)
+
+        let status = try #require(await WorktreeGitStatus.capture(
+            at: localRepo.path,
+            defaultRef: localQualified.fullRef
+        ))
+        #expect(status.isDirty)
+        #expect(status.untrackedCount == 1)
+        #expect(status.changedFiles == ["new.txt"])
+        #expect(status.aheadOfDefault == 0)
+        #expect(status.behindDefault == 0)
+
+        // Clone with an origin remote: qualified ref prefers `refs/remotes/origin/main`.
+        let bareOrigin = root.appendingPathComponent("origin.git", isDirectory: true)
+        _ = try await GitRunner.run(args: ["clone", "--bare", localRepo.path, bareOrigin.path], at: root.path)
+        let clonedRepo = root.appendingPathComponent("cloned", isDirectory: true)
+        _ = try await GitRunner.run(args: ["clone", bareOrigin.path, clonedRepo.path], at: root.path)
+        let originQualified = try #require(await GitOriginDefaultBranch.resolveQualifiedRef(
+            repoPath: clonedRepo.path,
+            defaultBranchHint: "main"
+        ))
+        #expect(originQualified.fullRef == "refs/remotes/origin/main")
+        #expect(originQualified.displayName == "origin/main")
+        #expect(originQualified.isRemoteTracking)
     }
 
     @Test func gitCaptureCapsChangedFilesAt200InARealRepository() async throws {
@@ -387,6 +601,28 @@ private final class StaticPanesDriver: PanesStateSubscriptionDriver, WorktreeMan
         if let managementHandler { return await managementHandler(request) }
         return .ok
     }
+}
+
+private final class DelayedPanesDriver: PanesStateSubscriptionDriver, WorktreeManagementChannelDriver, @unchecked Sendable {
+    func setCallbacks(
+        onSnapshot _: @escaping PanesStateChannelClient.OnSnapshot,
+        onClosed _: @escaping PanesStateChannelClient.OnClosed
+    ) {}
+    func open() async throws {}
+    func close() {}
+    func send(_ request: WorktreeManagementRequest) async throws -> WorktreeManagementResponse { .ok }
+}
+
+private struct FlexibleFakeLink: RemoteHostLinkFake {
+    let driver: any PanesStateSubscriptionDriver & WorktreeManagementChannelDriver
+
+    var state: RemoteHostConnectionState { .connected }
+    func setOnStateChange(_ handler: (@Sendable (RemoteHostConnectionState) -> Void)?) {}
+    func makePanesStateDriver(originAware _: Bool) -> any PanesStateSubscriptionDriver { driver }
+    func makePaneControlDriver() async throws -> any PaneControlChannelDriver { DummyPaneControlDriver() }
+    func makeWorktreeManagementDriver() async throws -> any WorktreeManagementChannelDriver { driver }
+    func openTerminalClient(sessionName: String, preferPaged: Bool) -> any WebSocketClient & Sendable { DummyWebSocketClient() }
+    func close() async {}
 }
 
 private struct MultiHostFakeLink: RemoteHostLinkFake {

@@ -26,6 +26,7 @@ public enum AttentionOccurrenceToken {
 public struct WorktreeListHostStatus: Codable, Sendable, Equatable {
     public enum Status: String, Codable, Sendable, Equatable {
         case connected
+        case awaitingSnapshot = "awaiting_snapshot"
         case asleep
         case unreachable
         case unsupported
@@ -35,12 +36,24 @@ public struct WorktreeListHostStatus: Codable, Sendable, Equatable {
     public let label: String
     public let isLocal: Bool
     public let status: Status
+    /// When `--git` is requested, explains why Git summaries are omitted for
+    /// this host (for example, remote paired peers do not expose local Git
+    /// status over the panes snapshot). Nil when Git was not requested or was
+    /// collected for this host.
+    public let gitStatusOmittedReason: String?
 
-    public init(id: String, label: String, isLocal: Bool, status: Status) {
+    public init(
+        id: String,
+        label: String,
+        isLocal: Bool,
+        status: Status,
+        gitStatusOmittedReason: String? = nil
+    ) {
         self.id = id
         self.label = label
         self.isLocal = isLocal
         self.status = status
+        self.gitStatusOmittedReason = gitStatusOmittedReason
     }
 }
 
@@ -48,6 +61,9 @@ public struct WorktreeListHostStatus: Codable, Sendable, Equatable {
 /// `--git` is passed to `graftty worktree list`.
 public struct WorktreeGitStatus: Codable, Sendable, Equatable {
     public static let maxChangedFiles = 200
+    /// Explicit porcelain v1 + NUL + normal untracked policy so user Git config
+    /// (`status.branch=true`, `status.showUntrackedFiles=no`) cannot alter output.
+    public static let porcelainStatusArgs = ["status", "--porcelain=v1", "-z", "--untracked-files=normal"]
 
     public let isDirty: Bool
     public let stagedCount: Int
@@ -108,7 +124,7 @@ public struct WorktreeGitStatus: Codable, Sendable, Equatable {
             if x == "R" || x == "C" || y == "R" || y == "C" {
                 index += 1
             }
-            if x == "!" && y == "!" { continue }
+            if (x == "!" && y == "!") || (x == "#" && y == "#") { continue }
             if x == "?" && y == "?" {
                 untrackedCount += 1
             } else {
@@ -135,6 +151,26 @@ public struct WorktreeGitStatus: Codable, Sendable, Equatable {
         )
     }
 
+    /// Runs `git status --porcelain=v1 -z --untracked-files=normal` at `path`
+    /// and returns raw NUL-delimited stdout, or `nil` if Git fails or times out.
+    public static func capturePorcelainZ(
+        at path: String,
+        timeout: Duration = .seconds(3)
+    ) async -> String? {
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        do {
+            let statusResult = try await GitRunner.capture(
+                args: porcelainStatusArgs,
+                at: path,
+                timeout: timeout
+            )
+            guard statusResult.exitCode == 0 else { return nil }
+            return statusResult.stdout
+        } catch {
+            return nil
+        }
+    }
+
     /// Runs bounded `git status` and optional `git rev-list` off the main actor.
     public static func capture(
         at path: String,
@@ -146,7 +182,7 @@ public struct WorktreeGitStatus: Codable, Sendable, Equatable {
         let deadline = GitCommandDeadline(timeout: timeout)
         do {
             let statusResult = try await GitRunner.capture(
-                args: ["status", "--porcelain=v1", "-z"],
+                args: porcelainStatusArgs,
                 at: path,
                 timeout: try deadline.remaining()
             )
@@ -302,21 +338,70 @@ public struct WorktreeAttentionSummary: Codable, Sendable, Equatable {
         }
     }
 
+    public struct PaneNotification: Codable, Sendable, Equatable {
+        public let occurrenceID: String
+        public let occurrence: SidebarAttentionOccurrence
+        public let paneID: String
+        public let text: String
+        public let timestamp: Date?
+
+        public init(
+            occurrenceID: String,
+            occurrence: SidebarAttentionOccurrence,
+            paneID: String,
+            text: String,
+            timestamp: Date?
+        ) {
+            self.occurrenceID = occurrenceID
+            self.occurrence = occurrence
+            self.paneID = paneID
+            self.text = text
+            self.timestamp = timestamp
+        }
+    }
+
     public let pendingAsk: PendingAsk?
     public let unreadNotices: [UnreadNotice]
     public let userNotify: UserNotify?
+    public let paneNotifications: [PaneNotification]
     public let lastStopAt: Date?
 
     public init(
         pendingAsk: PendingAsk? = nil,
         unreadNotices: [UnreadNotice] = [],
         userNotify: UserNotify? = nil,
+        paneNotifications: [PaneNotification] = [],
         lastStopAt: Date? = nil
     ) {
         self.pendingAsk = pendingAsk
         self.unreadNotices = unreadNotices
         self.userNotify = userNotify
+        self.paneNotifications = paneNotifications
         self.lastStopAt = lastStopAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case pendingAsk, unreadNotices, userNotify, paneNotifications, lastStopAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        pendingAsk = try c.decodeIfPresent(PendingAsk.self, forKey: .pendingAsk)
+        unreadNotices = try c.decodeIfPresent([UnreadNotice].self, forKey: .unreadNotices) ?? []
+        userNotify = try c.decodeIfPresent(UserNotify.self, forKey: .userNotify)
+        paneNotifications = try c.decodeIfPresent([PaneNotification].self, forKey: .paneNotifications) ?? []
+        lastStopAt = try c.decodeIfPresent(Date.self, forKey: .lastStopAt)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(pendingAsk, forKey: .pendingAsk)
+        try c.encode(unreadNotices, forKey: .unreadNotices)
+        try c.encodeIfPresent(userNotify, forKey: .userNotify)
+        if !paneNotifications.isEmpty {
+            try c.encode(paneNotifications, forKey: .paneNotifications)
+        }
+        try c.encodeIfPresent(lastStopAt, forKey: .lastStopAt)
     }
 }
 
@@ -685,11 +770,30 @@ public enum WorktreeSummaryBuilder {
                 timestamp: att.timestamp
             )
         }
+        var seenPaneSlots = Set<PaneSlotID>()
+        var paneNotifications: [WorktreeAttentionSummary.PaneNotification] = []
+        let orderedSlots = worktree.splitTree.allLeaves + worktree.paneAttention.keys
+            .filter { !worktree.splitTree.allLeaves.contains($0) }
+            .sorted { $0.id.uuidString < $1.id.uuidString }
+        for slot in orderedSlots where seenPaneSlots.insert(slot).inserted {
+            guard let att = worktree.paneAttention[slot],
+                  let session = worktree.paneSessions[slot] else { continue }
+            let paneID = ZmxLauncher.sessionName(for: session)
+            let occurrence = SidebarAttentionOccurrence(timestamp: att.timestamp, text: att.text, source: att.source)
+            paneNotifications.append(WorktreeAttentionSummary.PaneNotification(
+                occurrenceID: AttentionOccurrenceToken.id(for: occurrence),
+                occurrence: occurrence,
+                paneID: paneID,
+                text: att.text,
+                timestamp: att.timestamp
+            ))
+        }
         let lastStopAt = (worktree.lastAgentStop ?? worktree.unseenAgentStop)?.stoppedAt
         return WorktreeAttentionSummary(
             pendingAsk: pendingAsk,
             unreadNotices: notices,
             userNotify: userNotify,
+            paneNotifications: paneNotifications,
             lastStopAt: lastStopAt
         )
     }
@@ -740,11 +844,27 @@ public enum WorktreeSummaryBuilder {
                 timestamp: occurrence.timestamp ?? Date(timeIntervalSinceReferenceDate: 0)
             )
         }
+        let paneNotifications: [WorktreeAttentionSummary.PaneNotification] = (row.layout?.leaves ?? []).compactMap { leaf in
+            guard let text = leaf.attentionText else { return nil }
+            let occurrence = SidebarAttentionOccurrence(
+                timestamp: leaf.attentionTimestamp,
+                text: text,
+                source: leaf.attentionSource
+            )
+            return WorktreeAttentionSummary.PaneNotification(
+                occurrenceID: AttentionOccurrenceToken.id(for: occurrence),
+                occurrence: occurrence,
+                paneID: leaf.sessionName,
+                text: text,
+                timestamp: leaf.attentionTimestamp
+            )
+        }
         let lastStopAt = (row.sidebar?.lastAgentStop ?? row.sidebar?.unseenAgentStop)?.stoppedAt
         return WorktreeAttentionSummary(
             pendingAsk: pendingAsk,
             unreadNotices: notices,
             userNotify: userNotify,
+            paneNotifications: paneNotifications,
             lastStopAt: lastStopAt
         )
     }
@@ -816,16 +936,54 @@ public enum WorktreeSummaryBuilder {
     public static func listItem(
         fromRemote row: WorktreePanes,
         hostID: RemoteDeviceID,
-        hostLabel: String
+        hostLabel: String,
+        rosterAgents: [TeamListAgent] = []
     ) -> WorktreeListItem {
         let canonicalPath = WorktreeReference.qualifiedAddress(host: hostID, path: row.path)
         let customName = row.sidebar?.originalDisplayName != nil ? row.displayName : nil
-        let agents: [WorktreeAgentSummary] = (row.agents ?? []).map { agent in
-            let reachable = agent.status == "running" || agent.status == "waiting" || agent.status == "starting"
+        let rawAgents = row.agents ?? []
+        let countByProvider = Dictionary(grouping: rawAgents, by: \.provider).mapValues(\.count)
+        let rosterByID = Dictionary(rosterAgents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let rosterByPane = Dictionary(
+            rosterAgents.compactMap { agent in agent.paneSessionName.map { ($0, agent) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let rosterByRuntime = Dictionary(grouping: rosterAgents, by: { $0.runtime.rawValue })
+        var matchedRosterIDs = Set<String>()
+
+        var agents: [WorktreeAgentSummary] = rawAgents.map { agent in
+            var matchedRoster: TeamListAgent?
+            if let nativeID = agent.nativeAgentID, let found = rosterByID[nativeID] {
+                matchedRoster = found
+            } else if let sessionName = agent.sessionName ?? agent.retainedSessionName,
+                      let found = rosterByPane[sessionName],
+                      found.runtime.rawValue == agent.provider {
+                matchedRoster = found
+            } else if countByProvider[agent.provider] == 1,
+                      let sameRuntimeRoster = rosterByRuntime[agent.provider],
+                      sameRuntimeRoster.count == 1 {
+                matchedRoster = sameRuntimeRoster[0]
+            }
+            if let matchedRoster {
+                matchedRosterIDs.insert(matchedRoster.id)
+            }
+            let exactNativeID = agent.nativeAgentID ?? matchedRoster?.id
+            let address: String
+            if let matchedRoster {
+                address = matchedRoster.address
+            } else if let exactNativeID {
+                address = "\(canonicalPath)#\(exactNativeID)"
+            } else if countByProvider[agent.provider] == 1 {
+                address = "\(canonicalPath)#\(agent.provider)"
+            } else {
+                address = "\(canonicalPath)#\(agent.id)"
+            }
+            let reachable = matchedRoster?.isReachable
+                ?? (agent.status == "running" || agent.status == "waiting" || agent.status == "starting")
             return WorktreeAgentSummary(
                 id: agent.id,
-                nativeAgentID: nil,
-                address: "\(canonicalPath)#\(agent.provider)",
+                nativeAgentID: exactNativeID,
+                address: address,
                 runtime: agent.provider,
                 status: agent.status,
                 role: agent.role,
@@ -833,6 +991,20 @@ public enum WorktreeSummaryBuilder {
                 isReachable: reachable,
                 pendingCompletionID: agent.completionID
             )
+        }
+        // Include any live roster agents on the remote host not already represented in `row.agents`.
+        for rosterAgent in rosterAgents where !matchedRosterIDs.contains(rosterAgent.id) {
+            agents.append(WorktreeAgentSummary(
+                id: rosterAgent.id,
+                nativeAgentID: rosterAgent.id,
+                address: rosterAgent.address,
+                runtime: rosterAgent.runtime.rawValue,
+                status: rosterAgent.isReachable ? "running" : "closed",
+                role: nil,
+                parentManagedAgentID: nil,
+                isReachable: rosterAgent.isReachable,
+                pendingCompletionID: nil
+            ))
         }
         let blocker = row.sidebar?.queue?.blocker.map(WorktreeBlockerSummary.init(from:))
         let isArchived = row.sidebar?.queue == .archived
@@ -924,6 +1096,22 @@ public enum WorktreeSummaryBuilder {
                 occurrence: notify.occurrence,
                 text: notify.text,
                 createdAt: notify.timestamp
+            ))
+        }
+        for paneNotify in summary.paneNotifications {
+            items.append(AttentionListItem(
+                kind: .userNotify,
+                worktreePath: worktreePath,
+                worktreeName: worktreeName,
+                projectName: projectName,
+                hostID: hostID,
+                hostLabel: hostLabel,
+                isLocal: isLocal,
+                occurrenceID: paneNotify.occurrenceID,
+                occurrence: paneNotify.occurrence,
+                paneID: paneNotify.paneID,
+                text: paneNotify.text,
+                createdAt: paneNotify.timestamp
             ))
         }
         return items
