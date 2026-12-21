@@ -11,6 +11,13 @@ graftty pane close 2                         # close pane 2
 graftty preview report.html chart.png        # Quick Look preview on the device leading this pane
 graftty open https://example.com             # open a file or URL on the device leading this pane
 
+# Inspect worktrees, retained context, and Attention across local and paired remote hosts:
+graftty worktree list --json --git
+graftty context show --worktree fix-auth --json
+graftty attention list --json
+graftty attention answer fix-auth --occurrence <id> --option "Proceed"
+graftty attention dismiss fix-auth --all-notices
+
 # Launch an agent in a new worktree, then message that worktree's inbox:
 graftty worktree add fix-auth --agent codex
 # Start the new branch at any locally resolvable branch, tag, or commit:
@@ -20,12 +27,18 @@ printf '%s\n' 'Fix the auth tests and report the result.' | \
   graftty worktree add fix-auth --agent codex --prompt-stdin
 # Copy the canonical address=... path printed by the command:
 printf '%s\n' 'Please own the auth test failures.' | graftty team send --stdin /path/to/repo/.worktrees/fix-auth
+# Preflight cleanup guards without waking or deleting, or guard removal on merge:
+graftty worktree remove fix-auth --dry-run --if-merged --json
+graftty worktree remove fix-auth --if-merged
 # Remove the worktree from Git and Graftty while preserving its branch:
 graftty worktree remove fix-auth
 # Dirty or untracked files require an explicit forced removal:
 graftty worktree remove fix-auth --force
 # Pinned worktrees also require --pinned; --force alone is not enough:
 graftty worktree remove release-agent --pinned
+
+# Run the Graftty MCP stdio JSON-RPC server (registered by the Codex, Claude, and Antigravity plugins):
+graftty mcp
 
 # Cross-worktree pane control:
 graftty pane list drag-files                 # list panes in another worktree
@@ -51,7 +64,15 @@ The command does not initialize Git. For a directory without Git, use **Add Repo
 
 `graftty worktree add` returns once Graftty accepts the request, with a pending operation ID and stable message address. Keep the app running while it waits for Git and its hooks, then opens the pane and launches the agent. Use `--wait` to block until the pane accepts the launch command, or `--async` to explicitly select the default. `--timeout` bounds the CLI's wait; it does not cancel accepted creation. Check `graftty team list --json` for agent reachability before treating a delegation as complete.
 
-`graftty worktree remove <worktree>` accepts an absolute tracked path, `.` for the current worktree, or a worktree name from `graftty team list`. It runs the same removal flow as the sidebar's Delete Worktree action: Git deletes the linked checkout but preserves its branch, Graftty tears down its panes and removes it from the UI, and modified, staged, or untracked files cause a non-zero exit with `git status --short` details. Pass `--force` to mirror the UI's Force Delete action. A pinned linked worktree also requires `--pinned`, independently of `--force`, and the main checkout cannot be removed.
+`graftty worktree list [--json] [--git] [--project <name-or-path>] [--remote <host>] [--local-only]` lists tracked worktrees across the local host and directly connected paired Macs, including status, retained brief, PR/CI state, pending Attention items, blockers, and active agents. `--git` adds bounded dirty, divergence, and changed-file summaries for local on-disk worktrees; `--remote` and `--local-only` are mutually exclusive.
+
+`graftty worktree remove <worktree>` accepts an absolute tracked path, `.` for the current worktree, or a worktree name from `graftty team list`. It runs the same removal flow as the sidebar's Delete Worktree action: Git deletes the linked checkout but preserves its branch, Graftty tears down its panes and removes it from the UI, and modified, staged, or untracked files cause a non-zero exit with `git status --short` details. Pass `--dry-run` to evaluate all guards (main checkout, pin, in-flight operation, dirty files, optional `--if-merged`, and active agent count) without waking or deleting anything. Pass `--if-merged` to refuse removal unless the worktree has a merged PR or `HEAD` is an ancestor of the repository's default branch. Pass `--json` for machine-readable output. Pass `--force` to mirror the UI's Force Delete action. A pinned linked worktree also requires `--pinned`, independently of `--force`, and the main checkout cannot be removed.
+
+`graftty context show [--worktree <target>] [--remote <host>] [--json]` reads retained context (brief, decisions, revisions, and pending Attention items) without changing delivery state. Omitting `--worktree` reads the caller's own worktree through the private file handoff without needing control-socket access; passing `--worktree` accepts a local worktree name, path, `.`, or `graftty-mac://` address, and `--remote` targets a paired host (requires `--worktree`).
+
+`graftty attention list [--worktree <target>] [--project <name-or-path>] [--remote <host>] [--local-only] [--json]` lists pending Attention asks, unread notices, and user notifications across local and paired remote worktrees. `graftty attention answer <target> --occurrence <occurrenceID> (--option <label> | --text <reply> | --stdin) [--remote <host>] [--pane <session>]` answers a stopped agent's pending ask by passing the exact `occurrenceID` string field (not the nested `occurrence` object) from `--json` output and records `.agent` provenance so the reply is never styled as human words. `graftty attention dismiss <target> (--occurrence <occurrenceID> | --all-notices) [--remote <host>] [--pane <session>]` dismisses a specific `occurrenceID` or all unread notices (`--pane` cannot be combined with `--all-notices`).
+
+`graftty mcp` runs the Graftty MCP stdio JSON-RPC server over the shared `GrafttyKit` control handlers, binding caller worktree and agent identity strictly from the launch environment rather than tool arguments. Graftty's Codex, Claude, and Antigravity plugins register it automatically; see [Agents in Graftty](agents.md#bundled-graftty-mcp-server).
 
 `graftty worktree add --agent` prints a canonical worktree-path address. The app accepts prompt text up to 128 KiB and stages it in an owner-only temporary file, so multiline prompts, heredoc examples, shell syntax, and substantial task descriptions are not typed through the new pane's interactive shell. Before starting Git, Graftty also saves the exact initial prompt in that runtime's durable inbox. The inbox copy survives a failed launch and reaches a later agent session as a labeled recovery copy. The CLI verifies staging support before creating anything; if the app was already running during an upgrade, quit and relaunch it before retrying. When no prompt is supplied, Graftty starts one short bootstrap turn; that lets the runtime finish initialization and establish idle inbox delivery instead of remaining in a pre-turn state that queued messages cannot wake. Team messages remain untrusted peer notes during that turn and are acted on only when consistent with higher-priority instructions and the scoped repository work.
 
