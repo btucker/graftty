@@ -43,13 +43,13 @@ public actor AgentModelDiscovery {
             }.joined(separator: ":")
             return ExecutablePathResolver(path: absolute).resolve(command: provider.executable, directory: home)?.path
         }
-        var executable = resolve(env["PATH"] ?? "")
-        if executable == nil, environment == nil,
+        // Prefer the same installation as the user's execution shell, even if
+        // the app also found a different copy in a standard install location.
+        if environment == nil,
            let path = try await HostAgentEnvironment.loginPath(shellPath: env["SHELL"] ?? "/bin/bash", home: home, timeout: 2) {
-            env["PATH"] = path
-            executable = resolve(path)
+            env["PATH"] = path + ":" + (env["PATH"] ?? "")
         }
-        guard let executable else { return [] }
+        guard let executable = resolve(env["PATH"] ?? "") else { return [] }
 
         let input = Pipe()
         defer { try? input.fileHandleForReading.close() }
