@@ -582,6 +582,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.330** While Pinned Agents displays a default-branch checkout on Mac or mobile, the application shall anchor it in the leading slot with a soft borderless resting pad dimmer than selection, draw a vertical hairline divider in its trailing gutter when trailing peers or a drag placeholder share the row (omitting the divider when sole, narrow to one column, wrapped at row end, or adjacent to an expanded pile), keep fanned pile tiles bare, and span an expanded multi-host default-branch pile full-width.
 
+**LAYOUT-2.331** While a Needs you card has a full-width heading, the application shall keep the summary directly below it and fade the trailing drawing behind the heading controls.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Repository", the application shall present a standard macOS open panel for selecting a directory.

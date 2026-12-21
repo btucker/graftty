@@ -121,6 +121,13 @@ struct MobileAttentionPaneTests {
         #expect(bounds.height >= 65)
     }
 
+    @Test("Removal controls share the card height with the drawing", arguments: [true, false])
+    func mergedAttentionCardStaysCompact(sidebar: Bool) throws {
+        let bounds = try drawingBounds(attention: true, sidebar: sidebar, merged: true)
+        #expect(bounds.width >= 90)
+        #expect(bounds.maxX <= 316)
+    }
+
     @Test("@spec IOS-13.39: While a mobile worktree appears in Recent, the application shall show its drawing at full opacity to the left of its name, sized to 42 by 28 points in the iPad sidebar and 46 by 31 points in the phone list.", arguments: [true, false])
     func recentArtworkIsCompactAndOpaque(sidebar: Bool) throws {
         let bounds = try drawingBounds(attention: false, sidebar: sidebar)
@@ -137,7 +144,7 @@ struct MobileAttentionPaneTests {
     }
 
     // A saturated marker distinguishes the drawing from its translucent wash.
-    private func drawingBounds(attention: Bool, sidebar: Bool, width: CGFloat = 320) throws -> CGRect {
+    private func drawingBounds(attention: Bool, sidebar: Bool, width: CGFloat = 320, merged: Bool = false) throws -> CGRect {
         let marker = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 64)).pngData { ctx in
             UIColor.magenta.setFill()
             ctx.fill(CGRect(x: 0, y: 0, width: 96, height: 64))
@@ -146,14 +153,16 @@ struct MobileAttentionPaneTests {
             unseenAgentStop: attention ? worktree().sidebar?.unseenAgentStop : nil)
         metadata.drawingRevision = "magenta"
         let row = WorktreePanes(path: "/demo", displayName: "demo", repoDisplayName: "App",
-            displayBranch: "demo", state: .running, isMainCheckout: false, prBadge: nil, stats: nil,
+            displayBranch: "demo", state: .running, isMainCheckout: false,
+            prBadge: merged ? waitingRow(failed: false, merged: true).prBadge : nil, stats: nil,
             attentionText: nil, layout: nil, sidebar: metadata)
         let renderer = ImageRenderer(content: WorktreeBlock(worktree: row, projectIconData: marker,
             theme: nil, isActive: false, isOpening: false, isSidebar: sidebar,
-            context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {})
-            .frame(width: width).background(.black).environment(\.colorScheme, .dark))
+            context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {}, onRemove: {})
+            .frame(width: width).background(.black).environment(\.colorScheme, .dark).dynamicTypeSize(.large))
         renderer.scale = 1
         let image = try #require(renderer.cgImage)
+        if merged { #expect(image.height <= 100) }
         let pixels = try #require(CGContext(data: nil, width: image.width, height: image.height,
             bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
