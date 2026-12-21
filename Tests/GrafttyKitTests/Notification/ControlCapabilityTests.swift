@@ -17,9 +17,13 @@ struct ControlCapabilityTests {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
         platform.controlCapabilities = [.worktreeBase]
         for capability in ControlCapability.allCases {
+            guard let legacyProbe = capability.legacyProbe else {
+                #expect([ControlCapability.worktreeList, .attentionControl].contains(capability))
+                continue
+            }
             let expected: ResponseMessage = capability == .worktreeBase
                 ? .ok : .error("operation is unavailable on this host")
-            #expect(await ControlRequestCore.handleRequest(capability.legacyProbe, platform: platform) == expected)
+            #expect(await ControlRequestCore.handleRequest(legacyProbe, platform: platform) == expected)
         }
         #expect(platform.platformRequests.isEmpty)
     }

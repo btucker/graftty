@@ -192,6 +192,23 @@ public enum ControlRequestCore {
                 return .error("unknown or expired worktree removal operation")
             }
             return .worktreeRemove(status)
+        case let .listWorktrees(project, remote, localOnly, includeGit):
+            return await listWorktrees(project: project, remote: remote, localOnly: localOnly, includeGit: includeGit, platform: platform)
+        case let .showWorktreeContext(target, remote):
+            return await showWorktreeContext(target: target, remote: remote, platform: platform)
+        case let .listAttention(worktree, project, remote, localOnly):
+            return await listAttention(worktree: worktree, project: project, remote: remote, localOnly: localOnly, platform: platform)
+        case let .answerAttention(target, remote, paneID, occurrence, text, option, callerWorktree, callerAgentID):
+            return await answerAttention(
+                target: target, remote: remote, paneID: paneID, occurrence: occurrence,
+                text: text, option: option, callerWorktree: callerWorktree, callerAgentID: callerAgentID,
+                platform: platform
+            )
+        case let .dismissAttention(target, remote, paneID, occurrence, allNotices):
+            return await dismissAttention(
+                target: target, remote: remote, paneID: paneID, occurrence: occurrence,
+                allNotices: allNotices, platform: platform
+            )
         case .addProject, .listPanes, .addPane, .closePane, .showPane, .sendPane,
              .previewFiles, .previewImage, .offerResource, .setWorktreePinned,
              .remoteWorktree, .renameWorktree, .renameRemoteMac, .reconnectRemoteMac, .reconnectRemoteClient,
@@ -722,5 +739,460 @@ public enum ControlRequestCore {
                 )
             }) ?? []
         }
+    }
+
+    // MARK: - Cross-worktree reads & Attention control
+
+    private static let remoteUnavailableMessage = "Remote host operations are unavailable on this host."
+
+    private static func listWorktrees(
+        project: String?,
+        remote: String?,
+        localOnly: Bool,
+        includeGit: Bool,
+        platform: any ControlPlatform
+    ) async -> ResponseMessage {
+        if localOnly, (remote != nil || project?.hasPrefix(WorktreeReference.remotePrefix) == true) {
+            return .error("--local-only cannot be combined with a remote target.")
+        }
+        if let remote {
+            guard let remotePlatform = platform.remoteWorktreeReadPlatform else {
+                return .error(remoteUnavailableMessage)
+            }
+            switch await remotePlatform.remoteWorktreeList(
+                matchingLocalRepos: [],
+                projectSelector: project,
+                remote: remote,
+                includeGit: includeGit
+            ) {
+            case .success(let result): return .worktreeList(result)
+            case .failure(let error): return .error(error.description)
+            }
+        }
+        let localIdentity = platform.localHostIdentity
+        let localHost = WorktreeListHostStatus(id: localIdentity.id, label: localIdentity.label, isLocal: true, status: .connected)
+        let matchedRepos: [RepoEntry]
+        switch WorktreeSummaryBuilder.resolveLocalRepos(project: project, in: platform.state.repos) {
+        case .success(let repos):
+            matchedRepos = repos
+        case .failure(let error):
+            // When querying across paired hosts, a project selector may match only a remote host.
+            if !localOnly, let remotePlatform = platform.remoteWorktreeReadPlatform {
+                switch await remotePlatform.remoteWorktreeList(
+                    matchingLocalRepos: [],
+                    projectSelector: project,
+                    remote: nil,
+                    includeGit: includeGit
+                ) {
+                case .success(let remoteResult) where !remoteResult.worktrees.isEmpty:
+                    return .worktreeList(WorktreeListResult(hosts: [localHost] + remoteResult.hosts, worktrees: remoteResult.worktrees))
+                case .failure(let remoteError):
+                    return .error(remoteError.description)
+                default:
+                    break
+                }
+            }
+            return .error(error.description)
+        }
+
+        let presence = platform.teamPresence
+        let readPresence = presenceRecordsReader
+        let presenceRecords = await OffMainIO.run { (try? readPresence(presence)) ?? [] }
+        let policy = platform.hookDeliveryPolicy(presence: presenceRecords)
+
+        // Compute bounded `--git` summaries off the main actor in parallel when requested.
+        var gitByPath: [String: WorktreeGitStatus] = [:]
+        if includeGit {
+            let repoHints: [(repoPath: String, hint: String?, worktreePaths: [String])] = matchedRepos.map { repo in
+                let defaultBranch = platform.instructionsDefaultBranch(repoPath: repo.path, hint: repo.defaultBranchHint)
+                let paths = repo.worktrees.filter { $0.state.hasOnDiskWorktree }.map(\.path)
+                return (repo.path, defaultBranch, paths)
+            }
+            let defaultRefByRepo: [String: String] = await withTaskGroup(of: (String, String?).self) { group in
+                for item in repoHints where !item.worktreePaths.isEmpty {
+                    group.addTask {
+                        let ref = await GitOriginDefaultBranch.resolveQualifiedRef(
+                            repoPath: item.repoPath,
+                            defaultBranchHint: item.hint
+                        )?.fullRef
+                        return (item.repoPath, ref)
+                    }
+                }
+                var resolved: [String: String] = [:]
+                for await (repoPath, ref) in group {
+                    if let ref { resolved[repoPath] = ref }
+                }
+                return resolved
+            }
+            let targets: [(path: String, defaultRef: String?)] = repoHints.flatMap { item in
+                let ref = defaultRefByRepo[item.repoPath]
+                return item.worktreePaths.map { ($0, ref) }
+            }
+            gitByPath = await withTaskGroup(of: (String, WorktreeGitStatus?).self) { group in
+                for target in targets {
+                    group.addTask {
+                        (target.path, await WorktreeGitStatus.capture(at: target.path, defaultRef: target.defaultRef))
+                    }
+                }
+                var collected: [String: WorktreeGitStatus] = [:]
+                for await (path, status) in group {
+                    if let status { collected[path] = status }
+                }
+                return collected
+            }
+        }
+
+        var items: [WorktreeListItem] = []
+        for repo in matchedRepos {
+            for worktree in SidebarHostNavigation.displayedWorktrees(in: repo) {
+                items.append(WorktreeSummaryBuilder.listItem(
+                    for: worktree,
+                    in: repo,
+                    hostID: localIdentity.id,
+                    hostLabel: localIdentity.label,
+                    isLocal: true,
+                    prInfo: platform.prInfo(forWorktreePath: worktree.path),
+                    presenceRecords: presenceRecords,
+                    isReachable: policy.agentReachability,
+                    gitStatus: gitByPath[worktree.path]
+                ))
+            }
+        }
+
+        var hosts = [localHost]
+        if !localOnly, let remotePlatform = platform.remoteWorktreeReadPlatform {
+            switch await remotePlatform.remoteWorktreeList(
+                matchingLocalRepos: matchedRepos,
+                projectSelector: project,
+                remote: nil,
+                includeGit: includeGit
+            ) {
+            case .success(let remoteResult):
+                hosts += remoteResult.hosts
+                items += remoteResult.worktrees
+            case .failure(let error):
+                return .error(error.description)
+            }
+        }
+        return .worktreeList(WorktreeListResult(hosts: hosts, worktrees: items))
+    }
+
+    private static func showWorktreeContext(
+        target: String,
+        remote: String?,
+        platform: any ControlPlatform
+    ) async -> ResponseMessage {
+        if remote != nil || target.hasPrefix(WorktreeReference.remotePrefix) {
+            guard let remotePlatform = platform.remoteWorktreeReadPlatform else {
+                return .error(remoteUnavailableMessage)
+            }
+            return await remotePlatform.showRemoteWorktreeContext(target: target, remote: remote)
+        }
+        switch WorktreeSummaryBuilder.resolveLocalWorktree(target: target, in: platform.state.repos) {
+        case .found(let repo, let worktree):
+            let localIdentity = platform.localHostIdentity
+            return .worktreeContext(WorktreeSummaryBuilder.contextResult(
+                for: worktree,
+                in: repo,
+                hostID: localIdentity.id,
+                hostLabel: localIdentity.label,
+                isLocal: true
+            ))
+        case .notFound(let message):
+            return .error(message)
+        case .ambiguous(let message, _):
+            return .error(message)
+        }
+    }
+
+    private static func listAttention(
+        worktree targetWorktree: String?,
+        project: String?,
+        remote: String?,
+        localOnly: Bool,
+        platform: any ControlPlatform
+    ) async -> ResponseMessage {
+        let targetsRemote = remote != nil
+            || (targetWorktree?.hasPrefix(WorktreeReference.remotePrefix) == true)
+            || (project?.hasPrefix(WorktreeReference.remotePrefix) == true)
+        if targetsRemote {
+            if localOnly {
+                return .error("--local-only cannot be combined with a remote target.")
+            }
+            guard let remotePlatform = platform.remoteWorktreeReadPlatform else {
+                return .error(remoteUnavailableMessage)
+            }
+            switch await remotePlatform.remoteAttentionItems(
+                worktree: targetWorktree,
+                matchingLocalRepos: [],
+                projectSelector: project,
+                remote: remote
+            ) {
+            case .success(let items): return .attentionList(sortAttentionItems(items))
+            case .failure(let error): return .error(error.description)
+            }
+        }
+
+        let localIdentity = platform.localHostIdentity
+        var items: [AttentionListItem] = []
+        if let targetWorktree {
+            switch WorktreeSummaryBuilder.resolveLocalWorktree(target: targetWorktree, in: platform.state.repos) {
+            case .found(let repo, let worktree):
+                let summary = WorktreeSummaryBuilder.attentionSummary(for: worktree)
+                items += WorktreeSummaryBuilder.attentionItems(
+                    from: summary,
+                    worktreePath: worktree.path,
+                    worktreeName: worktree.customName ?? WorktreeNameSanitizer.sanitize(worktree.branch),
+                    projectName: repo.displayName,
+                    hostID: localIdentity.id,
+                    hostLabel: localIdentity.label,
+                    isLocal: true
+                )
+            case .notFound(let message):
+                return .error(message)
+            case .ambiguous(let message, _):
+                return .error(message)
+            }
+            return .attentionList(sortAttentionItems(items))
+        }
+
+        let matchedRepos: [RepoEntry]
+        switch WorktreeSummaryBuilder.resolveLocalRepos(project: project, in: platform.state.repos) {
+        case .success(let repos):
+            matchedRepos = repos
+        case .failure(let error):
+            // A project selector may match only a paired remote host.
+            if !localOnly, let remotePlatform = platform.remoteWorktreeReadPlatform {
+                switch await remotePlatform.remoteWorktreeList(
+                    matchingLocalRepos: [],
+                    projectSelector: project,
+                    remote: nil,
+                    includeGit: false
+                ) {
+                case .success(let remoteResult) where !remoteResult.worktrees.isEmpty:
+                    switch await remotePlatform.remoteAttentionItems(
+                        worktree: nil,
+                        matchingLocalRepos: [],
+                        projectSelector: project,
+                        remote: nil
+                    ) {
+                    case .success(let remoteItems):
+                        return .attentionList(sortAttentionItems(remoteItems))
+                    case .failure(let remoteError):
+                        return .error(remoteError.description)
+                    }
+                case .failure(let remoteError):
+                    return .error(remoteError.description)
+                default:
+                    break
+                }
+            }
+            return .error(error.description)
+        }
+        for repo in matchedRepos {
+            for worktree in SidebarHostNavigation.displayedWorktrees(in: repo) {
+                let summary = WorktreeSummaryBuilder.attentionSummary(for: worktree)
+                items += WorktreeSummaryBuilder.attentionItems(
+                    from: summary,
+                    worktreePath: worktree.path,
+                    worktreeName: worktree.customName ?? WorktreeNameSanitizer.sanitize(worktree.branch),
+                    projectName: repo.displayName,
+                    hostID: localIdentity.id,
+                    hostLabel: localIdentity.label,
+                    isLocal: true
+                )
+            }
+        }
+        if !localOnly, let remotePlatform = platform.remoteWorktreeReadPlatform {
+            switch await remotePlatform.remoteAttentionItems(
+                worktree: nil,
+                matchingLocalRepos: matchedRepos,
+                projectSelector: project,
+                remote: nil
+            ) {
+            case .success(let remoteItems):
+                items += remoteItems
+            case .failure(let error):
+                return .error(error.description)
+            }
+        }
+        return .attentionList(sortAttentionItems(items))
+    }
+
+    private static func sortAttentionItems(_ items: [AttentionListItem]) -> [AttentionListItem] {
+        func priority(_ kind: AttentionListItem.Kind) -> Int {
+            switch kind {
+            case .ask: 0
+            case .notice: 1
+            case .userNotify: 2
+            }
+        }
+        return items.sorted { lhs, rhs in
+            let lp = priority(lhs.kind), rp = priority(rhs.kind)
+            if lp != rp { return lp < rp }
+            let lt = lhs.createdAt ?? .distantPast, rt = rhs.createdAt ?? .distantPast
+            if lt != rt { return lt > rt }
+            return lhs.worktreePath < rhs.worktreePath
+        }
+    }
+
+    private static func answerAttention(
+        target: String,
+        remote: String?,
+        paneID: String?,
+        occurrence: String,
+        text: String,
+        option: String?,
+        callerWorktree: String?,
+        callerAgentID: String?,
+        platform: any ControlPlatform
+    ) async -> ResponseMessage {
+        let trimmedOccurrence = occurrence.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedOccurrence.isEmpty else {
+            return .error("An occurrence ID is required. Run `graftty attention list` first.")
+        }
+        let sender = AttentionAnswerDelivery.cliSender(callerWorktree: callerWorktree, callerAgentID: callerAgentID)
+        if remote != nil || target.hasPrefix(WorktreeReference.remotePrefix) {
+            guard let remotePlatform = platform.remoteWorktreeReadPlatform else {
+                return .error(remoteUnavailableMessage)
+            }
+            return await remotePlatform.answerRemoteAttention(
+                target: target, remote: remote, paneID: paneID, occurrence: trimmedOccurrence,
+                text: text, option: option, sender: sender
+            )
+        }
+        let worktree: WorktreeEntry
+        switch WorktreeSummaryBuilder.resolveLocalWorktree(target: target, in: platform.state.repos) {
+        case .found(_, let resolved): worktree = resolved
+        case .notFound(let message): return .error(message)
+        case .ambiguous(let message, _): return .error(message)
+        }
+        guard let stop = worktree.unseenAgentStop, stop.question != nil,
+              AttentionOccurrenceToken.id(for: stop.occurrence) == trimmedOccurrence else {
+            return .error("This request has changed or already cleared.")
+        }
+        let effectiveText: String
+        if let option {
+            guard let liveOptions = stop.recap?.options, !liveOptions.isEmpty else {
+                return .error("This ask does not offer predefined options; use --text or --stdin.")
+            }
+            guard let matched = liveOptions.first(where: { $0.label == option }) else {
+                let choices = liveOptions.map { "'\($0.label)'" }.joined(separator: ", ")
+                return .error("Option '\(option)' does not match any live option on this ask. Available options: \(choices).")
+            }
+            effectiveText = matched.label
+        } else {
+            effectiveText = text
+        }
+        let resolvedPaneID: String
+        if let paneID, !paneID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            resolvedPaneID = paneID
+        } else if let askerSlotID = stop.paneSlotID,
+                  let session = worktree.paneSessions.first(where: { $0.key.id.uuidString == askerSlotID })?.value {
+            resolvedPaneID = ZmxLauncher.sessionName(for: session)
+        } else {
+            return .error("This agent isn't in a Graftty pane. Answer in its terminal.")
+        }
+        switch await AttentionAnswerDelivery.deliver(
+            worktreeID: worktree.path,
+            paneID: resolvedPaneID,
+            occurrence: stop.occurrence,
+            text: effectiveText,
+            sender: sender,
+            platform: platform
+        ) {
+        case .ok: return .ok
+        case .error(_, let message, _, _): return .error(message)
+        default: return .error("Could not deliver answer to the asking agent.")
+        }
+    }
+
+    private static func dismissAttention(
+        target: String,
+        remote: String?,
+        paneID: String?,
+        occurrence: String?,
+        allNotices: Bool,
+        platform: any ControlPlatform
+    ) async -> ResponseMessage {
+        let trimmedOccurrence = occurrence?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (trimmedOccurrence != nil && !(trimmedOccurrence?.isEmpty ?? true)) != allNotices else {
+            return .error("Specify either --occurrence <id> or --all-notices.")
+        }
+        if remote != nil || target.hasPrefix(WorktreeReference.remotePrefix) {
+            guard let remotePlatform = platform.remoteWorktreeReadPlatform else {
+                return .error(remoteUnavailableMessage)
+            }
+            return await remotePlatform.dismissRemoteAttention(
+                target: target, remote: remote, paneID: paneID,
+                occurrence: trimmedOccurrence, allNotices: allNotices
+            )
+        }
+        let worktree: WorktreeEntry
+        switch WorktreeSummaryBuilder.resolveLocalWorktree(target: target, in: platform.state.repos) {
+        case .found(_, let resolved): worktree = resolved
+        case .notFound(let message): return .error(message)
+        case .ambiguous(let message, _): return .error(message)
+        }
+        if allNotices {
+            let notices = worktree.unreadAgentNotices
+            guard !notices.isEmpty else { return .ok }
+            var changed = false
+            for notice in notices {
+                if SidebarHostNavigation.acknowledge(in: &platform.state, worktreeID: worktree.path, paneID: nil, occurrence: notice.occurrence) {
+                    changed = true
+                }
+            }
+            if changed {
+                do { try platform.stateDidChange() } catch { return .error(String(describing: error)) }
+            }
+            return .ok
+        }
+        guard let token = trimmedOccurrence else {
+            return .error("Specify either --occurrence <id> or --all-notices.")
+        }
+        func paneMatches(_ stop: SidebarAgentStop) -> Bool {
+            guard let paneID else { return true }
+            guard let slotID = stop.paneSlotID,
+                  let session = worktree.paneSessions.first(where: { $0.key.id.uuidString == slotID })?.value else {
+                return false
+            }
+            return ZmxLauncher.sessionName(for: session) == paneID
+        }
+        // Asks, notices, and worktree-level userNotify are acknowledged with
+        // `paneID: nil` (`SidebarHostNavigation.acknowledge`); non-nil `paneID`
+        // is passed only for pane-scoped `paneAttention`.
+        var matchedOccurrence: SidebarAttentionOccurrence?
+        var ackPaneID: String?
+        if let stop = worktree.unseenAgentStop,
+           AttentionOccurrenceToken.id(for: stop.occurrence) == token,
+           paneMatches(stop) {
+            matchedOccurrence = stop.occurrence
+            ackPaneID = nil
+        } else if let notice = worktree.unreadAgentNotices.first(where: {
+            AttentionOccurrenceToken.id(for: $0.occurrence) == token && paneMatches($0)
+        }) {
+            matchedOccurrence = notice.occurrence
+            ackPaneID = nil
+        } else if paneID == nil, let att = worktree.attention {
+            let occ = SidebarAttentionOccurrence(timestamp: att.timestamp, text: att.text, source: att.source)
+            if AttentionOccurrenceToken.id(for: occ) == token {
+                matchedOccurrence = occ
+                ackPaneID = nil
+            }
+        } else if let paneID, let slot = worktree.paneSlot(forSessionName: paneID),
+                  let att = worktree.paneAttention[slot] {
+            let occ = SidebarAttentionOccurrence(timestamp: att.timestamp, text: att.text, source: att.source)
+            if AttentionOccurrenceToken.id(for: occ) == token {
+                matchedOccurrence = occ
+                ackPaneID = paneID
+            }
+        }
+        guard let matchedOccurrence,
+              SidebarHostNavigation.acknowledge(in: &platform.state, worktreeID: worktree.path, paneID: ackPaneID, occurrence: matchedOccurrence) else {
+            return .error("This request has changed or already cleared.")
+        }
+        do { try platform.stateDidChange() } catch { return .error(String(describing: error)) }
+        return .ok
     }
 }
