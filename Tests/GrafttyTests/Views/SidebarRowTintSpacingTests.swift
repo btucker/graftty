@@ -47,7 +47,7 @@ struct SidebarRowTintSpacingTests {
         }
         let selected = try await render(selected: true)
         let regular = try await render(selected: false)
-        for x in [4, 270] {
+        for x in [26, 270] {
             let active = try #require(selected.colorAt(x: x, y: 12)?.usingColorSpace(.sRGB))
             let idle = try #require(regular.colorAt(x: x, y: 12)?.usingColorSpace(.sRGB))
             #expect(active.redComponent > idle.redComponent + 0.04)

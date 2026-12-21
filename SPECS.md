@@ -570,7 +570,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.324** While the user drags a worktree across the pinned tile shelf or into the temporary worktree list on Mac or mobile, the application shall open a live placeholder slot at the pointer's insertion position, lift a dragged pinned tile out of its original slot while keeping default-branch checkouts first, and land the worktree in that slot on drop.
 
-**LAYOUT-2.325** While a local or remote worktree appears in Needs you on Mac, the application shall align its artwork, heading and summary with Recent.
+**LAYOUT-2.325** While a local or remote worktree appears in Needs you on Mac, the application shall display its heading and summary on the leading side of an icon-tinted Liquid Glass card with large trailing artwork.
 
 **LAYOUT-2.326** When the user clicks Clear attention on a Mac worktree card, the application shall dismiss the current request without selecting the worktree or opening the requesting pane.
 
@@ -3334,7 +3334,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.37** When the user triggers worktree deletion or stale entry removal from a mobile row's trailing swipe action, the application shall keep the confirmation popover presented until the user confirms or cancels it.
 
-**IOS-13.38** While a mobile worktree needs attention, the application shall align its leading artwork with the artwork in Recent.
+**IOS-13.38** While a mobile worktree needs attention, the application shall place large artwork at the trailing edge of an icon-tinted Liquid Glass card and keep the name and summary on the leading side.
 
 **IOS-13.39** While a mobile worktree appears in Recent, the application shall show its drawing at full opacity to the left of its name, sized to 42 by 28 points in the iPad sidebar and 46 by 31 points in the phone list.
 

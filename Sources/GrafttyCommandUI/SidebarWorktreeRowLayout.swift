@@ -1,7 +1,11 @@
 import GrafttyProtocol
 import SwiftUI
 
-/// Reserve one artwork column for every worktree state, including deletion records.
+extension EnvironmentValues {
+    @Entry var worktreeIdentitySize = SidebarWorktreeListStyle.artworkSize(isSidebar: true)
+}
+
+/// Reserve one leading artwork column for compact rows, including deletion records.
 public struct SidebarWorktreeRowLayout<Identity: View, Content: View>: View {
     /// @spec LAYOUT-2.230
     /// While a Mac worktree appears in Recent, the application shall give its identity a 42 by 28 point slot that a wide drawing fills, start the row's text after that slot, and keep emoji and project icons at most 32 points.
@@ -85,6 +89,7 @@ private struct WorkingLineLayout: Layout {
 /// @spec LAYOUT-2.211
 /// While the Mac sidebar shows a Recent worktree on a connected host, the application shall display its artwork at full opacity.
 public struct SidebarWorktreeRowIdentity: View {
+    @Environment(\.worktreeIdentitySize) private var size
     public let identity: WorktreeIconIdentity
     public let project: SidebarProject
     public var imageData: Data?
@@ -97,8 +102,7 @@ public struct SidebarWorktreeRowIdentity: View {
 
     public var body: some View {
         WorktreeIdentityView(identity: identity, project: project, imageData: imageData,
-                             size: SidebarWorktreeRowLayout<EmptyView, EmptyView>.identityHeight,
-                             maxWidth: SidebarWorktreeRowLayout<EmptyView, EmptyView>.identityWidth)
+                             size: size.height, maxWidth: size.width)
     }
 }
 

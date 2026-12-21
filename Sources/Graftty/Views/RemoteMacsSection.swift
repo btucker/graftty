@@ -621,7 +621,7 @@ struct RemoteMacsSection: View {
             ActiveWorktreeDrag.Info(projectID: $0, rowID: singleRow?.rowID ?? MergedWorktreeList.identity(worktree), isPinned: isPinnedRow)
         }
         let block = MacWorktreeRowLayout(blocker: worktree.sidebar?.queue?.blocker, needsAttention: onCard,
-            isWorking: status.isWorking,
+            isWorking: status.isWorking, wash: onCard ? identityView.wash : nil, canRemove: row.canRemove,
             menu: { _ in remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac) },
             theme: theme, isActive: isActive,
             onClearAttention: { dismissRequest(context, worktree: worktree, remoteMac: remoteMac) }) {
