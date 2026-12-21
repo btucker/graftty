@@ -88,6 +88,13 @@ struct AddWorktreeFixture: View {
                     done(Data("sample".utf8), nil)
                     return nil
                 }
+                if arguments.contains("--file-thumbnail") {
+                    let thumbnail = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { _ in }
+                    file.registerDataRepresentation(for: .png, visibility: .all) { done in
+                        done(thumbnail, nil)
+                        return nil
+                    }
+                }
                 file.suggestedName = "Sketch.pdf"
                 let items: [NSItemProvider]
                 if arguments.contains("--file-only") || arguments.contains("--file-sidecar") {

@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import GrafttyCommandUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -104,9 +105,13 @@ struct WorktreePromptEditor: UIViewRepresentable {
 
         override func paste(_ sender: Any?) {
             guard isEditable else { return }
-            let providers = UIPasteboard.general.itemProviders
+            let board = UIPasteboard.general
+            let providers = board.itemProviders
             if providers.contains(where: Self.isAttachment) {
                 paste(itemProviders: providers)
+            } else if board.hasImages, let images = board.images, !images.isEmpty {
+                // Some clipboard images are only available through UIImage.
+                paste(itemProviders: providers + images.map { NSItemProvider(object: $0) })
             } else {
                 super.paste(sender)
             }
@@ -115,7 +120,9 @@ struct WorktreePromptEditor: UIViewRepresentable {
         private static func isAttachment(_ item: NSItemProvider) -> Bool {
             item.hasItemConformingToTypeIdentifier(UTType.image.identifier)
                 || item.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
-                || (!item.canLoadObject(ofClass: NSString.self) && !item.canLoadObject(ofClass: NSURL.self))
+                || item.composerDocumentType != nil
+                || (!item.hasItemConformingToTypeIdentifier(UTType.text.identifier)
+                    && !item.canLoadObject(ofClass: NSString.self) && !item.canLoadObject(ofClass: NSURL.self))
         }
 
         override func paste(itemProviders: [NSItemProvider]) {

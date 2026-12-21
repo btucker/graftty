@@ -203,6 +203,33 @@ final class AddWorktreeInteractionTests: XCTestCase {
         expectReceipt("Desk Mac | /desk/fieldnotes | paste-test | paste-test | new | none | default | Compare\nthese screenshots | square | wide | Sketch.pdf sample", in: app)
     }
 
+    func testCommandVPastesMixedPrompt() {
+        let app = launch("--prompt-paste")
+        enterName("keyboard", in: app)
+        let prompt = app.textViews["What do you want to do?"]
+        if !prompt.isHittable { app.swipeDown() }
+        prompt.tap()
+        prompt.typeKey("v", modifierFlags: .command)
+        XCTAssertTrue(app.buttons["Remove image 2"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Remove Sketch.pdf"].exists)
+        XCTAssertEqual(prompt.value as? String, "Compare\nthese")
+        create(in: app)
+        expectReceipt("Desk Mac | /desk/fieldnotes | keyboard | keyboard | new | none | default | Compare\nthese | square | wide | Sketch.pdf sample", in: app)
+    }
+
+    func testCommandVPastesDocumentInsteadOfItsThumbnail() {
+        let app = launch("--prompt-paste", "--file-only", "--file-thumbnail")
+        enterName("thumbnail", in: app)
+        let prompt = app.textViews["What do you want to do?"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        prompt.tap()
+        prompt.typeKey("v", modifierFlags: .command)
+        XCTAssertTrue(app.buttons["Remove Sketch.pdf"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["Remove image 1"].exists)
+        create(in: app)
+        expectReceipt("Desk Mac | /desk/fieldnotes | thumbnail | thumbnail | new | none | default | none | Sketch.pdf sample", in: app)
+    }
+
     func testFileOnlyPasteCanBeRemoved() {
         let app = launch("--prompt-paste", "--file-only")
         let prompt = pasteIntoPrompt(in: app)

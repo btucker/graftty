@@ -39,7 +39,7 @@ struct AddWorktreeSheet: View {
     @State private var optionsExpanded: Bool
 
     @FocusState private var worktreeFieldFocused: Bool
-    @FocusState private var taskFieldFocused: Bool
+    @State private var taskFieldFocused = false
 
     init(
         repoDisplayName: String,
@@ -114,13 +114,11 @@ struct AddWorktreeSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 WorktreePromptImages(
                     images: $controller.agent.promptImages,
+                    files: $controller.agent.promptFiles,
                     preparation: $promptPreparation,
                     editorDisabled: isSubmitting || isLoadingHost || !controller.agent.launchAgent
                 ) {
-                    TextEditor(text: $controller.agent.taskDescription)
-                        .focused($taskFieldFocused)
-                        .font(.body)
-                        .scrollContentBackground(.hidden)
+                    WorktreePromptTextView(text: $controller.agent.taskDescription, focus: $taskFieldFocused)
                         .frame(height: 96)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 2)
@@ -135,7 +133,6 @@ struct AddWorktreeSheet: View {
                                     .accessibilityHidden(true)
                             }
                         }
-                        .accessibilityLabel("What do you want to do?")
                 } trailing: {
                     WorktreeAgentPicker(agent: $controller.agent)
                         .disabled(isSubmitting || isLoadingHost)
