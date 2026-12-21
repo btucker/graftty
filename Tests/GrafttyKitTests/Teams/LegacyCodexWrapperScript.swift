@@ -6,7 +6,7 @@ import Foundation
 /// `Teams/Resources/codex-wrapper.sh`, with deliberate #533 corrections for
 /// path quoting, the durable-home default, and missing lockf fallback,
 /// plus the AGENT-6.59 inline TUI flag, the TEAM-10.26 launch refresh,
-/// the TEAM-10.27 startup wait, and TEAM-10.28 launch trust.
+/// the TEAM-10.27 startup wait, TEAM-10.28 launch trust, and AGENT-6.319 keyboard input.
 /// `CodexWrapperTemplateTests` proves the template matches those reviewed
 /// bytes; delete this file and those tests once the template has shipped.
 enum LegacyCodexWrapperScript {
@@ -451,6 +451,9 @@ enum LegacyCodexWrapperScript {
           if ! _graftty_codex_requests_inline "$@"; then
             set -- --no-alt-screen "$@"
           fi
+          # Keyboard events can arrive together over a remote connection. Keep Return
+          # distinct from bracketed pastes and let explicit CLI settings override this.
+          set -- --config=disable_paste_burst=true "$@"
           \(tuiCommand)
           _graftty_codex_tui_status=$?
           if [ "$_graftty_codex_tui_status" -ne 0 ]; then

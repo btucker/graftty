@@ -1796,6 +1796,25 @@ struct SessionClientTests {
         #expect(!binaryFrames(ws).contains(Data("\u{1B}[201~".utf8)))
     }
 
+    @Test("@spec IOS-6.51: When committed keyboard text contains a carriage return within a larger edit, the application shall send the entire edit as one bracketed paste so that no partial line submits.",
+          arguments: ["first\rsecond", "first\r\nsecond", "\r\n"])
+    func embeddedReturnStaysInsideKeyboardEdit(_ text: String) async throws {
+        let ws = FakeWS()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        client.start()
+        defer { client.stop() }
+        try await confirmOwner(client, ws: ws)
+        let before = binaryFrames(ws).count
+        client.sendSoftwareKeyboardText(text)
+        client.sendSoftwareKeyboardText("\r")
+        try await waitUntil("keyboard edit and separate Return") {
+            binaryFrames(ws).count >= before + 2
+        }
+        #expect(Array(binaryFrames(ws).dropFirst(before)) == [
+            Data("\u{1B}[200~\(text)\u{1B}[201~".utf8), Data([0x0D])
+        ])
+    }
+
     @Test
     func softwareKeyboardNewlineSubmitsAsCR() async throws {
         let ws = FakeWS()

@@ -421,6 +421,9 @@ _graftty_codex_runtime_home={{CODEX_HOME}}
   if ! _graftty_codex_requests_inline "$@"; then
     set -- --no-alt-screen "$@"
   fi
+  # Keyboard events can arrive together over a remote connection. Keep Return
+  # distinct from bracketed pastes and let explicit CLI settings override this.
+  set -- --config=disable_paste_burst=true "$@"
   {{TUI_COMMAND}}
   _graftty_codex_tui_status=$?
   if [ "$_graftty_codex_tui_status" -ne 0 ]; then

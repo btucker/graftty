@@ -597,7 +597,7 @@ struct ControlRequestCoreTests {
             Issue.record("expected sendPane")
             return
         }
-        #expect(sent == "<graftty-peer-message agent=\"/repo/main#codex-main\" graftty-history-encoding=\"xml-v1\">Ship</graftty-peer-message>")
+        #expect(sent == "\u{1B}[200~<graftty-peer-message agent=\"/repo/main#codex-main\" graftty-history-encoding=\"xml-v1\">Ship</graftty-peer-message>\u{1B}[201~")
 
         // Dismiss all notices leaves the pending ask intact and persists state.
         #expect(await ControlRequestCore.handleRequest(

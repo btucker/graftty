@@ -3048,6 +3048,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-6.50** When a mobile terminal hardware key invokes a one-shot app shortcut, the application shall deliver the shortcut once and leave hardware repeat stopped.
 
+**IOS-6.51** When committed keyboard text contains a carriage return within a larger edit, the application shall send the entire edit as one bracketed paste so that no partial line submits.
+
 ### IOS-7.x — Lifecycle
 
 **IOS-7.1** When the application enters the background, it shall close every active authenticated terminal channel and invalidate each paired host connection while preserving each mounted `InMemoryTerminalSession` and Ghostty surface. The zmx daemon remains alive per `ZMX-4.4`, so reconnect picks up the same session without freeing a renderer that QuartzCore may still reference.
@@ -6074,6 +6076,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.57** When a worktree created with an automatic name receives its first valid drawing from the context owner, the application shall adopt an available short task name supplied with that drawing for display only, preserving manual names, the branch and the checkout path.
 
+**AGENT-3.58** When Needs Attention submits an answer or explanation request to a stopped Codex pane through the terminal, the host shall send the text as a bracketed paste followed by one Return.
+
 ### AGENT-4.x
 
 **AGENT-4.1** When `graftty notify` is given `--session <zmx-session>`, the application shall target that pane's attention overlay.
@@ -6787,6 +6791,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.317** When a live Antigravity conversation pauses on a waiting step with a requested permission or user interaction, the application shall raise Needs Attention for that pane and flip its liveness out of busy, and shall clear that attention and restore liveness when the waiting step settles or the conversation leaves the waiting state.
 
 **AGENT-6.318** While an exited agent offers recovery, the header shall distinguish resuming a saved conversation from resending the task, omit unavailable restart actions, and keep New agent and Close accessible in narrow panes.
+
+**AGENT-6.319** When launching the managed Codex TUI, the application shall disable timing-based paste detection by default so Return submits even when keyboard input arrives in a burst.
 
 ## CLI — CLI
 

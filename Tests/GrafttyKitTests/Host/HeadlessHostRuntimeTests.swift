@@ -700,7 +700,7 @@ struct HeadlessHostRuntimeTests {
             text: "Deploy", option: "Deploy", callerWorktree: root.path, callerAgentID: "codex-main"
         )) == .ok)
         #expect(terminals.sent.count == 1)
-        #expect(terminals.sent.last?.text == "<graftty-peer-message agent=\"\(root.path)#codex-main\" graftty-history-encoding=\"xml-v1\">Deploy</graftty-peer-message>\r")
+        #expect(terminals.sent.last?.text == "\u{1B}[200~<graftty-peer-message agent=\"\(root.path)#codex-main\" graftty-history-encoding=\"xml-v1\">Deploy</graftty-peer-message>\u{1B}[201~\r")
 
         // A duplicate answer for the same occurrence is refused by destination-side dedup without typing again.
         #expect(await runtime.handle(.answerAttention(

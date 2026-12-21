@@ -294,7 +294,13 @@ enum AttentionPaneInput {
         guard worktree.paneAttention[slot]?.source != .agentStop else {
             return .error(code: "agent-prompting", message: "This agent is waiting at a prompt. Open it to answer.", forceAllowed: false, shortStatus: nil)
         }
-        let message = NotificationMessage.sendPane(path: worktreeID, index: index + 1, text: text, pressEnter: true)
+        // A running Codex may still classify a fast text + Return as a multiline
+        // paste. Frame only the sanitized answer or fixed prompt so Return is
+        // unambiguously outside the paste, even in a single PTY write.
+        let stop = worktree.unseenAgentStop
+        let isCodex = stop?.paneSlotID == slot.id.uuidString && stop?.agentName == TeamHookRuntime.codex.displayName
+        let input = isCodex ? "\u{1B}[200~\(text)\u{1B}[201~" : text
+        let message = NotificationMessage.sendPane(path: worktreeID, index: index + 1, text: input, pressEnter: true)
         switch await platform.handlePlatformRequest(message) {
         case .ok?: return .ok
         case .error(let message)?:

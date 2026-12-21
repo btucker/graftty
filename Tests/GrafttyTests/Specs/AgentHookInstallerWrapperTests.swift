@@ -686,7 +686,16 @@ struct AgentHookInstallerWrapperTests {
         let run = try runCodexWrapperClassifier(arguments)
         #expect(run.terminationStatus == 0)
         #expect(run.mode == "remote")
-        #expect(run.forwardedArgs == ["--no-alt-screen"] + arguments)
+        #expect(run.forwardedArgs == ["--config=disable_paste_burst=true", "--no-alt-screen"] + arguments)
+    }
+
+    @Test("@spec AGENT-6.319: When launching the managed Codex TUI, the application shall disable timing-based paste detection by default so Return submits even when keyboard input arrives in a burst.")
+    func codexKeyboardReturn() throws {
+        let arguments = ["-c", "disable_paste_burst=false", "--", "prompt"]
+        let run = try runCodexWrapperClassifier(arguments)
+        #expect(run.terminationStatus == 0)
+        #expect(run.mode == "remote")
+        #expect(run.forwardedArgs == ["--config=disable_paste_burst=true", "--no-alt-screen"] + arguments)
     }
 
     @Test(
@@ -703,7 +712,7 @@ struct AgentHookInstallerWrapperTests {
         let run = try runCodexWrapperClassifier(arguments)
         #expect(run.terminationStatus == 0)
         #expect(run.mode == "remote")
-        #expect(run.forwardedArgs == expected)
+        #expect(run.forwardedArgs == ["--config=disable_paste_burst=true"] + expected)
     }
 
     @Test(
@@ -717,7 +726,7 @@ struct AgentHookInstallerWrapperTests {
         let run = try runCodexWrapperClassifier(arguments)
         #expect(run.terminationStatus == 0)
         #expect(run.mode == "remote")
-        #expect(run.forwardedArgs == ["--no-alt-screen"] + arguments)
+        #expect(run.forwardedArgs == ["--config=disable_paste_burst=true", "--no-alt-screen"] + arguments)
     }
 
     @Test("Generated wrapper preserves runtime exit status after cleanup.")
