@@ -29,7 +29,7 @@ public enum GitWorktreeRemove {
         worktreePath: String,
         force: Bool = false
     ) async throws {
-        var args = ["worktree", "remove"]
+        var args = ["-c", "status.showUntrackedFiles=normal", "worktree", "remove"]
         if force { args.append("--force") }
         args += ["--", worktreePath]
         let result = try await GitRunner.captureAll(

@@ -179,13 +179,16 @@ public enum ControlRequestCore {
             }
             return .worktreeCreate(status)
         case .removeWorktree(let worktreePath, let force, let pinned):
-            let removal = platform.worktreeRemoval
-            return CLIWorktreeRemovalRequestHandler.begin(
+            return await CLIWorktreeRemovalRequestHandler.handle(
                 worktreePath: worktreePath, force: force, pinned: pinned,
-                state: { removal.state },
-                worktreeRemovals: removal.worktreeRemovals,
-                wakeWorktree: { removal.wakeWorktree($0) },
-                deleteWorktree: { await removal.removeWorktree($0, force: $1) }
+                dryRun: false, ifMerged: false,
+                platform: platform.worktreeRemoval
+            )
+        case .removeWorktreeGuarded(let worktreePath, let force, let pinned, let dryRun, let ifMerged):
+            return await CLIWorktreeRemovalRequestHandler.handle(
+                worktreePath: worktreePath, force: force, pinned: pinned,
+                dryRun: dryRun, ifMerged: ifMerged,
+                platform: platform.worktreeRemoval
             )
         case .worktreeRemoveStatus(let operationID):
             guard let status = platform.worktreeRemoval.worktreeRemovals.status(operationID: operationID) else {
