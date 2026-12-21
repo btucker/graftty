@@ -203,6 +203,24 @@ final class AddWorktreeInteractionTests: XCTestCase {
         expectReceipt("Desk Mac | /desk/fieldnotes | paste-test | paste-test | new | none | default | Compare\nthese screenshots | square | wide | Sketch.pdf sample", in: app)
     }
 
+    func testDropFilesAndImagesIntoPrompt() {
+        let app = launch("--prompt-drop")
+        enterName("drop", in: app)
+        let prompt = app.textViews["What do you want to do?"]
+        if !prompt.isHittable { app.swipeDown() }
+        prompt.tap()
+        prompt.typeText("Compare")
+        for (source, removal) in [("Drag PDF", "Remove Sketch.pdf"), ("Drag image", "Remove image 1")] {
+            let start = app.staticTexts[source].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let end = prompt.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.7)
+            XCTAssertTrue(app.buttons[removal].waitForExistence(timeout: 5), app.debugDescription)
+        }
+        XCTAssertEqual(prompt.value as? String, "Compare")
+        create(in: app)
+        expectReceipt("Desk Mac | /desk/fieldnotes | drop | drop | new | none | default | Compare | wide | Sketch.pdf sample", in: app)
+    }
+
     func testCommandVPastesMixedPrompt() {
         let app = launch("--prompt-paste")
         enterName("keyboard", in: app)

@@ -185,6 +185,26 @@ struct AddWorktreeFixture: View {
                 if studioMissing {
                     Button("Restore Studio Mac") { studioMissing = false }
                 }
+                if arguments.contains("--prompt-drop") {
+                    HStack {
+                        Text("Drag PDF").padding().contentShape(Rectangle()).onDrag {
+                            let file = NSItemProvider()
+                            file.suggestedName = "Sketch.pdf"
+                            file.registerDataRepresentation(for: .pdf, visibility: .all) { done in
+                                done(Data("sample".utf8), nil)
+                                return nil
+                            }
+                            return file
+                        }
+                        Text("Drag image").padding().contentShape(Rectangle()).onDrag {
+                            let image = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 8)).image { context in
+                                UIColor.systemBlue.setFill()
+                                context.fill(CGRect(x: 0, y: 0, width: 16, height: 8))
+                            }
+                            return NSItemProvider(object: image)
+                        }
+                    }
+                }
                 if let finishFile {
                     Button("Finish file transfer") {
                         finishFile()

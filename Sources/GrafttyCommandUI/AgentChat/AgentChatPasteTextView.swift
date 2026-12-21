@@ -196,14 +196,29 @@ extension AgentChatPasteTextView: NSViewRepresentable {
             super.keyDown(with: event)
         }
 
+        private static let attachmentTypes: [NSPasteboard.PasteboardType] = [.fileURL, .pdf] +
+            NSImage.imageTypes.compactMap { identifier in
+                UTType(identifier)?.conforms(to: .image) == true ? .init(identifier) : nil
+            }
+
         override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
-            super.readablePasteboardTypes + [.fileURL, .URL, .pdf, .png, .tiff, .rtf,
-                .init(UTType.jpeg.identifier), .init(UTType.heic.identifier)]
+            super.readablePasteboardTypes + Self.attachmentTypes + [.URL, .rtf]
         }
 
-        override func readSelection(from pasteboard: NSPasteboard) -> Bool {
+        override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+            super.acceptableDragTypes + Self.attachmentTypes
+        }
+
+        override func updateDragTypeRegistration() {
+            super.updateDragTypeRegistration()
+            if isEditable { registerForDraggedTypes(acceptableDragTypes) }
+        }
+
+        // AppKit negotiates one type for a drop. Read the whole batch so a
+        // Finder selection or a mixed paste keeps every attachment.
+        override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
             guard isEditable else { return false }
-            guard let pasteImages else { return super.readSelection(from: pasteboard) }
+            guard let pasteImages else { return super.readSelection(from: pasteboard, type: type) }
             var strings: [String] = []
             let providers = (pasteboard.pasteboardItems ?? []).compactMap { item -> NSItemProvider? in
                 if let path = item.string(forType: .fileURL), let url = URL(string: path), url.isFileURL,
@@ -230,7 +245,7 @@ extension AgentChatPasteTextView: NSViewRepresentable {
                 return nil
             }
             if providers.isEmpty, pasteboard.availableType(from: [.string]) != nil || strings.isEmpty {
-                return super.readSelection(from: pasteboard)
+                return super.readSelection(from: pasteboard, type: type)
             }
             if !strings.isEmpty { insertText(strings.joined(separator: "\n"), replacementRange: selectedRange()) }
             if !providers.isEmpty { pasteImages(providers) }

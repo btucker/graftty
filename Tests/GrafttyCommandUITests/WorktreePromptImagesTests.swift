@@ -59,12 +59,53 @@ extension WorktreePromptImagesTests {
         window.orderFront(nil)
         host.layoutSubtreeIfNeeded()
         let editor = try #require(window.firstResponder as? AgentChatPasteTextView.Editor)
+        #expect(editor.registeredDraggedTypes.contains(.fileURL))
+        #expect(editor.registeredDraggedTypes.contains(.png))
         editor.setSelectedRange(NSRange(location: 2, length: 11))
         #expect(editor.readSelection(from: board))
         for _ in 0..<100 where draft.preparation.isLoading { try await Task.sleep(for: .milliseconds(20)) }
         #expect(draft.agent.taskDescription == "A Compare\nthese\nhttps://example.org/!")
         #expect(draft.agent.promptImages.count == 1)
         #expect(draft.agent.promptFiles == [.init(name: url.lastPathComponent, data: Data("Notes".utf8))])
+    }
+
+    @Test("@spec GIT-5.54: When the user drags images or files into the Add Worktree prompt on Mac or iPad, the application shall attach their contents to the draft without replacing the prompt text.")
+    func dropFilesAndImagesIntoPrompt() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).txt")
+        try Data("Notes".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let image = NSPasteboardItem()
+        image.setData(Data([1, 2]), forType: .png)
+        #expect(board.writeObjects([url as NSURL, image]))
+        let editor = AgentChatPasteTextView.Editor()
+        editor.isRichText = false
+        editor.string = "Compare these"
+        editor.selectAll(nil)
+        var items: [NSItemProvider] = []
+        editor.pasteImages = { items += $0 }
+        #expect(editor.acceptableDragTypes.contains(.fileURL))
+        #expect(editor.acceptableDragTypes.contains(.png))
+        #expect(editor.readSelection(from: board, type: .fileURL))
+        #expect(editor.string == "Compare these")
+        #expect(items.count == 2)
+        #expect(items.first?.suggestedName == url.lastPathComponent)
+        #expect(items.last?.hasItemConformingToTypeIdentifier(UTType.png.identifier) == true)
+        editor.isEditable = false
+        #expect(!editor.readSelection(from: board, type: .fileURL))
+        #expect(items.count == 2)
+    }
+
+    @Test func namedTextFileKeepsItsRegisteredEncoding() {
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(for: .utf8PlainText, visibility: .all) { done in
+            done(Data("Notes".utf8), nil)
+            return nil
+        }
+        #expect(provider.composerDocumentType == nil)
+        provider.suggestedName = "Notes.txt"
+        #expect(provider.composerDocumentType == .utf8PlainText)
     }
 
     @Test func namedDocumentTakesPriorityOverPDFPreview() {
