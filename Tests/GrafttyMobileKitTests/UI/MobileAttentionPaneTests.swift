@@ -124,7 +124,7 @@ struct MobileAttentionPaneTests {
     @Test("Removal controls share the card height with the drawing", arguments: [true, false])
     func mergedAttentionCardStaysCompact(sidebar: Bool) throws {
         let bounds = try drawingBounds(attention: true, sidebar: sidebar, merged: true)
-        #expect(bounds.width >= 90)
+        #expect((74...82).contains(bounds.width))
         #expect(bounds.maxX <= 316)
     }
 
@@ -332,7 +332,7 @@ struct MobileAttentionPaneTests {
         #expect(height(onRemove: {}) == height(onRemove: nil))
     }
 
-    @Test("@spec IOS-13.28: While a mobile worktree row offers removal, the application shall align the trash icon to the trailing edge of the row.", arguments: [true, false])
+    @Test("@spec IOS-13.28: While a mobile worktree row offers removal, the application shall center the trash icon in the recessed corner on Needs you cards and align it to the trailing edge on other rows.", arguments: [true, false])
     func removeGlyphSitsAtTheTrailingEdge(onCard: Bool) throws {
         let row = WorktreePanes(path: "/repo/done", displayName: "done", repoDisplayName: "graftty",
             displayBranch: "done", state: .running, isMainCheckout: false,
@@ -345,17 +345,25 @@ struct MobileAttentionPaneTests {
             .frame(width: CGFloat(width)).background(Color.white).environment(\.colorScheme, .light))
         renderer.scale = 1
         let image = try #require(renderer.cgImage)
-        // Isolate the 44-point button, inside the row padding.
-        let button = try #require(image.cropping(to: CGRect(x: width - 44 - Int(SidebarWorktreeListStyle.contentInset), y: 0, width: 44, height: image.height)))
+        let inset = onCard ? 0 : Int(SidebarWorktreeListStyle.contentInset)
+        let button = try #require(image.cropping(to: CGRect(x: width - 44 - inset, y: onCard ? 8 : 0,
+                                                            width: 44, height: onCard ? 24 : image.height)))
         let pixels = try #require(CGContext(data: nil, width: button.width, height: button.height, bitsPerComponent: 8,
             bytesPerRow: button.width * 4, space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         pixels.draw(button, in: CGRect(x: 0, y: 0, width: button.width, height: button.height))
         let bytes = try #require(pixels.data).assumingMemoryBound(to: UInt8.self)
-        let rightmostInk = (0..<button.width).last { column in
+        let ink = (0..<button.width).filter { column in
             (0..<button.height).contains { bytes[$0 * pixels.bytesPerRow + column * 4] < 190 }
         }
-        #expect((rightmostInk ?? 0) >= button.width - 4)
+        let last = try #require(ink.last)
+        if onCard {
+            let first = try #require(ink.first)
+            #expect(abs((first + last) / 2 - 22) <= 2)
+            #expect(last - first < 26)
+        } else {
+            #expect(last >= button.width - 4)
+        }
     }
 
     @Test("@spec IOS-13.15: While the Projects screen lists worktrees needing the user for something other than a question, the application shall name each one's project on its own line above the worktree, so a long worktree name can't crowd it out.")

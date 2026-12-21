@@ -51,7 +51,7 @@ struct WorktreeBlock: View {
                         .contentShape(Rectangle())
                         .onTapGesture(perform: selectFromCard)
                 } heading: {
-                    worktreeRow
+                    worktreeRow(onCard: false)
                 } details: {
                     WorktreeQueueStatus(worktree)
                         .contentShape(Rectangle())
@@ -68,7 +68,7 @@ struct WorktreeBlock: View {
                         .onTapGesture(perform: selectFromCard)
                 } content: {
                     eyebrowLabel
-                    worktreeRow
+                    worktreeRow(onCard: false)
                     details(onCard: false)
                 }
                 .background(highlightFill, in: RoundedRectangle(cornerRadius: 11))
@@ -104,7 +104,7 @@ struct WorktreeBlock: View {
         let opening = isOpening || worktree.state.isInFlight
         return SidebarAttentionCard(wash: wash, isSidebar: isSidebar, isActive: isActive,
             foreground: theme?.foreground ?? .primary, background: theme?.sidebarBackground ?? Color(.secondarySystemBackground),
-            fullWidthHeading: removeAction != nil) { size in
+            actions: removeAction.map { removalButton(action: $0, onCard: true).disabled(opening) }) { size in
             if !opening {
                 identity(size: size)
                     .contentShape(Rectangle())
@@ -112,11 +112,16 @@ struct WorktreeBlock: View {
             }
         } heading: {
             eyebrowLabel
-            worktreeRow.overlay(alignment: .trailing) {
-                if opening {
-                    // Keep progress beside the name, independent of the drawing's size.
-                    ProgressView().controlSize(.mini)
-                        .offset(x: removeAction == nil ? 28 : -28)
+            HStack(spacing: 0) {
+                worktreeRow(onCard: true)
+                if opening, removeAction != nil {
+                    ProgressView().controlSize(.mini).padding(.trailing, 8)
+                }
+            }
+            .overlay(alignment: .trailing) {
+                if opening, removeAction == nil {
+                    // Without a recess the trailing artwork slot is empty while opening.
+                    ProgressView().controlSize(.mini).offset(x: 28)
                 }
             }
         } content: {
@@ -182,7 +187,7 @@ struct WorktreeBlock: View {
     }
 
     @ViewBuilder
-    private var worktreeRow: some View {
+    private func worktreeRow(onCard: Bool) -> some View {
         if worktree.state == .creating, worktree.showsCreationProgress {
             Button(action: onSelect) {
                 rowIdentity
@@ -194,21 +199,27 @@ struct WorktreeBlock: View {
         } else {
             HStack(spacing: 0) {
                 MobileWorktreeReportTarget(onOpen: onSelect, onReport: onReport) { rowIdentity }
-                if let removeAction {
-                    // A 44-point target that takes only the heading's height, so the
-                    // row doesn't grow (IOS-13.18); taps above and below still reach it.
-                    Button(action: removeAction) {
-                        removeGlyph
-                            .frame(width: 44, height: 44, alignment: .trailing)
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.borderless)
-                        .padding(.vertical, -10)
+                if !onCard, let removeAction {
+                    removalButton(action: removeAction, onCard: false)
                         .foregroundStyle(theme?.sidebarSecondaryText ?? .secondary)
-                        .accessibilityLabel("Remove worktree \(worktree.displayName)")
                 }
             }
             .disabled(isOpening)
         }
+    }
+
+    private func removalButton(action: @escaping () -> Void, onCard: Bool) -> some View {
+        // Keep a 44-point tap target while fitting the existing heading (IOS-13.18).
+        Button(action: action) {
+            removeGlyph
+                .frame(width: 44, height: onCard ? 34 : 44, alignment: onCard ? .center : .trailing)
+                .frame(height: 44, alignment: .top)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .padding(.top, onCard ? 0 : -10)
+        .padding(.bottom, -10)
+        .accessibilityLabel("Remove worktree \(worktree.displayName)")
     }
 
     private var removeAction: (() -> Void)? {

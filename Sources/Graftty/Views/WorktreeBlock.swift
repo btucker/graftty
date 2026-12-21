@@ -52,7 +52,7 @@ struct MacWorktreeRowLayout<Identity: View, Logos: View, Heading: View, Status: 
     let needsAttention: Bool
     var isWorking = false
     var wash: WorktreeHeaderWash? = nil
-    var canRemove = false
+    var cardRemovalButton: SidebarRemoveWorktreeButton? = nil
     let menu: (NSView) -> NSMenu
     let theme: GhosttyTheme
     let isActive: Bool
@@ -61,6 +61,35 @@ struct MacWorktreeRowLayout<Identity: View, Logos: View, Heading: View, Status: 
     @ViewBuilder let logos: () -> Logos
     @ViewBuilder let heading: () -> Heading
     @ViewBuilder let status: () -> Status
+
+    @ViewBuilder
+    private var clearButton: some View {
+        if let onClearAttention {
+            Button(action: onClearAttention) {
+                Image(systemName: "checkmark.circle")
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Clear attention")
+            .accessibilityLabel("Clear attention")
+            .anchorPreference(key: WorktreeControlAnchors.self, value: .bounds) { [.clearAttention: $0] }
+        }
+    }
+
+    private func cardActions(_ removal: SidebarRemoveWorktreeButton) -> some View {
+        HStack(spacing: 0) {
+            removal
+                .frame(width: 24, height: 24)
+                .anchorPreference(key: WorktreeControlAnchors.self, value: .bounds) { [.removeWorktree: $0] }
+            if onClearAttention != nil {
+                Rectangle().fill(theme.foreground.opacity(0.22)).frame(width: 1, height: 12)
+                    .padding(.horizontal, 1.5)
+                clearButton
+            }
+        }
+        .padding(.horizontal, 7)
+    }
 
     var body: some View {
         if let blocker {
@@ -73,22 +102,13 @@ struct MacWorktreeRowLayout<Identity: View, Logos: View, Heading: View, Status: 
         } else if needsAttention {
             SidebarAttentionCard(wash: wash, isSidebar: true, isActive: isActive,
                                  foreground: theme.foreground, background: theme.sidebarBackground,
-                                 fullWidthHeading: canRemove) { _ in
+                                 actions: cardRemovalButton.map(cardActions)) { _ in
                 identity()
             } heading: {
                 HStack(spacing: 0) {
                     heading()
-                    if let onClearAttention {
-                        Button(action: onClearAttention) {
-                            Image(systemName: "checkmark.circle")
-                                .frame(width: 24, height: 24)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(theme.sidebarSecondaryText)
-                        .help("Clear attention")
-                        .accessibilityLabel("Clear attention")
-                        .anchorPreference(key: WorktreeControlAnchors.self, value: .bounds) { [.clearAttention: $0] }
+                    if cardRemovalButton == nil {
+                        clearButton.foregroundStyle(theme.sidebarSecondaryText)
                     }
                 }
             } content: {
@@ -131,7 +151,7 @@ struct WorktreeBlock<Identity: View, Heading: View, Status: View>: View {
     var needsAttention = false
     var isWorking = false
     var wash: WorktreeHeaderWash? = nil
-    var canRemove = false
+    var cardRemovalButton: SidebarRemoveWorktreeButton? = nil
     var onClearAttention: (() -> Void)? = nil
     var dragProjectID: String? = nil
     var dragRowID: String? = nil
@@ -153,7 +173,7 @@ struct WorktreeBlock<Identity: View, Heading: View, Status: View>: View {
 
     var body: some View {
         MacWorktreeRowLayout(blocker: worktree.queue?.blocker, needsAttention: needsAttention, isWorking: isWorking,
-                             wash: wash, canRemove: canRemove, menu: menu, theme: theme, isActive: isActive,
+                             wash: wash, cardRemovalButton: cardRemovalButton, menu: menu, theme: theme, isActive: isActive,
                              onClearAttention: onClearAttention) {
             Button(action: onSelect) { identity().contentShape(Rectangle()) }
                 .buttonStyle(.plain)

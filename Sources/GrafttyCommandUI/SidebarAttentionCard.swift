@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Shared artwork, text geometry and surface for Needs you. The platform
 /// supplies the controls so their menus and click targets stay intact.
-public struct SidebarAttentionCard<Identity: View, Heading: View, Content: View>: View {
+public struct SidebarAttentionCard<Identity: View, Heading: View, Content: View, Actions: View>: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private let wash: WorktreeHeaderWash?
     private let isSidebar: Bool
@@ -10,12 +10,12 @@ public struct SidebarAttentionCard<Identity: View, Heading: View, Content: View>
     private let foreground: Color
     private let background: Color
     private let identity: (CGSize) -> Identity
-    private let fullWidthHeading: Bool
+    private let actions: Actions?
     private let heading: Heading
     private let content: Content
 
     public init(wash: WorktreeHeaderWash?, isSidebar: Bool, isActive: Bool,
-                foreground: Color, background: Color, fullWidthHeading: Bool,
+                foreground: Color, background: Color, actions: Actions?,
                 @ViewBuilder identity: @escaping (CGSize) -> Identity,
                 @ViewBuilder heading: () -> Heading,
                 @ViewBuilder content: () -> Content) {
@@ -25,7 +25,7 @@ public struct SidebarAttentionCard<Identity: View, Heading: View, Content: View>
         self.foreground = foreground
         self.background = background
         self.identity = identity
-        self.fullWidthHeading = fullWidthHeading
+        self.actions = actions
         self.heading = heading()
         self.content = content()
     }
@@ -33,14 +33,25 @@ public struct SidebarAttentionCard<Identity: View, Heading: View, Content: View>
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         let hasDrawing = if case .drawing = wash?.glyph { true } else { false }
-        // Keep the heading controls in front of the drawing, including their hit targets.
+        let fullWidthHeading = actions != nil
         return VStack(alignment: .leading, spacing: 0) {
-            if fullWidthHeading {
-                VStack(alignment: .leading, spacing: 3) { heading }
-                    .padding(.leading, 12)
-                    .padding(.trailing, SidebarWorktreeListStyle.contentInset)
-                    .padding(.top, 9)
-                    .zIndex(1)
+            if let actions {
+                HStack(alignment: .top, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 3) { heading }
+                        .padding(.leading, 12)
+                        .padding(.top, 5)
+                        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                    actions
+                        .foregroundStyle(foreground.opacity(0.92))
+                        .frame(height: 34)
+                        .background {
+                            let corner = UnevenRoundedRectangle(bottomLeadingRadius: 16, style: .continuous)
+                            corner.fill(background)
+                                .overlay(corner.stroke(foreground.opacity(0.2), lineWidth: 1))
+                                .allowsHitTesting(false)
+                        }
+                }
+                .zIndex(1)
             }
             AttentionCardLayout(hasDrawing: hasDrawing, isSidebar: isSidebar, fullWidthHeading: fullWidthHeading) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -58,9 +69,9 @@ public struct SidebarAttentionCard<Identity: View, Heading: View, Content: View>
                     if hasDrawing {
                         let width = fullWidthHeading ? max(0, slot.size.width - 6) : slot.size.width + 14
                         let size = CGSize(width: width, height: width * 2 / 3)
-                        // Tuck the top quarter behind the controls even when the summary grows.
+                        // Anchor the drawing below the recess even when the summary grows.
                         let center = fullWidthHeading
-                            ? CGPoint(x: width / 2, y: size.height / 4)
+                            ? CGPoint(x: width / 2, y: size.height / 2)
                             : CGPoint(x: slot.size.width - width / 2 + 6, y: slot.size.height / 2)
                         identity(size)
                             .environment(\.worktreeIdentitySize, size)
@@ -96,17 +107,21 @@ public struct SidebarAttentionCard<Identity: View, Heading: View, Content: View>
                 }
                 if isActive {
                     shape.fill(foreground.opacity(0.16))
-                    shape.strokeBorder(foreground.opacity(0.28), lineWidth: 1)
                 }
             }
             .allowsHitTesting(false)
         }
+        .overlay {
+            if isActive {
+                shape.strokeBorder(foreground.opacity(0.28), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     private var drawingFade: LinearGradient {
-        if fullWidthHeading {
-            // Let the drawing show through softly beneath the badge and buttons.
-            LinearGradient(colors: [.clear, .white], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.45))
+        if actions != nil {
+            LinearGradient(colors: [.clear, .white], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.30))
         } else {
             LinearGradient(colors: [.clear, .white], startPoint: .leading, endPoint: UnitPoint(x: 0.14, y: 0.5))
         }
@@ -121,13 +136,15 @@ private struct AttentionCardLayout: Layout {
 
     private func artWidth(in width: CGFloat) -> CGFloat {
         guard hasDrawing else { return min(48, width) }
-        return min(isSidebar ? 100 : 110, width * 0.32)
+        // A 78 × 52 drawing and six points of trailing inset fit the compact body.
+        let limit: CGFloat = fullWidthHeading ? 84 : (isSidebar ? 100 : 110)
+        return min(limit, width * 0.32)
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 320
         let text = subviews[0].sizeThatFits(.init(width: width - artWidth(in: width), height: nil))
-        let minimum: CGFloat = fullWidthHeading ? 54 : (isSidebar ? 86 : 92)
+        let minimum: CGFloat = fullWidthHeading ? 57 : (isSidebar ? 86 : 92)
         return CGSize(width: width, height: max(text.height, minimum))
     }
 

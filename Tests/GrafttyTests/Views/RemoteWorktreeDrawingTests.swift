@@ -94,17 +94,16 @@ struct RemoteWorktreeDrawingTests {
         }
     }
 
-    @Test("@spec LAYOUT-2.331: While a Needs you card has a full-width heading, the application shall keep the summary directly below it and fade the trailing drawing behind the heading controls.", arguments: [300, 210])
+    @Test("@spec LAYOUT-2.331: While a Needs you card has a full-width heading, the application shall keep the summary directly below it and keep the trailing drawing below the heading controls.", arguments: [300, 210])
     func removalHeadingKeepsSummaryClose(width: Int) async throws {
         let wash = WorktreeHeaderWash(identity: row().iconIdentity, project: nil, iconData: try png(),
                                       background: .black, isDark: true)
         let card = SidebarAttentionCard(wash: wash, isSidebar: true, isActive: false,
-            foreground: .white, background: .black, fullWidthHeading: true) { _ in
+            foreground: .white, background: .black, actions: Color.white.frame(width: 12, height: 12).padding(.horizontal, 6)) { _ in
             Color(.sRGB, red: 0, green: 1, blue: 0)
         } heading: {
             Color.blue.frame(width: 100, height: 24)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .overlay(alignment: .trailing) { Color.white.frame(width: 12, height: 12) }
         } content: {
             // Extra lines must not push the drawing away from the controls.
             Color(.sRGB, red: 0, green: 1, blue: 0).frame(height: width == 210 ? 96 : 16)
@@ -118,11 +117,36 @@ struct RemoteWorktreeDrawingTests {
         if width == 300 { #expect(image.pixelsHigh <= 92) }
         let artCenter = headingEnd + 22
         let underControls = pixel(width - 40, headingEnd - 4).greenComponent
-        #expect(underControls > pixel(width - 40, 5).greenComponent + 0.05)
-        #expect(underControls < 0.8)
+        #expect(abs(underControls - pixel(width - 40, 5).greenComponent) < 0.05)
         #expect(pixel(width - 12, headingEnd - 12).blueComponent > 0.9)
         #expect(pixel(width - 40, artCenter).greenComponent > 0.9)
         #expect(pixel(width - 4, artCenter).greenComponent < 0.8)
+    }
+
+    @Test("@spec LAYOUT-2.332: While a Needs you card offers removal, the application shall group its actions in a recessed top-trailing corner using the Ghostty sidebar background and foreground, keeping the PR badge outside.", arguments: [true, false])
+    func recessedActionsUseTheme(dark: Bool) async throws {
+        let ink = GhosttyTheme.RGB(r: 0.1, g: 0.15, b: 0.28)
+        let paper = GhosttyTheme.RGB(r: 0.98, g: 0.93, b: 0.8)
+        let theme = GhosttyTheme(backgroundRGB: dark ? ink : paper, foregroundRGB: dark ? paper : ink)
+        let remove = SidebarRemoveWorktreeButton(name: "test", color: theme.foreground, onRemove: { _ in })
+        let card = MacWorktreeRowLayout(blocker: nil, needsAttention: true, cardRemovalButton: remove,
+            menu: { _ in NSMenu() }, theme: theme, isActive: true, onClearAttention: {}) {
+            EmptyView()
+        } logos: {
+            EmptyView()
+        } heading: {
+            Color.clear.frame(height: 24)
+        } status: {
+            Text("Permission needed")
+        }
+        let image = try await renderSidebarCard(card.frame(width: 312))
+        let background = theme.core.sidebarBackgroundRGB
+        // The 300-point card begins at x=6. Sample above the glyphs and outside the recess.
+        let corner = try #require(image.colorAt(x: 260, y: 7)?.usingColorSpace(.sRGB))
+        let outside = try #require(image.colorAt(x: 220, y: 7)?.usingColorSpace(.sRGB))
+        #expect(abs(Double(corner.redComponent) - background.r) < 0.05)
+        #expect(abs(Double(corner.blueComponent) - background.b) < 0.05)
+        #expect(abs(outside.redComponent - corner.redComponent) > 0.06)
     }
 
     @Test func rowUsesRemoteDrawingIdentityWithoutLocalSVG() throws {

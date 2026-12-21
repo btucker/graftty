@@ -582,6 +582,7 @@ struct RemoteMacsSection: View {
             ?? SidebarProject(id: projectID, repositoryID: worktree.repositoryID ?? projectID, name: worktree.repoDisplayName)
         let entry = sidebarEntry(for: worktree)
         let resolvedDisplayName = displayName ?? worktree.displayName
+        let onCard = status.needsAttention && worktree.sidebar?.queue == nil
         let row = WorktreeRow(
             entry: entry,
             isActive: isActive,
@@ -593,9 +594,8 @@ struct RemoteMacsSection: View {
             prBadge: worktree.prBadge,
             hostLabel: hostLabel,
             brief: context.brief,
-            onRemove: { _ in onDeleteRemoteWorktree(remoteMac, worktree) }
+            onRemove: { _ in onDeleteRemoteWorktree(remoteMac, worktree) }, onCard: onCard
         )
-        let onCard = status.needsAttention && worktree.sidebar?.queue == nil
         let divergence = row.statusLineDivergence
         let heading = row
         .frame(minHeight: 24)
@@ -623,7 +623,7 @@ struct RemoteMacsSection: View {
             ActiveWorktreeDrag.Info(projectID: $0, rowID: singleRow?.rowID ?? MergedWorktreeList.identity(worktree), isPinned: isPinnedRow)
         }
         let block = MacWorktreeRowLayout(blocker: worktree.sidebar?.queue?.blocker, needsAttention: onCard,
-            isWorking: status.isWorking, wash: onCard ? identityView.wash : nil, canRemove: row.canRemove,
+            isWorking: status.isWorking, wash: onCard ? identityView.wash : nil, cardRemovalButton: row.cardRemovalButton,
             menu: { _ in remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac) },
             theme: theme, isActive: isActive,
             onClearAttention: { dismissRequest(context, worktree: worktree, remoteMac: remoteMac) }) {
