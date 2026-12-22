@@ -54,6 +54,25 @@ struct AgentLaunchFailureTests {
         #expect(platform.state.repos[0].worktrees[0].attention == request)
     }
 
+    @Test("A terminal that closes because its agent could not start records a failed launch, with the exit status when it was reported.",
+          arguments: [true, false])
+    func exitedTerminalRecordsFailedLaunch(reported: Bool) async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let agent = Self.starting()
+        let slot = try #require(agent.paneSlotID)
+        platform.state.repos[0].worktrees[0].agents = [agent]
+        if reported {
+            try AgentLifecycleHandoff(directory: platform.agentPromptDirectory.appendingPathComponent("lifecycle"))
+                .publish(.init(agentID: agent.id, assignmentID: agent.assignmentID,
+                               sessionID: #require(agent.paneSessionID), exitCode: 127))
+        }
+        try await AgentControl.terminalExited(path: "/repo", slot: slot, preserveView: true, platform: platform)
+        let worktree = platform.state.repos[0].worktrees[0]
+        #expect(worktree.exitRecovery(for: worktree.agents[0]) == .retryTask)
+        #expect(worktree.attention?.text == "Claude could not start")
+        #expect(worktree.agents[0].failure?.contains("PATH") == reported)
+    }
+
     @Test("Closing one failed agent keeps the notice while another agent of the same provider still needs a retry.")
     func noticeOutlivesOneOfTwoFailures() throws {
         var worktree = WorktreeEntry(path: "/repo/demo", branch: "demo", state: .running)
