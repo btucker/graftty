@@ -25,6 +25,17 @@ extension EnvironmentValues {
     }
 }
 
+typealias LocalAgentConversation = @MainActor (String, String, AgentConversationAction) async -> WorktreeManagementResponse
+private struct LocalAgentConversationKey: EnvironmentKey {
+    static let defaultValue: LocalAgentConversation? = nil
+}
+extension EnvironmentValues {
+    var localAgentConversation: LocalAgentConversation? {
+        get { self[LocalAgentConversationKey.self] }
+        set { self[LocalAgentConversationKey.self] = newValue }
+    }
+}
+
 private struct LocalAttentionAnswerKey: EnvironmentKey {
     static let defaultValue: (@MainActor (AttentionAnswer) async -> WorktreeManagementResponse)? = nil
 }
@@ -58,6 +69,8 @@ struct WorkspaceContentView: View {
     var contextActions: WorktreeContextActions? = nil
     /// The header's sidebar button shows or hides the whole column (LAYOUT-2.266).
     var showsSidebar = true
+    @State private var commands = AgentSidebarCommands()
+    @Environment(\.localAgentConversation) private var conversation
     @Environment(\.agentWorkspaceRequest) private var request
     @Environment(\.agentChatService) private var chatService
     @State private var chatModels = AgentChatModelStore<PaneSlotID>()
@@ -73,7 +86,7 @@ struct WorkspaceContentView: View {
         HStack(spacing: 0) {
             stage
                 .worktreeHeaderWatermarkOverflow()
-            WorkspaceRightColumn(showsGallery: showsGallery) { gallery }
+            WorkspaceRightColumn(showsGallery: showsGallery) { commands.reportingErrors(gallery) }
         }
         .background(theme.background)
         .sheet(item: $cloud) { CloudAgentSheet($0) }
@@ -334,6 +347,13 @@ struct WorkspaceContentView: View {
             Button("Show beside the stage") { mutate { $0.split(slot, beside: target, edge: .right) }; focus(slot, activate: true) }
         } else if let group = layout.group(containing: slot), layout.groups.count > 1 {
             Button("Remove from stage") { removeStagePane(group.id) }
+        }
+        if let agent = agent(slot), let conversation, let action = worktree.sidebarAction(for: agent) {
+            commands.button(for: action, agentID: agent.id, request: { [path = worktree.path] in
+                await conversation(path, agent.id, action)
+            }, onRelaunch: { _ in
+                if let next = worktree.agents.first(where: { $0.id == agent.id })?.paneSlotID { stageAgent(next) }
+            })
         }
         // Tiles are agents only; shells stay in the drawer (LAYOUT-2.255).
         if let agent = agent(slot), agent.status == .closed {

@@ -99,7 +99,7 @@ struct LifecycleEventRoutingTests {
         func handlePlatformRequest(_ message: NotificationMessage) async -> ResponseMessage? { .ok }
         func agentSessionNames() async throws -> Set<String> { [] }
         func agentSessionIsAlive(worktree: String, slot: PaneSlotID) async throws -> Bool { true }
-        func closeAgentSession(worktree: String, slot: PaneSlotID) async throws {}
+        func closeAgentSession(worktree: String, slot: PaneSlotID, terminating: ManagedAgent?) async throws {}
         func appendAgentCompletion(repo: RepoEntry, parent: TeamInboxEndpoint, completionID: UUID, body: String) async throws {
             try teamInbox.appendAgentCompletion(
                 teamID: repo.path,

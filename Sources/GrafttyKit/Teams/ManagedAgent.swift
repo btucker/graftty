@@ -378,6 +378,11 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
             && processObservation != .disconnected
     }
 
+    /// A parent may acknowledge a terminated child before the user relaunches it.
+    var isClosedInterruption: Bool {
+        status == .closed && completion?.outcome == .interrupted && completion?.assignmentID == assignmentID && canResumeConversation
+    }
+
     public var exitRecovery: AgentSessionInfo.ExitRecovery? {
         guard completion?.assignmentID == assignmentID, processObservation == .exited,
               status == .failed || status == .interrupted,

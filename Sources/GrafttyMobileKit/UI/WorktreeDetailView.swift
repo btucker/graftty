@@ -161,7 +161,7 @@ public struct WorktreeDetailView: View {
             ScrollView {
                 VStack(spacing: 0) {
                     MobileWorktreeIdentityHeader(worktree: currentWorktree, purpose: overview.purpose, theme: theme)
-                    MobileWorktreeOverviewView(host: host, overview: overview, theme: theme, onSelect: onSelectPane)
+                    MobileWorktreeOverviewView(host: host, path: currentWorktree.path, overview: overview, theme: theme, onSelect: onSelectPane)
                 }
             }
             .background(alignment: .top) { MobileWorktreeHeaderWash(worktree: currentWorktree, theme: theme) }

@@ -115,15 +115,24 @@ struct MobileTerminalHeaderWash: View {
 /// IOS-4.55: agents as cards ordered by who needs the user, then shells.
 struct MobileWorktreeOverviewView: View {
     let host: Host
+    let path: String
     let overview: MobileWorktreeOverview
     let theme: GhosttyThemeColors
     let onSelect: (String) -> Void
 
+    @State private var commands = AgentSidebarCommands()
+
     var body: some View {
+        commands.reportingErrors(cards)
+    }
+
+    private var cards: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionLabel("Agents")
             ForEach(overview.agents) { agent in
                 MobileAgentCard(host: host, agent: agent, theme: theme) { onSelect(agent.session) }
+                    .modifier(MobileAgentMenu(host: host, path: path, agentID: agent.info.id,
+                                              action: agent.info.sidebarAction, commands: commands, onRelaunch: onSelect))
             }
             if !overview.terminals.isEmpty {
                 sectionLabel("Terminals").padding(.top, 8)

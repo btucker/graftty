@@ -99,6 +99,7 @@ extension WorktreePanes {
             let parent = agent.parentManagedAgentID.flatMap { id in entry.agents.first { $0.id == id } }
             if info.chatAvailable == true { info.chatConversationID = agent.providerSessionID }
             info.exitRecovery = entry.exitRecovery(for: agent)
+            info.sidebarAction = entry.sidebarAction(for: agent)
             info.parentAgentID = parent?.id
             info.role = agent.role ?? agent.launchRole
             info.previousRoles = agent.previousRoles

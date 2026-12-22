@@ -19,6 +19,10 @@ public struct PreparedWorktreeAgentLaunch {
 }
 
 public enum WorktreeAgentLaunchCommand {
+    static func validConversationID(_ id: String) -> Bool {
+        !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !id.utf8.contains(0) && !id.hasPrefix("-")
+    }
+
     /// Structured wire prompts and bare runtime fallbacks use host-owned
     /// staging. Preserve older clients' explicit launch commands when they do
     /// not supply a structured prompt.
@@ -156,7 +160,7 @@ public enum WorktreeAgentLaunchCommand {
         let historyPrompt: WorktreeHistory.LaunchPrompt?
         let loader: String
         if let conversation = managedAgent?.resumingSessionID {
-            guard !conversation.isEmpty, !conversation.utf8.contains(0), !conversation.hasPrefix("-") else {
+            guard validConversationID(conversation) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
             // Resume the saved conversation without adding a synthetic user turn.
