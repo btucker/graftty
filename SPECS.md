@@ -6870,6 +6870,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.325** When Check AWS Profile exports a session token without an expiration, the Mac shall verify the selected profile with AWS STS and report an expired session without launching browser sign-in.
 
+**AGENT-6.326** When an MCP client launches `graftty mcp` or `graftty remote mcp` with a Unix socket as its standard input and output, the application shall serve MCP stdio JSON-RPC over that socket rather than terminate before answering initialize.
+
 ## CLI — CLI
 
 ### CLI-1.x

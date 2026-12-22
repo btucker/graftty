@@ -5,7 +5,7 @@ import MCP
 public enum MCPStdioBridge {
     public typealias Sender = @Sendable (MCPProxyRequest) async throws -> MCPProxyResponse
     /// One native MCP process/session. No logs or progress go to stdout.
-    public static func run(scope: MCPProxyScope, transport: any Transport = StdioTransport(), send: @escaping Sender) async throws {
+    public static func run(scope: MCPProxyScope, transport: any Transport = MCPStdioTransport(), send: @escaping Sender) async throws {
         let id = UUID()
         guard try await send(.open(sessionID: id, scope: scope)) == .opened else { throw MCPProxyError.unavailable }
         do {

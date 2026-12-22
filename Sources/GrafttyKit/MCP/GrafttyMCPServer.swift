@@ -284,7 +284,7 @@ public struct GrafttyMCPServer: Sendable {
     }
 
     /// Runs the MCP server over the provided transport until EOF or cancellation.
-    public func run(transport: any Transport = StdioTransport()) async throws {
+    public func run(transport: any Transport = MCPStdioTransport()) async throws {
         let server = Server(
             name: Self.serverName,
             version: Self.serverVersion,
