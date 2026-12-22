@@ -6900,6 +6900,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.330** If an MCP client stops reading while `graftty mcp` or `graftty remote mcp bridge` writes a reply, then the application shall finish disconnecting and cancelling that write without waiting for the client to read it.
 
+**AGENT-6.331** When the user chooses Terminate on a running or waiting sidebar agent, the host shall stop only that assignment, retain its card in Finished and let Relaunch resume its saved conversation without resending the task.
+
+**AGENT-6.332** If Terminate or Relaunch fails before the terminal changes, then the application shall keep the same conversation and allow the user to retry the action.
+
 **AGENT-6.340** When an agent's launch fails before its tab was ever shown, the application shall add its Launch failed page to the workspace once, keep it hidden after the user dismisses it, and show it again only if a retried launch fails.
 
 **AGENT-6.341** When an agent's launch fails, the application shall mark its worktree with a notice that names the provider, so that it appears in Needs you, without replacing a waiting agent request.

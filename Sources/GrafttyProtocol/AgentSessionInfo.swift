@@ -33,6 +33,8 @@ public struct AgentSessionInfo: Codable, Sendable, Hashable, Identifiable {
     public var retainedSessionName: String?
     public var retainedSlotID: String?
     public var canResume: Bool?
+    /// Absent on older hosts. The host validates this snapshot again when the action arrives.
+    public var sidebarAction: AgentConversationAction?
     public enum ExitRecovery: String, Codable, Sendable { case retryTask, resumeConversation, closeOnly }
     public var exitRecovery: ExitRecovery?
     public var transcriptRevision: String?

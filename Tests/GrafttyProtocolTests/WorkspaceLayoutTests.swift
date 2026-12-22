@@ -413,6 +413,28 @@ struct WorkspaceLayoutTests {
         #expect(Set(layout.sessions) == ["a", "b", "shell", "new-shell"])
     }
 
+    @Test("A paired workspace keeps completed live agents, retained conversations and failed launches together")
+    func initialGalleryIncludesCompletedAgents() {
+        let leaf = PaneLayoutNode.leaf(sessionName: "live", title: "", attentionText: nil, isBusy: false, attentionSource: nil)
+        let live = AgentSessionInfo(id: "a", name: "A", provider: "codex", status: "awaitingCleanup",
+            sessionName: "live", completionID: UUID().uuidString)
+        let completion = UUID()
+        var retained = AgentSessionInfo(id: "b", name: "B", provider: "codex", status: "interrupted",
+            sessionName: nil, completionID: completion.uuidString, retainedSessionName: "retained")
+        retained.sidebarAction = .recover(completionID: completion, operation: .restart)
+        var failed = AgentSessionInfo(id: "c", name: "C", provider: "claude", status: "failed",
+            sessionName: nil, completionID: UUID().uuidString, retainedSessionName: "failed")
+        failed.exitRecovery = .retryTask
+        let row = WorktreePanes(path: "/repo", displayName: "Main", repoDisplayName: "Repo", displayBranch: "main",
+            state: .running, isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil, layout: leaf, agents: [live, retained, failed])
+        var layout = WorkspaceLayout<String>.initial(for: row)
+        #expect(Set(layout.gallerySessions) == ["live", "retained", "failed"])
+        layout.remove("retained")
+        layout.remove("failed")
+        layout.reconcile(with: row, preservingSelection: true)
+        #expect(layout.gallerySessions == ["live"])
+    }
+
     @Test("@spec LAYOUT-2.172: When a host explicitly publishes an empty agent inventory, the application shall initially place its ordinary terminals in the drawer while preserving legacy layouts from hosts without agent metadata.")
     func emptyAgentInventoryMeansOrdinaryShells() {
         let inventory = PaneLayoutNode.leaf(sessionName: "shell", title: "", attentionText: nil, isBusy: false, attentionSource: nil)

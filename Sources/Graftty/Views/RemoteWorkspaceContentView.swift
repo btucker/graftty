@@ -33,6 +33,7 @@ struct RemoteWorkspaceContentView: View {
     @State private var zoomed: PaneSlotID?
     @State private var workspace: WorkspaceLayout<String>?
     @State private var drawerResize = WorkspaceDrawerResize()
+    @State private var commands = AgentSidebarCommands()
     @State private var pendingAgentSession: String?
 
     private var worktreeKey: RemoteWorktreeViewerController.WorktreeKey {
@@ -88,7 +89,7 @@ struct RemoteWorkspaceContentView: View {
         HStack(spacing: 0) {
             stage
                 .worktreeHeaderWatermarkOverflow()
-            WorkspaceRightColumn(showsGallery: showsGallery) { gallery }
+            WorkspaceRightColumn(showsGallery: showsGallery) { commands.reportingErrors(gallery) }
         }
         .worktreeDecision(attentionContext)
         .environment(\.worktreeContextActions, contextActions)
@@ -105,6 +106,7 @@ struct RemoteWorkspaceContentView: View {
             viewer.clearWorkspaceCommandHandler(for: worktreeKey)
             viewer.clearWorkspaceVisibility(identity: identity, worktreePath: worktree.path)
         }
+        .onChange(of: pendingAgentSession) { _, _ in showNewAgent() }
         .onChange(of: requestedAgent) { _, _ in showRequestedAgent() }
         .onChange(of: paneCommandTarget, initial: true) { _, pane in
             onPaneCommandTargetChange(pane)
@@ -226,6 +228,13 @@ struct RemoteWorkspaceContentView: View {
         } else if let group = layout.group(containing: session), layout.groups.count > 1 {
             Button("Remove from stage") { removePane(group.id) }
         }
+        if let agent = agent(session), let action = agent.sidebarAction {
+            commands.button(for: action, agentID: agent.id, request: {
+                try await conversationRequest(agent.id, action)
+            }, onRelaunch: { session in
+                pendingAgentSession = session
+            })
+        }
         if agent(session)?.isCompleted == true {
             Button("Dismiss") {
                 workspace?.remove(session)
@@ -297,7 +306,6 @@ struct RemoteWorkspaceContentView: View {
             let session = try await launchAgent(provider, model, operationID)
             try Task.checkCancellation()
             pendingAgentSession = session
-            showNewAgent()
         }
     }
 
