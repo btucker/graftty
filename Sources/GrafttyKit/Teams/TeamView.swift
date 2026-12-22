@@ -2,6 +2,8 @@ import GrafttyProtocol
 
 public struct TeamMember: Sendable, Equatable {
     public let name: String           // sanitized branch
+    /// The sidebar's name for the worktree when it differs from `name`.
+    public let sidebarName: String?
     public let worktreePath: String
     public let branch: String
     public let isMainWorktree: Bool
@@ -10,6 +12,7 @@ public struct TeamMember: Sendable, Equatable {
 
     public init(
         name: String,
+        sidebarName: String? = nil,
         worktreePath: String,
         branch: String,
         isMainWorktree: Bool,
@@ -17,6 +20,7 @@ public struct TeamMember: Sendable, Equatable {
         hasOnDiskWorktree: Bool = true
     ) {
         self.name = name
+        self.sidebarName = sidebarName
         self.worktreePath = worktreePath
         self.branch = branch
         self.isMainWorktree = isMainWorktree
@@ -54,8 +58,11 @@ public struct TeamView: Sendable, Equatable {
         // Canonical worktree paths are stable across branch switches and do
         // not collide under the lossy display-name sanitizer. Keep legacy
         // branch-derived names as a convenience fallback.
-        members.first(where: { $0.worktreePath == name })
-            ?? members.first(where: { $0.name == name })
+        if let member = members.first(where: { $0.worktreePath == name })
+            ?? members.first(where: { $0.name == name }) { return member }
+        // Two worktrees can share a custom name. Don't guess between them.
+        let sidebarMatches = members.filter { $0.sidebarName == name }
+        return sidebarMatches.count == 1 ? sidebarMatches[0] : nil
     }
 
     public func peers(of worktree: WorktreeEntry) -> [TeamMember] {
@@ -74,8 +81,10 @@ public struct TeamView: Sendable, Equatable {
         }
 
         let members = repo.worktrees.map { wt -> TeamMember in
-            TeamMember(
-                name: WorktreeNameSanitizer.sanitize(wt.branch),
+            let name = WorktreeNameSanitizer.sanitize(wt.branch)
+            return TeamMember(
+                name: name,
+                sidebarName: SidebarWorktreeLabel.alternateName(for: wt, in: repo, besides: name),
                 worktreePath: wt.path,
                 branch: wt.branch,
                 isMainWorktree: wt.path == repo.path,

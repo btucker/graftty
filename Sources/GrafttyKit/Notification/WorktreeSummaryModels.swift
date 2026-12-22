@@ -562,6 +562,9 @@ public struct WorktreeAgentSummary: Codable, Sendable, Equatable {
 public struct WorktreeListItem: Codable, Sendable, Equatable {
     public let id: String
     public let name: String
+    /// The sidebar's name for the worktree when it differs from `name`.
+    /// Both work as an address.
+    public let sidebarName: String?
     public let customName: String?
     public let path: String
     public let projectName: String
@@ -586,6 +589,7 @@ public struct WorktreeListItem: Codable, Sendable, Equatable {
     public init(
         id: String,
         name: String,
+        sidebarName: String? = nil,
         customName: String?,
         path: String,
         projectName: String,
@@ -609,6 +613,7 @@ public struct WorktreeListItem: Codable, Sendable, Equatable {
     ) {
         self.id = id
         self.name = name
+        self.sidebarName = sidebarName
         self.customName = customName
         self.path = path
         self.projectName = projectName
@@ -943,6 +948,7 @@ public enum WorktreeSummaryBuilder {
         return WorktreeListItem(
             id: worktree.id.uuidString,
             name: worktree.customName ?? sanitized,
+            sidebarName: SidebarWorktreeLabel.alternateName(for: worktree, in: repo, besides: worktree.customName ?? sanitized),
             customName: worktree.customName,
             path: worktree.path,
             projectName: repo.displayName,

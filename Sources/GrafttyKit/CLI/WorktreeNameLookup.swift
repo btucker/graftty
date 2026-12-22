@@ -4,7 +4,8 @@ import GrafttyProtocol
 /// Resolve a worktree by a path or name the CLI accepts:
 /// - its canonical absolute path (printed by `worktree add`);
 /// - the custom display name or the sanitized branch name;
-/// - the relative directory name originally passed to `worktree add`.
+/// - the relative directory name originally passed to `worktree add`;
+/// - the name the sidebar shows, when nothing else matches (ATTN-1.33).
 ///
 /// Scans every repo in `repos`. Pure function for testability; the CLI
 /// wrapper at `WorktreeResolver.resolveWorktreeName(_:)` loads `state.json`
@@ -23,7 +24,7 @@ public enum WorktreeNameLookup {
 
     static func resolve(name: String, in repos: [RepoEntry], includeCustomNames: Bool) -> Resolution {
         let allWorktrees = repos.flatMap(\.worktrees)
-        let candidates: [WorktreeEntry]
+        var candidates: [WorktreeEntry]
         if NSString(string: name).isAbsolutePath {
             let standardizedAddress = URL(fileURLWithPath: name)
                 .standardizedFileURL.path
@@ -46,6 +47,14 @@ public enum WorktreeNameLookup {
                         worktree.path.dropFirst(worktreesRoot.count)
                     )
                     return WorktreeNameSanitizer.sanitize(relativeName) == name
+                }
+            }
+            // Last, so a sidebar name can't redirect an address that already works.
+            if candidates.isEmpty, includeCustomNames {
+                candidates = repos.flatMap { repo in
+                    repo.worktrees.filter {
+                        SidebarWorktreeLabel.alternateName(for: $0, in: repo, besides: "") == name
+                    }
                 }
             }
         }
