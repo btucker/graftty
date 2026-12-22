@@ -55,7 +55,7 @@ struct MCPStdioTransportTests {
         await transport.disconnect()
     }
 
-    private static func socketPair() throws -> (Int32, Int32) {
+    fileprivate static func socketPair() throws -> (Int32, Int32) {
         var fds: [Int32] = [0, 0]
         #if canImport(Glibc)
             let type = Int32(SOCK_STREAM.rawValue)
@@ -85,5 +85,64 @@ struct MCPStdioTransportTests {
             line.append(byte)
         }
         throw POSIXError(.EIO)
+    }
+}
+
+@Suite("@spec AGENT-6.327: If an MCP client stops reading while `graftty mcp` or `graftty remote mcp bridge` writes a reply, then the application shall finish disconnecting and cancelling that write without waiting for the client to read it.")
+struct MCPStdioTransportParkedWriteTests {
+    @Test(.timeLimit(.minutes(1)))
+    func disconnectAndCancellationDoNotWaitForTheClient() async throws {
+        let (client, server) = try MCPStdioTransportTests.socketPair()
+        defer { close(client); close(server) }
+        var timeout = timeval(tv_sec: 10, tv_usec: 0)
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        let transport = MCPStdioTransport(input: server, output: server)
+        try await transport.connect()
+
+        // Far larger than the socket buffers, so the write parks until the client reads.
+        let reply = Data(repeating: UInt8(ascii: "x"), count: 4 << 20)
+        let send = Task { try await transport.send(reply) }
+        var readable = pollfd(fd: client, events: Int16(POLLIN), revents: 0)
+        try #require(poll(&readable, 1, 5_000) == 1)
+
+        let disconnect = Task { await transport.disconnect() }
+        #expect(await Self.finishes(within: .seconds(5)) { await disconnect.value })
+        send.cancel()
+        #expect(await Self.finishes(within: .seconds(5)) { _ = try? await send.value })
+
+        // Release the parked write by reading it. Closing the client would raise SIGPIPE.
+        var remaining = reply.count + 1
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while remaining > 0 {
+            let count = buffer.withUnsafeMutableBytes { read(client, $0.baseAddress, min($0.count, remaining)) }
+            guard count > 0 else { break }
+            remaining -= count
+        }
+        _ = try? await send.value
+        await disconnect.value
+    }
+
+    /// Reports whether `body` returns within `limit`, without waiting for it afterwards.
+    private static func finishes(
+        within limit: Duration,
+        _ body: @escaping @Sendable () async -> Void
+    ) async -> Bool {
+        let finished = Finished()
+        Task {
+            await body()
+            finished.set()
+        }
+        let deadline = ContinuousClock.now + limit
+        while !finished.value, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return finished.value
+    }
+
+    private final class Finished: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isSet = false
+        var value: Bool { lock.withLock { isSet } }
+        func set() { lock.withLock { isSet = true } }
     }
 }
