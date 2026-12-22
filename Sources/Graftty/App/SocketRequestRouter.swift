@@ -154,7 +154,7 @@ final class SocketRequestRouter {
                                                prompt: request.prompt, selection: request.selection)
                 let destination = request.worktree.map(Self.quoted) ??
                     "new worktree \(Self.quoted(request.name ?? "")) from \(Self.quoted(request.callerWorktree))"
-                guard await authorizeSocketWorktree(scope, peer: peer, reason: "Launch \(detail) in \(destination).") else {
+                guard await authorizeAgentLaunch(scope, peer: peer, reason: "Launch \(detail) in \(destination).") else {
                     return approvalRefusal
                 }
             case .agent(let request) where request.action == .resume:
@@ -190,7 +190,7 @@ final class SocketRequestRouter {
                     let host = RemoteMacConnectionSummary.ID(deviceID: resolved.mac.id, fingerprint: resolved.mac.fingerprint)
                     let destination = Self.hostDescription(resolved.mac.id, label: resolved.mac.label)
                     let reason = "Answer Attention ask in \(Self.quoted(resolved.row.path)) on \(destination) with \(Self.quoted(option ?? text))."
-                    guard await authorizeRemote(
+                    guard await authorizeRemembered(
                         peer: peer, caller: callerWorktree, operation: .attention(host),
                         scope: "answer or dismiss Attention items on \(destination)",
                         reason: reason
@@ -249,7 +249,7 @@ final class SocketRequestRouter {
                     let destination = Self.hostDescription(resolved.mac.id, label: resolved.mac.label)
                     let itemKind = allNotices ? "notices" : "item"
                     let reason = "Dismiss Attention \(itemKind) in \(Self.quoted(resolved.row.path)) on \(destination)."
-                    guard await authorizeRemote(
+                    guard await authorizeRemembered(
                         peer: peer, caller: nil, operation: .attention(host),
                         scope: "answer or dismiss Attention items on \(destination)",
                         reason: reason
@@ -359,9 +359,21 @@ final class SocketRequestRouter {
         return await requestHostConfirmation(reason)
     }
 
-    private func authorizeRemote(
+    /// Only agent launches can be remembered here. Shell commands, pane input and resumes in another
+    /// worktree go through `authorizeSocketWorktree` and always ask.
+    private func authorizeAgentLaunch(_ path: String, peer: SocketServer.RequestPeer, reason: String) async -> Bool {
+        if await callerWorktree(peer: peer, in: path) != nil { return SocketServer.requestIsActive() }
+        guard let project = state.repo(forWorktreePath: path) else { return await requestHostConfirmation(reason) }
+        let approved = await authorizeRemembered(
+            peer: peer, operation: .localAgents(project: project.id),
+            scope: "launch agents with any prompt in project \(Self.quoted(project.path))",
+            reason: reason, title: "Approve agent launch?")
+        return approved && state.repo(forWorktreePath: path)?.id == project.id
+    }
+
+    private func authorizeRemembered(
         peer: SocketServer.RequestPeer, caller: String? = nil, operation: RemoteSocketApprovals.Operation,
-        scope: String, reason: String
+        scope: String, reason: String, title: String = SocketApprovalPrompt.remoteTitle
     ) async -> Bool {
         let approvals = remoteMacsModel.socketApprovals
         guard let tree = await callerWorktree(peer: peer), caller == nil || caller == tree.path else {
@@ -372,7 +384,7 @@ final class SocketRequestRouter {
         let generation = approvals.generation
         let prompt = SocketApprovalPrompt(reason: reason,
             scope: "Remembering allows all panes in \(Self.quoted(tree.path)) to \(scope) until Graftty quits.",
-            rememberByDefault: approvals.rememberByDefault)
+            rememberByDefault: approvals.rememberByDefault, title: title)
         let decision = await requestHostConfirmation(prompt)
         guard decision != .deny, state.worktree(forPath: tree.path)?.id == tree.id else { return false }
         if decision == .remember {
@@ -421,13 +433,13 @@ final class SocketRequestRouter {
         switch message {
         case let .hostFile(host, .openSource(path)):
             let destination = fileHostDescription(host)
-            return await authorizeRemote(peer: peer, operation: .read(host),
-                scope: "read any file on \(destination)",
+            let fileScope = "read, write or replace any file on \(destination)"
+            return await authorizeRemembered(peer: peer, operation: .files(host), scope: fileScope,
                 reason: "Read \(Self.quoted(path)) on paired host \(destination) for a file copy.")
         case let .hostFile(host, .openDestination(path, filename, _)):
             let destination = fileHostDescription(host)
-            return await authorizeRemote(peer: peer, operation: .write(host),
-                scope: "write or replace any file on \(destination)",
+            let fileScope = "read, write or replace any file on \(destination)"
+            return await authorizeRemembered(peer: peer, operation: .files(host), scope: fileScope,
                 reason: "Copy \(Self.quoted(filename)) to \(Self.quoted(path)) on paired host \(destination), replacing an existing destination file.")
         case .mcpConnection(.start(let config)):
             reason = "Start a parent MCP connection for \(Self.quoted(config.provider)), enrollment \(config.operationID), using policy \(Self.quoted(config.policyPath))."
@@ -487,7 +499,7 @@ final class SocketRequestRouter {
         // --remote with --project omits the caller path. The socket peer's
         // live shell still has to identify a unique local worktree.
         let caller = creation.project != nil && creation.callerWorktree.isEmpty ? nil : creation.callerWorktree
-        let approved = await authorizeRemote(peer: peer, caller: caller, operation: operation,
+        let approved = await authorizeRemembered(peer: peer, caller: caller, operation: operation,
             scope: "create worktrees in \(destination) with this launch",
             reason: "Create worktree \(Self.quoted(creation.worktreeName))\(revision) in \(destination) and launch \(detail).")
         return approved ? nil : approvalRefusal
