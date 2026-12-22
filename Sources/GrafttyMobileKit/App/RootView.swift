@@ -115,8 +115,17 @@ public struct RootView: View {
                 compactBody
             }
             if gate.state == .locked {
-                lockOverlay
+                if hostStore.contents == .loading {
+                    // Matches the launch screen until storage says whether to lock.
+                    Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
+                } else {
+                    lockOverlay
+                }
             }
+        }
+        // Sheets and alerts sit above this view, so the lock needs its own window.
+        .background {
+            LockWindow(isLocked: gate.state == .locked && hostStore.contents != .loading) { lockOverlay }
         }
         .environment(\.biometricGate, gate)
         .environment(inputRequestDismissals)
@@ -185,11 +194,16 @@ public struct RootView: View {
         .onChange(of: gate.state) { _, _ in
             updateConnectionAccess()
             Task {
-                if gate.state == .unlocked {
-                    await notifications.requestAuthorization()
-                    if notificationIO == nil { await MobilePushNotifications.refresh() }
-                }
+                if gate.state == .unlocked, notificationIO == nil { await MobilePushNotifications.refresh() }
                 await activateNotification()
+            }
+        }
+        .onChange(of: hostStore.contents, initial: true) { _, contents in gate.savedHostsChanged(contents) }
+        .onChange(of: mayAskForNotifications, initial: true) { _, mayAsk in
+            guard mayAsk else { return }
+            Task {
+                await notifications.requestAuthorization()
+                if notificationIO == nil { await MobilePushNotifications.refresh() }
             }
         }
         .task(id: notifications.pendingPush?.id) {
@@ -233,6 +247,9 @@ public struct RootView: View {
                 gate.applicationWillEnterForeground()
                 updateConnectionAccess()
                 Task {
+                    // Whether to prompt depends on whether any host is saved.
+                    await hostStore.loadIfNeeded()
+                    gate.savedHostsChanged(hostStore.contents)
                     await gate.authenticateOnActivation()
                     await activateNotification()
                     if notificationIO == nil, gate.state == .unlocked { await MobilePushNotifications.refresh() }
@@ -243,6 +260,11 @@ public struct RootView: View {
                 break
             }
         }
+    }
+
+    /// Notifications only make sense once a host is paired.
+    private var mayAskForNotifications: Bool {
+        gate.state == .unlocked && hostStore.hosts.contains { $0.remoteDeviceID != nil }
     }
 
     private func recordSelectedPane() {
@@ -531,7 +553,7 @@ public struct RootView: View {
     /// With nothing paired, the root is where pairing happens.
     @ViewBuilder
     private var compactRoot: some View {
-        if !hostStore.hasLoaded {
+        if hostStore.contents == .loading {
             Color.clear
         } else if feed.hosts.isEmpty {
             HostPickerView(store: hostStore)
@@ -744,6 +766,12 @@ public struct RootView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 22))
                 .accessibilityHidden(true)
             Text("Graftty is locked").font(.title2)
+            if gate.needsPasscode {
+                Text("Set a passcode in the Settings app to unlock Graftty. It protects your paired hosts.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
+            }
             Button("Unlock") { Task { await gate.authenticate() } }
                 .buttonStyle(.borderedProminent)
                 .disabled(gate.isAuthenticating || scenePhase != .active)
