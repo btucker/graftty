@@ -55,11 +55,13 @@ struct CloudAgentTests {
         ["configure", "get", key, "--profile", "team", "--no-cli-pager", "--no-cli-auto-prompt"]
     }
 
-    @Test func awsProfileRequiresCredentialsAfterLogin() async throws {
+    @Test(arguments: [1, 2] as [Int32])
+    func awsProfileRequiresCredentialsAfterLogin(exitCode: Int32) async throws {
         var config = CloudConnection()
         config.profile = "team"
         let cli = FakeCLIExecutor()
-        cli.stub(command: "aws", args: exportArgs, output: .init(stdout: "", stderr: "private details", exitCode: 1))
+        cli.stub(command: "aws", args: exportArgs, output: .init(stdout: "", stderr: "private details", exitCode: exitCode))
+        cli.stub(command: "aws", args: ["--version"], output: .init(stdout: "aws-cli/2.32.0", stderr: "", exitCode: 0))
         cli.stub(command: "aws", args: getArgs("sso_session"), output: .init(stdout: "session", stderr: "", exitCode: 0))
         cli.stub(command: "aws", args: loginArgs, output: .init(stdout: "", stderr: "", exitCode: 0))
         do {
@@ -70,8 +72,9 @@ struct CloudAgentTests {
             #expect(error.description.contains("role"))
             #expect(!error.description.contains("private details"))
         }
-        #expect(cli.invocations.map(\.args) == [exportArgs, getArgs("sso_session"), loginArgs, exportArgs])
-        #expect(cli.invocations.map(\.timeout) == [.seconds(30), .seconds(10), .seconds(180), .seconds(30)])
+        let calls = cli.invocations.filter { $0.args != ["--version"] }
+        #expect(calls.map(\.args) == [exportArgs, getArgs("sso_session"), loginArgs, exportArgs])
+        #expect(calls.map(\.timeout) == [.seconds(30), .seconds(10), .seconds(180), .seconds(30)])
     }
 
     private actor LoginCLI: CLIExecutor {
@@ -105,7 +108,7 @@ struct CloudAgentTests {
         }
     }
 
-    @Test("@spec AGENT-6.323: When credential export fails during Check AWS Profile, the Mac shall use the selected profile’s configured AWS login or SSO method and verify credentials again before reporting success.",
+    @Test("@spec AGENT-6.323: If credential export fails during Check AWS Profile and the Mac has not detected AWS CLI v1, then the Mac shall use the selected profile’s configured AWS login or SSO method and verify credentials again before reporting success.",
           arguments: [["login_session"], ["login_session", "region"], ["sso_session"], ["sso_start_url"],
                       ["sso_session", "login_session"]])
     func awsProfileLoginMethod(settings: [String]) async throws {
@@ -152,12 +155,41 @@ struct CloudAgentTests {
         }
     }
 
-    @Test("@spec AGENT-6.324: If the AWS CLI cannot export credentials for a profile without browser sign-in, then the Mac shall identify the failed step and give guidance for externally managed credentials without displaying CLI output.")
-    func awsProfileWithoutBrowserLoginDoesNotStartOne() async throws {
+    @Test("@spec AGENT-6.326: If credential export exits with code 2 and Check AWS Profile detects AWS CLI v1, then the Mac shall recommend AWS CLI v2 and restarting Graftty without attempting sign-in or displaying CLI output.",
+          arguments: [false, true])
+    func awsProfileRequiresCLIV2(versionOnStderr: Bool) async throws {
         var config = CloudConnection()
         config.profile = "team"
         let cli = FakeCLIExecutor()
-        cli.stub(command: "aws", args: exportArgs, output: .init(stdout: "", stderr: "private details", exitCode: 253))
+        cli.stub(command: "aws", args: exportArgs, output: .init(stdout: "", stderr: "Invalid choice: private", exitCode: 2))
+        let version = "aws-cli/1.46.1 Python/3.14.7 private details\n"
+        cli.stub(command: "aws", args: ["--version"], output: .init(
+            stdout: versionOnStderr ? "" : version, stderr: versionOnStderr ? version : "", exitCode: 0))
+
+        do {
+            try await config.checkAWSProfile(executor: cli)
+            Issue.record("Expected an AWS CLI version error")
+        } catch let error as ProviderError {
+            #expect(error.description.contains("AWS CLI v1"))
+            #expect(error.description.contains("AWS CLI v2"))
+            #expect(error.description.contains("restart Graftty"))
+            #expect(!error.description.contains("private"))
+        }
+        #expect(cli.invocations.map(\.args) == [exportArgs, ["--version"]])
+    }
+
+    @Test("@spec AGENT-6.324: If credential export fails and the Mac detects neither AWS CLI v1 nor a configured browser sign-in method, then the Mac shall identify the failed step and give guidance for externally managed credentials without displaying CLI output.",
+          arguments: [(Int32(253), false), (2, false), (2, true)])
+    func awsProfileWithoutBrowserLoginDoesNotStartOne(exitCode: Int32, versionTimeout: Bool) async throws {
+        var config = CloudConnection()
+        config.profile = "team"
+        let cli = FakeCLIExecutor()
+        cli.stub(command: "aws", args: exportArgs, output: .init(stdout: "", stderr: "private details", exitCode: exitCode))
+        if versionTimeout {
+            cli.stub(command: "aws", args: ["--version"], error: .timedOut(command: "aws", seconds: 5))
+        } else {
+            cli.stub(command: "aws", args: ["--version"], output: .init(stdout: "aws-cli/2.32.0", stderr: "", exitCode: 0))
+        }
         for args in [getArgs("login_session"), getArgs("sso_session"), getArgs("sso_start_url")] {
             cli.stub(command: "aws", args: args, output: .init(stdout: "", stderr: "private details", exitCode: 1))
         }
@@ -166,11 +198,12 @@ struct CloudAgentTests {
             Issue.record("Expected a credential export error")
         } catch let error as ProviderError {
             #expect(error.description.contains("export-credentials"))
-            #expect(error.description.contains("253"))
+            #expect(error.description.contains(String(exitCode)))
             #expect(error.description.contains("credentials file"))
             #expect(!error.description.contains("private details"))
         }
-        #expect(cli.invocations.allSatisfy { $0.args.first == "configure" })
+        let otherCommands = cli.invocations.map(\.args).filter { $0.first != "configure" }
+        #expect(otherCommands == (exitCode == 2 ? [["--version"]] : []))
     }
 
     @Test func awsProfileRejectsInvalidInputBeforeRunningCLI() async {
@@ -236,6 +269,78 @@ struct CloudAgentTests {
         #expect(direct.url?.host == "api.anthropic.com")
         #expect(direct.value(forHTTPHeaderField: "anthropic-workspace-id") == nil)
         #expect(direct.value(forHTTPHeaderField: "x-api-key") == "example")
+    }
+
+    @Test("@spec AGENT-6.327: When listing Claude workspaces for an AWS profile, the Mac shall use the selected regional organization endpoint without a workspace ID and continue to require a workspace for managed agent requests.")
+    func awsWorkspaceEndpoint() throws {
+        var config = CloudConnection()
+        config.region = "us-east-2"
+        let path = "organizations/workspaces"
+        let request = try config.request(path, key: "")
+        #expect(request.url?.absoluteString == "https://aws-external-anthropic.us-east-2.api.aws/v1/organizations/workspaces")
+        #expect(request.value(forHTTPHeaderField: "anthropic-workspace-id") == nil)
+        #expect(request.value(forHTTPHeaderField: "anthropic-beta") == nil)
+        #expect(throws: ProviderError.self) { try config.request("agents", key: "") }
+        config.workspace = "wrkspc_team"
+        #expect(try config.request(path, key: "").value(forHTTPHeaderField: "anthropic-workspace-id") == nil)
+        #expect(try config.request("agents", key: "").value(forHTTPHeaderField: "anthropic-workspace-id") == "wrkspc_team")
+        config.region = "us-east-2.example/path"
+        #expect(throws: ProviderError.self) { try config.request(path, key: "") }
+    }
+
+    @Test("@spec AGENT-6.328: When Check AWS Profile succeeds, the Mac shall offer active Claude workspaces by name and full ID across all pages and use the selected ID for connection requests and saved settings.")
+    @MainActor func awsWorkspaceDiscovery() async throws {
+        var config = CloudConnection()
+        config.profile = "team"
+        let cli = FakeCLIExecutor()
+        cli.stub(command: "aws", args: exportArgs, output: .init(
+            stdout: #"{"AccessKeyId":"test","SecretAccessKey":"testing"}"#, stderr: "", exitCode: 0))
+        let client = CloudClient(config, unsavedKey: nil) { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/v1/organizations/workspaces")
+            #expect(request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("AWS4-HMAC-SHA256 ") == true)
+            #expect(request.value(forHTTPHeaderField: "anthropic-workspace-id") == nil)
+            let next = url.query?.contains("after_id=") == true
+            #expect(url.query == (next ? "after_id=wrkspc_a&include_default=true" : "include_default=true"))
+            let json = next
+                ? #"{"data":[{"id":"wrkspc_a"},{"id":"wrkspc_b","name":"Team"}],"has_more":false}"#
+                : #"{"data":[{"id":"wrkspc_old","archived_at":"yesterday"},{"id":"invalid"},{"id":"wrkspc_a","name":"Default"}],"has_more":true,"last_id":"wrkspc_a"}"#
+            return (Data(json.utf8), try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+        }
+        try await client.checkAWSProfile(executor: cli)
+        let options = try await client.awsWorkspaces()
+        #expect(options.map(\.id) == ["wrkspc_a", "wrkspc_b"])
+        #expect(options.map(\.name) == ["Default", "Team"])
+        #expect(cli.invocations.map(\.args) == [exportArgs])
+        config.workspace = try #require(options.last?.id)
+        #expect(try config.request("agents", key: "").value(forHTTPHeaderField: "anthropic-workspace-id") == "wrkspc_b")
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        try CloudLibrary(defaults: defaults).save(config, key: "", replacing: nil)
+        #expect(CloudLibrary(defaults: defaults).connections.first?.workspace == "wrkspc_b")
+    }
+
+    @Test(arguments: [403, 200])
+    func awsWorkspaceListingFailure(status: Int) async throws {
+        var config = CloudConnection()
+        config.profile = "team"
+        let cli = FakeCLIExecutor()
+        cli.stub(command: "aws", args: exportArgs, output: .init(
+            stdout: #"{"AccessKeyId":"test","SecretAccessKey":"testing"}"#, stderr: "", exitCode: 0))
+        let client = CloudClient(config, unsavedKey: nil) { request in
+            let url = try #require(request.url)
+            let json = #"{"data":[],"has_more":true,"last_id":"private"}"#
+            return (Data(json.utf8), try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)))
+        }
+        try await client.checkAWSProfile(executor: cli)
+        do {
+            _ = try await client.awsWorkspaces()
+            Issue.record("Expected workspace listing to fail")
+        } catch let error as ProviderError {
+            #expect(error.description.contains(status == 403 ? "ListWorkspaces" : "repeated"))
+            #expect(!error.description.contains("private"))
+        }
     }
 
     @Test func missingHomebrewAllowsRetry() async throws {
