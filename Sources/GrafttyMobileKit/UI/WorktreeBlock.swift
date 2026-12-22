@@ -377,7 +377,7 @@ struct WorktreeRowContent: View {
                 if let badge = worktree.prBadge { SidebarPRBadge(badge: badge).fixedSize() }
                 Spacer(minLength: 0)
             }
-            if let progress = worktree.creationProgress {
+            if let progress = worktree.sidebarCreationProgress {
                 WorktreeCreationProgressView(progress: progress, isRunning: worktree.state == .running)
                     .foregroundStyle(themedOrSecondary(theme?.sidebarSecondaryText))
             }

@@ -65,6 +65,12 @@ public extension WorktreeEntry {
         }
     }
 
+    /// What the row shows of `creationProgress` (GIT-5.57).
+    var sidebarCreationProgress: WorktreeCreationProgress? {
+        creationProgress?.sidebarStatus(launchFailed: agents.contains { exitRecovery(for: $0) == .retryTask },
+                                        hasNotice: attention != nil)
+    }
+
     func slotWasReused(for agent: ManagedAgent) -> Bool {
         guard let slot = agent.presentationSlotID, let session = agent.paneSessionID,
               let bound = paneSessions[slot] else { return false }

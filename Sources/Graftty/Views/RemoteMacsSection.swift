@@ -589,7 +589,7 @@ struct RemoteMacsSection: View {
         let project = projectsByID?[projectID]
             ?? projects.first { $0.id == projectID }
             ?? SidebarProject(id: projectID, repositoryID: worktree.repositoryID ?? projectID, name: worktree.repoDisplayName)
-        let entry = sidebarEntry(for: worktree)
+        let entry = Self.sidebarEntry(for: worktree)
         let resolvedDisplayName = displayName ?? worktree.displayName
         let onCard = status.needsAttention && worktree.sidebarQueue == nil
             && !(singleRow?.isHeldOutsideNeedsYou ?? keepsOutOfNeedsYou(worktree))
@@ -830,13 +830,14 @@ struct RemoteMacsSection: View {
         return drawings[revision]
     }
 
-    private func sidebarEntry(for worktree: WorktreePanes) -> WorktreeEntry {
+    /// The row draws this entry, which carries no agents, so the status is resolved here.
+    static func sidebarEntry(for worktree: WorktreePanes) -> WorktreeEntry {
         var entry = WorktreeEntry(
             path: worktree.path,
             branch: worktree.displayBranch,
             state: WorktreeState(worktree.state)
         )
-        entry.creationProgress = worktree.creationProgress
+        entry.creationProgress = worktree.sidebarCreationProgress
         entry.emoji = worktree.sidebar?.emoji
         return entry
     }

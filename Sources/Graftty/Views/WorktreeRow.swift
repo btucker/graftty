@@ -102,7 +102,7 @@ struct WorktreeRow: View {
                                     .layoutPriority(-1)
                             }
                         }
-                        if let progress = entry.creationProgress {
+                        if let progress = entry.sidebarCreationProgress {
                             WorktreeCreationProgressView(progress: progress, isRunning: entry.state == .running)
                                 .foregroundStyle(theme.sidebarSecondaryText)
                         }

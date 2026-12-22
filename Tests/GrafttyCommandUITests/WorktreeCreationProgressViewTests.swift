@@ -7,7 +7,7 @@ import Testing
 
 @MainActor
 struct WorktreeCreationProgressViewTests {
-    @Test("@spec GIT-5.31: When worktree creation succeeds on Mac or mobile, the application shall hide the sidebar's Creation complete status one minute after completion. While a worktree is running, the application shall hide prior failed or interrupted creation statuses in the sidebar and retain their diagnostics.")
+    @Test("@spec GIT-5.31: When worktree creation succeeds on Mac or mobile, the application shall hide the sidebar's Creation complete status no later than one minute after completion. While a worktree is running, the application shall hide prior failed or interrupted creation statuses in the sidebar and retain their diagnostics.")
     func sidebarStatusKeepsUnresolvedFailuresAndExpiresSuccess() {
         let now = Date()
         func height(_ progress: WorktreeCreationProgress, isRunning: Bool = false) -> CGFloat {
