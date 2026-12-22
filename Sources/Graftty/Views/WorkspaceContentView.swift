@@ -92,6 +92,7 @@ struct WorkspaceContentView: View {
         .sheet(item: $cloud) { CloudAgentSheet($0) }
         .worktreeDecision(attentionContext)
         .environment(\.worktreeContextActions, contextActions)
+        .focusedSceneValue(\.terminalDrawerToggle, .init(isShown: layout.drawerVisible, toggle: toggleDrawer))
         .onAppear { synchronize(initial: true) }
         .onChange(of: worktree.path) { _, _ in synchronize(initial: true) }
         .onChange(of: worktree.splitTree.allLeaves) { _, _ in synchronize() }
@@ -208,6 +209,9 @@ struct WorkspaceContentView: View {
         }
     }
 
+    /// LAYOUT-2.361: a shell with nothing on stage above it gets the whole page.
+    private var drawerFillsStage: Bool { layout.drawerFillsStage }
+
     private var stage: some View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
@@ -254,13 +258,13 @@ struct WorkspaceContentView: View {
                         },
                         paneDropTarget: { slot, content in AnyView(dropDestination(slot, content: content)) },
                         leadingContentInset: Self.leadingContentInset)
-                } else {
+                } else if !drawerFillsStage {
                     VStack(spacing: 12) {
                         Text("No active agents").font(.headline)
                         newAgentMenu().controlSize(.large)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                if layout.drawerVisible {
+                if layout.drawerVisible, !drawerFillsStage {
                     HorizontalResizeDivider(label: "Terminal drawer height", onResize: { translation in
                         if resizeStart == nil { resizeStart = WorkspaceLayout<PaneSlotID>.clampedDrawerHeight(layout.drawerHeight, available: geometry.size.height) }
                         mutate { $0.drawerHeight = WorkspaceLayout<PaneSlotID>.resizedDrawerHeight(resizeStart ?? 240,
@@ -279,7 +283,7 @@ struct WorkspaceContentView: View {
                             Button("New terminal", action: onNewTerminal)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
-                    }.frame(height: WorkspaceLayout<PaneSlotID>.clampedDrawerHeight(layout.drawerHeight, available: geometry.size.height))
+                    }.frame(height: drawerFillsStage ? nil : WorkspaceLayout<PaneSlotID>.clampedDrawerHeight(layout.drawerHeight, available: geometry.size.height))
                 }
             }
             .background(theme.background)
@@ -301,7 +305,7 @@ struct WorkspaceContentView: View {
             HStack(spacing: 6) {
                 if agent(slot) != nil { AgentStatusDot(dot: tileModel(slot).status.dot) }
                 WorkspaceTerminalTitle(terminalManager: terminalManager, invalidations: terminalManager.paneTitleInvalidations,
-                    slot: slot, agentName: agent(slot)?.name, provider: agent(slot)?.provider.rawValue)
+                    slot: slot, worktreePath: worktree.path, agentName: agent(slot)?.name, provider: agent(slot)?.provider.rawValue)
                     .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
                 Button { removeStagePane(group.id) } label: { Image(systemName: "xmark") }
@@ -373,14 +377,15 @@ struct WorkspaceContentView: View {
                 Label("Terminal", systemImage: "terminal").labelStyle(.iconOnly)
             }.buttonStyle(.plain).help(layout.drawerVisible ? "Hide terminal" : "Show terminal")
             if layout.drawerVisible {
-                ScrollView(.horizontal, showsIndicators: false) {
+                WorkspaceTabStrip(selected: layout.selectedTerminal) {
                     HStack(spacing: 2) {
                 ForEach(layout.terminals, id: \.self) { slot in
                     Button { selectTerminalTab(slot) } label: {
-                        WorkspaceTerminalTitle(terminalManager: terminalManager, invalidations: terminalManager.paneTitleInvalidations, slot: slot, agentName: agent(slot)?.name, provider: agent(slot)?.provider.rawValue).lineLimit(1).padding(.horizontal, 8).frame(height: 30)
+                        WorkspaceTerminalTitle(terminalManager: terminalManager, invalidations: terminalManager.paneTitleInvalidations, slot: slot, worktreePath: worktree.path, agentName: agent(slot)?.name, provider: agent(slot)?.provider.rawValue).workspaceTabLabel().padding(.horizontal, 8).frame(height: 30)
                             .workspaceTabUnderline(selected: layout.selectedTerminal == slot, color: theme.foreground)
                     }.buttonStyle(.plain)
                         .fontWeight(layout.selectedTerminal == slot ? .semibold : .regular)
+                        .id(slot)
                         .draggable(WorkspaceTabDrag(slot.id.uuidString))
                         .contextMenu {
                             ForEach(layout.groups) { group in
@@ -390,7 +395,7 @@ struct WorkspaceContentView: View {
                         }
                 }
                     }
-                }.fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 0)
             Button(action: onNewTerminal) { Image(systemName: "plus") }.buttonStyle(.plain).help("New terminal")
@@ -494,7 +499,7 @@ struct WorkspaceContentView: View {
         })
     }
     private func title(_ slot: PaneSlotID) -> String {
-        WorkspaceTerminalTitle.text(terminalManager: terminalManager, slot: slot,
+        WorkspaceTerminalTitle.text(terminalManager: terminalManager, slot: slot, worktreePath: worktree.path,
                                     agentName: agent(slot)?.name, provider: agent(slot)?.provider.rawValue)
     }
     private func mutate(_ action: (inout WorkspaceLayout<PaneSlotID>) -> Void) {
@@ -628,18 +633,21 @@ private struct WorkspaceTerminalTitle: View {
     let terminalManager: TerminalManager
     @ObservedObject var invalidations: PaneTitleInvalidationSource
     let slot: PaneSlotID
+    let worktreePath: String
     /// Only the fields the title reads, so tab diffs never compare whole agent records.
     let agentName: String?
     let provider: String?
 
-    static func text(terminalManager: TerminalManager, slot: PaneSlotID, agentName: String?, provider: String?) -> String {
-        SidebarAgentTitle.display(terminalTitle: terminalManager.displayTitle(for: slot),
-                                  agentName: agentName ?? "Terminal", tabProvider: provider)
+    static func text(terminalManager: TerminalManager, slot: PaneSlotID, worktreePath: String, agentName: String?, provider: String?) -> String {
+        let title = terminalManager.displayTitle(for: slot)
+        guard let agentName else { return TerminalTabTitle.label(title: title, worktreePath: worktreePath) }
+        return SidebarAgentTitle.display(terminalTitle: title, agentName: agentName, tabProvider: provider)
     }
 
     var body: some View {
         let _ = invalidations.generation
-        let title = Self.text(terminalManager: terminalManager, slot: slot, agentName: agentName, provider: provider)
-        Text(title).help(title)
+        let title = Self.text(terminalManager: terminalManager, slot: slot, worktreePath: worktreePath, agentName: agentName, provider: provider)
+        let full = terminalManager.displayTitle(for: slot)
+        Text(title).help(full.isEmpty ? title : full)
     }
 }

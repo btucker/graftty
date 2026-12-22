@@ -26,6 +26,11 @@ public final class HeadlessHostRuntime {
     let agentSetup: HostAgentSetup
     let portScanner: PortScanner
     let logPIDCache = ZmxPIDLookup.LogPIDCache()
+    /// Reads what a session is running. Tests replace it.
+    lazy var sessionForegroundProcess: @MainActor (String) -> PaneForegroundProcess = { [launcher] session in
+        guard let pid = ZmxPIDLookup.shellPID(logFile: launcher.logFile(forSession: session), sessionName: session) else { return .unknown }
+        return .read(rootPID: pid)
+    }
     let historySync = WorktreeHistorySyncCache()
     var portScanInFlight = false
     var portScanWaiters: [CheckedContinuation<Void, Never>] = []
@@ -283,6 +288,16 @@ public final class HeadlessHostRuntime {
         }
         state.repos[index.repo].worktrees[index.worktree] = worktree
         try? save()
+    }
+
+    func runningWork(in target: String) throws -> PaneRunningWork? {
+        let (path, slot) = try resolve(target)
+        let agent = state.worktree(forPath: path)?.agents.first { $0.paneSlotID == slot && $0.status != .closed }
+        switch sessionForegroundProcess(target) {
+        case .idle: return nil
+        case .running(let name): return PaneRunningWork(name: agent?.name ?? name)
+        case .unknown: return agent.map { PaneRunningWork(name: $0.name) }
+        }
     }
 
     public func closePane(target: String) async throws {

@@ -1517,6 +1517,36 @@ struct HeadlessHostRuntimeTests {
         #expect(restored.snapshot().first?.layout != nil)
     }
 
+    @Test("@spec REMOTE-24.26: When a viewer asks a headless host to close a pane only if it is idle, the host shall name the running process or agent and keep the pane, and shall close it when the viewer repeats the request without that condition.")
+    func closeRefusesWhileAProcessRuns() async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let terminals = HostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: terminals, initialState: state)
+        let first = try await runtime.openWorktree(root.path)
+        let second = try await runtime.splitPane(target: first, direction: .right)
+        runtime.sessionForegroundProcess = { _ in .running(name: "node") }
+        guard case .error(PaneControlResponse.runningProcessCode, let message) =
+                await runtime.control(.close(target: second, confirmIfRunning: true)) else {
+            Issue.record("The host closed a busy pane")
+            return
+        }
+        #expect(message.contains("node"))
+        #expect(terminals.killed.isEmpty)
+        // An unreadable shell closes, but an agent in it is still worth asking about.
+        runtime.sessionForegroundProcess = { _ in .unknown }
+        #expect(try runtime.runningWork(in: second) == nil)
+        var agent = ManagedAgent(name: "Checkout fixer", provider: .codex, parent: nil, launchOrigin: .cliAgentAdd, isPrimary: false)
+        agent.paneSlotID = try runtime.resolve(second).1
+        runtime.state.repos[0].worktrees[0].agents.append(agent)
+        #expect(try runtime.runningWork(in: second)?.name == "Checkout fixer")
+        runtime.state.repos[0].worktrees[0].agents.removeAll()
+        #expect(await runtime.control(.close(target: second)) == .ok)
+        runtime.sessionForegroundProcess = { _ in .idle }
+        #expect(await runtime.control(.close(target: first, confirmIfRunning: true)) == .ok)
+        #expect(terminals.killed == [second, first])
+    }
+
     @Test("@spec REMOTE-22.3: When a headless host splits, resizes, or closes a pane, the application shall persist the layout and terminate only the explicitly closed zmx session.")
     func paneLifecycle() async throws {
         let (root, config, state) = try fixture()

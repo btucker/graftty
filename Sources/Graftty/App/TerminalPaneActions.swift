@@ -83,12 +83,7 @@ enum TerminalPaneActions {
             MainActor.assumeIsolated {
                 switch paneCloseAction() {
                 case .closePane:
-                    PaneCommands.closePane(
-                        appState: appState,
-                        terminalManager: tm,
-                        targetID: terminalID,
-                        userInitiated: true
-                    )
+                    PaneCommands.requestClose(appState: appState, terminalManager: tm, targetID: terminalID)
                 }
             }
         }

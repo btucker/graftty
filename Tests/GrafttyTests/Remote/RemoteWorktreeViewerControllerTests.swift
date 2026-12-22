@@ -61,7 +61,7 @@ struct RemoteWorktreeViewerControllerTests {
         await viewer.settle()
         viewer.surfaces.send(.close, from: try viewer.terminal("b"))
         await viewer.settle()
-        #expect(viewer.model.requests == [.split(target: "a", direction: .right), .close(target: "b")])
+        #expect(viewer.model.requests == [.split(target: "a", direction: .right), .close(target: "b", confirmIfRunning: true)])
         if viewer.model.requests.count == 2 { try await viewer.answer(1, .ok) }
         viewer.clock.fire(.seconds(10))
         await viewer.settle()
@@ -191,7 +191,7 @@ struct RemoteWorktreeViewerControllerTests {
         let terminal = try viewer.terminal("relayed-pane")
         viewer.surfaces.send(.close, from: terminal)
         await viewer.settle()
-        #expect(viewer.model.requests == [.close(target: "relayed-pane")])
+        #expect(viewer.model.requests == [.close(target: "relayed-pane", confirmIfRunning: true)])
         try await viewer.answer(0, .ok)
     }
 
@@ -481,7 +481,7 @@ struct RemoteWorktreeViewerControllerTests {
         #expect(viewer.model.requests == [
             .split(target: "a", direction: .right),
             .split(target: "b", direction: .down),
-            .close(target: "c"),
+            .close(target: "c", confirmIfRunning: true),
         ])
         try await viewer.answer(2, .ok)
         #expect(viewer.errors.messages.isEmpty)
@@ -515,7 +515,7 @@ struct RemoteWorktreeViewerControllerTests {
         try await viewer.answer(0, .error(code: "downstream-unavailable", message: "late failure"))
         #expect(viewer.errors.messages.count == 1)
         try await viewer.answer(1, .splitCreated(sessionName: "b"))
-        #expect(viewer.model.requests.last == .close(target: "b"))
+        #expect(viewer.model.requests.last == .close(target: "b", confirmIfRunning: true))
         try await viewer.answer(2, .ok)
     }
 
@@ -527,7 +527,7 @@ struct RemoteWorktreeViewerControllerTests {
         try await viewer.answer(0, .splitCreated(sessionName: "b"))
         viewer.surfaces.send(.close, from: a)
         await viewer.settle()
-        #expect(viewer.model.requests.last == .close(target: "b"))
+        #expect(viewer.model.requests.last == .close(target: "b", confirmIfRunning: true))
         try await viewer.answer(1, .ok)
     }
 
@@ -646,6 +646,27 @@ struct RemoteWorktreeViewerControllerTests {
         #expect(timeout.model.requests.last == .split(target: "a", direction: .left))
     }
 
+    @Test("A host's refusal to end running work asks the user, and only a confirmed close is sent again", arguments: [true, false])
+    func closeOfABusyRemotePaneAsks(confirmed: Bool) async throws {
+        let viewer = try await ViewerHarness.opened(layout: .split(.leaf("a"), .leaf("b")))
+        let a = try viewer.terminal("a")
+        var asked: [String] = []
+        viewer.controller.confirmClose = { asked.append($0); return confirmed }
+        viewer.surfaces.send(.close, from: a)
+        await viewer.settle()
+        try await viewer.answer(0, .error(code: PaneControlResponse.runningProcessCode, message: "node is running."))
+        await viewer.settle()
+        #expect(asked == ["node is running."])
+        #expect(viewer.errors.messages.isEmpty)
+        #expect(viewer.surfaces.live.contains(a))
+        #expect(viewer.model.requests == [.close(target: "a", confirmIfRunning: true)] + (confirmed ? [.close(target: "a")] : []))
+        if confirmed {
+            try await viewer.answer(1, .ok)
+            await viewer.settle()
+            #expect(!viewer.surfaces.live.contains(a))
+        }
+    }
+
     @Test("@spec REMOTE-24.6: When a remote close succeeds, the Mac viewer shall remove the closed terminal surface and focus an available replacement before the next snapshot arrives, and shall ignore commands from the final closed pane until a snapshot catches up.")
     func successfulCloseProjectsTheLayout() async throws {
         let viewer = try await ViewerHarness.opened(layout: .split(.leaf("a"), .leaf("b")))
@@ -654,7 +675,7 @@ struct RemoteWorktreeViewerControllerTests {
 
         viewer.surfaces.send(.close, from: a)
         await viewer.settle()
-        #expect(viewer.model.requests == [.close(target: "a")])
+        #expect(viewer.model.requests == [.close(target: "a", confirmIfRunning: true)])
         try await viewer.answer(0, .ok)
         await viewer.settle()
         #expect(viewer.surfaces.live == [b])
@@ -675,7 +696,7 @@ struct RemoteWorktreeViewerControllerTests {
         #expect(last.surfaces.live.isEmpty)
         last.surfaces.send(.split(.right), from: lastA)
         await last.settle()
-        #expect(last.model.requests == [.close(target: "a")])
+        #expect(last.model.requests == [.close(target: "a", confirmIfRunning: true)])
     }
 
     @Test("@spec REMOTE-24.8: When a remote surface closes unexpectedly or fails to open, the viewer shall wait 750 ms before retrying, double successive retry delays up to thirty seconds, reset the delay after a surface survives thirty seconds, and retry only while its worktree is selected and the host still lists the pane.")

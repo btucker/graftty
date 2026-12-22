@@ -17,11 +17,14 @@ public final class RemotePaneMutationQueue<HostID: Hashable> {
     public enum Mutation {
         case split(PaneControlRequest.SplitDirection)
         case close
+        /// A close the user already confirmed.
+        case closeConfirmed
 
         fileprivate func request(target: String) -> PaneControlRequest {
             switch self {
             case .split(let direction): .split(target: target, direction: direction)
-            case .close: .close(target: target)
+            case .close: .close(target: target, confirmIfRunning: true)
+            case .closeConfirmed: .close(target: target)
             }
         }
     }
@@ -30,6 +33,8 @@ public final class RemotePaneMutationQueue<HostID: Hashable> {
         case focusCreatedPane(String)
         case closed(session: String, remaining: [String])
         case focusCloseReplacement(String)
+        /// The pane is running something. `message` says what.
+        case confirmClose(session: String, message: String)
         case error(String)
         case timedOut
     }
@@ -202,13 +207,16 @@ public final class RemotePaneMutationQueue<HostID: Hashable> {
         }
 
         switch (intent.mutation, response) {
+        case (.close, .error(PaneControlResponse.runningProcessCode, let message)):
+            finish(state)
+            intent.receive(.confirmClose(session: intent.target, message: message))
         case (_, .error(let code, let message)):
             finish(state, droppingBatch: code == "cancelled" || code == "downstream-unavailable")
             if code != "cancelled" && code != "no-matching-split" { intent.receive(.error(message)) }
         case (.split(let direction), .splitCreated(let session)):
             finish(state)
             projectSplit(session, direction: direction, intent: intent, state: state)
-        case (.close, _):
+        case (.close, _), (.closeConfirmed, _):
             finish(state)
             projectClose(intent: intent, state: state)
         case (.split, .ok):

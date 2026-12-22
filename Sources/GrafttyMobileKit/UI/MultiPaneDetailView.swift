@@ -99,17 +99,17 @@ struct MultiPaneDetailView: View {
                 VStack(spacing: 0) {
                     if let visible = currentWorkspace.visiblePaneLayout(in: worktree.layout, retainedAgents: worktree.agents ?? []) {
                         render(visible, at: .root)
-                    } else {
+                    } else if !currentWorkspace.drawerFillsStage {
                         emptyWorkspace
                     }
-                    if currentWorkspace.drawerVisible { drawerResizeHandle(available: geometry.size.height) }
+                    if currentWorkspace.drawerVisible, !currentWorkspace.drawerFillsStage { drawerResizeHandle(available: geometry.size.height) }
                     // IPAD-1.31: the toolbar toggles the drawer; no bar while it's closed.
                     if currentWorkspace.drawerVisible { terminalDrawerHeader }
                     if currentWorkspace.drawerVisible, let session = currentWorkspace.selectedTerminal,
                        let leaf = worktree.layout?.leaves.first(where: { $0.sessionName == session }) {
                         render(.leaf(sessionName: session, title: leaf.title, attentionText: leaf.attentionText,
                             isBusy: leaf.isBusy, attentionSource: leaf.attentionSource, attentionTimestamp: leaf.attentionTimestamp), at: .root)
-                            .frame(height: drawerResize.previewHeight ?? MobileWorkspaceStore.drawerHeight(currentWorkspace.drawerHeight, available: geometry.size.height))
+                            .frame(height: currentWorkspace.drawerFillsStage ? nil : drawerResize.previewHeight ?? MobileWorkspaceStore.drawerHeight(currentWorkspace.drawerHeight, available: geometry.size.height))
                     } else if currentWorkspace.drawerVisible {
                         Button("New terminal") { onNewTerminal() }
                             .frame(maxWidth: .infinity)
@@ -315,13 +315,13 @@ struct MultiPaneDetailView: View {
             }
             .accessibilityIdentifier("workspace.drawer.close")
             if currentWorkspace.drawerVisible {
-                ScrollView(.horizontal, showsIndicators: false) {
+                WorkspaceTabStrip(selected: currentWorkspace.selectedTerminal) {
                     HStack(spacing: 4) {
                         ForEach(currentWorkspace.terminals, id: \.self) { session in
                             Button { selectSession(session) } label: {
-                                Text(sessionTitle(session)).lineLimit(1).padding(.horizontal, 8).frame(minHeight: 44)
+                                Text(sessionTitle(session)).workspaceTabLabel().padding(.horizontal, 8).frame(minHeight: 44)
                                     .workspaceTabUnderline(selected: currentWorkspace.selectedTerminal == session, color: theme.foreground)
-                            }.draggable(WorkspaceTabDrag(session))
+                            }.id(session).draggable(WorkspaceTabDrag(session))
                                 .contextMenu {
                                     ForEach(currentWorkspace.groups) { group in
                                         Menu("Split beside \(sessionTitle(group.selected))") {
@@ -335,7 +335,7 @@ struct MultiPaneDetailView: View {
                                 }
                         }
                     }
-                }.fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer()
             Button {

@@ -4,7 +4,9 @@ import Foundation
 /// RPC request shape on a `pane_control` channel. Tagged-union JSON.
 public enum PaneControlRequest: Sendable, Equatable {
     case split(target: String, direction: SplitDirection)
-    case close(target: String)
+    /// `confirmIfRunning` asks the host to refuse with `runningProcessCode`
+    /// while the pane runs something, so the viewer can ask first.
+    case close(target: String, confirmIfRunning: Bool = false)
     case swap(source: String, target: String)
     case equalize(target: String)
     case resize(
@@ -30,8 +32,8 @@ public extension PaneControlRequest {
         switch self {
         case let .split(target, direction):
             return .split(target: rebase(target), direction: direction)
-        case .close(let target):
-            return .close(target: rebase(target))
+        case let .close(target, confirmIfRunning):
+            return .close(target: rebase(target), confirmIfRunning: confirmIfRunning)
         case let .swap(source, target):
             return .swap(
                 source: rebase(source),
@@ -125,7 +127,7 @@ public struct PaneCloseProjection: Sendable, Equatable {
 
 extension PaneControlRequest: Codable {
     private enum CodingKeys: String, CodingKey {
-        case type, target, direction, source, amount, viewportExtent
+        case type, target, direction, source, amount, viewportExtent, confirmIfRunning
     }
 
     /// Hosts running released builds only decode the legacy
@@ -162,9 +164,10 @@ extension PaneControlRequest: Codable {
             try c.encode("split", forKey: .type)
             try c.encode(target, forKey: .target)
             try c.encode(Self.wireToken(direction), forKey: .direction)
-        case .close(let target):
+        case let .close(target, confirmIfRunning):
             try c.encode("close", forKey: .type)
             try c.encode(target, forKey: .target)
+            if confirmIfRunning { try c.encode(true, forKey: .confirmIfRunning) }
         case .swap(let source, let target):
             try c.encode("swap", forKey: .type)
             try c.encode(source, forKey: .source)
@@ -194,7 +197,8 @@ extension PaneControlRequest: Codable {
                 direction: try Self.decodeDirection(from: c)
             )
         case "close":
-            self = .close(target: try c.decode(String.self, forKey: .target))
+            self = .close(target: try c.decode(String.self, forKey: .target),
+                          confirmIfRunning: try c.decodeIfPresent(Bool.self, forKey: .confirmIfRunning) ?? false)
         case "swap":
             self = .swap(
                 source: try c.decode(String.self, forKey: .source),
@@ -234,6 +238,9 @@ public enum PaneControlResponse: Sendable, Equatable {
     /// with the exact mutation instead of guessing from snapshot order.
     case splitCreated(sessionName: String)
     case error(code: String, message: String)
+
+    /// The host refused a close because the pane is running something.
+    public static let runningProcessCode = "running-process"
 
     public var isSuccess: Bool {
         switch self {

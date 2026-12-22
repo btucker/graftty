@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 import GrafttyCommandUI
 import GrafttyHostAgent
 import GrafttyKit
@@ -174,6 +175,7 @@ struct GrafttyApp: App {
     private static let macHostShortcutCommands =
         GhosttyCommandRegistry.macSplitActions
         + GhosttyCommandRegistry.macPaneFocusActions
+        + GhosttyCommandRegistry.macUnlistedPaneActions
         + GhosttyCommandRegistry.macPaneLayoutActions
         + GhosttyCommandRegistry.macPaneLifecycleActions
         + GhosttyCommandRegistry.macZoomActions
@@ -197,12 +199,17 @@ struct GrafttyApp: App {
 
     @MainActor private final class MenuShortcuts: ObservableObject {
         @Published var byAction: [GhosttyAction: KeyboardShortcut] = [:]
+        private var refresh: AnyCancellable?
 
         init(_ manager: TerminalManager) {
             manager.$keybindBridge
                 .map { NavigationCommandShortcutPolicy.hostShortcutWinners(commands: GrafttyApp.macHostShortcutCommands, bridge: $0) }
                 .removeDuplicates()
                 .assign(to: &$byAction)
+            // TERM-8.16: SwiftUI must see the new value before its menus update.
+            refresh = $byAction.dropFirst().sink { _ in
+                DispatchQueue.main.async { MenuShortcutRefresh.apply(to: NSApp?.mainMenu) }
+            }
         }
     }
     /// Observable proxy for per-pane port bindings. Mutated by the
@@ -370,6 +377,9 @@ struct GrafttyApp: App {
                 teamEventDispatcher: services.teamEventDispatcher,
                 remoteMacsModel: services.remoteMacsModel
             )
+                .background {
+                    UnlistedPaneShortcuts(shortcuts: menuShortcuts.byAction, perform: handleGhosttyCommand)
+                }
                 .environment(\.localSetupChannel, localSetupChannel)
                 .environment(\.agentWorkspaceRequest, agentWorkspaceRequest)
                 .environment(\.agentChatService, services.agentChatService)
@@ -474,6 +484,10 @@ struct GrafttyApp: App {
             }
 
             CommandGroup(after: .toolbar) {
+                WorkspaceViewCommands()
+
+                Divider()
+
                 ZoomButtons(app: self, shortcuts: hostShortcutsByAction)
             }
 
@@ -1082,6 +1096,7 @@ struct GrafttyApp: App {
         nativeTeamDelivery.install()
 
         tm.restorePaneTitleMetadata(appState.savedPaneTitleMetadata)
+        Self.paneTitleSource = { [weak tm] in tm?.paneTitleMetadata ?? [:] }
         restoreRunningWorktrees()
 
         // Restoring running worktrees installs the durable pane-to-session
@@ -1465,6 +1480,12 @@ struct GrafttyApp: App {
         let controller = webController
         let appServices = services
         let stateBinding = binding
+        // PERSIST-3.9: a title change alone does not save, so catch up here.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { Self.persistAppState(stateBinding.wrappedValue) }
+        }
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
             object: nil,

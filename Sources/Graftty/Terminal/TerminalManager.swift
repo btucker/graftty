@@ -241,6 +241,13 @@ final class TerminalManager: ObservableObject {
     private var obsoleteShellPIDs: [PaneSlotID: Int32] = [:]
     private var portScanSessionQuery: (id: UUID, launcher: ZmxLauncher, task: Task<[String: Int32]?, Never>)?
     private var portScanPaneGenerations: [PaneSlotID: UUID] = [:]
+    lazy var paneForegroundProcess: @MainActor (PaneSlotID) -> PaneForegroundProcess = { [weak self] in
+        guard let pid = self?.lookupShellPID(for: $0) else { return .unknown }
+        return .read(rootPID: pid)
+    }
+    /// Asks the user before a close ends running work. Tests replace it.
+    var confirmPaneClose: @MainActor (PaneRunningWork) async -> Bool = PaneCloseConfirmation.ask
+
     var shellPIDLogReader: @Sendable (URL, String) -> pid_t? = {
         ZmxPIDLookup.shellPID(logFile: $0, sessionName: $1)
     }
@@ -1363,6 +1370,15 @@ final class TerminalManager: ObservableObject {
             setVisible(true, for: terminalID)
             guard window.makeFirstResponder(view) else { return }
             onFocused?()
+        }
+    }
+
+    /// What a pane is running that closing it would end, or nil when idle.
+    func runningWork(in terminalID: PaneSlotID) -> PaneRunningWork? {
+        switch paneForegroundProcess(terminalID) {
+        case .idle: nil
+        case .running(let name): PaneRunningWork(name: name)
+        case .unknown: needsConfirmQuit(terminalIDs: [terminalID]) ? PaneRunningWork(name: nil) : nil
         }
     }
 
