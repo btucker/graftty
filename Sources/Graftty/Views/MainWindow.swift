@@ -37,6 +37,7 @@ struct MainWindow: View {
     /// One right-hand column, the worktree's panel above its agents, for every worktree (LAYOUT-2.266).
     @AppStorage("workspaceSidebar.visible") private var showsWorktreeContext = true
     @State private var agentsColumn = AgentsColumnVisibility()
+    @State private var detailWidth = DetailWidth()
     @State private var requestedRemoteAgent: String?
     @State private var sidebarNavigation: SidebarNavigationState
     @State private var inputRequestDismissals = WorkspaceInputRequestDismissals()
@@ -328,7 +329,9 @@ struct MainWindow: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
                 var column = agentsColumn
                 let saved = UserDefaults.standard.double(forKey: WorkspaceGalleryColumn.galleryWidthKey)
-                column.detailResized(to: width, columnWidth: saved > 0 ? saved : WorkspaceGalleryColumn.galleryWidth)
+                column.detailResized(from: detailWidth.last, to: width,
+                                     columnWidth: saved > 0 ? saved : WorkspaceGalleryColumn.galleryWidth)
+                detailWidth.last = width
                 if column != agentsColumn { agentsColumn = column }
             }
             .ignoresSafeArea(.container, edges: .top)
@@ -1803,11 +1806,10 @@ struct MainWindow: View {
         guard let found = AddRepositoryAlert.alreadyAdded(pickedPath: pickedPath, projectPath: projectPath,
                                                           worktreePath: worktreePath, in: appState.repos) else { return false }
         if let path = found.worktreePath { selectWorktree(path) }
-        // The folder panel or a drop can still be closing.
-        DispatchQueue.main.async {
-            guard let window = SheetAlert.readyHostWindow() else { return }
-            SheetAlert.present(found.notice, on: window)
-        }
+        // Selecting brings forward another window that already shows the worktree.
+        let shown = found.worktreePath.flatMap { appState.worktree(forPath: $0) }.flatMap { workspaceWindows.windowShowing($0.id) }
+        // The folder panel, a drop, or the notice for another dropped folder can still be open.
+        Task { await SheetAlert.presentWhenReady(found.notice, preferring: (shown ?? workspaceWindow).window) }
         return true
     }
 

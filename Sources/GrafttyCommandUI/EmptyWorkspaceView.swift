@@ -15,9 +15,14 @@ public struct EmptyWorkspaceView: View {
     }
 
     static func folders(in urls: [URL]) -> [String] {
-        urls.filter { $0.isFileURL && (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
+        urls.filter(\.isFileURL)
             .map { $0.path(percentEncoded: false) }
             .map { $0.count > 1 && $0.hasSuffix("/") ? String($0.dropLast()) : $0 }
+            .filter { path in
+                // Follows a symbolic link, as the folder panel and the sidebar do.
+                var isDirectory: ObjCBool = false
+                return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+            }
     }
 
     public var body: some View {

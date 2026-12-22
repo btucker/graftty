@@ -56,8 +56,11 @@ enum AddRepositoryAlert {
         let explanation: String
         if resolved(pickedPath) != resolved(worktreePath ?? projectPath) {
             explanation = "\(picked) is inside this project. Graftty adds a repository as one project."
-        } else if worktreePath != nil {
+        } else if worktree != nil {
             explanation = "\(picked) is a worktree of this project."
+        } else if worktreePath != nil {
+            // A submodule, or a worktree that is not listed yet.
+            explanation = "\(picked) belongs to this project."
         } else {
             explanation = "It is selected in the sidebar."
         }

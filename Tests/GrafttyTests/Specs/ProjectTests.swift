@@ -119,6 +119,18 @@ struct AlreadyAddedProjectTests {
         #expect(unknown.worktreePath == "/code/harbor-api")
     }
 
+    /// Git also gives a submodule a `.git` file, so the detector reports one as a worktree.
+    @Test func onlyAWorktreeInTheSidebarIsCalledOne() throws {
+        let worktree = try #require(AddRepositoryAlert.alreadyAdded(
+            pickedPath: "/code/fix-login", projectPath: "/code/harbor-api", worktreePath: "/code/fix-login", in: repos))
+        #expect(worktree.notice.informativeText == "“fix-login” is a worktree of this project.")
+        let submodule = try #require(AddRepositoryAlert.alreadyAdded(
+            pickedPath: "/code/harbor-api/vendor/lib", projectPath: "/code/harbor-api",
+            worktreePath: "/code/harbor-api/vendor/lib", in: repos))
+        #expect(submodule.worktreePath == "/code/harbor-api")
+        #expect(submodule.notice.informativeText == "“lib” belongs to this project.")
+    }
+
     @Test func aNewProjectIsNotReported() {
         #expect(AddRepositoryAlert.alreadyAdded(pickedPath: "/code/tidepool", projectPath: "/code/tidepool", in: repos) == nil)
     }

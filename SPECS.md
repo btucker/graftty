@@ -590,7 +590,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.351** When the user drops folders on the main area while no worktree is selected on Mac, the application shall add each folder as a project and ignore dropped files.
 
-**LAYOUT-2.352** While the Mac window leaves less than 400 points for the terminal beside the agents column, the application shall hide that column without changing the user's saved choice, show it again when the window has room, and let the header button show it anyway.
+**LAYOUT-2.352** While the Mac window leaves less than 400 points for the terminal beside the agents column, the application shall hide that column without changing the user's saved choice, show it again when the window has room, let the header button show it anyway, and keep a column that the user drags too wide to leave that room.
 
 **LAYOUT-2.353** Where the application offers to add a project or a worktree on Mac or mobile, it shall call the actions Add Project and Add Worktree.
 

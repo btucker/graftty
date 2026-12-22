@@ -27,8 +27,10 @@ struct EmptyWorkspaceViewTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("notes.txt")
         try Data("notes".utf8).write(to: file)
-        let urls = [folder, file, try #require(URL(string: "https://example.com/project"))]
-        #expect(EmptyWorkspaceView.folders(in: urls) == [folder.path])
+        let link = root.appendingPathComponent("linked-project")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+        let urls = [folder, link, file, try #require(URL(string: "https://example.com/project"))]
+        #expect(EmptyWorkspaceView.folders(in: urls) == [folder.path, link.path])
     }
 
     private func host(_ view: some View) -> (window: NSWindow, view: NSView) {
