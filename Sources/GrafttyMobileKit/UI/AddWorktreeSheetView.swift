@@ -210,9 +210,9 @@ public struct AddWorktreeSheetView: View {
             Form {
                 if case .empty = reposState {
                     ContentUnavailableView(
-                        "No repositories tracked",
+                        "No projects",
                         systemImage: "folder.badge.questionmark",
-                        description: Text("Add a repository on a paired host first.")
+                        description: Text("Add a project on a paired host first.")
                     )
                     .listRowBackground(Color.clear)
                 } else {
@@ -373,7 +373,7 @@ public struct AddWorktreeSheetView: View {
                 .id(selectedRoute?.id)
         } footer: {
             Text(agent.launchAgent
-                 ? "Blank name generates one automatically from your task."
+                 ? ProjectActionLabels.automaticWorktreeName
                  : "Opens a plain terminal without launching an agent.")
         }
     }

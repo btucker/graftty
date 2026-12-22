@@ -407,7 +407,7 @@ struct GrafttyApp: App {
             let hostShortcutsByAction = menuShortcuts.byAction
 
             CommandGroup(after: .newItem) {
-                // "Add Repository..." keeps its hardcoded Cmd+Shift+O —
+                // "Add Project..." keeps its hardcoded Cmd+Shift+O —
                 // it's a Graftty-specific action with no Ghostty equivalent.
                 AddRepositoryCommandButton()
 

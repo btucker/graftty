@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Pinned tiles and the New worktree line stay put above the list, at the
+/// Pinned tiles and the Add worktree line stay put above the list, at the
 /// height they need. The list below takes the rest and scrolls.
 struct SidebarWorktreeViewport<Pinned: View, Controls: View, Content: View>: View {
     @ViewBuilder var pinned: () -> Pinned

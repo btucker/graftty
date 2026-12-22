@@ -157,7 +157,7 @@ struct AddWorktreeSheet: View {
                 )
 
                 Text(controller.agent.launchAgent
-                     ? "Blank name generates one automatically from your task."
+                     ? ProjectActionLabels.automaticWorktreeName
                      : "Opens a plain terminal without launching an agent.")
                     .font(.caption)
                     .foregroundStyle(.secondary)

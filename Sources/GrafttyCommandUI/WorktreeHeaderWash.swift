@@ -309,7 +309,7 @@ private struct WorktreeHeaderWashContent: View, Equatable {
                                 WorktreeHeaderWatermarkCanvas(wash: wash, bandSize: size,
                                                               fadesToBackground: fadesToBackground,
                                                               columnLeadingX: columnLeadingX,
-                                                              drawsShadow: false)
+                                                              isMask: true)
                                     .equatable()
                             }
                     }
@@ -450,7 +450,7 @@ private struct WorktreeColumnWatermarkTextShade: View {
                 .mask(alignment: .topLeading) {
                     WorktreeHeaderWatermarkCanvas(wash: band.wash, bandSize: band.size,
                                                   columnLeadingX: anchorX,
-                                                  drawsShadow: false)
+                                                  isMask: true)
                         .equatable()
                         .offset(x: -origin.x, y: -seamY)
                         .frame(width: width, height: WorktreeColumnWash.depth, alignment: .topLeading)
@@ -561,15 +561,16 @@ private struct WorktreeHeaderWatermarkCanvas: View, Equatable {
     let bandSize: CGSize
     var fadesToBackground: Bool = false
     var columnLeadingX: CGFloat? = nil
-    var drawsShadow: Bool = true
+    /// Fills the initials' translucent tile, so what this masks hides all of it.
+    var isMask: Bool = false
 
     var body: some View {
         if let layout = WorktreeHeaderWatermark.layout(bandSize: bandSize, fadesToBackground: fadesToBackground,
                                                        columnLeadingX: columnLeadingX) {
-            WorktreeHeaderWashGlyph(glyph: wash.glyph, size: wash.glyph.hasSideBearing ? layout.size * 0.85 : layout.size)
+            WorktreeHeaderWashGlyph(glyph: wash.glyph, size: wash.glyph.hasSideBearing ? layout.size * 0.85 : layout.size, fillsTile: isMask)
                 .frame(width: layout.size, height: layout.size)
                 .rotationEffect(WorktreeHeaderWatermark.tilt)
-                .shadow(color: drawsShadow ? .black.opacity(wash.isDark ? 0.24 : 0.12) : .clear, radius: drawsShadow ? 6 : 0, x: 0, y: drawsShadow ? 3 : 0)
+                .shadow(color: isMask ? .clear : .black.opacity(wash.isDark ? 0.24 : 0.12), radius: isMask ? 0 : 6, x: 0, y: isMask ? 0 : 3)
                 .frame(width: layout.rotatedWidth, height: layout.rotatedWidth)
                 .position(x: layout.centerX, y: layout.centerY)
                 .frame(width: bandSize.width, height: layout.totalHeight, alignment: .topLeading)
@@ -626,7 +627,7 @@ private struct WorktreeHeaderWatermarkOverflowBody: View {
 }
 
 /// @spec LAYOUT-2.244
-/// While header or right-column text overlaps the header watermark, the application shall shade the watermark beneath that text, leaving the rest of the watermark and the surface outside it unshaded.
+/// While header or right-column text overlaps the header watermark, the application shall shade the watermark beneath the whole of that text to nearly the background color, whatever the opacity of the watermark, leaving the rest of the watermark and the surface outside it unshaded.
 /// Soft patches under overlapping text; the caller masks them to the watermark.
 private struct WorktreeHeaderTextShade: View, Equatable {
     let frames: [CGRect]
@@ -635,12 +636,13 @@ private struct WorktreeHeaderTextShade: View, Equatable {
     var body: some View {
         ZStack(alignment: .topLeading) {
             ForEach(Array(frames.enumerated()), id: \.offset) { _, frame in
-                let paddedWidth = frame.width + 16
-                let paddedHeight = frame.height + 6
+                // The blur softens this edge, so the padding keeps it clear of the text.
+                let paddedWidth = frame.width + 24
+                let paddedHeight = frame.height + 18
                 RoundedRectangle(cornerRadius: min(10, paddedHeight / 2), style: .continuous)
-                    .fill(color.opacity(0.88))
+                    .fill(color.opacity(0.97))
                     .frame(width: paddedWidth, height: paddedHeight)
-                    .offset(x: frame.minX - 8, y: frame.minY - 3)
+                    .offset(x: frame.minX - 12, y: frame.minY - 9)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -659,6 +661,7 @@ extension WorktreeHeaderWash.Glyph {
 private struct WorktreeHeaderWashGlyph: View {
     let glyph: WorktreeHeaderWash.Glyph
     let size: CGFloat
+    var fillsTile = false
 
     var body: some View {
         switch glyph {
@@ -677,7 +680,7 @@ private struct WorktreeHeaderWashGlyph: View {
         case .initials(let initials, let accent):
             Text(initials).font(.system(size: size * 0.62, weight: .bold)).foregroundStyle(accent)
                 .frame(width: size, height: size)
-                .background(accent.opacity(0.35), in: RoundedRectangle(cornerRadius: size * 0.18))
+                .background(accent.opacity(fillsTile ? 1 : 0.35), in: RoundedRectangle(cornerRadius: size * 0.18))
                 .fixedSize()
         }
     }

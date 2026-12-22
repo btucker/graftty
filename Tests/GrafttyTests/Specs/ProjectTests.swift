@@ -67,17 +67,60 @@ struct WorktreeDiscoveryFacadeTests {
     }
 }
 
-@Suite("@spec GIT-1.5: When the user selects via Add Repository a folder containing no .git entry up to the filesystem root, the application shall present a three-button choice — Initialize Git Repository, Add Without Git, Cancel — instead of the prior \"Not a Git Repository\" warning.")
+@MainActor
+@Suite("@spec GIT-1.5: When the user adds as a project a folder with no .git entry up to the filesystem root, the application shall offer Add Without Git, Initialize Git Repository and Cancel, with Add Without Git as the choice for Return and Cancel as the choice for Escape, so that a stray Return leaves the folder unchanged.")
 struct AddRepositoryAlertTests {
     @Test("Three buttons in the documented order")
     func threeButtonsInOrder() {
-        let buttons = AddRepositoryAlert.buttons
-        #expect(buttons == ["Initialize Git Repository", "Add Without Git", "Cancel"])
+        let alert = AddRepositoryAlert.makeNotARepositoryAlert(path: "/tmp/notes")
+        #expect(alert.buttons.map(\.title) == ["Add Without Git", "Initialize Git Repository", "Cancel"])
+        #expect(alert.buttons.map(\.keyEquivalent) == ["\r", "", "\u{1b}"])
     }
 
-    @Test("Initialize Git Repository is the default")
-    func initIsDefault() {
-        #expect(AddRepositoryAlert.defaultButtonIndex == 0)
+    @Test("Each button makes the choice its title names")
+    func buttonsMapToTheirChoices() {
+        #expect(AddRepositoryAlert.choice(for: .alertFirstButtonReturn) == .addWithoutGit)
+        #expect(AddRepositoryAlert.choice(for: .alertSecondButtonReturn) == .initializeGit)
+        #expect(AddRepositoryAlert.choice(for: .alertThirdButtonReturn) == .cancel)
+        #expect(AddRepositoryAlert.choice(for: .abort) == .cancel)
+    }
+}
+
+@Suite("@spec LAYOUT-3.5: If the user adds a project that is already in the sidebar, or a folder inside one, then the application shall not create a duplicate, shall select the existing entry, and shall say that the project is already there.")
+struct AlreadyAddedProjectTests {
+    private let repos = [RepoEntry(path: "/code/harbor-api", displayName: "harbor-api", worktrees: [
+        WorktreeEntry(path: "/code/harbor-api", branch: "main"),
+        WorktreeEntry(path: "/code/fix-login", branch: "fix-login"),
+    ])]
+
+    @Test func subfolderSelectsTheProjectAndSaysWhy() throws {
+        let found = try #require(AddRepositoryAlert.alreadyAdded(
+            pickedPath: "/code/harbor-api/src", projectPath: "/code/harbor-api", in: repos))
+        #expect(found.worktreePath == "/code/harbor-api")
+        #expect(found.notice.messageText == "harbor-api is already in Graftty")
+        #expect(found.notice.informativeText.contains("“src” is inside this project"))
+        #expect(found.notice.secondaryButton == nil)
+    }
+
+    @Test func theProjectItselfIsNotCalledASubfolder() throws {
+        let found = try #require(AddRepositoryAlert.alreadyAdded(
+            pickedPath: "/code/harbor-api", projectPath: "/code/harbor-api", in: repos))
+        #expect(found.worktreePath == "/code/harbor-api")
+        #expect(!found.notice.informativeText.contains("inside"))
+    }
+
+    @Test func aWorktreeOfTheProjectIsSelected() throws {
+        let found = try #require(AddRepositoryAlert.alreadyAdded(
+            pickedPath: "/code/fix-login", projectPath: "/code/harbor-api", worktreePath: "/code/fix-login", in: repos))
+        #expect(found.worktreePath == "/code/fix-login")
+        // A worktree Graftty has not discovered yet falls back to the project.
+        let unknown = try #require(AddRepositoryAlert.alreadyAdded(
+            pickedPath: "/code/new", projectPath: "/code/harbor-api", worktreePath: "/code/new", in: repos))
+        #expect(unknown.worktreePath == "/code/harbor-api")
+    }
+
+    @Test func aNewProjectIsNotReported() {
+        #expect(AddRepositoryAlert.alreadyAdded(pickedPath: "/code/tidepool", projectPath: "/code/tidepool", in: repos) == nil)
     }
 }
 
@@ -142,6 +185,10 @@ struct NonGitPollingGateTests {
         ]
         store.start(ticker: ticker, getRepos: { repos })
         await ticker.fire()
+        // Other suites can hold the main actor for longer than any fixed wait.
+        for _ in 0..<100 where await counter.snapshot().isEmpty {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
         try? await Task.sleep(nanoseconds: 100_000_000)
         let calls = await counter.snapshot()
         #expect(calls == ["/tmp/git-ok"])

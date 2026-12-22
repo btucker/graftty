@@ -11,6 +11,7 @@ enum SocketClient {
         SocketServer.defaultRequestTimeoutSeconds + 1
     static let socketSendTimeoutSeconds = 2
     static let oneWayAdmissionTimeoutSeconds = 2
+    static let approvalNotice = "Waiting for approval on this Mac. Answer the prompt within 60 seconds."
     static let serverBusyRetryDelays: [TimeInterval] = [0.05, 0.1, 0.2, 0.4]
 
     /// One-way command with a transport-level admission acknowledgement.
@@ -180,14 +181,24 @@ enum SocketClient {
         // than `SO_RCVTIMEO` fires. This is independent of the server's
         // incoming-request cap; legitimate bulk responses paginate well
         // below this last-resort boundary.
-        let read = SocketIO.readCapped(fd: fd, cap: maxResponseBytes)
+        return try readResponse(fd: fd, receiveTimeoutSeconds: timeout, writeFailure: writeFailure, announce: CLIEnv.printError)
+    }
+
+    /// `announce` gets `approvalNotice` as soon as the app says that the request waits for its user.
+    static func readResponse(
+        fd: Int32, receiveTimeoutSeconds: Int = socketTimeoutSeconds, writeFailure: Error? = nil,
+        announce: (String) -> Void
+    ) throws -> ResponseMessage {
+        let read = withoutActuallyEscaping(announce) { announce in
+            SocketIO.readCapped(fd: fd, cap: maxResponseBytes, onBlankLine: { announce(approvalNotice) })
+        }
         if let writeFailure {
             if let busy = busyResponseIfPresent(read) {
                 return busy
             }
             throw writeFailure
         }
-        return try decodeResponse(read, receiveTimeoutSeconds: timeout)
+        return try decodeResponse(read, receiveTimeoutSeconds: receiveTimeoutSeconds)
     }
 
     private static func busyResponseIfPresent(

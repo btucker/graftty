@@ -113,10 +113,11 @@ public enum SocketIO {
     /// byte used only to distinguish an exact-size response from a response
     /// truncated at the safety limit. This lets callers report a size error
     /// instead of handing partial JSON to a decoder.
-    public static func readCapped(fd: Int32, cap: Int) -> CappedRead {
+    /// `onBlankLine` runs once if a blank line arrives before anything else.
+    public static func readCapped(fd: Int32, cap: Int, onBlankLine: (() -> Void)? = nil) -> CappedRead {
         guard cap >= 0 else { return CappedRead(data: Data(), exceededCap: false) }
         let probeLimit = cap == Int.max ? cap : cap + 1
-        let read = readUpTo(fd: fd, limit: probeLimit)
+        let read = readUpTo(fd: fd, limit: probeLimit, onBlankLine: onBlankLine)
         var buffer = read.data
         let exceededCap = buffer.count > cap
         if exceededCap {
@@ -131,7 +132,8 @@ public enum SocketIO {
 
     private static func readUpTo(
         fd: Int32,
-        limit: Int
+        limit: Int,
+        onBlankLine: (() -> Void)? = nil
     ) -> (data: Data, readError: Int32?) {
         guard limit > 0 else { return (Data(), nil) }
         var buffer = Data()
@@ -144,7 +146,9 @@ public enum SocketIO {
                 return (buffer, errno)
             }
             if n == 0 { break }
+            let isFirst = buffer.isEmpty
             buffer.append(contentsOf: chunk[0..<n])
+            if isFirst, buffer.allSatisfy({ $0 == UInt8(ascii: "\n") }) { onBlankLine?() }
         }
         return (buffer, nil)
     }

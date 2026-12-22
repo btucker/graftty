@@ -1,6 +1,6 @@
 import Foundation
 
-/// Shared Git project preparation for Add Repository and local CLI requests.
+/// Shared Git project preparation for Add Project and local CLI requests.
 /// Preparation performs I/O without holding a mutable app-state snapshot.
 public struct ProjectRegistration: Sendable {
     public let repo: RepoEntry
@@ -25,7 +25,7 @@ public struct ProjectRegistration: Sendable {
             repoPath = root
             selectedPath = worktree
         case .notARepo:
-            throw RegistrationError(message: "Not a Git repository: \(path). Use Add Repository in Graftty to initialize Git or add a project without Git.")
+            throw RegistrationError(message: "Not a Git repository: \(path). Use Add Project in Graftty to initialize Git or add a project without Git.")
         }
         let discovered: [DiscoveredWorktree]
         do {

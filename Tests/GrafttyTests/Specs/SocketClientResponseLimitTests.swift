@@ -163,4 +163,34 @@ struct SocketClientResponseLimitTests {
             Issue.record("Expected socketClosedWithoutResponse, got \(error)")
         }
     }
+
+    @Test("@spec ATTN-2.41: When the application signals that a request waits for approval on the Mac, the CLI shall say so on standard error at once, before the response arrives, and shall print nothing extra for a request that needs no approval.")
+    func approvalWaitIsAnnouncedBeforeTheResponse() throws {
+        func exchange(_ lines: [String]) throws -> [String] {
+            var sockets: [Int32] = [-1, -1]
+            #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0)
+            defer { sockets.forEach { close($0) } }
+            // Without the notice the reply never comes, so fail instead of waiting forever.
+            var limit = timeval(tv_sec: 5, tv_usec: 0)
+            setsockopt(sockets[0], SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+            var pending = lines
+            func sendNext() throws {
+                guard !pending.isEmpty else { return }
+                try SocketIO.writeAll(fd: sockets[1], string: pending.removeFirst() + "\n")
+                if pending.isEmpty { shutdown(sockets[1], Int32(SHUT_WR)) }
+            }
+            try sendNext()
+            var printed: [String] = []
+            // The reply is only written once the notice has been printed.
+            let response = try SocketClient.readResponse(fd: sockets[0]) {
+                printed.append($0)
+                try? sendNext()
+            }
+            #expect(response == .ok)
+            return printed
+        }
+        #expect(try exchange(["", #"{"type":"ok"}"#]) == [SocketClient.approvalNotice])
+        #expect(try exchange([#"{"type":"ok"}"#]) == [])
+        #expect(SocketClient.approvalNotice.hasPrefix("Waiting for approval on this Mac"))
+    }
 }
