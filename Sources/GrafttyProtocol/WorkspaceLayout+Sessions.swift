@@ -2,7 +2,11 @@ import Foundation
 
 public extension WorkspaceLayout where Session == String {
     static func initial(for worktree: WorktreePanes) -> Self {
-        guard let inventory = worktree.layout else { return Self() }
+        guard let inventory = worktree.layout else {
+            var layout = Self()
+            layout.reconcile(with: worktree, preservingSelection: false)
+            return layout
+        }
         guard let agents = worktree.agents else {
             var groups: [Group] = []
             func convert(_ node: PaneLayoutNode) -> Node {
@@ -19,9 +23,14 @@ public extension WorkspaceLayout where Session == String {
             return Self(root: root, groups: groups)
         }
         var layout = Self()
-        layout.reconcile(live: inventory.leaves.map(\.sessionName), agents: Set(agents.compactMap(\.sessionName)))
+        layout.reconcile(live: inventory.leaves.map(\.sessionName), agents: Set(agents.compactMap(\.sessionName)),
+            retained: Set(failedLaunches(agents)), failed: failedLaunches(agents))
         layout.drawerVisible = layout.groups.isEmpty
         return layout
+    }
+
+    private static func failedLaunches(_ agents: [AgentSessionInfo]) -> [String] {
+        agents.filter { $0.exitRecovery == .retryTask }.compactMap(\.presentationSessionName)
     }
 
     /// Applies a host snapshot's pane and agent inventory.
@@ -32,6 +41,7 @@ public extension WorkspaceLayout where Session == String {
             retained: Set(agents.compactMap(\.presentationSessionName)),
             completed: Set(agents.filter(\.isCompleted).compactMap(\.presentationSessionName)),
             launched: Set(agents.filter { $0.launched == true }.compactMap(\.sessionName)),
+            failed: Self.failedLaunches(agents),
             preservingSelection: preservingSelection)
     }
 

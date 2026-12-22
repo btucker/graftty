@@ -338,6 +338,11 @@ public struct AddWorktreeSheetView: View {
         return repository.defaultAgentProvider
     }
 
+    private var installedAgents: Set<String>? {
+        guard case .loaded(let repository) = reposState else { return nil }
+        return repository.installedAgents
+    }
+
     private var modelLoader: AgentModelPicker.Loader {
         guard let route = selectedRoute, let repository = route.repositoryID else { return { _ in [] } }
         return AgentModelPicker.remote(target: repository) { request in try await send(route, request) }
@@ -369,7 +374,7 @@ public struct AddWorktreeSheetView: View {
                     }
                 }
             }
-            WorktreeAgentPicker(agent: $agent, defaultProvider: defaultProvider, loadModels: modelLoader)
+            WorktreeAgentPicker(agent: $agent, defaultProvider: defaultProvider, installed: installedAgents, loadModels: modelLoader)
                 .id(selectedRoute?.id)
         } footer: {
             Text(agent.launchAgent

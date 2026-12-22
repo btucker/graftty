@@ -29,6 +29,16 @@ public final class HostStore {
     /// pre-load window.
     public var hasLoaded: Bool { list.hasLoaded }
 
+    /// What storage is known to hold. Only `empty` may open the app without
+    /// authentication, so a failed read never counts as having no hosts.
+    enum Contents { case loading, empty, saved, unreadable }
+
+    var contents: Contents {
+        if !hosts.isEmpty { return .saved }
+        if list.readFailed { return .unreadable }
+        return hasLoaded ? .empty : .loading
+    }
+
     private let list: ObservableListStore<Host>
 
     public init(storeURL: URL = HostStore.defaultStoreURL()) {

@@ -4,6 +4,18 @@ import Testing
 
 @Suite("PanesStateV3")
 struct PanesStateV3Tests {
+    @Test("Equal rows have one revision, however their set of installed agents was built.")
+    func revisionIgnoresSetOrder() {
+        // Set order depends on the storage of each instance, so keep them all alive.
+        let snapshots = (0..<50).map { _ in
+            var row = WorktreePanes(path: "/repo/main", displayName: "main", repoDisplayName: "repo", displayBranch: "main",
+                                    state: .running, isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
+            row.installedAgents = Set(["codex", "claude", "antigravity"].map { $0 })
+            return PanesStateV3Snapshot.make(worktrees: [row], sidebar: nil)
+        }
+        #expect(Set(snapshots.map(\.revision)).count == 1)
+    }
+
     @Test("@spec REMOTE-37.1: When panes-state-v3 projects a worktree for the wire, it shall omit cold detail fields and strip host-internal historyReceipts, consumedLaunchInputIDs, and launchExpectations from both hot frames and on-demand WorktreeDetail payloads, while applying the fetched detail shall restore full context and timeline state.")
     func hotColdSplitAndHydration() throws {
         var brief = WorktreeBrief(

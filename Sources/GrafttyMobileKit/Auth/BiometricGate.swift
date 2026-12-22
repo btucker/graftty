@@ -5,10 +5,22 @@ import Observation
 
 public protocol BiometricAuthenticator: Sendable {
     func authenticate() async -> Result<Void, Error>
+    /// Without a passcode nothing can unlock the app once a host is saved.
+    var deviceHasPasscode: Bool { get }
+}
+
+extension BiometricAuthenticator {
+    public var deviceHasPasscode: Bool { true }
 }
 
 public struct LocalAuthenticationAuthenticator: BiometricAuthenticator {
     public init() {}
+
+    public var deviceHasPasscode: Bool {
+        var error: NSError?
+        return LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
+            || (error as? LAError)?.code != .passcodeNotSet
+    }
 
     public func authenticate() async -> Result<Void, Error> {
         let context = LAContext()
@@ -34,6 +46,8 @@ public final class BiometricGate {
     public private(set) var state: State = .locked
     public private(set) var isAuthenticating = false
 
+    var deviceHasPasscode: Bool { authenticator.deviceHasPasscode }
+
     private let clock: any Clock
     private let authenticator: any BiometricAuthenticator
     private let idleTimeout: TimeInterval
@@ -41,6 +55,11 @@ public final class BiometricGate {
     private var attemptedThisForeground = false
     private var foregroundGeneration = 0
     private var applicationIsActive = false
+    /// False only while storage is known to hold no hosts.
+    private var hasHostsToProtect = true
+    /// The last attempt failed because the device has no passcode, which no
+    /// retry can fix.
+    public private(set) var needsPasscode = false
 
     public init(
         clock: any Clock = SystemClock(),
@@ -50,6 +69,19 @@ public final class BiometricGate {
         self.clock = clock
         self.authenticator = authenticator
         self.idleTimeout = idleTimeout
+    }
+
+    /// Follows host storage. With nothing saved there is nothing to protect,
+    /// so the gate opens. Saving the first host keeps the current visit open
+    /// and lets the background timeout and the next launch lock.
+    func savedHostsChanged(_ contents: HostStore.Contents) {
+        switch contents {
+        case .loading: break
+        case .empty:
+            hasHostsToProtect = false
+            state = .unlocked
+        case .saved, .unreadable: hasHostsToProtect = true
+        }
     }
 
     public func authenticate() async {
@@ -67,8 +99,9 @@ public final class BiometricGate {
                 case .success:
                     state = .unlocked
                     backgroundedAt = nil
-                case .failure:
-                    state = .locked
+                    needsPasscode = false
+                case .failure(let error):
+                    needsPasscode = (error as? LAError)?.code == .passcodeNotSet
                 }
                 return
             }
@@ -99,7 +132,7 @@ public final class BiometricGate {
     public func applicationWillEnterForeground() {
         applicationIsActive = true
         guard let since = backgroundedAt else { return }
-        if clock.now.timeIntervalSince(since) >= idleTimeout {
+        if hasHostsToProtect, clock.now.timeIntervalSince(since) >= idleTimeout {
             state = .locked
         }
         backgroundedAt = nil

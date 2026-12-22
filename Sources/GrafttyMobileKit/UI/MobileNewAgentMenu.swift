@@ -14,9 +14,10 @@ struct MobileNewAgentMenu: View {
     @Environment(\.multiHostFeed) private var feed
     @State private var selectedCloud: CloudSessionInfo?
 
-    private var sessions: [CloudSessionInfo] {
-        feed?.state.presentedRows(of: host.id).first { $0.path == worktree }?.cloudSessions ?? []
+    private var row: WorktreePanes? {
+        feed?.state.presentedRows(of: host.id).first { $0.path == worktree }
     }
+    private var sessions: [CloudSessionInfo] { row?.cloudSessions ?? [] }
 
     @ViewBuilder private var choices: some View {
         if let menuContent { menuContent }
@@ -35,6 +36,7 @@ struct MobileNewAgentMenu: View {
 
     var body: some View {
         NewAgentMenu(menuContent: sessions.isEmpty ? menuContent : AnyView(choices), label: label,
+                     installed: row?.installedAgents,
                      loadModels: AgentModelPicker.remote(target: worktree) { request in
                          guard let coordinator else { throw AgentLaunchError("The host connection is unavailable.") }
                          return try await coordinator.sendWorktreeManagement(request, to: host)

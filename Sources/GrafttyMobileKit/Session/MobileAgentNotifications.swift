@@ -13,6 +13,8 @@ final class MobileAgentNotifications: NSObject, UNUserNotificationCenterDelegate
     private var center: UNUserNotificationCenter?
     private let defaults: UserDefaults
     private let prepareRequest: (UNNotificationRequest) -> UNNotificationRequest
+    /// Replaces the system permission prompt in tests.
+    private let askSystem: (@MainActor () async throws -> Void)?
     private var ledger: MobileStopNotificationLedger
     private var authorizationRequested = false
     // Observes submission without replacing the native notification service.
@@ -27,8 +29,10 @@ final class MobileAgentNotifications: NSObject, UNUserNotificationCenterDelegate
     override convenience init() { self.init(defaults: .standard) }
 
     init(defaults: UserDefaults,
-         prepareRequest: @escaping (UNNotificationRequest) -> UNNotificationRequest = { $0 }) {
+         prepareRequest: @escaping (UNNotificationRequest) -> UNNotificationRequest = { $0 },
+         askSystem: (@MainActor () async throws -> Void)? = nil) {
         self.defaults = defaults
+        self.askSystem = askSystem
         self.prepareRequest = prepareRequest
         ledger = defaults.data(forKey: Self.storageKey).flatMap {
             try? JSONDecoder().decode(MobileStopNotificationLedger.self, from: $0)
@@ -46,9 +50,12 @@ final class MobileAgentNotifications: NSObject, UNUserNotificationCenterDelegate
     }
 
     func requestAuthorization() async {
-        guard let center, !authorizationRequested else { return }
+        guard center != nil || askSystem != nil, !authorizationRequested else { return }
         authorizationRequested = true
-        do { _ = try await center.requestAuthorization(options: [.alert, .sound]) }
+        do {
+            if let askSystem { try await askSystem() }
+            else { _ = try await center?.requestAuthorization(options: [.alert, .sound]) }
+        }
         catch { Self.logger.error("Notification authorization failed: \(error.localizedDescription, privacy: .public)") }
     }
 
@@ -99,6 +106,21 @@ final class MobileAgentNotifications: NSObject, UNUserNotificationCenterDelegate
             originFingerprint: event.originFingerprint)
     }
 
+    /// Routes a tapped notification. RootView opens it once the app is unlocked.
+    func open(_ request: UNNotificationRequest) {
+        if request.content.userInfo["kind"] as? String == "mobile_agent_stop",
+           let encoded = request.content.userInfo["route"] as? String,
+           let data = Data(base64Encoded: encoded),
+           let route = try? JSONDecoder().decode(MobileStopNotificationRoute.self, from: data) {
+            pendingPush = nil
+            pendingRoute = route
+            didReceiveResponse?(request.identifier, route)
+        } else if let event = MobilePushNotifications.open(request.content.userInfo) {
+            pendingRoute = nil
+            pendingPush = event
+        }
+    }
+
     func discardPendingPush() { pendingPush = nil }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
@@ -122,17 +144,7 @@ final class MobileAgentNotifications: NSObject, UNUserNotificationCenterDelegate
         let request = response.notification.request
         Task { @MainActor in
             defer { completionHandler() }
-            if request.content.userInfo["kind"] as? String == "mobile_agent_stop",
-               let encoded = request.content.userInfo["route"] as? String,
-               let data = Data(base64Encoded: encoded),
-               let route = try? JSONDecoder().decode(MobileStopNotificationRoute.self, from: data) {
-                pendingPush = nil
-                pendingRoute = route
-                didReceiveResponse?(request.identifier, route)
-            } else if let event = MobilePushNotifications.open(request.content.userInfo) {
-                pendingRoute = nil
-                pendingPush = event
-            }
+            open(request)
         }
     }
 }

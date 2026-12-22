@@ -171,6 +171,62 @@ struct ProjectWorktreeColumnTests {
         #expect((blank?.frame.height ?? 0) < 1, "Expected empty space height to stay 0 when rows overflow")
     }
 
+    @Test("@spec PERF-1.100: When rows change height, rows are removed, or the Mac sidebar resizes with legacy scrollers, the application shall settle layout for both short and overflowing worktree lists.", arguments: [false, true])
+    func legacyScrollerLayoutSettles(nearOverflow: Bool) async throws {
+        // Two fixed replays with variable numbers of subrows. The first loops
+        // after growing the viewport. The second crosses the scrollbar threshold
+        // by one point when a row grows from 28 to 120.
+        let rows = VariableRows(heights: nearOverflow
+            ? [84, 28, 170, 170, 84, 44, 120, 170, 44, 120, 44, 120, 84, 120, 120]
+            : [170, 170, 60, 60, 84, 170, 60, 44, 84, 120, 120, 84, 120, 170, 120, 84, 44])
+        let hosting = CountingHostingView(rootView: ProjectWorktreeColumn(initialScrollerStyle: .legacy) {
+            VariableRowList(rows: rows)
+        })
+        hosting.sizingOptions = []
+        let window = UnanimatedTestWindow(
+            contentRect: NSRect(x: -10000, y: -10000, width: 260, height: nearOverflow ? 1930 : 2199),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.contentView = hosting
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        try await Task.sleep(for: .milliseconds(50))
+        let scroll = try #require(findScrollView(in: hosting))
+        scroll.scrollerStyle = .legacy
+
+        func checkLayout(_ step: String) async throws {
+            // Sample a fixed window, since waiting for idle can hang on the regression.
+            try await Task.sleep(for: .milliseconds(50))
+            try #require(scroll.scrollerStyle == .legacy)
+            hosting.layoutPasses = 0
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(hosting.layoutPasses < 5, "\(step) still laying out (\(hosting.layoutPasses) passes)")
+        }
+
+        try await checkLayout("short list")
+        rows.ids = nearOverflow
+            ? [5, 8, 0, 13, 9, 3, 4, 2, 6, 11, 12, 14, 10, 1, 7]
+            : [9, 14, 5, 12, 16, 2, 0, 8, 15, 7, 1, 4, 11, 13, 3, 10, 6]
+        try await checkLayout("reorder")
+        if nearOverflow {
+            rows.heights[1] = 120
+        } else {
+            rows.heights[4] = 28
+        }
+        try await checkLayout("height change")
+        window.setContentSize(NSSize(width: 260, height: 2386))
+        try await checkLayout("grow")
+        #expect((findEmptySpace(in: hosting)?.frame.height ?? 0) > 100)
+        window.setContentSize(NSSize(width: 260, height: 600))
+        try await checkLayout("overflow")
+        #expect((scroll.documentView?.frame.height ?? 0) > scroll.contentSize.height)
+        #expect((findEmptySpace(in: hosting)?.frame.height ?? 0) < 1)
+        rows.ids.removeLast(rows.ids.count - 2)
+        try await checkLayout("removal")
+        #expect((findEmptySpace(in: hosting)?.frame.height ?? 0) > 100)
+    }
+
     @Test("@spec LAYOUT-2.115: While the sidebar displays Pinned Agents, the application shall place that section below search and above temporary worktrees, including remote projects.", arguments: [false, true])
     func pinnedRowsPrecedeTemporaryRows(collapsed: Bool) async throws {
         let projectID = UUID().uuidString
@@ -261,5 +317,32 @@ private struct BodyCountingRow: View {
         let _ = record(index)
         Text("Row \(index)")
             .frame(maxWidth: .infinity, minHeight: 40, maxHeight: 40, alignment: .leading)
+    }
+}
+
+@Observable
+@MainActor
+private final class VariableRows {
+    var ids: [Int]
+    var heights: [CGFloat]
+
+    init(heights: [CGFloat]) {
+        self.heights = heights
+        ids = Array(heights.indices)
+    }
+}
+
+private struct VariableRowList: View {
+    let rows: VariableRows
+
+    var body: some View {
+        ForEach(rows.ids, id: \.self) { id in
+            Color.gray.frame(height: rows.heights[id])
+            if id.isMultiple(of: 3) {
+                ForEach(0..<(id % 4 + 1), id: \.self) { _ in
+                    Color.blue.frame(height: 22)
+                }
+            }
+        }
     }
 }

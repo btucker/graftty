@@ -963,7 +963,7 @@ public struct GrafttyMCPServer: Sendable {
         if let value = extract(response) { return value }
         switch response {
         case .error(let message):
-            throw GrafttyMCPError.message(message)
+            throw GrafttyMCPError.message(AgentPreference.explain(message, option: "provider"))
         case .serverBusy:
             throw GrafttyMCPError.message(ResponseMessage.serverBusyMessage)
         default:

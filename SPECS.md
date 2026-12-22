@@ -1334,6 +1334,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.55** When the user expands Worktree options on Mac, the Add Worktree sheet shall grow to keep the prompt and creation controls visible, including when an image is attached.
 
+**GIT-5.70** When Add Worktree opens for a host that has no default agent to offer, the application shall preselect an installed agent, or Shell only if the host has none, and shall keep any choice the user makes.
+
 ### GIT-6.x — Auto-tracking Pinned Agents
 
 **GIT-6.1** When the user enables auto-tracking on a pinned agent or main checkout, the application shall persist the opt-in across relaunches and default older worktrees to disabled.
@@ -1849,6 +1851,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **NOTIF-1.35** When a notification's authenticated worktree snapshot fails during reconnect, the application shall retry a transient read once while the tap remains current.
 
 **NOTIF-1.36** When a Mac prepares an encrypted push, the application shall accept recipient keys signed by a currently paired mobile device and reject unsigned or substituted keys.
+
+**NOTIF-1.37** When the mobile application is unlocked with a paired host, it shall ask for notification permission, and shall not ask before the first pairing succeeds.
 
 ### NOTIF-2.x — Attention Badge Auto-Population
 
@@ -2772,19 +2776,21 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-2.4** For compatibility with older mobile clients, the macOS application's Advanced settings may continue to render its Web Base URL as a scannable QR code alongside the copy/open actions (`WEB-1.12`). Current GrafttyMobile onboarding shall use authenticated device pairing (`IOS-2.1`) and shall not require Web Access.
 
-**IOS-2.5** `HostStore.init` shall not perform filesystem I/O — neither reading `hosts.json` nor creating its parent directory. The picker view shall populate the store by `await store.loadIfNeeded()` from a SwiftUI `.task` modifier, so the JSON read + decode runs after the first frame commits rather than during view-tree construction on the launch path. While `store.hasLoaded` is false, `HostPickerView` shall suppress the "No paired Macs yet." copy so a user with persisted hosts does not see a flicker of the empty-state text in the brief window between view appearance and the detached read landing back on the main actor. Mutations (`add` / `update` / `delete` / `deleteAll`) shall guard with a synchronous `ensureLoaded()` fallback so a user-initiated mutation that races ahead of the async load cannot overwrite persisted state with an empty `next` list. The `~/Library/Application Support/<bundleID>/` parent directory shall be created lazily on first `write(_:)` (idempotent `createDirectory(withIntermediateDirectories:)`), so a launch that performs no mutation makes no directory-creation syscalls.
+**IOS-2.5** `HostStore.init` shall not perform filesystem I/O — neither reading `hosts.json` nor creating its parent directory. The picker view shall populate the store by `await store.loadIfNeeded()` from a SwiftUI `.task` modifier, so the JSON read + decode runs after the first frame commits rather than during view-tree construction on the launch path. While `store.hasLoaded` is false, `HostPickerView` shall suppress the pairing step (`IOS-2.7`) so a user with persisted hosts does not see a flicker of the pairing step in the brief window between view appearance and the detached read landing back on the main actor. Mutations (`add` / `update` / `delete` / `deleteAll`) shall guard with a synchronous `ensureLoaded()` fallback so a user-initiated mutation that races ahead of the async load cannot overwrite persisted state with an empty `next` list. The `~/Library/Application Support/<bundleID>/` parent directory shall be created lazily on first `write(_:)` (idempotent `createDirectory(withIntermediateDirectories:)`), so a launch that performs no mutation makes no directory-creation syscalls.
 
 **IOS-2.6** When a paired Mac is rediscovered after its LAN address or listener port changes, GrafttyMobile shall update the saved address by stable remote device identity without creating a duplicate row.
 
+**IOS-2.7** While no host is saved, the application shall start with a Pair your Mac step that says how to pair and offers its button, and shall hide the notification relay, GitHub sign-in, and Apple Watch settings unless they are already in use.
+
 ### IOS-3.x — Authentication
 
-**IOS-3.1** On cold launch, the application shall display a full-screen lock overlay until `LAContext.evaluatePolicy(.deviceOwnerAuthentication, …)` resolves successfully. While locked, no saved hostnames, session names, or terminal contents shall be visible.
+**IOS-3.1** While at least one host is saved or the saved hosts cannot be read, the application shall on cold launch display a full-screen lock overlay until device owner authentication succeeds, and shall show no saved host names, session names, or terminal contents while locked. While no host is saved, the application shall open without a lock overlay or an authentication prompt.
 
 **IOS-3.2** When the application enters the background, it shall record the wall-clock timestamp. When it foregrounds, if ≥5 minutes have elapsed since that timestamp, the application shall re-prompt per `IOS-3.1`.
 
 **IOS-3.3** On authentication denial or cancellation, the application shall remain locked with a retry button; no UI behind the lock shall become interactive.
 
-**IOS-3.4** During pre-main launch, the application's `LaunchScreen.storyboard` shall render a uniform `systemGroupedBackgroundColor` background with no foreground image and no branded color, so the visual transition from pre-main into the first frame is seamless. The first visible frame after pre-main is the lock overlay (`IOS-3.1`), which paints `.regularMaterial` over the host picker's `List` (whose default background is `systemGroupedBackground`). Matching the launch backdrop to the post-launch lock state's underlying color eliminates the launch → blur → list color flash that a branded launch image would otherwise introduce. Per Apple's HIG, the launch screen is a shell that resembles the first screen, not a branding splash.
+**IOS-3.4** During pre-main launch, the application's `LaunchScreen.storyboard` shall render a uniform `systemGroupedBackgroundColor` background with no foreground image and no branded color, so the visual transition from pre-main into the first frame is seamless. The first visible frame after pre-main paints the same color until storage says whether any host is saved. The application then shows either the lock overlay (`IOS-3.1`) or the pairing step (`IOS-2.7`), so neither flashes in place of the other. Per Apple's HIG, the launch screen is a shell that resembles the first screen, not a branding splash.
 
 **IOS-3.5** When launch, scene activation, or the Unlock button requests authentication while a prompt is pending, the application shall keep a single authentication request in flight.
 
@@ -2793,6 +2799,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-3.7** While the application is locked, the lock overlay shall display the Graftty logo above its unlock controls using a bundled image asset.
 
 **IOS-3.8** When authentication completes after the application has entered the background, the application shall discard that result and request fresh authentication on the next active foreground visit.
+
+**IOS-3.9** When the first host is paired, the application shall keep the current visit open and shall lock on the next cold launch and after the background timeout.
+
+**IOS-3.10** When the last saved host is removed, the application shall return to the pairing step and stop locking until a host is saved again. The application shall then show no names kept from the removed host.
+
+**IOS-3.11** When a notification opens the application while it is locked, the application shall hold the notification until authentication succeeds. If its host is no longer saved, then the application shall say so.
+
+**IOS-3.12** If the device has no passcode, then the application shall stay locked over saved hosts, say that a passcode is needed, and authenticate again when the user returns from setting one. While no host is saved, the pairing step shall warn that a passcode is needed.
+
+**IOS-3.13** While the application is locked, the lock overlay shall cover sheets and alerts that were already presented.
 
 ### IOS-4.x — Session fetching and rendering
 
@@ -6350,7 +6366,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.63** If a Claude registry row holds a complete JSON object followed by stale bytes from an earlier, longer rewrite, then the application shall read the leading object as that session's row, while a row whose object never completes shall remain unreadable.
 
-**AGENT-6.64** When an agent launch resolves its provider, the application shall prefer an explicit provider over the configured default and require a choice if neither exists.
+**AGENT-6.64** When an agent launch resolves its provider, the application shall prefer an explicit provider over the host's default agent and require a choice if neither exists.
 
 **AGENT-6.65** When migrating a legacy default command, the application shall recognize a bare Claude or Codex command, retain the original command, and require an explicit choice for commands with custom arguments or shell syntax.
 
@@ -6883,6 +6899,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.329** When an MCP client launches `graftty mcp` or `graftty remote mcp` with a Unix socket as its standard input and output, the application shall serve MCP stdio JSON-RPC over that socket rather than terminate before answering initialize.
 
 **AGENT-6.330** If an MCP client stops reading while `graftty mcp` or `graftty remote mcp bridge` writes a reply, then the application shall finish disconnecting and cancelling that write without waiting for the client to read it.
+
+**AGENT-6.340** When an agent's launch fails before its tab was ever shown, the application shall add its Launch failed page to the workspace once, keep it hidden after the user dismisses it, and show it again only if a retried launch fails.
+
+**AGENT-6.341** When an agent's launch fails, the application shall mark its worktree with a notice that names the provider, so that it appears in Needs you, without replacing a waiting agent request.
+
+**AGENT-6.342** If no default agent is configured, then the application shall start the first installed agent in the order Codex, Claude, Antigravity, unless a legacy startup command with custom options still needs an explicit choice.
+
+**AGENT-6.343** If an agent launch has no provider to use, then the application shall name the Agents tab in Settings without naming a command-line option, and each command-line or MCP caller shall add its own option for choosing a provider.
+
+**AGENT-6.344** While an agent's command-line tool is missing from the host, the application shall dim that agent in the New agent menu and mark it as not installed, and shall offer every agent when the host does not report what is installed.
 
 ## CLI — CLI
 
@@ -7605,6 +7631,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERF-1.98** While a terminal surface receives burst output, libghostty shall coalesce redundant frame rebuilds and layer updates while keeping parsing immediate, guaranteeing the final frame appears when output stops, preserving synchronized updates (DEC mode 2026), suppressing draws while hidden, and rendering immediately for interactive input and reveal.
 
 **PERF-1.99** While remote terminal input is arriving, the Mac host shall hold one latency-critical user-initiated activity that allows idle system sleep and release it after five seconds without input.
+
+**PERF-1.100** When rows change height, rows are removed, or the Mac sidebar resizes with legacy scrollers, the application shall settle layout for both short and overflowing worktree lists.
 
 ## PORTS — PORTS
 

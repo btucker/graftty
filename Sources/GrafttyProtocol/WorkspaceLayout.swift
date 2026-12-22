@@ -47,6 +47,9 @@ public struct WorkspaceLayout<Session: Hashable & Codable & Sendable>: Codable, 
     /// Agent tabs this viewer shows as Chat. Every other tab shows Terminal.
     /// Optional so a layout saved before Chat existed still loads.
     public private(set) var chatSessions: Set<Session>?
+    /// Failed launches this viewer has already been shown, so a dismissed one stays hidden.
+    /// Absent in layouts saved before failures were tracked, which cannot tell the two apart.
+    private var shownFailures: Set<Session>?
     /// The user's tile order. Absent in layouts saved before the gallery.
     private var storedGalleryOrder: [Session]?
     /// The user's choice to show or hide the gallery; nil follows the agent count.
@@ -65,6 +68,7 @@ public struct WorkspaceLayout<Session: Hashable & Codable & Sendable>: Codable, 
         drawerVisible = false
         drawerHeight = 240
         lastAgent = groups.first?.selected
+        shownFailures = []
     }
 
     public static func clampedDrawerHeight(_ requested: Double, available: Double) -> Double {
@@ -301,8 +305,11 @@ public struct WorkspaceLayout<Session: Hashable & Codable & Sendable>: Codable, 
     /// `launched` names agents the host started itself. A host can publish a
     /// launched agent's pane before binding the agent to it, so the pane first
     /// lands in the drawer; once it is identified it moves to the agent tabs.
+    ///
+    /// `failed` names agents whose launch failed. Each is added once, since its
+    /// pane may have closed before this viewer drew it; nil leaves the record alone.
     public mutating func reconcile(live: [Session], agents: Set<Session>, retained: Set<Session> = [], completed: Set<Session> = [],
-                                   launched: Set<Session> = [], preservingSelection: Bool = false) {
+                                   launched: Set<Session> = [], failed: [Session]? = nil, preservingSelection: Bool = false) {
         let previous = self
         let liveSet = Set(live).union(retained)
         // A retained finished agent is still an agent, never a shell to return to the drawer.
@@ -311,6 +318,17 @@ public struct WorkspaceLayout<Session: Hashable & Codable & Sendable>: Codable, 
         for session in live where !sessions.contains(session) && !completed.contains(session) {
             if agents.contains(session) { addAgent(session, isAgent: isAgent) }
             else { addTerminal(session) }
+        }
+        if let failed {
+            if let shownFailures {
+                for session in failed where !shownFailures.contains(session) && liveSet.contains(session) && !sessions.contains(session) {
+                    addAgent(session, isAgent: isAgent)
+                }
+            }
+            // While a replacement runs, the host stops listing a failure that is still
+            // unretried. Forget it only once a retry clears its completion.
+            let unretried = (shownFailures ?? []).intersection(completed).intersection(liveSet)
+            shownFailures = unretried.union(failed)
         }
         let misfiled = terminals.filter(launched.contains)
         for session in misfiled {

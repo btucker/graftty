@@ -276,6 +276,8 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
 
     public mutating func launchFailed(reason: String) {
         guard completion == nil, status != .closed else { return }
+        // A launch refused before its pane opened still needs a place to show the failure.
+        if presentationSlotID == nil { retainedPaneSlotID = PaneSlotID() }
         sessionEnded(reason: reason, failedLaunch: true)
     }
 

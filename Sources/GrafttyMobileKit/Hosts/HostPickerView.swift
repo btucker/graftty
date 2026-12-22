@@ -15,6 +15,10 @@ public struct HostPickerView: View {
     @State private var enrollingWatch = false
     @State private var watchStatus: String?
     @State private var forgetError: String?
+    @State private var hasPasscode = true
+    @Environment(\.biometricGate) private var gate
+    @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var pushService = MobilePushNotifications.service
     @Environment(\.remoteConnectionCoordinator) private var coordinator
     @Environment(\.multiHostFeed) private var feed
 
@@ -46,10 +50,15 @@ public struct HostPickerView: View {
 
     public var body: some View {
         List {
-            Section("Paired Hosts") {
-                if store.hasLoaded && store.hosts.isEmpty {
-                    Text("No paired hosts yet.").foregroundStyle(.secondary)
+            if !store.hasLoaded, store.contents == .unreadable {
+                Section {
+                    Text("Graftty couldn’t read your saved hosts.")
+                    Button("Try Again") { Task { await store.loadIfNeeded() } }
                 }
+            } else if store.hasLoaded, store.hosts.isEmpty {
+                pairingStep
+            }
+            if !store.hosts.isEmpty { Section("Paired Hosts") {
                 ForEach(store.hosts) { host in
                     savedHostRow(host)
                         .contextMenu {
@@ -74,10 +83,14 @@ public struct HostPickerView: View {
                         }, onRename: renameDownstreamHost)
                     }
                 }
+            } }
+            // Nothing here works before pairing. Settings already in use stay
+            // reachable so they can be turned off.
+            if !store.hosts.isEmpty || pushService.isSignedIn {
+                PushSettingsView(service: pushService,
+                    requestPermission: MobilePushNotifications.requestPermission, signOut: MobilePushNotifications.signOut)
             }
-            PushSettingsView(service: MobilePushNotifications.service,
-                requestPermission: MobilePushNotifications.requestPermission, signOut: MobilePushNotifications.signOut)
-            if MobileWatchCompanion.isSupported {
+            if MobileWatchCompanion.isSupported, !store.hosts.isEmpty || watchEnabled {
                 Section {
                     Toggle("Enable Apple Watch", isOn: Binding(
                         get: { watchEnabled },
@@ -119,6 +132,7 @@ public struct HostPickerView: View {
                 Button { showingAdd = true } label: {
                     Image(systemName: "plus")
                 }
+                .disabled(!store.hasLoaded)
                 .accessibilityLabel("Pair a Host")
             }
         }
@@ -153,6 +167,34 @@ public struct HostPickerView: View {
                 await refreshDownstreamHosts()
                 try? await Task.sleep(for: .seconds(5))
             }
+        }
+    }
+
+    private var pairingStep: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 12) {
+                Image(systemName: "laptopcomputer.and.iphone")
+                    .font(.largeTitle).foregroundStyle(.tint).accessibilityHidden(true)
+                Text("Pair your Mac").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Text("See your worktrees and terminals here.").foregroundStyle(.secondary)
+                Text("1. On your Mac, open Graftty, then Settings → Devices.")
+                Text("2. Connect both devices to the same network.")
+                Text("3. Tap Pair a Host, choose your Mac, then accept on the Mac.")
+                if !hasPasscode {
+                    Label("Set a passcode on this device first. Graftty needs it to unlock once a host is paired.",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                }
+                Button { showingAdd = true } label: {
+                    Text("Pair a Host").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+            }
+            .padding(.vertical, 8)
+            .task(id: scenePhase) { hasPasscode = gate?.deviceHasPasscode ?? true }
+        } footer: {
+            Text("On another network, or pairing a Linux runner? Tap Pair a Host and paste a one-time invite.")
         }
     }
 
