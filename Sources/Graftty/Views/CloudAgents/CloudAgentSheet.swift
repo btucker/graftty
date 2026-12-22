@@ -86,6 +86,7 @@ struct CloudAgentSheet: View {
     @State private var launching = false
     @State private var problem: String?
     @State private var profileChecked = false
+    @State private var workspaces: [CloudResource] = []
     @State private var agents: [CloudResource] = []
     @State private var environments: [CloudResource] = []
     @State private var session: CloudSession?
@@ -193,8 +194,7 @@ struct CloudAgentSheet: View {
             }
             .onChange(of: config.auth) { _, _ in
                 key = ""
-                problem = nil
-                profileChecked = false
+                resetWorkspace()
             }
         }
         if config.isCodex {
@@ -207,29 +207,47 @@ struct CloudAgentSheet: View {
         } else if config.isAWS {
             Section("AWS workspace") {
                 TextField("Region", text: $config.region)
-                TextField("Workspace ID", text: $config.workspace, prompt: Text("wrkspc_…"))
+                    .onChange(of: config.region) { resetWorkspace() }
                 Picker("Authentication", selection: $config.auth) {
                     Text("AWS profile").tag(CloudConnection.Auth.profile)
                     Text("AWS API key").tag(CloudConnection.Auth.awsKey)
                 }
                 if config.auth == .profile {
                     TextField("AWS CLI profile", text: $config.profile)
-                        .onChange(of: config.profile) { profileChecked = false }
+                        .onChange(of: config.profile) { resetWorkspace() }
                     Button("Check AWS Profile…") {
+                        let client = CloudClient(config)
                         profileChecked = false
+                        workspaces = []
                         perform("Checking AWS credentials…") {
-                            try await config.checkAWSProfile()
+                            try await client.checkAWSProfile()
                             profileChecked = true
+                            busy = "Loading Claude workspaces…"
+                            workspaces = try await client.awsWorkspaces()
+                            if config.workspace.isEmpty, workspaces.count == 1 { config.workspace = workspaces[0].id }
+                            if workspaces.isEmpty {
+                                problem = "No active Claude workspaces found in this region. Check the region or enter a workspace ID manually."
+                            }
                         }
-                    }
+                    }.disabled(config.profile.isEmpty || config.region.isEmpty)
                     if profileChecked {
-                        Label("Credentials found. Use Test Connection to check workspace access.", systemImage: "checkmark.circle")
+                        Label("Credentials found. Test Connection checks workspace access.", systemImage: "checkmark.circle")
                             .font(.caption)
                     } else {
-                        Text("Check AWS Profile can verify temporary credentials with AWS STS or open AWS login or SSO. If another tool manages the profile, use it to refresh the session.")
+                        Text("Check AWS Profile lists Claude workspaces in this region. It may verify credentials with AWS STS or open AWS login or SSO.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                if workspaces.isEmpty {
+                    TextField("Workspace ID", text: $config.workspace,
+                              prompt: Text(config.auth == .profile && !profileChecked ? "Check AWS Profile or enter an ID" : "wrkspc_…"))
+                } else {
+                    resourcePicker("Workspace", options: workspaces, choice: $config.workspace, showFullID: true)
+                    Button("Enter Workspace ID Manually") { workspaces = [] }
+                }
+            }.onChange(of: config.workspace) {
+                config.agent = ""
+                config.environment = ""
             }
         }
         if config.usesKeychain {
@@ -293,13 +311,17 @@ struct CloudAgentSheet: View {
         }
     }
 
-    private func resourcePicker(_ title: String, options: [CloudResource], choice: Binding<String>) -> some View {
+    private func resourcePicker(_ title: String, options: [CloudResource], choice: Binding<String>,
+                                showFullID: Bool = false) -> some View {
         Picker(title, selection: choice) {
             Text("Choose…").tag("")
             if !choice.wrappedValue.isEmpty, !options.contains(where: { $0.id == choice.wrappedValue }) {
                 Text(choice.wrappedValue).tag(choice.wrappedValue)
             }
-            ForEach(options) { Text($0.label).tag($0.id) }
+            ForEach(options) { option in
+                let fullLabel = option.name == option.id ? option.id : "\(option.name) · \(option.id)"
+                Text(showFullID ? fullLabel : option.label).tag(option.id)
+            }
         }
     }
 
@@ -312,8 +334,14 @@ struct CloudAgentSheet: View {
         }
     }
 
-    private func testConnection() {
+    private func resetWorkspace() {
         profileChecked = false
+        workspaces = []
+        config.workspace = ""
+        problem = nil
+    }
+
+    private func testConnection() {
         if config.isCodex {
             perform("Checking Codex CLI and ChatGPT login…") {
                 try await CodexCloudCLI.check(environment: step == .connect ? "" : config.environment)

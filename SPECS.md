@@ -6872,6 +6872,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.326** If credential export exits with code 2 and Check AWS Profile detects AWS CLI v1, then the Mac shall recommend AWS CLI v2 and restarting Graftty without attempting sign-in or displaying CLI output.
 
+**AGENT-6.327** When listing Claude workspaces for an AWS profile, the Mac shall use the selected regional organization endpoint without a workspace ID and continue to require a workspace for managed agent requests.
+
+**AGENT-6.328** When Check AWS Profile succeeds, the Mac shall offer active Claude workspaces by name and full ID across all pages and use the selected ID for connection requests and saved settings.
+
 ## CLI — CLI
 
 ### CLI-1.x

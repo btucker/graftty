@@ -89,6 +89,8 @@ public struct CloudClient: Sendable {
         guard let http = response as? HTTPURLResponse else { throw ProviderError("Invalid Claude response.") }
         switch http.statusCode {
         case 200...299: return
+        case 403 where path == CloudConnection.workspacesPath:
+            throw ProviderError("AWS denied workspace listing. Check aws-external-anthropic:ListWorkspaces access or enter the workspace ID manually.")
         case 401, 403: throw ProviderError("Access denied. Check credentials, workspace and permissions for \(path.components(separatedBy: "/")[0]).")
         case 429: throw ProviderError("Claude rate limit reached. Try again later.")
         default: throw ProviderError("Claude returned HTTP \(http.statusCode). Check your workspace, agent, environment and resource choices.")
@@ -122,11 +124,33 @@ public struct CloudClient: Sendable {
                 if let until, row["id"] as? String == until { return rows }
                 rows.append(row)
             }
-            guard let next = result["next_page"] as? String, !next.isEmpty else { break }
+            // Organization lists use ID cursors, unlike Managed Agents pages.
+            let workspaces = path == CloudConnection.workspacesPath
+            if workspaces, result["has_more"] as? Bool != true { break }
+            guard let next = result[workspaces ? "last_id" : "next_page"] as? String, !next.isEmpty else {
+                if workspaces { throw ProviderError("Claude omitted the next workspace cursor.") }
+                break
+            }
             guard cursors.insert(next).inserted else { throw ProviderError("Claude repeated a page of results.") }
-            params["page"] = next
+            params[workspaces ? "after_id" : "page"] = next
         } while true
         return rows
+    }
+
+    public func checkAWSProfile(executor: any CLIExecutor = CLIRunner()) async throws {
+        let credentials = try await config.verifiedAWSCredentials(executor: executor)
+        await signer.cache(credentials)
+    }
+
+    public func awsWorkspaces() async throws -> [CloudResource] {
+        guard config.auth == .profile else { throw ProviderError("Select an AWS profile to list workspaces.") }
+        let rows = try await list(CloudConnection.workspacesPath, query: ["include_default": "true"])
+        var seen = Set<String>()
+        return rows.compactMap { row in
+            guard let id = row["id"] as? String, id.hasPrefix("wrkspc_"), CloudConnection.validID(id),
+                  row["archived_at"] as? String == nil, seen.insert(id).inserted else { return nil }
+            return CloudResource(id: id, name: row["name"] as? String ?? id)
+        }
     }
 
     public enum Resource: String, Sendable { case agents, environments, memoryStores = "memory_stores" }
