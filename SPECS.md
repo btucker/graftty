@@ -1334,6 +1334,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.55** When the user expands Worktree options on Mac, the Add Worktree sheet shall grow to keep the prompt and creation controls visible, including when an image is attached.
 
+**GIT-5.70** When Add Worktree opens for a host that has no default agent to offer, the application shall preselect an installed agent, or Shell only if the host has none, and shall keep any choice the user makes.
+
 ### GIT-6.x — Auto-tracking Pinned Agents
 
 **GIT-6.1** When the user enables auto-tracking on a pinned agent or main checkout, the application shall persist the opt-in across relaunches and default older worktrees to disabled.
@@ -6350,7 +6352,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.63** If a Claude registry row holds a complete JSON object followed by stale bytes from an earlier, longer rewrite, then the application shall read the leading object as that session's row, while a row whose object never completes shall remain unreadable.
 
-**AGENT-6.64** When an agent launch resolves its provider, the application shall prefer an explicit provider over the configured default and require a choice if neither exists.
+**AGENT-6.64** When an agent launch resolves its provider, the application shall prefer an explicit provider over the host's default agent and require a choice if neither exists.
 
 **AGENT-6.65** When migrating a legacy default command, the application shall recognize a bare Claude or Codex command, retain the original command, and require an explicit choice for commands with custom arguments or shell syntax.
 
@@ -6883,6 +6885,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.329** When an MCP client launches `graftty mcp` or `graftty remote mcp` with a Unix socket as its standard input and output, the application shall serve MCP stdio JSON-RPC over that socket rather than terminate before answering initialize.
 
 **AGENT-6.330** If an MCP client stops reading while `graftty mcp` or `graftty remote mcp bridge` writes a reply, then the application shall finish disconnecting and cancelling that write without waiting for the client to read it.
+
+**AGENT-6.340** When an agent's launch fails before its tab was ever shown, the application shall add its Launch failed page to the workspace once, keep it hidden after the user dismisses it, and show it again only if a retried launch fails.
+
+**AGENT-6.341** When an agent's launch fails, the application shall mark its worktree with a notice that names the provider, so that it appears in Needs you, without replacing a waiting agent request.
+
+**AGENT-6.342** If no default agent is configured, then the application shall start the first installed agent in the order Codex, Claude, Antigravity, unless a legacy startup command with custom options still needs an explicit choice.
+
+**AGENT-6.343** If an agent launch has no provider to use, then the application shall name the Agents tab in Settings without naming a command-line option, and each command-line or MCP caller shall add its own option for choosing a provider.
+
+**AGENT-6.344** While an agent's command-line tool is missing from the host, the application shall dim that agent in the New agent menu and mark it as not installed, and shall offer every agent when the host does not report what is installed.
 
 ## CLI — CLI
 

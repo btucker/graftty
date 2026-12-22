@@ -594,7 +594,8 @@ struct SingleSessionView: View {
             } else if let agent = completedAgent, let path = step.worktreePath {
                 VStack(spacing: 0) {
                     let generation = agentLaunchSelection.generation
-                    MobileAgentConversationView(host: step.host, worktreePath: path, agent: agent) { session in
+                    MobileAgentConversationView(host: step.host, worktreePath: path, agent: agent,
+                        openTerminal: compactWorkspace.map { workspace in { openCompactTerminal(in: workspace) } }) { session in
                         selectCreatedAgent(session, generation: generation)
                     }
                 }

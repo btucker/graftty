@@ -263,7 +263,7 @@ struct ViewerAgentLaunchTests {
     @Test("@spec GIT-5.34: When a worktree is created without an explicit shell command, the application shall launch exactly one primary agent using the selected provider or the owning host's default, with the optional description as its initial message.", arguments: [TeamHookRuntime.codex, .claude], [nil, "Fix the tests.\nKeep $(literal syntax).\n"] as [String?])
     func creationStartsOnePrimaryAgent(provider: TeamHookRuntime, prompt: String?) async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
-        platform.defaultAgentProvider = provider
+        platform.hostDefaultAgent = provider
         var plans: [CLIWorktreeCreationPlan] = []
         platform.finishCreation = { plan in plans.append(plan); return nil }
         let request = CreateWorktreeRequest(callerWorktree: "/repo", worktreeName: "feature", branchName: "feature",
@@ -282,6 +282,46 @@ struct ViewerAgentLaunchTests {
         #expect(plans.count == 1)
         #expect(plans.first?.agentRuntime == provider)
         #expect(plans.first?.initialCommand?.contains(agent.id) == true)
+    }
+
+    @Test("A creation request retried while the host is still finding its default agent returns the operation the retry started.",
+          arguments: [false, true])
+    func retryDuringDefaultAgentSearch(choosesModel: Bool) async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let request = CreateWorktreeRequest(callerWorktree: "/repo", worktreeName: "feature", branchName: "feature",
+            existing: false, base: nil, command: nil, agentRuntime: nil, agentPrompt: nil, operationID: "create-feature",
+            selection: choosesModel ? AgentLaunchSelection(model: "gpt-5", effort: nil, role: nil) : nil)
+        var retry: ResponseMessage?
+        platform.beforeDefaultAgent = { [unowned platform] in
+            platform.beforeDefaultAgent = nil
+            retry = await CLIWorktreeCreationRequestHandler.begin(request, platform: platform)
+        }
+        let first = await CLIWorktreeCreationRequestHandler.begin(request, platform: platform)
+        guard case .worktreeCreate(let retried)? = retry else { Issue.record("Expected creation: \(String(describing: retry))"); return }
+        guard case .worktreeCreate(let status) = first else { Issue.record("Expected the retained operation: \(first)"); return }
+        #expect(status.operationID == retried.operationID && status.worktreePath == retried.worktreePath)
+        #expect(platform.creationAdmissions == ["create-feature"])
+        #expect(platform.state.worktree(forPath: status.worktreePath)?.agents.count == 1)
+    }
+
+    @Test("A launch that names its provider does not look for the host's default agent, which can wait for a login shell.")
+    func namedProviderSkipsTheDefaultAgentSearch() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let request = CreateWorktreeRequest(callerWorktree: "/repo", worktreeName: "cli", branchName: "cli",
+            existing: false, base: nil, command: nil, agentRuntime: .claude, agentPrompt: nil, operationID: "create-cli",
+            selection: AgentLaunchSelection(model: "opus", effort: nil, role: nil))
+        guard case .worktreeCreate = await CLIWorktreeCreationRequestHandler.begin(request, platform: platform) else {
+            Issue.record("Expected creation"); return
+        }
+        var agent = WorktreeAgentConfiguration()
+        agent.provider = TeamHookRuntime.claude.rawValue
+        var searches = 0
+        let result = await ViewerAgentLaunch.create(repository: "/repo", name: "viewer", branch: "viewer", existingSource: nil,
+            agent: agent, platform: platform, configuredProvider: { searches += 1; return .codex })
+        guard case .created(let path, _) = result else { Issue.record("Expected creation: \(result)"); return }
+        #expect(platform.state.worktree(forPath: path)?.agents.first?.provider == .claude)
+        #expect(searches == 0)
+        #expect(platform.defaultAgentReads == 0)
     }
 
     @Test("@spec AGENT-5.33: When the application creates a worktree and launches Antigravity in it, the application shall grant workspace trust to the exact new checkout for that launch only.")

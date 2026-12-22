@@ -288,7 +288,7 @@ struct WorktreeAdd: ParsableCommand {
         let deadline = Date().addingTimeInterval(TimeInterval(timeout))
         if remote == nil, command == nil {
             let operation = try managedCreationRequest(projectWorktree: projectWorktree, resolvedPrompt: resolvedPrompt)
-            let records = try AgentCLI.exchange(operation, deadline: deadline)
+            let records = try AgentCLI.exchange(operation, deadline: deadline, providerOption: "--agent")
             try AgentCLI.printRecords(records, json: false, includeDetailsCommand: projectWorktree == nil)
             if wait, let id = records.first?.operationID {
                 try waitForCreation(response: CLIEnv.sendRequest(.worktreeCreateStatus(operationID: id)), deadline: deadline)
@@ -342,7 +342,8 @@ struct WorktreeAdd: ParsableCommand {
     ) throws {
         var response = initialResponse
         while true {
-            let operation = try CLIEnv.expect(response, for: "worktree add") {
+            let operation = try CLIEnv.expect(response, for: "worktree add",
+                                                 writeError: { CLIEnv.printError(AgentPreference.explain($0, option: "--agent")) }) {
                 if case .worktreeCreate(let operation) = $0 { operation } else { nil }
             }
             switch operation.state {

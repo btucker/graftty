@@ -24,6 +24,7 @@ struct AddWorktreeSheet: View {
     let onCancel: () -> Void
     let hostContext: AddWorktreeHostContext?
     let defaultProvider: TeamHookRuntime?
+    let installedAgents: Set<String>?
     let loadModels: AgentModelPicker.Loader
 
     @State private var useRunnerProfile = true
@@ -59,6 +60,7 @@ struct AddWorktreeSheet: View {
         draft: AddWorktreeFormController? = nil,
         hostContext: AddWorktreeHostContext? = nil,
         defaultProvider: TeamHookRuntime? = nil,
+        installedAgents: Set<String>? = nil,
         loadModels: @escaping AgentModelPicker.Loader = { _ in [] }
     ) {
         self.repoDisplayName = repoDisplayName
@@ -72,6 +74,7 @@ struct AddWorktreeSheet: View {
         self.onCancel = onCancel
         self.hostContext = hostContext
         self.defaultProvider = defaultProvider
+        self.installedAgents = installedAgents
         self.loadModels = loadModels
         let controller = AddWorktreeFormController(initialWorktreeName: initialWorktreeName)
         if let draft {
@@ -143,7 +146,8 @@ struct AddWorktreeSheet: View {
                             }
                         }
                 } trailing: {
-                    WorktreeAgentPicker(agent: $controller.agent, defaultProvider: defaultProvider, loadModels: loadModels)
+                    WorktreeAgentPicker(agent: $controller.agent, defaultProvider: defaultProvider,
+                                        installed: installedAgents, loadModels: loadModels)
                         .disabled(isSubmitting || isLoadingHost)
                 }
                 .padding(10)

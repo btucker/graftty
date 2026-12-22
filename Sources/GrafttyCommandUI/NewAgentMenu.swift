@@ -5,6 +5,8 @@ import GrafttyProtocol
 /// Agent creation remains available independently of a workspace's tab strip.
 public struct NewAgentMenu: View {
     private let defaultProvider: TeamHookRuntime?
+    private let installed: Set<String>?
+    private let openSetup: (@MainActor () -> Void)?
     private let loadModels: AgentModelPicker.Loader
     @State private var choosing = false
     @State private var draft = WorktreeAgentConfiguration()
@@ -15,10 +17,13 @@ public struct NewAgentMenu: View {
     @State private var failure: String?
 
     public init(menuContent: AnyView? = nil, label: AnyView? = nil,
-                defaultProvider: TeamHookRuntime? = nil,
+                defaultProvider: TeamHookRuntime? = nil, installed: Set<String>? = nil,
+                openSetup: (@MainActor () -> Void)? = nil,
                 loadModels: @escaping AgentModelPicker.Loader = { _ in [] },
                 launch: @escaping @MainActor (String?, String?, UUID) async throws -> Void) {
         self.defaultProvider = defaultProvider
+        self.installed = installed
+        self.openSetup = openSetup
         self.loadModels = loadModels
         self.menuContent = menuContent
         self.label = label
@@ -34,14 +39,15 @@ public struct NewAgentMenu: View {
             Group {
                 Button("New default agent") { start(nil) }
                 Divider()
-                Button { start("codex") } label: {
-                    Label { Text("New Codex agent") } icon: { AgentProviderIcon(provider: "codex") }
+                ForEach(TeamHookRuntime.allCases, id: \.self) { provider in
+                    let item = Self.title(for: provider, installed: installed)
+                    Button { start(provider.rawValue) } label: {
+                        Label { Text(item.text) } icon: { AgentProviderIcon(provider: provider.rawValue) }
+                    }
+                    .disabled(!item.enabled)
                 }
-                Button { start("claude") } label: {
-                    Label { Text("New Claude agent") } icon: { AgentProviderIcon(provider: "claude") }
-                }
-                Button { start("antigravity") } label: {
-                    Label { Text("New Antigravity agent") } icon: { AgentProviderIcon(provider: "antigravity") }
+                if let openSetup, TeamHookRuntime.allCases.contains(where: { !Self.title(for: $0, installed: installed).enabled }) {
+                    Button("Set up agents…", action: openSetup)
                 }
                 Divider()
                 Button("Choose provider and model…") {
@@ -91,6 +97,11 @@ public struct NewAgentMenu: View {
         .alert("Could not start agent", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK") { failure = nil }
         } message: { Text(failure ?? "") }
+    }
+
+    static func title(for provider: TeamHookRuntime, installed: Set<String>?) -> (text: String, enabled: Bool) {
+        let title = "New \(provider.displayName) agent"
+        return installed?.contains(provider.rawValue) == false ? (title + " (not installed)", false) : (title, true)
     }
 
     private func start(_ provider: String?, model: String? = nil) {

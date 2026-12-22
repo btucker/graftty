@@ -178,6 +178,8 @@ public struct RemoteRepositoryInfo: Codable, Sendable, Hashable {
     public var originKey: String?
     public var supportsRunnerEnvironment: Bool?
     public var defaultAgentProvider: TeamHookRuntime?
+    /// Agent CLIs this host can start. Nil when an older host does not say.
+    public var installedAgents: Set<String>?
     public var supportsRunnerClaudeProfile: Bool? = false
 
     public init(

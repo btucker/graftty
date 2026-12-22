@@ -228,6 +228,75 @@ struct WorkspaceLayoutTests {
         #expect(layout.focusedSession == "done")
     }
 
+    @Test("@spec AGENT-6.340: When an agent's launch fails before its tab was ever shown, the application shall add its Launch failed page to the workspace once, keep it hidden after the user dismisses it, and show it again only if a retried launch fails.")
+    func failedLaunchIsShownOnce() throws {
+        var layout = WorkspaceLayout<String>()
+        func update(failed: [String]) {
+            layout.reconcile(live: [], agents: [], retained: ["agent"], completed: failed.isEmpty ? [] : ["agent"],
+                             failed: failed, preservingSelection: true)
+        }
+        update(failed: ["agent"])
+        #expect(layout.canvasSessions == ["agent"])
+        #expect(layout.lastAgent == "agent")
+        layout = try JSONDecoder().decode(WorkspaceLayout<String>.self, from: JSONEncoder().encode(layout))
+        layout.remove("agent")
+        update(failed: ["agent"])
+        #expect(layout.sessions.isEmpty)
+        // A retry reuses the session's place, so its next failure is new.
+        update(failed: [])
+        update(failed: ["agent"])
+        #expect(layout.canvasSessions == ["agent"])
+    }
+
+    @Test("A dismissed failure stays hidden when the agent started in its place ends.")
+    func dismissedFailureStaysHiddenAfterItsReplacementEnds() {
+        var layout = WorkspaceLayout<String>()
+        // A running replacement suppresses the retry offer, so the host stops listing the failure.
+        func update(failed: [String]) {
+            layout.reconcile(live: [], agents: [], retained: ["agent"], completed: ["agent"], failed: failed, preservingSelection: true)
+        }
+        update(failed: ["agent"])
+        layout.remove("agent")
+        update(failed: [])
+        update(failed: ["agent"])
+        #expect(layout.sessions.isEmpty)
+    }
+
+    @Test("A layout saved before failures were tracked cannot tell a dismissed failure from an unseen one, so it leaves both hidden.")
+    func failuresFromBeforeTrackingStayHidden() throws {
+        var layout = try JSONDecoder().decode(WorkspaceLayout<String>.self, from: Data("""
+        {"version":1,"groups":[],"terminals":[],"drawerVisible":false,"drawerHeight":240}
+        """.utf8))
+        layout.reconcile(live: [], agents: [], retained: ["old"], completed: ["old"], failed: ["old"], preservingSelection: true)
+        #expect(layout.sessions.isEmpty)
+        layout.reconcile(live: [], agents: [], retained: ["old", "new"], completed: ["old", "new"], failed: ["old", "new"],
+                         preservingSelection: true)
+        #expect(layout.sessions == ["new"])
+    }
+
+    @Test("A failed launch joins the gallery without taking the stage from the agent in view.")
+    func failedLaunchKeepsTheCurrentAgentOnStage() {
+        var layout = WorkspaceLayout<String>()
+        layout.addAgent("lead"); layout.select("lead")
+        layout.reconcile(live: ["lead"], agents: ["lead"], retained: ["lead", "failed"], completed: ["failed"],
+                         failed: ["failed"], preservingSelection: true)
+        #expect(layout.gallerySessions == ["lead", "failed"])
+        #expect(layout.isOnStage("lead"))
+        #expect(layout.focusedSession == "lead")
+    }
+
+    @Test("A viewer that opens the worktree for the first time sees the failed launch.")
+    func firstRemoteViewShowsFailedLaunch() throws {
+        var agent = AgentSessionInfo(id: "agent", name: "Demo", provider: "claude", status: "failed", sessionName: nil,
+            completionID: "completion", retainedSessionName: "session", retainedSlotID: UUID().uuidString)
+        agent.exitRecovery = .retryTask
+        let worktree = WorktreePanes(path: "/repo/demo", displayName: "demo", repoDisplayName: "repo", displayBranch: "demo", state: .closed,
+                                     isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil, agents: [agent])
+        var layout = WorkspaceLayout<String>.initial(for: worktree)
+        layout.reconcile(with: worktree, preservingSelection: true)
+        #expect(layout.visiblePaneLayout(in: nil, retainedAgents: [agent])?.leaves.map(\.sessionName) == ["session"])
+    }
+
     @Test("@spec AGENT-6.137: When a remote agent terminal is cleaned up, the application shall retain its selected tab and render its completed content without adding a dead session to the host inventory.")
     func retainedConversationRendersWithoutLiveInventory() throws {
         var layout = WorkspaceLayout<String>()

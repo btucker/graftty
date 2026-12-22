@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// The tabs of the Mac Settings window, in display order.
 enum SettingsTab: String, CaseIterable {
@@ -21,4 +22,11 @@ enum SettingsTab: String, CaseIterable {
         case .advanced: "gearshape.2"
         }
     }
+}
+
+/// The tab the Settings window shows, so another window can open a specific one.
+@MainActor @Observable
+final class SettingsSelection {
+    static let shared = SettingsSelection()
+    var tab = SettingsTab.general
 }
