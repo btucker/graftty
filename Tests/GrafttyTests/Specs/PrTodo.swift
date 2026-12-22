@@ -10,11 +10,6 @@ import GrafttyProtocol
 @Suite("PR — pending specs")
 struct PrTodo {
     @Test("""
-@spec PR-1.2: If more than one PR in the same repository matches the worktree's branch and state, the application shall associate the worktree with the most recently created one.
-""", .disabled("not yet implemented"))
-    func pr_1_2() async throws { }
-
-    @Test("""
 @spec PR-2.1: When a worktree's HEAD reference changes (per GIT-2.4), the application shall drop the worktree's previously cached PR display synchronously and shall trigger a fresh PR resolution for the new branch — rather than waiting for the next polling tick to discover the change. This prevents the previous branch's PR from continuing to display through the polling cadence window after a `git checkout`, rebase, or other HEAD-rewriting operation.
 """, .disabled("not yet implemented"))
     func pr_2_1() async throws { }

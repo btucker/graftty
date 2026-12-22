@@ -10,7 +10,7 @@ import MCP
     import Musl
 #endif
 
-/// @spec AGENT-6.326
+/// @spec AGENT-6.329
 /// Newline-delimited MCP stdio transport that works whether standard input and
 /// output are pipes or Unix sockets.
 ///
@@ -21,7 +21,7 @@ import MCP
 /// blocking `read(2)` on a dedicated thread. It writes each whole message with
 /// blocking `write(2)` on a serial queue, so a client that stops reading holds
 /// neither the actor, which `disconnect()` needs, nor a cancelled sender
-/// (AGENT-6.327).
+/// (AGENT-6.330).
 public actor MCPStdioTransport: Transport {
     public nonisolated let logger = StdioTransport().logger
     private let input: Int32

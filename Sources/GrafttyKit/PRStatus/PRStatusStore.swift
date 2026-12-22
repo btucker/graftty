@@ -59,6 +59,15 @@ public final class PRStatusStore {
         let number: Int
     }
 
+    /// Evidence for continuing a known association when the forge rebases
+    /// the request or prunes its source ref between two observations.
+    private struct BranchMatch {
+        let branch: String
+        let tip: String
+        let headRef: String
+        let remoteTip: String?
+    }
+
     /// @spec PR-8.24: While polling a tracked PR or MR, the application shall
     /// preserve raw `checks == .none` and `mergeable == .unknown` values for the
     /// UI but shall retain only meaningful checks and mergeability conclusions as
@@ -70,6 +79,7 @@ public final class PRStatusStore {
     /// seed a new baseline without comparing distinct PR observations.
     private struct MeaningfulTransitionBaseline {
         let identity: PRTransitionIdentity
+        var match: BranchMatch?
         var state: PRInfo.State
         var checks: PRInfo.Checks?
         var checksHeadSHA: String?
@@ -165,6 +175,12 @@ public final class PRStatusStore {
             }
         }
         scheduler.bind(owner: self)
+
+        // A prune often follows a merge. Keep the link and its transition
+        // baseline until the forge responds, even if the source ref is gone.
+        remoteBranchStore?.onChange = { [weak self] repoPath, _, _ in
+            self?.pulse(repoPath: repoPath)
+        }
     }
 
     /// Force a fetch for the repo containing this worktree,
@@ -179,14 +195,13 @@ public final class PRStatusStore {
            scheduler.recentlySucceeded(repoPath, within: 5) { return }
         guard Self.isFetchableBranch(branch) else { return }
         guard hasRemoteBranch(repoPath: repoPath, branch: branch) else {
-            // A branch without a remote has nothing to poll unless its tip
-            // matched a PR/MR in the last snapshot (PR-1.3); keep that
-            // badge and refetch it (PR-1.4).
+            // Use the same association rules as a poll. A pruned branch
+            // can still match by tip or by its previously observed request.
             let lastSnapshot = RepoPRSnapshot(prsByBranch: prsByRepoBranch[repoPath] ?? [:])
-            let matched = tipCommitFallback(repoPath: repoPath)
-                .headRef(for: branch, in: lastSnapshot)
+            let wt = WorktreeView(path: worktreePath, branch: branch, hasRemote: false, prLookupBranch: branch)
+            let matched = matchedHeadRef(for: wt, in: lastSnapshot, fallback: tipCommitFallback(repoPath: repoPath))
                 .flatMap { lastSnapshot.prsByBranch[$0] }
-            if matched == nil || infos[worktreePath]?.headSHA != matched?.headSHA {
+            if matched == nil || infos[worktreePath]?.number != matched?.number {
                 markLocallyUnpushed(worktreePath)
             }
             // An unpushed branch has no pull request: one opened with its first push is then new (CONTEXT-98).
@@ -290,6 +305,7 @@ public final class PRStatusStore {
     /// latest local-ref scan.
     private struct TipCommitFallback {
         let localTips: [String: String]
+        let remoteTips: [String: String]
         let defaultBranch: String?
         /// Head refs that belong to a local branch, by name or by tracked
         /// upstream, so another branch sharing their tip doesn't inherit
@@ -298,10 +314,19 @@ public final class PRStatusStore {
 
         init(refs: RemoteBranchSnapshot?) {
             localTips = refs?.localTips ?? [:]
+            remoteTips = refs?.remoteTips ?? [:]
             defaultBranch = refs?.defaultBranch
             var owned = Set(refs?.localBranches.map(\.name) ?? [])
             if let refs { owned.formUnion(refs.upstreams.values) }
             ownedHeadRefs = owned
+        }
+
+        /// Recent activity can bring a historical request back onto the
+        /// first page after its branch name has been reused (PR-1.6).
+        func conflictsWithTips(_ pr: PRInfo, for wt: WorktreeView) -> Bool {
+            guard pr.state.isTerminal, let head = pr.headSHA,
+                  let remote = remoteTips[wt.prLookupBranch] else { return false }
+            return head != remote && head != localTips[wt.branch]
         }
 
         /// Head ref of the PR/MR in `snapshot` whose head commit is
@@ -320,17 +345,33 @@ public final class PRStatusStore {
         TipCommitFallback(refs: remoteBranchStore?.branchesByRepo[repoPath])
     }
 
-    /// Snapshot key for `wt`'s PR/MR: its push target by name
-    /// (`PR-8.23`), else its tip commit (`PR-1.3`).
+    /// Prefer a live name or tip match over a historical association.
     private func matchedHeadRef(
         for wt: WorktreeView,
         in snapshot: RepoPRSnapshot,
         fallback: TipCommitFallback
     ) -> String? {
-        if wt.hasRemote, snapshot.prsByBranch[wt.prLookupBranch] != nil {
+        let tip = fallback.localTips[wt.branch]
+        if wt.hasRemote, let pr = snapshot.prsByBranch[wt.prLookupBranch],
+           !fallback.conflictsWithTips(pr, for: wt) {
             return wt.prLookupBranch
         }
-        return fallback.headRef(for: wt.branch, in: snapshot)
+        if let headRef = fallback.headRef(for: wt.branch, in: snapshot) {
+            return headRef
+        }
+
+        // A server-side rebase can change the request head before pruning.
+        // Continue only the same request on an unchanged local branch.
+        guard let previous = transitionBaselines[wt.path], let match = previous.match,
+              match.branch == wt.branch, match.tip == tip,
+              let pr = snapshot.prsByBranch[match.headRef], pr.number == previous.identity.number else { return nil }
+        if let current = fallback.remoteTips[match.headRef],
+           current != match.remoteTip, current != pr.headSHA { return nil }
+        if match.headRef != wt.prLookupBranch {
+            guard !wt.hasRemote, wt.branch != fallback.defaultBranch,
+                  !fallback.ownedHeadRefs.contains(match.headRef) else { return nil }
+        }
+        return match.headRef
     }
 
     /// Worktrees for `repoPath` from the current model. Re-read at
@@ -461,8 +502,8 @@ public final class PRStatusStore {
                 clear(worktreePath: wt.path)
                 continue
             }
-            guard let pr = matchedHeadRef(for: wt, in: snapshot, fallback: fallback)
-                .flatMap({ snapshot.prsByBranch[$0] }) else {
+            guard let headRef = matchedHeadRef(for: wt, in: snapshot, fallback: fallback),
+                  let pr = snapshot.prsByBranch[headRef] else {
                 // CONTEXT-101: a snapshot made without a hosting provider, or before the
                 // remote branches are listed, is no evidence that a pull request is missing.
                 if !wt.hasRemote {
@@ -485,6 +526,9 @@ public final class PRStatusStore {
                     current: pr,
                     origin: origin
                 )
+                transitionBaselines[wt.path]?.match = fallback.localTips[wt.branch].map {
+                    BranchMatch(branch: wt.branch, tip: $0, headRef: headRef, remoteTip: fallback.remoteTips[headRef])
+                }
             }
             if prev != pr {
                 infos[wt.path] = pr

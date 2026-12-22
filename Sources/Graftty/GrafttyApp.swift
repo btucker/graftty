@@ -1085,19 +1085,6 @@ struct GrafttyApp: App {
         // 30-second presence ticker runs.
         nativeTeamDelivery.refreshAndRetryRestoredDelivery()
 
-        let remoteBranchStore = services.remoteBranchStore
-        let prStatusStore = services.prStatusStore
-        remoteBranchStore.onChange = { repoPath, old, new in
-            guard let repo = binding.wrappedValue.repos.first(where: { $0.path == repoPath }) else { return }
-            RemoteBranchPRRefreshRouter.route(
-                repo: repo,
-                oldBranches: old,
-                newBranches: new,
-                clear: { prStatusStore.clear(worktreePath: $0) },
-                pulseRepo: { prStatusStore.pulse(repoPath: $0) }
-            )
-        }
-
         let bridge = WorktreeMonitorBridge(
             appState: $appState,
             statsStore: services.statsStore,

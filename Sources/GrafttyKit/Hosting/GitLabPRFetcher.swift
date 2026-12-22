@@ -138,7 +138,7 @@ public struct GitLabPRFetcher: PRFetcher {
         let endpoint = try Self.mergeRequestsEndpoint(origin: origin)
         let output = try await executor.run(
             command: "glab",
-            args: ["api", endpoint + "?scope=all&per_page=100", "--hostname=\(origin.host)"],
+            args: ["api", endpoint + "?scope=all&per_page=100&order_by=updated_at&sort=desc", "--hostname=\(origin.host)"],
             at: NSTemporaryDirectory(),
             timeout: Self.fetchTimeout
         )

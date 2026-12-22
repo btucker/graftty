@@ -291,7 +291,7 @@ struct GitHubPRFetcherTests {
     }
 
     @Test("""
-    @spec PR-8.14: When the application polls a GitHub repository's pull requests, it shall fetch PRs, head checks, and mergeability in one GraphQL request per repository and distribute the snapshot to worktrees by head ref.
+    @spec PR-8.14: When the application polls a GitHub repository's pull requests, it shall fetch the 100 most recently updated PRs, their head checks, and mergeability in one GraphQL request per repository and distribute the snapshot to worktrees by head ref.
     """)
     func issuesOneCallPerRepoCoveringAllBranches() async throws {
         let fake = FakeCLIExecutor()
@@ -314,10 +314,30 @@ struct GitHubPRFetcherTests {
 
         #expect(fake.invocations.count == 1, "expected exactly one `gh` subprocess for the whole repo")
         #expect(fake.invocations.first?.args.prefix(3) == ["api", "graphql", "--hostname=github.com"])
+        #expect(fake.invocations.first?.args.last?.contains("orderBy: {field: UPDATED_AT, direction: DESC}") == true)
         #expect(snapshot.prsByBranch["branchA"]?.checks == .success)
         #expect(snapshot.prsByBranch["branchB"]?.checks == .pending)
         #expect(snapshot.prsByBranch["branchB"]?.mergeable == .conflicting)
         #expect(snapshot.prsByBranch["branchC"]?.state == .merged)
+    }
+
+    @Test("""
+    @spec PR-1.2: If multiple same-repository requests reuse a head branch, then the application shall prefer an open request and otherwise choose the highest request number, regardless of update order.
+    """)
+    func recentActivityOnAnOlderPRDoesNotReplaceANewerMerge() async throws {
+        let fake = FakeCLIExecutor()
+        let rows = """
+        [
+          {"number":1,"title":"Old","url":"https://github.com/btucker/graftty/pull/1","state":"CLOSED","headRefName":"feat","headRepositoryOwner":{"login":"btucker"}},
+          {"number":2,"title":"New","url":"https://github.com/btucker/graftty/pull/2","state":"MERGED","headRefName":"feat","headRepositoryOwner":{"login":"btucker"}}
+        ]
+        """
+        fake.stub(command: "gh", args: GitHubPRFetcher.listArguments(origin: origin),
+                  output: CLIOutput(stdout: gitHubPRResponse(rows), stderr: "", exitCode: 0))
+
+        let snapshot = try await GitHubPRFetcher(executor: fake).fetch(origin: origin)
+        #expect(snapshot.prsByBranch["feat"]?.number == 2)
+        #expect(snapshot.prsByBranch["feat"]?.state == .merged)
     }
 
     @Test func openPRWinsOverMergedForSameBranch() async throws {

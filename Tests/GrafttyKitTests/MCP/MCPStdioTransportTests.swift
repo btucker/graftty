@@ -9,7 +9,7 @@ import Testing
     import Glibc
 #endif
 
-@Suite("@spec AGENT-6.326: When an MCP client launches `graftty mcp` or `graftty remote mcp` with a Unix socket as its standard input and output, the application shall serve MCP stdio JSON-RPC over that socket rather than terminate before answering initialize.")
+@Suite("@spec AGENT-6.329: When an MCP client launches `graftty mcp` or `graftty remote mcp` with a Unix socket as its standard input and output, the application shall serve MCP stdio JSON-RPC over that socket rather than terminate before answering initialize.")
 struct MCPStdioTransportTests {
     @Test(.timeLimit(.minutes(1)))
     func initializeRoundTripsOverSocketpair() async throws {
@@ -88,7 +88,7 @@ struct MCPStdioTransportTests {
     }
 }
 
-@Suite("@spec AGENT-6.327: If an MCP client stops reading while `graftty mcp` or `graftty remote mcp bridge` writes a reply, then the application shall finish disconnecting and cancelling that write without waiting for the client to read it.")
+@Suite("@spec AGENT-6.330: If an MCP client stops reading while `graftty mcp` or `graftty remote mcp bridge` writes a reply, then the application shall finish disconnecting and cancelling that write without waiting for the client to read it.")
 struct MCPStdioTransportParkedWriteTests {
     @Test(.timeLimit(.minutes(1)))
     func disconnectAndCancellationDoNotWaitForTheClient() async throws {

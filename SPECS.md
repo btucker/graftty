@@ -1146,7 +1146,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-3.18** When a local `origin/<branch>` ref appears for a non-stale worktree's current branch, the application shall begin PR/MR polling for that worktree on the pushed-branch cadence without requiring the user to select the worktree.
 
-**GIT-3.19** When a local `origin/<branch>` ref disappears for a non-stale worktree's current branch, the application shall clear cached PR/MR status for that worktree so stale PR badges do not remain attached to an unpushed or deleted remote branch.
+**GIT-3.19** When Git prunes a remote branch, the application shall refresh that repository’s PR/MR status without clearing the worktree’s link or merge notification baseline while the refresh is pending.
 
 **GIT-3.20** If a linked worktree's `.git` entry is not a materialized regular file (an iCloud-evicted `SF_DATALESS` placeholder or a non-regular file type), then `WorktreeMonitor.resolveHeadLogPath` shall skip reading it — deciding via a metadata-only stat, which never triggers materialization — and fall back to the `<repoPath>/.git/worktrees/<basename>` guess, rather than issue a read(2) that blocks the calling thread on network materialization. `startup()` resolves reflog paths on the main thread, so a single iCloud-evicted `.git` file under `~/Documents` froze the whole app at launch (Application Not Responding).
 
@@ -2618,11 +2618,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PR-1.1** When the application resolves the PR for a worktree's branch on a GitHub origin, it shall scope the lookup to PRs whose head ref lives in the same repository as the base so that PRs from forks which happen to share the branch name are not associated with the worktree. Per-repo batched fetching applies the filter post-hoc by comparing each PR's `headRepositoryOwner.login` (case-insensitive) against the origin's owner and dropping PRs from other repositories before they reach the per-worktree distribution.
 
-**PR-1.2** If more than one PR in the same repository matches the worktree's branch and state, the application shall associate the worktree with the most recently created one.
+**PR-1.2** If multiple same-repository requests reuse a head branch, then the application shall prefer an open request and otherwise choose the highest request number, regardless of update order.
 
 **PR-1.3** If a worktree's branch matches no PR/MR head ref by name or tracked upstream, then the application shall associate the worktree with the same-repository PR/MR whose head commit equals the branch's tip commit, preferring the PR/MR whose head ref is the branch's own name, then an open PR/MR, and otherwise the highest number. The application shall skip this fallback for the repository's default branch and for any branch whose tip is the default branch's tip, and shall not match a PR/MR whose head ref is another local branch or another local branch's tracked upstream, so a branch created from another branch's tip does not inherit that branch's PR/MR.
 
 **PR-1.4** When a refresh is requested for a worktree whose branch has no remote but whose tip commit matches a PR/MR in the repository's last snapshot, the application shall refetch the repository's PRs/MRs instead of waiting for the next poll.
+
+**PR-1.5** When a remote branch disappears and the local branch tip is unchanged, the application shall keep the previously matched PR/MR if the forge reports the same request merged on that branch, even if its head commit changed.
+
+**PR-1.6** If a terminal request's head differs from both the local and remote tips, then the application shall reject a branch name match unless the same request was already associated with those unchanged tips.
 
 ### PR-2.x — Refresh Triggers
 
@@ -2712,9 +2716,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PR-8.13**
 
-**PR-8.14** When the application polls a GitHub repository's pull requests, it shall fetch PRs, head checks, and mergeability in one GraphQL request per repository and distribute the snapshot to worktrees by head ref.
+**PR-8.14** When the application polls a GitHub repository's pull requests, it shall fetch the 100 most recently updated PRs, their head checks, and mergeability in one GraphQL request per repository and distribute the snapshot to worktrees by head ref.
 
-**PR-8.15** When the application resolves PR/MR status for a GitLab repo's worktrees, it shall retrieve the project merge request list with one `glab api` call and fetch the details of open merge requests in parallel only for branches the caller cares about.
+**PR-8.15** When the application resolves PR/MR status for a GitLab repo's worktrees, it shall retrieve the project’s 100 most recently updated merge requests with one `glab api` call and fetch the details of open merge requests in parallel only for branches the caller cares about.
 
 **PR-8.16**
 
@@ -6864,15 +6868,21 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.322** When checking an AWS profile for a cloud connection, the Mac shall reuse credentials available through AWS CLI v2 and verify credentials again after SSO sign-in.
 
-**AGENT-6.323** When credential export fails during Check AWS Profile, the Mac shall use the selected profile’s configured AWS login or SSO method and verify credentials again before reporting success.
+**AGENT-6.323** If credential export fails during Check AWS Profile and the Mac has not detected AWS CLI v1, then the Mac shall use the selected profile’s configured AWS login or SSO method and verify credentials again before reporting success.
 
-**AGENT-6.324** If the AWS CLI cannot export credentials for a profile without browser sign-in, then the Mac shall identify the failed step and give guidance for externally managed credentials without displaying CLI output.
+**AGENT-6.324** If credential export fails and the Mac detects neither AWS CLI v1 nor a configured browser sign-in method, then the Mac shall identify the failed step and give guidance for externally managed credentials without displaying CLI output.
 
 **AGENT-6.325** When Check AWS Profile exports a session token without an expiration, the Mac shall verify the selected profile with AWS STS and report an expired session without launching browser sign-in.
 
-**AGENT-6.326** When an MCP client launches `graftty mcp` or `graftty remote mcp` with a Unix socket as its standard input and output, the application shall serve MCP stdio JSON-RPC over that socket rather than terminate before answering initialize.
+**AGENT-6.326** If credential export exits with code 2 and Check AWS Profile detects AWS CLI v1, then the Mac shall recommend AWS CLI v2 and restarting Graftty without attempting sign-in or displaying CLI output.
 
-**AGENT-6.327** If an MCP client stops reading while `graftty mcp` or `graftty remote mcp bridge` writes a reply, then the application shall finish disconnecting and cancelling that write without waiting for the client to read it.
+**AGENT-6.327** When listing Claude workspaces for an AWS profile, the Mac shall use the selected regional organization endpoint without a workspace ID and continue to require a workspace for managed agent requests.
+
+**AGENT-6.328** When Check AWS Profile succeeds, the Mac shall offer active Claude workspaces by name and full ID across all pages and use the selected ID for connection requests and saved settings.
+
+**AGENT-6.329** When an MCP client launches `graftty mcp` or `graftty remote mcp` with a Unix socket as its standard input and output, the application shall serve MCP stdio JSON-RPC over that socket rather than terminate before answering initialize.
+
+**AGENT-6.330** If an MCP client stops reading while `graftty mcp` or `graftty remote mcp bridge` writes a reply, then the application shall finish disconnecting and cancelling that write without waiting for the client to read it.
 
 ## CLI — CLI
 
