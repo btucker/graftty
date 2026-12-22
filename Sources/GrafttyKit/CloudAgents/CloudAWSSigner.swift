@@ -10,6 +10,14 @@ extension CloudConnection {
             do {
                 credentials = try await CloudAWSSigner.exportCredentials(profile: profile, executor: executor)
             } catch CLIError.nonZeroExit(_, let code, _) {
+                // CLI v1 rejects export-credentials before it reads the profile.
+                // Other parse errors also exit 2, so confirm the version first.
+                if code == 2,
+                   let version = try? await executor.run(command: "aws", args: ["--version"],
+                                                         at: NSHomeDirectory(), timeout: .seconds(5)),
+                   version.stdout.hasPrefix("aws-cli/1.") || version.stderr.hasPrefix("aws-cli/1.") {
+                    throw ProviderError("Graftty found AWS CLI v1, which can’t export credentials. Install AWS CLI v2, then restart Graftty and check the profile again.")
+                }
                 credentials = try await signInToAWS(executor: executor, exportExitCode: code)
             }
             // Shared credentials files can retain expired session tokens. The CLI

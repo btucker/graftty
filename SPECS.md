@@ -6864,11 +6864,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.322** When checking an AWS profile for a cloud connection, the Mac shall reuse credentials available through AWS CLI v2 and verify credentials again after SSO sign-in.
 
-**AGENT-6.323** When credential export fails during Check AWS Profile, the Mac shall use the selected profile’s configured AWS login or SSO method and verify credentials again before reporting success.
+**AGENT-6.323** If credential export fails during Check AWS Profile and the Mac has not detected AWS CLI v1, then the Mac shall use the selected profile’s configured AWS login or SSO method and verify credentials again before reporting success.
 
-**AGENT-6.324** If the AWS CLI cannot export credentials for a profile without browser sign-in, then the Mac shall identify the failed step and give guidance for externally managed credentials without displaying CLI output.
+**AGENT-6.324** If credential export fails and the Mac detects neither AWS CLI v1 nor a configured browser sign-in method, then the Mac shall identify the failed step and give guidance for externally managed credentials without displaying CLI output.
 
 **AGENT-6.325** When Check AWS Profile exports a session token without an expiration, the Mac shall verify the selected profile with AWS STS and report an expired session without launching browser sign-in.
+
+**AGENT-6.326** If credential export exits with code 2 and Check AWS Profile detects AWS CLI v1, then the Mac shall recommend AWS CLI v2 and restarting Graftty without attempting sign-in or displaying CLI output.
 
 ## CLI — CLI
 
