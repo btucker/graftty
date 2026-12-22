@@ -33,23 +33,13 @@ public actor AgentModelDiscovery {
     private func probe(_ provider: TeamHookRuntime) async throws -> [String] {
         var env = environment ?? CLIRunner.enrichedEnvironment()
         let home = env["HOME"] ?? NSHomeDirectory()
-        // Avoid the managed launch wrappers: discovery must not register a
-        // session or create credentials for an agent that does not exist.
-        func resolve(_ path: String) -> String? {
-            let absolute = path.split(separator: ":").filter {
-                guard $0.hasPrefix("/") else { return false }
-                let binary = URL(fileURLWithPath: String($0)).appendingPathComponent(provider.executable)
-                return !binary.resolvingSymlinksInPath().deletingLastPathComponent().path.hasSuffix("/agent-hooks/bin")
-            }.joined(separator: ":")
-            return ExecutablePathResolver(path: absolute).resolve(command: provider.executable, directory: home)?.path
-        }
         // Prefer the same installation as the user's execution shell, even if
         // the app also found a different copy in a standard install location.
         if environment == nil,
            let path = try await HostAgentEnvironment.loginPath(shellPath: env["SHELL"] ?? "/bin/bash", home: home, timeout: 2) {
             env["PATH"] = path + ":" + (env["PATH"] ?? "")
         }
-        guard let executable = resolve(env["PATH"] ?? "") else { return [] }
+        guard let executable = InstalledAgents.executable(for: provider, path: env["PATH"] ?? "", home: home) else { return [] }
 
         let input = Pipe()
         defer { try? input.fileHandleForReading.close() }

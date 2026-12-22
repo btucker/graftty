@@ -173,7 +173,8 @@ struct MultiPaneDetailView: View {
                                 stagePaneHeader(group)
                                 if group.id == inputRequestGroupID { inputRequestBanner }
                             }
-                            MobileAgentConversationView(host: host, worktreePath: worktree.path, agent: agent, onSelect: onSelectPane)
+                            MobileAgentConversationView(host: host, worktreePath: worktree.path, agent: agent,
+                                                        openTerminal: openTerminal, onSelect: onSelectPane)
                                 .onTapGesture { onSelectPane(sessionName) }
                                 .clipped()
                         } else {
@@ -344,6 +345,12 @@ struct MultiPaneDetailView: View {
             .foregroundStyle(theme.foreground).background(theme.background)
             .overlay(alignment: .top) { theme.foreground.opacity(0.08).frame(height: 1) }
             .terminalDrawerHitArea(onToggle: toggleDrawer)
+    }
+
+    private func openTerminal() {
+        if !currentWorkspace.drawerVisible { toggleDrawer() }
+        else if let session = currentWorkspace.selectedTerminal { onSelectPane(session) }
+        else { onNewTerminal() }
     }
 
     private func toggleDrawer() {

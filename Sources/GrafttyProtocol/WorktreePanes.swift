@@ -163,6 +163,8 @@ public struct WorktreeRoute: Codable, Sendable, Hashable {
 public struct WorktreePanes: Codable, Sendable, Hashable {
     /// Only directly paired viewers have a channel to the Mac owning this session.
     public var cloudSessions: [CloudSessionInfo]?
+    /// Agent CLIs the owning host can start. Nil when an older host does not say.
+    public var installedAgents: Set<String>?
     public let path: String
     public var displayName: String
     public let repoDisplayName: String
@@ -298,6 +300,7 @@ public struct WorktreePanes: Codable, Sendable, Hashable {
             attentionText: attentionText, attentionSource: attentionSource, attentionTimestamp: attentionTimestamp,
             layout: layout ?? self.layout, origin: origin ?? self.origin, route: route ?? self.route,
             sidebar: sidebar ?? self.sidebar, ports: ports, portBindings: portBindings, creationProgress: creationProgress ?? self.creationProgress, agents: agents ?? self.agents)
+        copy.installedAgents = installedAgents
         if (copy.origin?.relayDepth ?? 0) == 0 { copy.cloudSessions = cloudSessions }
         return copy
     }
@@ -311,12 +314,13 @@ public struct WorktreePanes: Codable, Sendable, Hashable {
     enum CodingKeys: String, CodingKey, CaseIterable {
         case path, displayName, repoDisplayName, repositoryID, displayBranch, state, creationProgress,
              isMainCheckout, prBadge, stats, attentionText, attentionSource,
-             attentionTimestamp, layout, origin, route, sidebar, ports, portBindings, agents, cloudSessions
+             attentionTimestamp, layout, origin, route, sidebar, ports, portBindings, agents, cloudSessions, installedAgents
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         cloudSessions = try c.decodeIfPresent([CloudSessionInfo].self, forKey: .cloudSessions)
+        installedAgents = try c.decodeIfPresent(Set<String>.self, forKey: .installedAgents)
         self.agents = try c.decodeIfPresent([AgentSessionInfo].self, forKey: .agents)
         self.creationProgress = try c.decodeIfPresent(WorktreeCreationProgress.self, forKey: .creationProgress)
         self.portBindings = try c.decodeIfPresent([String: [PortBinding]].self, forKey: .portBindings)
@@ -348,6 +352,8 @@ public struct WorktreePanes: Codable, Sendable, Hashable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(cloudSessions, forKey: .cloudSessions)
+        // Snapshot revisions hash these bytes, and a set has no fixed order.
+        try c.encodeIfPresent(installedAgents?.sorted(), forKey: .installedAgents)
         try c.encodeIfPresent(agents, forKey: .agents)
         try c.encodeIfPresent(creationProgress, forKey: .creationProgress)
         try c.encode(path, forKey: .path)

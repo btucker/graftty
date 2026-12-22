@@ -1,4 +1,3 @@
-import Observation
 import SwiftUI
 #if os(macOS)
 import AppKit
@@ -11,7 +10,17 @@ public struct ProjectWorktreeColumn<Content: View, Header: View>: View {
     private let onDoubleClickEmptySpace: () -> Void
     #if os(macOS)
     private var emptySpaceMenu: (() -> NSMenu)?
-    @State private var emptySpaceMetrics = ColumnEmptySpaceMetrics()
+    @State private var viewportSize: CGSize = .zero
+    @State private var scrollerStyle = NSScroller.preferredScrollerStyle
+
+    // With legacy scrollers the document can switch widths as LazyVStack
+    // revises its height across the overflow boundary. Reserve that gutter
+    // even for short lists to give the rows a stable width (PERF-1.100).
+    private var rowWidth: CGFloat? {
+        guard scrollerStyle == .legacy, viewportSize.width > 0 else { return nil }
+        let gutter = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+        return max(0, viewportSize.width - gutter)
+    }
     #endif
 
     public init(onDoubleClickEmptySpace: @escaping () -> Void = {},
@@ -26,25 +35,23 @@ public struct ProjectWorktreeColumn<Content: View, Header: View>: View {
             header
             ScrollView {
                 #if os(macOS)
-                // PERF-1.84: Keep LazyVStack inside a built-in VStack (not a custom
-                // Layout measuring height: nil) so SwiftUI virtualizes off-screen rows.
-                // Empty-space height lives in an isolated @Observable leaf so scrolling
-                // an overflowing list (where emptyHeight stays 0) never invalidates
-                // ProjectWorktreeColumn or its row stack.
-                VStack(spacing: 0) {
-                    LazyVStack(alignment: .leading, spacing: 3) {
-                        content
-                    }
-                    .padding(.horizontal, 6)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-                        emptySpaceMetrics.updateRowsHeight($0)
-                    }
-                    ProjectWorktreeEmptySpaceSlot(
-                        metrics: emptySpaceMetrics,
-                        onDoubleClick: onDoubleClickEmptySpace,
-                        menu: emptySpaceMenu
-                    )
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    content
                 }
+                .padding(.horizontal, 6)
+                .frame(maxWidth: rowWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // The background follows the lazy stack but cannot affect its size.
+                // Only the viewport determines the minimum document height.
+                .background {
+                    GeometryReader { rows in
+                        ProjectWorktreeEmptySpace(onDoubleClick: onDoubleClickEmptySpace, menu: emptySpaceMenu)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: max(0, viewportSize.height - rows.size.height))
+                            .offset(y: rows.size.height)
+                    }
+                }
+                .frame(minHeight: viewportSize.height, alignment: .top)
                 #else
                 LazyVStack(alignment: .leading, spacing: 3) {
                     content
@@ -53,8 +60,11 @@ public struct ProjectWorktreeColumn<Content: View, Header: View>: View {
                 #endif
             }
             #if os(macOS)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-                emptySpaceMetrics.updateViewportHeight($0)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: {
+                viewportSize = $0
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSScroller.preferredScrollerStyleDidChangeNotification)) { _ in
+                scrollerStyle = NSScroller.preferredScrollerStyle
             }
             #endif
         }
@@ -79,48 +89,11 @@ extension ProjectWorktreeColumn where Header == EmptyView {
 }
 
 #if os(macOS)
-/// Tracks only the clamped empty-space height below the row stack so height
-/// estimate refinements while scrolling an overflowing list never publish an
-/// observable change (PERF-1.84).
-@Observable
-@MainActor
-private final class ColumnEmptySpaceMetrics {
-    @ObservationIgnored private var viewportHeight: CGFloat = 0
-    @ObservationIgnored private var rowsHeight: CGFloat = 0
-    @ObservationIgnored private var hasMeasuredRows = false
-    private(set) var emptyHeight: CGFloat = 0
-
-    func updateViewportHeight(_ height: CGFloat) {
-        guard viewportHeight != height else { return }
-        viewportHeight = height
-        recompute()
-    }
-
-    func updateRowsHeight(_ height: CGFloat) {
-        guard !hasMeasuredRows || rowsHeight != height else { return }
-        hasMeasuredRows = true
-        rowsHeight = height
-        recompute()
-    }
-
-    private func recompute() {
-        guard hasMeasuredRows else { return }
-        let next = max(0, (viewportHeight - rowsHeight).rounded(.down))
-        if next != emptyHeight {
-            emptyHeight = next
-        }
-    }
-}
-
-private struct ProjectWorktreeEmptySpaceSlot: View {
-    let metrics: ColumnEmptySpaceMetrics
-    let onDoubleClick: () -> Void
-    let menu: (() -> NSMenu)?
-
-    var body: some View {
-        ProjectWorktreeEmptySpace(onDoubleClick: onDoubleClick, menu: menu)
-            .frame(maxWidth: .infinity)
-            .frame(height: metrics.emptyHeight)
+extension ProjectWorktreeColumn where Header == EmptyView {
+    // A window can use a different scroller style from the system preference.
+    init(initialScrollerStyle: NSScroller.Style, @ViewBuilder content: () -> Content) {
+        self.init(content: content)
+        _scrollerStyle = State(initialValue: initialScrollerStyle)
     }
 }
 

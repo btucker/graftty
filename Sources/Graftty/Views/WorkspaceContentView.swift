@@ -25,6 +25,17 @@ extension EnvironmentValues {
     }
 }
 
+typealias LocalAgentConversation = @MainActor (String, String, AgentConversationAction) async -> WorktreeManagementResponse
+private struct LocalAgentConversationKey: EnvironmentKey {
+    static let defaultValue: LocalAgentConversation? = nil
+}
+extension EnvironmentValues {
+    var localAgentConversation: LocalAgentConversation? {
+        get { self[LocalAgentConversationKey.self] }
+        set { self[LocalAgentConversationKey.self] = newValue }
+    }
+}
+
 private struct LocalAttentionAnswerKey: EnvironmentKey {
     static let defaultValue: (@MainActor (AttentionAnswer) async -> WorktreeManagementResponse)? = nil
 }
@@ -37,6 +48,7 @@ extension EnvironmentValues {
 }
 
 struct WorkspaceContentView: View {
+    @Environment(\.openSettings) private var openSettings
     @ObservedObject var terminalManager: TerminalManager
     @Binding var worktree: WorktreeEntry
     let onFocusTerminal: (PaneSlotID) -> Void
@@ -57,6 +69,8 @@ struct WorkspaceContentView: View {
     var contextActions: WorktreeContextActions? = nil
     /// The header's sidebar button shows or hides the whole column (LAYOUT-2.266).
     var showsSidebar = true
+    @State private var commands = AgentSidebarCommands()
+    @Environment(\.localAgentConversation) private var conversation
     @Environment(\.agentWorkspaceRequest) private var request
     @Environment(\.agentChatService) private var chatService
     @State private var chatModels = AgentChatModelStore<PaneSlotID>()
@@ -72,7 +86,7 @@ struct WorkspaceContentView: View {
         HStack(spacing: 0) {
             stage
                 .worktreeHeaderWatermarkOverflow()
-            WorkspaceRightColumn(showsGallery: showsGallery) { gallery }
+            WorkspaceRightColumn(showsGallery: showsGallery) { commands.reportingErrors(gallery) }
         }
         .background(theme.background)
         .sheet(item: $cloud) { CloudAgentSheet($0) }
@@ -219,6 +233,7 @@ struct WorkspaceContentView: View {
                                 onClose: { perform(.init(action: .close, callerWorktree: worktree.path, agentID: agent.id,
                                     completionID: agent.completion?.id)) },
                                 chooseAgent: AnyView(newAgentMenuContent(label: AnyView(Text("New agent")))),
+                                openTerminal: openTerminal,
                                 loadTranscript: { agent in
                                     let preview = try await OffMainIO.run { try AgentArchiveStore().preview(agent) }
                                     guard preview == nil, agent.exitRecovery != nil, let session = agent.paneSessionID,
@@ -333,6 +348,13 @@ struct WorkspaceContentView: View {
         } else if let group = layout.group(containing: slot), layout.groups.count > 1 {
             Button("Remove from stage") { removeStagePane(group.id) }
         }
+        if let agent = agent(slot), let conversation, let action = worktree.sidebarAction(for: agent) {
+            commands.button(for: action, agentID: agent.id, request: { [path = worktree.path] in
+                await conversation(path, agent.id, action)
+            }, onRelaunch: { _ in
+                if let next = worktree.agents.first(where: { $0.id == agent.id })?.paneSlotID { stageAgent(next) }
+            })
+        }
         // Tiles are agents only; shells stay in the drawer (LAYOUT-2.255).
         if let agent = agent(slot), agent.status == .closed {
             Button("Dismiss") {
@@ -381,6 +403,12 @@ struct WorkspaceContentView: View {
             .terminalDrawerHitArea(onToggle: toggleDrawer)
     }
 
+    private func openTerminal() {
+        if !layout.drawerVisible { toggleDrawer() }
+        else if let slot = layout.selectedTerminal { selectTerminalTab(slot) }
+        else { onNewTerminal() }
+    }
+
     func toggleDrawer() {
         var next = layout
         if next.drawerVisible {
@@ -403,7 +431,9 @@ struct WorkspaceContentView: View {
     }
     private func newAgentMenuContent(label: AnyView?) -> some View {
         NewAgentMenu(menuContent: AnyView(CloudAgentMenuItems(worktree: worktree) { cloud = $0 }),
-                     label: label, defaultProvider: AgentPreference.provider(),
+                     label: label, defaultProvider: AgentPreference.currentHostDefault(),
+                     installed: InstalledAgents.shared.latest.map { Set($0.map(\.rawValue)) },
+                     openSetup: { SettingsSelection.shared.tab = .agents; openSettings() },
                      loadModels: { await AgentModelDiscovery.shared.models(for: $0) }) { provider, model, operationID in
             guard let request else { throw AgentLaunchError("Agent controls are not ready.") }
             let response = await request(.init(action: .add, callerWorktree: worktree.path,
@@ -538,6 +568,7 @@ struct CompletedAgentContent: View {
     var recovery: AgentSessionInfo.ExitRecovery?
     var onClose: () -> Void = {}
     var chooseAgent: AnyView?
+    var openTerminal: (() -> Void)?
     var loadTranscript: @MainActor (ManagedAgent) async throws -> String? = { agent in
         try await OffMainIO.run { try AgentArchiveStore().preview(agent) }
     }
@@ -553,7 +584,7 @@ struct CompletedAgentContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let recovery {
-                AgentRecoveryControls(recovery: recovery, chooseAgent: chooseAgent) { operation in
+                AgentRecoveryControls(recovery: recovery, chooseAgent: chooseAgent, openTerminal: openTerminal) { operation in
                     if operation == .restart { onResume() } else { onClose() }
                 }.disabled(launching)
             } else {

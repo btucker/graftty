@@ -7,7 +7,7 @@ import GrafttyProtocol
 @testable import GrafttyCommandUI
 
 @MainActor
-private final class CountingHostingView<Content: View>: NSHostingView<Content> {
+final class CountingHostingView<Content: View>: NSHostingView<Content> {
     var layoutPasses = 0
     override func layout() {
         layoutPasses += 1

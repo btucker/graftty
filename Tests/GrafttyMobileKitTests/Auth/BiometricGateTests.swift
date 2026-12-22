@@ -194,6 +194,24 @@ struct BiometricGateTests {
     }
 
     @Test
+    func returningWithNoSavedHostNeverLocksEvenBriefly() {
+        let clock = FakeClock(Date(timeIntervalSince1970: 1_000))
+        let gate = BiometricGate(clock: clock, authenticator: FakeAuthenticator())
+        func leaveForTenMinutes() {
+            gate.applicationDidEnterBackground()
+            clock.now = clock.now.addingTimeInterval(10 * 60)
+            gate.applicationWillEnterForeground()
+        }
+        gate.savedHostsChanged(.empty)
+        leaveForTenMinutes()
+        #expect(gate.state == .unlocked)
+        gate.savedHostsChanged(.saved)
+        #expect(gate.state == .unlocked)
+        leaveForTenMinutes()
+        #expect(gate.state == .locked)
+    }
+
+    @Test
     func failedAuthStaysLocked() async {
         let auth = FakeAuthenticator()
         struct Denied: Error {}

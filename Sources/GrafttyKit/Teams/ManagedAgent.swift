@@ -276,6 +276,8 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
 
     public mutating func launchFailed(reason: String) {
         guard completion == nil, status != .closed else { return }
+        // A launch refused before its pane opened still needs a place to show the failure.
+        if presentationSlotID == nil { retainedPaneSlotID = PaneSlotID() }
         sessionEnded(reason: reason, failedLaunch: true)
     }
 
@@ -374,6 +376,11 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
         // Imported conversations are closed without a local completion.
         providerSessionID?.isEmpty == false && (completion != nil || status == .closed) && status != .closing
             && processObservation != .disconnected
+    }
+
+    /// A parent may acknowledge a terminated child before the user relaunches it.
+    var isClosedInterruption: Bool {
+        status == .closed && completion?.outcome == .interrupted && completion?.assignmentID == assignmentID && canResumeConversation
     }
 
     public var exitRecovery: AgentSessionInfo.ExitRecovery? {

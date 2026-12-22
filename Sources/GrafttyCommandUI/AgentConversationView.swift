@@ -2,21 +2,63 @@ import SwiftUI
 import Observation
 import GrafttyProtocol
 
+/// Keep the request alive when the card moves between the live and Finished sections.
+@MainActor @Observable
+public final class AgentSidebarCommands {
+    private var pending = false
+    private var failure: String?
+
+    public init() {}
+
+    @ViewBuilder public func button(for action: AgentConversationAction, agentID: String,
+                                    request: @escaping @MainActor () async throws -> WorktreeManagementResponse,
+                                    onRelaunch: @escaping @MainActor (String) -> Void) -> some View {
+        let terminate = { if case .terminate = action { return true }; return false }()
+        Button(role: terminate ? .destructive : nil) {
+            guard !self.pending else { return }
+            self.pending = true
+            Task { @MainActor in
+                defer { self.pending = false }
+                do {
+                    switch try await request() {
+                    case .agentConversation(let detail) where detail.agentID == agentID:
+                        if let session = detail.restartedSession { onRelaunch(session) }
+                    case .error(_, let message, _, _): self.failure = message
+                    default: self.failure = "The host returned an unexpected response."
+                    }
+                } catch { self.failure = error.localizedDescription }
+            }
+        } label: {
+            if terminate { Label("Terminate", systemImage: "stop.circle") }
+            else { Label("Relaunch", systemImage: "arrow.clockwise") }
+        }
+        .disabled(pending)
+    }
+
+    public func reportingErrors<Content: View>(_ content: Content) -> some View {
+        content.alert("Agent operation failed", isPresented: Binding(
+            get: { self.failure != nil }, set: { if !$0 { self.failure = nil } }
+        )) { Button("OK") { self.failure = nil } } message: { Text(failure ?? "") }
+    }
+}
+
 /// A completed tab keeps its place while its retained content is fetched on demand.
 public struct AgentConversationView: View {
     public let agent: AgentSessionInfo
     private let chooseAgent: AnyView?
+    private let openTerminal: (() -> Void)?
     private let request: @MainActor (AgentConversationAction) async throws -> WorktreeManagementResponse
     @State private var content = AgentConversationContent()
 
-    public init(agent: AgentSessionInfo, chooseAgent: AnyView? = nil, request: @escaping @MainActor (AgentConversationAction) async throws -> WorktreeManagementResponse) {
-        self.agent = agent; self.request = request; self.chooseAgent = chooseAgent
+    public init(agent: AgentSessionInfo, chooseAgent: AnyView? = nil, openTerminal: (() -> Void)? = nil,
+                request: @escaping @MainActor (AgentConversationAction) async throws -> WorktreeManagementResponse) {
+        self.agent = agent; self.request = request; self.chooseAgent = chooseAgent; self.openTerminal = openTerminal
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let recovery = agent.exitRecovery, let completion = agent.completionID.flatMap(UUID.init(uuidString:)) {
-                AgentRecoveryControls(recovery: recovery, chooseAgent: chooseAgent, updating: content.resumed) { operation in
+                AgentRecoveryControls(recovery: recovery, chooseAgent: chooseAgent, openTerminal: openTerminal, updating: content.resumed) { operation in
                     Task { await content.resume(agent: agent, action: .recover(completionID: completion, operation: operation), request: request) }
                 }
                 .disabled(content.resuming || content.resumed)
@@ -143,13 +185,16 @@ private struct ConversationHeaderLayout: Layout {
 public struct AgentRecoveryControls: View {
     let recovery: AgentSessionInfo.ExitRecovery
     let chooseAgent: AnyView?
+    let openTerminal: (() -> Void)?
     let updating: Bool
     let perform: (AgentConversationAction.RecoveryOperation) -> Void
 
-    public init(recovery: AgentSessionInfo.ExitRecovery, chooseAgent: AnyView?, updating: Bool = false,
+    public init(recovery: AgentSessionInfo.ExitRecovery, chooseAgent: AnyView?, openTerminal: (() -> Void)? = nil,
+                updating: Bool = false,
                 perform: @escaping (AgentConversationAction.RecoveryOperation) -> Void) {
         self.recovery = recovery
         self.chooseAgent = chooseAgent
+        self.openTerminal = openTerminal
         self.updating = updating
         self.perform = perform
     }
@@ -173,6 +218,12 @@ public struct AgentRecoveryControls: View {
             }
             chooseAgent
                 .buttonStyle(.bordered)
+            // A shell is where the user installs a missing CLI or tries the command by hand.
+            if recovery == .retryTask, let openTerminal {
+                Button("Open terminal", action: openTerminal)
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("agent.recovery.terminal")
+            }
             Button { perform(.close) } label: {
                 Text("Close")
                     #if os(iOS)

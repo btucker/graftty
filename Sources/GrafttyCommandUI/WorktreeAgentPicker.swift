@@ -3,16 +3,22 @@ import SwiftUI
 
 public struct WorktreeAgentPicker: View {
     enum Choice: Hashable { case shell, hostDefault, provider(TeamHookRuntime) }
+    private struct HostAnswer: Equatable {
+        let defaultProvider: TeamHookRuntime?
+        let installed: Set<TeamHookRuntime>?
+    }
     @Binding private var agent: WorktreeAgentConfiguration
 
     private let defaultProvider: TeamHookRuntime?
+    private let installed: Set<TeamHookRuntime>?
     private let loadModels: AgentModelPicker.Loader
     private let allowShell: Bool
 
     public init(agent: Binding<WorktreeAgentConfiguration>, defaultProvider: TeamHookRuntime? = nil,
-                allowShell: Bool = true, loadModels: @escaping AgentModelPicker.Loader) {
+                installed: Set<String>? = nil, allowShell: Bool = true, loadModels: @escaping AgentModelPicker.Loader) {
         _agent = agent
         self.defaultProvider = defaultProvider
+        self.installed = installed.map { Set($0.compactMap(TeamHookRuntime.init(rawValue:))) }
         self.allowShell = allowShell
         self.loadModels = loadModels
     }
@@ -23,6 +29,7 @@ public struct WorktreeAgentPicker: View {
         else { provider = nil }
         if choice == .shell || agent.provider != provider { agent.model = nil }
         agent.launchAgent = choice != .shell
+        agent.choseForHost = false
         agent.provider = provider
     }
 
@@ -46,6 +53,9 @@ public struct WorktreeAgentPicker: View {
                 AgentModelPicker(provider: provider, agent: $agent, load: loadModels)
                     .id(provider)
             }
+        }
+        .onChange(of: HostAnswer(defaultProvider: defaultProvider, installed: installed), initial: true) { _, answer in
+            if allowShell { agent.applyHostDefault(answer.defaultProvider, installed: answer.installed) }
         }
     }
 

@@ -1687,7 +1687,8 @@ struct SidebarView: View {
                 onCancel: { pendingAddWorktree.dismiss(request.id) },
                 draft: request.draft,
                 hostContext: hostContext,
-                defaultProvider: AgentPreference.provider(),
+                defaultProvider: AgentPreference.currentHostDefault(),
+                installedAgents: InstalledAgents.shared.latest.map { Set($0.map(\.rawValue)) },
                 loadModels: { await AgentModelDiscovery.shared.models(for: $0) }
             )
         case .remote(let mac, let repository):
@@ -1721,6 +1722,7 @@ struct SidebarView: View {
                 draft: request.draft,
                 hostContext: hostContext,
                 defaultProvider: repository.defaultAgentProvider,
+                installedAgents: repository.installedAgents,
                 loadModels: AgentModelPicker.remote(target: repository.id) { request in
                     try await remoteMacsModel.sendWorktreeManagement(identity: RemoteMacIdentity(mac), request: request)
                 }

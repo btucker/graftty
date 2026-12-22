@@ -38,7 +38,13 @@ public final class ObservableListStore<Element: Codable & Sendable> {
     private let isLoadable: @Sendable (Element) -> Bool
     private let areInIncreasingOrder: (Element, Element) -> Bool
     private var corruptBackupFailed = false
+    private var wasMalformed = false
     private var loadError: (any Error)?
+
+    /// True when the file exists but its rows could not be read, so an empty
+    /// `elements` does not mean that nothing was saved. Cleared by the next
+    /// successful load or write.
+    public var readFailed: Bool { loadError != nil || wasMalformed }
 
     private enum BackgroundRead: Sendable {
         case loaded([Element])
@@ -104,6 +110,7 @@ public final class ObservableListStore<Element: Codable & Sendable> {
                 }
             }
             publishLoaded([])
+            wasMalformed = true
         case .failed(let error):
             recordReadFailure(error)
         }
@@ -122,6 +129,7 @@ public final class ObservableListStore<Element: Codable & Sendable> {
         elements = list.sorted(by: areInIncreasingOrder)
         hasLoaded = true
         corruptBackupFailed = false
+        wasMalformed = false
     }
 
     private func publishLoaded(_ rows: [Element]) {

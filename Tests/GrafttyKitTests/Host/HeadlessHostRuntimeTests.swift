@@ -318,6 +318,58 @@ struct HeadlessHostRuntimeTests {
         }
     }
 
+    @Test("A paired viewer can terminate and retry the last agent without disturbing another terminal", arguments: [false, true])
+    func terminateFromViewer(withSibling: Bool) async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let terminals = HostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: terminals, initialState: state)
+        let session = try await runtime.openWorktree(root.path)
+        let sibling = withSibling ? try await runtime.splitPane(target: session, direction: .right) : nil
+        func tree() -> WorktreeEntry { runtime.state.repos[0].worktrees[0] }
+        let slot = try #require(tree().paneSlot(forSessionName: session))
+        var agent = ManagedAgent(name: "Worker", provider: .codex, parent: nil, status: .waiting)
+        agent.paneSlotID = slot
+        agent.paneSessionID = tree().paneSessions[slot]
+        agent.providerSessionID = "saved"
+        runtime.state.repos[0].worktrees[0].agents = [agent]
+        let stop = try #require(tree().sidebarAction(for: agent))
+        func send(_ action: AgentConversationAction) async -> WorktreeManagementResponse {
+            await runtime.manage(.agentConversation(worktreeID: root.path, agentID: agent.id, action: action))
+        }
+        let key = "codex:session:saved"
+        let question = Attention(text: "Continue?", timestamp: Date(), source: .agentStop, providerSessionKey: key)
+        runtime.state.repos[0].worktrees[0].paneAttention[slot] = question
+        runtime.state.repos[0].worktrees[0].attention = question
+        let other = SidebarAgentStop(agentName: "Other", stoppedAt: Date(),
+            recap: .init(title: "Other", completed: "Ready", next: "Review", need: "Approve?"),
+            paneSlotID: PaneSlotID().id.uuidString, providerSessionKey: "codex:session:other")
+        runtime.state.repos[0].worktrees[0].unseenAgentStop = other
+        terminals.leavesSessionAliveAfterKill = true
+        guard case .error = await send(stop) else { Issue.record("Teardown should fail"); return }
+        #expect(tree().paneAttention[slot] == question)
+        #expect(tree().agents.first?.completion == nil)
+        terminals.leavesSessionAliveAfterKill = false
+        guard case .agentConversation = await send(stop) else { Issue.record("Termination refused"); return }
+        #expect(tree().state == (withSibling ? .running : .closed))
+        #expect(tree().paneAttention[slot] == nil)
+        #expect(tree().attention == nil)
+        #expect(tree().unseenAgentStop == other)
+        #expect(terminals.live == Set([sibling].compactMap { $0 }))
+        #expect(terminals.killed == [session, session])
+        let finished = try #require(runtime.snapshot().first?.agents?.first)
+        #expect(finished.presentationSessionName == session)
+        #expect(finished.isCompleted)
+        let restart = try #require(finished.sidebarAction)
+        terminals.failStart = true
+        guard case .error = await send(restart) else { Issue.record("Launch should fail"); return }
+        terminals.failStart = false
+        guard case .agentConversation(let detail) = await send(restart) else { Issue.record("Retry refused"); return }
+        #expect(detail.restartedSession == session)
+        #expect(tree().agents.first?.resumingSessionID == "saved")
+        #expect(terminals.live == Set([session, sibling].compactMap { $0 }))
+    }
+
     @Test("The remote add-agent request opens an empty worktree and returns its actual live session.")
     func viewerAddsFirstAgentInEmptyWorktree() async throws {
         let (root, config, state) = try fixture()
@@ -826,6 +878,34 @@ struct HeadlessHostRuntimeTests {
             configurationDigest: "fixture", remoteWorkspaceFolder: "/workspace", remoteUser: "dev", usesRelativeGitWorktree: false))
         try runtime.placements.complete(operationID: operationID, worktreeID: intent.worktreePath, paneID: "fixture")
         return .init(root: root, runtime: runtime, executor: executor, owner: owner, operationID: operationID)
+    }
+
+    @Test("A snapshot notices an agent installed on the host after startup, and says nothing about a worktree whose agents run in a container.")
+    func snapshotReportsInstalledAgents() async throws {
+        let fixture = try await containerDeletionFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let bin = fixture.root.appendingPathComponent("installed-bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        var now = ContinuousClock.now
+        let agents = InstalledAgents(readEnvironment: { ["HOME": bin.path] }, now: { now }, readLoginPath: { _, _ in bin.path })
+        fixture.runtime.installedAgents = agents
+        await agents.refresh()
+        func row(_ path: String) throws -> WorktreePanes {
+            try #require(fixture.runtime.snapshot().first { $0.path == path })
+        }
+        #expect(try row(fixture.root.path).installedAgents == [])
+        #expect(try row(fixture.path).installedAgents == nil)
+
+        let claude = bin.appendingPathComponent("claude")
+        try Data("#!/bin/sh\n".utf8).write(to: claude)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: claude.path)
+        now += .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
+        while try row(fixture.root.path).installedAgents != ["claude"], .now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(try row(fixture.root.path).installedAgents == ["claude"])
+        #expect(try row(fixture.path).installedAgents == nil)
     }
 
     @Test("@spec REMOTE-25.8: When worktree deletion suspends for container cleanup, the host shall resolve the worktree by its current path before changing its state so concurrent deletion or reordering cannot affect another worktree.")

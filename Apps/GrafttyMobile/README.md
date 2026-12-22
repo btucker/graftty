@@ -31,11 +31,15 @@ Or open `GrafttyMobile.xcodeproj` in Xcode and ⌘R.
 ## Running
 
 1. Launch Graftty on a Mac and connect the iPhone/iPad to the same local network.
-2. Launch GrafttyMobile, grant Face ID, and tap +.
+2. On the Mac, open Settings → Devices. Launch GrafttyMobile and tap **Pair a Host**.
 3. Choose the nearby Mac, compare the verification code on both devices, and
    confirm it on the Mac.
 4. Choose a worktree and pane. Subsequent address changes are resolved by the
    Mac's stable paired-device identity.
+
+Until a host is saved the app opens without a lock and asks for nothing. The
+first pairing brings the notification request, and every later launch asks for
+Face ID or the device passcode. A device with no passcode cannot unlock the app.
 
 ## Where the code lives
 

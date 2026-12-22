@@ -60,7 +60,17 @@ struct ControlRequestCoreTests {
         var agentCloseFailure: String?
         var liveAgentSessionNames: Set<String>?
         var finishCreation: ((CLIWorktreeCreationPlan) -> String?)?
-        var defaultAgentProvider: TeamHookRuntime? = .codex
+        var hostDefaultAgent: TeamHookRuntime? = .codex
+        var defaultAgentReads = 0
+        /// Stands in for the login shell that a host without a configured default waits for.
+        var beforeDefaultAgent: (@MainActor () async -> Void)?
+        var defaultAgentProvider: TeamHookRuntime? {
+            get async {
+                defaultAgentReads += 1
+                await beforeDefaultAgent?()
+                return hostDefaultAgent
+            }
+        }
         var creationAdmissions: [String] = []
         func creationDidBegin(repoPath: String, worktreePath: String, operationID: String) {
             creationAdmissions.append(operationID)
@@ -171,9 +181,17 @@ struct ControlRequestCoreTests {
             guard let session = state.worktree(forPath: worktree)?.paneSessions[slot] else { return false }
             return liveAgentSessionNames?.contains(ZmxLauncher.sessionName(for: session)) ?? true
         }
-        func closeAgentSession(worktree: String, slot: PaneSlotID) async throws {
+        func closeAgentSession(worktree: String, slot: PaneSlotID, terminating: ManagedAgent?) async throws {
             await beforeAgentClose?()
             if let agentCloseFailure { throw NSError(domain: "AgentTest", code: 1, userInfo: [NSLocalizedDescriptionKey: agentCloseFailure]) }
+            if let terminating, let index = state.indices(forWorktreePath: worktree) {
+                var tree = state.repos[index.repo].worktrees[index.worktree]
+                try tree.validateTermination(terminating)
+                try tree.recordTermination(terminating)
+                tree.clearPaneSession(for: slot)
+                if tree.splitTree.leafCount == 1 { tree.state = .closed }
+                state.repos[index.repo].worktrees[index.worktree] = tree
+            }
             closedAgentSlots.append(slot)
             if let index = state.indices(forWorktreePath: worktree) {
                 state.repos[index.repo].worktrees[index.worktree].splitTree = state.repos[index.repo].worktrees[index.worktree].splitTree.removing(slot)

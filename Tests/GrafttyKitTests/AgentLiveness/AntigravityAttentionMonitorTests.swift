@@ -401,6 +401,6 @@ private final class FakeControlPlatform: ControlPlatform {
     func agentSessionNames() async throws -> Set<String> { [] }
     func agentSessionIsAlive(worktree path: String, slot: PaneSlotID) async throws -> Bool { false }
     func recentAgentOutput(session: PaneSessionID) async -> String? { nil }
-    func closeAgentSession(worktree path: String, slot: PaneSlotID) async throws {}
+    func closeAgentSession(worktree path: String, slot: PaneSlotID, terminating: ManagedAgent?) async throws {}
     func handlePlatformRequest(_ message: NotificationMessage) async -> ResponseMessage? { nil }
 }

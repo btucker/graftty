@@ -5,6 +5,152 @@ import GrafttyProtocol
 
 @MainActor
 struct ViewerAgentLaunchTests {
+    @Test("@spec AGENT-6.331: When the user chooses Terminate on a running or waiting sidebar agent, the host shall stop only that assignment, retain its card in Finished and let Relaunch resume its saved conversation without resending the task.", arguments: [ManagedAgent.Status.running, .waiting])
+    func terminateAndRelaunch(status: ManagedAgent.Status) async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        platform.controlCapabilities.insert(.paneAgent)
+        let binding = try #require(platform.state.repos[0].worktrees[0].paneSessions.first)
+        var agent = ManagedAgent(name: "Worker", provider: .codex, parent: nil, status: status)
+        agent.paneSlotID = binding.key
+        agent.paneSessionID = binding.value
+        agent.providerSessionID = "saved"
+        agent.initialPrompt = "Never replay"
+        platform.state.repos[0].worktrees[0].agents = [agent]
+        platform.state.repos[0].worktrees[0].ensureWorkspaceLayout()
+        if status == .waiting {
+            let recap = AttentionRecap(title: "Worker", completed: "Ready", next: "Review", need: "Proceed?", emoji: nil)
+            platform.state.repos[0].worktrees[0].unseenAgentStop = .init(agentName: "Worker", stoppedAt: Date(),
+                recap: recap, paneSlotID: binding.key.id.uuidString, providerSessionKey: "codex:session:saved")
+        }
+        func row() -> WorktreePanes {
+            let repo = platform.state.repos[0]
+            return WorktreePanes(entry: repo.worktrees[0], repo: repo, inputs: .init(origin: nil, projectID: "p", displayName: ""))
+        }
+        func card() throws -> AgentSessionInfo {
+            try #require(row().agents?.first)
+        }
+        var viewer = WorkspaceLayout<String>.initial(for: row())
+        let running = try card()
+        let stop = try #require(running.sidebarAction)
+        let identity = TeamAgentIdentity(runtime: .codex, nativeSessionID: "saved").rawValue
+        #expect(stop == .terminate(assignmentID: agent.assignmentID, conversation: identity))
+        #expect(platform.state.repos[0].worktrees[0].sidebarAction(for: agent) == stop)
+        let decoded = try JSONDecoder().decode(AgentConversationAction.self, from: JSONEncoder().encode(stop))
+        let stale = await AgentControl.conversation(path: "/repo", agentID: agent.id,
+            action: .terminate(assignmentID: UUID(), conversation: identity), platform: platform)
+        guard case .error = stale else { Issue.record("Terminated a different assignment"); return }
+        platform.state.repos[0].worktrees[0].agents[0].providerSessionID = "different"
+        guard case .error = await AgentControl.conversation(path: "/repo", agentID: agent.id, action: stop, platform: platform)
+        else { Issue.record("Terminated a different conversation"); return }
+        platform.state.repos[0].worktrees[0].agents = [agent]
+        #expect(platform.closedAgentSlots.isEmpty)
+        let response = await AgentControl.conversation(path: "/repo", agentID: agent.id, action: decoded, platform: platform)
+        guard case .agentConversation = response else { Issue.record("Termination refused"); return }
+        platform.state.repos[0].worktrees[0].ensureWorkspaceLayout()
+        let finished = try card()
+        let session = try #require(running.presentationSessionName)
+        viewer.reconcile(with: row(), preservingSelection: true)
+        #expect(viewer.gallerySessions == [session])
+        #expect(WorkspaceLayout<String>.initial(for: row()).gallerySessions == [session])
+        #expect(platform.state.repos[0].worktrees[0].workspaceLayout?.gallerySessions == [binding.key])
+        #expect(platform.state.repos[0].worktrees[0].unseenAgentStop == nil)
+        #expect(finished.isCompleted)
+        #expect(finished.presentationSessionName == running.presentationSessionName)
+        #expect(platform.closedAgentSlots == [binding.key])
+        let restart = try #require(finished.sidebarAction)
+        let tree = platform.state.repos[0].worktrees[0]
+        let interrupted = try #require(tree.agents.first)
+        #expect(tree.sidebarAction(for: interrupted) == restart)
+        _ = await AgentControl.conversation(path: "/repo", agentID: agent.id, action: restart, platform: platform)
+        guard case .addPane(let launch) = platform.platformRequests.first else { Issue.record("No relaunch"); return }
+        #expect(launch.managedAgent?.resumingSessionID == "saved")
+        #expect(launch.agentPrompt == nil)
+        let resumed = try card()
+        #expect(!resumed.isCompleted)
+        #expect(resumed.assignmentID != running.assignmentID)
+        #expect(resumed.id == running.id)
+    }
+
+    @Test("@spec AGENT-6.332: If Terminate or Relaunch fails before the terminal changes, then the application shall keep the same conversation and allow the user to retry the action.")
+    func retrySidebarActions() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        platform.controlCapabilities.insert(.paneAgent)
+        let binding = try #require(platform.state.repos[0].worktrees[0].paneSessions.first)
+        var agent = ManagedAgent(name: "Worker", provider: .codex, parent: nil, status: .running)
+        agent.paneSlotID = binding.key
+        agent.paneSessionID = binding.value
+        agent.providerSessionID = "saved"
+        platform.state.repos[0].worktrees[0].agents = [agent]
+        func tree() -> WorktreeEntry { platform.state.repos[0].worktrees[0] }
+        func run(_ action: AgentConversationAction) async -> WorktreeManagementResponse {
+            await AgentControl.conversation(path: "/repo", agentID: agent.id, action: action, platform: platform)
+        }
+        let stop = try #require(tree().sidebarAction(for: agent))
+        platform.agentCloseFailure = "Still running"
+        guard case .error = await run(stop) else { Issue.record("Reported an unsuccessful stop as successful"); return }
+        #expect(tree().agents[0].completion == nil)
+        #expect(tree().sidebarAction(for: tree().agents[0]) == stop)
+        platform.agentCloseFailure = nil
+        guard case .agentConversation = await run(stop) else { Issue.record("Could not retry termination"); return }
+        let restart = try #require(tree().sidebarAction(for: tree().agents[0]))
+        platform.platformResponse = .error("Launch refused")
+        guard case .error = await run(restart) else { Issue.record("Reported an unsuccessful relaunch as successful"); return }
+        #expect(tree().sidebarAction(for: tree().agents[0]) == restart)
+        platform.platformResponse = .ok
+        guard case .agentConversation = await run(restart) else { Issue.record("Could not retry relaunch"); return }
+        #expect(tree().agents[0].resumingSessionID == "saved")
+        guard case .error = await run(stop) else { Issue.record("Accepted an old Terminate action"); return }
+        #expect(platform.closedAgentSlots == [binding.key])
+    }
+
+    @Test("A replacement assignment during history capture makes Terminate stale")
+    func replacementDuringTermination() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let binding = try #require(platform.state.repos[0].worktrees[0].paneSessions.first)
+        var agent = ManagedAgent(name: "Old", provider: .codex, parent: nil)
+        agent.paneSlotID = binding.key
+        agent.paneSessionID = binding.value
+        agent.providerSessionID = "old"
+        var replacement = ManagedAgent(name: "New", provider: .codex, parent: nil)
+        replacement.paneSlotID = binding.key
+        replacement.paneSessionID = binding.value
+        replacement.providerSessionID = "new"
+        platform.state.repos[0].worktrees[0].agents = [agent]
+        platform.beforeAgentClose = { [unowned platform] in
+            platform.state.repos[0].worktrees[0].agents = [replacement]
+        }
+        let result = await AgentControl.conversation(path: "/repo", agentID: agent.id,
+            action: try #require(platform.state.repos[0].worktrees[0].sidebarAction(for: agent)), platform: platform)
+        guard case .error = result else { Issue.record("Accepted a stale assignment"); return }
+        #expect(platform.closedAgentSlots.isEmpty)
+        #expect(platform.state.repos[0].worktrees[0].agents == [replacement])
+    }
+
+    @Test("Terminate rejects an unsaved conversation, a disconnected provider or a reassigned terminal")
+    func rejectUnsafeTermination() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let binding = try #require(platform.state.repos[0].worktrees[0].paneSessions.first)
+        var agent = ManagedAgent(name: "Worker", provider: .codex, parent: nil, status: .running)
+        agent.paneSlotID = binding.key
+        agent.paneSessionID = binding.value
+        var disconnected = agent
+        disconnected.providerSessionID = "saved"
+        disconnected.processObservation = .disconnected
+        var rebound = agent
+        rebound.providerSessionID = "saved"
+        rebound.paneSessionID = PaneSessionID()
+        var malformed = agent
+        malformed.providerSessionID = "-invalid"
+        for record in [agent, disconnected, rebound, malformed] {
+            platform.state.repos[0].worktrees[0].agents = [record]
+            #expect(platform.state.repos[0].worktrees[0].sidebarAction(for: record) == nil)
+            let result = await AgentControl.conversation(path: "/repo", agentID: record.id,
+                action: .terminate(assignmentID: record.assignmentID, conversation: "stale"), platform: platform)
+            guard case .error = result else { Issue.record("Accepted an unsafe termination"); return }
+        }
+        #expect(platform.closedAgentSlots.isEmpty)
+    }
+
     @Test("@spec AGENT-6.248: When a viewer chooses Restart or Close for an exited agent, the host shall act only on that failed or interrupted completion and reject duplicate or stale requests.", arguments: [true, false])
     func recoverExitedAgent(restart: Bool) async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
@@ -263,7 +409,7 @@ struct ViewerAgentLaunchTests {
     @Test("@spec GIT-5.34: When a worktree is created without an explicit shell command, the application shall launch exactly one primary agent using the selected provider or the owning host's default, with the optional description as its initial message.", arguments: [TeamHookRuntime.codex, .claude], [nil, "Fix the tests.\nKeep $(literal syntax).\n"] as [String?])
     func creationStartsOnePrimaryAgent(provider: TeamHookRuntime, prompt: String?) async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
-        platform.defaultAgentProvider = provider
+        platform.hostDefaultAgent = provider
         var plans: [CLIWorktreeCreationPlan] = []
         platform.finishCreation = { plan in plans.append(plan); return nil }
         let request = CreateWorktreeRequest(callerWorktree: "/repo", worktreeName: "feature", branchName: "feature",
@@ -282,6 +428,46 @@ struct ViewerAgentLaunchTests {
         #expect(plans.count == 1)
         #expect(plans.first?.agentRuntime == provider)
         #expect(plans.first?.initialCommand?.contains(agent.id) == true)
+    }
+
+    @Test("A creation request retried while the host is still finding its default agent returns the operation the retry started.",
+          arguments: [false, true])
+    func retryDuringDefaultAgentSearch(choosesModel: Bool) async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let request = CreateWorktreeRequest(callerWorktree: "/repo", worktreeName: "feature", branchName: "feature",
+            existing: false, base: nil, command: nil, agentRuntime: nil, agentPrompt: nil, operationID: "create-feature",
+            selection: choosesModel ? AgentLaunchSelection(model: "gpt-5", effort: nil, role: nil) : nil)
+        var retry: ResponseMessage?
+        platform.beforeDefaultAgent = { [unowned platform] in
+            platform.beforeDefaultAgent = nil
+            retry = await CLIWorktreeCreationRequestHandler.begin(request, platform: platform)
+        }
+        let first = await CLIWorktreeCreationRequestHandler.begin(request, platform: platform)
+        guard case .worktreeCreate(let retried)? = retry else { Issue.record("Expected creation: \(String(describing: retry))"); return }
+        guard case .worktreeCreate(let status) = first else { Issue.record("Expected the retained operation: \(first)"); return }
+        #expect(status.operationID == retried.operationID && status.worktreePath == retried.worktreePath)
+        #expect(platform.creationAdmissions == ["create-feature"])
+        #expect(platform.state.worktree(forPath: status.worktreePath)?.agents.count == 1)
+    }
+
+    @Test("A launch that names its provider does not look for the host's default agent, which can wait for a login shell.")
+    func namedProviderSkipsTheDefaultAgentSearch() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let request = CreateWorktreeRequest(callerWorktree: "/repo", worktreeName: "cli", branchName: "cli",
+            existing: false, base: nil, command: nil, agentRuntime: .claude, agentPrompt: nil, operationID: "create-cli",
+            selection: AgentLaunchSelection(model: "opus", effort: nil, role: nil))
+        guard case .worktreeCreate = await CLIWorktreeCreationRequestHandler.begin(request, platform: platform) else {
+            Issue.record("Expected creation"); return
+        }
+        var agent = WorktreeAgentConfiguration()
+        agent.provider = TeamHookRuntime.claude.rawValue
+        var searches = 0
+        let result = await ViewerAgentLaunch.create(repository: "/repo", name: "viewer", branch: "viewer", existingSource: nil,
+            agent: agent, platform: platform, configuredProvider: { searches += 1; return .codex })
+        guard case .created(let path, _) = result else { Issue.record("Expected creation: \(result)"); return }
+        #expect(platform.state.worktree(forPath: path)?.agents.first?.provider == .claude)
+        #expect(searches == 0)
+        #expect(platform.defaultAgentReads == 0)
     }
 
     @Test("@spec AGENT-5.33: When the application creates a worktree and launches Antigravity in it, the application shall grant workspace trust to the exact new checkout for that launch only.")

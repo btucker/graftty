@@ -18,6 +18,53 @@ public extension WorktreeEntry {
         return hasReplacement(for: agent) ? .closeOnly : recovery
     }
 
+    /// Only offer a stop when the host can relaunch this exact conversation.
+    func sidebarAction(for agent: ManagedAgent) -> AgentConversationAction? {
+        guard let conversation = agent.providerSessionID, WorktreeAgentLaunchCommand.validConversationID(conversation),
+              conversationDestinations?[agent.provider.rawValue + ":" + conversation.lowercased()] == nil else { return nil }
+        if let completion = agent.completion {
+            guard exitRecovery(for: agent) == .resumeConversation || agent.isClosedInterruption else { return nil }
+            return .recover(completionID: completion.id, operation: .restart)
+        }
+        guard state == .running, agent.status == .running || agent.status == .waiting,
+              agent.processObservation != .disconnected, agent.processObservation != .exited,
+              let slot = agent.paneSlotID, let session = agent.paneSessionID,
+              paneSessions[slot] == session, splitTree.containsLeaf(slot) else { return nil }
+        // A provider can switch conversations without changing the managed assignment.
+        let identity = TeamAgentIdentity(runtime: agent.provider, nativeSessionID: conversation)
+        return .terminate(assignmentID: agent.assignmentID, conversation: identity.rawValue)
+    }
+
+    /// History capture and teardown both suspend. A replacement must never inherit the old request.
+    func validateTermination(_ target: ManagedAgent, afterKill: Bool = false) throws {
+        guard let current = agents.first(where: { $0.id == target.id }),
+              current.paneSlotID == target.paneSlotID, current.paneSessionID == target.paneSessionID,
+              current.providerSessionID == target.providerSessionID,
+              current.assignmentID == target.assignmentID, let slot = target.paneSlotID, paneSessions[slot] == target.paneSessionID,
+              afterKill || (current.completion == nil && sidebarAction(for: current) != nil),
+              !agents.contains(where: { $0.id != current.id && $0.paneSlotID == current.paneSlotID && $0.status != .closed })
+        else { throw ManagedAgent.LifecycleError.staleAssignment }
+    }
+
+    /// Retire only this provider's unanswered question. Unread results remain reviewable.
+    mutating func recordTermination(_ agent: ManagedAgent) throws {
+        try validateTermination(agent, afterKill: true)
+        guard let slot = agent.paneSlotID else { throw ManagedAgent.LifecycleError.staleAssignment }
+        // A paired viewer can terminate a session before this Mac has opened its workspace.
+        ensureWorkspaceLayout()
+        recordManagedSessionEnd(slot: slot, reason: "Terminated by user.")
+        paneAttention[slot] = nil
+        let keys = [AgentHookAttentionIdentity.key(runtime: agent.provider, sessionID: agent.providerSessionID, callerAgentID: nil),
+                    AgentHookAttentionIdentity.key(runtime: agent.provider, sessionID: nil, callerAgentID: agent.nativeAgentID)].compactMap { $0 }
+        if let stop = unseenAgentStop, stop.question != nil,
+           stop.providerSessionKey.map(keys.contains) ?? (stop.paneSlotID == agent.paneSlotID?.id.uuidString) {
+            unseenAgentStop = nil
+        }
+        if attention?.source == .agentStop, let owner = attention?.providerSessionKey, keys.contains(owner) {
+            attention = nil
+        }
+    }
+
     func slotWasReused(for agent: ManagedAgent) -> Bool {
         guard let slot = agent.presentationSlotID, let session = agent.paneSessionID,
               let bound = paneSessions[slot] else { return false }
@@ -73,9 +120,26 @@ public extension WorktreeEntry {
     /// pane. Hosts persist this together with the new tree/session inventory.
     mutating func recordManagedSessionEnd(slot: PaneSlotID, reason: String, preserveView: Bool = false, hostStopped: Bool = false) {
         for index in agents.indices where agents[index].paneSlotID == slot && agents[index].status != .closed {
+            let previous = agents[index]
             agents[index].retainedPaneSlotID = slot
             agents[index].sessionEnded(reason: reason, failedLaunch: agents[index].status == .starting, hostStopped: hostStopped)
             if !preserveView { agents[index].paneSlotID = nil }
+            updateLaunchFailureNotice(previous: previous, current: agents[index])
+        }
+    }
+
+    /// Raise a notice when a launch fails, so the worktree appears in Needs you,
+    /// and withdraw it once no failed agent with the same notice is left to retry.
+    mutating func updateLaunchFailureNotice(previous: ManagedAgent, current: ManagedAgent) {
+        let text = "\(current.provider.displayName) could not start"
+        if current.status == .failed, previous.status != .failed {
+            guard exitRecovery(for: current) == .retryTask, attention?.source != .agentStop else { return }
+            setAttention(Attention(text: text, timestamp: Date()), pane: nil)
+        } else if previous.status == .failed, current.status != .failed, attention?.text == text,
+                  !agents.contains(where: {
+                      $0.id != current.id && $0.provider == current.provider && exitRecovery(for: $0) == .retryTask
+                  }) {
+            attention = nil
         }
     }
 }

@@ -42,7 +42,7 @@ public protocol ControlPlatform: ControlTeamPlatform {
     /// host-specific setup.
     func handlePlatformRequest(_ message: NotificationMessage) async -> ResponseMessage?
     /// Ends the exact session and confirms teardown before removing its live view.
-    func closeAgentSession(worktree: String, slot: PaneSlotID) async throws
+    func closeAgentSession(worktree: String, slot: PaneSlotID, terminating: ManagedAgent?) async throws
     func agentSessionIsAlive(worktree: String, slot: PaneSlotID) async throws -> Bool
     func agentSessionNames() async throws -> Set<String>
     func recentAgentOutput(session: PaneSessionID) async -> String?
@@ -201,6 +201,9 @@ public extension ControlPlatform {
         state.worktree(forPath: worktree)?.paneSessions[slot] != nil
     }
     func closeAgentSession(worktree: String, slot: PaneSlotID) async throws {
+        try await closeAgentSession(worktree: worktree, slot: slot, terminating: nil)
+    }
+    func closeAgentSession(worktree: String, slot: PaneSlotID, terminating: ManagedAgent?) async throws {
         throw AgentControlError.unavailable
     }
 }

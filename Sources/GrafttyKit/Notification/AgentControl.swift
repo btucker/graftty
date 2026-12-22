@@ -20,6 +20,7 @@ public enum AgentControl {
     // Persisted `closing` remains retryable after restart; only this process's
     // active effects suppress overlapping teardown of the same stable agent.
     private static var closingAgents: Set<String> = []
+    public static func isClosing(_ agent: ManagedAgent) -> Bool { closingAgents.contains(agent.id) }
     private static var outboxDrains: Set<String> = []
     /// Agent terminals this process has listed as live. One that ends later ended on this
     /// host's watch, not with an earlier host stop. Bounded by the agent sessions it observes.
@@ -43,9 +44,36 @@ public enum AgentControl {
         }
         let mutation: AgentControlRequest?
         switch action {
+        case .terminate(let assignmentID, _):
+            guard current.assignmentID == assignmentID, tree.sidebarAction(for: current) == action,
+                  let slot = current.paneSlotID, closingAgents.insert(agentID).inserted else {
+                return .error(code: "stale-assignment", message: "This agent has changed. Refresh before trying again.", forceAllowed: false, shortStatus: nil)
+            }
+            defer { closingAgents.remove(agentID) }
+            do {
+                guard let repo = platform.state.repo(forWorktreePath: path), !hasOpenChildren(of: current, in: repo) else {
+                    throw AgentControlError.activeChildren
+                }
+                // Commit the interruption with confirmed pane removal. A failed kill leaves a live, retryable card.
+                try tree.validateTermination(current)
+                try await platform.closeAgentSession(worktree: path, slot: slot, terminating: current)
+                guard let ended = platform.state.worktree(forPath: path)?.agents.first(where: { $0.id == agentID }),
+                      ended.assignmentID == assignmentID, ended.processObservation == .exited,
+                      ended.completion?.outcome == .interrupted else { throw ManagedAgent.LifecycleError.staleAssignment }
+                dispatchTransition(from: current, to: ended, path: path, platform: platform)
+                if ended.isBoundedAssignment, let index = platform.state.indices(forWorktreePath: path) {
+                    try? await reconcileCompletions(repoIndex: index.repo, agentID: agentID, platform: platform)
+                }
+                return .agentConversation(.init(agentID: agentID, assignmentID: assignmentID.uuidString,
+                    result: ended.completion?.result, transcript: nil, failure: nil, canResume: ended.canResumeConversation))
+            } catch {
+                return .error(code: "terminate-failed", message: error.localizedDescription, forceAllowed: false, shortStatus: nil)
+            }
         case .recover(let completionID, let operation):
-            guard let recovery = tree.exitRecovery(for: current), current.completion?.id == completionID,
-                  operation == .close || recovery != .closeOnly else {
+            let recovery = tree.exitRecovery(for: current)
+            guard current.completion?.id == completionID,
+                  (recovery != nil && (operation == .close || recovery != .closeOnly))
+                    || (current.isClosedInterruption && tree.sidebarAction(for: current) == action) else {
                 return .error(code: "stale-completion", message: "The agent changed. Refresh before trying again.", forceAllowed: false, shortStatus: nil)
             }
             mutation = .init(action: operation == .close ? .close : .resume, callerWorktree: path,
@@ -372,6 +400,8 @@ public enum AgentControl {
             _ = try await sessionContext(path: request.callerWorktree, agentID: caller,
                 paneSessionName: request.paneSessionName, provider: provider, platform: platform)
         }
+        // Finding an installed agent suspends, so it precedes every read of host state.
+        let configured = request.provider == nil ? await platform.worktreeCreation.defaultAgentProvider : nil
         guard let repoIndex = platform.state.repos.firstIndex(where: { $0.path == repoPath }) else { throw AgentControlError.unknownAgent }
         let repo = platform.state.repos[repoIndex]
         if let operation = request.operationID {
@@ -403,8 +433,7 @@ public enum AgentControl {
                 return .agents([.init(worktree: target, agent: agent.summary(), operationID: agent.launchOperationID)])
             }
         }
-        AgentPreference.migrate()
-        let provider = try AgentPreference.resolve(explicit: request.provider, configured: AgentPreference.provider())
+        let provider = try AgentPreference.resolve(explicit: request.provider, configured: configured)
         let callerTree = repo.worktrees.first { $0.path == request.callerWorktree }
         let callerSlot = request.paneSessionName.flatMap { callerTree?.paneSlot(forSessionName: $0) }
         let owner = callerTree?.agents.first {
@@ -500,10 +529,25 @@ public enum AgentControl {
         // A host stop can only have ended a terminal that this process never saw alive.
         let seenLive = platform.state.worktree(forPath: path)?.paneSessions[slot]
             .map { sessionsSeenLive.contains(ZmxLauncher.sessionName(for: $0)) } ?? false
-        agent.sessionEnded(reason: reason,
+        agent.sessionEnded(reason: reason, failedLaunch: agent.status == .starting && !hostStopped,
             hostStopped: hostStopped && !seenLive && agent.launchedBefore(platform.hostStart))
         if !preserveView { agent.paneSlotID = nil }
         try save(agent, path: path, platform: platform)
+    }
+
+    /// A terminal closed because its process exited. The first recorded outcome is kept, so
+    /// read the exit report before recording the close: it says why a launch failed.
+    public static func terminalExited(path: String, slot: PaneSlotID, preserveView: Bool,
+                                      platform: any ControlPlatform) async throws {
+        func bound() -> ManagedAgent? {
+            platform.state.worktree(forPath: path)?.agents.first { $0.paneSlotID == slot && $0.status != .closed }
+        }
+        guard let agent = bound() else { return }
+        await consumeExitEvents(agentID: agent.id, platform: platform)
+        // Reading suspends. A retry in the same slot must not inherit this exit.
+        guard let current = bound(), current.id == agent.id, current.assignmentID == agent.assignmentID,
+              current.paneSessionID == agent.paneSessionID else { return }
+        try sessionEnded(path: path, slot: slot, reason: "Terminal process exited", preserveView: preserveView, platform: platform)
     }
 
     /// Ordinary destructive close retains an interrupted result for parent acknowledgment.
@@ -670,7 +714,7 @@ public enum AgentControl {
         guard platform.controlCapabilities.contains(.paneAgent) else { throw AgentControlError.unavailable }
         guard agent.processObservation != .disconnected else { throw ManagedAgent.LifecycleError.invalidState }
         agent = try await validatedBinding(agent, path: path, completion: expectedCompletion, platform: platform)
-        if let expectedCompletion, agent.completion?.id != expectedCompletion || agent.exitRecovery == nil {
+        if let expectedCompletion, agent.completion?.id != expectedCompletion || (agent.exitRecovery == nil && !agent.isClosedInterruption) {
             throw ManagedAgent.LifecycleError.staleCompletion
         }
         if let session = agent.providerSessionID,
@@ -944,11 +988,13 @@ public enum AgentControl {
     }
 
     public static func archiveTranscript(_ transcript: String, path: String, slot: PaneSlotID,
-                                         session: PaneSessionID, platform: any ControlPlatform) async throws {
+                                         session: PaneSessionID, platform: any ControlPlatform,
+                                         terminating: ManagedAgent? = nil) async throws {
         let archives = platform.agentArchives
         let reference = try await OffMainIO.run { try archives.write(transcript) }
         guard let worktree = platform.state.worktree(forPath: path), worktree.paneSessions[slot] == session,
               var agent = worktree.agents.first(where: { $0.paneSlotID == slot }) else { return }
+        if let terminating { try worktree.validateTermination(terminating) }
         agent.transcriptArchive = reference
         agent.transcript = nil
         try save(agent, path: path, platform: platform)
@@ -975,12 +1021,20 @@ public enum AgentControl {
             throw AgentControlError.unknownAgent
         }
         let previous = platform.state.repos[index.repo].worktrees[index.worktree].agents[agentIndex]
+        let attention = platform.state.repos[index.repo].worktrees[index.worktree].attention
         platform.state.repos[index.repo].worktrees[index.worktree].agents[agentIndex] = agent
+        platform.state.repos[index.repo].worktrees[index.worktree].updateLaunchFailureNotice(previous: previous, current: agent)
         do { try platform.worktreeCreation.saveStateNow() }
         catch {
             platform.state.repos[index.repo].worktrees[index.worktree].agents[agentIndex] = previous
+            platform.state.repos[index.repo].worktrees[index.worktree].attention = attention
             throw error
         }
+        dispatchTransition(from: previous, to: agent, path: path, platform: platform)
+    }
+
+    private static func dispatchTransition(from previous: ManagedAgent, to agent: ManagedAgent, path: String,
+                                           platform: any ControlPlatform) {
         if let transition = AgentLifecycleTransition.classify(previous: previous, current: agent) {
             let dispatcher = platform.teamEventDispatcher
             let repos = platform.state.repos

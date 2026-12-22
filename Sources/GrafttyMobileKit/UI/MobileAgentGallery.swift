@@ -25,6 +25,7 @@ struct MobileGalleryAgent: Identifiable, Equatable {
     var milestones: [WorktreeBrief.Checkpoint] = []
     /// The name the host keeps for an agent that was never given one.
     var hostName: String? = nil
+    var sidebarAction: AgentConversationAction? = nil
 
     /// Agents with a terminal or a retained result, in the given order.
     static func agents(in worktree: WorktreePanes, context: SidebarWorktreeContext, order: [String]? = nil) -> [MobileGalleryAgent] {
@@ -44,7 +45,7 @@ struct MobileGalleryAgent: Identifiable, Equatable {
                 role: agent.role, parentID: parent?.presentationSessionName, requestedModel: agent.requestedModel, startedBy: agent.startedBy,
                 offersChat: agent.chatAvailable == true,
                 nowSummary: agent.nowSummary, nowUpdatedAt: agent.nowUpdatedAt,
-                milestones: agent.milestones ?? [], hostName: agent.suggestedName)
+                milestones: agent.milestones ?? [], hostName: agent.suggestedName, sidebarAction: agent.sidebarAction)
         }
         guard let order else { return all }
         return order.compactMap { session in all.first { $0.id == session } }
@@ -95,6 +96,7 @@ struct MobileAgentGalleryGrid: View {
     /// An agent's Chat / Terminal toggle, where its card is the toggle's home.
     var chatSwitch: (String) -> AnyView? = { _ in nil }
 
+    @State private var commands = AgentSidebarCommands()
     @AppStorage(AgentGalleryFinished.expandedKey) private var showsFinished = false
 
     /// In the iPad's column the tile is a row, as on the Mac; in the phone's grid it fills a cell.
@@ -114,7 +116,7 @@ struct MobileAgentGalleryGrid: View {
                             waiting: split.active.count(where: hasRequest) + finished.awaiting.count + (unrouted == nil ? 0 : 1),
                             foreground: theme.foreground)
             .frame(width: fullWidth)
-        LazyVGrid(columns: grid, spacing: 10) {
+        commands.reportingErrors(LazyVGrid(columns: grid, spacing: 10) {
             ForEach(AgentCardTree.ordered(split.active.map(\.id)) { byID[$0]?.parentID }, id: \.id) { entry in
                 // A grid of several columns cannot indent: order and the starter's name show the nesting.
                 if let agent = byID[entry.id] { tile(agent, depth: columns == 1 ? entry.depth : 0, finished: false, timeline: timeline) }
@@ -135,7 +137,7 @@ struct MobileAgentGalleryGrid: View {
                         .accessibilityIdentifier("workspace.gallery.finished")
                 }
             }
-        }
+        })
     }
 
     @ViewBuilder private func tile(_ agent: MobileGalleryAgent, depth: Int, finished: Bool, timeline: WorktreeTimeline) -> some View {
@@ -155,6 +157,8 @@ struct MobileAgentGalleryGrid: View {
             request: AgentCardRequest(context: context, session: agent.id, foreground: theme.foreground).map { AnyView($0) },
             onSelect: { onSelect(agent.id) })
         .frame(width: tileSize.width)
+        .modifier(MobileAgentMenu(host: host, path: worktree.path, agentID: agent.agentID,
+                                  action: agent.sidebarAction, commands: commands, onRelaunch: onNewAgent))
         .accessibilityAction { onSelect(agent.id) }
         .accessibilityIdentifier("workspace.gallery.tile.\(agent.id)")
         .modifier(MobileGalleryReorder(session: agent.id, onMove: onMove.map { move in
@@ -165,6 +169,30 @@ struct MobileAgentGalleryGrid: View {
                 move(source, target, after)
             }
         }))
+    }
+}
+
+/// Shared by the gallery and the compact worktree overview.
+struct MobileAgentMenu: ViewModifier {
+    let host: Host
+    let path: String
+    let agentID: String
+    let action: AgentConversationAction?
+    let commands: AgentSidebarCommands
+    let onRelaunch: (String) -> Void
+    @Environment(\.remoteConnectionCoordinator) private var coordinator
+
+    func body(content: Content) -> some View {
+        if let coordinator, let action {
+            content.contextMenu {
+                commands.button(for: action, agentID: agentID, request: {
+                    try await coordinator.sendWorktreeManagement(.agentConversation(worktreeID: path,
+                        agentID: agentID, action: action), to: host)
+                }, onRelaunch: onRelaunch)
+            }
+        } else {
+            content
+        }
     }
 }
 
