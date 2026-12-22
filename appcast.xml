@@ -6,6 +6,20 @@
         <description>Updates for Graftty.</description>
         <language>en</language>
         <item>
+            <title>Version 0.10.1-alpha.3</title>
+            <sparkle:channel>prerelease</sparkle:channel>
+            <sparkle:version>101.10.00</sparkle:version>
+            <sparkle:shortVersionString>0.10.1-alpha.3</sparkle:shortVersionString>
+            <pubDate>Tue, 22 Dec 2026 14:22:50 +0000</pubDate>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[<h2 dir="auto">What's Changed</h2>
+<ul dir="auto">
+<li>appcast: v0.10.1-alpha.2 by @github-actions[bot] in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="7170508340" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/1168" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/1168/hovercard" href="https://github.com/btucker/graftty/pull/1168">#1168</a></li>
+</ul>
+<p dir="auto"><strong>Full Changelog</strong>: <a class="commit-link" href="https://github.com/btucker/graftty/compare/v0.10.1-alpha.2...v0.10.1-alpha.3"><tt>v0.10.1-alpha.2...v0.10.1-alpha.3</tt></a></p>]]></description>
+            <enclosure url="https://github.com/btucker/graftty/releases/download/v0.10.1-alpha.3/Graftty-0.10.1-alpha.3.zip" length="66672898" type="application/octet-stream" sparkle:edSignature="FXo4orqBWH1HeOL7g7Mu5ZQvwEEZSKc3VyNkNfisJ8Cfgl8XWO6xWmIizHK91QlOQC9z7lK086dGhtZD/qBVDw=="/>
+        </item>
+        <item>
             <title>Version 0.10.1-alpha.2</title>
             <sparkle:channel>prerelease</sparkle:channel>
             <sparkle:version>101.09.00</sparkle:version>
