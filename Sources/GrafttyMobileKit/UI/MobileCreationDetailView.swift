@@ -42,6 +42,18 @@ struct MobileCreationDetailView: View {
     }
 }
 
+private struct RecreationFailureKey: EnvironmentKey {
+    static let defaultValue: @MainActor @Sendable (String) -> Void = { _ in }
+}
+
+extension EnvironmentValues {
+    /// Shows a failed recreation from the root view, because the page can close with its row.
+    var reportRecreationFailure: @MainActor @Sendable (String) -> Void {
+        get { self[RecreationFailureKey.self] }
+        set { self[RecreationFailureKey.self] = newValue }
+    }
+}
+
 /// The page or banner for a worktree whose folder was deleted on its host.
 struct MobileDeletedWorktreeNotice: View {
     let host: Host
@@ -49,6 +61,7 @@ struct MobileDeletedWorktreeNotice: View {
     let theme: GhosttyThemeColors
     @Environment(\.remoteConnectionCoordinator) private var coordinator
     @Environment(\.multiHostFeed) private var feed
+    @Environment(\.reportRecreationFailure) private var reportFailure
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -57,7 +70,7 @@ struct MobileDeletedWorktreeNotice: View {
             let response = try await RelayedWorktreeManagementClient.send(request, using: provider)
             if request != .listRepositories { await feed?.refresh() }
             return response
-        }, isBanner: worktree.keepsContentAfterDeletion, foreground: theme.foreground, background: theme.background,
+        }.reportingRecreationFailure(to: { reportFailure($0) }), isBanner: worktree.keepsContentAfterDeletion, foreground: theme.foreground, background: theme.background,
            onDismissed: { dismiss() })
         .id(worktree.path)
     }

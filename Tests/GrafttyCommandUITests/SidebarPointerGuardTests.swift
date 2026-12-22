@@ -27,7 +27,7 @@ struct SidebarPointerGuardTests {
         return !pointer.acceptsClick(at: start)
     }
 
-    @Test("@spec LAYOUT-2.340: While the pointer is moving over the Mac worktree list and for two seconds after it stops, the application shall keep each listed row in its section and position and shall not turn a row outside Needs you into a card, then shall apply the changes when the pointer rests that long or leaves the list.")
+    @Test("@spec LAYOUT-2.340: While the pointer is moving over the Mac worktree list and for two seconds after it stops, the application shall keep each listed row in its section and order and shall not turn a row outside Needs you into a card, then shall apply the changes when the pointer rests that long or leaves the list.")
     func movingPointerHoldsRowsUntilItRestsOrLeaves() {
         let pointer = SidebarPointerGuard()
         #expect(pointer.moved(at: start))

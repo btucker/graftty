@@ -175,6 +175,9 @@ public struct WorktreeDetailView: View {
                     MobileWorktreeIdentityHeader(worktree: currentWorktree,
                         purpose: MobileWorktreeOverview(worktree: currentWorktree, context: context).purpose, theme: theme)
                 }
+                if currentWorktree.isDeletedOnDisk, currentWorktree.keepsContentAfterDeletion {
+                    MobileDeletedWorktreeNotice(host: host, worktree: currentWorktree, theme: theme)
+                }
                 paneContent
             }
             .background(alignment: .top) {

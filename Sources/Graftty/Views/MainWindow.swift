@@ -1512,7 +1512,7 @@ struct MainWindow: View {
     }
 
     private func deletedWorktreeNotice(_ actions: DeletedWorktreeActions, isBanner: Bool) -> some View {
-        DeletedWorktreeNotice(actions: reportingRecreationFailure(actions), isBanner: isBanner, foreground: terminalManager.theme.foreground,
+        DeletedWorktreeNotice(actions: actions.reportingRecreationFailure(to: Self.showRecreationFailure), isBanner: isBanner, foreground: terminalManager.theme.foreground,
                               background: terminalManager.theme.background)
     }
 
@@ -1520,17 +1520,12 @@ struct MainWindow: View {
         worktree.state == .stale && !appState.repos.contains { $0.path == worktree.path }
     }
 
-    /// Recreating removes the row first, which can take the page and its error away with it.
-    private func reportingRecreationFailure(_ actions: DeletedWorktreeActions) -> DeletedWorktreeActions {
-        DeletedWorktreeActions(branch: actions.branch, canRecreate: actions.canRecreate, dismiss: actions.dismiss) {
-            guard let message = await actions.recreate() else { return nil }
-            let alert = NSAlert()
-            alert.messageText = "Could not recreate worktree"
-            alert.informativeText = message
-            alert.alertStyle = .warning
-            alert.runModal()
-            return message
-        }
+    private static func showRecreationFailure(_ message: String) {
+        let alert = NSAlert()
+        alert.messageText = "Could not recreate worktree"
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        alert.runModal()
     }
 
     /// GIT-3.4 keeps the terminals of a worktree that was deleted while it ran.

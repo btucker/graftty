@@ -3,7 +3,7 @@ import Testing
 import GrafttyProtocol
 import GrafttyCommandUI
 
-@Suite("@spec IOS-4.17: When the user selects a worktree from the picker (`IOS-4.1`) whose creation is not in progress and whose pane layout is a single leaf, the application shall push the fullscreen terminal for that pane directly onto the navigation stack, bypassing the worktree-detail screen (`IOS-4.10`). The system edge-swipe-back gesture and the in-app back button (`IOS-5.5`) shall return the user to the worktree picker.")
+@Suite("@spec IOS-4.17: When the user selects a worktree from the picker (`IOS-4.1`) whose creation is not in progress, whose folder has not been deleted (`LAYOUT-2.344`), and whose pane layout is a single leaf, the application shall push the fullscreen terminal for that pane directly onto the navigation stack, bypassing the worktree-detail screen (`IOS-4.10`). The system edge-swipe-back gesture and the in-app back button (`IOS-5.5`) shall return the user to the worktree picker.")
 struct MobileNavigationDecisionTests {
 
     @Test
@@ -67,8 +67,9 @@ struct MobileNavigationDecisionTests {
 
 @MainActor
 struct MobileWorktreeOpeningTests {
-    private func row(agents: [AgentSessionInfo]?, layout: PaneLayoutNode?, stop: SidebarAgentStop? = nil) -> WorktreePanes {
-        WorktreePanes(path: "/w", displayName: "w", repoDisplayName: "r", displayBranch: "w", state: .running, isMainCheckout: false,
+    private func row(agents: [AgentSessionInfo]?, layout: PaneLayoutNode?, stop: SidebarAgentStop? = nil,
+                     state: WorktreeWireState = .running) -> WorktreePanes {
+        WorktreePanes(path: "/w", displayName: "w", repoDisplayName: "r", displayBranch: "w", state: state, isMainCheckout: false,
             prBadge: nil, stats: nil, attentionText: nil, layout: layout, sidebar: .init(id: "w", projectID: "r", unseenAgentStop: stop), agents: agents)
     }
     private func leaf(_ name: String, busy: Bool = false, attention: String? = nil, source: AttentionSource? = nil) -> PaneLayoutNode {
@@ -97,6 +98,12 @@ struct MobileWorktreeOpeningTests {
         guard case .session("shell", _) = decide(row(agents: [], layout: leaf("shell"))) else { Issue.record("single pane"); return }
         #expect(decide(row(agents: [], layout: split(leaf("a"), leaf("b")))) == .worktreeDetail)
         #expect(decide(row(agents: nil, layout: nil)) == .worktreeDetail)
+    }
+
+    /// Its page says the folder is gone, which the terminal can't.
+    @Test func deletedWorktreeOpensItsPage() {
+        #expect(decide(row(agents: [], layout: leaf("shell"), state: .stale)) == .worktreeDetail)
+        #expect(decide(row(agents: [agent("a")], layout: leaf("a"), state: .stale)) == .worktreeDetail)
     }
 
     #if canImport(UIKit)

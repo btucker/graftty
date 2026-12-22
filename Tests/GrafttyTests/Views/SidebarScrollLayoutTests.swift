@@ -284,7 +284,7 @@ final class SidebarScrollLayoutTests: XCTestCase {
         XCTAssertEqual(hosted.harness.state.worktree(forPath: waiting.path)?.isPinned, true)
     }
 
-    /// @spec LAYOUT-2.341: If the user clicks a worktree row or its Clear attention button within 600 milliseconds after a new request reaches the list, then the application shall ignore the click on Mac and mobile, because the row may have moved under the pointer.
+    /// @spec LAYOUT-2.341: If the user clicks a worktree row or its Clear attention button within 600 milliseconds after a new request reaches the list or a held card appears, then the application shall ignore the click on Mac and mobile, because the row may have moved under the pointer.
     func testClickRightAfterACardArrivesIsIgnored() async throws {
         let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 3, rail: true)
         defer { hosted.tearDown() }

@@ -413,11 +413,14 @@ public struct WorktreeListContent: View {
                 rememberWorktree(worktree)
             }
         }
-        // A held row can't move, so only an arrival between touches can misdirect the next tap.
+        // This applies to held rows too: a request adds a status line, which moves the rows below it.
         .onChange(of: projection.waiting) { old, new in
-            if rowHold == nil { pointerGuard.waitingChanged(from: old, to: new, listed: listedProjectID) }
+            pointerGuard.waitingChanged(from: old, to: new, listed: listedProjectID)
         }
         .onChange(of: isHoldingRows) { _, holding in
+            if !holding, let rowHold, rowHold.isMissingCard(in: projection.sections(projectID: listedProjectID)) {
+                pointerGuard.cardArrived()
+            }
             rowHold = holding ? projection.sections().hold : nil
             heldWorkingAgents = holding && isPhone && !isSidebar && showsProjectRail && destinationProjectID(in: merged) == nil
                 ? mobileProjection.workingAgents : nil

@@ -4,7 +4,7 @@ import SwiftUI
 import Testing
 @testable import GrafttyCommandUI
 
-@Suite("@spec LAYOUT-2.344: While the selected worktree's folder has been deleted outside Graftty, the application shall state on Mac and mobile that the folder was deleted and offer Dismiss, plus Recreate from branch when the branch exists and no other worktree has it checked out, in place of the empty page and its New agent button. If terminals or conversations of that worktree remain, then the application shall show the notice above them.")
+@Suite("@spec LAYOUT-2.344: While the selected worktree's folder has been deleted outside Graftty, the application shall state on Mac and mobile that the folder was deleted and offer Dismiss, plus Recreate from branch when the branch exists and no other worktree has it checked out, with a statement of what recreating removes, in place of the empty page and its New agent button. If terminals or conversations of that worktree remain, then the application shall show the notice above them.")
 @MainActor
 struct DeletedWorktreeNoticeTests {
     private func row(state: WorktreeWireState = .stale, creation: WorktreeCreationProgress? = nil,
@@ -127,6 +127,8 @@ struct DeletedWorktreeNoticeTests {
         #expect(!accessibilityElements(labelled: "This folder was deleted", in: host).isEmpty)
         #expect(!accessibilityElements(labelled: "Dismiss", in: host).isEmpty)
         #expect(accessibilityElements(labelled: "Recreate from branch", in: host).isEmpty == !branchExists)
+        let warning = "The branch feature/task still exists. Recreating replaces this row. Its name, pin and conversations are removed, and its terminals close."
+        #expect(accessibilityElements(labelled: warning, in: host).isEmpty == !branchExists)
     }
 
     private func accessibilityElements(labelled text: String, in root: NSView) -> [NSObject] {

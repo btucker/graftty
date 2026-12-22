@@ -586,15 +586,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.332** While a Needs you card offers removal, the application shall group its actions in a recessed top-trailing corner using the Ghostty sidebar background and foreground, keeping the PR badge outside.
 
-**LAYOUT-2.340** While the pointer is moving over the Mac worktree list and for two seconds after it stops, the application shall keep each listed row in its section and position and shall not turn a row outside Needs you into a card, then shall apply the changes when the pointer rests that long or leaves the list.
+**LAYOUT-2.340** While the pointer is moving over the Mac worktree list and for two seconds after it stops, the application shall keep each listed row in its section and order and shall not turn a row outside Needs you into a card, then shall apply the changes when the pointer rests that long or leaves the list.
 
-**LAYOUT-2.341** If the user clicks a worktree row or its Clear attention button within 600 milliseconds after a new request reaches the list, then the application shall ignore the click on Mac and mobile, because the row may have moved under the pointer.
+**LAYOUT-2.341** If the user clicks a worktree row or its Clear attention button within 600 milliseconds after a new request reaches the list or a held card appears, then the application shall ignore the click on Mac and mobile, because the row may have moved under the pointer.
 
 **LAYOUT-2.342** When a worktree search has results on Mac or mobile, the application shall group them under their project's name and show each row's worktree name without the project name.
 
 **LAYOUT-2.343** If a worktree search on Mac or mobile matches nothing, then the application shall state that no worktrees match and repeat the search text.
 
-**LAYOUT-2.344** While the selected worktree's folder has been deleted outside Graftty, the application shall state on Mac and mobile that the folder was deleted and offer Dismiss, plus Recreate from branch when the branch exists and no other worktree has it checked out, in place of the empty page and its New agent button. If terminals or conversations of that worktree remain, then the application shall show the notice above them.
+**LAYOUT-2.344** While the selected worktree's folder has been deleted outside Graftty, the application shall state on Mac and mobile that the folder was deleted and offer Dismiss, plus Recreate from branch when the branch exists and no other worktree has it checked out, with a statement of what recreating removes, in place of the empty page and its New agent button. If terminals or conversations of that worktree remain, then the application shall show the notice above them.
 
 ### LAYOUT-3.x — Adding Repositories
 
@@ -1294,7 +1294,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.30** When a creating worktree is selected, the application shall display its progress and output in the terminal content area, switch to the terminal on success, and retain failed or interrupted diagnostics until a terminal is explicitly opened.
 
-**GIT-5.31** When worktree creation succeeds on Mac or mobile, the application shall hide the sidebar's Creation complete status one minute after completion. While a worktree is running, the application shall hide prior failed or interrupted creation statuses in the sidebar and retain their diagnostics.
+**GIT-5.31** When worktree creation succeeds on Mac or mobile, the application shall hide the sidebar's Creation complete status no later than one minute after completion. While a worktree is running, the application shall hide prior failed or interrupted creation statuses in the sidebar and retain their diagnostics.
 
 **GIT-5.32** When pulling the default checkout before worktree creation, the application shall bound branch validation to five seconds and retain the fast-forward pull's twenty-second timeout.
 
@@ -1345,6 +1345,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **GIT-5.55** When the user expands Worktree options on Mac, the Add Worktree sheet shall grow to keep the prompt and creation controls visible, including when an image is attached.
 
 **GIT-5.56** When the application creates a worktree under `<repoPath>/.worktrees/` and Git does not already ignore that directory, the application shall append `.worktrees/` to `info/exclude` in the repository's common Git directory without repeating an existing entry or changing a tracked file, and shall continue creation if the file cannot be updated.
+
+**GIT-5.57** If a new worktree's agent could not start, then the application shall not show Creation complete on that worktree's row on Mac, a paired Mac or mobile, and shall not show a creation failure beside the notice that the agent could not start.
 
 **GIT-5.70** When Add Worktree opens for a host that has no default agent to offer, the application shall preselect an installed agent, or Shell only if the host has none, and shall keep any choice the user makes.
 
@@ -2858,7 +2860,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.16** When the mobile client decodes a `WorktreePanes` payload from a server that predates the sidebar-mirror fields (state, branch, isMainCheckout, prBadge, stats, attentionText), the application shall fall back to safe defaults — empty branch, `.running` state, no PR badge, no stats, no attention — rather than fail decoding, so a version mismatch in either direction keeps the mobile picker functional.
 
-**IOS-4.17** When the user selects a worktree from the picker (`IOS-4.1`) whose creation is not in progress and whose pane layout is a single leaf, the application shall push the fullscreen terminal for that pane directly onto the navigation stack, bypassing the worktree-detail screen (`IOS-4.10`). The system edge-swipe-back gesture and the in-app back button (`IOS-5.5`) shall return the user to the worktree picker.
+**IOS-4.17** When the user selects a worktree from the picker (`IOS-4.1`) whose creation is not in progress, whose folder has not been deleted (`LAYOUT-2.344`), and whose pane layout is a single leaf, the application shall push the fullscreen terminal for that pane directly onto the navigation stack, bypassing the worktree-detail screen (`IOS-4.10`). The system edge-swipe-back gesture and the in-app back button (`IOS-5.5`) shall return the user to the worktree picker.
 
 **IOS-4.18** While a `SessionClient` is operating as a worktree-detail pane preview (`IOS-4.10`, `IOS-4.12`), it shall identify itself with `DisplayClientRole.preview`, report `visible=false`, never claim display ownership, never forward libghostty bytes to the server, and never send takeover or `ownerResize` frames. Preview sizing shall render the authoritative grid locally; only fullscreen terminal input or an explicit fullscreen Take Control action can change the display owner.
 

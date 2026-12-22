@@ -20,6 +20,15 @@ public struct DeletedWorktreeActions {
         self.recreate = recreate
     }
 
+    /// Recreating removes the row first, which can take the page and its error away with it.
+    public func reportingRecreationFailure(to report: @escaping (String) -> Void) -> Self {
+        Self(branch: branch, canRecreate: canRecreate, dismiss: dismiss) {
+            let message = await recreate()
+            if let message { report(message) }
+            return message
+        }
+    }
+
     /// Recreating removes the row first, so the branch is checked again: it may
     /// have been deleted or checked out since the page appeared.
     func recreateIfAvailable() async -> String? {
@@ -133,7 +142,7 @@ public struct DeletedWorktreeNotice: View {
 
     @ViewBuilder private var content: some View {
         Text("This folder was deleted").font(isBanner ? .headline : .title3.weight(.semibold))
-        Text(canRecreate ? "The branch \(actions.branch) still exists." : "Dismiss this worktree to remove it from the list.")
+        Text(canRecreate ? "The branch \(actions.branch) still exists. Recreating replaces this row. Its name, pin and conversations are removed, and its terminals close." : "Dismiss this worktree to remove it from the list.")
             .font(.callout).foregroundStyle(foreground.opacity(0.65))
         if let failure { Text(failure).font(.callout).textSelection(.enabled) }
         HStack(spacing: 12) {
