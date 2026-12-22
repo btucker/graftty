@@ -28,13 +28,16 @@ public struct CloudConnection: Codable, Sendable, Identifiable, Equatable {
     public var usesKeychain: Bool { auth == .direct || auth == .awsKey }
     public var platform: String { isCodex ? "Codex Cloud" : isAWS ? "Claude Platform on AWS" : "Claude API" }
 
+    static let workspacesPath = "organizations/workspaces"
+
     func request(_ resource: String, key: String, query: [String: String] = [:]) throws -> URLRequest {
         guard !isCodex else { throw ProviderError("Codex Cloud uses the Codex CLI.") }
         let aws = isAWS
+        let listingWorkspaces = auth == .profile && resource == Self.workspacesPath
         if aws {
             try AWSProviderPreferences(profile: auth == .profile ? profile : nil, regions: [region]).validate()
-            guard workspace.hasPrefix("wrkspc_"), Self.validID(workspace),
-                  region.range(of: #"^[a-z][a-z0-9-]*-[0-9]+\z"#, options: .regularExpression) != nil else {
+            guard region.range(of: #"^[a-z][a-z0-9-]*-[0-9]+\z"#, options: .regularExpression) != nil,
+                  listingWorkspaces || (workspace.hasPrefix("wrkspc_") && Self.validID(workspace)) else {
                 throw ProviderError("Enter a region and the AWS workspace ID beginning with wrkspc_.")
             }
         }
@@ -45,14 +48,16 @@ public struct CloudConnection: Codable, Sendable, Identifiable, Equatable {
         url.scheme = "https"
         url.host = aws ? "aws-external-anthropic.\(region).api.aws" : "api.anthropic.com"
         url.path = "/v1/" + resource
-        let params = query.merging(["beta": "true"]) { _, new in new }
+        var params = query
+        if !listingWorkspaces { params["beta"] = "true" }
         let unreserved = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
-        url.percentEncodedQuery = params.keys.sorted().map {
+        url.percentEncodedQuery = params.isEmpty ? nil : params.keys.sorted().map {
             $0 + "=" + (params[$0]?.addingPercentEncoding(withAllowedCharacters: unreserved) ?? "")
         }.joined(separator: "&")
         guard let endpoint = url.url else { throw ProviderError("Invalid Claude endpoint.") }
         var request = URLRequest(url: endpoint, timeoutInterval: 45)
         request.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
+        if listingWorkspaces { return request }
         request.setValue("managed-agents-2026-04-01", forHTTPHeaderField: "anthropic-beta")
         if aws { request.setValue(workspace, forHTTPHeaderField: "anthropic-workspace-id") }
         if auth != .profile {

@@ -4,12 +4,24 @@ import CryptoKit
 
 extension CloudConnection {
     public func checkAWSProfile(executor: any CLIExecutor = CLIRunner()) async throws {
+        _ = try await verifiedAWSCredentials(executor: executor)
+    }
+
+    func verifiedAWSCredentials(executor: any CLIExecutor) async throws -> CloudAWSSigner.Credentials {
         try AWSProviderPreferences(profile: profile, regions: [region]).validate()
         do {
             let credentials: CloudAWSSigner.Credentials
             do {
                 credentials = try await CloudAWSSigner.exportCredentials(profile: profile, executor: executor)
             } catch CLIError.nonZeroExit(_, let code, _) {
+                // CLI v1 rejects export-credentials before it reads the profile.
+                // Other parse errors also exit 2, so confirm the version first.
+                if code == 2,
+                   let version = try? await executor.run(command: "aws", args: ["--version"],
+                                                         at: NSHomeDirectory(), timeout: .seconds(5)),
+                   version.stdout.hasPrefix("aws-cli/1.") || version.stderr.hasPrefix("aws-cli/1.") {
+                    throw ProviderError("Graftty found AWS CLI v1, which can’t export credentials. Install AWS CLI v2, then restart Graftty and check the profile again.")
+                }
                 credentials = try await signInToAWS(executor: executor, exportExitCode: code)
             }
             // Shared credentials files can retain expired session tokens. The CLI
@@ -17,6 +29,7 @@ extension CloudConnection {
             if credentials.SessionToken != nil && credentials.Expiration == nil {
                 try await verifyAWSSession(executor: executor)
             }
+            return credentials
         } catch CLIError.notFound {
             throw ProviderError("Graftty couldn’t find AWS CLI v2 on this Mac.")
         } catch CLIError.timedOut {
@@ -116,6 +129,11 @@ actor CloudAWSSigner {
         return credentials
     }
 
+    func cache(_ credentials: Credentials) {
+        let expiration = credentials.Expiration.flatMap { ISO8601DateFormatter().date(from: $0) }
+        cached = (credentials, min(Date().addingTimeInterval(300), expiration?.addingTimeInterval(-60) ?? .distantFuture))
+    }
+
     func signed(_ request: URLRequest, region: String) async throws -> URLRequest {
         let credentials: Credentials
         if let cached, cached.until > Date() {
@@ -123,8 +141,7 @@ actor CloudAWSSigner {
         } else {
             do {
                 credentials = try await Self.exportCredentials(profile: profile, executor: CLIRunner())
-                let expiration = credentials.Expiration.flatMap { ISO8601DateFormatter().date(from: $0) }
-                cached = (credentials, min(Date().addingTimeInterval(300), expiration?.addingTimeInterval(-60) ?? .distantFuture))
+                cache(credentials)
             } catch {
                 throw ProviderError("AWS credentials unavailable. Check AWS CLI v2 and sign in to the selected profile again.")
             }
