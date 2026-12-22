@@ -1,6 +1,11 @@
 import Foundation
 import GrafttyProtocol
 
+extension PRInfo {
+    /// Prefer open requests, then the newest request within each group.
+    var selectionRank: (Int, Int) { (state == .open ? 1 : 0, number) }
+}
+
 /// Snapshot of all PRs/MRs that can be associated with the worktrees
 /// of a single repo. Keyed by head-branch name (the same value
 /// `WorktreeEntry.branch` holds for a worktree checked out on that
@@ -21,7 +26,7 @@ public struct RepoPRSnapshot: Sendable, Equatable {
     public func headRef(forHeadCommit sha: String, excludingHeadRefs excludedHeadRefs: Set<String>) -> String? {
         prsByBranch
             .filter { $0.value.headSHA == sha && !excludedHeadRefs.contains($0.key) }
-            .max { ($0.value.state == .open ? 1 : 0, $0.value.number) < ($1.value.state == .open ? 1 : 0, $1.value.number) }?
+            .max { $0.value.selectionRank < $1.value.selectionRank }?
             .key
     }
 }

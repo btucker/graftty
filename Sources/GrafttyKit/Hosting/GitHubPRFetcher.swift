@@ -1,7 +1,7 @@
 import Foundation
 import GrafttyProtocol
 
-/// Fetches the 100 newest pull requests, their head checks, and their
+/// Fetches the 100 most recently updated pull requests, their head checks, and their
 /// mergeability in one GitHub GraphQL request per repository.
 ///
 /// @spec PR-8.14
@@ -46,15 +46,11 @@ public struct GitHubPRFetcher: PRFetcher {
                 fetchedAt: fetched
             )
 
-            // Prefer open over a terminal (merged/closed) PR for the
-            // same branch — the open one is the live attempt.
-            if let existing = byBranch[pr.headRefName] {
-                if existing.state.isTerminal && info.state == .open {
-                    byBranch[pr.headRefName] = info
-                }
-            } else {
-                byBranch[pr.headRefName] = info
+            // Activity on an older PR can put it ahead of a newer attempt.
+            if let existing = byBranch[pr.headRefName], existing.selectionRank >= info.selectionRank {
+                continue
             }
+            byBranch[pr.headRefName] = info
         }
         return RepoPRSnapshot(prsByBranch: byBranch)
     }
@@ -189,7 +185,7 @@ public struct GitHubPRFetcher: PRFetcher {
     private static let pullRequestQuery = """
     query($owner: String!, $repo: String!) {
       repository(owner: $owner, name: $repo) {
-        pullRequests(first: 100, orderBy: {field: CREATED_AT, direction: DESC}) {
+        pullRequests(first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
           nodes {
             number title url state headRefName headRefOid mergeable headRepositoryOwner { login }
             headRef {
