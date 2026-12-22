@@ -91,14 +91,18 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
         try? await runtime.terminals.show(runtime.launcher.sessionName(for: session), lines: 200)
     }
 
-    func closeAgentSession(worktree path: String, slot: PaneSlotID) async throws {
+    func closeAgentSession(worktree path: String, slot: PaneSlotID, terminating: ManagedAgent?) async throws {
         guard let worktree = state.worktree(forPath: path), let session = worktree.paneSessions[slot] else { return }
         let name = runtime.launcher.sessionName(for: session)
         if try await runtime.terminals.sessions().contains(name) {
             let history = try await runtime.terminals.show(name, lines: Int.max)
-            try await AgentControl.archiveTranscript(history, path: path, slot: slot, session: session, platform: self)
+            try await AgentControl.archiveTranscript(history, path: path, slot: slot, session: session, platform: self, terminating: terminating)
         }
-        try await runtime.closePaneSession(target: name)
+        if let terminating {
+            guard let tree = state.worktree(forPath: path) else { throw AgentControlError.unknownAgent }
+            try tree.validateTermination(terminating)
+        }
+        try await runtime.closePaneSession(target: name, terminating: terminating)
         guard try await !runtime.terminals.sessions().contains(name) else {
             throw HostRuntimeError.invalid("Agent session is still running")
         }

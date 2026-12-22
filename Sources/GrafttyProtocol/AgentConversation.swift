@@ -1,20 +1,24 @@
 import Foundation
 
-public enum AgentConversationAction: Codable, Equatable, Sendable {
+public enum AgentConversationAction: Codable, Hashable, Sendable {
     case read, resume, messages(from: UInt64)
+    case terminate(assignmentID: UUID, conversation: String)
     public enum RecoveryOperation: String, Codable, Sendable { case restart, close }
     case recover(completionID: UUID, operation: RecoveryOperation)
 
     // Preserve the original scalar wire format for existing viewers and hosts.
     private enum Legacy: String, Codable { case read, resume }
-    private enum Keys: String, CodingKey { case messagesFrom, completionID, operation }
+    private enum Keys: String, CodingKey { case messagesFrom, completionID, operation, terminateAssignment, conversation }
 
     public init(from decoder: Decoder) throws {
         if let legacy = try? decoder.singleValueContainer().decode(Legacy.self) {
             self = legacy == .read ? .read : .resume
         } else {
             let values = try decoder.container(keyedBy: Keys.self)
-            if values.contains(.operation) {
+            if values.contains(.terminateAssignment) {
+                self = .terminate(assignmentID: try values.decode(UUID.self, forKey: .terminateAssignment),
+                                  conversation: try values.decode(String.self, forKey: .conversation))
+            } else if values.contains(.operation) {
                 self = .recover(completionID: try values.decode(UUID.self, forKey: .completionID),
                                 operation: try values.decode(RecoveryOperation.self, forKey: .operation))
             } else {
@@ -28,6 +32,10 @@ public enum AgentConversationAction: Codable, Equatable, Sendable {
         case .read, .resume:
             var value = encoder.singleValueContainer()
             try value.encode(self == .read ? Legacy.read : .resume)
+        case .terminate(let assignmentID, let conversation):
+            var values = encoder.container(keyedBy: Keys.self)
+            try values.encode(assignmentID, forKey: .terminateAssignment)
+            try values.encode(conversation, forKey: .conversation)
         case .recover(let completionID, let operation):
             var values = encoder.container(keyedBy: Keys.self)
             try values.encode(completionID, forKey: .completionID)

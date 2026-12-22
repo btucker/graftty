@@ -6884,6 +6884,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.330** If an MCP client stops reading while `graftty mcp` or `graftty remote mcp bridge` writes a reply, then the application shall finish disconnecting and cancelling that write without waiting for the client to read it.
 
+**AGENT-6.331** When the user chooses Terminate on a running or waiting sidebar agent, the host shall stop only that assignment, retain its card in Finished and let Relaunch resume its saved conversation without resending the task.
+
+**AGENT-6.332** If Terminate or Relaunch fails before the terminal changes, then the application shall keep the same conversation and allow the user to retry the action.
+
 ## CLI — CLI
 
 ### CLI-1.x

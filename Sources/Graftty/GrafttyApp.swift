@@ -191,6 +191,7 @@ struct GrafttyApp: App {
     private let worktreeManagement: WorktreeManagement
     private let localSetupChannel: OpenProjectSetupChannel
     private let agentWorkspaceRequest: @MainActor (AgentControlRequest) async -> ResponseMessage
+    private let localAgentConversation: LocalAgentConversation
     private let localAttentionAnswer: @MainActor (AttentionAnswer) async -> WorktreeManagementResponse
     @StateObject private var menuShortcuts: MenuShortcuts
 
@@ -311,6 +312,10 @@ struct GrafttyApp: App {
             let router = SocketRequestRouter(appState: binding, terminalManager: terminalManager, services: appServices)
             return await router.handleRequest(.agent(request)) ?? .error("Agent operation returned no response")
         }
+        localAgentConversation = { path, id, action in
+            let router = SocketRequestRouter(appState: binding, terminalManager: terminalManager, services: appServices)
+            return await AgentControl.conversation(path: path, agentID: id, action: action, platform: router)
+        }
         localAttentionAnswer = { answer in
             let router = SocketRequestRouter(appState: binding, terminalManager: terminalManager, services: appServices)
             return await AttentionAnswerDelivery.deliver(worktreeID: answer.worktree.path, paneID: answer.paneID,
@@ -377,6 +382,7 @@ struct GrafttyApp: App {
                                                               preferredPaths: paths) else { return nil }
                     return CloudLaunch.sharedRole(in: set, key: key)
                 })
+                .environment(\.localAgentConversation, localAgentConversation)
                 .environment(\.localAttentionAnswer, localAttentionAnswer)
                 .environmentObject(webController)
                 .environmentObject(updaterController)

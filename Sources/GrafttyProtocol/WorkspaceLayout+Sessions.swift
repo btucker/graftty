@@ -2,8 +2,8 @@ import Foundation
 
 public extension WorkspaceLayout where Session == String {
     static func initial(for worktree: WorktreePanes) -> Self {
-        guard let inventory = worktree.layout else { return Self() }
         guard let agents = worktree.agents else {
+            guard let inventory = worktree.layout else { return Self() }
             var groups: [Group] = []
             func convert(_ node: PaneLayoutNode) -> Node {
                 switch node {
@@ -19,7 +19,12 @@ public extension WorkspaceLayout where Session == String {
             return Self(root: root, groups: groups)
         }
         var layout = Self()
-        layout.reconcile(live: inventory.leaves.map(\.sessionName), agents: Set(agents.compactMap(\.sessionName)))
+        // Seed a new viewer even when the last pane is gone. Later reconciliation respects Dismiss.
+        for agent in agents where agent.isCompleted && agent.sidebarAction != nil {
+            if let session = agent.presentationSessionName { layout.addAgent(session) }
+        }
+        layout.reconcile(live: worktree.layout?.leaves.map(\.sessionName) ?? [],
+            agents: Set(agents.compactMap(\.sessionName)), retained: Set(agents.compactMap(\.presentationSessionName)))
         layout.drawerVisible = layout.groups.isEmpty
         return layout
     }

@@ -292,7 +292,7 @@ public final class HeadlessHostRuntime {
     }
 
     /// The managed adapter archives first and calls this effect without re-entering the lifecycle transition.
-    func closePaneSession(target: String) async throws {
+    func closePaneSession(target: String, terminating: ManagedAgent? = nil) async throws {
         let (path, slot) = try resolve(target)
         try acquire(path)
         defer { busyPaths.remove(path) }
@@ -302,7 +302,8 @@ public final class HeadlessHostRuntime {
         }
         let index = try indices(path)
         var worktree = state.repos[index.repo].worktrees[index.worktree]
-        worktree.recordManagedSessionEnd(slot: slot, reason: "Terminal session ended")
+        if let terminating { try worktree.recordTermination(terminating) }
+        else { worktree.recordManagedSessionEnd(slot: slot, reason: "Terminal session ended") }
         worktree.splitTree = worktree.splitTree.removing(slot)
         worktree.clearPaneSession(for: slot)
         worktree.paneAttention[slot] = nil

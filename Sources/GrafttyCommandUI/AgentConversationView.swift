@@ -2,6 +2,46 @@ import SwiftUI
 import Observation
 import GrafttyProtocol
 
+/// Keep the request alive when the card moves between the live and Finished sections.
+@MainActor @Observable
+public final class AgentSidebarCommands {
+    private var pending = false
+    private var failure: String?
+
+    public init() {}
+
+    @ViewBuilder public func button(for action: AgentConversationAction, agentID: String,
+                                    request: @escaping @MainActor () async throws -> WorktreeManagementResponse,
+                                    onRelaunch: @escaping @MainActor (String) -> Void) -> some View {
+        let terminate = { if case .terminate = action { return true }; return false }()
+        Button(role: terminate ? .destructive : nil) {
+            guard !self.pending else { return }
+            self.pending = true
+            Task { @MainActor in
+                defer { self.pending = false }
+                do {
+                    switch try await request() {
+                    case .agentConversation(let detail) where detail.agentID == agentID:
+                        if let session = detail.restartedSession { onRelaunch(session) }
+                    case .error(_, let message, _, _): self.failure = message
+                    default: self.failure = "The host returned an unexpected response."
+                    }
+                } catch { self.failure = error.localizedDescription }
+            }
+        } label: {
+            if terminate { Label("Terminate", systemImage: "stop.circle") }
+            else { Label("Relaunch", systemImage: "arrow.clockwise") }
+        }
+        .disabled(pending)
+    }
+
+    public func reportingErrors<Content: View>(_ content: Content) -> some View {
+        content.alert("Agent operation failed", isPresented: Binding(
+            get: { self.failure != nil }, set: { if !$0 { self.failure = nil } }
+        )) { Button("OK") { self.failure = nil } } message: { Text(failure ?? "") }
+    }
+}
+
 /// A completed tab keeps its place while its retained content is fetched on demand.
 public struct AgentConversationView: View {
     public let agent: AgentSessionInfo

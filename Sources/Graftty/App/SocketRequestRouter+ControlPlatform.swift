@@ -119,12 +119,13 @@ extension SocketRequestRouter: ControlPlatform {
             guard let self, let worktree = self.state.repos.flatMap(\.worktrees).first(where: {
                 $0.agents.contains { $0.paneSlotID == slot && $0.status != .closed }
             }), let agent = worktree.agents.first(where: { $0.paneSlotID == slot && $0.status != .closed }) else { return false }
+            if AgentControl.isClosing(agent) { return true }
             Task { @MainActor in
                 do {
                     if userInitiated {
                         try await AgentControl.interruptSession(path: worktree.path, slot: slot, platform: self)
                     } else if try await !self.agentSessionIsAlive(worktree: worktree.path, slot: slot) {
-                        guard let current = self.state.worktree(forPath: worktree.path),
+                        guard !AgentControl.isClosing(agent), let current = self.state.worktree(forPath: worktree.path),
                               current.paneSessions[slot] == worktree.paneSessions[slot],
                               let currentAgent = current.agents.first(where: {
                                   $0.id == agent.id && $0.assignmentID == agent.assignmentID && $0.paneSlotID == slot && $0.status != .closed
@@ -161,7 +162,7 @@ extension SocketRequestRouter: ControlPlatform {
         await terminalManager.recentAgentOutput(session: session)
     }
 
-    func closeAgentSession(worktree path: String, slot: PaneSlotID) async throws {
+    func closeAgentSession(worktree path: String, slot: PaneSlotID, terminating: ManagedAgent?) async throws {
         guard let worktree = state.worktree(forPath: path),
               let session = worktree.paneSessions[slot] else { return }
         guard let launcher = terminalManager.zmxLauncher, launcher.isAvailable else {
@@ -173,7 +174,11 @@ extension SocketRequestRouter: ControlPlatform {
             return try ZmxHistorySubprocessReader(launcher: launcher).history(sessionName: name) as String?
         }
         if let history {
-            try await AgentControl.archiveTranscript(history, path: path, slot: slot, session: session, platform: self)
+            try await AgentControl.archiveTranscript(history, path: path, slot: slot, session: session, platform: self, terminating: terminating)
+        }
+        if let terminating {
+            guard let tree = state.worktree(forPath: path) else { throw AgentControlError.unknownAgent }
+            try tree.validateTermination(terminating)
         }
         try await ZmxRunner.offload {
             if try launcher.listSessions().contains(name) {
@@ -185,6 +190,10 @@ extension SocketRequestRouter: ControlPlatform {
                         userInfo: [NSLocalizedDescriptionKey: "Could not end agent session: \(result.stderr)"])
                 }
             }
+        }
+        if let terminating {
+            guard let index = state.indices(forWorktreePath: path) else { throw AgentControlError.unknownAgent }
+            try state.repos[index.repo].worktrees[index.worktree].recordTermination(terminating)
         }
         // A slot is immutable. Do not resolve a pane index after the subprocess await.
         PaneCommands.removeEndedPane(appState: appState, terminalManager: terminalManager, targetID: slot,
