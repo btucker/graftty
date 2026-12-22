@@ -5,13 +5,18 @@ import Observation
 
 public protocol BiometricAuthenticator: Sendable {
     func authenticate() async -> Result<Void, Error>
+    /// Without a passcode nothing can unlock the app once a host is saved.
+    var deviceHasPasscode: Bool { get }
+}
+
+extension BiometricAuthenticator {
+    public var deviceHasPasscode: Bool { true }
 }
 
 public struct LocalAuthenticationAuthenticator: BiometricAuthenticator {
     public init() {}
 
-    /// Without a passcode nothing can unlock the app once a host is saved.
-    static func deviceHasPasscode() -> Bool {
+    public var deviceHasPasscode: Bool {
         var error: NSError?
         return LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
             || (error as? LAError)?.code != .passcodeNotSet
@@ -40,6 +45,8 @@ public final class BiometricGate {
 
     public private(set) var state: State = .locked
     public private(set) var isAuthenticating = false
+
+    var deviceHasPasscode: Bool { authenticator.deviceHasPasscode }
 
     private let clock: any Clock
     private let authenticator: any BiometricAuthenticator

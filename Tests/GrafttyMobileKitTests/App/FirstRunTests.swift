@@ -20,6 +20,7 @@ struct FirstRunTests {
     final class Authenticator: BiometricAuthenticator, @unchecked Sendable {
         var error: Error?
         var prompts = 0
+        var deviceHasPasscode = true
         init(error: Error? = LAError(.userCancel)) { self.error = error }
         func authenticate() async -> Result<Void, Error> {
             prompts += 1
@@ -45,15 +46,19 @@ struct FirstRunTests {
         let clock = ManualClock()
         let scene = Scene()
         let notifications: MobileAgentNotifications
+        let appState: MobileAppModel
         let window: UIWindow
         private let suite = "first-run-\(UUID())"
         private let defaults: UserDefaults
 
-        init(_ url: URL, auth: Authenticator = Authenticator(), sizeClass: UserInterfaceSizeClass = .compact) throws {
+        init(_ url: URL, auth: Authenticator = Authenticator(), sizeClass: UserInterfaceSizeClass = .compact,
+             seed: @MainActor (MobileAppModel) -> Void = { _ in }) throws {
             self.auth = auth
             store = HostStore(storeURL: url)
             gate = BiometricGate(clock: clock, authenticator: auth)
             defaults = try #require(UserDefaults(suiteName: suite))
+            appState = MobileAppModel(defaults: defaults)
+            seed(appState)
             let count = Counter()
             notifications = MobileAgentNotifications(defaults: defaults, askSystem: { count.value += 1 })
             let windowScene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -65,7 +70,7 @@ struct FirstRunTests {
                 window.traitOverrides.horizontalSizeClass = .regular
             }
             let root = RootView(hostStore: store, gate: gate, notifications: notifications,
-                appState: MobileAppModel(defaults: defaults),
+                appState: appState,
                 notificationIO: .init(fetch: { _ in [] }, reopen: { _, _ in }))
             window.rootViewController = UIHostingController(rootView: Content(scene: scene, root: root)
                 .environment(\.horizontalSizeClass, sizeClass)
@@ -239,9 +244,9 @@ struct FirstRunTests {
             try await app.leave(for: 60)
             #expect(app.gate.state == .unlocked)
             try await app.leave(for: 300)
-            #expect(app.gate.state == .locked)
-            #expect(app.auth.prompts == 1)
-            #expect(app.shows(locked))
+            try await app.wait("lock after the timeout") {
+                app.gate.state == .locked && app.auth.prompts == 1 && app.shows(locked)
+            }
             app.end()
 
             let relaunched = try Launch(url)
@@ -251,27 +256,41 @@ struct FirstRunTests {
         }
     }
 
-    @Test("@spec IOS-3.10: When the last saved host is removed, the application shall return to the pairing step and stop locking until a host is saved again.")
-    func removingTheLastHostDisarmsTheLock() async throws {
+    @Test("@spec IOS-3.10: When the last saved host is removed, the application shall return to the pairing step and stop locking until a host is saved again. The application shall then show no names kept from the removed host.",
+          arguments: [UserInterfaceSizeClass.compact, .regular])
+    func removingTheLastHostDisarmsTheLock(_ sizeClass: UserInterfaceSizeClass) async throws {
         try await withStorage { url in
             let host = try HostStore(storeURL: url).add(mac())
-            let app = try Launch(url, auth: Authenticator(error: nil))
+            let visited = WorktreePanes(path: "/secret-worktree", displayName: "secret-worktree", repoDisplayName: "secret-repo",
+                displayBranch: "secret-branch", state: .running, isMainCheckout: false, prBadge: nil, stats: nil,
+                attentionText: nil, layout: .leaf(sessionName: "secret-session", title: "secret-title",
+                    attentionText: nil, isBusy: false, attentionSource: nil))
+            @MainActor func visit(_ state: MobileAppModel) {
+                state.recentPanes.record(hostID: host.id, hostLabel: host.label, worktree: visited, sessionName: "secret-session")
+            }
+            @MainActor func showsNoLeftovers(_ app: Launch) -> Bool {
+                !app.appState.recentPanes.entries.isEmpty && !app.shows("secret") && !app.shows(host.label)
+            }
+            let app = try Launch(url, auth: Authenticator(error: nil), sizeClass: sizeClass, seed: visit)
             try await app.wait("unlock") { app.gate.state == .unlocked && app.store.hasLoaded }
             try app.store.delete(host.id)
             try await app.wait("pairing step") { app.shows(pairStep) }
+            try await app.settle()
+            #expect(showsNoLeftovers(app))
             app.auth.error = LAError(.userCancel)
             try await app.leave(for: 600)
             #expect(app.gate.state == .unlocked)
             #expect(app.auth.prompts == 1)
             try app.store.add(mac())
             try await app.leave(for: 600)
-            #expect(app.gate.state == .locked)
+            try await app.wait("lock after the timeout") { app.gate.state == .locked && app.auth.prompts == 2 }
             try app.store.deleteAll()
             app.end()
 
-            let relaunched = try Launch(url)
+            let relaunched = try Launch(url, sizeClass: sizeClass, seed: visit)
             defer { relaunched.end() }
             try await relaunched.wait("pairing step") { relaunched.shows(pairStep) }
+            #expect(showsNoLeftovers(relaunched))
             #expect(relaunched.auth.prompts == 0)
         }
     }
@@ -307,7 +326,7 @@ struct FirstRunTests {
         }
     }
 
-    @Test("@spec IOS-3.12: If the device has no passcode, then the application shall stay locked over saved hosts, say that a passcode is needed, and authenticate again when the user returns from setting one.")
+    @Test("@spec IOS-3.12: If the device has no passcode, then the application shall stay locked over saved hosts, say that a passcode is needed, and authenticate again when the user returns from setting one. While no host is saved, the pairing step shall warn that a passcode is needed.")
     func missingPasscodeIsExplained() async throws {
         try await withStorage { url in
             try HostStore(storeURL: url).add(mac())
@@ -317,8 +336,18 @@ struct FirstRunTests {
             #expect(app.gate.state == .locked)
             app.auth.error = nil
             try await app.leave(for: 5)
-            #expect(app.gate.state == .unlocked)
+            try await app.wait("unlock on return") { app.gate.state == .unlocked }
             try await app.wait("lock to clear") { !app.shows("Set a passcode") }
+        }
+        try await withStorage { url in
+            let auth = Authenticator()
+            auth.deviceHasPasscode = false
+            let app = try Launch(url, auth: auth)
+            defer { app.end() }
+            try await app.wait("passcode warning") { app.shows(pairStep) && app.shows("Set a passcode") }
+            auth.deviceHasPasscode = true
+            try await app.leave(for: 5)
+            try await app.wait("warning to clear") { !app.shows("Set a passcode") }
         }
     }
 
@@ -335,7 +364,7 @@ struct FirstRunTests {
             try await app.wait("sheet") { sheet.view.window != nil }
             app.auth.error = LAError(.userCancel)
             try await app.leave(for: 600)
-            #expect(app.gate.state == .locked)
+            try await app.wait("cover") { app.gate.state == .locked && app.cover != nil }
             let cover = try #require(app.cover)
             #expect(cover.isKeyWindow)
             #expect(cover.frame == app.window.frame)

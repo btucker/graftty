@@ -2800,11 +2800,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-3.9** When the first host is paired, the application shall keep the current visit open and shall lock on the next cold launch and after the background timeout.
 
-**IOS-3.10** When the last saved host is removed, the application shall return to the pairing step and stop locking until a host is saved again.
+**IOS-3.10** When the last saved host is removed, the application shall return to the pairing step and stop locking until a host is saved again. The application shall then show no names kept from the removed host.
 
 **IOS-3.11** When a notification opens the application while it is locked, the application shall hold the notification until authentication succeeds. If its host is no longer saved, then the application shall say so.
 
-**IOS-3.12** If the device has no passcode, then the application shall stay locked over saved hosts, say that a passcode is needed, and authenticate again when the user returns from setting one.
+**IOS-3.12** If the device has no passcode, then the application shall stay locked over saved hosts, say that a passcode is needed, and authenticate again when the user returns from setting one. While no host is saved, the pairing step shall warn that a passcode is needed.
 
 **IOS-3.13** While the application is locked, the lock overlay shall cover sheets and alerts that were already presented.
 

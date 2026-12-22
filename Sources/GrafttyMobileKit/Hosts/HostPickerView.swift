@@ -16,6 +16,7 @@ public struct HostPickerView: View {
     @State private var watchStatus: String?
     @State private var forgetError: String?
     @State private var hasPasscode = true
+    @Environment(\.biometricGate) private var gate
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var pushService = MobilePushNotifications.service
     @Environment(\.remoteConnectionCoordinator) private var coordinator
@@ -191,7 +192,7 @@ public struct HostPickerView: View {
                 .controlSize(.large)
             }
             .padding(.vertical, 8)
-            .task(id: scenePhase) { hasPasscode = LocalAuthenticationAuthenticator.deviceHasPasscode() }
+            .task(id: scenePhase) { hasPasscode = gate?.deviceHasPasscode ?? true }
         } footer: {
             Text("On another network, or pairing a Linux runner? Tap Pair a Host and paste a one-time invite.")
         }

@@ -129,7 +129,7 @@ private struct IPadWorkspaceFixture: View {
         NavigationSplitView(columnVisibility: .constant(.all)) {
             Text("Worktrees").navigationTitle("Studio")
         } detail: {
-            IPadDetailColumn(host: host, hasSavedHosts: true, appState: state, paneEnvironment: .empty, previewTheme: state.theme,
+            IPadDetailColumn(host: host, appState: state, paneEnvironment: .empty, previewTheme: state.theme,
                 ghosttyCommandContext: .init(keybindingSet: .loading, perform: { _ in }, isEnabled: { _ in false }),
                 onSelectPane: { state.focusedPaneId = $0 }, onBackToWorktrees: {})
                 .overlay(alignment: .bottom) {

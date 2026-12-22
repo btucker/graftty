@@ -771,7 +771,7 @@ struct IPadDetailColumn: View {
     @Environment(\.projectIconCache) private var projectIconCache
     @Environment(\.worktreeDrawingCache) private var worktreeDrawingCache
     let host: Host?
-    let hasSavedHosts: Bool
+    var hasSavedHosts = true
     @Bindable var appState: MobileAppModel
     /// Still needed after the toolbar splits moved onto
     /// `ghosttyCommandContext`: `shouldShowSplitControls` gates the toolbar
