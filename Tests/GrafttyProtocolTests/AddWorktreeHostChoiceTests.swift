@@ -40,6 +40,16 @@ struct AddWorktreeHostChoiceTests {
         #expect(!shell.launchAgent)
         #expect(try JSONDecoder().decode(WorktreeAgentConfiguration.self, from: JSONEncoder().encode(shell)) == shell)
     }
+    @Test("The agent chosen during host setup replaces what the form preselected for the previous host.", arguments: [[], [.codex]] as [Set<TeamHookRuntime>])
+    func setupChoiceReplacesThePreselection(previousHost: Set<TeamHookRuntime>) {
+        var agent = WorktreeAgentConfiguration()
+        agent.applyHostDefault(nil, installed: previousHost)
+        agent.selectInstalledAgent([.claude])
+        #expect(agent.launchAgent && agent.provider == "claude")
+        // The form opens again for the new host, whose own default is another agent.
+        agent.applyHostDefault(.codex, installed: [.codex, .claude])
+        #expect(agent.launchAgent && agent.provider == "claude")
+    }
     @Test func remembersPreparedCheckoutAfterItsFirstSnapshot() {
         let device = RemoteDeviceID(value: "box")
         let preparedID = AddWorktreeHostChoice.checkoutID(device, "/projects/app")

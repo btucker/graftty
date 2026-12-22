@@ -400,6 +400,8 @@ public enum AgentControl {
             _ = try await sessionContext(path: request.callerWorktree, agentID: caller,
                 paneSessionName: request.paneSessionName, provider: provider, platform: platform)
         }
+        // Finding an installed agent suspends, so it precedes every read of host state.
+        let configured = request.provider == nil ? await platform.worktreeCreation.defaultAgentProvider : nil
         guard let repoIndex = platform.state.repos.firstIndex(where: { $0.path == repoPath }) else { throw AgentControlError.unknownAgent }
         let repo = platform.state.repos[repoIndex]
         if let operation = request.operationID {
@@ -431,8 +433,7 @@ public enum AgentControl {
                 return .agents([.init(worktree: target, agent: agent.summary(), operationID: agent.launchOperationID)])
             }
         }
-        AgentPreference.migrate()
-        let provider = try AgentPreference.resolve(explicit: request.provider, configured: AgentPreference.provider())
+        let provider = try AgentPreference.resolve(explicit: request.provider, configured: configured)
         let callerTree = repo.worktrees.first { $0.path == request.callerWorktree }
         let callerSlot = request.paneSessionName.flatMap { callerTree?.paneSlot(forSessionName: $0) }
         let owner = callerTree?.agents.first {
@@ -528,10 +529,25 @@ public enum AgentControl {
         // A host stop can only have ended a terminal that this process never saw alive.
         let seenLive = platform.state.worktree(forPath: path)?.paneSessions[slot]
             .map { sessionsSeenLive.contains(ZmxLauncher.sessionName(for: $0)) } ?? false
-        agent.sessionEnded(reason: reason,
+        agent.sessionEnded(reason: reason, failedLaunch: agent.status == .starting && !hostStopped,
             hostStopped: hostStopped && !seenLive && agent.launchedBefore(platform.hostStart))
         if !preserveView { agent.paneSlotID = nil }
         try save(agent, path: path, platform: platform)
+    }
+
+    /// A terminal closed because its process exited. The first recorded outcome is kept, so
+    /// read the exit report before recording the close: it says why a launch failed.
+    public static func terminalExited(path: String, slot: PaneSlotID, preserveView: Bool,
+                                      platform: any ControlPlatform) async throws {
+        func bound() -> ManagedAgent? {
+            platform.state.worktree(forPath: path)?.agents.first { $0.paneSlotID == slot && $0.status != .closed }
+        }
+        guard let agent = bound() else { return }
+        await consumeExitEvents(agentID: agent.id, platform: platform)
+        // Reading suspends. A retry in the same slot must not inherit this exit.
+        guard let current = bound(), current.id == agent.id, current.assignmentID == agent.assignmentID,
+              current.paneSessionID == agent.paneSessionID else { return }
+        try sessionEnded(path: path, slot: slot, reason: "Terminal process exited", preserveView: preserveView, platform: platform)
     }
 
     /// Ordinary destructive close retains an interrupted result for parent acknowledgment.
@@ -1005,10 +1021,13 @@ public enum AgentControl {
             throw AgentControlError.unknownAgent
         }
         let previous = platform.state.repos[index.repo].worktrees[index.worktree].agents[agentIndex]
+        let attention = platform.state.repos[index.repo].worktrees[index.worktree].attention
         platform.state.repos[index.repo].worktrees[index.worktree].agents[agentIndex] = agent
+        platform.state.repos[index.repo].worktrees[index.worktree].updateLaunchFailureNotice(previous: previous, current: agent)
         do { try platform.worktreeCreation.saveStateNow() }
         catch {
             platform.state.repos[index.repo].worktrees[index.worktree].agents[agentIndex] = previous
+            platform.state.repos[index.repo].worktrees[index.worktree].attention = attention
             throw error
         }
         dispatchTransition(from: previous, to: agent, path: path, platform: platform)

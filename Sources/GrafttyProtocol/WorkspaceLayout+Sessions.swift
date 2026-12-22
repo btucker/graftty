@@ -24,9 +24,14 @@ public extension WorkspaceLayout where Session == String {
             if let session = agent.presentationSessionName { layout.addAgent(session) }
         }
         layout.reconcile(live: worktree.layout?.leaves.map(\.sessionName) ?? [],
-            agents: Set(agents.compactMap(\.sessionName)), retained: Set(agents.compactMap(\.presentationSessionName)))
-        layout.drawerVisible = layout.groups.isEmpty
+            agents: Set(agents.compactMap(\.sessionName)), retained: Set(agents.compactMap(\.presentationSessionName)),
+            failed: failedLaunches(agents))
+        layout.drawerVisible = worktree.layout != nil && layout.groups.isEmpty
         return layout
+    }
+
+    private static func failedLaunches(_ agents: [AgentSessionInfo]) -> [String] {
+        agents.filter { $0.exitRecovery == .retryTask }.compactMap(\.presentationSessionName)
     }
 
     /// Applies a host snapshot's pane and agent inventory.
@@ -37,6 +42,7 @@ public extension WorkspaceLayout where Session == String {
             retained: Set(agents.compactMap(\.presentationSessionName)),
             completed: Set(agents.filter(\.isCompleted).compactMap(\.presentationSessionName)),
             launched: Set(agents.filter { $0.launched == true }.compactMap(\.sessionName)),
+            failed: Self.failedLaunches(agents),
             preservingSelection: preservingSelection)
     }
 

@@ -49,6 +49,7 @@ public final class HeadlessHostRuntime {
     /// Provider hook busy/idle state per pane session, fed by the shared
     /// control core. The headless host does not poll `claude agents`.
     let agentLiveness = ClaudeSessionRegistry()
+    var installedAgents = InstalledAgents.shared
     private let teamEventRoutingPreferencesProvider: @Sendable () -> TeamEventRoutingPreferences
     lazy var controlPlatform = HeadlessControlPlatform(
         runtime: self,
@@ -274,7 +275,9 @@ public final class HeadlessHostRuntime {
             _ = worktree.ensurePrimaryPane()
         }
         if let ai = worktree.agents.firstIndex(where: { $0.paneSlotID == slot }) {
+            let previous = worktree.agents[ai]
             worktree.agents[ai].launchFailed(reason: reason)
+            worktree.updateLaunchFailureNotice(previous: previous, current: worktree.agents[ai])
             if stillLive { worktree.agents[ai].processObservation = .disconnected }
             else { worktree.agents[ai].paneSlotID = nil }
         }
@@ -676,6 +679,7 @@ public final class HeadlessHostRuntime {
 
     public func snapshot() -> [WorktreePanes] {
         let liveness = agentLiveness.livenessBySession
+        let installed = installedAgents.current()
         return state.repos.flatMap { repo in
             let siblingPaths = repo.worktrees.map(\.path)
             return SidebarHostNavigation.displayedWorktrees(in: repo).map { worktree in
@@ -685,7 +689,9 @@ public final class HeadlessHostRuntime {
                     prBadge: worktree.state.hasOnDiskWorktree ? prStatusStore.infos[worktree.path].map(PRBadge.init(from:)) : nil,
                     stats: worktreeStats[worktree.path],
                     paneTitles: worktree.paneTitleMetadata.compactMapValues(\.title), liveness: liveness,
-                    portBindings: wirePortBindings(for: worktree)),
+                    portBindings: wirePortBindings(for: worktree),
+                    // Agents in a container run its CLIs, which this host's PATH says nothing about.
+                    installedAgents: placements.environment(for: worktree.path) == nil ? installed : nil),
                     originalDisplayName: worktree.customName.map { _ in worktree.defaultDisplayName(amongSiblingPaths: siblingPaths) })
             }
         }

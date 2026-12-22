@@ -27,6 +27,8 @@ public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
     public var launchAgent = true
     /// Only the blank-name UI flow opts in to an agent display name with the first drawing.
     public var automaticWorktreeName = false
+    /// The current choice came from `applyHostDefault`, not from the user. Never sent.
+    public var choseForHost = false
     /// nil selects the owning host's configured default when launching an agent.
     public var provider: String?
     public var model: String?
@@ -45,9 +47,28 @@ public struct WorktreeAgentConfiguration: Codable, Equatable, Sendable {
 
     /// A new container may have no default provider configured.
     public mutating func selectInstalledAgent(_ installed: Set<TeamHookRuntime>) {
+        dropHostChoice()
         guard launchAgent, provider == nil else { return }
         provider = TeamHookRuntime.allCases.first(where: installed.contains)?.rawValue
         launchAgent = provider != nil
+    }
+
+    /// Choose for the user only when the host has no default to offer, and drop
+    /// that choice when another host or a newer answer makes it unnecessary.
+    public mutating func applyHostDefault(_ hostDefault: TeamHookRuntime?, installed: Set<TeamHookRuntime>?) {
+        dropHostChoice()
+        guard launchAgent, provider == nil, hostDefault == nil, let installed else { return }
+        selectInstalledAgent(installed)
+        choseForHost = true
+    }
+
+    /// A choice made for the previous host is not the user's, unless they gave it a model.
+    private mutating func dropHostChoice() {
+        if choseForHost, model == nil {
+            launchAgent = true
+            provider = nil
+        }
+        choseForHost = false
     }
 
     public static func modelError(_ model: String?) -> String? {

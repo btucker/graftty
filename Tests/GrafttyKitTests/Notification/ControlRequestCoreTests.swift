@@ -60,7 +60,17 @@ struct ControlRequestCoreTests {
         var agentCloseFailure: String?
         var liveAgentSessionNames: Set<String>?
         var finishCreation: ((CLIWorktreeCreationPlan) -> String?)?
-        var defaultAgentProvider: TeamHookRuntime? = .codex
+        var hostDefaultAgent: TeamHookRuntime? = .codex
+        var defaultAgentReads = 0
+        /// Stands in for the login shell that a host without a configured default waits for.
+        var beforeDefaultAgent: (@MainActor () async -> Void)?
+        var defaultAgentProvider: TeamHookRuntime? {
+            get async {
+                defaultAgentReads += 1
+                await beforeDefaultAgent?()
+                return hostDefaultAgent
+            }
+        }
         var creationAdmissions: [String] = []
         func creationDidBegin(repoPath: String, worktreePath: String, operationID: String) {
             creationAdmissions.append(operationID)

@@ -88,6 +88,7 @@ public extension HeadlessHostRuntime {
         let coordinator = HostMaintenance(runtime: self, handoff: handoff)
         maintenance = coordinator
         coordinator.start()
+        _ = InstalledAgents.shared.current()
     }
 
     func refreshRepository(_ path: String) async throws {
@@ -228,9 +229,9 @@ public extension HeadlessHostRuntime {
             }
             var info = RemoteRepositoryInfo(id: repo.path, displayName: repo.displayName, origin: origin,
                 defaultBranchStatus: nil, branches: branches, originKey: repo.originKey)
-            AgentPreference.migrate()
             info.reservedWorktreeNames = repo.reservedWorktreeNames
-            info.defaultAgentProvider = AgentPreference.provider()
+            info.defaultAgentProvider = AgentPreference.currentHostDefault()
+            info.installedAgents = InstalledAgents.shared.latest.map { Set($0.map(\.rawValue)) }
             info.supportsRunnerEnvironment = true
             info.supportsRunnerClaudeProfile = true
             return info

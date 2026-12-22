@@ -102,7 +102,9 @@ final class WorktreeManagement: CLIWorktreeCreationPlatform, CLIWorktreeRemovalP
         let explicit = agent.provider.flatMap(TeamHookRuntime.init(rawValue:))
         if agent.provider != nil, explicit == nil { return .failure(.invalidInput("Unknown agent provider.")) }
         let provider: TeamHookRuntime
-        do { provider = try AgentPreference.resolve(explicit: explicit, configured: defaultAgentProvider) }
+        // Finding an installed agent can wait for a login shell, so look only when needed.
+        let configured = explicit == nil ? await defaultAgentProvider : nil
+        do { provider = try AgentPreference.resolve(explicit: explicit, configured: configured) }
         catch { return .failure(.invalidInput(error.localizedDescription)) }
         let source: BranchSelection.ExistingSource?
         if case .useExisting(_, let existing) = branch { source = existing } else { source = nil }
@@ -215,7 +217,8 @@ final class WorktreeManagement: CLIWorktreeCreationPlatform, CLIWorktreeRemovalP
             )
             if includingBranches { info.reservedWorktreeNames = repo.reservedWorktreeNames }
             info.supportsRunnerEnvironment = true
-            info.defaultAgentProvider = AgentPreference.provider()
+            info.defaultAgentProvider = AgentPreference.currentHostDefault()
+            info.installedAgents = InstalledAgents.shared.latest.map { Set($0.map(\.rawValue)) }
             return info
         }
     }

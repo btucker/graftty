@@ -48,6 +48,7 @@ extension EnvironmentValues {
 }
 
 struct WorkspaceContentView: View {
+    @Environment(\.openSettings) private var openSettings
     @ObservedObject var terminalManager: TerminalManager
     @Binding var worktree: WorktreeEntry
     let onFocusTerminal: (PaneSlotID) -> Void
@@ -232,6 +233,7 @@ struct WorkspaceContentView: View {
                                 onClose: { perform(.init(action: .close, callerWorktree: worktree.path, agentID: agent.id,
                                     completionID: agent.completion?.id)) },
                                 chooseAgent: AnyView(newAgentMenuContent(label: AnyView(Text("New agent")))),
+                                openTerminal: openTerminal,
                                 loadTranscript: { agent in
                                     let preview = try await OffMainIO.run { try AgentArchiveStore().preview(agent) }
                                     guard preview == nil, agent.exitRecovery != nil, let session = agent.paneSessionID,
@@ -401,6 +403,12 @@ struct WorkspaceContentView: View {
             .terminalDrawerHitArea(onToggle: toggleDrawer)
     }
 
+    private func openTerminal() {
+        if !layout.drawerVisible { toggleDrawer() }
+        else if let slot = layout.selectedTerminal { selectTerminalTab(slot) }
+        else { onNewTerminal() }
+    }
+
     func toggleDrawer() {
         var next = layout
         if next.drawerVisible {
@@ -423,7 +431,9 @@ struct WorkspaceContentView: View {
     }
     private func newAgentMenuContent(label: AnyView?) -> some View {
         NewAgentMenu(menuContent: AnyView(CloudAgentMenuItems(worktree: worktree) { cloud = $0 }),
-                     label: label, defaultProvider: AgentPreference.provider(),
+                     label: label, defaultProvider: AgentPreference.currentHostDefault(),
+                     installed: InstalledAgents.shared.latest.map { Set($0.map(\.rawValue)) },
+                     openSetup: { SettingsSelection.shared.tab = .agents; openSettings() },
                      loadModels: { await AgentModelDiscovery.shared.models(for: $0) }) { provider, model, operationID in
             guard let request else { throw AgentLaunchError("Agent controls are not ready.") }
             let response = await request(.init(action: .add, callerWorktree: worktree.path,
@@ -558,6 +568,7 @@ struct CompletedAgentContent: View {
     var recovery: AgentSessionInfo.ExitRecovery?
     var onClose: () -> Void = {}
     var chooseAgent: AnyView?
+    var openTerminal: (() -> Void)?
     var loadTranscript: @MainActor (ManagedAgent) async throws -> String? = { agent in
         try await OffMainIO.run { try AgentArchiveStore().preview(agent) }
     }
@@ -573,7 +584,7 @@ struct CompletedAgentContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let recovery {
-                AgentRecoveryControls(recovery: recovery, chooseAgent: chooseAgent) { operation in
+                AgentRecoveryControls(recovery: recovery, chooseAgent: chooseAgent, openTerminal: openTerminal) { operation in
                     if operation == .restart { onResume() } else { onClose() }
                 }.disabled(launching)
             } else {

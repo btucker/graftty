@@ -36,6 +36,8 @@ public struct WorktreeRowInputs {
     public var portBindings: [String: [PortBinding]]?
     /// This host serves Chat to paired viewers. The headless host does not.
     public var offersChat: Bool
+    /// Nil while this host does not know yet.
+    public var installedAgents: Set<TeamHookRuntime>?
 
     public init(
         origin: WorktreeOrigin?,
@@ -49,8 +51,10 @@ public struct WorktreeRowInputs {
         includeLayoutWhenStopped: Bool = false,
         ports: [WorktreePort] = [],
         portBindings: [String: [PortBinding]]? = nil,
-        offersChat: Bool = false
+        offersChat: Bool = false,
+        installedAgents: Set<TeamHookRuntime>? = nil
     ) {
+        self.installedAgents = installedAgents
         self.offersChat = offersChat
         self.origin = origin
         self.projectID = projectID
@@ -148,6 +152,7 @@ extension WorktreePanes {
             creationProgress: entry.creationProgress,
             agents: agentSummaries
         )
+        installedAgents = inputs.installedAgents.map { Set($0.map(\.rawValue)) }
     }
 }
 

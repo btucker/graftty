@@ -21,7 +21,7 @@ struct LaunchScreenTests {
     }
 
     @Test("""
-@spec IOS-3.4: During pre-main launch, the application's `LaunchScreen.storyboard` shall render a uniform `systemGroupedBackgroundColor` background with no foreground image and no branded color, so the visual transition from pre-main into the first frame is seamless. The first visible frame after pre-main is the lock overlay (`IOS-3.1`), which paints `.regularMaterial` over the host picker's `List` (whose default background is `systemGroupedBackground`). Matching the launch backdrop to the post-launch lock state's underlying color eliminates the launch → blur → list color flash that a branded launch image would otherwise introduce. Per Apple's HIG, the launch screen is a shell that resembles the first screen, not a branding splash.
+@spec IOS-3.4: During pre-main launch, the application's `LaunchScreen.storyboard` shall render a uniform `systemGroupedBackgroundColor` background with no foreground image and no branded color, so the visual transition from pre-main into the first frame is seamless. The first visible frame after pre-main paints the same color until storage says whether any host is saved. The application then shows either the lock overlay (`IOS-3.1`) or the pairing step (`IOS-2.7`), so neither flashes in place of the other. Per Apple's HIG, the launch screen is a shell that resembles the first screen, not a branding splash.
 """)
     func launchScreenUsesPlainSystemGroupedBackground() throws {
         let storyboard = try String(contentsOf: launchScreenURL(), encoding: .utf8)
