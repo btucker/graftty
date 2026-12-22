@@ -347,6 +347,8 @@ struct RemoteMacsSection: View {
         var projectID: String? = nil
         /// Merged row ID (`MergedWorktreeRow.id`) for live shelf lifting.
         var rowID: String? = nil
+        /// True while a held list keeps the row out of Needs you, even if it asks something.
+        var isHeldOutsideNeedsYou = false
         let onOpen: () -> Void
         /// Clicking a status line that names a pane.
         let onOpenPane: (SidebarWorktreeContext) -> Void
@@ -361,6 +363,10 @@ struct RemoteMacsSection: View {
     /// Renders one row for the merged sidebar instead of whole sections.
     var singleRow: SingleRow? = nil
     var onDismissRequest: (SidebarWorktreeContext) -> Void = { _ in }
+    /// Runs the Clear attention button's action, unless the click came too soon.
+    var ifSettled: (() -> Void) -> Void = { $0() }
+    /// Whether a held search row must not become a card yet. `singleRow` carries its own answer.
+    var keepsOutOfNeedsYou: (WorktreePanes) -> Bool = { _ in false }
     var contextForWorktree: (WorktreePanes) -> SidebarWorktreeContext = { .init(worktree: $0) }
     var moveDestinations: (WorktreePanes, RemoteMac) -> [WorktreeMigrationMenu.Destination] = { _, _ in [] }
 
@@ -408,6 +414,9 @@ struct RemoteMacsSection: View {
         let matching = worktrees.filter(includes)
         return !matching.isEmpty && (section != .pinned || SidebarWorktreeSections(matching).hasPinMetadata)
     }
+
+    /// Whether a search has anything to show in this section.
+    var hasSearchResults: Bool { !query.isEmpty && !displayedRemoteMacs.isEmpty }
 
     private var displayedRemoteMacs: [RemoteMac] {
         model.savedRemoteMacs.filter { mac in
@@ -583,6 +592,7 @@ struct RemoteMacsSection: View {
         let entry = sidebarEntry(for: worktree)
         let resolvedDisplayName = displayName ?? worktree.displayName
         let onCard = status.needsAttention && worktree.sidebarQueue == nil
+            && !(singleRow?.isHeldOutsideNeedsYou ?? keepsOutOfNeedsYou(worktree))
         let row = WorktreeRow(
             entry: entry,
             isActive: isActive,
@@ -626,7 +636,9 @@ struct RemoteMacsSection: View {
             isWorking: status.isWorking, wash: onCard ? identityView.wash : nil, cardRemovalButton: row.cardRemovalButton,
             menu: { _ in remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac) },
             theme: theme, isActive: isActive,
-            onClearAttention: { dismissRequest(context, worktree: worktree, remoteMac: remoteMac) }) {
+            onClearAttention: {
+                ifSettled { dismissRequest(context, worktree: worktree, remoteMac: remoteMac) }
+            }) {
             Button(action: openRow) {
                 identityView.contentShape(Rectangle())
             }

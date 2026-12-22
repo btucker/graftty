@@ -41,4 +41,25 @@ struct MobileCreationDetailView: View {
         }
     }
 }
+
+/// The page or banner for a worktree whose folder was deleted on its host.
+struct MobileDeletedWorktreeNotice: View {
+    let host: Host
+    let worktree: WorktreePanes
+    let theme: GhosttyThemeColors
+    @Environment(\.remoteConnectionCoordinator) private var coordinator
+    @Environment(\.multiHostFeed) private var feed
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let provider = makeRemoteConnectionProvider(coordinator: coordinator, host: host, sessionName: "worktree-management")
+        DeletedWorktreeNotice(actions: .remote(worktree) { request in
+            let response = try await RelayedWorktreeManagementClient.send(request, using: provider)
+            if request != .listRepositories { await feed?.refresh() }
+            return response
+        }, isBanner: worktree.keepsContentAfterDeletion, foreground: theme.foreground, background: theme.background,
+           onDismissed: { dismiss() })
+        .id(worktree.path)
+    }
+}
 #endif

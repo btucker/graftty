@@ -81,7 +81,7 @@ public struct WorktreeDetailView: View {
         content
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if !currentWorktree.showsCreationProgress {
+                if !currentWorktree.showsCreationProgress && !currentWorktree.isDeletedOnDisk {
                     MobileNewAgentMenu(host: host, worktree: worktree.path, onSelect: onSelectPane)
                 }
                 WorktreePreviewMenu(host: host, worktree: worktree.path, theme: theme)
@@ -160,6 +160,7 @@ public struct WorktreeDetailView: View {
         if let overview {
             ScrollView {
                 VStack(spacing: 0) {
+                    if currentWorktree.isDeletedOnDisk { MobileDeletedWorktreeNotice(host: host, worktree: currentWorktree, theme: theme) }
                     MobileWorktreeIdentityHeader(worktree: currentWorktree, purpose: overview.purpose, theme: theme)
                     MobileWorktreeOverviewView(host: host, path: currentWorktree.path, overview: overview, theme: theme, onSelect: onSelectPane)
                 }
@@ -188,6 +189,8 @@ public struct WorktreeDetailView: View {
         Group {
             if currentWorktree.showsCreationProgress {
                 MobileCreationDetailView(host: host, worktree: currentWorktree)
+            } else if currentWorktree.isDeletedOnDisk, !currentWorktree.keepsContentAfterDeletion {
+                MobileDeletedWorktreeNotice(host: host, worktree: currentWorktree, theme: theme)
             } else if let layout = currentWorktree.layout {
                 PaneLayoutView(
                     layout: layout,

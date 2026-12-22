@@ -2,7 +2,9 @@ import AppKit
 import GrafttyTestSupport
 import SwiftUI
 import Testing
+import GrafttyCommandUI
 import GrafttyKit
+import GrafttyProtocol
 @testable import Graftty
 
 @Suite("Sidebar worktree deletion confirmation", .serialized)
@@ -21,13 +23,15 @@ struct DeleteWorktreeConfirmationTests {
         window.isReleasedWhenClosed = false
         window.orderFront(nil)
         defer {
-            if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .alertSecondButtonReturn) }
+            if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .alertFirstButtonReturn) }
             window.orderOut(nil)
         }
         #expect(NSApp.mainWindow !== window, "The test window must not rely on global main-window selection")
         var deleted: [String] = []
         var confirmationWindow: NSWindow?
-        DeleteWorktreeConfirmation.present(worktreePath: targetPath, on: window) { path, host in
+        DeleteWorktreeConfirmation.present(worktreePath: targetPath, on: window, prompt: {
+            WorktreeDeletionPrompt(name: "task", hasRunningProcesses: false, ignoredFiles: [])
+        }) { path, host in
             confirmationWindow = host
             deleted.append(path)
             state.removeWorktree(atPath: path)
@@ -37,13 +41,63 @@ struct DeleteWorktreeConfirmationTests {
         let sheet = try #require(window.attachedSheet)
         #expect(state.selectedWorktreePath == selectedPath)
         #expect(deleted.isEmpty)
-        window.endSheet(sheet, returnCode: confirm ? .alertFirstButtonReturn : .alertSecondButtonReturn)
+        window.endSheet(sheet, returnCode: confirm ? .alertSecondButtonReturn : .alertFirstButtonReturn)
         try await Task.sleep(for: .milliseconds(100))
         #expect(deleted == (confirm ? [targetPath] : []))
         #expect(confirm ? confirmationWindow === window : confirmationWindow == nil)
         #expect(state.selectedWorktreePath == selectedPath)
         #expect(state.worktree(forPath: selectedPath) != nil)
         #expect((state.worktree(forPath: targetPath) == nil) == confirm)
+    }
+
+    @Test("""
+    @spec GIT-4.2: When the user triggers "Delete Worktree", the application shall display a confirmation dialog that names the worktree, whose informative text explicitly states "This will delete the worktree but not the branch.", whose default button is Cancel, and that warns about processes still running in the worktree and about files ignored by Git, which are deleted without another warning. The dialog shall list the ignored files of a local worktree and shall warn about ignored files in general when it cannot list them.
+    """)
+    func confirmationNamesTheWorktreeAndWhatWillBeLost() {
+        let clean = WorktreeDeletionPrompt(name: "fix-login", hasRunningProcesses: false, ignoredFiles: [])
+        let config = DeleteWorktreeConfirmation.configuration(clean)
+        #expect(config.messageText == "Delete “fix-login”?")
+        #expect(config.informativeText == "This will delete the worktree but not the branch.")
+        #expect(config.primaryButton == "Cancel")
+        #expect(config.secondaryButton == "Delete Worktree")
+
+        let files = [".env"] + (1...9).map { "cache-\($0)/" }
+        let busy = WorktreeDeletionPrompt(name: "fix-login", hasRunningProcesses: true, ignoredFiles: files).message
+        #expect(busy.hasPrefix("This will delete the worktree but not the branch."))
+        #expect(busy.contains("Processes are still running"))
+        #expect(busy.contains("\n.env\n"))
+        #expect(busy.contains("cache-7/"))
+        #expect(!busy.contains("cache-8/"))
+        #expect(busy.hasSuffix("… (2 more)"))
+
+        let unknown = WorktreeDeletionPrompt(name: "fix-login", hasRunningProcesses: false, ignoredFiles: nil).message
+        #expect(unknown.contains("Files ignored by Git, such as .env, will also be deleted."))
+    }
+
+    @Test func remoteRowWarnsAboutLiveAgentsAndIgnoredFiles() {
+        func row(_ state: WorktreeWireState, agent: String?) -> WorktreePanes {
+            WorktreePanes(path: "/repo/task", displayName: "task", repoDisplayName: "repo", displayBranch: "task",
+                          state: state, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil,
+                          agents: agent.map { [AgentSessionInfo(id: "a", name: "Agent", provider: "claude", status: $0, sessionName: "s")] })
+        }
+        let live = WorktreeDeletionPrompt(row: row(.running, agent: "waiting"))
+        #expect(live.title == "Delete “task”?")
+        #expect(live.hasRunningProcesses)
+        #expect(live.ignoredFiles == nil)
+        #expect(!WorktreeDeletionPrompt(row: row(.running, agent: "exited")).hasRunningProcesses)
+        #expect(!WorktreeDeletionPrompt(row: row(.closed, agent: nil)).hasRunningProcesses)
+    }
+
+    @Test func localPromptWarnsAboutAgentsWhoseTerminalsAreUnloaded() {
+        func prompt(agent: String?, terminal: Bool) -> WorktreeDeletionPrompt {
+            let row = WorktreePanes(path: "/repo/task", displayName: "task", repoDisplayName: "repo", displayBranch: "task",
+                                    state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil,
+                                    agents: agent.map { [AgentSessionInfo(id: "a", name: "Agent", provider: "claude", status: $0, sessionName: "s")] })
+            return WorktreeDeletionPrompt(name: "task", localRow: row, terminalNeedsConfirmation: terminal, ignoredFiles: [])
+        }
+        #expect(prompt(agent: "running", terminal: false).hasRunningProcesses)
+        #expect(prompt(agent: nil, terminal: true).hasRunningProcesses)
+        #expect(!prompt(agent: "exited", terminal: false).hasRunningProcesses)
     }
 
     /// The menu hides Delete Worktree for an in-flight row, but the

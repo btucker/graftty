@@ -124,11 +124,6 @@ struct GitTodo {
     func git_4_1() async throws { }
 
     @Test("""
-@spec GIT-4.2: When the user triggers "Delete Worktree", the application shall display a confirmation dialog whose informative text explicitly states "This will delete the worktree but not the branch."
-""", .disabled("not yet implemented"))
-    func git_4_2() async throws { }
-
-    @Test("""
 @spec GIT-4.3: When the user confirms "Delete Worktree", the application shall run `git worktree remove <path>` in the repository, leaving the worktree's branch ref untouched.
 """, .disabled("not yet implemented"))
     func git_4_3() async throws { }
