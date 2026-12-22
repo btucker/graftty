@@ -17,7 +17,11 @@ private final class HostTerminalFake: HostTerminalDriver {
     var failStart = false
     var leavesSessionAliveAfterKill = false
     var duringStart: (@MainActor () async throws -> Void)?
+    var pids: [String: Int32]?
     func sessions() async throws -> Set<String> { live }
+    func sessionInventory() async throws -> ZmxLauncher.SessionInventory? {
+        pids.map { ZmxLauncher.SessionInventory(sessions: live, pids: $0) }
+    }
     func start(_ configuration: ZmxSpawnConfiguration) async throws {
         if failStart { throw CocoaError(.fileReadUnknown) }
         try await duringStart?()
@@ -1535,16 +1539,33 @@ struct HeadlessHostRuntimeTests {
         #expect(terminals.killed.isEmpty)
         // An unreadable shell closes, but an agent in it is still worth asking about.
         runtime.sessionForegroundProcess = { _ in .unknown }
-        #expect(try runtime.runningWork(in: second) == nil)
+        #expect(try await runtime.runningWork(in: second) == nil)
         var agent = ManagedAgent(name: "Checkout fixer", provider: .codex, parent: nil, launchOrigin: .cliAgentAdd, isPrimary: false)
         agent.paneSlotID = try runtime.resolve(second).1
         runtime.state.repos[0].worktrees[0].agents.append(agent)
-        #expect(try runtime.runningWork(in: second)?.name == "Checkout fixer")
+        #expect(try await runtime.runningWork(in: second)?.name == "Checkout fixer")
         runtime.state.repos[0].worktrees[0].agents.removeAll()
         #expect(await runtime.control(.close(target: second)) == .ok)
         runtime.sessionForegroundProcess = { _ in .idle }
         #expect(await runtime.control(.close(target: first, confirmIfRunning: true)) == .ok)
         #expect(terminals.killed == [second, first])
+    }
+
+    /// zmx writes the shell's PID to a session's log once, then wipes the log at 2 MB.
+    @Test func closeRefusesWhenTheSessionLogLostItsPID() async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let terminals = HostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: terminals, initialState: state)
+        let session = try await runtime.openWorktree(root.path)
+        // The test runner is a live process that is not a shell.
+        terminals.pids = [session: ProcessInfo.processInfo.processIdentifier]
+        guard case .error(PaneControlResponse.runningProcessCode, _) =
+                await runtime.control(.close(target: session, confirmIfRunning: true)) else {
+            Issue.record("The host closed a busy pane")
+            return
+        }
+        #expect(terminals.killed.isEmpty)
     }
 
     @Test("@spec REMOTE-22.3: When a headless host splits, resizes, or closes a pane, the application shall persist the layout and terminate only the explicitly closed zmx session.")

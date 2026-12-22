@@ -27,6 +27,16 @@ extension PtyProcessTests {
         try await expect(.running(name: "sleep"), pid: child.pid)
     }
 
+    /// A headless host starts a command this way when the user's shell is not
+    /// zsh or bash. Without job control the command stays in the shell's group.
+    @Test func aCommandInANonInteractiveShellIsRunning() async throws {
+        let child = try PtyProcess.spawn(argv: ["/bin/sh", "-c", "/bin/cat\nexec /bin/sh -i"], env: ["PATH": "/bin:/usr/bin"])
+        defer { end(child) }
+        try await expect(.running(name: "cat"), pid: child.pid)
+        write(child.masterFD, "\u{4}", 1)
+        try await expect(.idle, pid: child.pid)
+    }
+
     /// macOS keeps a killed session leader in exit until its output is read or
     /// the master closes, so waiting first would hang.
     private func end(_ child: PtyProcess.Spawned) {

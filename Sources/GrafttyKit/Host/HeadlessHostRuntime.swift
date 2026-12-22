@@ -27,8 +27,10 @@ public final class HeadlessHostRuntime {
     let portScanner: PortScanner
     let logPIDCache = ZmxPIDLookup.LogPIDCache()
     /// Reads what a session is running. Tests replace it.
-    lazy var sessionForegroundProcess: @MainActor (String) -> PaneForegroundProcess = { [launcher] session in
-        guard let pid = ZmxPIDLookup.shellPID(logFile: launcher.logFile(forSession: session), sessionName: session) else { return .unknown }
+    lazy var sessionForegroundProcess: @MainActor (String) async -> PaneForegroundProcess = { [launcher, terminals] session in
+        // zmx empties a session's log at 2 MB, which drops the PID it wrote there once.
+        let live = try? await terminals.sessionInventory()?.pids[session]
+        guard let pid = live ?? ZmxPIDLookup.shellPID(logFile: launcher.logFile(forSession: session), sessionName: session) else { return .unknown }
         return .read(rootPID: pid)
     }
     let historySync = WorktreeHistorySyncCache()
@@ -290,10 +292,11 @@ public final class HeadlessHostRuntime {
         try? save()
     }
 
-    func runningWork(in target: String) throws -> PaneRunningWork? {
+    func runningWork(in target: String) async throws -> PaneRunningWork? {
         let (path, slot) = try resolve(target)
+        let process = await sessionForegroundProcess(target)
         let agent = state.worktree(forPath: path)?.agents.first { $0.paneSlotID == slot && $0.status != .closed }
-        switch sessionForegroundProcess(target) {
+        switch process {
         case .idle: return nil
         case .running(let name): return PaneRunningWork(name: agent?.name ?? name)
         case .unknown: return agent.map { PaneRunningWork(name: $0.name) }

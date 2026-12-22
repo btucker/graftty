@@ -26,12 +26,35 @@ public enum PaneForegroundProcess: Equatable, Sendable {
         guard let groups = groups(ofPID: rootPID) else {
             return kill(rootPID, 0) == -1 && errno == ESRCH ? .idle : .unknown
         }
-        if let name = ProcessAncestryReader.processName(forPID: rootPID), !shells.contains(name) {
-            return .running(name: name)
+        let rootName = ProcessAncestryReader.processName(forPID: rootPID)
+        if let rootName, !shells.contains(rootName) {
+            return .running(name: rootName)
         }
         guard groups.foreground > 0 else { return .unknown }
-        guard groups.foreground != groups.own else { return .idle }
-        return .running(name: ProcessAncestryReader.processName(forPID: groups.foreground))
+        if groups.foreground != groups.own {
+            return .running(name: ProcessAncestryReader.processName(forPID: groups.foreground))
+        }
+        // A headless host starts some commands with `/bin/sh -c`. That shell is
+        // never at a prompt, and without job control its command stays in its group.
+        guard runsCommandString(pid: rootPID) else { return .idle }
+        let command = ProcessTreeWalker().descendants(of: rootPID).first { $0 != rootPID }
+        return .running(name: command.flatMap(ProcessAncestryReader.processName(forPID:)) ?? rootName)
+    }
+
+    private static func runsCommandString(pid: Int32) -> Bool {
+        #if os(Linux)
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: "/proc/\(pid)/cmdline")) else { return false }
+        let arguments = data.split(separator: 0)
+        #else
+        var mib = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0 else { return false }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return false }
+        // The argument count and the executable path come before the arguments.
+        let arguments = buffer.prefix(size).dropFirst(MemoryLayout<Int32>.size).split(separator: 0).dropFirst()
+        #endif
+        return arguments.dropFirst().first.map { $0.elementsEqual("-c".utf8) } ?? false
     }
 
     private static func groups(ofPID pid: Int32) -> (own: Int32, foreground: Int32)? {

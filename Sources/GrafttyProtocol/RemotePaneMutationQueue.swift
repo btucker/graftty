@@ -17,7 +17,8 @@ public final class RemotePaneMutationQueue<HostID: Hashable> {
     public enum Mutation {
         case split(PaneControlRequest.SplitDirection)
         case close
-        /// A close the user already confirmed.
+        /// A close the user already confirmed. It applies only to the pane they
+        /// confirmed, so it is dropped if that pane is already gone.
         case closeConfirmed
 
         fileprivate func request(target: String) -> PaneControlRequest {
@@ -26,6 +27,10 @@ public final class RemotePaneMutationQueue<HostID: Hashable> {
             case .close: .close(target: target, confirmIfRunning: true)
             case .closeConfirmed: .close(target: target)
             }
+        }
+
+        fileprivate var canMoveToReplacement: Bool {
+            if case .closeConfirmed = self { false } else { true }
         }
     }
 
@@ -129,7 +134,7 @@ public final class RemotePaneMutationQueue<HostID: Hashable> {
         let state = worktrees[key] ?? WorktreeState(sessions: sessions)
         var target = followingFocus ? state.pendingFocus.last?.session ?? target : target
         if state.removed.contains(target) {
-            guard let replacement = state.projectedOrder.first else { return }
+            guard mutation.canMoveToReplacement, let replacement = state.projectedOrder.first else { return }
             target = replacement
         }
         worktrees[key] = state
@@ -281,6 +286,7 @@ public final class RemotePaneMutationQueue<HostID: Hashable> {
         }
         state.pendingFocus.removeAll { $0.session == session }
         state.projectedOrder.removeAll { $0 == session }
+        state.pending.removeAll { $0.target == session && !$0.mutation.canMoveToReplacement }
         if let replacement = state.projectedOrder.first {
             for index in state.pending.indices where state.pending[index].target == session {
                 state.pending[index].target = replacement

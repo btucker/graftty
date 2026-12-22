@@ -24,7 +24,7 @@ public extension HeadlessHostRuntime {
             case .split(let target, let direction):
                 return .splitCreated(sessionName: try await splitPane(target: target, direction: direction))
             case let .close(target, confirmIfRunning):
-                if confirmIfRunning, let work = try runningWork(in: target) { return work.refusal }
+                if confirmIfRunning, let work = try await runningWork(in: target) { return work.refusal }
                 try await closePane(target: target)
             case .equalize(let target):
                 let (path, _) = try resolve(target)

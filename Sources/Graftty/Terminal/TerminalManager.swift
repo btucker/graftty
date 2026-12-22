@@ -1464,10 +1464,17 @@ final class TerminalManager: ObservableObject {
         attachmentFailures[handle.terminalID] = message
     }
 
-    func receiveSurfaceClosed(_ box: SurfaceUserdataBox) {
+    /// libghostty reports a shell exit and its own `close_surface` key through the
+    /// same callback. Only the key leaves the process running, so only it may ask.
+    func receiveCloseCallback(_ box: SurfaceUserdataBox) {
+        guard let handle = surfaces[box.terminalID], handle.ownsUserdata(box) else { return }
+        receiveSurfaceClosed(box, processExited: ghostty_surface_process_exited(handle.surface))
+    }
+
+    func receiveSurfaceClosed(_ box: SurfaceUserdataBox, processExited: Bool = true) {
         // A delayed close from the old attachment must not remove its retry.
         guard surfaces[box.terminalID]?.ownsUserdata(box) == true else { return }
-        dispatchPaneCommand(.surfaceClosed, for: box.terminalID)
+        dispatchPaneCommand(processExited ? .surfaceClosed : .close, for: box.terminalID)
     }
 
     @discardableResult
