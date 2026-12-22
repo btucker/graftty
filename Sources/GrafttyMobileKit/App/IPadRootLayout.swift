@@ -118,6 +118,7 @@ public struct IPadRootLayout: View {
             } detail: {
                 IPadDetailColumn(
                     host: selectedHost,
+                    hasSavedHosts: !hostStore.hosts.isEmpty,
                     appState: appState,
                     paneEnvironment: selectedPaneEnvironment,
                     previewTheme: presentationHostID == selectedHost?.id ? appState.theme : .fallback,
@@ -770,6 +771,7 @@ struct IPadDetailColumn: View {
     @Environment(\.projectIconCache) private var projectIconCache
     @Environment(\.worktreeDrawingCache) private var worktreeDrawingCache
     let host: Host?
+    let hasSavedHosts: Bool
     @Bindable var appState: MobileAppModel
     /// Still needed after the toolbar splits moved onto
     /// `ghosttyCommandContext`: `shouldShowSplitControls` gates the toolbar
@@ -884,7 +886,10 @@ struct IPadDetailColumn: View {
 
     @ViewBuilder
     private var content: some View {
-        if host == nil {
+        if host == nil, !hasSavedHosts {
+            ContentUnavailableView("No hosts yet", systemImage: "laptopcomputer.and.iphone",
+                                   description: Text("Pair your Mac from the sidebar."))
+        } else if host == nil {
             ContentUnavailableView(
                 "Pick a host",
                 systemImage: "server.rack",

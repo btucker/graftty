@@ -1850,6 +1850,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **NOTIF-1.36** When a Mac prepares an encrypted push, the application shall accept recipient keys signed by a currently paired mobile device and reject unsigned or substituted keys.
 
+**NOTIF-1.37** When the mobile application is unlocked with a paired host, it shall ask for notification permission, and shall not ask before the first pairing succeeds.
+
 ### NOTIF-2.x — Attention Badge Auto-Population
 
 **NOTIF-2.1** When libghostty fires `COMMAND_FINISHED` with a zero exit code on a pane, the application shall set *that pane's* pane-scoped attention overlay to a checkmark indicator that auto-clears after 3 seconds. Sibling panes in the same worktree are unaffected.
@@ -2772,19 +2774,21 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-2.4** For compatibility with older mobile clients, the macOS application's Advanced settings may continue to render its Web Base URL as a scannable QR code alongside the copy/open actions (`WEB-1.12`). Current GrafttyMobile onboarding shall use authenticated device pairing (`IOS-2.1`) and shall not require Web Access.
 
-**IOS-2.5** `HostStore.init` shall not perform filesystem I/O — neither reading `hosts.json` nor creating its parent directory. The picker view shall populate the store by `await store.loadIfNeeded()` from a SwiftUI `.task` modifier, so the JSON read + decode runs after the first frame commits rather than during view-tree construction on the launch path. While `store.hasLoaded` is false, `HostPickerView` shall suppress the "No paired Macs yet." copy so a user with persisted hosts does not see a flicker of the empty-state text in the brief window between view appearance and the detached read landing back on the main actor. Mutations (`add` / `update` / `delete` / `deleteAll`) shall guard with a synchronous `ensureLoaded()` fallback so a user-initiated mutation that races ahead of the async load cannot overwrite persisted state with an empty `next` list. The `~/Library/Application Support/<bundleID>/` parent directory shall be created lazily on first `write(_:)` (idempotent `createDirectory(withIntermediateDirectories:)`), so a launch that performs no mutation makes no directory-creation syscalls.
+**IOS-2.5** `HostStore.init` shall not perform filesystem I/O — neither reading `hosts.json` nor creating its parent directory. The picker view shall populate the store by `await store.loadIfNeeded()` from a SwiftUI `.task` modifier, so the JSON read + decode runs after the first frame commits rather than during view-tree construction on the launch path. While `store.hasLoaded` is false, `HostPickerView` shall suppress the pairing step (`IOS-2.7`) so a user with persisted hosts does not see a flicker of the pairing step in the brief window between view appearance and the detached read landing back on the main actor. Mutations (`add` / `update` / `delete` / `deleteAll`) shall guard with a synchronous `ensureLoaded()` fallback so a user-initiated mutation that races ahead of the async load cannot overwrite persisted state with an empty `next` list. The `~/Library/Application Support/<bundleID>/` parent directory shall be created lazily on first `write(_:)` (idempotent `createDirectory(withIntermediateDirectories:)`), so a launch that performs no mutation makes no directory-creation syscalls.
 
 **IOS-2.6** When a paired Mac is rediscovered after its LAN address or listener port changes, GrafttyMobile shall update the saved address by stable remote device identity without creating a duplicate row.
 
+**IOS-2.7** While no host is saved, the application shall start with a Pair your Mac step that says how to pair and offers its button, and shall hide the notification relay, GitHub sign-in, and Apple Watch settings unless they are already in use.
+
 ### IOS-3.x — Authentication
 
-**IOS-3.1** On cold launch, the application shall display a full-screen lock overlay until `LAContext.evaluatePolicy(.deviceOwnerAuthentication, …)` resolves successfully. While locked, no saved hostnames, session names, or terminal contents shall be visible.
+**IOS-3.1** While at least one host is saved or the saved hosts cannot be read, the application shall on cold launch display a full-screen lock overlay until device owner authentication succeeds, and shall show no saved host names, session names, or terminal contents while locked. While no host is saved, the application shall open without a lock overlay or an authentication prompt.
 
 **IOS-3.2** When the application enters the background, it shall record the wall-clock timestamp. When it foregrounds, if ≥5 minutes have elapsed since that timestamp, the application shall re-prompt per `IOS-3.1`.
 
 **IOS-3.3** On authentication denial or cancellation, the application shall remain locked with a retry button; no UI behind the lock shall become interactive.
 
-**IOS-3.4** During pre-main launch, the application's `LaunchScreen.storyboard` shall render a uniform `systemGroupedBackgroundColor` background with no foreground image and no branded color, so the visual transition from pre-main into the first frame is seamless. The first visible frame after pre-main is the lock overlay (`IOS-3.1`), which paints `.regularMaterial` over the host picker's `List` (whose default background is `systemGroupedBackground`). Matching the launch backdrop to the post-launch lock state's underlying color eliminates the launch → blur → list color flash that a branded launch image would otherwise introduce. Per Apple's HIG, the launch screen is a shell that resembles the first screen, not a branding splash.
+**IOS-3.4** During pre-main launch, the application's `LaunchScreen.storyboard` shall render a uniform `systemGroupedBackgroundColor` background with no foreground image and no branded color, so the visual transition from pre-main into the first frame is seamless. The first visible frame after pre-main paints the same color until storage says whether any host is saved. The application then shows either the lock overlay (`IOS-3.1`) or the pairing step (`IOS-2.7`), so neither flashes in place of the other. Per Apple's HIG, the launch screen is a shell that resembles the first screen, not a branding splash.
 
 **IOS-3.5** When launch, scene activation, or the Unlock button requests authentication while a prompt is pending, the application shall keep a single authentication request in flight.
 
@@ -2793,6 +2797,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-3.7** While the application is locked, the lock overlay shall display the Graftty logo above its unlock controls using a bundled image asset.
 
 **IOS-3.8** When authentication completes after the application has entered the background, the application shall discard that result and request fresh authentication on the next active foreground visit.
+
+**IOS-3.9** When the first host is paired, the application shall keep the current visit open and shall lock on the next cold launch and after the background timeout.
+
+**IOS-3.10** When the last saved host is removed, the application shall return to the pairing step and stop locking until a host is saved again.
+
+**IOS-3.11** When a notification opens the application while it is locked, the application shall hold the notification until authentication succeeds. If its host is no longer saved, then the application shall say so.
+
+**IOS-3.12** If the device has no passcode, then the application shall stay locked over saved hosts, say that a passcode is needed, and authenticate again when the user returns from setting one.
+
+**IOS-3.13** While the application is locked, the lock overlay shall cover sheets and alerts that were already presented.
 
 ### IOS-4.x — Session fetching and rendering
 
