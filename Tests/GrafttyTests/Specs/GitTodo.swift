@@ -119,11 +119,6 @@ struct GitTodo {
     func git_3_18() async throws { }
 
     @Test("""
-@spec GIT-3.19: When a local `origin/<branch>` ref disappears for a non-stale worktree's current branch, the application shall clear cached PR/MR status for that worktree so stale PR badges do not remain attached to an unpushed or deleted remote branch.
-""", .disabled("not yet implemented"))
-    func git_3_19() async throws { }
-
-    @Test("""
 @spec GIT-4.1: While a worktree entry is not in the stale state and is not the repository's main checkout, the context menu shall include a "Delete Worktree" action.
 """, .disabled("not yet implemented"))
     func git_4_1() async throws { }

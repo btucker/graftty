@@ -239,6 +239,140 @@ struct PRStatusStoreHeadCommitMatchTests {
         #expect(snapshot.headRef(forHeadCommit: "1111", excludingHeadRefs: []) == nil)
     }
 
+    @MainActor
+    @Test("""
+@spec GIT-3.19: When Git prunes a remote branch, the application shall refresh that repository’s PR/MR status without clearing the worktree’s link or merge notification baseline while the refresh is pending.
+""", arguments: [PRInfo.State.open, .merged])
+    func pruneRefreshesWithoutLosingLink(initial: PRInfo.State) async throws {
+        let refs = RemoteBranchStore()
+        // After a squash merge the default branch and source have different tips.
+        func snapshot(_ names: [String]) -> RemoteBranchSnapshot {
+            RemoteBranchSnapshot(
+                remoteBranches: names.map(Self.local),
+                localBranches: [Self.local("main"), Self.local("feature")],
+                defaultBranch: "main",
+                localTips: ["main": "squashed", "feature": Self.mergedHead]
+            )
+        }
+        refs.recordSnapshot(snapshot(["main", "feature"]), for: "/repo")
+        let first = Self.pr(42, state: initial, head: Self.mergedHead)
+        let merged = Self.pr(42, state: .merged, head: Self.mergedHead)
+        let fetcher = RecordingFetcher(prsByBranch: ["feature": first])
+        let ticker = ManualTicker()
+        let store = try await makeStore(refs: refs, fetcher: fetcher, branch: "feature", ticker: ticker)
+        defer { store.stop() }
+        var merges = 0
+        store.onTransition = { event, _, _ in if event == .prMerged { merges += 1 } }
+        try await waitUntilSnapshotApplied(store)
+        #expect(store.infos["/wt"] == first)
+
+        await fetcher.replace(with: ["feature": merged])
+        refs.recordSnapshot(snapshot(["main"]), for: "/repo")
+        #expect(store.infos["/wt"] == first)
+        #expect(ticker.pulseCallCount == 1)
+        await ticker.fire()
+        try await waitUntil { !store.isInFlightForTesting("/repo") }
+        #expect(await fetcher.invocationCount == 2)
+        #expect(store.infos["/wt"] == merged)
+        #expect(merges == (initial == .open ? 1 : 0))
+
+        await fetcher.replace(with: [:])
+        store.refresh(worktreePath: "/wt", repoPath: "/repo", branch: "feature")
+        try await waitUntil { !store.isInFlightForTesting("/repo") }
+        #expect(store.infos["/wt"] == nil)
+    }
+
+    @MainActor
+    @Test("""
+@spec PR-1.5: When a remote branch disappears and the local branch tip is unchanged, the application shall keep the previously matched PR/MR if the forge reports the same request merged on that branch, even if its head commit changed.
+""", arguments: ["feature", "published"], [false, true])
+    func serverRebaseBeforePruneKeepsTheKnownRequestOnly(headRef: String, reuseRemote: Bool) async throws {
+        let refs = RemoteBranchStore()
+        func snapshot(_ tip: String, remote: String? = nil) -> RemoteBranchSnapshot {
+            RemoteBranchSnapshot(
+                remoteBranches: remote == nil ? [] : [Self.local(headRef)],
+                localBranches: [Self.local("feature")],
+                localTips: ["feature": tip],
+                remoteTips: remote.map { [headRef: $0] } ?? [:]
+            )
+        }
+        refs.recordSnapshot(snapshot("local", remote: "local"), for: "/repo")
+        let first = Self.pr(42, state: .open, head: "local")
+        let merged = Self.pr(42, state: .merged, head: "rebased")
+        let fetcher = RecordingFetcher(prsByBranch: [headRef: first])
+        let ticker = ManualTicker()
+        let store = try await makeStore(refs: refs, fetcher: fetcher, branch: "feature", ticker: ticker)
+        defer { store.stop() }
+        try await waitUntilSnapshotApplied(store)
+        #expect(store.infos["/wt"] == first)
+
+        await fetcher.replace(with: [headRef: merged])
+        // Some fetches observe the rebased head before the branch is pruned.
+        if reuseRemote {
+            refs.recordSnapshot(snapshot("local", remote: "rebased"), for: "/repo")
+            store.pulse()
+            await ticker.fire()
+            try await waitUntil { !store.isInFlightForTesting("/repo") }
+            #expect(store.infos["/wt"] == merged)
+        }
+        refs.recordSnapshot(snapshot("local"), for: "/repo")
+        await ticker.fire()
+        try await waitUntil { !store.isInFlightForTesting("/repo") }
+        #expect(store.infos["/wt"] == merged)
+        store.refresh(worktreePath: "/wt", repoPath: "/repo", branch: "feature")
+        #expect(store.infos["/wt"] == merged)
+        try await waitUntil { !store.isInFlightForTesting("/repo") }
+        #expect(await fetcher.invocationCount == (reuseRemote ? 4 : 3))
+
+        let reused = reuseRemote ? snapshot("local", remote: "new-work") : snapshot("new-work")
+        refs.recordSnapshot(reused, for: "/repo")
+        store.pulse()
+        await ticker.fire()
+        try await waitUntil { !store.isInFlightForTesting("/repo") }
+        #expect(store.infos["/wt"] == nil)
+    }
+
+    @MainActor
+    @Test func previousTipMatchDoesNotHideANewOpenRequest() async throws {
+        let merged = Self.pr(7, state: .merged, head: "local")
+        let open = Self.pr(8, state: .open, head: "local")
+        let fetcher = RecordingFetcher(prsByBranch: ["old": merged])
+        let ticker = ManualTicker()
+        let store = try await makeStore(
+            snapshot: RemoteBranchSnapshot(localBranches: [Self.local("feature")], localTips: ["feature": "local"]),
+            fetcher: fetcher, branch: "feature", ticker: ticker
+        )
+        defer { store.stop() }
+        try await waitUntilSnapshotApplied(store)
+        #expect(store.infos["/wt"] == merged)
+
+        await fetcher.replace(with: ["old": merged, "new": open])
+        store.pulse()
+        await ticker.fire()
+        try await waitUntil { !store.isInFlightForTesting("/repo") }
+        #expect(store.infos["/wt"] == open)
+    }
+
+    @MainActor
+    @Test("""
+@spec PR-1.6: If a terminal request's head differs from both the local and remote tips, then the application shall reject a branch name match unless the same request was already associated with those unchanged tips.
+""")
+    func reusedRemoteBranchDoesNotInheritAnOldMerge() async throws {
+        let store = try await makeStore(
+            snapshot: RemoteBranchSnapshot(
+                remoteBranches: [Self.local("feature")],
+                localBranches: [Self.local("feature")],
+                localTips: ["feature": "new"],
+                remoteTips: ["feature": "new"]
+            ),
+            prs: ["feature": Self.pr(1, state: .merged, head: "old")],
+            branch: "feature"
+        )
+        defer { store.stop() }
+        try await waitUntilSnapshotApplied(store)
+        #expect(store.infos["/wt"] == nil)
+    }
+
     // MARK: - Helpers
 
     @MainActor
@@ -249,12 +383,16 @@ struct PRStatusStoreHeadCommitMatchTests {
         branch: String,
         ticker: ManualTicker? = nil
     ) async throws -> PRStatusStore {
-        let ticker = ticker ?? ManualTicker()
-        let remoteBranchStore = RemoteBranchStore(list: { _ in snapshot })
-        remoteBranchStore.refresh(repoPath: "/repo")
-        try await waitUntil { remoteBranchStore.branchesByRepo["/repo"] != nil }
+        let refs = RemoteBranchStore()
+        refs.recordSnapshot(snapshot, for: "/repo")
+        return try await makeStore(refs: refs, fetcher: fetcher ?? RecordingFetcher(prsByBranch: prs),
+                                   branch: branch, ticker: ticker ?? ManualTicker())
+    }
 
-        let fetcher = fetcher ?? RecordingFetcher(prsByBranch: prs)
+    @MainActor
+    private func makeStore(
+        refs remoteBranchStore: RemoteBranchStore, fetcher: RecordingFetcher, branch: String, ticker: ManualTicker
+    ) async throws -> PRStatusStore {
         let store = PRStatusStore(
             executor: FakeCLIExecutor(),
             fetcherFor: { _ in fetcher },
@@ -310,7 +448,10 @@ struct PRStatusStoreHeadCommitMatchTests {
 }
 
 private actor RecordingFetcher: PRFetcher {
-    let prsByBranch: [String: PRInfo]
+    private var prsByBranch: [String: PRInfo]
+
+    func replace(with prs: [String: PRInfo]) { prsByBranch = prs }
+
     private(set) var branchesOfInterestHistory: [Set<String>] = []
 
     init(prsByBranch: [String: PRInfo]) {
