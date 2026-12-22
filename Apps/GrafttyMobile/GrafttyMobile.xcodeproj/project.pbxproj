@@ -38,6 +38,7 @@
 		2E416266017DFF6D47BFED05 /* BiometricGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F8661072B5A91A28C0F46B5 /* BiometricGateTests.swift */; };
 		302A0C34F43CF12F036F76C4 /* NearbyPairingClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F59756AEEAED417FE0285859 /* NearbyPairingClientTests.swift */; };
 		308DC5C40B4DB2544EE10FA0 /* MobileWorktreeOverviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4ADB6337BD3585A404C46BCF /* MobileWorktreeOverviewTests.swift */; };
+		8C859CF9A1894FCE4356B2CB /* FirstRunTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C5DCC2A2DCDCD055596CF18 /* FirstRunTests.swift */; };
 		3138F25737D902148EBC6862 /* IPadRootLayoutLandscapeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EBD33190F7D4128236D0E28 /* IPadRootLayoutLandscapeTests.swift */; };
 		31A39FFB7D40A491E8A3C29A /* PanesStateConvergenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFA9EBD5ED690FBE824B636C /* PanesStateConvergenceTests.swift */; };
 		35C41B671B18C684821BA725 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CC6033B6FFDD4FB7C7596BD9 /* Assets.xcassets */; };
@@ -238,6 +239,7 @@
 		0A9624F53D07F71322292D49 /* MobileNotificationRoutingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileNotificationRoutingTests.swift; sourceTree = "<group>"; };
 		0AA1FECA7E436D882E2E782F /* TerminalChromeViewportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalChromeViewportTests.swift; sourceTree = "<group>"; };
 		0BEE4A53F9C44548EC93E697 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
+		1C5DCC2A2DCDCD055596CF18 /* FirstRunTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FirstRunTests.swift; path = ../../Tests/GrafttyMobileKitTests/App/FirstRunTests.swift; sourceTree = "<group>"; };
 		0EBD33190F7D4128236D0E28 /* IPadRootLayoutLandscapeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IPadRootLayoutLandscapeTests.swift; path = ../../Tests/GrafttyMobileKitTests/App/IPadRootLayoutLandscapeTests.swift; sourceTree = "<group>"; };
 		0EF293AD452A963492BD9292 /* SSHPanesAndControlLoopbackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHPanesAndControlLoopbackTests.swift; sourceTree = "<group>"; };
 		10806DE1B87036A00FBC8BA3 /* AgentNativeInteractionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentNativeInteractionTests.swift; sourceTree = "<group>"; };
@@ -654,6 +656,7 @@
 			children = (
 				F5748380A8C491DC269B570B /* ChromeTabViewerTests.swift */,
 				2CB56C09547732A7C94AAB02 /* HostBrowserProxyTests.swift */,
+				1C5DCC2A2DCDCD055596CF18 /* FirstRunTests.swift */,
 				0EBD33190F7D4128236D0E28 /* IPadRootLayoutLandscapeTests.swift */,
 				9A8EA8C63ADB0F23DB68CA6A /* QuestionKeyboardTests.swift */,
 				2A2E2CD7C1629DD4B74B5A5E /* RemoteBrowserButtonTests.swift */,
@@ -1268,6 +1271,7 @@
 			files = (
 				6B398E06DA82E2584FB5E129 /* ChromeTabViewerTests.swift in Sources */,
 				47453C7702697742D415A0AB /* HostBrowserProxyTests.swift in Sources */,
+				8C859CF9A1894FCE4356B2CB /* FirstRunTests.swift in Sources */,
 				3138F25737D902148EBC6862 /* IPadRootLayoutLandscapeTests.swift in Sources */,
 				132AF2CB2F76CA9F44FB7DB4 /* LayoutPassProbe.swift in Sources */,
 				D98894DD5ECC63CC4040CCC8 /* PeerMessageColorTests.swift in Sources */,

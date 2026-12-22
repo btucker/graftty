@@ -6,17 +6,19 @@ import GrafttyProtocol
 public struct AgentConversationView: View {
     public let agent: AgentSessionInfo
     private let chooseAgent: AnyView?
+    private let openTerminal: (() -> Void)?
     private let request: @MainActor (AgentConversationAction) async throws -> WorktreeManagementResponse
     @State private var content = AgentConversationContent()
 
-    public init(agent: AgentSessionInfo, chooseAgent: AnyView? = nil, request: @escaping @MainActor (AgentConversationAction) async throws -> WorktreeManagementResponse) {
-        self.agent = agent; self.request = request; self.chooseAgent = chooseAgent
+    public init(agent: AgentSessionInfo, chooseAgent: AnyView? = nil, openTerminal: (() -> Void)? = nil,
+                request: @escaping @MainActor (AgentConversationAction) async throws -> WorktreeManagementResponse) {
+        self.agent = agent; self.request = request; self.chooseAgent = chooseAgent; self.openTerminal = openTerminal
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let recovery = agent.exitRecovery, let completion = agent.completionID.flatMap(UUID.init(uuidString:)) {
-                AgentRecoveryControls(recovery: recovery, chooseAgent: chooseAgent, updating: content.resumed) { operation in
+                AgentRecoveryControls(recovery: recovery, chooseAgent: chooseAgent, openTerminal: openTerminal, updating: content.resumed) { operation in
                     Task { await content.resume(agent: agent, action: .recover(completionID: completion, operation: operation), request: request) }
                 }
                 .disabled(content.resuming || content.resumed)
@@ -143,13 +145,16 @@ private struct ConversationHeaderLayout: Layout {
 public struct AgentRecoveryControls: View {
     let recovery: AgentSessionInfo.ExitRecovery
     let chooseAgent: AnyView?
+    let openTerminal: (() -> Void)?
     let updating: Bool
     let perform: (AgentConversationAction.RecoveryOperation) -> Void
 
-    public init(recovery: AgentSessionInfo.ExitRecovery, chooseAgent: AnyView?, updating: Bool = false,
+    public init(recovery: AgentSessionInfo.ExitRecovery, chooseAgent: AnyView?, openTerminal: (() -> Void)? = nil,
+                updating: Bool = false,
                 perform: @escaping (AgentConversationAction.RecoveryOperation) -> Void) {
         self.recovery = recovery
         self.chooseAgent = chooseAgent
+        self.openTerminal = openTerminal
         self.updating = updating
         self.perform = perform
     }
@@ -173,6 +178,12 @@ public struct AgentRecoveryControls: View {
             }
             chooseAgent
                 .buttonStyle(.bordered)
+            // A shell is where the user installs a missing CLI or tries the command by hand.
+            if recovery == .retryTask, let openTerminal {
+                Button("Open terminal", action: openTerminal)
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("agent.recovery.terminal")
+            }
             Button { perform(.close) } label: {
                 Text("Close")
                     #if os(iOS)

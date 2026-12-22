@@ -29,11 +29,6 @@ struct IosTodo {
     func ios_2_4() async throws { }
 
     @Test("""
-@spec IOS-3.1: On cold launch, the application shall display a full-screen lock overlay until `LAContext.evaluatePolicy(.deviceOwnerAuthentication, …)` resolves successfully. While locked, no saved hostnames, session names, or terminal contents shall be visible.
-""", .disabled("not yet implemented"))
-    func ios_3_1() async throws { }
-
-    @Test("""
 @spec IOS-3.2: When the application enters the background, it shall record the wall-clock timestamp. When it foregrounds, if ≥5 minutes have elapsed since that timestamp, the application shall re-prompt per `IOS-3.1`.
 """, .disabled("not yet implemented"))
     func ios_3_2() async throws { }

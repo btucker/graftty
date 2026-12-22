@@ -130,7 +130,7 @@ extension SocketRequestRouter: ControlPlatform {
                                   $0.id == agent.id && $0.assignmentID == agent.assignmentID && $0.paneSlotID == slot && $0.status != .closed
                               }) else { return }
                         let bounded = currentAgent.isBoundedAssignment
-                        try AgentControl.sessionEnded(path: worktree.path, slot: slot, reason: "Terminal process exited",
+                        try await AgentControl.terminalExited(path: worktree.path, slot: slot,
                             preserveView: !bounded, platform: self)
                         if bounded {
                             PaneCommands.removeEndedPane(appState: self.appState, terminalManager: self.terminalManager,

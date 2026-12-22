@@ -26,7 +26,7 @@ public protocol CLIWorktreeCreationPlatform: AnyObject {
     var worktreeCreations: CLIWorktreeCreationStore { get }
     /// Where staged agent prompts wait for their launch command.
     var agentPromptDirectory: URL { get }
-    var defaultAgentProvider: TeamHookRuntime? { get }
+    var defaultAgentProvider: TeamHookRuntime? { get async }
     /// Records a change; no window may be observing state.
     func stateDidChange() throws
     /// Writes state now. Agent hooks read the launch expectation from disk.
@@ -44,8 +44,7 @@ public protocol CLIWorktreeCreationPlatform: AnyObject {
 
 public extension CLIWorktreeCreationPlatform {
     var defaultAgentProvider: TeamHookRuntime? {
-        AgentPreference.migrate()
-        return AgentPreference.provider()
+        get async { await AgentPreference.hostDefault() }
     }
     func creationDestinationError(worktreePath: String, repo: RepoEntry) -> String? { nil }
     func creationDidBegin(repoPath: String, worktreePath: String, operationID: String) {}
@@ -109,8 +108,10 @@ public enum CLIWorktreeCreationRequestHandler {
         } catch {
             return .error("could not resolve worktree base: \(error)")
         }
-        // Ref resolution suspends this handler. A retry may have completed
-        // the same preparation and started the operation in the meantime.
+        let needsDefaultAgent = request.agentRuntime == nil && request.managedAgent == nil && request.command == nil
+        let defaultAgent = needsDefaultAgent ? await platform.defaultAgentProvider : nil
+        // Resolving the ref and finding the default agent suspend this handler. A retry may
+        // have completed the same preparation and started the operation in the meantime.
         if let retained = platform.worktreeCreationStatus(operationID: operationID) {
             return .worktreeCreate(retained)
         }
@@ -120,13 +121,13 @@ public enum CLIWorktreeCreationRequestHandler {
                 return .error("Model, effort and role require an agent launch.")
             }
             do {
-                let provider = try AgentPreference.resolve(explicit: request.agentRuntime, configured: platform.defaultAgentProvider)
+                let provider = try AgentPreference.resolve(explicit: request.agentRuntime, configured: defaultAgent)
                 request = request.withPrimaryAgent(provider: provider, operationID: operationID)
                 try request.managedAgent?.apply(selection, stateDirectory: platform.agentPromptDirectory.deletingLastPathComponent())
             } catch { return .error(error.localizedDescription) }
         } else if request.command == nil, request.agentRuntime == nil, request.managedAgent == nil {
             let provider: TeamHookRuntime
-            do { provider = try AgentPreference.resolve(explicit: request.agentRuntime, configured: platform.defaultAgentProvider) }
+            do { provider = try AgentPreference.resolve(explicit: request.agentRuntime, configured: defaultAgent) }
             catch { return .error(error.localizedDescription) }
             request = request.withPrimaryAgent(provider: provider, operationID: operationID)
         }
@@ -298,7 +299,11 @@ public enum CLIWorktreeCreationRequestHandler {
                let index = platform.state.indices(forWorktreePath: worktreePath),
                let ai = platform.state.repos[index.repo].worktrees[index.worktree].agents.firstIndex(where: { $0.id == agent.id }) {
                 if let failure {
-                    platform.state.repos[index.repo].worktrees[index.worktree].agents[ai].launchFailed(reason: failure)
+                    let previous = platform.state.repos[index.repo].worktrees[index.worktree].agents[ai]
+                    var failed = previous
+                    failed.launchFailed(reason: failure)
+                    platform.state.repos[index.repo].worktrees[index.worktree].agents[ai] = failed
+                    platform.state.repos[index.repo].worktrees[index.worktree].updateLaunchFailureNotice(previous: previous, current: failed)
                 } else {
                     let slot = platform.state.repos[index.repo].worktrees[index.worktree].primaryPaneSlotID
                         ?? platform.state.repos[index.repo].worktrees[index.worktree].splitTree.allLeaves.first

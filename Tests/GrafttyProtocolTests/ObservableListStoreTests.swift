@@ -68,6 +68,7 @@ struct ObservableListStoreTests {
         )
         if asyncLoad { await store.loadIfNeeded() } else { store.ensureLoaded() }
         #expect(!store.hasLoaded)
+        #expect(store.readFailed)
         #expect(throws: CocoaError(.fileReadNoPermission)) { try store.write(store.elements + [added]) }
         #expect(try Data(contentsOf: url) == bytes)
 
@@ -78,10 +79,35 @@ struct ObservableListStoreTests {
         if asyncLoad { await store.loadIfNeeded() } else { store.ensureLoaded() }
         #expect(store.hasLoaded)
         #expect(store.elements == [saved])
+        #expect(!store.readFailed)
         try store.write(store.elements + [added])
         #expect(try original.load() == [saved, added])
         #expect(store.elements == [added, saved])
         #expect(try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path) == ["rows.json"])
+    }
+
+    @Test("A malformed file reads as failed, not as empty, until a write replaces it", arguments: [false, true])
+    func malformedFileIsNotAnEmptyList(discard: Bool) async throws {
+        let url = makeFileURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        func makeStore() -> ObservableListStore<Row> {
+            ObservableListStore(file: JSONFileStore<[Row]>(fileURL: url), corruptFile: discard ? .discard : .moveAside,
+                                areInIncreasingOrder: { $0.rank > $1.rank })
+        }
+        let missing = makeStore()
+        await missing.loadIfNeeded()
+        #expect(missing.hasLoaded)
+        #expect(!missing.readFailed)
+
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{".utf8).write(to: url)
+        let store = makeStore()
+        await store.loadIfNeeded()
+        #expect(store.hasLoaded)
+        #expect(store.elements.isEmpty)
+        #expect(store.readFailed)
+        try store.write([])
+        #expect(!store.readFailed)
     }
 
     private struct Row: Codable, Sendable, Equatable {

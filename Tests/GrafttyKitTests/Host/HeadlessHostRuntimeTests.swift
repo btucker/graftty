@@ -828,6 +828,34 @@ struct HeadlessHostRuntimeTests {
         return .init(root: root, runtime: runtime, executor: executor, owner: owner, operationID: operationID)
     }
 
+    @Test("A snapshot notices an agent installed on the host after startup, and says nothing about a worktree whose agents run in a container.")
+    func snapshotReportsInstalledAgents() async throws {
+        let fixture = try await containerDeletionFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let bin = fixture.root.appendingPathComponent("installed-bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        var now = ContinuousClock.now
+        let agents = InstalledAgents(readEnvironment: { ["HOME": bin.path] }, now: { now }, readLoginPath: { _, _ in bin.path })
+        fixture.runtime.installedAgents = agents
+        await agents.refresh()
+        func row(_ path: String) throws -> WorktreePanes {
+            try #require(fixture.runtime.snapshot().first { $0.path == path })
+        }
+        #expect(try row(fixture.root.path).installedAgents == [])
+        #expect(try row(fixture.path).installedAgents == nil)
+
+        let claude = bin.appendingPathComponent("claude")
+        try Data("#!/bin/sh\n".utf8).write(to: claude)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: claude.path)
+        now += .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
+        while try row(fixture.root.path).installedAgents != ["claude"], .now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(try row(fixture.root.path).installedAgents == ["claude"])
+        #expect(try row(fixture.path).installedAgents == nil)
+    }
+
     @Test("@spec REMOTE-25.8: When worktree deletion suspends for container cleanup, the host shall resolve the worktree by its current path before changing its state so concurrent deletion or reordering cannot affect another worktree.")
     func containerDeletionRechecksIndexAfterConcurrentRemoval() async throws {
         let fixture = try await containerDeletionFixture(names: ["earlier", "container", "following"])

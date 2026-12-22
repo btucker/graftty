@@ -73,9 +73,26 @@ public extension WorktreeEntry {
     /// pane. Hosts persist this together with the new tree/session inventory.
     mutating func recordManagedSessionEnd(slot: PaneSlotID, reason: String, preserveView: Bool = false, hostStopped: Bool = false) {
         for index in agents.indices where agents[index].paneSlotID == slot && agents[index].status != .closed {
+            let previous = agents[index]
             agents[index].retainedPaneSlotID = slot
             agents[index].sessionEnded(reason: reason, failedLaunch: agents[index].status == .starting, hostStopped: hostStopped)
             if !preserveView { agents[index].paneSlotID = nil }
+            updateLaunchFailureNotice(previous: previous, current: agents[index])
+        }
+    }
+
+    /// Raise a notice when a launch fails, so the worktree appears in Needs you,
+    /// and withdraw it once no failed agent with the same notice is left to retry.
+    mutating func updateLaunchFailureNotice(previous: ManagedAgent, current: ManagedAgent) {
+        let text = "\(current.provider.displayName) could not start"
+        if current.status == .failed, previous.status != .failed {
+            guard exitRecovery(for: current) == .retryTask, attention?.source != .agentStop else { return }
+            setAttention(Attention(text: text, timestamp: Date()), pane: nil)
+        } else if previous.status == .failed, current.status != .failed, attention?.text == text,
+                  !agents.contains(where: {
+                      $0.id != current.id && $0.provider == current.provider && exitRecovery(for: $0) == .retryTask
+                  }) {
+            attention = nil
         }
     }
 }

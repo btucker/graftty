@@ -7,7 +7,7 @@ public enum AgentPreference {
     public enum Error: Swift.Error, Equatable, LocalizedError {
         case noDefault
         public var errorDescription: String? {
-            "Choose a default agent in Agent teams settings or pass --provider with codex, claude, or antigravity."
+            "No default agent is set. Install Codex, Claude, or Antigravity, or choose a default agent in Settings → Agents."
         }
     }
 
@@ -18,6 +18,33 @@ public enum AgentPreference {
 
     public static func provider(in defaults: UserDefaults = .standard) -> TeamHookRuntime? {
         defaults.string(forKey: key).flatMap(TeamHookRuntime.init(rawValue:))
+    }
+
+    static func provider(in defaults: UserDefaults, installed: Set<TeamHookRuntime>) -> TeamHookRuntime? {
+        if let configured = provider(in: defaults) { return configured }
+        return needsMigrationChoice(in: defaults) ? nil : TeamHookRuntime.allCases.first(where: installed.contains)
+    }
+
+    /// The agent this host starts when a launch names none. May wait for a
+    /// search for installed agents.
+    @MainActor public static func hostDefault() async -> TeamHookRuntime? {
+        migrate()
+        if let configured = provider() { return configured }
+        await InstalledAgents.shared.refreshForLaunch()
+        return provider(in: .standard, installed: InstalledAgents.shared.found)
+    }
+
+    /// The same choice from what is already known, for views and host listings.
+    @MainActor public static func currentHostDefault() -> TeamHookRuntime? {
+        migrate()
+        _ = InstalledAgents.shared.current()
+        return provider(in: .standard, installed: InstalledAgents.shared.found)
+    }
+
+    /// The host does not know which command asked, so each caller adds its own option.
+    public static func explain(_ message: String, option: String) -> String {
+        guard message == Error.noDefault.errorDescription else { return message }
+        return message + " You can also pass \(option) with codex, claude, or antigravity."
     }
 
     public static func migrate(in defaults: UserDefaults = .standard) {

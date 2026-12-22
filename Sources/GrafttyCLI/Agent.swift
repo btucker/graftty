@@ -299,14 +299,16 @@ enum AgentCLI {
         return cwd
     }
 
-    static func exchange(_ request: AgentControlRequest, deadline: Date = Date().addingTimeInterval(10)) throws -> [AgentControlRecord] {
+    static func exchange(_ request: AgentControlRequest, deadline: Date = Date().addingTimeInterval(10),
+                         providerOption: String = "--provider") throws -> [AgentControlRecord] {
         try CapabilityProbe.require(request.selection == nil ? [.managedAgents] : [.managedAgents, .agentModel], retryTransportFailuresUntil: min(deadline, Date().addingTimeInterval(5)))
         let response: ResponseMessage
         if request.action == .add, let operation = request.operationID {
             response = try WorktreeAdd.sendRequestRetryingTimeout(.agent(request), operationID: operation,
                 deadline: deadline)
         } else { response = try CLIEnv.sendRequest(.agent(request)) }
-        return try CLIEnv.expect(response, for: "agent \(request.action.rawValue)") {
+        return try CLIEnv.expect(response, for: "agent \(request.action.rawValue)",
+                                 writeError: { CLIEnv.printError(AgentPreference.explain($0, option: providerOption)) }) {
             if case .agents(let records) = $0 { records } else { nil }
         }
     }

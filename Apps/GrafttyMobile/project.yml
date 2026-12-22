@@ -170,6 +170,8 @@ targets:
           - Auth/VirtualClock.swift
           - App/IPadRootLayoutLandscapeTests.swift
           - App/QuestionKeyboardTests.swift
+          # Needs the app host's window scene.
+          - App/FirstRunTests.swift
           - App/LayoutPassProbe.swift
       - path: ../../Tests/GrafttyMobileKitTests/App/LayoutPassProbe.swift
         group: SharedTestSupport
@@ -195,6 +197,8 @@ targets:
       - path: ../../Tests/GrafttyCommandUITests/PeerMessageColorTests.swift
         group: SharedCommandUITests
       - path: ../../Tests/GrafttyMobileKitTests/App/QuestionKeyboardTests.swift
+        group: GrafttyMobileBrowserTests
+      - path: ../../Tests/GrafttyMobileKitTests/App/FirstRunTests.swift
         group: GrafttyMobileBrowserTests
       - path: ../../Tests/GrafttyMobileKitTests/App/IPadRootLayoutLandscapeTests.swift
         group: GrafttyMobileBrowserTests
