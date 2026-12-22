@@ -6880,6 +6880,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.328** When Check AWS Profile succeeds, the Mac shall offer active Claude workspaces by name and full ID across all pages and use the selected ID for connection requests and saved settings.
 
+**AGENT-6.329** When an MCP client launches `graftty mcp` or `graftty remote mcp` with a Unix socket as its standard input and output, the application shall serve MCP stdio JSON-RPC over that socket rather than terminate before answering initialize.
+
+**AGENT-6.330** If an MCP client stops reading while `graftty mcp` or `graftty remote mcp bridge` writes a reply, then the application shall finish disconnecting and cancelling that write without waiting for the client to read it.
+
 ## CLI — CLI
 
 ### CLI-1.x
