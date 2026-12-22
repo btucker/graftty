@@ -29,16 +29,17 @@ public enum ViewerAgentLaunch {
                               existingSource: RemoteRepositoryInfo.Branch.Source?,
                               agent: WorktreeAgentConfiguration = .init(),
                               platform: any ControlPlatform,
-                              configuredProvider: @MainActor () -> TeamHookRuntime? = {
-                                  AgentPreference.migrate()
-                                  return AgentPreference.provider()
+                              configuredProvider: @MainActor () async -> TeamHookRuntime? = {
+                                  await AgentPreference.hostDefault()
                               }) async -> WorktreeManagementResponse {
         let provider: TeamHookRuntime
         if let error = WorktreePromptImageSet.validationError(agent.promptImages, files: agent.promptFiles) { return failure(error) }
         let explicit = agent.provider.flatMap(TeamHookRuntime.init(rawValue:))
         if agent.provider != nil, explicit == nil { return failure("Unknown agent provider.") }
-        do { provider = try AgentPreference.resolve(explicit: explicit, configured: configuredProvider()) }
-        catch { return failure("Choose a default agent in Agent teams settings on the host, then try again.") }
+        // Finding an installed agent can wait for a login shell, so look only when needed.
+        let configured = explicit == nil ? await configuredProvider() : nil
+        do { provider = try AgentPreference.resolve(explicit: explicit, configured: configured) }
+        catch { return failure(error.localizedDescription) }
         guard platform.state.repos.contains(where: { $0.path == repository }) else {
             return failure("This repository is no longer available.")
         }

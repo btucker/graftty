@@ -7,12 +7,13 @@ struct MobileAgentConversationView: View {
     let host: Host
     let worktreePath: String
     let agent: AgentSessionInfo
+    var openTerminal: (() -> Void)?
     let onSelect: (String) -> Void
     @Environment(\.remoteConnectionCoordinator) private var coordinator
 
     var body: some View {
         AgentConversationView(agent: agent, chooseAgent: AnyView(MobileNewAgentMenu(host: host,
-            worktree: worktreePath, onSelect: onSelect, label: AnyView(Text("New agent"))))) { action in
+            worktree: worktreePath, onSelect: onSelect, label: AnyView(Text("New agent")))), openTerminal: openTerminal) { action in
             guard let coordinator else {
                 return .error(code: "unavailable", message: "The host connection is unavailable.", forceAllowed: false, shortStatus: nil)
             }

@@ -31,6 +31,35 @@ struct AgentModelPickerTests {
         #expect(agent.taskDescription == "Keep this task")
     }
 
+    @Test("@spec GIT-5.70: When Add Worktree opens for a host that has no default agent to offer, the application shall preselect an installed agent, or Shell only if the host has none, and shall keep any choice the user makes.")
+    func hostWithoutDefault() {
+        var agent = WorktreeAgentConfiguration()
+        agent.applyHostDefault(nil, installed: nil)
+        #expect(agent.launchAgent && agent.provider == nil, "An older host does not say what it has")
+        agent.applyHostDefault(nil, installed: [])
+        #expect(!agent.launchAgent)
+        // Another host was picked, and it can start an agent.
+        agent.applyHostDefault(nil, installed: [.antigravity, .claude])
+        #expect(agent.launchAgent && agent.provider == "claude")
+        agent.applyHostDefault(.codex, installed: [.codex])
+        #expect(agent.launchAgent && agent.provider == nil)
+        WorktreeAgentPicker.choose(.shell, agent: &agent)
+        agent.applyHostDefault(.codex, installed: [.codex])
+        #expect(!agent.launchAgent)
+        WorktreeAgentPicker.choose(.provider(.codex), agent: &agent)
+        agent.applyHostDefault(nil, installed: [])
+        #expect(agent.provider == "codex")
+    }
+
+    @Test("@spec AGENT-6.344: While an agent's command-line tool is missing from the host, the application shall dim that agent in the New agent menu and mark it as not installed, and shall offer every agent when the host does not report what is installed.")
+    func missingAgentsAreDimmed() {
+        let missing = NewAgentMenu.title(for: .codex, installed: ["claude"])
+        #expect(missing.text == "New Codex agent (not installed)")
+        #expect(!missing.enabled)
+        #expect(NewAgentMenu.title(for: .claude, installed: ["claude"]) == ("New Claude agent", true))
+        #expect(NewAgentMenu.title(for: .codex, installed: nil).enabled)
+    }
+
     @Test("@spec AGENT-5.40: When suggesting a model in a new launch, the application shall keep the last UI choice separate for each provider and apply it only on explicit selection.")
     func suggestions() throws {
         let suite = UUID().uuidString

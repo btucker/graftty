@@ -108,6 +108,7 @@ public extension WorktreeEntry {
             agents: Set(currentAgents.compactMap(\.paneSlotID)),
             retained: retainedSlots,
             completed: Set(currentAgents.filter { $0.completion != nil || $0.status == .closed }.compactMap(\.presentationSlotID)),
+            failed: currentAgents.filter { exitRecovery(for: $0) == .retryTask }.compactMap(\.presentationSlotID),
             preservingSelection: true
         )
         workspaceLayout = layout

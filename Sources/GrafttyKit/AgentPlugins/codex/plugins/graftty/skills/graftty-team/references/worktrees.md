@@ -4,7 +4,7 @@
 
 Use `graftty agent add <name> --prompt-stdin --json` to create a worktree and its agent, or pass `--worktree <existing-name-or-path>` to add an agent to a tracked checkout.
 
-- `--provider claude|codex|antigravity` overrides the destination host's Default agent. Without either choice, launch fails with a provider-selection message.
+- `--provider claude|codex|antigravity` overrides the destination host's Default agent. Without either choice, the host starts the first installed agent in the order Codex, Claude, Antigravity. If none is installed, launch fails with a message that explains how to choose one.
 - `--base <ref>` selects the new branch's starting revision. It is incompatible with `--worktree`; `--base HEAD` includes committed changes only.
 - `--prompt-stdin` conflicts with `--prompt`. Use stdin for dynamic task text.
 - Creation is asynchronous. `--wait` waits for a new worktree to accept the launch, not for task completion.

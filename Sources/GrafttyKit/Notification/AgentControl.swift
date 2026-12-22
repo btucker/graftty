@@ -372,6 +372,8 @@ public enum AgentControl {
             _ = try await sessionContext(path: request.callerWorktree, agentID: caller,
                 paneSessionName: request.paneSessionName, provider: provider, platform: platform)
         }
+        // Finding an installed agent suspends, so it precedes every read of host state.
+        let configured = request.provider == nil ? await platform.worktreeCreation.defaultAgentProvider : nil
         guard let repoIndex = platform.state.repos.firstIndex(where: { $0.path == repoPath }) else { throw AgentControlError.unknownAgent }
         let repo = platform.state.repos[repoIndex]
         if let operation = request.operationID {
@@ -403,8 +405,7 @@ public enum AgentControl {
                 return .agents([.init(worktree: target, agent: agent.summary(), operationID: agent.launchOperationID)])
             }
         }
-        AgentPreference.migrate()
-        let provider = try AgentPreference.resolve(explicit: request.provider, configured: AgentPreference.provider())
+        let provider = try AgentPreference.resolve(explicit: request.provider, configured: configured)
         let callerTree = repo.worktrees.first { $0.path == request.callerWorktree }
         let callerSlot = request.paneSessionName.flatMap { callerTree?.paneSlot(forSessionName: $0) }
         let owner = callerTree?.agents.first {
@@ -975,10 +976,13 @@ public enum AgentControl {
             throw AgentControlError.unknownAgent
         }
         let previous = platform.state.repos[index.repo].worktrees[index.worktree].agents[agentIndex]
+        let attention = platform.state.repos[index.repo].worktrees[index.worktree].attention
         platform.state.repos[index.repo].worktrees[index.worktree].agents[agentIndex] = agent
+        platform.state.repos[index.repo].worktrees[index.worktree].updateLaunchFailureNotice(previous: previous, current: agent)
         do { try platform.worktreeCreation.saveStateNow() }
         catch {
             platform.state.repos[index.repo].worktrees[index.worktree].agents[agentIndex] = previous
+            platform.state.repos[index.repo].worktrees[index.worktree].attention = attention
             throw error
         }
         if let transition = AgentLifecycleTransition.classify(previous: previous, current: agent) {

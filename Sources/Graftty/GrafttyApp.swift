@@ -224,7 +224,7 @@ struct GrafttyApp: App {
     // because the WindowGroup content closure reruns; `startup()` is
     // one-time-per-launch (ghostty_init, pollers, observers). LAYOUT-5.3.
     @State private var didStartup = false
-    @State private var selectedSettingsTab = SettingsTab.general
+    @State private var settingsSelection = SettingsSelection.shared
     private let launchContexts: Task<Void, Never>
 
     init() {
@@ -502,7 +502,7 @@ struct GrafttyApp: App {
         // toggling `WebAccessSettings.isEnabled` triggers the controller's
         // `reconcile()` via its Combine subscription.
         Settings {
-            TabView(selection: $selectedSettingsTab) {
+            TabView(selection: $settingsSelection.tab) {
                 // `SettingsTab` owns the tab order (REMOTE-33.48).
                 ForEach(SettingsTab.allCases, id: \.self) { tab in
                     settingsPane(tab)
@@ -607,7 +607,7 @@ struct GrafttyApp: App {
                 pairingVisibility: services.pairingVisibility,
                 nearbyGate: services.nearbyGate,
                 nearbyListener: services.nearbyListener,
-                isSelected: selectedSettingsTab == .devices
+                isSelected: settingsSelection.tab == .devices
             )
         case .agents:
             AgentsSettingsPane()
@@ -1303,6 +1303,7 @@ struct GrafttyApp: App {
         let panesClaudeRegistry = services.claudeSessionRegistry
         let buildWorktreePanesSnapshot: @Sendable @MainActor (Bool) -> [WorktreePanes] = { includePairedChats in
             var out: [WorktreePanes] = []
+            let installedAgents = InstalledAgents.shared.current()
             let origin = WorktreeOrigin(deviceID: localWorktreeOrigin.deviceID, deviceLabel: localWorktreeOrigin.deviceLabel,
                 relayDepth: 0, pushDelivery: MacPushNotifications.service.macDeliveryScope)
             for repo in appStateBinding.wrappedValue.repos {
@@ -1333,7 +1334,8 @@ struct GrafttyApp: App {
                             guard let session = wt.paneSessions[slot], let bindings = panesPortBindings.bindings[slot], !bindings.isEmpty else { return nil }
                             return (ZmxLauncher.sessionName(for: session), bindings)
                         }) : nil,
-                        offersChat: true
+                        offersChat: true,
+                        installedAgents: installedAgents
                     ))
                     if includePairedChats {
                         row.cloudSessions = CloudLibrary.shared.sharedSessions(path: wt.path)
@@ -1361,6 +1363,9 @@ struct GrafttyApp: App {
         webController.setRelayedWorktreePanesProvider {
             await services.remoteMacsModel.promotedWorktreesForRelay()
         }
+
+        // Paired viewers read the result from the first snapshot they receive.
+        _ = InstalledAgents.shared.current()
 
         // WEB-7.1: feed the web server the repo list for the "Add
         // Worktree" picker. Mirrors the native sidebar's top-level
