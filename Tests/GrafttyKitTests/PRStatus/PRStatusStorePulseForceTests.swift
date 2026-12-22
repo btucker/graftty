@@ -83,6 +83,7 @@ struct PRStatusStorePulseForceTests {
     @MainActor
     @Test("@spec PR-8.28: When a remote-branch snapshot gains refs for one repository, the application shall force PR polling only for that repository rather than bypass the cadence gate for every repository in the workspace.")
     func repoScopedPulseFetchesOnlyTheChangedRepository() async throws {
+        let refs = RemoteBranchStore()
         let fetcher = CountingFetcher()
         let store = PRStatusStore(
             executor: FakeCLIExecutor(),
@@ -94,7 +95,8 @@ struct PRStatusStorePulseForceTests {
                     owner: "o",
                     repo: String(repoPath.dropFirst())
                 )
-            }
+            },
+            remoteBranchStore: refs
         )
         let ticker = ManualTicker()
         let repos = ["a", "b", "c"].map { name in
@@ -116,13 +118,7 @@ struct PRStatusStorePulseForceTests {
         for repo in repos {
             store.seedLastFetchForTesting(Date(), forRepo: repo.path)
         }
-        RemoteBranchPRRefreshRouter.route(
-            repo: repos[1],
-            oldBranches: [],
-            newBranches: ["feature"],
-            clear: { store.clear(worktreePath: $0) },
-            pulseRepo: { store.pulse(repoPath: $0) }
-        )
+        refs.recordSnapshot(RemoteBranchSnapshot(remoteBranchNames: ["feature"]), for: repos[1].path)
         await ticker.fire()
         for _ in 0..<200 {
             if await fetcher.invocations == 1 { break }
