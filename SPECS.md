@@ -7606,6 +7606,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.99** While remote terminal input is arriving, the Mac host shall hold one latency-critical user-initiated activity that allows idle system sleep and release it after five seconds without input.
 
+**PERF-1.100** When rows change height, rows are removed, or the Mac sidebar resizes with legacy scrollers, the application shall settle layout for both short and overflowing worktree lists.
+
 ## PORTS — PORTS
 
 ### PORTS-1.x
