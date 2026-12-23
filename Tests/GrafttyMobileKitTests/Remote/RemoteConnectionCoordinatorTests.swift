@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 import Observation
 import GrafttyProtocol
-import GrafttyRemoteClient
+@testable import GrafttyRemoteClient
 import GrafttyRemoteTestSupport
 import NIOCore
 import NIOSSH
@@ -650,6 +650,22 @@ struct RemoteConnectionCoordinatorTests {
             _ = await coordinator.connection(for: host)
             #expect(counter.count == 4, "the next outage starts again at one second")
         }
+    }
+
+    @Test("@spec IOS-10.14: If a connected host never answers the attempt to open its worktree feed, then the mobile application shall close that connection so the next request dials the host again. Other feed failures shall keep the connection.", .timeLimit(.minutes(1)), arguments: [true, false])
+    func unansweredFeedOpenDiscardsConnection(hostIsSilent: Bool) async throws {
+        let dir = try RemoteConnectionTestSupport.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir, serverKey: .init())
+        let coordinator = Self.makeCoordinator(directory: dir)
+        let connection = DirectSSHHostConnection(clientKey: .init(), expectedHostFingerprint: RemoteIdentityFingerprint(
+            of: try RemoteIdentityPublicKey(rawRepresentation: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)))
+        coordinator.registerLiveConnectionForTesting(connection, hostID: host.id)
+        await coordinator.panesStoreOpenFailed(PanesStateChannelClient.ClientError.openFailed(
+            hostIsSilent ? SSHChildChannelOpenError.timedOut : PanesStateChannelClient.ClientError.channelClosed),
+            hostID: host.id, connection: connection)
+        #expect((coordinator.registeredConnectionForTesting(hostID: host.id) == nil) == hostIsSilent)
+        await connection.close()
     }
 
     // MARK: - Eviction on terminal state change

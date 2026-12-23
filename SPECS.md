@@ -3260,6 +3260,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-10.13** While the mobile feed is observing paired hosts, when the host list changes, the application shall start observing only added hosts and stop only removed ones, leaving every other host's stream open even when its label or last-used time changes.
 
+**IOS-10.14** If a connected host never answers the attempt to open its worktree feed, then the mobile application shall close that connection so the next request dials the host again. Other feed failures shall keep the connection.
+
 ### IOS-11.x
 
 **IOS-11.1** When the user presses and holds terminal text on mobile, the application shall select the word under the press, show a handle at each end of the selection, and present an edit menu containing Copy, Select All, and Paste when the clipboard holds text or an image, without synthesizing mouse input.
@@ -4403,6 +4405,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-6.22** If the client observes a panes-state SSH child close after subsystem acceptance and before open completes, then open shall fail regardless of when the close callback runs.
 
 **REMOTE-6.23** While a panes-state channel is unwritable, the host shall coalesce keepalive replies and send one pong when writability returns.
+
+**REMOTE-6.24** If a connected host never answers the attempt to reopen its failed worktree feed, then the application shall close that connection and dial the host again. Other feed failures shall keep the connection.
 
 ### REMOTE-7.x — pane_control Channel
 
