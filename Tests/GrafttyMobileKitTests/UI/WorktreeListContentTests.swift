@@ -184,6 +184,10 @@ struct WorktreeListContentTests {
         try await waitUntilRendered(window, ["first"])
         navigation.query = "zzzz"
         try await waitUntilRendered(window, ["No worktrees match “zzzz”"])
+        // The list animates the old row away after the message appears.
+        for _ in 0..<150 where renderedObjects(in: window)["first"] != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(renderedObjects(in: window)["first"] == nil)
     }
 

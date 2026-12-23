@@ -157,7 +157,9 @@ struct MultiPaneDetailView: View {
         ContentUnavailableView {
             Label("No active agents", systemImage: "terminal")
         } actions: {
-            MobileNewAgentMenu(host: host, worktree: worktree.path, onSelect: onSelectPane)
+            if !hydratedWorktree.isDeletedOnDisk {
+                MobileNewAgentMenu(host: host, worktree: worktree.path, onSelect: onSelectPane)
+            }
         }
     }
 

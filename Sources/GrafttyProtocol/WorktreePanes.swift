@@ -194,11 +194,6 @@ public struct WorktreePanes: Codable, Sendable, Hashable {
     public var showsCreationProgress: Bool {
         state != .deleting && creationProgress?.showsInTerminalArea(isRunning: state == .running) == true
     }
-    /// What the row shows of `creationProgress` (GIT-5.57).
-    public var sidebarCreationProgress: WorktreeCreationProgress? {
-        creationProgress?.sidebarStatus(launchFailed: agents?.contains { $0.exitRecovery == .retryTask } == true,
-                                        hasNotice: attentionText != nil)
-    }
     public let creationProgress: WorktreeCreationProgress?
     public let state: WorktreeWireState
     /// True when this entry is the repo's main checkout

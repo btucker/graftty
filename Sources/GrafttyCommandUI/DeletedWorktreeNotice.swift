@@ -52,7 +52,13 @@ public struct DeletedWorktreeActions {
             } catch { return error.localizedDescription }
         }
         func delete() async -> String? {
-            await attempt(.delete(worktreeID: row.path, force: false)) {
+            // Hosts refuse to delete a pinned worktree (REMOTE-13.70).
+            if row.sidebar?.isPinned == true, let repositoryID = row.repositoryID,
+               let message = await attempt(.setWorktreePinned(repositoryID: repositoryID, worktreeID: row.path, isPinned: false),
+                                           succeeded: { $0 == .ok }) {
+                return message
+            }
+            return await attempt(.delete(worktreeID: row.path, force: false)) {
                 if case .deleted = $0 { true } else { false }
             }
         }
@@ -94,7 +100,7 @@ public extension WorktreePanes {
     var isDeletedOnDisk: Bool { state == .stale && !isMainCheckout && !showsCreationProgress }
 
     /// Terminals or conversations outlive the folder, so they stay on screen.
-    var keepsContentAfterDeletion: Bool { layout != nil || agents?.isEmpty == false }
+    var keepsContentAfterDeletion: Bool { layout != nil || agents?.contains { $0.presentationSessionName != nil } == true }
 }
 
 /// Fills the page of a deleted worktree, or sits above what remains of it.

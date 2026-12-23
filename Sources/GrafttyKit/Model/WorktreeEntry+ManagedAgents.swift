@@ -65,12 +65,6 @@ public extension WorktreeEntry {
         }
     }
 
-    /// What the row shows of `creationProgress` (GIT-5.57).
-    var sidebarCreationProgress: WorktreeCreationProgress? {
-        creationProgress?.sidebarStatus(launchFailed: agents.contains { exitRecovery(for: $0) == .retryTask },
-                                        hasNotice: attention != nil)
-    }
-
     func slotWasReused(for agent: ManagedAgent) -> Bool {
         guard let slot = agent.presentationSlotID, let session = agent.paneSessionID,
               let bound = paneSessions[slot] else { return false }
@@ -137,7 +131,7 @@ public extension WorktreeEntry {
     /// Raise a notice when a launch fails, so the worktree appears in Needs you,
     /// and withdraw it once no failed agent with the same notice is left to retry.
     mutating func updateLaunchFailureNotice(previous: ManagedAgent, current: ManagedAgent) {
-        let text = "\(current.provider.displayName) could not start"
+        let text = WorktreeCreationProgress.launchFailureNotice(provider: current.provider.displayName)
         if current.status == .failed, previous.status != .failed {
             guard exitRecovery(for: current) == .retryTask, attention?.source != .agentStop else { return }
             setAttention(Attention(text: text, timestamp: Date()), pane: nil)

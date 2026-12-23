@@ -2090,8 +2090,13 @@ struct SidebarView: View {
                     mergeable: $0.mergeable, url: $0.url)
         }
         let onCard = status.needsAttention && context.worktree.sidebarQueue == nil && !isHeldOutsideNeedsYou
+        let rowEntry = {
+            var entry = worktree
+            entry.creationProgress = status.creationProgress(for: context.worktree)
+            return entry
+        }()
         let heading = WorktreeRow(
-            entry: worktree,
+            entry: rowEntry,
             isActive: isActive,
             displayName: displayName,
             isMainCheckout: worktree.path == repo.path,

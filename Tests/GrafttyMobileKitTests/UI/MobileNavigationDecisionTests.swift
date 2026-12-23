@@ -85,7 +85,7 @@ struct MobileWorktreeOpeningTests {
         MobileNavigationDecision.decide(worktree: row, context: SidebarWorktreeContext(worktree: row))
     }
 
-    @Test("@spec IOS-13.16: When the user taps a worktree with agents on iPhone, the application shall open the agent that most needs them, in the order asking, working, idle, failed, then finished, rather than a list of its agents.")
+    @Test("@spec IOS-13.16: When the user taps a worktree with agents on iPhone whose folder has not been deleted (`LAYOUT-2.344`), the application shall open the agent that most needs them, in the order asking, working, idle, failed, then finished, rather than a list of its agents.")
     func tapOpensTheAgentThatMostNeedsThePerson() {
         let idleFirst = row(agents: [agent("idle"), agent("busy")], layout: split(leaf("idle"), leaf("busy", busy: true)))
         guard case .session("busy", _) = decide(idleFirst) else { Issue.record("\(decide(idleFirst))"); return }

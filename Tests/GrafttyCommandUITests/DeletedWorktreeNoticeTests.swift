@@ -8,10 +8,11 @@ import Testing
 @MainActor
 struct DeletedWorktreeNoticeTests {
     private func row(state: WorktreeWireState = .stale, creation: WorktreeCreationProgress? = nil,
-                     agents: [AgentSessionInfo]? = nil) -> WorktreePanes {
+                     agents: [AgentSessionInfo]? = nil, isPinned: Bool = false) -> WorktreePanes {
         WorktreePanes(path: "/repo/.worktrees/team/task", displayName: "Custom name", repoDisplayName: "repo", repositoryID: "/repo",
                       displayBranch: "feature/task", state: state, isMainCheckout: false, prBadge: nil, stats: nil,
-                      attentionText: nil, layout: nil, creationProgress: creation, agents: agents)
+                      attentionText: nil, layout: nil,
+                      sidebar: .init(id: "task", projectID: "/repo", isPinned: isPinned), creationProgress: creation, agents: agents)
     }
 
     private func repository(mountedAt mounted: String?) -> WorktreeManagementResponse {
@@ -39,6 +40,21 @@ struct DeletedWorktreeNoticeTests {
         #expect(branch == "feature/task")
         #expect(source == .local)
         #expect(!launches)
+    }
+
+    /// Hosts refuse to delete a pinned worktree (REMOTE-13.70), so its pin goes first.
+    @Test func aPinnedRowIsUnpinnedBeforeItIsRemoved() async {
+        var sent: [WorktreeManagementRequest] = []
+        let actions = DeletedWorktreeActions.remote(row(isPinned: true)) { request in
+            sent.append(request)
+            if case .setWorktreePinned = request { return .ok }
+            return .deleted(dismissed: true)
+        }
+        #expect(await actions.dismiss() == nil)
+        #expect(sent == [
+            .setWorktreePinned(repositoryID: "/repo", worktreeID: "/repo/.worktrees/team/task", isPinned: false),
+            .delete(worktreeID: "/repo/.worktrees/team/task", force: false),
+        ])
     }
 
     @Test func aFailedRemovalIsShownAndCreatesNothing() async {
@@ -77,11 +93,13 @@ struct DeletedWorktreeNoticeTests {
     }
 
     @Test func remainingConversationsStayBelowTheNotice() {
-        let agent = AgentSessionInfo(id: "a", name: "Agent", provider: "claude", status: "closed", sessionName: nil)
+        let agent = AgentSessionInfo(id: "a", name: "Agent", provider: "claude", status: "closed", sessionName: "pane")
+        let withoutTab = AgentSessionInfo(id: "b", name: "Agent", provider: "claude", status: "closed", sessionName: nil)
         #expect(row().isDeletedOnDisk)
         #expect(!row(state: .closed).isDeletedOnDisk)
         #expect(!row().keepsContentAfterDeletion)
         #expect(row(agents: [agent]).keepsContentAfterDeletion)
+        #expect(!row(agents: [withoutTab]).keepsContentAfterDeletion, "There is nothing to show below the notice")
     }
 
     /// A creation that fails before Git makes the checkout is stale too, but nothing was deleted.

@@ -1530,7 +1530,7 @@ struct MainWindow: View {
 
     /// GIT-3.4 keeps the terminals of a worktree that was deleted while it ran.
     private func keepsContentAfterDeletion(_ worktree: WorktreeEntry) -> Bool {
-        !worktree.agents.isEmpty || worktree.splitTree.allLeaves.contains { terminalManager.handle(for: $0) != nil }
+        worktree.agents.contains { $0.presentationSlotID != nil } || worktree.splitTree.allLeaves.contains { terminalManager.handle(for: $0) != nil }
     }
 
     private func remoteDeletedWorktreeActions(_ row: WorktreePanes, on remote: RemoteMac) -> DeletedWorktreeActions {

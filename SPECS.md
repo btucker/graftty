@@ -3354,7 +3354,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.15** While the Projects screen lists worktrees needing the user for something other than a question, the application shall name each one's project on its own line above the worktree, so a long worktree name can't crowd it out.
 
-**IOS-13.16** When the user taps a worktree with agents on iPhone, the application shall open the agent that most needs them, in the order asking, working, idle, failed, then finished, rather than a list of its agents.
+**IOS-13.16** When the user taps a worktree with agents on iPhone whose folder has not been deleted (`LAYOUT-2.344`), the application shall open the agent that most needs them, in the order asking, working, idle, failed, then finished, rather than a list of its agents.
 
 **IOS-13.17** While a terminal is open, the application shall name its worktree and host under the agent's name, because nothing else on that screen says where it is.
 
