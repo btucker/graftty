@@ -668,13 +668,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-5.4** When Graftty starts on macOS without Full Disk Access, the application shall check Full Disk Access off the main actor and present a window-attached sheet prompting the user to grant it in System Settings (`x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles`), firing at most once per process, skipping when Full Disk Access is granted or indeterminate, and remaining permanently suppressible via a "Don't Ask Again" choice persisted in UserDefaults.
 
-**LAYOUT-5.5** When fitting a main window to the available screens, the application shall require at least 40 points of overlap in both dimensions on one screen, keep a frame fully covered by the screens' visible areas, and otherwise move and if necessary shrink it to fit the visible area with the most overlap.
+**LAYOUT-5.5** When restoring a saved main window frame at launch, the application shall require at least 40 points of overlap in both dimensions on one screen, keep a frame fully covered by the screens' visible areas, and otherwise move and if necessary shrink it to fit the visible area with the most overlap.
 
-**LAYOUT-5.6** When displays change, the application shall discard temporary main window frames from AppKit and restore the user's last frame once the displays settle. If all displays it occupied return to their original positions and sizes, the application shall restore it exactly. Otherwise, the application shall fit the chosen frame where visible or fall back to fitting the current frame.
+**LAYOUT-5.6** When displays change after launch, the application shall leave the main window where AppKit places it and track its resulting windowed frame.
 
-**LAYOUT-5.7** If the user starts moving or resizing the main window before the displays settle, then the application shall keep and save the frame the user chooses.
+**LAYOUT-5.7** If a display change interrupts a main window move or live resize, then the application shall save the final windowed frame.
 
-**LAYOUT-5.8** While the main window is in native full screen, the application shall not change its frame when the displays are reconfigured.
+**LAYOUT-5.8** While the main window is in native full screen, the application shall leave placement to AppKit and preserve its saved windowed frame.
 
 ## STATE — Worktree Entry States
 
