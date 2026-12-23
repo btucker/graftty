@@ -240,7 +240,7 @@ private struct ContainerUpdateControls: View {
                 if !sending { await perform(.hostPresentation) }
             }
         }
-        .help("Check for stable Graftty software updates on this runner. Installation waits for all panes to close.")
+        .help("Check for stable Graftty updates and, on supported images, native Claude Code updates. Checks wait for all panes to close.")
     }
 
     private func message(_ phase: RunnerUpdateStatus.Phase) -> String {
