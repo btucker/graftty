@@ -240,7 +240,7 @@ struct WorktreeBlock: View {
     private var rowIdentity: some View {
         WorktreeRowContent(worktree: worktree, project: project, projectIconData: projectIconData,
             theme: theme, isActive: isActive, isOpening: isOpening, isSidebar: isSidebar,
-            hostText: hostText)
+            hostText: hostText, status: status)
             .frame(minHeight: 24)
             .contentShape(Rectangle())
     }
@@ -345,7 +345,7 @@ struct WorktreeRowContent: View {
     let isOpening: Bool
     var isSidebar = false
     var hostText: String? = nil
-
+    var status = SidebarRowStatus.none
 
     /// IPAD-1.35: the iPad sidebar is narrow beside the terminal, so names
     /// are smaller there than on a phone's full-width list.
@@ -377,7 +377,7 @@ struct WorktreeRowContent: View {
                 if let badge = worktree.prBadge { SidebarPRBadge(badge: badge).fixedSize() }
                 Spacer(minLength: 0)
             }
-            if let progress = worktree.creationProgress {
+            if let progress = status.creationProgress(for: worktree) {
                 WorktreeCreationProgressView(progress: progress, isRunning: worktree.state == .running)
                     .foregroundStyle(themedOrSecondary(theme?.sidebarSecondaryText))
             }

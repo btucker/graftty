@@ -56,6 +56,15 @@ public enum SidebarWorktreeLabel {
         return worktree.displayName(amongSiblingPaths: siblingPaths)
     }
 
+    /// The sidebar name of a worktree when it differs from `name`, the name the
+    /// CLI prints. Unless it was renamed, the main checkout's label is only a branch.
+    static func alternateName(for worktree: WorktreeEntry, in repo: RepoEntry, besides name: String) -> String? {
+        guard worktree.path != repo.path || worktree.customName != nil else { return nil }
+        let label = text(for: worktree, inRepoAtPath: repo.path,
+                         siblingPaths: repo.worktrees.map(\.path), defaultBranch: nil)
+        return label == name ? nil : label
+    }
+
     /// Recovers the original slash-containing name for a worktree created
     /// beneath Graftty's known `<repo>/.worktrees` root. Component-wise
     /// comparison avoids treating paths such as `.worktrees-archive` as if

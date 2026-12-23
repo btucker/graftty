@@ -69,3 +69,18 @@ public enum SidebarRowStatus: Equatable, Sendable {
         return whereWeAre(isUnread: hasUnreadStop)
     }
 }
+
+public extension SidebarRowStatus {
+    /// What a row with this status shows of the worktree's creation (GIT-5.57).
+    func creationProgress(for worktree: WorktreePanes) -> WorktreeCreationProgress? {
+        worktree.creationProgress?.sidebarStatus(
+            launchFailed: worktree.agents?.contains { $0.exitRecovery == .retryTask } == true,
+            hasNotice: showsLaunchFailure(of: worktree))
+    }
+
+    private func showsLaunchFailure(of worktree: WorktreePanes) -> Bool {
+        // A row in Blocked or Archive draws its queue in place of the notice.
+        guard worktree.sidebarQueue == nil, case .notification(let text, _) = self else { return false }
+        return WorktreeCreationProgress.isLaunchFailureNotice(text)
+    }
+}

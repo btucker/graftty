@@ -42,6 +42,49 @@ struct GitWorktreePruneTests {
         #expect(!FileManager.default.fileExists(atPath: adminEntry.path))
     }
 
+    /// LAYOUT-2.344: Recreate from branch unregisters the checkout, then adds at the same path.
+    @Test func deletedCheckoutCanBeRecreatedFromItsBranch() async throws {
+        let dir = try makeTempDir(prefix: "graftty-recreate")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let repo = dir.appendingPathComponent("repo")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        #expect(try shellInRepo("git init -b main && git commit --allow-empty -m init && git worktree add .worktrees/task -b task", at: repo) == 0)
+        let path = repo.path + "/.worktrees/task"
+        #expect(await !GitWorktreeRecreation.isAvailable(branch: "task", repoPath: repo.path))
+
+        try FileManager.default.removeItem(atPath: path)
+        #expect(await GitWorktreeRecreation.isAvailable(branch: "task", repoPath: repo.path))
+        #expect(await !GitWorktreeRecreation.isAvailable(branch: "gone", repoPath: repo.path))
+        #expect(await !GitWorktreeRecreation.isAvailable(branch: "(detached)", repoPath: repo.path))
+
+        #expect(await GitWorktreeRecreation.forget(worktreePath: path, repoPath: repo.path) == nil)
+        // Git may have dropped the registration already.
+        #expect(await GitWorktreeRecreation.forget(worktreePath: path, repoPath: repo.path) == nil)
+        try await GitWorktreeAdd.add(repoPath: repo.path, worktreePath: path,
+                                     branch: .useExisting(name: "task", source: .local), startPoint: nil)
+        #expect(try await GitRunner.run(args: ["branch", "--show-current"], at: path) == "task\n")
+        // A folder that came back must survive.
+        #expect(await GitWorktreeRecreation.forget(worktreePath: path, repoPath: repo.path) != nil)
+        #expect(FileManager.default.fileExists(atPath: path))
+    }
+
+    /// A checkout on an unmounted drive looks deleted too. Pruning it would leave the
+    /// files on that drive without a repository.
+    @Test func recreatingOneCheckoutKeepsAnotherThatIsOnlyUnmounted() async throws {
+        let dir = try makeTempDir(prefix: "graftty-recreate-unmounted")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let repo = dir.appendingPathComponent("repo")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        #expect(try shellInRepo("""
+        git init -b main && git commit --allow-empty -m init && git worktree add .worktrees/task -b task \
+        && git worktree add ../drive/other -b other && mv ../drive ../ejected && rm -rf .worktrees/task
+        """, at: repo) == 0)
+
+        #expect(await GitWorktreeRecreation.forget(worktreePath: repo.path + "/.worktrees/task", repoPath: repo.path) == nil)
+
+        #expect(try shellInRepo("mv ../ejected ../drive && git -C ../drive/other status", at: repo) == 0)
+    }
+
     /// `git worktree prune` is well-defined on a repo that has no
     /// prunable entries — exits 0. The UI calls `prune` via `try?`, so
     /// verifying the no-op path doesn't throw guards against a future

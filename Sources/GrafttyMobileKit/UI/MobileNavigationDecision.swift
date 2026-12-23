@@ -22,6 +22,7 @@ public enum MobileNavigationDecision: Equatable {
     /// several panes still get the pane screen.
     @MainActor
     public static func decide(worktree: WorktreePanes, context: SidebarWorktreeContext) -> MobileNavigationDecision {
+        if worktree.isDeletedOnDisk { return .worktreeDetail }
         guard let agent = MobileWorktreeOverview(worktree: worktree, context: context).agents.first else {
             return decide(layout: worktree.layout)
         }
