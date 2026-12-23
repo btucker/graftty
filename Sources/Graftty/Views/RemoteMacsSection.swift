@@ -580,48 +580,9 @@ struct RemoteMacsSection: View {
         hostLabel: String? = nil
     ) -> some View {
         let identity = RemoteMacIdentity(remoteMac)
-        let isActive = selectedRemoteIdentity == identity
-            && selectedRemoteWorktreePath == worktree.path
-        let context = contextForWorktree(worktree)
-        let isCached = singleRow?.isCached == true
-        let status = SidebarRowStatus.resolve(context: context, worktree: worktree, isCached: isCached)
-        let projectID = SidebarProjection.projectID(worktree)
-        let project = projectsByID?[projectID]
-            ?? projects.first { $0.id == projectID }
-            ?? SidebarProject(id: projectID, repositoryID: worktree.repositoryID ?? projectID, name: worktree.repoDisplayName)
-        let entry = Self.sidebarEntry(for: worktree, status: status)
-        let resolvedDisplayName = displayName ?? worktree.displayName
-        let onCard = status.needsAttention && worktree.sidebarQueue == nil
-            && !(singleRow?.isHeldOutsideNeedsYou ?? keepsOutOfNeedsYou(worktree))
-        let row = WorktreeRow(
-            entry: entry,
-            isActive: isActive,
-            displayName: resolvedDisplayName,
-            isMainCheckout: worktree.isMainCheckout,
-            theme: theme,
-            stats: sidebarStats(for: worktree),
-            baseRef: worktree.stats?.baseRef,
-            prBadge: worktree.prBadge,
-            hostLabel: hostLabel,
-            brief: context.brief,
-            onRemove: { _ in onDeleteRemoteWorktree(remoteMac, worktree) }, onCard: onCard
-        )
-        let divergence = row.statusLineDivergence
-        let heading = row
-        .frame(minHeight: 24)
-        .contentShape(Rectangle())
-        // DIVERGE-1.1: the status line truncates before the divergence.
-        let statusLine = HStack(alignment: .firstTextBaseline, spacing: 6) {
-            SidebarStatusLine(status: status, secondary: theme.foreground.opacity(0.68), onCard: onCard)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if !onCard { divergence }
-        }
-            .padding(.top, onCard ? 0 : SidebarStatusLine.macTopInset)
-            .padding(.trailing, onCard ? 0 : 8).padding(.bottom, onCard ? 0 : SidebarStatusLine.macBottomInset(status))
-        let identityView = WorktreeRowIdentitySlot(entry: entry, displayName: resolvedDisplayName,
-            isMainCheckout: worktree.isMainCheckout, theme: theme, prBadge: worktree.prBadge,
-            project: project, projectIconData: projectIcons[.init(worktree)],
-            drawingData: drawingData(for: worktree), identity: worktree.iconIdentity)
+        let hosted = hosted(worktree, remoteMac: remoteMac, displayName: displayName ?? worktree.displayName,
+                            hostLabel: hostLabel, isCached: singleRow?.isCached == true)
+        let context = hosted.context
         let openRow = {
             if let singleRow { singleRow.onOpen() } else { onSelectRemoteWorktree(remoteMac, worktree.path) }
         }
@@ -632,80 +593,35 @@ struct RemoteMacsSection: View {
         let dragInfo = singleRow?.projectID.map {
             ActiveWorktreeDrag.Info(projectID: $0, rowID: singleRow?.rowID ?? MergedWorktreeList.identity(worktree), isPinned: isPinnedRow)
         }
-        let block = MacWorktreeRowLayout(blocker: worktree.sidebar?.queue?.blocker, needsAttention: onCard,
-            isWorking: status.isWorking, wash: onCard ? identityView.wash : nil, cardRemovalButton: row.cardRemovalButton,
-            menu: { _ in remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac) },
-            theme: theme, isActive: isActive,
-            onClearAttention: {
-                ifSettled { dismissRequest(context, worktree: worktree, remoteMac: remoteMac) }
-            }) {
-            Button(action: openRow) {
-                identityView.contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .rightClickMenu {
-                remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac)
-            }
-        } logos: {
-            AgentLogoStack(logos: AgentLogo.logos(in: context, isCached: isCached), background: theme.background, preview: { logo in
+        let actions = HostedWorktreeActions(
+            open: openRow,
+            openPane: singleRow.map { row in { row.onOpenPane(context) } },
+            openAgent: { onSelectRemoteAgent(remoteMac, worktree.path, $0) },
+            clearAttention: { ifSettled { dismissRequest(context, worktree: worktree, remoteMac: remoteMac) } },
+            remove: { onDeleteRemoteWorktree(remoteMac, worktree) },
+            menu: { remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac) })
+        let block = HostedWorktreeRow(
+            hosted: hosted, actions: actions,
+            canBecomeCard: !(singleRow?.isHeldOutsideNeedsYou ?? keepsOutOfNeedsYou(worktree)),
+            agentPreview: { logo in
                 let hydrated = model.hydrated(context.worktree, identity: identity, cacheWorktreePath: worktree.path)
-                let previewContext = context.replacingWorktree(hydrated)
                 return AnyView(
-                    AgentCardPreview(context: previewContext, logo: logo, foreground: theme.foreground, background: theme.background)
+                    AgentCardPreview(context: context.replacingWorktree(hydrated), logo: logo,
+                                     foreground: theme.foreground, background: theme.background)
                         .task(id: "\(identity.id.value)\u{0}\(worktree.path)\u{0}\(worktree.sidebar?.detailRevision ?? "")") {
                             await model.ensureDetailLoaded(for: worktree, identity: identity)
                         }
                 )
-            }) { agentID in
-                onSelectRemoteAgent(remoteMac, worktree.path, agentID)
             }
-            .anchorPreference(key: WorktreeControlAnchors.self, value: .bounds) { [.agentLogos: $0] }
-        } heading: {
-            Button(action: openRow) {
-                heading
-            }
-            .buttonStyle(.plain)
-            .id(SidebarRowIdentity.id(for: worktree))
-            .rightClickMenu {
-                remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac)
-            }
-        } status: {
-            if worktree.sidebar?.queue?.blocker != nil || (worktree.sidebar?.queue == .archived && worktree.stats?.hasUncommittedChanges == true) {
-                WorktreeQueueStatus(worktree)
-                    .rightClickMenu { remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac) }
-            } else if status != .none || divergence != nil {
-                Button {
-                    if let singleRow {
-                        if status.opensPane { singleRow.onOpenPane(context) } else { singleRow.onOpen() }
-                    } else {
-                        onSelectRemoteWorktree(remoteMac, worktree.path)
-                    }
-                } label: {
-                    statusLine.contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .rightClickMenu {
-                    remoteWorktreeMenu(worktree, context: context, remoteMac: remoteMac)
-                }
-                .anchorPreference(key: WorktreeControlAnchors.self, value: .bounds) {
-                    status.opensPane ? [.question: $0] : [:]
-                }
-                if onCard { divergence }
-            }
-        }
-        .opacity(isCached ? 0.55 : 1)
-        .overlayPreferenceValue(WorktreeControlAnchors.self) { anchors in
-            GeometryReader { proxy in
-                RemoteWorktreeDragSourceOverlay(
-                    payload: dragPayload,
-                    reference: worktree.state.hasOnDiskWorktree ? WorktreeReference(path: worktree.path, host: identity.id) : nil,
-                    previewLabel: resolvedDisplayName,
-                    dragInfo: dragInfo,
-                    excludedRects: anchors.values.map { proxy[$0] },
-                    onClick: openRow
-                )
-            }
+        ) { controls in
+            RemoteWorktreeDragSourceOverlay(
+                payload: dragPayload,
+                reference: worktree.state.hasOnDiskWorktree ? WorktreeReference(path: worktree.path, host: identity.id) : nil,
+                previewLabel: hosted.displayName,
+                dragInfo: dragInfo,
+                excludedRects: controls,
+                onClick: openRow
+            )
         }
 
         Group {
@@ -747,48 +663,48 @@ struct RemoteMacsSection: View {
     private func remoteTile(_ tile: SingleRow) -> some View {
         let worktree = tile.worktree
         let identity = RemoteMacIdentity(tile.remoteMac)
-        let isActive = selectedRemoteIdentity == identity && selectedRemoteWorktreePath == worktree.path
-        let context = contextForWorktree(worktree)
-        let status = SidebarRowStatus.resolve(context: context, worktree: worktree, isCached: tile.isCached)
-        let state = PinnedTileState.resolve(context: context, isCached: tile.isCached)
-        let projectID = SidebarProjection.projectID(worktree)
-        let project = projectsByID?[projectID]
-            ?? projects.first { $0.id == projectID }
-            ?? SidebarProject(id: projectID, repositoryID: worktree.repositoryID ?? projectID, name: worktree.repoDisplayName)
-        // The tile names its host only when told to (another agent shares its name);
-        // hover and VoiceOver always do.
-        let badge = tile.hostLabel.flatMap { $0.isEmpty ? nil : $0 }
+        let hosted = hosted(worktree, remoteMac: tile.remoteMac, displayName: tile.displayName,
+                            hostLabel: tile.hostLabel, isCached: tile.isCached)
         let originLabel = worktree.origin?.deviceLabel
         let host = (originLabel?.isEmpty == false ? originLabel : nil)
             ?? (tile.remoteMac.label.isEmpty ? nil : tile.remoteMac.label)
-        let face = PinnedTileFace(identity: worktree.iconIdentity, project: project,
-                                  imageData: worktree.isMainCheckout ? projectIcons[.init(worktree)] : drawingData(for: worktree),
-                                  word: tile.tileWord ?? PinnedTile.word(for: worktree, displayName: tile.displayName),
-                                  hostBadge: badge, state: state, isSelected: isActive, isAnchor: tile.isAnchorTile)
         let payload: RemoteWorktreeDragPayload? = canDrag(worktree, on: tile.remoteMac)
             ? .init(identity: identity, path: worktree.path) : nil
-        return face
-            .rightClickMenu { remoteWorktreeMenu(worktree, context: context, remoteMac: tile.remoteMac) }
-            .overlay {
-                RemoteWorktreeDragSourceOverlay(
-                    payload: payload,
-                    reference: worktree.state.hasOnDiskWorktree ? WorktreeReference(path: worktree.path, host: identity.id) : nil,
-                    previewLabel: tile.tileWord ?? tile.displayName,
-                    dragInfo: tile.projectID.map {
-                        ActiveWorktreeDrag.Info(projectID: $0, rowID: tile.rowID ?? MergedWorktreeList.identity(worktree), isPinned: true)
-                    },
-                    onClick: tile.onOpen
-                )
-            }
-            .modifier(PinnedTileDropTarget(
+        return HostedWorktreeTile(
+            hosted: hosted, word: tile.tileWord ?? PinnedTile.word(for: worktree, displayName: tile.displayName),
+            host: host, isAnchor: tile.isAnchorTile,
+            actions: .init(open: tile.onOpen, menu: { remoteWorktreeMenu(worktree, context: hosted.context, remoteMac: tile.remoteMac) }),
+            dropTarget: PinnedTileDropTarget(
                 projectID: tile.projectID,
                 isEnabled: query.isEmpty && !worktree.state.isInFlight,
                 onHover: tile.onHover,
                 onExit: tile.onExit,
                 onDrop: tile.onDrop
-            ))
-            .modifier(PinnedTileHoverCard(name: tile.displayName, host: host, status: status))
-            .pinnedTileAccessibility(name: tile.displayName, host: host, state: state, isSelected: isActive, open: tile.onOpen)
+            )
+        ) {
+            RemoteWorktreeDragSourceOverlay(
+                payload: payload,
+                reference: worktree.state.hasOnDiskWorktree ? WorktreeReference(path: worktree.path, host: identity.id) : nil,
+                previewLabel: tile.tileWord ?? tile.displayName,
+                dragInfo: tile.projectID.map {
+                    ActiveWorktreeDrag.Info(projectID: $0, rowID: tile.rowID ?? MergedWorktreeList.identity(worktree), isPinned: true)
+                },
+                onClick: tile.onOpen
+            )
+        }
+    }
+
+    private func hosted(_ worktree: WorktreePanes, remoteMac: RemoteMac, displayName: String,
+                        hostLabel: String?, isCached: Bool) -> HostedWorktree {
+        let projectID = SidebarProjection.projectID(worktree)
+        let project = projectsByID?[projectID]
+            ?? projects.first { $0.id == projectID }
+            ?? SidebarProject(id: projectID, repositoryID: worktree.repositoryID ?? projectID, name: worktree.repoDisplayName)
+        return HostedWorktree(
+            worktree: worktree, context: contextForWorktree(worktree), displayName: displayName, hostLabel: hostLabel, project: project,
+            projectIconData: projectIcons[.init(worktree)], drawingData: drawingData(for: worktree),
+            isActive: selectedRemoteIdentity == RemoteMacIdentity(remoteMac) && selectedRemoteWorktreePath == worktree.path,
+            isCached: isCached, theme: theme)
     }
 
     private func groupedRepositories(
@@ -828,30 +744,6 @@ struct RemoteMacsSection: View {
     private func drawingData(for worktree: WorktreePanes) -> Data? {
         guard case .drawing(let revision, _) = worktree.iconIdentity else { return nil }
         return drawings[revision]
-    }
-
-    /// The row draws this entry, which carries no agents, so the status is resolved here.
-    static func sidebarEntry(for worktree: WorktreePanes, status: SidebarRowStatus) -> WorktreeEntry {
-        var entry = WorktreeEntry(
-            path: worktree.path,
-            branch: worktree.displayBranch,
-            state: WorktreeState(worktree.state)
-        )
-        entry.creationProgress = status.creationProgress(for: worktree)
-        entry.emoji = worktree.sidebar?.emoji
-        return entry
-    }
-
-    private func sidebarStats(for worktree: WorktreePanes) -> WorktreeStats? {
-        worktree.stats.map {
-            WorktreeStats(
-                ahead: $0.ahead,
-                behind: $0.behind,
-                insertions: $0.insertions ?? 0,
-                deletions: $0.deletions ?? 0,
-                hasUncommittedChanges: $0.hasUncommittedChanges
-            )
-        }
     }
 
     private func canReorder(_ worktree: WorktreePanes, on remoteMac: RemoteMac) -> Bool {
@@ -964,18 +856,6 @@ struct RemoteMacsSection: View {
             .orange
         case .offline:
             .secondary
-        }
-    }
-}
-
-private extension WorktreeState {
-    init(_ state: WorktreeWireState) {
-        switch state {
-        case .closed: self = .closed
-        case .running: self = .running
-        case .stale: self = .stale
-        case .creating: self = .creating
-        case .deleting: self = .deleting
         }
     }
 }
