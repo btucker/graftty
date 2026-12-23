@@ -8,10 +8,10 @@ import Testing
 @MainActor
 struct DeletedWorktreeNoticeTests {
     private func row(state: WorktreeWireState = .stale, creation: WorktreeCreationProgress? = nil,
-                     agents: [AgentSessionInfo]? = nil, isPinned: Bool = false) -> WorktreePanes {
+                     agents: [AgentSessionInfo]? = nil, isPinned: Bool = false, layout: PaneLayoutNode? = nil) -> WorktreePanes {
         WorktreePanes(path: "/repo/.worktrees/team/task", displayName: "Custom name", repoDisplayName: "repo", repositoryID: "/repo",
                       displayBranch: "feature/task", state: state, isMainCheckout: false, prBadge: nil, stats: nil,
-                      attentionText: nil, layout: nil,
+                      attentionText: nil, layout: layout,
                       sidebar: .init(id: "task", projectID: "/repo", isPinned: isPinned), creationProgress: creation, agents: agents)
     }
 
@@ -130,14 +130,8 @@ struct DeletedWorktreeNoticeTests {
 
     @Test(arguments: [true, false])
     func noticeShowsWhatHappenedAndTheChoices(branchExists: Bool) async throws {
-        let actions = DeletedWorktreeActions(branch: "feature/task", canRecreate: { branchExists }, dismiss: { nil }, recreate: { nil })
-        let host = NSHostingView(rootView: DeletedWorktreeNotice(actions: actions, isBanner: false)
-            .environment(\.accessibilityEnabled, true))
-        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 480, height: 360), styleMask: .borderless,
-                              backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.orderFront(nil)
+        let actions = DeletedWorktreeActions(branch: "feature/task", removesContent: false, canRecreate: { branchExists }, dismiss: { nil }, recreate: { nil })
+        let (window, host) = hostedNotice(actions)
         defer { window.orderOut(nil) }
         for _ in 0..<100 where accessibilityElements(labelled: "Recreate from branch", in: host).isEmpty == branchExists {
             try await Task.sleep(for: .milliseconds(20))
@@ -147,6 +141,69 @@ struct DeletedWorktreeNoticeTests {
         #expect(accessibilityElements(labelled: "Recreate from branch", in: host).isEmpty == !branchExists)
         let warning = "The branch feature/task still exists. Recreating replaces this row. Its name, pin and conversations are removed, and its terminals close."
         #expect(accessibilityElements(labelled: warning, in: host).isEmpty == !branchExists)
+    }
+
+    @Test("@spec LAYOUT-2.345: When the user chooses Recreate from branch for a deleted worktree that still has terminals or conversations, the application shall ask for confirmation on Mac and mobile before it removes them. If the worktree has neither, then the application shall recreate it without asking.",
+          arguments: [(removesContent: true, answer: "Cancel", recreations: 0), (true, "Recreate", 1), (false, nil, 1)] as [(removesContent: Bool, answer: String?, recreations: Int)])
+    func recreateAsksFirstWhenSomethingWouldBeLost(removesContent: Bool, answer: String?, recreations: Int) async throws {
+        var recreated = 0
+        let actions = DeletedWorktreeActions(branch: "feature/task", removesContent: removesContent, canRecreate: { true },
+                                             dismiss: { nil }, recreate: { recreated += 1; return nil })
+            .reportingRecreationFailure { _ in }
+        let (window, host) = hostedNotice(actions)
+        defer { window.orderOut(nil) }
+        try await wait { accessibilityPress("deleted-worktree-recreate", in: host) }
+        if let answer {
+            try await wait { window.attachedSheet != nil }
+            #expect(recreated == 0, "Nothing may be removed before the answer")
+            let dialog = try #require(window.attachedSheet?.contentView)
+            #expect(accessibilityContainsText("Recreate the worktree for feature/task?", in: dialog))
+            try await wait { clickButton(answer, in: dialog) }
+            try await wait { window.attachedSheet == nil }
+        }
+        try await wait { recreated == recreations }
+        // A late second call would only show up after the answer was handled.
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(recreated == recreations)
+        #expect(window.attachedSheet == nil)
+    }
+
+    /// Wider than `keepsContentAfterDeletion`: a conversation without a tab shows nothing below the notice, but is removed too.
+    @Test func everyConversationAndTerminalCountsAsContent() {
+        let withoutTab = AgentSessionInfo(id: "b", name: "Agent", provider: "claude", status: "closed", sessionName: nil)
+        func removesContent(_ row: WorktreePanes) -> Bool {
+            DeletedWorktreeActions.remote(row) { _ in .ok }.removesContent
+        }
+        #expect(!removesContent(row()))
+        #expect(!removesContent(row(agents: [])))
+        #expect(removesContent(row(agents: [withoutTab])))
+        #expect(removesContent(row(layout: .leaf(sessionName: "pane", title: "Terminal", attentionText: nil, isBusy: false, attentionSource: nil))))
+    }
+
+    private func hostedNotice(_ actions: DeletedWorktreeActions) -> (NSWindow, NSView) {
+        let host = NSHostingView(rootView: DeletedWorktreeNotice(actions: actions, isBanner: false)
+            .environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 480, height: 360), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        return (window, host)
+    }
+
+    private func wait(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        for _ in 0..<150 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        Issue.record("timed out", sourceLocation: sourceLocation)
+        throw CancellationError()
+    }
+
+    /// The dialog is an AppKit alert, so its buttons are native.
+    private func clickButton(_ title: String, in root: NSView) -> Bool {
+        if let button = root as? NSButton, button.title == title { button.performClick(nil); return true }
+        return root.subviews.contains { clickButton(title, in: $0) }
     }
 
     private func accessibilityElements(labelled text: String, in root: NSView) -> [NSObject] {

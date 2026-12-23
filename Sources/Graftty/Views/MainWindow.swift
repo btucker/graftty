@@ -1537,7 +1537,11 @@ struct MainWindow: View {
 
     /// GIT-3.4 keeps the terminals of a worktree that was deleted while it ran.
     private func keepsContentAfterDeletion(_ worktree: WorktreeEntry) -> Bool {
-        worktree.agents.contains { $0.presentationSlotID != nil } || worktree.splitTree.allLeaves.contains { terminalManager.handle(for: $0) != nil }
+        worktree.agents.contains { $0.presentationSlotID != nil } || hasOpenTerminal(worktree)
+    }
+
+    private func hasOpenTerminal(_ worktree: WorktreeEntry) -> Bool {
+        worktree.splitTree.allLeaves.contains { terminalManager.handle(for: $0) != nil }
     }
 
     private func remoteDeletedWorktreeActions(_ row: WorktreePanes, on remote: RemoteMac) -> DeletedWorktreeActions {
@@ -1556,7 +1560,7 @@ struct MainWindow: View {
                     terminalManager.displayOwnershipStore?.removeWorktree(atPath: $0)
                 })
         }
-        return DeletedWorktreeActions(branch: worktree.branch, canRecreate: {
+        return DeletedWorktreeActions(branch: worktree.branch, removesContent: !worktree.agents.isEmpty || hasOpenTerminal(worktree), canRecreate: {
             guard let repoPath else { return false }
             return await GitWorktreeRecreation.isAvailable(branch: worktree.branch, repoPath: repoPath)
         }, dismiss: {

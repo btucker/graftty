@@ -10,11 +10,14 @@ public struct DeletedWorktreeActions {
     /// Whether the branch still exists and no other worktree has it checked out.
     public let canRecreate: () async -> Bool
     public let dismiss: () async -> String?
-    public let recreate: () async -> String?
+    public private(set) var recreate: () async -> String?
+    /// Whether recreating would close terminals or remove conversations.
+    public let removesContent: Bool
 
-    public init(branch: String, canRecreate: @escaping () async -> Bool,
+    public init(branch: String, removesContent: Bool, canRecreate: @escaping () async -> Bool,
                 dismiss: @escaping () async -> String?, recreate: @escaping () async -> String?) {
         self.branch = branch
+        self.removesContent = removesContent
         self.canRecreate = canRecreate
         self.dismiss = dismiss
         self.recreate = recreate
@@ -22,11 +25,13 @@ public struct DeletedWorktreeActions {
 
     /// Recreating removes the row first, which can take the page and its error away with it.
     public func reportingRecreationFailure(to report: @escaping (String) -> Void) -> Self {
-        Self(branch: branch, canRecreate: canRecreate, dismiss: dismiss) {
+        var reporting = self
+        reporting.recreate = {
             let message = await recreate()
             if let message { report(message) }
             return message
         }
+        return reporting
     }
 
     /// Recreating removes the row first, so the branch is checked again: it may
@@ -62,7 +67,7 @@ public struct DeletedWorktreeActions {
                 if case .deleted = $0 { true } else { false }
             }
         }
-        return DeletedWorktreeActions(branch: row.displayBranch, canRecreate: {
+        return DeletedWorktreeActions(branch: row.displayBranch, removesContent: row.layout != nil || row.agents?.isEmpty == false, canRecreate: {
             guard row.repositoryID != nil, case .repositories(let repositories)? = try? await send(.listRepositories) else { return false }
             return repositories.first { $0.id == row.repositoryID }?.branches.contains {
                 $0.name == row.displayBranch && $0.source == .local && $0.mountedWorktreeID == nil
@@ -115,6 +120,7 @@ public struct DeletedWorktreeNotice: View {
     @State private var canRecreate = false
     @State private var work: Work?
     @State private var failure: String?
+    @State private var confirmsRecreation = false
 
     public init(actions: DeletedWorktreeActions, isBanner: Bool, foreground: Color = .primary, background: Color = .clear,
                 onDismissed: @escaping () -> Void = {}) {
@@ -154,7 +160,17 @@ public struct DeletedWorktreeNotice: View {
         HStack(spacing: 12) {
             Button("Dismiss") { run(.dismissing) }
             if canRecreate {
-                Button("Recreate from branch") { run(.recreating) }.buttonStyle(.borderedProminent)
+                Button("Recreate from branch") {
+                    if actions.removesContent { confirmsRecreation = true } else { run(.recreating) }
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("deleted-worktree-recreate")
+                .confirmationDialog("Recreate the worktree for \(actions.branch)?", isPresented: $confirmsRecreation, titleVisibility: .visible) {
+                    Button("Recreate", role: .destructive) { run(.recreating) }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Its conversations are removed and its open terminals close. This stops any agent or command still running in them.")
+                }
             }
             if work != nil { ProgressView().controlSize(.small) }
         }
