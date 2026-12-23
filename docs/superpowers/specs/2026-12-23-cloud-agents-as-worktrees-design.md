@@ -36,8 +36,9 @@ The user wants cloud agents treated "like any others":
 
 ## Non-goals
 
-- Codex Cloud. Its sessions keep the current menu, chat and reviewed inbox.
-  The host model should leave room for it.
+- Codex Cloud, for now. The user wants it supported the same way later, so the
+  shared host, row and chat code must not assume Claude. Until then its sessions
+  keep the current menu, chat and reviewed inbox.
 - A terminal into the cloud sandbox, or a live diff of unpushed cloud files.
 - Creating or editing agents, environments, vaults or MCP servers. The user
   selects existing ones.
@@ -126,6 +127,15 @@ Until then it has chat but no team, so agents cannot message it.
 
 **Actions run in the cloud store.** Pin, rename, reorder, remove and
 acknowledge must dispatch on the row's owner: local, paired Mac or cloud.
+
+### Providers
+
+Each cloud provider supplies one source that lists its agents and states what it
+supports. Everything above it is shared. Codex Cloud differs today: its CLI
+(checked 2026-12-23) has no command to list cloud tasks, and Graftty sees only
+the turns it observed. Its rows may therefore start from threads that Graftty
+launched or the user linked, without schedules or full history. Missing features
+are hidden, not shown as failures.
 
 ### Discovery
 

@@ -21,6 +21,8 @@ Each plan ships alone. Write the next one when the previous merges.
 5. Two-way team messaging and its permissions.
 6. Creating and managing schedules from the app, the CLI and Graftty MCP (`agent_add` with `schedule`, `schedule_list`, `schedule_update`, `schedule_run`), memory between runs, result delivery.
 
+Codex Cloud rows follow as a separate plan, using the same source, row and chat pieces.
+
 ## Global Constraints
 
 - Discovery is read-only: every request it makes is a `GET`.
@@ -28,13 +30,14 @@ Each plan ships alone. Write the next one when the previous merges.
 - Show unarchived sessions active in the last 14 days, plus any pinned or adopted.
 - Poll every 30 seconds while the app is active and every 2 minutes otherwise, with backoff. One slow connection must not block another.
 - An empty or failed response never removes pinned rows.
-- Codex Cloud is unchanged. Skip connections where `isCodex` is true.
+- Codex Cloud behaves as it does today in this plan. One factory maps a connection to its source and returns nil for Codex until it has one; do not test `isCodex` elsewhere in new code.
 - Rows stay on this Mac: do not add them to `RemoteMacsModel`, `iconStore.projects`, the panes feed or the web feed.
 - Never call it "Cloud Chat" in UI copy.
 - Requirements use the new `CLOUD-1.x` prefix in `@Test` titles. No literal double quotes in `@spec` titles. After each task run `scripts/generate-specs.py` and commit `SPECS.md`.
 - Build and test only through `scripts/swiftpm`, always filtered: the unfiltered local suite can hang in Ghostty tests. Confirm the named test's own passed line.
 - Encapsulate and compose (requested by the user):
-  - Only `CloudClient` and `CloudDiscovery` know Claude's URLs, JSON and event names for listing. `CloudAgentStore` depends on a small `CloudAgentSource` protocol (`snapshot(full:refreshing:)`, `phase(of:)`), which `CloudDiscovery` implements, so another provider can be added without changing the store or rows.
+  - Only `CloudClient` and `CloudDiscovery` know Claude's URLs, JSON and event names for listing. `CloudAgentStore` depends on a small `CloudAgentSource` protocol (`snapshot(full:refreshing:)`, `phase(of:)`), which `CloudDiscovery` implements.
+  - Codex Cloud will later become rows the same way, so nothing outside a source may assume Claude. Records, rows and store use neutral names. `CloudAgentSource` declares `capabilities: Set<CloudCapability>` (`schedules`, `agentFilter`, `interrupt`, `files`), and menus and settings read those instead of testing the provider. A source without schedules returns empty lists. `CloudRemoteSession.agentID` and `agentName` are optional. `CloudWorktreeInfo.provider` (`claude` or `codex`) picks the icon.
   - Folding, visibility, poll timing and row projection are pure functions, separate from polling and saving.
   - The sidebar resolves who owns a row in one place, `SidebarRowOwner` (`local`, `pairedMac`, `cloud`, `unreachable`), and switches on it. Do not scatter `row.cloud != nil` checks.
   - Cloud rows, tiles, menus and the detail view live in their own files and receive values and closures. They do not reach into `SidebarView` or `MainWindow` state.
@@ -83,7 +86,7 @@ struct CloudRemoteSession: Codable, Sendable, Equatable {
     enum Status: String, Codable, Sendable { case rescheduling, running, idle, terminated }
     let id: String, title: String?, status: Status
     let createdAt: Date, updatedAt: Date
-    let agentID: String, agentName: String
+    let agentID: String?, agentName: String?
     let repositories: [String]        // github_repository resource URLs, in order
     let deploymentID: String?
 }
@@ -172,7 +175,7 @@ struct CloudAgentRecord: Codable, Sendable, Equatable, Identifiable {
     var problem: String?              // failed start or provider pause
     var isPaused: Bool
     var repositories: [String]
-    var agentID: String
+    var agentID: String?
     var lastActivity: Date
     var preferences: CloudAgentPreferences
     var isPinned: Bool { preferences.isPinned ?? (kind == .deployment(isScheduled: true)) }
@@ -228,7 +231,7 @@ A schedule that has not run yet has `runs == []` and phase `.finished`. A sessio
     public static let shared: CloudAgentStore
     @Published private(set) var records: [CloudAgentRecord]
     @Published public private(set) var failures: [UUID: String]      // by connection ID
-    init(file: URL, source: @escaping @Sendable (CloudConnection) -> any CloudAgentSource, now: @escaping () -> Date)
+    init(file: URL, source: @escaping @Sendable (CloudConnection) -> (any CloudAgentSource)?, now: @escaping () -> Date)
     public func update(connections: [CloudConnection])   // starts, restarts and stops polls
     public func setActive(_ active: Bool)
     public func refresh(_ connectionID: UUID) async
@@ -264,7 +267,7 @@ Also assert the saved file contains neither the fixture workspace ID nor the pro
 
 - [ ] **Step 2: Run** `scripts/swiftpm test --filter CloudAgentStoreTests`. Expected: compile failure.
 - [ ] **Step 3: Implement.**
-  - One `Task` per connection, tagged with a generation `UUID`; drop any result whose generation has changed. Skip Codex connections.
+  - One `Task` per connection, tagged with a generation `UUID`; drop any result whose generation has changed. Do not poll a connection whose source is nil.
   - First refresh and then one every 10 minutes is a full scan. Other refreshes pass visible known IDs missing from the first page.
   - Fetch phases only for visible records whose `updatedAt` changed, at most 4 at a time. Read only the 3 newest runs of a schedule plus any already waiting for approval. If a phase read fails, keep the old phase and retry next poll.
   - Save to `AppState.defaultDirectory/cloud-agents.json`, atomically, off the main actor, coalesced to one write per second.
@@ -289,7 +292,7 @@ Also assert the saved file contains neither the fixture workspace ID nor the pro
 
 ```swift
 public struct CloudWorktreeInfo: Codable, Sendable, Hashable {
-    public var phase: CloudPhase; public var nextRun: Date?; public var isPaused: Bool; public var problem: String?
+    public var provider: String; public var phase: CloudPhase; public var nextRun: Date?; public var isPaused: Bool; public var problem: String?
 }
 // WorktreePanes: public var cloud: CloudWorktreeInfo?   (optional key `cloud`, kept by with(...))
 public struct CloudSidebarInputs: Sendable, Equatable {
