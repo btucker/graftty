@@ -58,7 +58,7 @@ struct AgentsSettingsPaneTests {
         let event = ChannelServerMessage.event(
             type: "merge_state_changed",
             attrs: ["pr_number": "42", "from": "clean", "to": "dirty"],
-            body: "PR #42 mergability: clean → dirty"
+            body: "PR #42 mergeability: clean → dirty"
         )
         let result = EventBodyRenderer.split(
             event: event,
@@ -83,7 +83,7 @@ struct AgentsSettingsPaneTests {
         #expect(!prompt.contains("automated team event"))
         #expect(!prompt.contains("your own worktree"))
         let expected = """
-        PR #42 mergability: clean → dirty
+        PR #42 mergeability: clean → dirty
         If the branch no longer merges cleanly, merge the default branch and resolve conflicts.
         """
         #expect(prompt == expected)
@@ -233,12 +233,24 @@ struct AgentsSettingsPaneTests {
     }
 
     @Test("""
+    @spec AGENT-6.350: If a provider plugin installation started from Agents Settings fails, then the application shall show every failure in full and point once to the manual setup commands below it on the same page.
+    """)
+    func failedInstallPointsToTheCommandsOnThisPage() {
+        let status = AgentsSettingsPane.setupStatus(failures: [
+            "Codex: codex was not found on Graftty's PATH.", "Claude: claude was not found on Graftty's PATH.",
+        ])
+        #expect(status == "Codex: codex was not found on Graftty's PATH. Claude: claude was not found on Graftty's PATH. "
+            + "Fix the problem and try again, or use the manual setup commands below.")
+    }
+
+    @Test("""
     @spec TEAM-1.17: The Agents Settings routing matrix shall present all eight routable events (four PR/CI/merge events and four opt-in lifecycle events) with recipient toggles and a per-row Delivery mode selector that is disabled whenever a row has no recipients selected.
     """)
     func routingMatrixCoversAllEightEventsAndDisablesDeliveryPickerWhenEmpty() {
         let rows = ChannelRoutingMatrixView.rows
         #expect(rows.count == 8)
         #expect(rows.map(\.event) == RoutableEvent.allCases)
+        #expect(rows.first { $0.event == .mergabilityChanged }?.label == "Mergeability changed")
 
         var prefs = TeamEventRoutingPreferences()
         for row in rows {

@@ -147,7 +147,7 @@ final class SocketRequestRouter {
                 let detail = Self.launchDetail(command: request.command, runtime: request.agentRuntime?.rawValue ?? "the configured agent",
                                                prompt: request.agentPrompt, selection: request.selection)
                 let reason = "Create worktree \(Self.quoted(request.worktreeName)) from \(Self.quoted(request.callerWorktree)) and launch \(detail)."
-                guard await authorizeSocketWorktree(request.callerWorktree, peer: peer, reason: reason) else { return approvalRefusal }
+                guard await authorizeSocketWorktree(request.callerWorktree, peer: peer, reason: reason) else { return approvalRefusal(worktree: true) }
             case .agent(let request) where request.action == .add:
                 let scope = request.worktree ?? request.callerWorktree
                 let detail = Self.launchDetail(command: nil, runtime: request.provider?.rawValue ?? "the configured agent",
@@ -155,7 +155,7 @@ final class SocketRequestRouter {
                 let destination = request.worktree.map(Self.quoted) ??
                     "new worktree \(Self.quoted(request.name ?? "")) from \(Self.quoted(request.callerWorktree))"
                 guard await authorizeAgentLaunch(scope, peer: peer, reason: "Launch \(detail) in \(destination).") else {
-                    return approvalRefusal
+                    return approvalRefusal(worktree: true)
                 }
             case .agent(let request) where request.action == .resume:
                 // AgentControl may close a pane and save new assignment state before its nested addPane.
@@ -168,7 +168,7 @@ final class SocketRequestRouter {
                 }
                 guard let before = target() else { return .error(AgentControlError.unknownAgent.localizedDescription) }
                 let reason = "Resume \(Self.quoted(before.agent.name)) in \(Self.quoted(before.path))."
-                guard await authorizeSocketWorktree(before.path, peer: peer, reason: reason) else { return approvalRefusal }
+                guard await authorizeSocketWorktree(before.path, peer: peer, reason: reason) else { return approvalRefusal(worktree: true) }
                 guard let current = target(), current.path == before.path, current.agent.assignmentID == before.agent.assignmentID else {
                     return .error("The target agent changed. Retry the request.")
                 }
@@ -194,7 +194,7 @@ final class SocketRequestRouter {
                         peer: peer, caller: callerWorktree, operation: .attention(host),
                         scope: "answer or dismiss Attention items on \(destination)",
                         reason: reason
-                    ) else { return approvalRefusal }
+                    ) else { return approvalRefusal() }
                     boundRemoteAttentionTarget = BoundRemoteAttentionTarget(
                         identity: resolved.identity,
                         worktreePath: resolved.row.path
@@ -221,7 +221,7 @@ final class SocketRequestRouter {
                         return .error("This request has changed or already cleared.")
                     }
                     let reason = "Answer Attention ask in \(Self.quoted(worktree.path)) with \(Self.quoted(option ?? text))."
-                    guard await authorizeSocketWorktree(worktree.path, peer: peer, reason: reason) else { return approvalRefusal }
+                    guard await authorizeSocketWorktree(worktree.path, peer: peer, reason: reason) else { return approvalRefusal(worktree: true) }
                     authorizedLocalAnswerPath = worktree.path
                     effectiveMessage = .answerAttention(
                         target: worktree.path,
@@ -253,7 +253,7 @@ final class SocketRequestRouter {
                         peer: peer, caller: nil, operation: .attention(host),
                         scope: "answer or dismiss Attention items on \(destination)",
                         reason: reason
-                    ) else { return approvalRefusal }
+                    ) else { return approvalRefusal() }
                     boundRemoteAttentionTarget = BoundRemoteAttentionTarget(
                         identity: resolved.identity,
                         worktreePath: resolved.row.path
@@ -293,8 +293,10 @@ final class SocketRequestRouter {
 
     var confirmSocketAction: (SocketApprovalPrompt) async -> SocketApprovalPrompt.Decision = { await $0.present() }
     private var awaitingSocketConfirmation = false
-    private var approvalRefusal: ResponseMessage {
-        awaitingSocketConfirmation ? .error("Another host approval is pending. Retry after it finishes.") : .error("Host approval required.")
+    /// `worktree` marks a request that needs no approval from a pane of its own target worktree.
+    private func approvalRefusal(worktree: Bool = false) -> ResponseMessage {
+        if awaitingSocketConfirmation { return .error("Another host approval is pending. Retry after it finishes.") }
+        return .error(worktree ? SocketApprovalPrompt.worktreeRefusal : SocketApprovalPrompt.refusal)
     }
 
     /// Match the kernel peer's ancestry to a live zmx shell in the requested
@@ -403,6 +405,7 @@ final class SocketRequestRouter {
         guard SocketServer.requestIsActive(), !awaitingSocketConfirmation else { return .deny }
         awaitingSocketConfirmation = true
         defer { awaitingSocketConfirmation = false }
+        SocketServer.reportHostConfirmation()
         let decision = await confirmSocketAction(prompt)
         return SocketServer.requestIsActive() ? decision : .deny
     }
@@ -502,7 +505,7 @@ final class SocketRequestRouter {
         let approved = await authorizeRemembered(peer: peer, caller: caller, operation: operation,
             scope: "create worktrees in \(destination) with this launch",
             reason: "Create worktree \(Self.quoted(creation.worktreeName))\(revision) in \(destination) and launch \(detail).")
-        return approved ? nil : approvalRefusal
+        return approved ? nil : approvalRefusal()
     }
 
     /// Mac-specific dispatch for requests the shared core does not own.
@@ -521,7 +524,12 @@ final class SocketRequestRouter {
                 }
                 targetBinding = target
             }
-            guard await authorizeSocketAction(message, peer: peer) else { return approvalRefusal }
+            guard await authorizeSocketAction(message, peer: peer) else {
+                switch message {
+                case .addPane, .sendPane: return approvalRefusal(worktree: true)
+                default: return approvalRefusal()
+                }
+            }
         }
         if case .addProject(let path) = message {
             do {

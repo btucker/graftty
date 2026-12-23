@@ -765,7 +765,7 @@ final class TerminalReadabilityInteractionTests: XCTestCase {
 
 @MainActor
 final class WorktreeSidebarInteractionTests: XCTestCase {
-    /// @spec IOS-13.40: While a mobile project is open, the application shall offer New worktree above the pinned shelf and show the worktree list without row dividers or opaque section bands.
+    /// @spec IOS-13.40: While a mobile project is open, the application shall offer Add worktree above the pinned shelf and show the worktree list without row dividers or opaque section bands.
     func testProjectListChrome() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--worktree-delete-fixture"]
@@ -774,7 +774,7 @@ final class WorktreeSidebarInteractionTests: XCTestCase {
 
         let feature = app.cells.containing(.button, identifier: "feature-wt").firstMatch
         XCTAssertTrue(feature.waitForExistence(timeout: 10), app.debugDescription)
-        let add = app.buttons["New worktree in graftty"]
+        let add = app.buttons["Add worktree to graftty"]
         XCTAssertTrue(add.exists)
         XCTAssertLessThan(add.frame.midY, app.cells.firstMatch.frame.midY)
 

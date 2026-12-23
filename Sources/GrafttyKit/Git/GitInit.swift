@@ -5,7 +5,7 @@ import Foundation
 /// Runs `git init` followed by `git commit --allow-empty -m "Initial commit"`.
 /// The empty commit gives the repo a real branch on whatever
 /// `init.defaultBranch` is configured (`main` on modern installs), so the
-/// subsequent `git worktree list --porcelain` produced by the Add Repository
+/// subsequent `git worktree list --porcelain` produced by the Add Project
 /// flow returns a named branch rather than a detached/unborn HEAD.
 ///
 /// Errors mirror `GitWorktreeAdd`: non-zero exit becomes

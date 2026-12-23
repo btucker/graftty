@@ -42,10 +42,16 @@ struct SocketResponseDecoderTests {
         #expect(result == .failure(.unparseable))
     }
 
-    @Test func onlyNewlinesAreUnparseable() {
-        // The `first(where: !isEmpty)` component filter finds nothing.
+    @Test func onlyBlankLinesAreAMissingResponse() {
+        // A blank line says the request waits for approval (ATTN-2.40).
+        // When nothing follows it, no response arrived.
         let result = SocketResponseDecoder.decode(Data("\n\n\n".utf8))
-        #expect(result == .failure(.unparseable))
+        #expect(result == .failure(.timeout))
+    }
+
+    @Test func blankLineBeforeTheResponseIsSkipped() {
+        let result = SocketResponseDecoder.decode(Data("\n{\"type\":\"ok\"}\n".utf8))
+        #expect(result == .success(.ok))
     }
 
     @Test func responseWithTrailingJunkStillDecodesFirstLine() {

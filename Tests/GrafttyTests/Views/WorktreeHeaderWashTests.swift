@@ -104,6 +104,25 @@ struct WorktreeHeaderWashTests {
         })
     }
 
+    /// Draws into 8-bit sRGB. `ImageRenderer.cgImage` picks extended range for project
+    /// initials, and that render loses the whole right-hand column.
+    private func standardRangePixels(_ wash: WorktreeHeaderWash, rightColumnTextFrames: [CGRect] = []) throws -> (Int, Int) -> Pixel {
+        let width = 900, height = 300
+        let renderer = ImageRenderer(content: Fixture(wash: wash, showsTabs: false, showsRightColumn: true,
+                                                      width: CGFloat(width), height: CGFloat(height),
+                                                      rightColumnTextFrames: rightColumnTextFrames))
+        let sRGB = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: width * 4, space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        renderer.render(rasterizationScale: 1) { _, draw in draw(context) }
+        let data = try #require(context.data)
+        let bytes = [UInt8](UnsafeRawBufferPointer(start: data, count: width * height * 4))
+        return { x, y in
+            let i = (y * width + x) * 4
+            return Pixel(r: Double(bytes[i]) / 255, g: Double(bytes[i + 1]) / 255, b: Double(bytes[i + 2]) / 255)
+        }
+    }
+
     private func png(width: Int = 32, height: Int = 32, draw: @escaping (NSRect) -> Void) throws -> Data {
         let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { rect in
             draw(rect)
@@ -257,7 +276,7 @@ struct WorktreeHeaderWashTests {
         #expect(wideCol(1000, 56).r < 0.35, "Old watermark position remained occupied after expanding column: \(wideCol(1000, 56))")
     }
 
-    @Test("@spec LAYOUT-2.244: While header or right-column text overlaps the header watermark, the application shall shade the watermark beneath that text, leaving the rest of the watermark and the surface outside it unshaded.")
+    @Test("@spec LAYOUT-2.244: While header or right-column text overlaps the header watermark, the application shall shade the watermark beneath the whole of that text to nearly the background color, whatever the opacity of the watermark, leaving the rest of the watermark and the surface outside it unshaded.")
     func headerTextShadesTheWatermarkBeneathIt() throws {
         let project = SidebarProject(id: "repo", repositoryID: "/repo", name: "Graftty", accentHex: "22cc44")
         let whitePNG = try png(width: 32, height: 32) { rect in
@@ -298,6 +317,30 @@ struct WorktreeHeaderWashTests {
         // Right-column text clear of the watermark adds no shading to the column wash.
         let cp = colPlain(700, 188), cs = colShaded(700, 188)
         #expect(abs(cp.r - cs.r) < 0.02 && abs(cp.g - cs.g) < 0.02 && abs(cp.b - cs.b) < 0.02)
+    }
+
+    /// The Agents heading is 10-point text over the watermark's lower edge. Project initials are a
+    /// translucent tile, which once let the tile's colour through the shade.
+    @Test(arguments: [true, false])
+    func columnHeadingIsShadedToTheBackground(initials: Bool) throws {
+        let project = SidebarProject(id: "repo", repositoryID: "/repo", name: "Tide Main", accentHex: "00d0e8")
+        let icon = initials ? nil : try png { rect in NSColor.white.setFill(); rect.fill() }
+        let wash = try #require(WorktreeHeaderWash(identity: .project, project: project, iconData: icon,
+            background: Self.background, isDark: true))
+        let heading = CGRect(x: 30, y: 14, width: 60, height: 12)
+        let plain = try standardRangePixels(wash)
+        let shaded = try standardRangePixels(wash, rightColumnTextFrames: [heading])
+        // The column starts at (660, 40), and the watermark covers the heading up to about x = 745.
+        var brightest = 0.0, strongest = 0.0
+        for x in stride(from: 690, to: 742, by: 2) {
+            for y in 54..<66 {
+                let p = shaded(x, y), q = plain(x, y)
+                brightest = max(brightest, p.r - 0.11, p.g - 0.12, p.b - 0.14)
+                strongest = max(strongest, q.r - 0.11, q.g - 0.12, q.b - 0.14)
+            }
+        }
+        #expect(strongest > 0.2, "The watermark should be behind the heading")
+        #expect(brightest < 0.08, "The watermark shows through behind the heading by \(brightest)")
     }
 
     @Test func oklchDominantHueRejectsBalancedOpposingHues() {

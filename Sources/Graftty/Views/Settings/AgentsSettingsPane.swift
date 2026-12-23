@@ -140,17 +140,16 @@ struct AgentsSettingsPane: View {
                         installAllAvailableProviders()
                     }
                     .disabled(pluginSetupIsBusy || isRefreshingStatuses || availableProviders.isEmpty)
-
                     Spacer()
+                }
 
-                    if let status = pluginSetupStatus ?? automaticUpdate.status {
-                        Text(status)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.trailing)
-                            .lineLimit(2)
-                            .help(status)
-                    }
+                if let status = pluginSetupStatus ?? automaticUpdate.status {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 DisclosureGroup("Manual setup commands", isExpanded: $showingManualCommands) {
@@ -428,7 +427,7 @@ struct AgentsSettingsPane: View {
             if report.succeeded {
                 recordCheckpoints(afterInstalling: [provider])
             }
-            pluginSetupStatus = report.summary
+            pluginSetupStatus = report.succeeded ? report.summary : Self.setupStatus(failures: [report.summary])
         }
     }
 
@@ -459,9 +458,13 @@ struct AgentsSettingsPane: View {
             if failures.isEmpty {
                 pluginSetupStatus = "All available plugins installed. Start new agent sessions."
             } else {
-                pluginSetupStatus = failures.joined(separator: " ")
+                pluginSetupStatus = Self.setupStatus(failures: failures)
             }
         }
+    }
+
+    static func setupStatus(failures: [String]) -> String {
+        (failures + ["Fix the problem and try again, or use the manual setup commands below."]).joined(separator: " ")
     }
 
     private func recordCheckpoints(afterInstalling installed: Set<AgentPluginProvider>) {
