@@ -37,12 +37,14 @@ struct DeleteWorktreeConfirmationTests {
             state.removeWorktree(atPath: path)
         }
         #expect(window.attachedSheet == nil, "The menu action must return before the sheet opens")
-        try await Task.sleep(for: .milliseconds(150))
+        // Other window tests can hold the main thread for longer than any fixed wait.
+        for _ in 0..<250 where window.attachedSheet == nil { try await Task.sleep(for: .milliseconds(20)) }
         let sheet = try #require(window.attachedSheet)
         #expect(state.selectedWorktreePath == selectedPath)
         #expect(deleted.isEmpty)
         window.endSheet(sheet, returnCode: confirm ? .alertSecondButtonReturn : .alertFirstButtonReturn)
         try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<250 where confirm && deleted.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         #expect(deleted == (confirm ? [targetPath] : []))
         #expect(confirm ? confirmationWindow === window : confirmationWindow == nil)
         #expect(state.selectedWorktreePath == selectedPath)
