@@ -1,5 +1,7 @@
 #if os(macOS)
+import Combine
 import Foundation
+import GrafttyKitTestSupport
 import GrafttyProtocol
 import Testing
 import os
@@ -100,6 +102,25 @@ struct CloudAgentStoreTests {
         store.tick()
         await store.settle()
         #expect(source.snapshots.count == 2)
+    }
+
+    @Test func timerReadsTheCurrentConnections() async {
+        let config = connection(), source = StubSource([.fixture("sesn_a")])
+        let store = store([config.id: source])
+        let connections = CurrentValueSubject<[CloudConnection], Never>([])
+        let ticker = ManualTicker()
+        store.start(ticker: ticker, connections: connections.eraseToAnyPublisher())
+        await ticker.fire()
+        await store.settle()
+        #expect(source.snapshots.isEmpty)
+        connections.send([config])
+        await store.settle()
+        #expect(source.snapshots.count == 1 && store.records.count == 1)
+        await ticker.fire()
+        await store.settle()
+        #expect(source.snapshots.count == 2)
+        connections.send([])
+        #expect(store.records.isEmpty)
     }
 
     @Test("@spec CLOUD-1.14: If a cloud connection cannot be read, then the Mac shall keep its rows and report the reason.")

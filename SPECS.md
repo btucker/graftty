@@ -7054,6 +7054,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CLOUD-1.19** If AWS sign-in has expired during background discovery, then the Mac shall report it without starting a browser sign-in.
 
+**CLOUD-1.20** When a cloud agent uses a repository open in Graftty, the Mac shall list it in that project.
+
+**CLOUD-1.21** If a cloud agent has no repository open in Graftty, then the Mac shall list it in a group named after its connection.
+
+**CLOUD-1.22** When two connections reach the same cloud session, the Mac shall list it once.
+
+**CLOUD-1.23** While a cloud connection is unavailable, the Mac shall keep its rows visible and mark them not connected.
+
+**CLOUD-1.24** The sidebar shall show whether a cloud agent is working, needs the user, has finished or runs next.
+
+**CLOUD-1.37** The Mac shall check cloud connections every 30 seconds while active and every 2 minutes otherwise.
+
 ## CONTEXT — CONTEXT
 
 ### CONTEXT-1.x

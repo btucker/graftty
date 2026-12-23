@@ -63,6 +63,8 @@ public final class CloudAgentStore: ObservableObject {
     /// Reads in progress, by poll generation. A replaced poll's read stays here until it ends.
     private var reads: [UUID: Task<Void, Never>] = [:]
     private var pendingSave: Task<Void, Never>?
+    private var ticker: (any PollingTickerLike)?
+    private var connectionChanges: AnyCancellable?
 
     init(file: URL, source: @escaping @Sendable (CloudConnection) -> (any CloudAgentSource)?, now: @escaping () -> Date) {
         self.source = source
@@ -81,6 +83,15 @@ public final class CloudAgentStore: ObservableObject {
     }
 
     // MARK: Reading
+
+    /// Follows the saved connections and reads them at the ticker's pace.
+    public func start(ticker: any PollingTickerLike, connections: AnyPublisher<[CloudConnection], Never>) {
+        self.ticker = ticker
+        connectionChanges = connections.removeDuplicates().sink { [weak self] connections in
+            MainActor.assumeIsolated { self?.update(connections: connections) }
+        }
+        ticker.start { [weak self] in self?.tick() }
+    }
 
     /// Starts reading new or changed connections and forgets removed ones.
     public func update(connections: [CloudConnection]) {
