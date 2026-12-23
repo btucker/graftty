@@ -63,7 +63,9 @@ struct SSHChildChannelOpenerTests {
         defer { watchdog.cancel() }
         let client = PanesStateChannelClient(parentChannel: fixture.channel, parentHandler: fixture.handler,
             childOpenTimeout: .milliseconds(25), onSnapshot: { _ in }, onClosed: { _ in })
-        await #expect(throws: PanesStateChannelClient.ClientError.self) { try await client.open() }
+        let error = await #expect(throws: PanesStateChannelClient.ClientError.self) { try await client.open() }
+        #expect(try PanesStateChannelClient.hostNeverAnswered(#require(error)))
+        #expect(error?.localizedDescription == "The connection to this host stopped responding.")
         try await fixture.channel.eventLoop.submit {}.get()
         #expect(fixture.channel.isActive)
         client.close()

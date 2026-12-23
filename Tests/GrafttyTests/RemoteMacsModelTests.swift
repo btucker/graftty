@@ -4,7 +4,7 @@ import Foundation
 import os
 import GrafttyCommandUI
 import GrafttyProtocol
-import GrafttyRemoteClient
+@testable import GrafttyRemoteClient
 import Testing
 
 @testable import Graftty
@@ -668,6 +668,97 @@ struct RemoteMacsModelTests {
         #expect(registry.activeConnectionCount == 0)
         #expect(driver.openCount == 1)
         #expect(dials == 1)
+    }
+
+    @Test("@spec REMOTE-6.24: If a connected host never answers the attempt to reopen its failed worktree feed, then the application shall close that connection and dial the host again. Other feed failures shall keep the connection.", .timeLimit(.minutes(1)), arguments: [true, false])
+    func unansweredFeedRecoveryRedialsTheHost(hostIsSilent: Bool) async throws {
+        let remote = try remoteMac()
+        let identity = RemoteMacIdentity(remote)
+        let driver = ModelRecoveryPanesDriver(rows: [])
+        driver.failOpens(with: PanesStateChannelClient.ClientError.openFailed(
+            hostIsSilent ? SSHChildChannelOpenError.timedOut : PanesStateChannelClient.ClientError.channelClosed))
+        let (closed, didClose) = AsyncStream<Void>.makeStream()
+        let (dialed, didDial) = AsyncStream<Void>.makeStream()
+        let connection = ModelRecoveryConnection(driver: driver, didClose: { didClose.yield(()) })
+        var dials = 0
+        let registry = RemoteMacConnectionRegistry { remoteMac, identity in
+            dials += 1
+            didDial.yield(())
+            return .init(id: UUID(), identity: identity, remoteMac: remoteMac, createdAt: Date(),
+                         connection: connection, paneEnvironment: .empty)
+        }
+        let saved = RemoteMacStore(storeURL: try tempStoreURL())
+        try saved.add(remote)
+        let (retry, permitRetry) = AsyncStream<Void>.makeStream()
+        let (waiting, didWait) = AsyncStream<Void>.makeStream()
+        let model = RemoteMacsModel(store: saved, connectionRegistry: registry, paneFeedRetryDelay: {
+            didWait.yield(())
+            var iterator = retry.makeAsyncIterator()
+            _ = await iterator.next()
+            try Task.checkCancellation()
+        }, reconnectSleep: { _ in })
+        defer { model.disconnect(identity: identity) }
+        await model.loadSavedRemotes()
+        _ = try await model.connect(to: remote)
+        var dialEvents = dialed.makeAsyncIterator()
+        _ = await dialEvents.next()
+
+        registry.onPaneFeedFailure(identity, "test failure")
+        var waits = waiting.makeAsyncIterator()
+        _ = await waits.next()
+        permitRetry.yield(())
+
+        if hostIsSilent {
+            // A second retry wait means recovery stayed on the dead connection.
+            let redialed = await withTaskGroup(of: Bool.self) { group in
+                group.addTask { for await _ in dialed { return true }; return false }
+                group.addTask { for await _ in waiting { return false }; return false }
+                defer { group.cancelAll() }
+                return await group.next() ?? false
+            }
+            #expect(redialed)
+            guard redialed else { return }
+            var closes = closed.makeAsyncIterator()
+            _ = await closes.next()
+            #expect(dials == 2)
+            #expect(model.paneFeedFailure(for: identity) == nil)
+        } else {
+            _ = await waits.next()
+            #expect(dials == 1)
+            #expect(model.connectionState(for: identity) == .connected)
+            #expect(model.paneFeedFailure(for: identity) != nil)
+        }
+    }
+
+    @Test("an unanswered feed renewal closes the connection unless the host answered a newer one", .timeLimit(.minutes(1)), arguments: [true, false])
+    func overlappingRenewalsStillCloseASilentConnection(newerIsAnswered: Bool) async throws {
+        let remote = try remoteMac()
+        let identity = RemoteMacIdentity(remote)
+        let driver = ModelRecoveryPanesDriver(rows: [], holdsOpens: true)
+        let registry = RemoteMacConnectionRegistry { remoteMac, identity in
+            .init(id: UUID(), identity: identity, remoteMac: remoteMac, createdAt: Date(),
+                  connection: ModelRecoveryConnection(driver: driver, didClose: {}), paneEnvironment: .empty)
+        }
+        defer { registry.disconnect(identity: identity) }
+        _ = try await registry.connect(to: remote)
+        let unanswered = PanesStateChannelClient.ClientError.openFailed(SSHChildChannelOpenError.timedOut)
+        var opens = driver.heldOpenStarts.makeAsyncIterator()
+        let older = Task { try await registry.renewPaneFeed(identity: identity) }
+        _ = await opens.next()
+        let newer = Task { try await registry.renewPaneFeed(identity: identity) }
+        _ = await opens.next()
+
+        if newerIsAnswered {
+            driver.settleHeldOpen(1, error: nil)
+            try await newer.value
+        }
+        driver.settleHeldOpen(0, error: unanswered)
+        await #expect(throws: PanesStateChannelClient.ClientError.self) { try await older.value }
+        #expect(registry.activeConnectionCount == (newerIsAnswered ? 1 : 0))
+        if !newerIsAnswered {
+            driver.settleHeldOpen(1, error: unanswered)
+            _ = await newer.result
+        }
     }
 
     @Test("@spec REMOTE-14.7: When remote project metadata arrives during refresh, the application shall derive project contents and removal authority from the same per-owner snapshot.")
@@ -2733,12 +2824,37 @@ private final class ModelRecoveryPanesDriver: PanesStateSubscriptionDriver, Side
     private let lock = NSLock()
     private var snapshot: PanesStateChannelClient.OnSnapshot = { _ in }
     private var opens = 0
+    private var openError: (any Error)?
+    private let holdsOpens: Bool
+    private var heldOpens: [CheckedContinuation<(any Error)?, Never>] = []
+    let heldOpenStarts: AsyncStream<Void>
+    private let didHoldOpen: AsyncStream<Void>.Continuation
     var openCount: Int { lock.withLock { opens } }
-    init(rows: [WorktreePanes]) { self.rows = rows }
+    /// With `holdsOpens`, each open waits for `settleHeldOpen`.
+    init(rows: [WorktreePanes], holdsOpens: Bool = false) {
+        self.rows = rows
+        self.holdsOpens = holdsOpens
+        (heldOpenStarts, didHoldOpen) = AsyncStream.makeStream()
+    }
+    func settleHeldOpen(_ index: Int, error: (any Error)?) {
+        lock.withLock { heldOpens[index] }.resume(returning: error)
+    }
+    func failOpens(with error: any Error) { lock.withLock { openError = error } }
     func setCallbacks(onSnapshot: @escaping PanesStateChannelClient.OnSnapshot, onClosed: @escaping PanesStateChannelClient.OnClosed) {
         lock.withLock { snapshot = onSnapshot }
     }
-    func open() async throws { lock.withLock { opens += 1 }; await lock.withLock { snapshot }(rows) }
+    func open() async throws {
+        let error = lock.withLock { opens += 1; return openError }
+        if let error { throw error }
+        if holdsOpens {
+            let heldError = await withCheckedContinuation { continuation in
+                lock.withLock { heldOpens.append(continuation) }
+                didHoldOpen.yield(())
+            }
+            if let heldError { throw heldError }
+        }
+        await lock.withLock { snapshot }(rows)
+    }
     func close() {}
 }
 
