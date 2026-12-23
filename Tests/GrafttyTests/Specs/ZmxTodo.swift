@@ -59,7 +59,7 @@ struct ZmxTodo {
     func zmx_7_1() async throws { }
 
     @Test("""
-@spec ZMX-7.3: When `close_surface_cb` fires for a pane, the application shall always route to the close-pane path (remove from the split tree, free the surface) regardless of the zmx session's liveness. The mid-flight "rebuild surface in place" recovery explored in an earlier design was withdrawn because the available signals (session-missing + no Graftty-initiated close) cannot distinguish a clean user `exit` from an external daemon kill, and the rebuild path regressed `TERM-5.3`. Recovery from daemon loss while Graftty is running is deferred until a zmx-side signal disambiguates the two cases.
+@spec ZMX-7.3: When `close_surface_cb` fires for a pane whose process has exited, the application shall always route to the close-pane path (remove from the split tree, free the surface) regardless of the zmx session's liveness. If the process is still running, a Ghostty close key raised the callback, and `TERM-5.21` applies. The mid-flight "rebuild surface in place" recovery explored in an earlier design was withdrawn because the available signals (session-missing + no Graftty-initiated close) cannot distinguish a clean user `exit` from an external daemon kill, and the rebuild path regressed `TERM-5.3`. Recovery from daemon loss while Graftty is running is deferred until a zmx-side signal disambiguates the two cases.
 """, .disabled("not yet implemented"))
     func zmx_7_3() async throws { }
 

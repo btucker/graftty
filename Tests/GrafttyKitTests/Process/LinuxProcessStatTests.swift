@@ -11,6 +11,8 @@ struct LinuxProcessStatTests {
         #expect(value.pid == 42)
         #expect(value.parentPID == 41)
         #expect(value.terminalDevice == 34817)
+        #expect(value.processGroup == 42)
+        #expect(value.foregroundGroup == 0)
         #expect(value.startTicks == 123456)
     }
 

@@ -21,7 +21,12 @@ struct LinuxRunnerPackagingTests {
 
     @Test("@spec DIST-4.25: When a container runner checks for updates, it shall install only a newer checksum-verified stable Linux bundle while idle and roll back if the replacement fails readiness checks.")
     func containerUpdates() throws {
-        try run("python3", "scripts/linux/runner/test-supervisor.py")
+        try run("python3", "scripts/linux/runner/test-supervisor.py", "SupervisorTests")
+    }
+
+    @Test("@spec DIST-4.26: When an idle container runner checks for updates manually or on its automatic schedule, it shall update an existing native Claude Code installation on its configured channel even when Graftty is current, respect update opt-outs, and leave custom installations alone.")
+    func containerClaudeUpdates() throws {
+        try run("python3", "scripts/linux/runner/test-supervisor.py", "ClaudeUpdateTests")
     }
 
     private func run(_ executable: String, _ script: String, _ arguments: String...) throws {

@@ -77,7 +77,7 @@ struct RemotePaneMutationQueueTests {
             .splitCreated(sessionName: "new")
         } receive: { _ in }
         queue.enqueue(.close, for: work, target: "pane", sessions: ["pane"]) { request in
-            #expect(request == .close(target: "new"))
+            #expect(request == .close(target: "new", confirmIfRunning: true))
             return .ok
         } receive: { if case .closed = $0 { closeAcknowledged = true } }
         await waitUntil { closeAcknowledged }
@@ -101,7 +101,7 @@ struct RemotePaneMutationQueueTests {
         } receive: { _ in }
         queue.invalidateFocus()
         queue.enqueue(.close, for: work, target: "pane", sessions: ["pane"]) { request in
-            #expect(request == .close(target: "pane"))
+            #expect(request == .close(target: "pane", confirmIfRunning: true))
             return .ok
         } receive: { event in
             if case .closed(_, let projected) = event { remaining = projected }

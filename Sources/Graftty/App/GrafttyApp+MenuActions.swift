@@ -69,12 +69,7 @@ extension GrafttyApp {
            PaneCommands.dismissCompletedTab(appState: $appState, terminalManager: terminalManager, targetID: id) { return }
         if routeFocusedHostManagedPaneCommand(.close) { return }
         guard let id = focusedPaneSlotID else { return }
-        PaneCommands.closePane(
-            appState: $appState,
-            terminalManager: terminalManager,
-            targetID: id,
-            userInitiated: true
-        )
+        PaneCommands.requestClose(appState: $appState, terminalManager: terminalManager, targetID: id)
     }
 
     private var focusedPresentationIsCompleted: Bool {

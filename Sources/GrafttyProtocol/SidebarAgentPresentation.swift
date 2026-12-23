@@ -28,10 +28,11 @@ public extension WorktreePanes {
     }
 
     func workspaceSessionTitle(_ session: String) -> String {
-        let agent = agents?.first { $0.presentationSessionName == session }
-        return SidebarAgentTitle.display(
-            terminalTitle: layout?.leaves.first { $0.sessionName == session }?.title ?? "",
-            agentName: agent?.name ?? "Terminal", tabProvider: agent?.provider)
+        let title = layout?.leaves.first { $0.sessionName == session }?.title ?? ""
+        guard let agent = agents?.first(where: { $0.presentationSessionName == session }) else {
+            return TerminalTabTitle.label(title: title, worktreePath: path)
+        }
+        return SidebarAgentTitle.display(terminalTitle: title, agentName: agent.name, tabProvider: agent.provider)
     }
 
     /// The primary active agent's ID, used to anchor worktree-level milestones and live diffs.

@@ -308,8 +308,7 @@ struct MainWindow: View {
                             }
                         },
                         onCloseTerminal: { slot in
-                            PaneCommands.closePane(appState: $appState, terminalManager: terminalManager,
-                                targetID: slot, userInitiated: true)
+                            PaneCommands.requestClose(appState: $appState, terminalManager: terminalManager, targetID: slot)
                         },
                         agentLiveness: claudeSessionRegistry,
                         onActivateTerminal: { terminalID in
@@ -373,6 +372,11 @@ struct MainWindow: View {
         .focusedSceneValue(\.addWorktreeAction, addWorktreeAction)
         .focusedSceneValue(\.addRepositoryAction, addRepository)
         .focusedSceneValue(\.worktreeNavAction, worktreeNavAction)
+        .focusedSceneValue(\.sidebarToggle, WorkspacePartToggle(isShown: columnVisibility != .detailOnly) {
+            withAnimation { columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
+        })
+        .focusedSceneValue(\.agentsColumnToggle, selectedWorktree != nil || selectedRemoteWorktreeSnapshot != nil
+            ? .agentsColumn($agentsColumn, preferred: $showsWorktreeContext) : nil)
         .onChange(of: selectedVoicePaneID) { _, _ in
             voiceDictation.cancel()
         }

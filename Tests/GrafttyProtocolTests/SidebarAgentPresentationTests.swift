@@ -32,7 +32,7 @@ struct SidebarAgentPresentationTests {
         #expect(row("Tests passing").workspaceSessionTitle("codex") == "Tests passing")
         #expect(row(" \n").workspaceSessionTitle("codex") == "Codex")
         #expect(row(nil).workspaceSessionTitle("codex") == "Codex")
-        #expect(row(nil).workspaceSessionTitle("missing") == "Terminal")
+        #expect(row(nil).workspaceSessionTitle("missing") == "repo")
     }
 
 }

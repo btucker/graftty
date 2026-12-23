@@ -39,8 +39,8 @@ public final class PaneControlClient: Sendable {
         try await rpc.send(.split(target: target, direction: direction))
     }
 
-    public func close(target: String) async throws -> PaneControlResponse {
-        try await rpc.send(.close(target: target))
+    public func close(target: String, confirmIfRunning: Bool = false) async throws -> PaneControlResponse {
+        try await rpc.send(.close(target: target, confirmIfRunning: confirmIfRunning))
     }
 
     public func swap(source: String, target: String) async throws -> PaneControlResponse {

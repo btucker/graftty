@@ -69,7 +69,7 @@ struct MobileGhosttyCommandButtons: View {
     var body: some View {
         Group {
             if let context {
-                ForEach(Self.renderableCommands(for: context), id: \.id) { command in
+                ForEach(Self.listedCommands(for: context), id: \.id) { command in
                     Button(command.label) {
                         context.perform(command.semantic)
                     }
@@ -77,6 +77,18 @@ struct MobileGhosttyCommandButtons: View {
                 }
             }
         }
+    }
+
+    /// One entry per name. A second chord for Next Pane still works through
+    /// `MobileUnlistedCommandShortcuts`.
+    static func listedCommands(for context: MobileGhosttyCommandContext) -> [MobileGhosttyCommandDescriptor] {
+        var labels: Set<String> = []
+        return renderableCommands(for: context).filter { labels.insert($0.label).inserted }
+    }
+
+    static func unlistedCommands(for context: MobileGhosttyCommandContext) -> [MobileGhosttyCommandDescriptor] {
+        let listed = Set(listedCommands(for: context).map(\.id))
+        return renderableCommands(for: context).filter { !listed.contains($0.id) }
     }
 
     static func renderableCommands(
@@ -195,6 +207,20 @@ struct MobileGhosttyCommandButtons: View {
             modifierFlags: UIKeyModifierFlags(chord.modifiers).normalizedAppCommandModifiers
         )
         return GrafttyNavigationShortcuts.SourcedCandidate(source: source, value: candidate)
+    }
+}
+
+/// Keeps the chords that `listedCommands` leaves out of the menu.
+struct MobileUnlistedCommandShortcuts: View {
+    let context: MobileGhosttyCommandContext?
+
+    var body: some View {
+        if let context {
+            ForEach(MobileGhosttyCommandButtons.unlistedCommands(for: context), id: \.id) { command in
+                Button(command.label) { context.perform(command.semantic) }.keyboardShortcut(command.shortcut)
+            }
+            .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+        }
     }
 }
 
