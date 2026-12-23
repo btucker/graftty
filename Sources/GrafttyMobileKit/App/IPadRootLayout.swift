@@ -28,6 +28,13 @@ public struct IPadRootLayout: View {
     @State private var presentationHostID: UUID?
     @State private var paneEnvironment: PaneEnvironment = .empty
     @State private var mobilePaneCommandError: String?
+    /// A pane the host kept open because something is running in it.
+    @State private var closeConfirmation: CloseConfirmation?
+    private struct CloseConfirmation {
+        let session: String
+        let worktreePath: String
+        let message: String
+    }
     @State private var paneMutations = RemotePaneMutationQueue<UUID>(replyTimeout: nil)
     @State private var pendingAgentSelection: (key: RemotePaneMutationQueue<UUID>.Key, session: String)?
     @State private var paneEnvironmentHostID: UUID?
@@ -166,6 +173,7 @@ public struct IPadRootLayout: View {
             }
         ), when: !hostStore.hosts.isEmpty && appState.columnVisibility == .all)
         .focusedSceneValue(\.mobileGhosttyCommandContext, ghosttyCommandContext)
+        .background { MobileUnlistedCommandShortcuts(context: ghosttyCommandContext) }
         .task(id: HostPresentationRefreshKey(
             hostID: selectedHost?.id,
             isReady: LiveSessionReadiness.isActive(
@@ -197,6 +205,15 @@ public struct IPadRootLayout: View {
         .alert("Could not create terminal", isPresented: Binding(
             get: { mobilePaneCommandError != nil }, set: { if !$0 { mobilePaneCommandError = nil } }
         )) { Button("OK") { mobilePaneCommandError = nil } } message: { Text(mobilePaneCommandError ?? "") }
+        .alert("Close this pane?", isPresented: Binding(
+            get: { closeConfirmation != nil }, set: { if !$0 { closeConfirmation = nil } }
+        ), presenting: closeConfirmation) { confirmation in
+            Button("Close Pane", role: .destructive) {
+                guard confirmation.worktreePath == appState.selectedWorktreePath else { return }
+                queuePaneMutation(.closeConfirmed, target: confirmation.session, followingFocus: false)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text($0.message) }
         .onDisappear {
             paneMutations.reset()
             let previous = detachPaneEnvironment()
@@ -207,6 +224,7 @@ public struct IPadRootLayout: View {
         }
         .onChange(of: appState.selectedHostId) { previous, current in
             appState.worktreeHistory = .init()
+            closeConfirmation = nil
             if let previous { paneMutations.reset(for: previous) }
             if pendingAgentSelection?.key.hostID != current { pendingAgentSelection = nil }
         }
@@ -603,7 +621,8 @@ public struct IPadRootLayout: View {
             do {
                 switch request {
                 case let .split(target, direction): return try await client.split(target: target, direction: direction)
-                case .close(let target): return try await client.close(target: target)
+                case let .close(target, confirmIfRunning):
+                    return try await client.close(target: target, confirmIfRunning: confirmIfRunning)
                 default: preconditionFailure("The pane mutation queue sends only split and close requests.")
                 }
             } catch {
@@ -628,6 +647,8 @@ public struct IPadRootLayout: View {
                 if awaitsCloseReplacement, appState.focusedPaneId == nil {
                     Self.applyWorkspaceSelection(session, hostID: key.hostID, worktree: row, appState: appState)
                 }
+            case .confirmClose(let session, let message):
+                closeConfirmation = CloseConfirmation(session: session, worktreePath: key.worktreePath, message: message)
             case .error, .timedOut:
                 break
             }

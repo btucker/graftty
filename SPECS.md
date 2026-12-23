@@ -606,6 +606,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.353** Where the application offers to add a project or a worktree on Mac or mobile, it shall call the actions Add Project and Add Worktree.
 
+**LAYOUT-2.360** When a terminal-drawer tab's title is a directory path, the application shall name the tab by that directory relative to its worktree, by the worktree folder at the worktree root, or by the last folder outside the worktree, and shall keep command titles unchanged.
+
+**LAYOUT-2.361** When a worktree with nothing on stage gets its first shell, the application shall open the terminal drawer to show it, give the drawer the whole page, and shall keep the drawer hidden if the user hides it afterward.
+
+**LAYOUT-2.362** When a terminal-drawer tab becomes active, the application shall scroll the tab row so that tab is fully visible.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Project", the application shall present a standard macOS open panel for selecting a directory.
@@ -788,6 +794,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-5.20** When zmx confirms signal termination of a shell, the Mac shall retain output and offer Close and Restart without replaying startup input.
 
+**TERM-5.21** When the user closes a pane that is running a process or an agent, the application shall name what is running and close the pane only after the user confirms; if the shell is idle or exits by itself, then the application shall close the pane without asking.
+
+**TERM-5.22** When the application checks whether a pane is running something, it shall read the terminal's foreground process from the kernel, treating a shell at its prompt or an exited shell as idle.
+
 ### TERM-6.x — Stopping a Worktree
 
 **TERM-6.1** When the user triggers "Stop" on a running worktree, if any terminal surface has a running process, then the application shall display a confirmation dialog before proceeding.
@@ -841,6 +851,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TERM-8.14** When a terminal selection starts mid-line, the application shall include the starting column when checking whether the next word fits on the first row, while preserving paragraph, item, and code boundaries.
 
 **TERM-8.15** When a terminal clipboard write requires confirmation, the application shall discard it before changing the pasteboard.
+
+**TERM-8.16** When Ghostty keybinds load or change after the menu bar was built, the application shall refresh the menus so each command shows its shortcut and the shortcut works without first opening the menu.
+
+**TERM-8.17** The Mac menu bar shall list Next Pane and Previous Pane once each, and the application shall still perform the other Ghostty shortcuts for moving between panes and tabs whether a terminal or other content has keyboard focus.
+
+**TERM-8.18** The View menu shall offer to show or hide the sidebar, the terminal drawer, and the agents column, name each item by what it will do, and disable an item while the window has nothing for it to show.
 
 ### TERM-9.x
 
@@ -1532,15 +1548,19 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-2.29** When the control socket starts, the application shall require a private user-owned parent directory, publish the socket with mode 0600, and accept only peers with its effective user ID.
 
-**ATTN-2.30** While no matching remote approval is active, when a local socket client changes a host MCP connection, opens a remote file for copying, enrolls a runner, creates a remote worktree, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.
+**ATTN-2.30** While no matching remembered approval is active, when a local socket client changes a host MCP connection, opens a remote file for copying, enrolls a runner, creates a remote worktree, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.
 
-**ATTN-2.31** While a remembered file approval is active, the Mac shall reuse it across paths only for the same verified source worktree, paired host identity and transfer direction.
+**ATTN-2.31** While a remembered file approval is active, the Mac shall reuse it across paths and both transfer directions only for the same verified source worktree and paired host identity.
 
 **ATTN-2.32** When a verified worktree repeats an approved remote launch during the session, the Mac shall require fresh approval if the connection, project selector or Git origin, launch mode, command, requested runtime or prompt changes.
 
 **ATTN-2.33** When a user declines a remote request, forgets approvals, turns off remembering by default or quits the Mac app, the application shall require fresh approval for the affected operation.
 
 **ATTN-2.34** When a verified remote request needs approval and a window can present the sheet, the Mac shall offer to remember that operation until quit and honor the authenticated choice independently of the default setting.
+
+**ATTN-2.35** While a remembered launch approval is active, the Mac shall let the same verified source worktree launch agents in the same local project with any prompt, and shall still require confirmation for other projects, shell commands and pane input.
+
+**ATTN-2.36** While the user has not chosen whether to remember approvals by default, the Mac shall preselect remembering until quit, and it shall keep an explicit choice across restarts.
 
 **ATTN-2.40** When a control-socket request starts waiting for host-user confirmation, the application shall send a blank line ahead of the response, which every CLI release skips when it decodes the response.
 
@@ -1637,6 +1657,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERSIST-3.7** If `state.json` exists but fails to decode at launch (corruption from a crashed mid-write, hand-edit typo, or schema mismatch across app versions), then the application shall move the file aside to a timestamped backup at `state.json.corrupt.<milliseconds-since-epoch>` and proceed with a fresh `AppState`. The corrupt file shall remain on disk so the user can recover the prior data manually; the application shall not silently overwrite it on the next save.
 
 **PERSIST-3.8** When Graftty quits and reopens with running worktrees, the application shall restore each pane's last title or PWD label and preserve title-over-PWD precedence as fresh metadata arrives.
+
+**PERSIST-3.9** When the application saves its state, it shall include each pane's current title and directory, so a crash or forced quit does not lose terminal tab names.
 
 ### PERSIST-4.x — Non-Persisted State
 
@@ -2130,7 +2152,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ZMX-7.2** If `zmx list` fails for any reason at the cold-start query site (per `ZMX-7.1`), the application shall treat the result as "session not missing" and take no recovery action — preferring a missed recovery over a spurious rehydration clear.
 
-**ZMX-7.3** When `close_surface_cb` fires for a pane, the application shall always route to the close-pane path (remove from the split tree, free the surface) regardless of the zmx session's liveness. The mid-flight "rebuild surface in place" recovery explored in an earlier design was withdrawn because the available signals (session-missing + no Graftty-initiated close) cannot distinguish a clean user `exit` from an external daemon kill, and the rebuild path regressed `TERM-5.3`. Recovery from daemon loss while Graftty is running is deferred until a zmx-side signal disambiguates the two cases.
+**ZMX-7.3** When `close_surface_cb` fires for a pane whose process has exited, the application shall always route to the close-pane path (remove from the split tree, free the surface) regardless of the zmx session's liveness. If the process is still running, a Ghostty close key raised the callback, and `TERM-5.21` applies. The mid-flight "rebuild surface in place" recovery explored in an earlier design was withdrawn because the available signals (session-missing + no Graftty-initiated close) cannot distinguish a clean user `exit` from an external daemon kill, and the rebuild path regressed `TERM-5.3`. Recovery from daemon loss while Graftty is running is deferred until a zmx-side signal disambiguates the two cases.
 
 **ZMX-7.4** At application launch, before any terminal surface is spawned, the application shall `unsetenv(...)` inherited process environment variables whose values would hijack downstream spawns into the parent shell's scope. The list shall include at minimum: `ZMX_SESSION`, `GIT_DIR`, and `GIT_WORK_TREE`.
 
@@ -2277,6 +2299,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **DIST-4.24** When a Linux installer unpacks a release, it shall reject absolute or parent paths, hardlinks, special files, setuid and setgid modes, and symlinks that resolve outside the unpack directory before running archive code.
 
 **DIST-4.25** When a container runner checks for updates, it shall install only a newer checksum-verified stable Linux bundle while idle and roll back if the replacement fails readiness checks.
+
+**DIST-4.26** When an idle container runner checks for updates manually or on its automatic schedule, it shall update an existing native Claude Code installation on its configured channel even when Graftty is current, respect update opt-outs, and leave custom installations alone.
 
 ## WEB — Web Access
 
@@ -3682,6 +3706,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-9.10** Fixed Graftty pane and worktree chords shall be provenance-independent, host tab-action chords shall be additional when noncolliding, and both SwiftUI and responder projections shall use the same normalized input-and-modifier collision winners with precedence fixed worktree over fixed pane over host.
 
+**IPAD-9.11** The iPad command list shall name each command once, and iPad shall still perform every additional shortcut the paired Mac assigns to a listed command.
+
 ## WATCH — Apple Watch companion
 
 ### WATCH-1.x — Watch inbox and replies
@@ -5061,6 +5087,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-24.23** If a close removes the focused pane before a split-created replacement appears in the feed, then the application shall offer that replacement when the snapshot confirms it.
 
 **REMOTE-24.24** If a terminal open finishes after its viewer is released, then the application shall close the socket without retaining the viewer or creating a surface.
+
+**REMOTE-24.25** When a viewer closes a remote pane, it shall ask the host to refuse if the pane is running something, and shall close the pane after the user confirms; hosts and viewers without this support shall close as before.
+
+**REMOTE-24.26** When a viewer asks a headless host to close a pane only if it is idle, the host shall name the running process or agent and keep the pane, and shall close it when the viewer repeats the request without that condition.
 
 ### REMOTE-25.x — Dev Container environments
 

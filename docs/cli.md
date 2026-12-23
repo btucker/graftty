@@ -93,13 +93,15 @@ existing defaults. See [model selection and delegation preferences](agents.md#mo
 
 Agent-authored messages carry an exact canonical `agent` address and a provider-scoped `fallback-agent` address. Reply to the exact address while `graftty team list --json` reports that session as reachable; otherwise send to the fallback address (for example, `/path/to/worktree#codex`) so the reply waits durably for that provider's next agent. Native provider sender labels are display-only and may be truncated.
 
-## Remember remote approvals on Mac
+## Remember approvals on Mac
 
-When a verified Graftty pane requests a file copy or remote worktree launch, select **Remember until Graftty quits** in the approval dialog before using Touch ID. Leave it unchecked to approve once. You can also use the system dialog to authenticate with your password.
+When a verified Graftty pane requests a file copy, a remote worktree launch or an agent launch in another local project, the approval dialog offers **Remember until Graftty quits**. It is selected by default. Clear it before using Touch ID to approve once. You can also use the system dialog to authenticate with your password.
 
-To preselect the checkbox, turn on **Settings → Devices → Remote commands → Remember remote approvals by default**. Changing the checkbox in a prompt affects only that request. If no Graftty window can show the approval sheet, the standard macOS prompt approves only the current request.
+To leave the checkbox clear by default, turn off **Settings → Devices → Approvals → Remember approvals by default**. Changing the checkbox in a prompt affects only that request. If no Graftty window can show the approval sheet, the standard macOS prompt approves only the current request.
 
-Each approval applies to all panes and agents in the verified local worktree for one host. Approving a read lets them read other files on that host. Writes need separate approval and can replace existing files. Copying between hosts needs a read on the source and a write on the destination.
+Each approval applies to all panes and agents in the verified local worktree. A file approval covers one host in both directions. It lets them read any file on that host and write or replace files there. Copying between hosts needs an approval for each host.
+
+An agent launch approval covers one local project. It lets the worktree launch agents there with any prompt, model or role. Running a shell command, sending pane input or resuming an agent in another project still asks every time.
 
 Remote worktree launches can use a new worktree name with the same Git origin or explicit project selector, launch mode, command, requested agent runtime, prompt and base. The destination resolves project names and its default agent at launch time. To pin those choices, use an absolute project path and specify the agent. Changing an existing branch selection or reconnecting the destination requires fresh approval. Commands outside a verified Graftty pane still ask every time.
 

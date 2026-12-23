@@ -133,7 +133,7 @@ invalidates it. A different destination needs its own approval.
 Require a grant covering the project and destination. Pairing or finding
 the same repository on both computers is insufficient. Check current file access and execution permissions
 before each transfer and start. A missing grant keeps that work local.
-Existing [remote approvals](../../cli.md#remember-remote-approvals-on-mac)
+Existing [remote approvals](../../cli.md#remember-approvals-on-mac)
 for copying files or launching worktrees keep their original scope.
 
 ## What has to happen underneath

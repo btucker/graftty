@@ -1,5 +1,16 @@
 import Foundation
 
+public extension WorkspaceLayout {
+    /// LAYOUT-2.361: with nothing on stage, a worktree's first shell would
+    /// otherwise sit in a hidden drawer behind an empty page.
+    mutating func showDrawerForLoneShell() {
+        if groups.isEmpty, !terminals.isEmpty { drawerVisible = true }
+    }
+
+    /// The open drawer has a shell to show and nothing is on stage above it.
+    var drawerFillsStage: Bool { root == nil && drawerVisible && selectedTerminal != nil }
+}
+
 public extension WorkspaceLayout where Session == String {
     static func initial(for worktree: WorktreePanes) -> Self {
         guard let agents = worktree.agents else {
@@ -37,6 +48,7 @@ public extension WorkspaceLayout where Session == String {
     /// Applies a host snapshot's pane and agent inventory.
     mutating func reconcile(with worktree: WorktreePanes, preservingSelection: Bool) {
         let agents = worktree.agents ?? []
+        let hadTerminals = !terminals.isEmpty
         reconcile(live: worktree.layout?.leaves.map(\.sessionName) ?? [],
             agents: Set(agents.compactMap(\.sessionName)),
             retained: Set(agents.compactMap(\.presentationSessionName)),
@@ -44,6 +56,7 @@ public extension WorkspaceLayout where Session == String {
             launched: Set(agents.filter { $0.launched == true }.compactMap(\.sessionName)),
             failed: Self.failedLaunches(agents),
             preservingSelection: preservingSelection)
+        if !hadTerminals { showDrawerForLoneShell() }
     }
 
     func visiblePaneLayout(in inventory: PaneLayoutNode?, retainedAgents: [AgentSessionInfo] = []) -> PaneLayoutNode? {

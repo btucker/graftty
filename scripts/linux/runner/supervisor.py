@@ -47,6 +47,42 @@ def ready(before, after):
             and (not before.get("tailcat") or after.get("tailcat") is True))
 
 
+def claude_updates_disabled(home, manual):
+    # An explicit "claude update" bypasses Claude's background updater opt-out.
+    flags = ["DISABLE_UPDATES"]
+    if not manual:
+        flags.extend(["DISABLE_AUTOUPDATER", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"])
+
+    def disabled(env):
+        return any(str(env.get(key, "")).lower() in ("1", "true", "yes", "on") for key in flags)
+
+    if disabled(os.environ):
+        return True
+    settings = home / (os.environ.get("CLAUDE_CONFIG_DIR") or ".claude") / "settings.json"
+    if not settings.is_file():
+        return False
+    config = json.loads(settings.read_text())
+    if not isinstance(config, dict) or not isinstance(config.get("env", {}), dict):
+        raise ValueError("Invalid Claude settings or environment")
+    return disabled(config.get("env", {}))
+
+
+def update_claude(manual):
+    home = Path.home()
+    launcher = home / ".local/bin/claude"
+    versions = home / ".local/share/claude/versions"
+    # Only the native installer owns this link. Never search project PATH or
+    # run a profile wrapper, install a missing tool, or replace a custom CLI.
+    if not launcher.is_symlink():
+        return False
+    before = launcher.resolve()
+    if before.parent != versions.resolve() or claude_updates_disabled(home, manual):
+        return False
+    for argument, timeout in (("update", 300), ("--version", 15)):
+        subprocess.run([launcher, argument], cwd=home, stdin=subprocess.DEVNULL, check=True, timeout=timeout)
+    return launcher.resolve() != before
+
+
 class Runner:
     def __init__(self, current, settings, args):
         self.current = current
@@ -146,24 +182,45 @@ class Runner:
         return now >= self.retry and (self.manual.exists() or (self.automatic.exists() and now >= self.next_check))
 
     def check(self, manual):
+        def cancelled():
+            if self.stopping or (not manual and not self.automatic.exists()):
+                self.phase("idle")
+                return True
+            return False
+
         self.retry = time.monotonic() + 30
-        if self.status().get("paneCount") != 0:
+        status = self.status()
+        if cancelled():
+            return
+        if status.get("paneCount") != 0:
             self.phase("waiting")
             return
         self.retry = 0
         self.phase("checking")
+        # Claude lives on the home volume and has its own release channel.
+        # Check it independently of GitHub availability and bundle upgrades.
+        try:
+            result = "updated" if update_claude(manual) else "current"
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            print(f"Claude update failed: {error}", file=sys.stderr, flush=True)
+            result = "failed"
+        if cancelled():
+            return
         candidate = self.stage()
-        if not manual and not self.automatic.exists():
-            self.phase("idle")
+        if cancelled():
             return
         if candidate:
             before = self.status()
+            if cancelled():
+                return
             if before.get("paneCount") != 0:
                 self.retry = time.monotonic() + 30
                 self.phase("waiting")
                 return
             self.replace(candidate, before)
-        self.phase("updated" if candidate else "current")
+        if candidate and result != "failed":
+            result = "updated"
+        self.phase(result)
         if manual:
             self.manual.unlink(missing_ok=True)
         self.next_check = time.monotonic() + 3600

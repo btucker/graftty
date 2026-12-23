@@ -241,6 +241,13 @@ final class TerminalManager: ObservableObject {
     private var obsoleteShellPIDs: [PaneSlotID: Int32] = [:]
     private var portScanSessionQuery: (id: UUID, launcher: ZmxLauncher, task: Task<[String: Int32]?, Never>)?
     private var portScanPaneGenerations: [PaneSlotID: UUID] = [:]
+    lazy var paneForegroundProcess: @MainActor (PaneSlotID) -> PaneForegroundProcess = { [weak self] in
+        guard let pid = self?.lookupShellPID(for: $0) else { return .unknown }
+        return .read(rootPID: pid)
+    }
+    /// Asks the user before a close ends running work. Tests replace it.
+    var confirmPaneClose: @MainActor (PaneRunningWork) async -> Bool = PaneCloseConfirmation.ask
+
     var shellPIDLogReader: @Sendable (URL, String) -> pid_t? = {
         ZmxPIDLookup.shellPID(logFile: $0, sessionName: $1)
     }
@@ -1366,6 +1373,15 @@ final class TerminalManager: ObservableObject {
         }
     }
 
+    /// What a pane is running that closing it would end, or nil when idle.
+    func runningWork(in terminalID: PaneSlotID) -> PaneRunningWork? {
+        switch paneForegroundProcess(terminalID) {
+        case .idle: nil
+        case .running(let name): PaneRunningWork(name: name)
+        case .unknown: needsConfirmQuit(terminalIDs: [terminalID]) ? PaneRunningWork(name: nil) : nil
+        }
+    }
+
     /// Whether any of the given terminals has a process that requires confirmation before quit.
     func needsConfirmQuit(terminalIDs: [PaneSlotID]) -> Bool {
         terminalIDs.contains { surfaces[$0]?.needsConfirmQuit == true }
@@ -1448,10 +1464,17 @@ final class TerminalManager: ObservableObject {
         attachmentFailures[handle.terminalID] = message
     }
 
-    func receiveSurfaceClosed(_ box: SurfaceUserdataBox) {
+    /// libghostty reports a shell exit and its own `close_surface` key through the
+    /// same callback. Only the key leaves the process running, so only it may ask.
+    func receiveCloseCallback(_ box: SurfaceUserdataBox) {
+        guard let handle = surfaces[box.terminalID], handle.ownsUserdata(box) else { return }
+        receiveSurfaceClosed(box, processExited: ghostty_surface_process_exited(handle.surface))
+    }
+
+    func receiveSurfaceClosed(_ box: SurfaceUserdataBox, processExited: Bool = true) {
         // A delayed close from the old attachment must not remove its retry.
         guard surfaces[box.terminalID]?.ownsUserdata(box) == true else { return }
-        dispatchPaneCommand(.surfaceClosed, for: box.terminalID)
+        dispatchPaneCommand(processExited ? .surfaceClosed : .close, for: box.terminalID)
     }
 
     @discardableResult

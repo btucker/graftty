@@ -23,7 +23,9 @@ public extension HeadlessHostRuntime {
             switch request {
             case .split(let target, let direction):
                 return .splitCreated(sessionName: try await splitPane(target: target, direction: direction))
-            case .close(let target): try await closePane(target: target)
+            case let .close(target, confirmIfRunning):
+                if confirmIfRunning, let work = try await runningWork(in: target) { return work.refusal }
+                try await closePane(target: target)
             case .equalize(let target):
                 let (path, _) = try resolve(target)
                 guard !busyPaths.contains(path) else { throw HostRuntimeError.busy("worktree operation in progress") }

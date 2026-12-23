@@ -54,6 +54,8 @@ struct GhosttyCommandRegistryTests {
         ])
         #expect(GhosttyCommandRegistry.macPaneFocusActions.map(\.action) == [
             .gotoSplitLeft, .gotoSplitRight, .gotoSplitUp, .gotoSplitDown,
+        ])
+        #expect(GhosttyCommandRegistry.macUnlistedPaneActions.map(\.action) == [
             .gotoSplitPrevious, .gotoSplitNext, .nextTab, .previousTab,
         ])
         #expect(GhosttyCommandRegistry.macPaneLayoutActions.map(\.action) == [

@@ -50,8 +50,8 @@ final class RemoteMacConnectionRegistry {
             switch request {
             case let .split(target, direction):
                 return try await client.split(target: target, direction: direction)
-            case .close(let target):
-                return try await client.close(target: target)
+            case let .close(target, confirmIfRunning):
+                return try await client.close(target: target, confirmIfRunning: confirmIfRunning)
             case let .swap(source, target):
                 return try await client.swap(source: source, target: target)
             case .equalize(let target):

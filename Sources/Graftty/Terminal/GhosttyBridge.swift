@@ -383,7 +383,7 @@ final class GhosttyApp {
             let manager = box.terminalManager
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    manager?.receiveSurfaceClosed(box)
+                    manager?.receiveCloseCallback(box)
                 }
             }
         }

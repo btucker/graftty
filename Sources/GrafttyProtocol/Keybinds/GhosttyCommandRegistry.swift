@@ -99,6 +99,11 @@ public struct GhosttyCommandRegistry: Sendable {
         .gotoSplitRight,
         .gotoSplitUp,
         .gotoSplitDown,
+    ])
+
+    /// Other names for Next Pane and Previous Pane. The menu lists each once,
+    /// so these keep only their shortcuts.
+    public static let macUnlistedPaneActions: [Entry] = entries(for: [
         .gotoSplitPrevious,
         .gotoSplitNext,
         .nextTab,

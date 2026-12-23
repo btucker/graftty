@@ -798,10 +798,10 @@ final class RemoteMacsModel: ObservableObject {
             identity = route.identity
             splitWorktreePath = route.worktreePath
             translated = .split(target: route.sessionName, direction: direction)
-        case .close(let target):
+        case let .close(target, confirmIfRunning):
             guard let route = pairedClientRouter.resolvePane(target) else { return nil }
             identity = route.identity
-            translated = .close(target: route.sessionName)
+            translated = .close(target: route.sessionName, confirmIfRunning: confirmIfRunning)
         case .swap(let source, let target):
             guard let sourceRoute = pairedClientRouter.resolvePane(source),
                   let targetRoute = pairedClientRouter.resolvePane(target),
