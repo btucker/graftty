@@ -1761,7 +1761,13 @@ final class RemoteMacsModel: ObservableObject {
             throw ProjectControlError.unavailable
         }
         _ = try await connectFromUserSelection(to: remoteMac)
-        if paneFeedFailures[identity] != nil { try await connectionRegistry.renewPaneFeed(identity: identity) }
+        guard paneFeedFailures[identity] != nil else { return }
+        do {
+            try await connectionRegistry.renewPaneFeed(identity: identity)
+        } catch where connectionState(for: identity) != .connected {
+            // Renewal found the connection dead and closed it.
+            _ = try await connectFromUserSelection(to: remoteMac)
+        }
     }
 
     /// Connects and refreshes `worktree` on `remoteMac` directly when the host
