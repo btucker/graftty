@@ -31,6 +31,8 @@ The user wants cloud agents treated "like any others":
 4. Delegate from Add Worktree and from the CLI.
 5. Deliver team messages both ways without manual review.
 6. Offer a local checkout of the agent's branch on request.
+7. Run managed agents on a schedule, each presented as one persistent pinned
+   agent even though every run is a new provider session.
 
 ## Non-goals
 
@@ -48,6 +50,7 @@ The user wants cloud agents treated "like any others":
   that need files are hidden, or lead to **Check Out on This Mac**.
 - Changing or billing someone's session because Graftty discovered it.
 - Deleting a cloud session or its history.
+- Scheduled runs filling the list, or asking for the same permission every run.
 - Writing keys, tokens, workspace IDs or AWS profile names to logs, feeds,
   worktree context or the repository.
 
@@ -155,7 +158,8 @@ viewer. **(call)** This keeps discovery from modifying or billing sessions.
 `graftty team list` shows discovered sessions in a tracked project and marks
 them as needing approval. An agent's first message to one asks the user, using
 the existing approval prompt. Approval adopts the session, and later messages
-need none. **(recommended; the user is deciding)**
+need none. **(call)** Permission belongs to the row. For a scheduled agent it
+covers every past and future run.
 
 If several Macs share a workspace, one Mac relays for each session. Record the
 relaying host in session `metadata`. The API has no documented conditional
@@ -210,6 +214,63 @@ selected agent. Without them, the agent pushes its branch and the row offers
 
 Self-hosted environments cannot mount repositories. Discover and message their
 sessions, but do not offer those environments for delegation.
+
+### Scheduled agents
+
+A Claude Platform scheduled deployment starts a new session for each run. The
+user wants these to look like persistent pinned agents. Graftty therefore shows
+one row per deployment and never shows its runs as separate rows.
+
+**Row.** It has one name, icon, pin and rank, and is pinned by default. Being
+pinned by default does not adopt a discovered schedule. Its status comes from
+the current or latest run. While idle it shows the next run time. It shows Needs
+you when any run waits for approval, a run fails to start, or the provider
+pauses the schedule.
+
+**Conversation.** The chat is one continuous history across runs, oldest to
+newest, with a light time divider where each run begins. Load older runs as the
+user scrolls. Approvals and files keep working on the run they belong to. Map
+sessions to schedules through deployment run records, and hold back a new
+session's row until that mapping has been checked.
+
+**Messages between runs.** Messages go to the current run, or to the latest
+run's session when none is active, which wakes that session and continues its
+conversation. They never trigger a scheduled run. If the latest session has
+ended or used its budget, say so and offer **Run Now**. If a new run starts
+while an older one is still working, new messages go to the newer run.
+
+**Continuity (call).** A new session does not know what earlier runs did. For a
+schedule created in Graftty, create a dedicated memory store, attach it to every
+run, and instruct the agent to read it first and to record decisions, unfinished
+work and user preferences before finishing each turn. Say in the setup form that
+the agent carries notes, not the full conversation. For a discovered schedule,
+offer **Add Memory…** and change nothing until the user accepts.
+
+**Creation.** Add Worktree and `graftty agent add --remote` gain a repeat option
+with a time, timezone and an optional spending cap per run. Suggest a cap in the
+form. **(call)** Offer common repeats in plain words, with cron as an advanced
+choice. Creation needs the same approval as other remote launches, and the
+prompt states that it recurs.
+
+**Actions.** Run Now, Pause, Resume and Edit Schedule. Remove archives the
+schedule permanently after confirmation, and leaves past sessions alone. Edits
+apply from the next run.
+
+**Branches (call).** A schedule has a fixed starting checkout, normally the
+default branch. Instruct each run to use its own branch under a prefix unique to
+the schedule. The PR badge and checkout use the newest branch with that prefix.
+
+**Messages from a run.** Schedules cannot override an agent's tools, so runs have
+`graftty_team_send` only if the user adds it to the agent. Without it, Graftty
+sends the run's final result to a recipient chosen at setup. The default is
+nobody; the result appears on the row. **(call)** While the owning Mac sleeps,
+results and tool calls wait, so a run using the tool pauses until it wakes.
+
+**Requirements.** On AWS, the agent must have been created with an IAM role as
+its execution identity, which cannot be added later. Check this before offering
+creation, and explain that a new agent is needed. A schedule stores its own copy
+of the GitHub token, so replacing the connection's token must update Graftty's
+schedules too.
 
 ### Chat
 
@@ -290,6 +351,11 @@ all provider calls; no test uses real credentials. Cover at least:
 - Exactly-once handling of reply tool calls across a restart.
 - Message order while an approval is pending, and uncertain sends.
 - Unpushed base commits blocking delegation until confirmed.
+- One row per schedule, including a run discovered before its run record.
+- One permission covering later runs, and none granted by default pinning.
+- Messages between runs reaching the latest session without starting a run.
+- Conversation order and approvals across several runs.
+- Failed starts, paused schedules and agents without an AWS role.
 - Older mobile clients decoding a feed with cloud rows.
 - Sharing revoked while a paired chat is open.
 - Migration of saved sessions and pending inbox messages.
@@ -298,11 +364,13 @@ all provider calls; no test uses real credentials. Cover at least:
 
 Each step can ship alone:
 
-1. Cloud host store, discovery and read-only rows with chat on Mac.
+1. Cloud host store, discovery and rows with chat on Mac. Group scheduled runs
+   under one row from the start.
 2. Pin, rename, hide, remove and migration of existing sessions.
 3. Paired devices.
 4. Delegation from Mac, CLI and mobile, plus local checkout.
 5. Two-way messaging.
+6. Creating and editing schedules, with memory and result delivery.
 
 ## Left to the builder
 
