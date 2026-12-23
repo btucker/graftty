@@ -5,7 +5,7 @@ import Testing
 
 @MainActor
 struct SurfaceNSViewScreenChangeTests {
-    @Test("@spec TERM-4.5: When the window's screen changes or the displays are reconfigured, the application shall resynchronize each local terminal pane's content scale and backing-pixel viewport even if the scale did not change, and while the window has no screen it shall keep the pane's last on-screen size rather than resize it at the 1x scale AppKit reports meanwhile.",
+    @Test("@spec TERM-4.5: When a window changes screens or displays are reconfigured, the application shall resynchronize each local terminal pane's content scale and backing-pixel viewport even if the scale is unchanged. While the window has no screen, the application shall preserve the last scale and size except for follower sizes supplied in pixels.",
           .enabled(if: !NSScreen.screens.isEmpty, "needs a display"))
     func screenChangesResynchronizeAndScreenlessGapKeepsSize() async throws {
         _ = NSApplication.shared
@@ -60,19 +60,40 @@ struct SurfaceNSViewScreenChangeTests {
         scales.removeAll()
         NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
         terminal.setFrameSize(size.size)
-        await Task.yield()
+        await flushMainQueue()
         #expect(sizeCalls == 0)
         #expect(scales.isEmpty)
         #expect(ghostty_surface_size(surface).width_px == onScreen.width_px)
 
-        // The display is back.
+        // A follower's size is in pixels, so it needs no screen to be right.
+        terminal.followerPixelSize = CGSize(width: 500, height: 300)
+        terminal.setFrameSize(NSSize(width: 250, height: 150))
+        #expect(ghostty_surface_size(surface).width_px == 500)
+        #expect(ghostty_surface_size(surface).height_px == 300)
+        #expect(scales.isEmpty)
+        terminal.followerPixelSize = nil
+        terminal.setFrameSize(size.size)
+
+        // The display returns after the notification but before the
+        // deferred pass. Both the display link and viewport need updating.
+        var displayIDs: [UInt32] = []
+        terminal.surfaceOperations.setDisplayID = { _, id in displayIDs.append(id) }
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
         window.screenForTest = display
         window.backingScaleForTest = 2
-        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        await flushMainQueue()
+        let number = try #require(display.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)
+        #expect(displayIDs.last == number.uint32Value)
         #expect(scales.first == 2)
         let pixels = terminal.convertToBacking(terminal.bounds.size)
         #expect(ghostty_surface_size(surface).width_px == UInt32(pixels.width))
         #expect(ghostty_surface_size(surface).height_px == UInt32(pixels.height))
+    }
+
+    private func flushMainQueue() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
     }
 }
 
