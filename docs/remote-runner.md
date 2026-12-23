@@ -457,6 +457,20 @@ WSLC, Docker and Podman without installing a host task or sharing an engine
 socket. A check waits for all Graftty panes to close, including idle shells.
 The runner checks again after downloading and verifying the SHA-256 checksum.
 
+On images with Claude update support, both checks also run `claude update`
+for an existing native Claude Code install, even when Graftty is current.
+Project setup selects Claude’s stable channel. Updates follow the channel
+configured on the runner. Custom launchers and package-managed installs
+are left alone. Set `DISABLE_AUTOUPDATER=1` to skip automatic Claude checks
+or `DISABLE_UPDATES=1` to skip manual Claude checks as well. A Claude
+failure appears in the container logs and the update status. Graftty can
+still upgrade independently.
+
+This check runs in the image supervisor. To add it to an older container,
+replace the image once and reuse the home volume. To update a native
+installation directly, run `claude update` in a runner shell and start a
+new Claude session.
+
 During installation the runner briefly disconnects. If the new runner fails
 to start, reports a different repository count or loses its existing Tailcat
 listener, the supervisor switches back to the previous bundle. This cannot
