@@ -17,7 +17,7 @@ struct ProjectAdd: ParsableCommand {
         Relative paths resolve against your current working directory. Git roots,
         linked worktrees, and repositories with no commits are supported. Repeating
         an addition preserves the existing project. This command does not initialize
-        Git. Use Add Repository in the app for projects without Git.
+        Git. Use Add Project in the app for projects without Git.
 
         Example: graftty project add ../my-project
         """

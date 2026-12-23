@@ -107,7 +107,7 @@ public enum RoutableEvent: String, CaseIterable, Sendable, Equatable {
             }
             return "CI on PR #\(prNum): \(from) → \(to)"
         case .mergabilityChanged:
-            return "PR #\(prNum) mergability: \(from) → \(to)"
+            return "PR #\(prNum) mergeability: \(from) → \(to)"
         case .autoTrackFailed:
             let mode = attrs["mode"] ?? "sync"
             let worktree = attrs["worktree"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

@@ -115,7 +115,7 @@ struct IosTodo {
 
 
     @Test("""
-@spec IOS-9.4: When `.listRepositories` returns an empty list, the sheet shall render an empty-state "No repositories tracked — open a repository in Graftty on the Mac first." and shall not show the input fields. The iOS app shall not implement repository-adding (the Mac-side file-picker + security-scoped bookmark mint has no iOS equivalent).
+@spec IOS-9.4: When `.listRepositories` returns an empty list, the sheet shall render an empty-state "No projects" that asks the user to add a project on a paired host first, and shall not show the input fields. The iOS app shall not implement repository-adding (the Mac-side file-picker + security-scoped bookmark mint has no iOS equivalent).
 """, .disabled("not yet implemented"))
     func ios_9_4() async throws { }
 
