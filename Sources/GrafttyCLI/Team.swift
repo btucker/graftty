@@ -244,6 +244,15 @@ struct TeamHook: ParsableCommand {
 
         // TEAM-9.1
         if AgentStopHookFilter.isSubagentStop(stdinJSON: stdinPayload) {
+            // AGENT-3.61: the user still has to answer a subagent's prompt.
+            if let subagentID = AgentStopHookFilter.attentionSubagentID(
+                runtime: runtime, event: event, reason: attentionReason, stdinJSON: stdinPayload
+            ), let worktreePath = try? WorktreeResolver.resolve(at: FileManager.default.currentDirectoryPath) {
+                _ = try? SocketClient.sendExpectingResponse(.teamHook(
+                    callerWorktree: worktreePath, runtime: runtime, event: event,
+                    sessionID: sessionID ?? stdinSessionID ?? environment["GRAFTTY_AGENT_SESSION_ID"],
+                    paneSessionName: paneSessionName, attentionReason: attentionReason, subagentID: subagentID))
+            }
             emit("{}")
             return
         }

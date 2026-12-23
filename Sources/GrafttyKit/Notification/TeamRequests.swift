@@ -90,12 +90,15 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
     }
     /// Absent rather than false so older hosts and fixtures see no new key.
     private var subagentsRunningFlag: Bool?
+    /// The native subagent the hook fired in. Set only for hooks that raise or
+    /// clear that subagent's own attention (AGENT-3.61).
+    public var subagentID: String?
 
     public init(callerWorktree: String, callerAgentID: String? = nil, runtime: TeamHookRuntime,
                 event: TeamHookEvent, sessionID: String?, paneSessionName: String?,
                 attentionReason: AgentHookAttentionReason? = nil, stopHookActive: Bool = false,
                 providerSleepActivity: ProviderSleepActivity? = nil, turnID: String? = nil, fallbackReport: AttentionFileRecapEvent? = nil,
-                subagentsRunning: Bool = false, contextRequired: Bool? = nil) {
+                subagentsRunning: Bool = false, contextRequired: Bool? = nil, subagentID: String? = nil) {
         self.callerWorktree = callerWorktree
         self.callerAgentID = callerAgentID
         self.runtime = runtime
@@ -109,6 +112,7 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
         self.fallbackReport = fallbackReport
         self.providerSleepActivity = providerSleepActivity
         self.subagentsRunning = subagentsRunning
+        self.subagentID = subagentID
     }
 
     enum CodingKeys: String, CodingKey {
@@ -124,6 +128,7 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
         case fallbackReport = "fallback_report"
         case providerSleepActivity = "provider_sleep_activity"
         case subagentsRunningFlag = "subagents_running"
+        case subagentID = "subagent_id"
     }
 
     public init(from decoder: Decoder) throws {
@@ -144,7 +149,8 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
             turnID: try container.decodeIfPresent(String.self, forKey: .turnID),
             fallbackReport: try container.decodeIfPresent(AttentionFileRecapEvent.self, forKey: .fallbackReport),
             subagentsRunning: try container.decodeIfPresent(Bool.self, forKey: .subagentsRunningFlag) ?? false,
-            contextRequired: try container.decodeIfPresent(Bool.self, forKey: .contextRequired)
+            contextRequired: try container.decodeIfPresent(Bool.self, forKey: .contextRequired),
+            subagentID: try container.decodeIfPresent(String.self, forKey: .subagentID)
         )
     }
 }

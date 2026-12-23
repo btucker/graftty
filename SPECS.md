@@ -6244,6 +6244,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.60** When text that Needs Attention submits to a stopped Claude pane contains a PNG, JPEG, GIF or WebP file extension, the host shall start a new bracketed paste before the extension's last letter, so that Claude submits the file name as text instead of looking for an image.
 
+**AGENT-3.61** When a permission prompt surfaces inside a Claude subagent, the application shall raise needs-input attention on the parent session's pane, keep it while the parent or another subagent makes progress, and clear it when that subagent makes progress or the parent stops with no subagents running.
+
 ### AGENT-4.x
 
 **AGENT-4.1** When `graftty notify` is given `--session <zmx-session>`, the application shall target that pane's attention overlay.

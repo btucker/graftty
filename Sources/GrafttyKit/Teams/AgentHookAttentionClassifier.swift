@@ -95,6 +95,13 @@ public enum AgentHookAttentionIdentity {
         return nil
     }
 
+    /// A subagent shares its parent's session ID, so its prompts need an owner
+    /// that the parent's own progress does not clear (AGENT-3.61). A nil
+    /// `subagentID` gives the prefix of every subagent of that session.
+    static func subagentKey(parent: String, subagentID: String?) -> String {
+        "\(parent):subagent:\(subagentID ?? "")"
+    }
+
     private static func normalized(_ value: String?) -> String? {
         guard let value else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)

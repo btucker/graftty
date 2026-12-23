@@ -15,6 +15,20 @@ public enum AgentStopHookFilter {
         stdinJSON["agent_id"] is String
     }
 
+    /// The subagent whose own attention this hook raises or clears, or nil when
+    /// the host has no use for the hook.
+    public static func attentionSubagentID(
+        runtime: TeamHookRuntime, event: TeamHookEvent,
+        reason: AgentHookAttentionReason?, stdinJSON: [String: Any]
+    ) -> String? {
+        guard runtime == .claude, let subagentID = stdinJSON["agent_id"] as? String, !subagentID.isEmpty else { return nil }
+        switch event {
+        case .postToolUse, .postToolUseFailure: return subagentID
+        case .permissionRequest, .preToolUse: return reason == nil ? nil : subagentID
+        case .sessionStart, .userPromptSubmit, .stop: return nil
+        }
+    }
+
     /// A top-level Claude Stop can end the main thread's turn while Agent-tool
     /// subagents keep working in the background. Claude lists in-flight work
     /// in `background_tasks`; only `subagent` entries count, because shells

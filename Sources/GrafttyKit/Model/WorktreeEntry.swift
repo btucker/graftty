@@ -741,6 +741,32 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         return changed
     }
 
+    /// Clears prompts raised by one subagent of a session, or by all of them
+    /// when `subagentID` is nil. Subagents never own a stopped turn, so this
+    /// leaves the stop card and progress times alone.
+    @discardableResult
+    public mutating func clearSubagentAttention(
+        parentSessionKey: String?, subagentID: String?, progressedAt: Date = Date()
+    ) -> Bool {
+        guard let parentSessionKey else { return false }
+        let owner = AgentHookAttentionIdentity.subagentKey(parent: parentSessionKey, subagentID: subagentID)
+        func isCleared(_ attention: Attention) -> Bool {
+            guard attention.source == .agentStop, attention.timestamp <= progressedAt,
+                  let key = attention.providerSessionKey else { return false }
+            return subagentID == nil ? key.hasPrefix(owner) : key == owner
+        }
+        var changed = false
+        if let attention, isCleared(attention) {
+            self.attention = nil
+            changed = true
+        }
+        for (pane, attention) in paneAttention where isCleared(attention) {
+            paneAttention[pane] = nil
+            changed = true
+        }
+        return changed
+    }
+
     /// Clears the worktree-scoped attention overlay iff it still has the
     /// given `timestamp`. Used by the auto-clear timer scheduled for a
     /// `--clear-after` notification: if the attention has been replaced

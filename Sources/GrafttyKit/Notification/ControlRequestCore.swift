@@ -124,6 +124,8 @@ public enum ControlRequestCore {
             return await teamMembers(callerPath: callerPath, worktree: worktree, repo: repo, platform: platform)
         case .teamList(let callerPath):
             return await teamMembers(callerPath: callerPath, worktree: nil, repo: nil, platform: platform)
+        case .teamHook(let request) where request.subagentID != nil:
+            return subagentHook(request, platform: platform)
         case .teamHook(let request):
             platform.providerActivity(path: request.callerWorktree, paneSessionName: request.paneSessionName,
                                       sessionID: request.sessionID, activity: request.providerSleepActivity ?? .unknown,
@@ -478,6 +480,33 @@ public enum ControlRequestCore {
 
     // MARK: - Team hooks
 
+    /// AGENT-3.61: a subagent's hook only raises or clears its own prompt. It
+    /// carries the parent's session ID, so the full path would report parent
+    /// activity and could register the subagent as the pane's agent.
+    private static func subagentHook(_ request: TeamHookRequest, platform: any ControlPlatform) -> ResponseMessage {
+        let revisionBefore = platform.state.persistenceRevision
+        switch AgentHookAttentionTransition.action(event: request.event, reason: request.attentionReason) {
+        case .record(let reason):
+            if let notification = platform.state.recordAgentAttention(
+                callerPath: request.callerWorktree, callerAgentID: request.callerAgentID, runtime: request.runtime,
+                reason: reason, sessionID: request.sessionID, paneSessionName: request.paneSessionName,
+                subagentID: request.subagentID
+            ) {
+                platform.postAgentNotification(notification, worktreePath: request.callerWorktree)
+            }
+        case .clear:
+            platform.state.clearSubagentAttention(
+                callerPath: request.callerWorktree, callerAgentID: request.callerAgentID, runtime: request.runtime,
+                sessionID: request.sessionID, subagentID: request.subagentID)
+        case .recordStoppedTurn, .none:
+            break
+        }
+        if platform.state.persistenceRevision != revisionBefore {
+            do { try platform.stateDidChange() } catch { return .error(String(describing: error)) }
+        }
+        return .teamHookOutput("{}")
+    }
+
     private static func teamHook(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
                                  event: TeamHookEvent, sessionID: String?, paneSessionName: String?,
                                  attentionReason: AgentHookAttentionReason?, stopHookActive: Bool, turnID: String?,
@@ -514,6 +543,10 @@ public enum ControlRequestCore {
         let action = AgentHookAttentionTransition.action(event: event, reason: attentionReason)
         switch action {
         case .recordStoppedTurn:
+            if !subagentsRunning {
+                platform.state.clearSubagentAttention(callerPath: callerPath, callerAgentID: callerAgentID,
+                                                      runtime: runtime, sessionID: sessionID)
+            }
             var consumedFallbackReportedAt: Date?
             if let report = fallbackReport, report.worktree == callerPath,
                report.agentID == callerAgentID, report.recap.isValid {

@@ -249,10 +249,14 @@ public extension AppState {
     /// nil when the session is unidentified or already has attention.
     mutating func recordAgentAttention(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
                                        reason: AgentHookAttentionReason, sessionID: String?,
-                                       paneSessionName: String?, now: Date = Date()) -> AgentStopNotificationContent? {
-        guard let providerSessionKey = AgentHookAttentionIdentity.key(
+                                       paneSessionName: String?, subagentID: String? = nil,
+                                       now: Date = Date()) -> AgentStopNotificationContent? {
+        guard let sessionKey = AgentHookAttentionIdentity.key(
             runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID
         ), let index = indices(forWorktreePath: callerPath) else { return nil }
+        let providerSessionKey = subagentID.map {
+            AgentHookAttentionIdentity.subagentKey(parent: sessionKey, subagentID: $0)
+        } ?? sessionKey
         let worktree = repos[index.repo].worktrees[index.worktree]
         let worktreeName = WorktreeNameSanitizer.sanitize(worktree.branch)
         let attention = Attention(
@@ -284,6 +288,16 @@ public extension AppState {
         clearAgentStopAttention(worktreePath: callerPath, providerSessionKey: key, progressedAt: progressedAt)
         if userPrompted {
             updateWorktree(atPath: callerPath) { $0.dismissNotices(promptedSessionKey: key, at: progressedAt) }
+        }
+    }
+
+    /// Clears prompts owned by one subagent, or by every subagent of the
+    /// session when `subagentID` is nil (AGENT-3.61).
+    mutating func clearSubagentAttention(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
+                                         sessionID: String?, subagentID: String? = nil, progressedAt: Date = Date()) {
+        let key = AgentHookAttentionIdentity.key(runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID)
+        updateWorktree(atPath: callerPath) {
+            $0.clearSubagentAttention(parentSessionKey: key, subagentID: subagentID, progressedAt: progressedAt)
         }
     }
 
