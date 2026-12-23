@@ -191,6 +191,9 @@ targets for `graftty worktree add` and a new `--remote` on `graftty agent add`.
 Agent-initiated launches use the existing approval prompt for remote worktree
 launches.
 
+The Graftty MCP server's `agent_add` has no host argument today. Add `remote`,
+so agents can delegate to Claude Platform through MCP as well as the CLI.
+
 **What the creating agent gets.** The same as local delegation: agent and
 operation IDs, a parent link, and `graftty agent list` and `show`. The cloud
 agent is its worktree's ongoing primary agent. Its parent is told when a turn
@@ -252,6 +255,27 @@ with a time, timezone and an optional spending cap per run. Suggest a cap in the
 form. **(call)** Offer common repeats in plain words, with cron as an advanced
 choice. Creation needs the same approval as other remote launches, and the
 prompt states that it recurs.
+
+**Graftty MCP (requested by the user).** Agents can create and manage schedules
+through the Graftty MCP server, with matching CLI commands. Tool shapes are
+**(call)**:
+
+| Tool | Does |
+|---|---|
+| `agent_add` with `schedule` | Creates a schedule. `schedule` takes a cron expression, a timezone, and optional `maxCostPerRun` and `resultsTo`. Requires a Claude `remote`. |
+| `schedule_list` | Lists schedules in the caller's project with their next run, last result, paused state and any problem. |
+| `schedule_update` | Changes the task, time, timezone, spending cap or recipient, or pauses and resumes. |
+| `schedule_run` | Starts one run now. |
+
+`worktree_remove` ends a schedule, with the same host approval as other cloud
+rows. Creating, resuming, running and editing ask the user first, because they
+can cost money or change unattended work. Pausing and listing do not. The prompt
+shows the task, the times in plain words, the timezone and the cap. If the caller
+gives no cap, the prompt says that spending is unlimited. Tools act only on
+schedules in the caller's project, and return errors that name a missing AWS
+role, agent or environment. If a create response is lost, report the outcome as
+unknown and never retry automatically. A repeated `operationID` returns the
+first result, so an agent's retry cannot create a second schedule.
 
 **Actions.** Run Now, Pause, Resume and Edit Schedule. Remove archives the
 schedule permanently after confirmation, and leaves past sessions alone. Edits
@@ -357,6 +381,7 @@ all provider calls; no test uses real credentials. Cover at least:
 - Messages between runs reaching the latest session without starting a run.
 - Conversation order and approvals across several runs.
 - Failed starts, paused schedules and agents without an AWS role.
+- MCP schedule tools: approval, project scope, no cap, and a repeated create.
 - Older mobile clients decoding a feed with cloud rows.
 - Sharing revoked while a paired chat is open.
 - Migration of saved sessions and pending inbox messages.
@@ -372,7 +397,8 @@ Each step can ship alone:
 3. Paired devices.
 4. Delegation from Mac, CLI and mobile, plus local checkout.
 5. Two-way messaging.
-6. Creating and editing schedules, with memory and result delivery.
+6. Creating and editing schedules from the app, CLI and Graftty MCP, with memory
+   and result delivery.
 
 ## Left to the builder
 

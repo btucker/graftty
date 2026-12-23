@@ -17,9 +17,9 @@ Each plan ships alone. Write the next one when the previous merges.
 1. **This plan.** Discovery, rows, chat, schedules as one row, pin, rename, hide.
 2. Drag order, Remove (archive), Set Branch and PR badge, assign to project, moving existing sessions out of the Cloud Agents menu.
 3. Paired Macs, iPhone and iPad.
-4. Delegation from Add Worktree and the CLI, plus local checkout.
+4. Delegation from Add Worktree, the CLI and Graftty MCP (`agent_add` gains `remote`), plus local checkout.
 5. Two-way team messaging and its permissions.
-6. Creating and editing schedules, memory between runs, result delivery.
+6. Creating and managing schedules from the app, the CLI and Graftty MCP (`agent_add` with `schedule`, `schedule_list`, `schedule_update`, `schedule_run`), memory between runs, result delivery.
 
 ## Global Constraints
 
