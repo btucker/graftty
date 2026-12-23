@@ -1,8 +1,8 @@
 # Cloud agents as worktrees
 
-Status: draft, awaiting approval
+Status: approved 2026-12-23
 
-Items marked **(call)** were proposed by the author rather than requested.
+Items marked **(call)** were proposed by the author and approved with the design.
 
 ## Intent
 
