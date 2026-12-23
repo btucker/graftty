@@ -139,7 +139,7 @@ struct TeamHookRendererTests {
         #expect(!skill.contains("graftty team register"))
     }
 
-    @Test("@spec AGENT-6.320: The Graftty Team provider skill shall instruct agents to reach a role such as main by its member name or canonical worktree path, which a peer message's member attribute gives, rather than by an exact agent address that a restart replaces.")
+    @Test("@spec AGENT-6.346: The Graftty Team provider skill shall instruct agents to reach a role such as main by its member name or canonical worktree path, which a peer message's member attribute gives, rather than by an exact agent address that a restart replaces.")
     func teamSkillPrefersStableRoleAddresses() throws {
         let skill = try GrafttyTeamSkillText.load()
         #expect(skill.contains("To reach a role later"))
