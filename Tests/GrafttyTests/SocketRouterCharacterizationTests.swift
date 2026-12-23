@@ -275,11 +275,64 @@ struct SocketRouterCharacterizationTests {
         ]
         await SocketServer.$requestPeer.withValue(.init(pid: nil, startTime: nil)) {
             for request in requests {
-                #expect(await router.handleRequest(request) == .error("Host approval required."))
+                guard case .error(let refusal) = await router.handleRequest(request) else {
+                    Issue.record("Dispatched without approval: \(request)")
+                    continue
+                }
+                #expect(refusal.hasPrefix("Host approval required."))
             }
             _ = await router.handleRequest(.listPanes(path: target))
         }
         #expect(confirmations == requests.count)
+    }
+
+    @Test("@spec ATTN-2.42: When a request that needs host-user confirmation is refused, the response shall say to run the command again and approve the prompt on this Mac, and shall say that a command run in a Graftty pane needs no approval for that pane's own worktree only when the refused command would have been exempt there.")
+    func refusalSaysHowToApprove() async throws {
+        let (box, _, _) = Self.fixture()
+        let router = try RequestRouter().router(for: box)
+        var signals = 0
+        let path = Self.worktreePath
+        let exemptInOwnPane: [NotificationMessage] = [
+            .createWorktree(.init(callerWorktree: path, worktreeName: "new", branchName: "new", existing: false, base: nil,
+                                  command: "fixture", agentRuntime: nil, agentPrompt: nil, operationID: nil)),
+            .agent(.init(action: .add, callerWorktree: path, name: "new", provider: .codex)),
+            .addPane(.init(path: path, direction: .right, command: nil)),
+            .sendPane(path: path, index: 1, text: "fixture", pressEnter: false),
+        ]
+        let alwaysAsks: [NotificationMessage] = [
+            .mcpConnection(.stop(provider: "test", operationID: UUID())),
+            .addInvitedRunner(identity: .init(deviceID: "runner", displayName: "Runner", publicKey: "key", port: 8801),
+                              endpoint: .init(address: "fixture", port: 8801)),
+        ]
+        // The CLI has to learn about the wait before the prompt opens, not after it closes.
+        let signalled = SendableCounter()
+        router.confirmSocketAction = { _ in
+            signals += 1
+            #expect(signalled.value == signals)
+            return .deny
+        }
+        await SocketServer.$requestPeer.withValue(.init(pid: nil, startTime: nil)) {
+            await SocketServer.$reportHostConfirmation.withValue({ signalled.increment() }) {
+                for request in exemptInOwnPane {
+                    #expect(await router.handleRequest(request) == .error(SocketApprovalPrompt.worktreeRefusal))
+                }
+                for request in alwaysAsks {
+                    #expect(await router.handleRequest(request) == .error(SocketApprovalPrompt.refusal))
+                }
+            }
+        }
+        #expect(signals == exemptInOwnPane.count + alwaysAsks.count)
+        #expect(SocketApprovalPrompt.refusal.contains("Run the command again and approve the prompt on this Mac."))
+        #expect(!SocketApprovalPrompt.refusal.contains("pane"))
+        #expect(SocketApprovalPrompt.worktreeRefusal.hasPrefix(SocketApprovalPrompt.refusal))
+        #expect(SocketApprovalPrompt.worktreeRefusal.contains("that pane's own worktree"))
+    }
+
+    private final class SendableCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        var value: Int { lock.withLock { count } }
+        func increment() { lock.withLock { count += 1 } }
     }
 
     @Test("@spec ATTN-2.31: While a remembered file approval is active, the Mac shall reuse it across paths only for the same verified source worktree, paired host identity and transfer direction.")
@@ -437,7 +490,7 @@ struct SocketRouterCharacterizationTests {
             #expect(count == 2)
             approvals.rememberByDefault = true
             allow = false
-            #expect(await router.handleRequest(read) == .error("Host approval required."))
+            #expect(await router.handleRequest(read) == .error(SocketApprovalPrompt.refusal))
             allow = true
             _ = await router.handleRequest(read)
             _ = await router.handleRequest(read)
@@ -462,7 +515,7 @@ struct SocketRouterCharacterizationTests {
             #expect(approvals.grants.isEmpty)
             router.confirmSocketAction = { _ in Issue.record("Prompted for an expired request"); return .remember }
             await SocketServer.$requestIsActive.withValue({ false }) {
-                #expect(await router.handleRequest(read) == .error("Host approval required."))
+                #expect(await router.handleRequest(read) == .error(SocketApprovalPrompt.refusal))
             }
             #expect(approvals.grants.isEmpty)
         }
@@ -571,7 +624,7 @@ struct SocketRouterCharacterizationTests {
         #expect(confirmations == 0)
         try listing.setListing([PaneSessionID(): getppid()])
         await SocketServer.$requestPeer.withValue(.init(pid: getpid(), startTime: start)) {
-            #expect(await router.handleRequest(request) == .error("Host approval required."))
+            #expect(await router.handleRequest(request) == .error(SocketApprovalPrompt.worktreeRefusal))
         }
         #expect(confirmations == 1)
     }
@@ -609,7 +662,7 @@ struct SocketRouterCharacterizationTests {
         await SocketServer.$requestPeer.withValue(.init(pid: nil, startTime: nil)) {
             for request in [AgentControlRequest(action: .resume, callerWorktree: path, agentID: agent.id),
                             .init(action: .add, callerWorktree: path, name: "review", worktree: path, provider: .codex)] {
-                #expect(await router.handleRequest(.agent(request)) == .error("Host approval required."))
+                #expect(await router.handleRequest(.agent(request)) == .error(SocketApprovalPrompt.worktreeRefusal))
             }
         }
         #expect(box.state == before)

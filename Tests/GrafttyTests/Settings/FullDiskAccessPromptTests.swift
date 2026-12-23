@@ -331,6 +331,43 @@ struct FullDiskAccessPromptTests {
         ) == 0)
     }
 
+    @Test func noticesThatArriveTogetherAppearInTurnOnTheirOwnWindow() async throws {
+        func window(visible: Bool) -> NSWindow {
+            let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 100, height: 100),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            if visible { window.orderFront(nil) }
+            return window
+        }
+        let main = window(visible: false), own = window(visible: true)
+        defer { own.close() }
+        let center = NotificationCenter()
+        var shown: [String] = []
+        var hosts: [NSWindow] = []
+        var sheetIsOpen = false
+        func notice(_ text: String) -> Task<Void, Never> {
+            Task { @MainActor in
+                await SheetAlert.presentWhenReady(
+                    .init(messageText: text, informativeText: "", style: .informational, primaryButton: "OK"),
+                    preferring: own, center: center, readyWindow: { sheetIsOpen ? nil : main },
+                    present: { config, host in
+                        sheetIsOpen = true
+                        shown.append(config.messageText)
+                        hosts.append(host)
+                    })
+            }
+        }
+        let first = notice("first"), second = notice("second")
+        await first.value
+        #expect(shown == ["first"])
+        sheetIsOpen = false
+        // The launch grace check also looks again, so this does not depend on when the wait began.
+        center.post(name: NSWindow.didEndSheetNotification, object: nil)
+        await second.value
+        #expect(shown == ["first", "second"])
+        #expect(hosts.allSatisfy { $0 === own })
+    }
+
     @Test func awaitReadyHostWindowReturnsNilWhenCancelledBeforeWindowAppears() async {
         let center = NotificationCenter()
         let task = Task { @MainActor in

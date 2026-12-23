@@ -130,8 +130,7 @@ struct MainWindowDetailLayoutTests {
     private func content(state: ContentState, manager: TerminalManager) -> some View {
         switch state {
         case .noSelection:
-            ContentUnavailableView("No Worktree Selected", systemImage: "terminal",
-                description: Text("Select a worktree from the sidebar or add a repository."))
+            EmptyWorkspaceView(hasProjects: false, onAddProject: {}, onAddPath: { _ in })
         case .noTerminal:
             TerminalContentView(terminalManager: manager, splitTree: .constant(SplitTree(root: nil)),
                 focusedPaneSlotID: nil, theme: .fallback, onFocusTerminal: { _ in })
