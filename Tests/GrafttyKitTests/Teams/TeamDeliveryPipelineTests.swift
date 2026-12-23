@@ -182,7 +182,13 @@ struct TeamDeliveryPipelineTests {
     """, .timeLimit(.minutes(1)))
     func normalSystemWakeRowsCoalesceAndCancelImmediatelyOnPeerOrUrgent() async throws {
         // 1. Multiple normal system wake rows arriving within the fixed window collapse into one delivery.
-        let coalesceFixture = try Fixture(systemEventCoalesceDelay: .milliseconds(150))
+        // The test holds the window open, so a slow machine cannot expire it early.
+        let (windowOpened, didOpenWindow) = AsyncStream<Void>.makeStream()
+        let (windowExpiry, expireWindow) = AsyncStream<Void>.makeStream()
+        let coalesceFixture = try Fixture(systemEventCoalesceDelay: .milliseconds(150), coalesceSleep: { _ in
+            didOpenWindow.yield(())
+            for await _ in windowExpiry { return }
+        })
         let sys1 = try coalesceFixture.append(body: "sys-1", fromSystem: true)
         let firstArrival = Task {
             await coalesceFixture.pipeline.onMessageArrival(
@@ -190,13 +196,14 @@ struct TeamDeliveryPipelineTests {
                 worktree: coalesceFixture.worktree
             )
         }
-        try await Task.sleep(for: .milliseconds(30))
+        for await _ in windowOpened { break }
         #expect(await coalesceFixture.transport.calls.isEmpty)
         let sys2 = try coalesceFixture.append(body: "sys-2", fromSystem: true)
         await coalesceFixture.pipeline.onMessageArrival(
             team: coalesceFixture.teamID,
             worktree: coalesceFixture.worktree
         )
+        expireWindow.yield(())
         await firstArrival.value
 
         let coalescedCalls = await coalesceFixture.transport.calls
@@ -426,6 +433,7 @@ struct TeamDeliveryPipelineTests {
             extraRecords: [TeamPresenceRecord] = [],
             wake: @escaping @Sendable (String) -> Bool = { _ in true },
             systemEventCoalesceDelay: Duration = .zero,
+            coalesceSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
             behavior: @escaping @Sendable ([TeamInboxMessage]) -> TeamDeliveryOutcome = { pending in
                 .acknowledged(pending.map(\.id), TeamDeliveryLogEntry(outcome: "sent"))
             }
@@ -459,7 +467,8 @@ struct TeamDeliveryPipelineTests {
                     runtime: .claude
                 ),
                 transport: transport,
-                systemEventCoalesceDelay: systemEventCoalesceDelay
+                systemEventCoalesceDelay: systemEventCoalesceDelay,
+                coalesceSleep: coalesceSleep
             )
         }
 

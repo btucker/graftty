@@ -112,6 +112,7 @@ actor TeamDeliveryPipeline<Transport: TeamDeliveryTransport> {
     private let logger: TeamDeliveryEventLogger
     private let transport: Transport
     private let systemEventCoalesceDelay: Duration
+    private let coalesceSleep: @Sendable (Duration) async throws -> Void
     private var inFlight: Set<DeliveryKey> = []
     private var dirty: Set<DeliveryKey> = []
     private var coalesceWaiters: [DeliveryKey: Task<Void, Never>] = [:]
@@ -123,7 +124,8 @@ actor TeamDeliveryPipeline<Transport: TeamDeliveryTransport> {
         wakeBeforeDelivery: @escaping @Sendable (String) -> Bool,
         logger: TeamDeliveryEventLogger,
         transport: Transport,
-        systemEventCoalesceDelay: Duration = .seconds(2)
+        systemEventCoalesceDelay: Duration = .seconds(2),
+        coalesceSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.inbox = inbox
         self.presenceRecords = presenceRecords
@@ -132,6 +134,7 @@ actor TeamDeliveryPipeline<Transport: TeamDeliveryTransport> {
         self.logger = logger
         self.transport = transport
         self.systemEventCoalesceDelay = systemEventCoalesceDelay
+        self.coalesceSleep = coalesceSleep
     }
 
     /// @spec TEAM-11.12
@@ -369,9 +372,10 @@ actor TeamDeliveryPipeline<Transport: TeamDeliveryTransport> {
 
     private func waitForSystemEventCoalesce(key: DeliveryKey) async {
         let delay = systemEventCoalesceDelay
+        let coalesceSleep = coalesceSleep
         guard delay > .zero else { return }
         let waiter = Task<Void, Never> {
-            _ = try? await Task.sleep(for: delay)
+            _ = try? await coalesceSleep(delay)
         }
         coalesceWaiters[key] = waiter
         await withTaskCancellationHandler {
