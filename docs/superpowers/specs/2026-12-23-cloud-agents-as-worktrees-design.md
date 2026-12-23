@@ -1,0 +1,312 @@
+# Cloud agents as worktrees
+
+Status: draft, awaiting approval
+
+Items marked **(call)** were proposed by the author rather than requested.
+
+## Intent
+
+Cloud agents are hard to find in Graftty. A Claude Managed Agents session lives
+inside another worktree's **New Agent → Cloud Agents** menu, appears only if
+Graftty started it, and cannot be delegated to. Other agents can message it
+only through an opt-in inbox that a person reviews.
+
+The user wants cloud agents treated "like any others":
+
+- A session already running on Claude Platform, including Claude Platform on
+  AWS, is found and appears in the worktree list.
+- Delegating to Claude Platform starts a managed agent for a new worktree, as
+  delegation does today.
+- Agents can message a Claude Platform agent as they message any agent, and it
+  can reply.
+- Cloud worktrees can be pinned.
+- Clicking the row opens the agent's chat. "Cloud Chat" stops being a separate
+  feature or name.
+
+## Goals
+
+1. Discover sessions for each saved Claude connection and keep them current.
+2. Show each as a worktree row on Mac and on paired iPhone and iPad.
+3. Support pin, rename, order, attention, status, PR badge and remove.
+4. Delegate from Add Worktree and from the CLI.
+5. Deliver team messages both ways without manual review.
+6. Offer a local checkout of the agent's branch on request.
+
+## Non-goals
+
+- Codex Cloud. Its sessions keep the current menu, chat and reviewed inbox.
+  The host model should leave room for it.
+- A terminal into the cloud sandbox, or a live diff of unpushed cloud files.
+- Creating or editing agents, environments, vaults or MCP servers. The user
+  selects existing ones.
+- Moving a live conversation between cloud and local.
+- Relaying messages while the owning Mac is asleep.
+
+## Anti-goals
+
+- A cloud row that looks local but fails when a file feature is used. Features
+  that need files are hidden, or lead to **Check Out on This Mac**.
+- Changing or billing someone's session because Graftty discovered it.
+- Deleting a cloud session or its history.
+- Writing keys, tokens, workspace IDs or AWS profile names to logs, feeds,
+  worktree context or the repository.
+
+## Approaches
+
+1. **Claude connection as a host. Chosen by the user.** Paired Macs already
+   supply rows that have an owner, no local folder, and shared pins and order.
+   Cloud connections use the same presentation. Tradeoff: no local files until
+   checkout.
+2. **A local checkout per cloud agent.** File features mostly work unchanged,
+   but only pushed work is visible, every discovered session uses disk space,
+   and the copies drift.
+3. **A local `WorktreeEntry` without a folder.** Git reconciliation, polling,
+   pinning and deletion assume an on-disk path. It changes the most code for
+   no gain over option 1.
+
+## How it works today
+
+- `CloudConnection`, `CloudClient` and `CloudLibrary` (GrafttyKit, macOS only)
+  store connections, sign requests, launch sessions and vend chat.
+  `CloudSession.path` ties each session to a local worktree.
+- `WorktreePanes` is the row model for Mac and mobile. `WorktreeOrigin` names
+  the owning host. `MergedWorktreeList` merges hosts, sorts pins by
+  `pinnedRank` and labels rows from other hosts.
+- `RemoteMacsModel` sends actions to paired Macs over WebRTC and SSH. Cloud
+  hosts have no such peer, so they share its row model, not its transport.
+- `GitHubPRFetcher` groups a repository's PRs by head branch, so a badge needs
+  a branch name, not a checkout.
+- `CloudChat` polls only while a viewer is attached. Messaging and row status
+  need polling with no viewer.
+
+## Design
+
+### Cloud host and rows
+
+A cloud host store on the Mac owns one record per known session: connection,
+session ID, title, status, repository, branch, timestamps, and Graftty's own
+fields (custom name, pin, rank, hidden, adopted). Only Graftty's fields and the
+last known row are saved locally. The provider stays the source of truth.
+
+The store projects each record to `WorktreePanes`:
+
+- A synthetic path that no filesystem or Git code may treat as a real path.
+- An origin with a stable host ID and the connection's name as its label.
+- State from the session status: `running` and `rescheduling` show as working;
+  `idle` shows as a finished turn, or Needs you when a tool approval is
+  waiting; `terminated` shows as ended.
+- An explicit cloud marker, so views select features by capability rather than
+  by inspecting the path.
+
+The same session reached through two Macs should appear once.
+`MergedWorktreeList.deduplicated` keys on origin device ID plus row ID, so both
+must come from provider identity (platform, workspace when known, session ID).
+Connection IDs are random per Mac and cannot be used. Each Mac shows its own
+saved name, pin and rank for a session; these do not sync between Macs. **(call)**
+
+**Needs you.** The session list has a status but no stop reason. When a listed
+session's `updated_at` changes, read its newest events to tell a finished turn
+from a pending approval, an exhausted budget or an open workflow run. Do this
+for every visible session, adopted or not; it is read-only. With async tools a
+session can wait for an answer while `running`, so do not rely on `idle` alone.
+
+**Branch (call).** A delegated session's branch is known. A discovered session
+reports at most its starting checkout, which is often `main`, so do not treat
+it as the work branch. Offer **Set Branch…** on the row. Until a branch is set,
+show no PR badge and hide checkout and pull request actions.
+
+**Project placement (call).** A session with one GitHub repository joins the
+project with the same normalized origin. A session with several joins the
+first match. If none match, or it has no repository, it appears in a group
+named after the connection. The user can assign such a session to a project.
+Until then it has chat but no team, so agents cannot message it.
+
+**Actions run in the cloud store.** Pin, rename, reorder, remove and
+acknowledge must dispatch on the row's owner: local, paired Mac or cloud.
+
+### Discovery
+
+Poll `GET /v1/sessions` for each Claude connection while Graftty runs, following
+`next_page`. Results are ordered by creation time and there is no activity
+filter, so an old session can still be active. Read the first page and known
+sessions on each poll, and page through the full list less often.
+
+- **Which sessions (call).** Show unarchived sessions active in the last 14
+  days, plus any that are pinned or adopted. Connection settings list the
+  workspace's agents with a checkbox each, all on by default, because a shared
+  workspace may hold other people's or production sessions.
+- **Hide (call).** Any discovered row can be hidden locally without touching
+  the session.
+- **Cadence (call).** Every 30 seconds while the app is active and every 2
+  minutes otherwise, with backoff on 429 and network failure. One slow
+  connection must not block another. Every request needs a timeout.
+- **Failure.** Keep the last rows, dim them as unavailable, and show the reason
+  on the connection. An empty or failed response never removes pinned rows.
+
+Discovery is read-only.
+
+### Adoption
+
+A session is **adopted** when Graftty started it, or when the user pins it,
+messages it, or approves an agent's first message to it. Only adopted sessions
+receive broadcasts, get the reply tool, and are followed continuously without a
+viewer. **(call)** This keeps discovery from modifying or billing sessions.
+
+`graftty team list` shows discovered sessions in a tracked project and marks
+them as needing approval. An agent's first message to one asks the user, using
+the existing approval prompt. Approval adopts the session, and later messages
+need none. **(recommended; the user is deciding)**
+
+If several Macs share a workspace, one Mac relays for each session. Record the
+relaying host in session `metadata`. The API has no documented conditional
+update, so do not take over automatically. Other Macs show which one relays and
+offer **Relay from This Mac**. **(call)** Reread the metadata before answering a
+tool call and stop if another Mac is recorded.
+
+### Delegation
+
+Claude connections appear as host choices in Add Worktree and as `--remote`
+targets for `graftty worktree add` and a new `--remote` on `graftty agent add`.
+
+1. Require a GitHub origin, a selected agent and a cloud environment. Report
+   any missing one by name.
+2. Resolve the base revision locally. If it contains commits that are not on
+   GitHub, stop and ask before publishing them. The CLI returns an error that
+   explains this instead of prompting.
+3. Push the new branch at that base using the user's normal Git credentials.
+   The branch then exists for PR matching and checkout from the start.
+4. Create the session with the branch checked out, the title set to the
+   worktree name, the task, and instructions to commit and push to that branch.
+   Apply model and effort choices through `agent_with_overrides`. Overrides
+   replace rather than merge: restate the agent's own tools when adding the
+   reply tool, and its effort and `inference_geo` when changing the model.
+5. Show a creating row immediately, then the live row. If the create response
+   is lost, say the session may be running and let discovery find it. Never
+   retry the create automatically, because it starts a billable turn.
+
+Agent-initiated launches use the existing approval prompt for remote worktree
+launches.
+
+**What the creating agent gets.** The same as local delegation: agent and
+operation IDs, a parent link, and `graftty agent list` and `show`. The cloud
+agent is its worktree's ongoing primary agent. Its parent is told when a turn
+finishes, fails or needs approval, even if the agent sends no message. Adding a
+second agent to a cloud worktree is rejected with an explanation. **(call)**
+
+**Existing launch options.** Keep memory stores, reviewed local excerpts and
+shared role instructions, moved into the Add Worktree options when a Claude
+connection is the host. Launching with no repository moves to **New Session** on
+the connection's own group. **(call)**
+
+**GitHub token (call).** Pushing needs a token that the provider holds outside
+the sandbox. Save one fine-grained token per connection in Keychain, entered by
+the user and used for each launch. Do not send the `gh` login automatically,
+because it is usually broader. Explain the permission needed: Contents read
+and write on the chosen repositories.
+
+**Pull requests.** Opening a PR needs a GitHub MCP server and vault on the
+selected agent. Without them, the agent pushes its branch and the row offers
+**Create Pull Request**, which opens GitHub's compare page. **(call)**
+
+Self-hosted environments cannot mount repositories. Discover and message their
+sessions, but do not offer those environments for delegation.
+
+### Chat
+
+Selecting a cloud row shows `AgentChatView` in the detail area with the current
+session controls: approvals, interrupt, session files and previews. It has no
+terminal toggle. Paired devices open the same chat through the Mac.
+
+Existing sessions attached to a local worktree move to their own rows on
+upgrade, keeping conversation, sharing choice and previews. The Claude entries
+leave the **Cloud Agents** menu.
+
+### Messaging
+
+**To the agent.** `graftty team list` includes adopted cloud agents. Sends by
+name or address go to a durable outbox, then to the session as `user.message`,
+labeled with the sender. Running sessions accept messages. If the session is
+waiting on an approval or has reached its budget, hold messages in order until
+it can accept them. A send with an unknown outcome is not repeated; report it
+as uncertain. Remove the reviewed inbox for Claude sessions, and deliver any
+pending messages only after the user confirms.
+
+**From the agent.** Give the session a custom tool, `graftty_team_send`, with a
+recipient and a message. The relaying Mac validates each allowed call, sends
+through the normal team path with the cloud agent as sender, and returns the
+result. Handle each call once by event ID, across restarts. The tool can only
+send messages. It cannot run commands, read files or start agents.
+
+A session's tools can change only while it is idle, and an update replaces the
+whole list. For an adopted discovered session, wait for idle, read the current
+tools, append this one, and write back. Until then it can receive but not reply.
+Never interrupt a session to add the tool. The update fails while a workflow run
+is open even if the session is idle, so retry after the run ends.
+
+**Trust.** Text from the cloud agent is untrusted agent output, as from any
+peer. In the other direction, sessions using the `auto` permission policy treat
+`user.message` text as user instructions, so a peer's message could influence
+an approval. Label the sender, state in the message that it comes from another
+agent and is not user approval, and document the limit. The label is not a
+security boundary.
+
+**Six-hour limit.** On AWS, a session needs user input after six hours of
+autonomous work. Keep the existing warning and raise it on the row.
+
+### Local checkout
+
+**Check Out on This Mac** fetches the pushed branch and creates a normal local
+worktree beside the cloud row. The two are separate worktrees. If the branch is
+not on GitHub, say so. Do not start a local agent automatically.
+
+### Removal
+
+**Remove** confirms, then archives the session. Archiving is permanent and makes
+the session read-only, so the confirmation says so. A running session must be
+interrupted first, and the confirmation names that too. Archiving can fail or
+end an open workflow run; warn about the run and keep the row on failure.
+`graftty worktree remove` on a cloud row needs the user's approval on the host.
+**(call)** Deletion is never offered. Removing a connection drops its rows from Graftty and leaves its cloud
+sessions untouched.
+
+### Mobile and paired Macs
+
+The owning Mac publishes cloud rows only for connections with paired access
+enabled, and only over the authenticated paired channel, not the web feed. New
+fields are optional. Older clients must ignore or safely display these rows and
+must not try to open a terminal. Turning sharing off removes the rows and closes
+their chats. Mobile can pin, rename, chat and delegate through the Mac.
+
+## Testing
+
+Follow the repository's `@spec` and RED/GREEN process. Use a fake transport for
+all provider calls; no test uses real credentials. Cover at least:
+
+- Listing with pagination, partial failure, timeout and 429.
+- Project matching, the no-repository group and duplicates across Macs.
+- Discovery issuing no write requests.
+- Pin, rank and name surviving restart and a failed refresh.
+- Tool updates preserving existing tools, policies and configuration.
+- Exactly-once handling of reply tool calls across a restart.
+- Message order while an approval is pending, and uncertain sends.
+- Unpushed base commits blocking delegation until confirmed.
+- Older mobile clients decoding a feed with cloud rows.
+- Sharing revoked while a paired chat is open.
+- Migration of saved sessions and pending inbox messages.
+
+## Suggested order
+
+Each step can ship alone:
+
+1. Cloud host store, discovery and read-only rows with chat on Mac.
+2. Pin, rename, hide, remove and migration of existing sessions.
+3. Paired devices.
+4. Delegation from Mac, CLI and mobile, plus local checkout.
+5. Two-way messaging.
+
+## Left to the builder
+
+- Type names, storage format and where the cloud host store lives.
+- The synthetic path and host ID formats.
+- Whether events are polled or streamed, within the limits above.
+- Exact wording and icon treatment, using the existing host label style.
