@@ -230,8 +230,9 @@ pauses the schedule.
 **Conversation.** The chat is one continuous history across runs, oldest to
 newest, with a light time divider where each run begins. Load older runs as the
 user scrolls. Approvals and files keep working on the run they belong to. Map
-sessions to schedules through deployment run records, and hold back a new
-session's row until that mapping has been checked.
+sessions to schedules by the `deployment_id` in the session list. Use deployment
+run records only to find runs that failed to start. The first release loads the
+10 newest runs and points to Claude Console for earlier ones.
 
 **Messages between runs.** Messages go to the current run, or to the latest
 run's session when none is active, which wakes that session and continues its
@@ -351,7 +352,7 @@ all provider calls; no test uses real credentials. Cover at least:
 - Exactly-once handling of reply tool calls across a restart.
 - Message order while an approval is pending, and uncertain sends.
 - Unpushed base commits blocking delegation until confirmed.
-- One row per schedule, including a run discovered before its run record.
+- One row per schedule, including runs of an archived schedule.
 - One permission covering later runs, and none granted by default pinning.
 - Messages between runs reaching the latest session without starting a run.
 - Conversation order and approvals across several runs.
@@ -364,9 +365,10 @@ all provider calls; no test uses real credentials. Cover at least:
 
 Each step can ship alone:
 
-1. Cloud host store, discovery and rows with chat on Mac. Group scheduled runs
-   under one row from the start.
-2. Pin, rename, hide, remove and migration of existing sessions.
+1. Cloud host store, discovery and rows with chat on Mac, with pin, rename and
+   hide. Group scheduled runs under one row from the start.
+2. Drag order, remove, branch and project assignment, and migration of existing
+   sessions.
 3. Paired devices.
 4. Delegation from Mac, CLI and mobile, plus local checkout.
 5. Two-way messaging.
