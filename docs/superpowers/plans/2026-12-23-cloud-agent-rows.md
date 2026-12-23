@@ -33,6 +33,12 @@ Each plan ships alone. Write the next one when the previous merges.
 - Never call it "Cloud Chat" in UI copy.
 - Requirements use the new `CLOUD-1.x` prefix in `@Test` titles. No literal double quotes in `@spec` titles. After each task run `scripts/generate-specs.py` and commit `SPECS.md`.
 - Build and test only through `scripts/swiftpm`, always filtered: the unfiltered local suite can hang in Ghostty tests. Confirm the named test's own passed line.
+- Encapsulate and compose (requested by the user):
+  - Only `CloudClient` and `CloudDiscovery` know Claude's URLs, JSON and event names for listing. `CloudAgentStore` depends on a small `CloudAgentSource` protocol (`snapshot(full:refreshing:)`, `phase(of:)`), which `CloudDiscovery` implements, so another provider can be added without changing the store or rows.
+  - Folding, visibility, poll timing and row projection are pure functions, separate from polling and saving.
+  - The sidebar resolves who owns a row in one place, `SidebarRowOwner` (`local`, `pairedMac`, `cloud`, `unreachable`), and switches on it. Do not scatter `row.cloud != nil` checks.
+  - Cloud rows, tiles, menus and the detail view live in their own files and receive values and closures. They do not reach into `SidebarView` or `MainWindow` state.
+  - Shared behavior, such as chat preview loading, becomes one reusable piece used by both callers, not a copy.
 - Kit code is macOS-only: wrap new `CloudAgents` files in `#if os(macOS)` and put their tests in `Tests/GrafttyKitTests/Apple/`.
 
 ## Review Focus
@@ -93,7 +99,8 @@ struct CloudSnapshot: Sendable, Equatable {
     var deployments: [CloudRemoteDeployment]?   // nil: this read failed
     var failedRuns: [CloudFailedRun]?           // nil: this read failed
 }
-struct CloudDiscovery: Sendable {
+protocol CloudAgentSource: Sendable { /* the two methods below */ }
+struct CloudDiscovery: CloudAgentSource {
     init(client: CloudClient)
     func snapshot(full: Bool, refreshing ids: Set<String>) async throws -> CloudSnapshot
     func phase(of session: CloudRemoteSession) async throws -> CloudPhase
@@ -221,7 +228,7 @@ A schedule that has not run yet has `runs == []` and phase `.finished`. A sessio
     public static let shared: CloudAgentStore
     @Published private(set) var records: [CloudAgentRecord]
     @Published public private(set) var failures: [UUID: String]      // by connection ID
-    init(file: URL, discovery: @escaping @Sendable (CloudConnection) -> CloudDiscovery, now: @escaping () -> Date)
+    init(file: URL, source: @escaping @Sendable (CloudConnection) -> any CloudAgentSource, now: @escaping () -> Date)
     public func update(connections: [CloudConnection])   // starts, restarts and stops polls
     public func setActive(_ active: Bool)
     public func refresh(_ connectionID: UUID) async
@@ -342,7 +349,7 @@ Tile state: working → `.working`, anything that notifies → `.waiting`, unava
 
 **Interfaces:**
 - Consumes: `CloudAgentStore.shared`, `CloudSidebarInputs`
-- Produces: `SidebarView.onSelectCloudRow: (String) -> Void` and `selectedCloudRowID: String?` (both `MergedWorktreeList.identity` values); `CloudRowMenu.items(for: CloudAgentRecord) -> [CloudRowMenu.Item]`
+- Produces: `enum SidebarRowOwner`; `SidebarView.onSelectCloudRow: (String) -> Void` and `selectedCloudRowID: String?` (both `MergedWorktreeList.identity` values); `CloudRowMenu.items(for: CloudAgentRecord) -> [CloudRowMenu.Item]`
 
 - [ ] **Step 1: Write the failing tests.**
 
@@ -361,7 +368,7 @@ Tile state: working → `.working`, anything that notifies → `.waiting`, unava
   - Observe the store in `SidebarView`. `projects` becomes `iconStore.projects + cloud.projects`; pass cloud rows through `remoteRows`. Add the cloud inputs to `ProjectionInputs` so the cache invalidates. `knownOrigins` comes from `iconStore.projects.compactMap(\.originKey)`.
   - A project in `unavailableProjects` maps to `.wakeable`, not `.offline`, because offline rows are hidden.
   - Include cloud rows and projects in `navigation.reconcile`.
-  - Test for `row.row.cloud != nil` before the paired-Mac branch in `openMergedRow`, `mergedRow` and `pinnedTile`. Cloud rows and tiles accept no drag or drop in this plan.
+  - Replace the owner `if/else` chains in `openMergedRow`, `mergedRow` and `pinnedTile` with a switch over `SidebarRowOwner`, resolving cloud before paired Macs. Cloud rows and tiles accept no drag or drop in this plan.
   - Copy: menu items **Pin Agent**, **Unpin Agent**, **Rename…**, **Copy Session ID**, **Hide**. A schedule's session ID is its newest run's; omit the item when there are none.
   - Connection settings gain **Show in worktree list**: one checkbox per agent, on by default; the connection's failure text when set; and **Hidden** rows from `hiddenRows(connectionID:)`, each with a **Show** button.
 - [ ] **Step 4: Run** `scripts/swiftpm test --filter 'CloudSidebarTests|SidebarMergedRowsTests|RemoteMacsSidebarTests'`. Expected: PASS.
@@ -453,7 +460,7 @@ extension CloudLibrary { public func chat(rowID: String) -> AgentChatConnection 
 ### Task 8: Check it for real and open the PR
 
 - [ ] **Step 1:** Run `scripts/generate-specs.py --check` and `scripts/check-linux-test-allowlist.py`. Expected: exit 0.
-- [ ] **Step 2:** Launch an isolated dev instance against a local HTTP fixture injected through the store's `discovery` parameter. Confirm a session, a pinned schedule, an approval and a failed connection each look right in light and dark themes.
+- [ ] **Step 2:** Launch an isolated dev instance against a local HTTP fixture injected through the store's `source` parameter. Confirm a session, a pinned schedule, an approval and a failed connection each look right in light and dark themes.
 - [ ] **Step 3:** With the user's go-ahead, and only then, connect their AWS workspace in that instance. Confirm the running agent appears and that no request other than `GET` was sent before they typed a message.
 - [ ] **Step 4:** Run `/code-review xhigh --fix`, rerun Task 7's tests, commit and push.
 - [ ] **Step 5:** Open a draft PR and confirm CI, including the iOS job, which compiles the shared row changes.
