@@ -184,7 +184,7 @@ struct WorktreeListContentTests {
         try await waitUntilRendered(window, ["first"])
         navigation.query = "zzzz"
         try await waitUntilRendered(window, ["No worktrees match “zzzz”"])
-        // The list animates the old row away after the message appears.
+        // The old row can outlast the first frame that shows the message.
         for _ in 0..<150 where renderedObjects(in: window)["first"] != nil {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -1077,7 +1077,8 @@ struct WorktreeListContentTests {
         while let object = pending.popLast(), seen.count < 4096 {
             guard seen.insert(ObjectIdentifier(object)).inserted else { continue }
             if let label = object.accessibilityLabel { labels[label] = object }
-            if let view = object as? UIView { pending.append(contentsOf: view.subviews) }
+            // A list keeps the cells of removed rows, hidden, to reuse them.
+            if let view = object as? UIView { pending.append(contentsOf: view.subviews.filter { !$0.isHidden }) }
             pending.append(contentsOf: (object.accessibilityElements ?? []).compactMap { $0 as? NSObject })
             for index in 0..<max(0, min(object.accessibilityElementCount(), 128)) {
                 if let child = object.accessibilityElement(at: index) as? NSObject { pending.append(child) }
