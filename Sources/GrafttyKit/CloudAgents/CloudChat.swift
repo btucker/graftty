@@ -9,6 +9,14 @@ struct CloudHistory {
     private(set) var lastInput: Date?
     private(set) var running = false
     private(set) var ended = false
+    /// Why the session last went idle. Nil once it runs again.
+    private(set) var stopReason: String?
+
+    static func date(_ timestamp: String) -> Date? {
+        let format = ISO8601DateFormatter()
+        format.formatOptions.insert(.withFractionalSeconds)
+        return format.date(from: timestamp) ?? ISO8601DateFormatter().date(from: timestamp)
+    }
 
     static func needsReply(lastInput: Date, now: Date) -> Bool {
         now.timeIntervalSince(lastInput) >= (6 * 60 - 15) * 60
@@ -24,9 +32,7 @@ struct CloudHistory {
               seen.insert(id).inserted else { return [] }
         cursor = id
         if type.hasPrefix("user."), let timestamp = (event["processed_at"] ?? event["created_at"]) as? String {
-            let format = ISO8601DateFormatter()
-            format.formatOptions.insert(.withFractionalSeconds)
-            lastInput = format.date(from: timestamp) ?? ISO8601DateFormatter().date(from: timestamp) ?? lastInput
+            lastInput = Self.date(timestamp) ?? lastInput
         }
         func item(_ kind: AgentChatItem.Kind, _ text: String, detail: String? = nil) -> AgentChatEvent {
             .item(.init(id: id, turnID: nil, kind: kind, text: String(text.prefix(32000)),
@@ -65,12 +71,14 @@ struct CloudHistory {
             return [item(.notice, "This custom tool needs an external handler. Open Claude Console to review it.")]
         case "session.status_running", "session.status_rescheduled":
             running = true
+            stopReason = nil
             return [.turnState(.active)]
         case "session.status_idle":
             running = false
             let reason = event["stop_reason"] as? [String:Any]
             var events: [AgentChatEvent] = [.turnState(.idle)]
             let stop = reason?["type"] as? String
+            stopReason = stop
             if stop == "budget_reached" {
                 events.append(item(.notice, "Session budget reached. Review it in Claude Console."))
             }

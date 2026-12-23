@@ -7012,6 +7012,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CLI-1.12** When a command runs and exits 127, the application shall preserve its exit status and stderr.
 
+## CLOUD — CLOUD
+
+### CLOUD-1.x
+
+**CLOUD-1.1** When discovering cloud agents, the Mac shall list sessions, deployments and failed deployment runs using read-only requests.
+
+**CLOUD-1.2** While refreshing between full scans, the Mac shall read the newest page and individually refresh only known sessions missing from it.
+
+**CLOUD-1.3** If a workspace has more than 20 pages of sessions, then the Mac shall stop the scan at 20 pages.
+
+**CLOUD-1.4** If deployments cannot be read, then the Mac shall still report the sessions it read.
+
+**CLOUD-1.5** When a session's activity changes, the Mac shall derive its phase from its newest events.
+
 ## CONTEXT — CONTEXT
 
 ### CONTEXT-1.x
