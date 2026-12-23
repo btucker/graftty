@@ -62,9 +62,9 @@ struct AttentionExplainDeliveryTests {
         platform.state.repos[0].worktrees[0].unseenAgentStop = stop
         #expect(await answer("Hold\tthen\u{1B}ship\u{03} 👨‍👩‍👧") == .ok)
         #expect(platform.platformRequests == [
-            .sendPane(path: "/repo", index: 1, text: "Hold", pressEnter: true),
-            .sendPane(path: "/repo", index: 1, text: "Hold, then ship", pressEnter: true),
-            .sendPane(path: "/repo", index: 1, text: "Hold then ship 👨‍👩‍👧", pressEnter: true),
+            .sendPane(path: "/repo", index: 1, text: "\u{1B}[200~Hold\u{1B}[201~", pressEnter: true),
+            .sendPane(path: "/repo", index: 1, text: "\u{1B}[200~Hold, then ship\u{1B}[201~", pressEnter: true),
+            .sendPane(path: "/repo", index: 1, text: "\u{1B}[200~Hold then ship 👨‍👩‍👧\u{1B}[201~", pressEnter: true),
         ])
         // Fresh unanswered occurrence for the remaining refusal assertions.
         stop = makeStop(at: 503)
@@ -98,15 +98,15 @@ struct AttentionExplainDeliveryTests {
         #expect(platform.platformRequests.count == 3)
     }
 
-    @Test("@spec AGENT-3.58: When Needs Attention submits an answer or explanation request to a stopped Codex pane through the terminal, the host shall send the text as a bracketed paste followed by one Return.")
-    func codexAttentionPaste() async throws {
+    @Test("@spec AGENT-3.58: When Needs Attention submits an answer or explanation request to a stopped Claude or Codex pane through the terminal, the host shall send the text as bracketed paste followed by one Return.", arguments: [TeamHookRuntime.claude, .codex])
+    func attentionPaste(runtime: TeamHookRuntime) async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
         let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
         platform.state.repos[0].worktrees[0].ensurePaneSession(for: slot)
         let session = ZmxLauncher.sessionName(for: try #require(platform.state.repos[0].worktrees[0].paneSessions[slot]))
-        let stop = SidebarAgentStop(agentName: "Codex", stoppedAt: Date(),
+        let stop = SidebarAgentStop(agentName: runtime.displayName, stoppedAt: Date(),
             recap: AttentionRecap(title: "Release", completed: "Ready.", next: "Decide.", need: "Ship?"),
-            paneSlotID: slot.id.uuidString, providerSessionKey: "codex:session:fixture")
+            paneSlotID: slot.id.uuidString, providerSessionKey: "\(runtime.rawValue):session:fixture")
         platform.state.repos[0].worktrees[0].unseenAgentStop = stop
 
         #expect(await AttentionExplainDelivery.deliver(worktreeID: "/repo", paneID: session, platform: platform) == .ok)
@@ -115,6 +115,62 @@ struct AttentionExplainDeliveryTests {
         #expect(platform.platformRequests == [
             .sendPane(path: "/repo", index: 1, text: "\u{1B}[200~\(AttentionExplainPrompt.text)\u{1B}[201~", pressEnter: true),
             .sendPane(path: "/repo", index: 1, text: "\u{1B}[200~Ship now [201~\u{1B}[201~", pressEnter: true),
+        ])
+    }
+
+    /// Claude marks one paste over 800 UTF-16 units as pasted content, which would put
+    /// `<pasted_content>` lines around a peer envelope and record them as the user's words.
+    @Test("@spec AGENT-3.59: When Needs Attention submits text longer than 500 UTF-16 units to a stopped Claude pane, the host shall split it between characters into consecutive bracketed pastes of at most 500 units each before the one Return, so that Claude does not mark the answer as pasted content.")
+    func longClaudeAnswerStaysBelowThePastedContentLimit() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
+        platform.state.repos[0].worktrees[0].ensurePaneSession(for: slot)
+        let session = ZmxLauncher.sessionName(for: try #require(platform.state.repos[0].worktrees[0].paneSessions[slot]))
+        let answer = String(repeating: "Ship it 👨‍👩‍👧 ", count: 120) + "now"
+        func pastes(for runtime: TeamHookRuntime, sender: String?) async throws -> [String] {
+            let stop = SidebarAgentStop(agentName: runtime.displayName, stoppedAt: Date(),
+                recap: AttentionRecap(title: "Release", completed: "Ready.", next: "Decide.", need: "Ship?"),
+                paneSlotID: slot.id.uuidString, providerSessionKey: "\(runtime.rawValue):session:fixture")
+            platform.state.repos[0].worktrees[0].unseenAgentStop = stop
+            #expect(await AttentionAnswerDelivery.deliver(worktreeID: "/repo", paneID: session,
+                occurrence: stop.occurrence, text: answer, sender: sender, platform: platform) == .ok)
+            guard case let .sendPane(_, _, typed, true)? = platform.platformRequests.last else { return [] }
+            #expect(typed.hasPrefix("\u{1B}[200~") && typed.hasSuffix("\u{1B}[201~"))
+            return typed.dropFirst(6).dropLast(6).components(separatedBy: "\u{1B}[201~\u{1B}[200~")
+        }
+
+        for sender in [nil, "/repo/main#codex-1"] {
+            let sent = try await pastes(for: .claude, sender: sender)
+            #expect(sent.count > 1)
+            #expect(sent.allSatisfy { !$0.isEmpty && $0.utf16.count <= 500 })
+            #expect(sent.joined() == AttentionAnswerDelivery.formatAnswer(answer, sender: sender))
+            #expect(sent.reduce(0) { $0 + $1.count } == sent.joined().count, "No character is split between pastes")
+        }
+        #expect(try await pastes(for: .codex, sender: nil) == [answer], "Codex expands a long paste verbatim")
+    }
+
+    /// Claude looks for an image when a paste, or a path inside it, ends in an image extension,
+    /// and ignores the Return that arrives meanwhile.
+    @Test("@spec AGENT-3.60: When text that Needs Attention submits to a stopped Claude pane contains a PNG, JPEG, GIF or WebP file extension, the host shall start a new bracketed paste before the extension's last letter, so that Claude submits the file name as text instead of looking for an image.", arguments: [
+        ("Keep logo.png", ["Keep logo.pn", "g"]),
+        ("LOGO.PNG", ["LOGO.PN", "G"]),
+        ("hero.jpg or icon.jpeg", ["hero.jp", "g or icon.jpe", "g"]),
+        ("/tmp/a.gif /tmp/b.webp", ["/tmp/a.gi", "f /tmp/b.web", "p"]),
+        ("logo.svg, not a png", ["logo.svg, not a png"]),
+    ])
+    func claudeImageNameStaysText(answer: String, pastes: [String]) async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
+        platform.state.repos[0].worktrees[0].ensurePaneSession(for: slot)
+        let session = ZmxLauncher.sessionName(for: try #require(platform.state.repos[0].worktrees[0].paneSessions[slot]))
+        let stop = SidebarAgentStop(agentName: "Claude", stoppedAt: Date(),
+            recap: AttentionRecap(title: "Logo", completed: "Ready.", next: "Decide.", need: "Which file?"),
+            paneSlotID: slot.id.uuidString, providerSessionKey: "claude:session:fixture")
+        platform.state.repos[0].worktrees[0].unseenAgentStop = stop
+        #expect(await AttentionAnswerDelivery.deliver(worktreeID: "/repo", paneID: session,
+            occurrence: stop.occurrence, text: answer, platform: platform) == .ok)
+        #expect(platform.platformRequests == [
+            .sendPane(path: "/repo", index: 1, text: pastes.map { "\u{1B}[200~\($0)\u{1B}[201~" }.joined(), pressEnter: true),
         ])
     }
 
@@ -167,10 +223,13 @@ struct AttentionExplainDeliveryTests {
             platform: platform
         )
         #expect(response == .ok)
-        guard case let .sendPane(_, _, sent, true)? = platform.platformRequests.first else {
+        guard case let .sendPane(_, _, typed, true)? = platform.platformRequests.first else {
             Issue.record("expected sendPane")
             return
         }
+        // Claude consumes the paste framing, so only the envelope reaches its prompt.
+        #expect(typed.hasPrefix("\u{1B}[200~") && typed.hasSuffix("\u{1B}[201~"))
+        let sent = String(typed.dropFirst(6).dropLast(6))
         #expect(!sent.contains("\n"))
         #expect(sent.hasPrefix("<graftty-peer-message agent=\"/repo/R&amp;D&quot;main&quot;#codex-1\" graftty-history-encoding=\"xml-v1\">"))
         #expect(sent.hasSuffix("</graftty-peer-message>"))
