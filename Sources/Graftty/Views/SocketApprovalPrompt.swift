@@ -2,10 +2,11 @@ import AppKit
 import LocalAuthentication
 import LocalAuthenticationEmbeddedUI
 
-/// Only a verified remote operation supplies a scope. Ordinary requests keep
+/// Only an operation from a verified worktree supplies a scope. Ordinary requests keep
 /// using the system prompt, which has no way to add a checkbox.
 struct SocketApprovalPrompt {
     enum Decision { case deny, once, remember }
+    static let remoteTitle = "Approve remote operation?"
 
     static let refusal = "Host approval required. The request was declined, or nobody approved it within 60 seconds. "
         + "Run the command again and approve the prompt on this Mac."
@@ -17,6 +18,7 @@ struct SocketApprovalPrompt {
     var scope: String?
     var rememberByDefault = false
     var computeTitle: String?
+    var title = Self.remoteTitle
 
     static func compute(host: String, fingerprint: String, origin: String) -> Self {
         let name = String(host.prefix(80)).debugDescription
@@ -28,7 +30,7 @@ struct SocketApprovalPrompt {
     @MainActor
     func makeAlert(context: LAContext, scope: String) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = computeTitle ?? "Approve remote operation?"
+        alert.messageText = computeTitle ?? title
         alert.informativeText = "\(reason)\n\n\(scope)"
         alert.showsSuppressionButton = computeTitle == nil
         alert.suppressionButton?.title = "Remember until Graftty quits"
@@ -75,7 +77,11 @@ struct SocketApprovalPrompt {
             return remember ? .remember : .once
         }
         NSApp.activate()
+        // macOS can refuse activation while another app is in use. Without a Dock bounce,
+        // the sheet can expire behind that app before anyone sees it.
+        let attention = NSApp.isActive ? nil : NSApp.requestUserAttention(.criticalRequest)
         let response = await alert.beginSheetModal(for: window)
+        if let attention { NSApp.cancelUserAttentionRequest(attention) }
         expiry.cancel()
         authentication.cancel()
         context.invalidate()

@@ -179,13 +179,18 @@ struct DevicesSettingsPane: View {
                 }
             }
 
-            Section("Remote commands") {
+            Section("Approvals") {
                 Toggle(isOn: $approvals.rememberByDefault) {
-                    Text("Remember remote approvals by default")
+                    Text("Remember approvals by default")
                     Text("Preselect “Remember until Graftty quits” for verified worktrees. You can change this for each request.")
                 }
-                Button("Forget All Approvals") { approvals.forgetAll() }
-                    .disabled(approvals.grants.isEmpty)
+                LabeledContent {
+                    Button("Forget All Approvals") { approvals.forgetAll() }
+                        .disabled(approvals.grants.isEmpty)
+                } label: {
+                    Text("Remembered until Graftty quits")
+                    Text("Compute Expansion stays allowed until you revoke it for each host below.")
+                }
             }
 
             SavedHostsSection(model: remoteMacsModel, hostSheets: hostSheets)

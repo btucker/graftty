@@ -239,7 +239,7 @@ struct SocketRouterCharacterizationTests {
         }
     }
 
-    @Test("@spec ATTN-2.30: While no matching remote approval is active, when a local socket client changes a host MCP connection, opens a remote file for copying, enrolls a runner, creates a remote worktree, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.")
+    @Test("@spec ATTN-2.30: While no matching remembered approval is active, when a local socket client changes a host MCP connection, opens a remote file for copying, enrolls a runner, creates a remote worktree, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.")
     func socketMutationsRequireAuthority() async throws {
         let fixture = try RequestRouter()
         let (box, _, sessions) = Self.fixture()
@@ -335,7 +335,7 @@ struct SocketRouterCharacterizationTests {
         func increment() { lock.withLock { count += 1 } }
     }
 
-    @Test("@spec ATTN-2.31: While a remembered file approval is active, the Mac shall reuse it across paths only for the same verified source worktree, paired host identity and transfer direction.")
+    @Test("@spec ATTN-2.31: While a remembered file approval is active, the Mac shall reuse it across paths and both transfer directions only for the same verified source worktree and paired host identity.")
     func remoteCopyApprovals() async throws {
         let fixture = try RequestRouter()
         fixture.remoteMacsModel.socketApprovals.rememberByDefault = true
@@ -362,13 +362,14 @@ struct SocketRouterCharacterizationTests {
             _ = await router.handleRequest(.hostFile(host: host, request: .openSource(path: "/two")))
             #expect(reasons.count == 1)
             #expect(reasons.first?.contains(Self.worktreePath) == true)
+            #expect(reasons.first?.contains("read, write or replace any file") == true)
             _ = await router.handleRequest(.hostFile(host: host, request: .openDestination(path: "/out", filename: "a", size: 1)))
             _ = await router.handleRequest(.hostFile(host: host, request: .openDestination(path: "/other", filename: "b", size: 2)))
             _ = await router.handleRequest(.hostFile(host: replacement, request: .openSource(path: "/one")))
-            #expect(reasons.count == 3)
+            #expect(reasons.count == 2)
             try listing.setListing([PaneSessionID(): getppid()])
             _ = await router.handleRequest(.hostFile(host: host, request: .openSource(path: "/one")))
-            #expect(reasons.count == 4)
+            #expect(reasons.count == 3)
         }
     }
 
@@ -476,6 +477,7 @@ struct SocketRouterCharacterizationTests {
         let host = RemoteMacConnectionSummary.ID(deviceID: .init(value: "worker"),
             fingerprint: try .init(rawBytes: Data(repeating: 9, count: 32)))
         let read = NotificationMessage.hostFile(host: host, request: .openSource(path: "/one"))
+        approvals.rememberByDefault = false
         var count = 0
         var allow = true
         router.confirmSocketAction = { prompt in
@@ -535,11 +537,12 @@ struct SocketRouterCharacterizationTests {
         let host = RemoteMacConnectionSummary.ID(deviceID: .init(value: "worker"),
             fingerprint: try .init(rawBytes: Data(repeating: 9, count: 32)))
         let read = NotificationMessage.hostFile(host: host, request: .openSource(path: "/one"))
+        approvals.rememberByDefault = false
         var prompts = 0
         router.confirmSocketAction = { prompt in
             prompts += 1
             #expect(prompt.scope?.contains(Self.worktreePath) == true)
-            #expect(prompt.scope?.contains("read any file") == true)
+            #expect(prompt.scope?.contains("read, write or replace any file") == true)
             #expect(prompt.rememberByDefault == approvals.rememberByDefault)
             return prompt.rememberByDefault ? .once : .remember
         }
@@ -557,6 +560,88 @@ struct SocketRouterCharacterizationTests {
             #expect(approvals.grants.isEmpty)
             #expect(approvals.rememberByDefault)
         }
+    }
+
+    @Test("@spec ATTN-2.35: While a remembered launch approval is active, the Mac shall let the same verified source worktree launch agents in the same local project with any prompt, and shall still require confirmation for other projects, shell commands and pane input.")
+    func localLaunchApprovals() async throws {
+        let fixture = try RequestRouter()
+        let (box, slots, _) = Self.fixture()
+        for name in ["other", "third"] {
+            let pane = PaneSlotID()
+            var tree = WorktreeEntry(path: "/\(name)", branch: "main", state: .running)
+            tree.splitTree = SplitTree(root: .leaf(pane))
+            tree.paneSessions = [pane: PaneSessionID()]
+            box.state.repos.append(RepoEntry(path: "/\(name)", displayName: name, worktrees: [tree]))
+        }
+        let listing = try ZmxListFixture()
+        defer { listing.remove() }
+        let session = try #require(box.worktree.paneSessions[slots[0]])
+        try listing.setListing([session: getppid()])
+        fixture.terminalManager.zmxLauncher = listing.launcher
+        let router = fixture.router(for: box)
+        var prompts = [SocketApprovalPrompt]()
+        router.confirmSocketAction = { prompt in
+            prompts.append(prompt)
+            return prompt.scope == nil ? .deny : .remember
+        }
+        // A blank name fails validation after the approval gate, before anything launches.
+        func launch(_ project: String, prompt: String = "build") async -> Bool {
+            let response = await router.handleRequest(.agent(.init(action: .add, callerWorktree: project, name: "",
+                                                                   provider: .codex, prompt: prompt)))
+            return response == .error(AgentControlError.invalidRequest.localizedDescription)
+        }
+        let start = try #require(ProcessIdentityReader.startTimeMicroseconds(ofPID: getpid()))
+        await SocketServer.$requestPeer.withValue(.init(pid: getpid(), startTime: start)) {
+            #expect(await launch(Self.worktreePath))
+            #expect(prompts.isEmpty)
+            #expect(await launch("/other"))
+            #expect(await launch("/other", prompt: "deploy"))
+            #expect(prompts.count == 1)
+            #expect(prompts.first?.scope?.contains(Self.worktreePath) == true)
+            #expect(prompts.first?.scope?.contains("any prompt") == true)
+            #expect(prompts.first?.title == "Approve agent launch?")
+            #expect(await launch("/third"))
+            #expect(prompts.count == 2)
+
+            let ungranted: [NotificationMessage] = [
+                .sendPane(path: "/other", index: 1, text: "fixture", pressEnter: true),
+                .addPane(.init(path: "/other", direction: .right, command: "fixture")),
+                .createWorktree(.init(callerWorktree: "/other", worktreeName: "new", branchName: "new", existing: false,
+                                      base: nil, command: "fixture", agentRuntime: nil, agentPrompt: nil, operationID: nil))
+            ]
+            for request in ungranted {
+                #expect(await router.handleRequest(request) == .error(SocketApprovalPrompt.worktreeRefusal))
+            }
+            #expect(prompts.count == 5)
+
+            fixture.remoteMacsModel.socketApprovals.forgetAll()
+            #expect(await launch("/other"))
+            #expect(prompts.count == 6)
+
+            // A project removed and added again at the same path is a different project.
+            box.state.repos[1] = RepoEntry(path: "/other", displayName: "other", worktrees: box.state.repos[1].worktrees)
+            #expect(await launch("/other"))
+            #expect(prompts.count == 7)
+        }
+        await SocketServer.$requestPeer.withValue(.init(pid: nil, startTime: nil)) {
+            #expect(await launch("/other") == false)
+        }
+        #expect(prompts.count == 8)
+        #expect(prompts.last?.scope == nil)
+    }
+
+    @Test("@spec ATTN-2.36: While the user has not chosen whether to remember approvals by default, the Mac shall preselect remembering until quit, and it shall keep an explicit choice across restarts.")
+    func remembersByDefaultUntilChanged() throws {
+        let suite = "SocketApprovals-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let approvals = RemoteSocketApprovals(defaults: defaults)
+        #expect(approvals.rememberByDefault)
+        approvals.rememberByDefault = false
+        #expect(!RemoteSocketApprovals(defaults: defaults).rememberByDefault)
+        // `defaults write` without -bool and launch arguments store the choice as text.
+        defaults.set("NO", forKey: SettingsKeys.rememberRemoteApprovals)
+        #expect(!RemoteSocketApprovals(defaults: defaults).rememberByDefault)
     }
 
     @Test(arguments: [false, true])
