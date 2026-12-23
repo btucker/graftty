@@ -661,6 +661,20 @@ struct IPadRootLayoutSelectionTests {
     }
 
     @Test("""
+@spec IPAD-9.11: The iPad command list shall name each command once, and iPad shall still perform every additional shortcut the paired Mac assigns to a listed command.
+""")
+    func commandListNamesEachCommandOnce() {
+        let context = MobileGhosttyCommandContext(
+            keybindingSet: MobileGhosttyKeybindingSet(bridge: GhosttyDefaultKeybinds.bridge, source: .bundledFallback),
+            perform: { _ in }, isEnabled: { _ in true })
+        let listed = MobileGhosttyCommandButtons.listedCommands(for: context)
+        let unlisted = MobileGhosttyCommandButtons.unlistedCommands(for: context)
+        #expect(Set(listed.map(\.label)).count == listed.count)
+        #expect(!unlisted.isEmpty)
+        #expect(Set((listed + unlisted).map(\.id)) == Set(MobileGhosttyCommandButtons.renderableCommands(for: context).map(\.id)))
+    }
+
+    @Test("""
 @spec IPAD-9.6: iPad shall project every winning app-level navigation candidate to responder-chain UIKeyCommands with the same stable identities and semantic execution as scene commands.
 """)
     func hardwareKeyboardCommandsUseWinningSemanticCandidates() {

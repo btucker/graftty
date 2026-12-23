@@ -8,10 +8,15 @@ import AppKit
 
 public struct WorkspaceTabDrag: Codable, Transferable {
     public static let contentType = UTType(exportedAs: "com.graftty.workspace-tab", conformingTo: .data)
+    /// Decodes where no installed Graftty has declared `contentType`, such as
+    /// `swift run` and CI. The dynamic type itself says it holds data.
+    static let unbundledContentType = UTType(tag: "graftty-workspace-tab", tagClass: .filenameExtension, conformingTo: .data) ?? contentType
+    static let contentTypes = [contentType, unbundledContentType]
     public let session: String
     public init(_ session: String) { self.session = session }
     public static var transferRepresentation: some TransferRepresentation {
         CodableRepresentation(contentType: contentType)
+        CodableRepresentation(contentType: unbundledContentType)
     }
 }
 
@@ -32,7 +37,7 @@ public struct WorkspaceTabDropTarget: ViewModifier {
     public func body(content: Content) -> some View {
         content
             .onGeometryChange(for: CGFloat.self) { vertical ? $0.size.height : $0.size.width } action: { width = $0 }
-            .onDrop(of: [WorkspaceTabDrag.contentType],
+            .onDrop(of: WorkspaceTabDrag.contentTypes,
                     delegate: TabDropDelegate(width: width, vertical: vertical, after: $after, onDrop: onDrop))
             .overlay(alignment: vertical ? (after == true ? .bottom : .top) : (after == true ? .trailing : .leading)) {
                 if after != nil {
@@ -51,7 +56,7 @@ private struct TabDropDelegate: DropDelegate {
     @Binding var after: Bool?
     let onDrop: @MainActor (String, Bool) -> Void
 
-    func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: [WorkspaceTabDrag.contentType]) }
+    func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: WorkspaceTabDrag.contentTypes) }
     func dropEntered(info: DropInfo) { after = (vertical ? info.location.y : info.location.x) >= width / 2 }
     func dropUpdated(info: DropInfo) -> DropProposal? {
         after = (vertical ? info.location.y : info.location.x) >= width / 2
@@ -60,7 +65,7 @@ private struct TabDropDelegate: DropDelegate {
     func dropExited(info: DropInfo) { after = nil }
     func performDrop(info: DropInfo) -> Bool {
         after = nil
-        guard let provider = info.itemProviders(for: [WorkspaceTabDrag.contentType]).first else { return false }
+        guard let provider = info.itemProviders(for: WorkspaceTabDrag.contentTypes).first else { return false }
         let insertAfter = (vertical ? info.location.y : info.location.x) >= width / 2
         _ = provider.loadTransferable(type: WorkspaceTabDrag.self) { result in
             guard case .success(let payload) = result else { return }
@@ -107,7 +112,7 @@ public struct WorkspaceStageDropTarget: ViewModifier {
     public func body(content: Content) -> some View {
         content
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
-            .onDrop(of: [WorkspaceTabDrag.contentType], delegate: StageDropDelegate(size: size, target: $target, onDrop: onDrop))
+            .onDrop(of: WorkspaceTabDrag.contentTypes, delegate: StageDropDelegate(size: size, target: $target, onDrop: onDrop))
             .overlay(alignment: .topLeading) {
                 if let target {
                     let edge: Edge? = if case .split(let edge) = target { edge } else { nil }
@@ -140,7 +145,7 @@ private struct StageDropDelegate: DropDelegate {
     }
     private func update(_ info: DropInfo) { target = edge(info).map { .split($0) } ?? .replace }
 
-    func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: [WorkspaceTabDrag.contentType]) }
+    func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: WorkspaceTabDrag.contentTypes) }
     func dropEntered(info: DropInfo) { update(info) }
     func dropUpdated(info: DropInfo) -> DropProposal? {
         update(info)
@@ -149,7 +154,7 @@ private struct StageDropDelegate: DropDelegate {
     func dropExited(info: DropInfo) { target = nil }
     func performDrop(info: DropInfo) -> Bool {
         target = nil
-        guard let provider = info.itemProviders(for: [WorkspaceTabDrag.contentType]).first else { return false }
+        guard let provider = info.itemProviders(for: WorkspaceTabDrag.contentTypes).first else { return false }
         let edge = edge(info)
         _ = provider.loadTransferable(type: WorkspaceTabDrag.self) { result in
             guard case .success(let payload) = result else { return }
@@ -161,12 +166,12 @@ private struct StageDropDelegate: DropDelegate {
 
 #if os(macOS)
 final class WorkspaceTabDragPasteboardWriter: LazyJSONPasteboardWriter {
-    static let pasteboardType = NSPasteboard.PasteboardType(WorkspaceTabDrag.contentType.identifier)
+    static let pasteboardTypes = WorkspaceTabDrag.contentTypes.map { NSPasteboard.PasteboardType($0.identifier) }
     let session: String
 
     init(session: String) {
         self.session = session
-        super.init(pasteboardType: Self.pasteboardType) {
+        super.init(pasteboardTypes: Self.pasteboardTypes) {
             try? JSONEncoder().encode(WorkspaceTabDrag(session))
         }
     }

@@ -142,7 +142,10 @@ struct ProjectReorderTests {
 
         let tabWriter = WorkspaceTabDragPasteboardWriter(session: "session-1")
         #expect(!tabWriter.hasEncodedPayload)
-        let tabData = try #require(tabWriter.pasteboardPropertyList(forType: WorkspaceTabDragPasteboardWriter.pasteboardType) as? Data)
+        let tabData = try #require(tabWriter.pasteboardPropertyList(forType: WorkspaceTabDragPasteboardWriter.pasteboardTypes[0]) as? Data)
+        // Every type carries the card, so a Mac that knows only one can still read it.
+        #expect(WorkspaceTabDragPasteboardWriter.pasteboardTypes.count == 2)
+        #expect(WorkspaceTabDragPasteboardWriter.pasteboardTypes.allSatisfy { tabWriter.pasteboardPropertyList(forType: $0) as? Data == tabData })
         #expect(tabWriter.hasEncodedPayload)
         #expect(try JSONDecoder().decode(WorkspaceTabDrag.self, from: tabData).session == "session-1")
 

@@ -587,6 +587,28 @@ enum PaneCommands {
         return false
     }
 
+    /// Closes a pane for the user in front of this Mac, asking first when that
+    /// would end something. The CLI and paired devices call `closePane`: a
+    /// dialog here would block a script or appear on the wrong screen.
+    static func requestClose(appState: Binding<AppState>, terminalManager: TerminalManager, targetID: PaneSlotID) {
+        func close() {
+            closePane(appState: appState, terminalManager: terminalManager, targetID: targetID, userInitiated: true)
+        }
+        guard let work = runningWork(appState: appState.wrappedValue, terminalManager: terminalManager, targetID: targetID) else {
+            return close()
+        }
+        Task { @MainActor in
+            if await terminalManager.confirmPaneClose(work) { close() }
+        }
+    }
+
+    static func runningWork(appState: AppState, terminalManager: TerminalManager, targetID: PaneSlotID) -> PaneRunningWork? {
+        guard var work = terminalManager.runningWork(in: targetID) else { return nil }
+        let agents = appState.repos.lazy.flatMap(\.worktrees).first { $0.splitTree.containsLeaf(targetID) }?.agents
+        if let agent = agents?.first(where: { $0.paneSlotID == targetID && $0.status != .closed }) { work.name = agent.name }
+        return work
+    }
+
     static func closePane(
         appState: Binding<AppState>,
         terminalManager: TerminalManager,

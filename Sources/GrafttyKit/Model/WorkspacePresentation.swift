@@ -97,11 +97,14 @@ public extension WorktreeEntry {
 
     mutating func ensureWorkspaceLayout() {
         var layout = workspaceLayout ?? .preserving(splitTree)
+        let hadTerminals = !layout.terminals.isEmpty
         let currentAgents = agents
         let retainedSlots = Set(currentAgents.compactMap(\.presentationSlotID))
         for slot in currentAgents.filter({ $0.launchOperationID != nil && $0.status != .closed }).compactMap(\.paneSlotID) where layout.terminals.contains(slot) {
             layout.remove(slot)
             layout.addAgent(slot, isAgent: retainedSlots.contains)
+            // The drawer opened for this pane before its agent was known.
+            if layout.terminals.isEmpty { layout.drawerVisible = false }
         }
         layout.reconcile(
             live: splitTree.allLeaves,
@@ -111,6 +114,7 @@ public extension WorktreeEntry {
             failed: currentAgents.filter { exitRecovery(for: $0) == .retryTask }.compactMap(\.presentationSlotID),
             preservingSelection: true
         )
+        if !hadTerminals { layout.showDrawerForLoneShell() }
         workspaceLayout = layout
     }
 }

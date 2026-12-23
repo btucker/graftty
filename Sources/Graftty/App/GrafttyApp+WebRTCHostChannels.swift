@@ -11,7 +11,7 @@ import GrafttyRemoteClient
     fileprivate
     var primaryTarget: String? {
         switch self {
-        case .split(let target, _), .close(let target),
+        case .split(let target, _), .close(let target, _),
              .equalize(let target), .resize(let target, _, _, _):
             return target
         case .swap(let source, _):
@@ -151,7 +151,7 @@ extension GrafttyApp {
                         )
                     }
                     return .splitCreated(sessionName: sessionName)
-                case .close(let target):
+                case let .close(target, confirmIfRunning):
                     guard let paneID = terminalManager.paneID(forSessionName: target) else {
                         return .error(
                             code: "not-found",
@@ -159,6 +159,8 @@ extension GrafttyApp {
                         )
                     }
                     let slot = PaneSlotID(id: paneID)
+                    if confirmIfRunning, let work = PaneCommands.runningWork(appState: appStateBinding.wrappedValue,
+                        terminalManager: terminalManager, targetID: slot) { return work.refusal }
                     PaneCommands.closePane(
                         appState: appStateBinding,
                         terminalManager: terminalManager,

@@ -101,22 +101,22 @@ struct ProjectReorderTarget: ViewModifier {
 import AppKit
 
 class LazyJSONPasteboardWriter: NSObject, NSPasteboardWriting {
-    let pasteboardType: NSPasteboard.PasteboardType
+    let pasteboardTypes: [NSPasteboard.PasteboardType]
     private let encodePayload: () -> Data?
     private var cachedData: Data?
     private var didEncode = false
 
-    init(pasteboardType: NSPasteboard.PasteboardType, encodePayload: @escaping () -> Data?) {
-        self.pasteboardType = pasteboardType
+    init(pasteboardTypes: [NSPasteboard.PasteboardType], encodePayload: @escaping () -> Data?) {
+        self.pasteboardTypes = pasteboardTypes
         self.encodePayload = encodePayload
     }
 
     var hasEncodedPayload: Bool { didEncode }
 
-    func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] { [pasteboardType] }
+    func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] { pasteboardTypes }
 
     func pasteboardPropertyList(forType type: NSPasteboard.PasteboardType) -> Any? {
-        guard type == pasteboardType else { return nil }
+        guard pasteboardTypes.contains(type) else { return nil }
         if !didEncode {
             cachedData = encodePayload()
             didEncode = true
@@ -131,7 +131,7 @@ final class ProjectDragPasteboardWriter: LazyJSONPasteboardWriter {
 
     init(_ payload: TransferableProjectMove) {
         self.payload = payload
-        super.init(pasteboardType: Self.pasteboardType) {
+        super.init(pasteboardTypes: [Self.pasteboardType]) {
             try? JSONEncoder().encode(payload)
         }
     }
