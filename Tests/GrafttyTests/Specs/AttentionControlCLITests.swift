@@ -260,7 +260,7 @@ struct AttentionControlCLITests {
                 target: "/repo/.worktrees/fix", remote: nil, paneID: nil, occurrence: token,
                 text: "Ship", option: "Ship", callerWorktree: "/repo", callerAgentID: "codex-main"
             ))
-            #expect(denied == .error("Host approval required."))
+            #expect(denied == .error(SocketApprovalPrompt.worktreeRefusal))
             #expect(promptReasons.count == 1)
             #expect(promptReasons[0].contains("Answer Attention ask"))
             #expect(!FileManager.default.fileExists(atPath: sentLog.path))

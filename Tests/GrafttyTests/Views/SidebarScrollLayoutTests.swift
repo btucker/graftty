@@ -374,7 +374,7 @@ final class SidebarScrollLayoutTests: XCTestCase {
         return best?.view
     }
 
-    /// @spec LAYOUT-2.89: While the ordinary worktree list scrolls with the project rail shown, the application shall keep the pinned tiles and the New worktree line fixed above its viewport; without the rail, each project's tiles shall scroll with its list.
+    /// @spec LAYOUT-2.89: While the ordinary worktree list scrolls with the project rail shown, the application shall keep the pinned tiles and the Add worktree line fixed above its viewport; without the rail, each project's tiles shall scroll with its list.
     func testOrdinaryScrollKeepsPinnedRowsFixed() async throws {
         for rail in [false, true] {
             try await ordinaryScrollKeepsPinnedRowsFixed(rail: rail)
@@ -416,7 +416,7 @@ final class SidebarScrollLayoutTests: XCTestCase {
         try hosted.captureIfRequested(name: "sidebar-rail-tiles-11")
     }
 
-    /// @spec LAYOUT-2.227: While the sidebar shows a project that can add worktrees, the application shall offer New worktree as a line directly below the pinned tiles and above Needs you, Working, and Recent, in both macOS sidebar modes.
+    /// @spec LAYOUT-2.227: While the sidebar shows a project that can add worktrees, the application shall offer Add worktree as a line directly below the pinned tiles and above Needs you, Working, and Recent, in both macOS sidebar modes.
     func testNewWorktreeLineSitsBetweenTilesAndList() async throws {
         for rail in [false, true] {
             let hosted = try await Hosted.make(pinnedCount: 1, rail: rail)

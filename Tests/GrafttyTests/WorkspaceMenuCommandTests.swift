@@ -80,6 +80,22 @@ struct WorkspaceMenuCommandTests {
         }
     }
 
+    /// The window can hide the column for lack of room while the user still prefers it shown.
+    @Test func agentsItemFollowsWhatTheWindowShows() {
+        var column = AgentsColumnVisibility(), preferred = true
+        column.detailResized(to: 500, columnWidth: 280)
+        #expect(!column.isShown(preferred: preferred))
+        func part() -> WorkspacePartToggle {
+            .agentsColumn(Binding(get: { column }, set: { column = $0 }), preferred: Binding(get: { preferred }, set: { preferred = $0 }))
+        }
+        #expect(!part().isShown)
+        part().toggle()
+        #expect(column.isShown(preferred: preferred))
+        #expect(part().isShown)
+        part().toggle()
+        #expect(!column.isShown(preferred: preferred))
+    }
+
     @Test("@spec LAYOUT-2.362: When a terminal-drawer tab becomes active, the application shall scroll the tab row so that tab is fully visible.")
     func activeTabStaysInView() async throws {
         let window = window(Strip(count: 3, selected: 0))

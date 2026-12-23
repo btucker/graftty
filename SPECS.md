@@ -56,7 +56,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.4** When a repository is expanded, the sidebar shall display each linked worktree as a child entry beneath the repository's own working directory, labeled by branch name.
 
-**LAYOUT-2.5** The sidebar shall display an "Add Repository" button at the bottom.
+**LAYOUT-2.5** The sidebar shall display an "Add Project" button at the bottom.
 
 **LAYOUT-2.6** When the user clicks a worktree or repository working directory entry, the terminal content area shall switch to display that entry's terminal layout.
 
@@ -152,7 +152,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.61** When a remote worktree is dropped onto another worktree, the application shall reject the reorder if the source and destination belong to different Mac identities, including matching paths.
 
-**LAYOUT-2.62** When the project rail setting changes, the application shall place Add Repository beside Manage Remote Hosts in the project footer if enabled, or retain the labeled Add Repository button in the single-sidebar footer if disabled.
+**LAYOUT-2.62** When the project rail setting changes, the application shall place Add Project beside Manage Remote Hosts in the project footer if enabled, or retain the labeled Add Project button in the single-sidebar footer if disabled.
 
 **LAYOUT-2.64** When the pointer rests over a repository or remote Mac footer icon, the application shall display a tooltip describing the button's action.
 
@@ -190,7 +190,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.88** While an Attention card's agent is running, the application shall display elapsed running time in compact units from its resume time, preserve that time across snapshots and relaunches, and clear it when a new request arrives.
 
-**LAYOUT-2.89** While the ordinary worktree list scrolls with the project rail shown, the application shall keep the pinned tiles and the New worktree line fixed above its viewport; without the rail, each project's tiles shall scroll with its list.
+**LAYOUT-2.89** While the ordinary worktree list scrolls with the project rail shown, the application shall keep the pinned tiles and the Add worktree line fixed above its viewport; without the rail, each project's tiles shall scroll with its list.
 
 **LAYOUT-2.91** When a worktree request is opened, the application shall open its worktree directly in the project worktree list and acknowledge only a successful visit.
 
@@ -420,7 +420,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.226** While a pinned agent is shown as a tile, the application shall caption it with its whole worktree name, or the branch name for an unrenamed default checkout, on one line, ending in an ellipsis only when the name is wider than the tile.
 
-**LAYOUT-2.227** While the sidebar shows a project that can add worktrees, the application shall offer New worktree as a line directly below the pinned tiles and above Needs you, Working, and Recent, in both macOS sidebar modes.
+**LAYOUT-2.227** While the sidebar shows a project that can add worktrees, the application shall offer Add worktree as a line directly below the pinned tiles and above Needs you, Working, and Recent, in both macOS sidebar modes.
 
 **LAYOUT-2.228** When the pointer rests on a pinned tile on Mac, the application shall show the worktree's full name, its host when it has one, and the status line its row would show, including an agent's question.
 
@@ -442,7 +442,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.243** When a connected remote worktree advertises a drawing, the Mac application shall fetch its matching revision through the delivering host, cache the image, and show it in sidebar rows, pinned tiles, and the selected worktree header, while preserving user-chosen emoji and home checkout icons.
 
-**LAYOUT-2.244** While header or right-column text overlaps the header watermark, the application shall shade the watermark beneath that text, leaving the rest of the watermark and the surface outside it unshaded.
+**LAYOUT-2.244** While header or right-column text overlaps the header watermark, the application shall shade the watermark beneath the whole of that text to nearly the background color, whatever the opacity of the watermark, leaving the rest of the watermark and the surface outside it unshaded.
 
 **LAYOUT-2.247** When the user puts an off-stage agent on stage, the application shall show it in the focused stage pane and keep the agent it replaces in the gallery off stage.
 
@@ -586,6 +586,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.332** While a Needs you card offers removal, the application shall group its actions in a recessed top-trailing corner using the Ghostty sidebar background and foreground, keeping the PR badge outside.
 
+**LAYOUT-2.350** While no worktree is selected on Mac, the application shall offer an Add Project button in the main area, and while there is no project it shall also say in one sentence what a worktree is for.
+
+**LAYOUT-2.351** When the user drops folders on the main area while no worktree is selected on Mac, the application shall add each folder as a project and ignore dropped files.
+
+**LAYOUT-2.352** While the Mac window leaves less than 400 points for the terminal beside the agents column, the application shall hide that column without changing the user's saved choice, show it again when the window has room, let the header button show it anyway, and keep a column that the user drags too wide to leave that room.
+
+**LAYOUT-2.353** Where the application offers to add a project or a worktree on Mac or mobile, it shall call the actions Add Project and Add Worktree.
+
 **LAYOUT-2.360** When a terminal-drawer tab's title is a directory path, the application shall name the tab by that directory relative to its worktree, by the worktree folder at the worktree root, or by the last folder outside the worktree, and shall keep command titles unchanged.
 
 **LAYOUT-2.361** When a worktree with nothing on stage gets its first shell, the application shall open the terminal drawer to show it, give the drawer the whole page, and shall keep the drawer hidden if the user hides it afterward.
@@ -594,17 +602,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### LAYOUT-3.x — Adding Repositories
 
-**LAYOUT-3.1** When the user clicks "Add Repository", the application shall present a standard macOS open panel for selecting a directory.
+**LAYOUT-3.1** When the user clicks "Add Project", the application shall present a standard macOS open panel for selecting a directory.
 
 **LAYOUT-3.2** When the user drops a directory onto the sidebar, the application shall add it as a repository.
 
 **LAYOUT-3.3** When the user adds a directory that is a git worktree (rather than a repository root), the application shall trace back to the parent repository, add the full repository with all its worktrees, and auto-select the added worktree.
 
-**LAYOUT-3.4** If the user adds a directory that is not a git repository or worktree, then the application shall display an error message and not add the directory.
+**LAYOUT-3.5** If the user adds a project that is already in the sidebar, or a folder inside one, then the application shall not create a duplicate, shall select the existing entry, and shall say that the project is already there.
 
-**LAYOUT-3.5** If the user adds a repository that is already in the sidebar, then the application shall not create a duplicate and shall select the existing entry.
-
-**LAYOUT-3.6** When the user chooses File → Add Repository… or presses ⇧⌘O, the application shall run the focused window's Add Repository action, and shall disable the command while no window publishes one.
+**LAYOUT-3.6** When the user chooses File → Add Project… or presses ⇧⌘O, the application shall run the focused window's Add Project action, and shall disable the command while no window publishes one.
 
 ### LAYOUT-4.x — Removing & Relocating Repositories
 
@@ -1084,13 +1090,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-1.1** When a repository is added, the application shall run `git worktree list --porcelain` and populate the sidebar with all discovered worktrees in the closed state.
 
-**GIT-1.2** When the user picks a folder in the Add Repository flow and `git worktree list --porcelain` fails on that folder (not a git repository, missing `git` binary, permission denied), the application shall present an `NSAlert` showing the folder path and the underlying error message, rather than silently returning from the Task. Without this, the user clicks a menu, picks a folder, and sees nothing happen — no log, no error, no repo added.
+**GIT-1.2** When the user picks a folder in the Add Project flow and `git worktree list --porcelain` fails on that folder (not a git repository, missing `git` binary, permission denied), the application shall present an `NSAlert` showing the folder path and the underlying error message, rather than silently returning from the Task. Without this, the user clicks a menu, picks a folder, and sees nothing happen — no log, no error, no repo added.
 
-**GIT-1.3** When the pre-`discover` step `GitRepoDetector.detect(path:)` throws while resolving the user-picked folder (e.g. the `.git` file exists but is unreadable due to permissions or a truncated write), the application shall present an `NSAlert` mirroring `GIT-1.2` rather than swallowing the throw via `try?`. Pre-fix the sync-detect path was the one remaining silent-return in the Add Repository flow — the async discover path (`GIT-1.2`) and the Delete Worktree path (`GIT-4.11`) already alert on throws, so the sync-detect throw stood out as the odd silent failure.
+**GIT-1.3** When the pre-`discover` step `GitRepoDetector.detect(path:)` throws while resolving the user-picked folder (e.g. the `.git` file exists but is unreadable due to permissions or a truncated write), the application shall present an `NSAlert` mirroring `GIT-1.2` rather than swallowing the throw via `try?`. Pre-fix the sync-detect path was the one remaining silent-return in the Add Project flow — the async discover path (`GIT-1.2`) and the Delete Worktree path (`GIT-4.11`) already alert on throws, so the sync-detect throw stood out as the odd silent failure.
 
-**GIT-1.4** When `GitRepoDetector.detect(path:)` reads a linked worktree's `.git` file and finds a `gitdir: <path>` entry, it shall resolve a relative `<path>` against the worktree directory (the directory containing the `.git` file) rather than feeding it verbatim to `realpath(3)`. Git ≥ 2.52 with `worktree.useRelativePaths=true` writes entries like `gitdir: ../repo/.git/worktrees/name`; passing that to `realpath` resolves against the process cwd — usually unrelated to the worktree dir — so the returned `repoPath` was wrong and the "Add Repository" flow attached a dragged worktree to the wrong repo (or none at all). The absolute-gitdir case (older git and the default config) is unaffected. Mirrors `GIT-3.14`'s same-class fix in `WorktreeMonitor.resolveHeadLogPath`.
+**GIT-1.4** When `GitRepoDetector.detect(path:)` reads a linked worktree's `.git` file and finds a `gitdir: <path>` entry, it shall resolve a relative `<path>` against the worktree directory (the directory containing the `.git` file) rather than feeding it verbatim to `realpath(3)`. Git ≥ 2.52 with `worktree.useRelativePaths=true` writes entries like `gitdir: ../repo/.git/worktrees/name`; passing that to `realpath` resolves against the process cwd — usually unrelated to the worktree dir — so the returned `repoPath` was wrong and the Add Project flow attached a dragged worktree to the wrong repo (or none at all). The absolute-gitdir case (older git and the default config) is unaffected. Mirrors `GIT-3.14`'s same-class fix in `WorktreeMonitor.resolveHeadLogPath`.
 
-**GIT-1.5** When the user selects via Add Repository a folder containing no .git entry up to the filesystem root, the application shall present a three-button choice — Initialize Git Repository, Add Without Git, Cancel — instead of the prior \
+**GIT-1.5** When the user adds as a project a folder with no .git entry up to the filesystem root, the application shall offer Add Without Git, Initialize Git Repository and Cancel, with Add Without Git as the choice for Return and Cancel as the choice for Escape, so that a stray Return leaves the folder unchanged.
 
 **GIT-1.6** When the user chooses Initialize Git Repository at add-time, the application shall run `git init` followed by `git commit --allow-empty -m \
 
@@ -1350,6 +1356,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.55** When the user expands Worktree options on Mac, the Add Worktree sheet shall grow to keep the prompt and creation controls visible, including when an image is attached.
 
+**GIT-5.65** While Add Worktree on Mac or mobile is set to launch an agent, the application shall say that it names the worktree from the task and that a name can be entered under Worktree options.
+
 **GIT-5.70** When Add Worktree opens for a host that has no default agent to offer, the application shall preselect an installed agent, or Shell only if the host has none, and shall keep any choice the user makes.
 
 ### GIT-6.x — Auto-tracking Pinned Agents
@@ -1529,6 +1537,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **ATTN-2.33** When a user declines a remote request, forgets approvals, turns off remembering by default or quits the Mac app, the application shall require fresh approval for the affected operation.
 
 **ATTN-2.34** When a verified remote request needs approval and a window can present the sheet, the Mac shall offer to remember that operation until quit and honor the authenticated choice independently of the default setting.
+
+**ATTN-2.40** When a control-socket request starts waiting for host-user confirmation, the application shall send a blank line ahead of the response, which every CLI release skips when it decodes the response.
+
+**ATTN-2.41** When the application signals that a request waits for approval on the Mac, the CLI shall say so on standard error at once, before the response arrives, and shall print nothing extra for a request that needs no approval.
+
+**ATTN-2.42** When a request that needs host-user confirmation is refused, the response shall say to run the command again and approve the prompt on this Mac, and shall say that a command run in a Graftty pane needs no approval for that pane's own worktree only when the refused command would have been exempt there.
 
 ### ATTN-3.x — Error Handling
 
@@ -3154,7 +3168,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-9.3** When mobile worktree creation succeeds, the application shall auto-select the created worktree only if it has no initial prompt, a running pane has appeared, and no newer navigation intent has superseded creation.
 
-**IOS-9.4** When `.listRepositories` returns an empty list, the sheet shall render an empty-state "No repositories tracked — open a repository in Graftty on the Mac first." and shall not show the input fields. The iOS app shall not implement repository-adding (the Mac-side file-picker + security-scoped bookmark mint has no iOS equivalent).
+**IOS-9.4** When `.listRepositories` returns an empty list, the sheet shall render an empty-state "No projects" that asks the user to add a project on a paired host first, and shall not show the input fields. The iOS app shall not implement repository-adding (the Mac-side file-picker + security-scoped bookmark mint has no iOS equivalent).
 
 **IOS-9.5** When a valid mobile Add Worktree form is submitted, the application shall dismiss the form immediately and display a creating row in the target repository while creation runs, allowing inspection once host progress arrives.
 
@@ -3398,7 +3412,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.39** While a mobile worktree appears in Recent, the application shall show its drawing at full opacity to the left of its name, sized to 42 by 28 points in the iPad sidebar and 46 by 31 points in the phone list.
 
-**IOS-13.40** While a mobile project is open, the application shall offer New worktree above the pinned shelf and show the worktree list without row dividers or opaque section bands.
+**IOS-13.40** While a mobile project is open, the application shall offer Add worktree above the pinned shelf and show the worktree list without row dividers or opaque section bands.
 
 **IOS-13.41** While mobile shows a blocked worktree row, the application shall show the last verified check beside the heading or beneath it on narrow screens, the waiting condition aligned below the name, and any check failure or latest result on a separate line.
 
@@ -3800,7 +3814,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TEAM-1.6** The Agents Settings pane shall expose one user-editable Stencil-templated text area, `teamPrompt`, backed by `@AppStorage` and registered into `UserDefaults.standard` at app startup so non-binding readers see the same default until the user overrides it. Clearing the field to the empty string disables that prompt. It shall retain a non-empty compact automated-event default that renders the event body first, adds only event-specific actionable guidance, and omits generic delivery and same-worktree preambles; it shall render per recipient against the four event-scoped `agent` fields plus top-level `body` and `event` (`event.type`, `event.attrs`, `event.body`). Authored `team_message` rows bypass this event template and store no `agent_prompt`; automated events store rendered `agent_prompt` separately from their unchanged `body`. If an event template omits `{{ body }}`, the renderer appends it before rendering so older templates continue to surface event content. Hook delivery emits authored messages from raw `body`, automated events from `agent_prompt` when present, and otherwise falls through to `body`. Agents are customized per repository and worktree through `GRAFTTY.md` instruction files rather than a session prompt setting.
 
-**TEAM-1.8** The Agents Settings pane shall render a 4×3 matrix of toggles (rows: PR state changed / PR merged / CI conclusion changed / Mergability changed; columns: Root agent / Worktree agent / Other worktree agents). Each cell binds to one bit of a `RecipientSet` field on the persisted `TeamEventRoutingPreferences` `Codable` struct. Defaults: state-changed/CI/mergability → worktree only; merged → root only. The matrix is rendered under the Agents pane's Team events section, above the per-event prompt editor.
+**TEAM-1.8** The Agents Settings pane shall render a 4×3 matrix of toggles (rows: PR state changed / PR merged / CI conclusion changed / Mergeability changed; columns: Root agent / Worktree agent / Other worktree agents). Each cell binds to one bit of a `RecipientSet` field on the persisted `TeamEventRoutingPreferences` `Codable` struct. Defaults: state-changed/CI/mergeability → worktree only; merged → root only. The matrix is rendered under the Agents pane's Team events section, above the per-event prompt editor.
 
 **TEAM-1.9** When `PRStatusStore` fires a transition that produces a routable team event (`pr_state_changed`, `ci_conclusion_changed`, `merge_state_changed`), the application shall consult `teamEventRoutingPreferences` for the corresponding row and write one inbox row per recipient resolved by `TeamEventRouter.recipients`. The router classifies `pr_state_changed` events with `attrs.to == "merged"` as the *PR merged* row; all other `pr_state_changed` events are the *PR state changed* row. Single-worktree repos receive the event only when the relevant row's `Worktree agent` cell is set; root and other-worktree cells are no-ops there.
 
@@ -6937,6 +6951,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.343** If an agent launch has no provider to use, then the application shall name the Agents tab in Settings without naming a command-line option, and each command-line or MCP caller shall add its own option for choosing a provider.
 
 **AGENT-6.344** While an agent's command-line tool is missing from the host, the application shall dim that agent in the New agent menu and mark it as not installed, and shall offer every agent when the host does not report what is installed.
+
+**AGENT-6.350** If a provider plugin installation started from Agents Settings fails, then the application shall show every failure in full and point once to the manual setup commands below it on the same page.
 
 ## CLI — CLI
 

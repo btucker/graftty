@@ -4,6 +4,12 @@ import SwiftUI
 struct WorkspacePartToggle {
     let isShown: Bool
     let toggle: () -> Void
+
+    static func agentsColumn(_ column: Binding<AgentsColumnVisibility>, preferred: Binding<Bool>) -> Self {
+        Self(isShown: column.wrappedValue.isShown(preferred: preferred.wrappedValue)) {
+            column.wrappedValue.toggle(preferred: &preferred.wrappedValue)
+        }
+    }
 }
 
 struct SidebarToggleKey: FocusedValueKey { typealias Value = WorkspacePartToggle }

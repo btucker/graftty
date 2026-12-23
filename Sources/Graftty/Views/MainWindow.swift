@@ -36,6 +36,8 @@ struct MainWindow: View {
 
     /// One right-hand column, the worktree's panel above its agents, for every worktree (LAYOUT-2.266).
     @AppStorage("workspaceSidebar.visible") private var showsWorktreeContext = true
+    @State private var agentsColumn = AgentsColumnVisibility()
+    @State private var detailWidth = DetailWidth()
     @State private var requestedRemoteAgent: String?
     @State private var sidebarNavigation: SidebarNavigationState
     @State private var inputRequestDismissals = WorkspaceInputRequestDismissals()
@@ -132,7 +134,7 @@ struct MainWindow: View {
                 }, onPaneCommandTargetChange: { pane in
                     workspaceWindow.remotePaneID = pane
                 }, agentScrollbackMaps: agentScrollbackMaps(for: context), attentionContext: context,
-                contextActions: contextActions, showsSidebar: showsWorktreeContext, requestedAgent: requestedRemoteAgent, consumeAgentRequest: { requestedRemoteAgent = nil },
+                contextActions: contextActions, showsSidebar: agentsColumn.isShown(preferred: showsWorktreeContext), requestedAgent: requestedRemoteAgent, consumeAgentRequest: { requestedRemoteAgent = nil },
                 loadModels: AgentModelPicker.remote(target: snapshot.path) { request in
                     try await remoteMacsModel.sendWorktreeManagement(identity: RemoteMacIdentity(remote), request: request)
                 }, launchAgent: { provider, model, operationID in
@@ -316,15 +318,20 @@ struct MainWindow: View {
                             if isActiveWorkspaceWindow { terminalManager.clearFocus() }
                         },
                         agentScrollbackMaps: agentScrollbackMaps(for: context), attentionContext: context,
-                        contextActions: contextActions, showsSidebar: showsWorktreeContext
+                        contextActions: contextActions, showsSidebar: agentsColumn.isShown(preferred: showsWorktreeContext)
                     ).id(worktreeID)
                 } else {
-                    ContentUnavailableView(
-                        "No Worktree Selected",
-                        systemImage: "terminal",
-                        description: Text("Select a worktree from the sidebar or add a repository.")
-                    )
+                    EmptyDetail(remoteMacsModel: remoteMacsModel, hasLocalProjects: !appState.repos.isEmpty,
+                                onAddProject: addRepository, onAddPath: addPath)
                 }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                var column = agentsColumn
+                let saved = UserDefaults.standard.double(forKey: WorkspaceGalleryColumn.galleryWidthKey)
+                column.detailResized(from: detailWidth.last, to: width,
+                                     columnWidth: saved > 0 ? saved : WorkspaceGalleryColumn.galleryWidth)
+                detailWidth.last = width
+                if column != agentsColumn { agentsColumn = column }
             }
             .ignoresSafeArea(.container, edges: .top)
             .environment(inputRequestDismissals)
@@ -369,7 +376,7 @@ struct MainWindow: View {
             withAnimation { columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
         })
         .focusedSceneValue(\.agentsColumnToggle, selectedWorktree != nil || selectedRemoteWorktreeSnapshot != nil
-            ? WorkspacePartToggle(isShown: showsWorktreeContext) { showsWorktreeContext.toggle() } : nil)
+            ? .agentsColumn($agentsColumn, preferred: $showsWorktreeContext) : nil)
         .onChange(of: selectedVoicePaneID) { _, _ in
             voiceDictation.cancel()
         }
@@ -780,8 +787,8 @@ struct MainWindow: View {
             previewInlinePane: remoteID == nil ? rows.previewInlinePane : nil,
             previewWorktreeForPane: { [weak terminalManager] pane in terminalManager?.worktreePath(for: pane) },
             previewCatalogRequest: previewCatalogRequest(identity: remoteID, snapshot: remote),
-            onToggleContext: worktree != nil || remote != nil ? { showsWorktreeContext.toggle() } : nil,
-            showsContext: showsWorktreeContext,
+            onToggleContext: worktree != nil || remote != nil ? { agentsColumn.toggle(preferred: &showsWorktreeContext) } : nil,
+            showsContext: agentsColumn.isShown(preferred: showsWorktreeContext),
             hostLabel: headerHostLabel(remote: mac, local: local),
             portChips: headerPortChips(remote: mac, row: remote, local: worktree),
             onOpenPort: remotePortOpener(mac: mac, row: remote)
@@ -1575,7 +1582,7 @@ struct MainWindow: View {
             NSLog("[Graftty] addPath: detect failed for %@: %@",
                   path, String(describing: error))
             let alert = NSAlert()
-            alert.messageText = "Could not add repository"
+            alert.messageText = "Could not add project"
             alert.informativeText = "\(path)\n\n\(String(describing: error))"
             alert.alertStyle = .warning
             alert.runModal()
@@ -1584,17 +1591,12 @@ struct MainWindow: View {
 
         switch detection {
         case .repoRoot(let repoPath):
-            addRepoFromPath(repoPath, selectWorktree: nil)
+            addRepoFromPath(repoPath, pickedPath: path, selectWorktree: nil)
         case .worktree(let worktreePath, let repoPath):
-            addRepoFromPath(repoPath, selectWorktree: worktreePath)
+            addRepoFromPath(repoPath, pickedPath: path, selectWorktree: worktreePath)
         case .notARepo:
-            let alert = NSAlert()
-            alert.messageText = "\(URL(fileURLWithPath: path).lastPathComponent) isn't a git repository"
-            alert.informativeText = "Initialize git in this folder, or add it as a non-git project."
-            alert.alertStyle = .informational
-            for title in AddRepositoryAlert.buttons {
-                alert.addButton(withTitle: title)
-            }
+            guard !selectAlreadyAdded(pickedPath: path, projectPath: path) else { return }
+            let alert = AddRepositoryAlert.makeNotARepositoryAlert(path: path)
             switch AddRepositoryAlert.choice(for: alert.runModal()) {
             case .cancel:
                 return
@@ -1804,13 +1806,19 @@ struct MainWindow: View {
         }
     }
 
-    private func addRepoFromPath(_ repoPath: String, selectWorktree: String?) {
-        guard !appState.repos.contains(where: { $0.path == repoPath }) else {
-            if let wt = selectWorktree {
-                self.selectWorktree(wt)
-            }
-            return
-        }
+    private func selectAlreadyAdded(pickedPath: String, projectPath: String, worktreePath: String? = nil) -> Bool {
+        guard let found = AddRepositoryAlert.alreadyAdded(pickedPath: pickedPath, projectPath: projectPath,
+                                                          worktreePath: worktreePath, in: appState.repos) else { return false }
+        if let path = found.worktreePath { selectWorktree(path) }
+        // Selecting brings forward another window that already shows the worktree.
+        let shown = found.worktreePath.flatMap { appState.worktree(forPath: $0) }.flatMap { workspaceWindows.windowShowing($0.id) }
+        // The folder panel, a drop, or the notice for another dropped folder can still be open.
+        Task { await SheetAlert.presentWhenReady(found.notice, preferring: (shown ?? workspaceWindow).window) }
+        return true
+    }
+
+    private func addRepoFromPath(_ repoPath: String, pickedPath: String, selectWorktree: String?) {
+        guard !selectAlreadyAdded(pickedPath: pickedPath, projectPath: repoPath, worktreePath: selectWorktree) else { return }
 
         Task { @MainActor in
             let registration: ProjectRegistration
@@ -1819,7 +1827,7 @@ struct MainWindow: View {
             } catch {
                 NSLog("[Graftty] addRepoFromPath: discover failed for %@: %@", repoPath, String(describing: error))
                 let alert = NSAlert()
-                alert.messageText = "Could not add repository"
+                alert.messageText = "Could not add project"
                 alert.informativeText = "\(repoPath)\n\n\(String(describing: error))"
                 alert.alertStyle = .warning
                 alert.runModal()
@@ -1841,6 +1849,19 @@ struct MainWindow: View {
                 await HostCLIInstallNudge.presentIfNeeded(for: origin.provider)
             }
         }
+    }
+}
+
+/// Observes the paired hosts, which `MainWindow` does not, so the copy changes when one is added.
+private struct EmptyDetail: View {
+    @ObservedObject var remoteMacsModel: RemoteMacsModel
+    let hasLocalProjects: Bool
+    let onAddProject: () -> Void
+    let onAddPath: (String) -> Void
+
+    var body: some View {
+        EmptyWorkspaceView(hasProjects: hasLocalProjects || !remoteMacsModel.savedRemoteMacs.isEmpty,
+                           onAddProject: onAddProject, onAddPath: onAddPath)
     }
 }
 

@@ -39,7 +39,7 @@ struct LayoutTodo {
     func layout_2_4() async throws { }
 
     @Test("""
-@spec LAYOUT-2.5: The sidebar shall display an "Add Repository" button at the bottom.
+@spec LAYOUT-2.5: The sidebar shall display an "Add Project" button at the bottom.
 """, .disabled("not yet implemented"))
     func layout_2_5() async throws { }
 
@@ -104,7 +104,7 @@ struct LayoutTodo {
     func layout_2_18() async throws { }
 
     @Test("""
-@spec LAYOUT-3.1: When the user clicks "Add Repository", the application shall present a standard macOS open panel for selecting a directory.
+@spec LAYOUT-3.1: When the user clicks "Add Project", the application shall present a standard macOS open panel for selecting a directory.
 """, .disabled("not yet implemented"))
     func layout_3_1() async throws { }
 
@@ -117,16 +117,6 @@ struct LayoutTodo {
 @spec LAYOUT-3.3: When the user adds a directory that is a git worktree (rather than a repository root), the application shall trace back to the parent repository, add the full repository with all its worktrees, and auto-select the added worktree.
 """, .disabled("not yet implemented"))
     func layout_3_3() async throws { }
-
-    @Test("""
-@spec LAYOUT-3.4: If the user adds a directory that is not a git repository or worktree, then the application shall display an error message and not add the directory.
-""", .disabled("not yet implemented"))
-    func layout_3_4() async throws { }
-
-    @Test("""
-@spec LAYOUT-3.5: If the user adds a repository that is already in the sidebar, then the application shall not create a duplicate and shall select the existing entry.
-""", .disabled("not yet implemented"))
-    func layout_3_5() async throws { }
 
     @Test("""
 @spec LAYOUT-4.1: When the user right-clicks a repository header row in the sidebar, the application shall display a context menu containing a "Remove Repository" action.
