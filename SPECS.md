@@ -586,6 +586,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.332** While a Needs you card offers removal, the application shall group its actions in a recessed top-trailing corner using the Ghostty sidebar background and foreground, keeping the PR badge outside.
 
+**LAYOUT-2.340** While the pointer is moving over the Mac worktree list and for two seconds after it stops, the application shall keep each listed row in its section and order and shall not turn a row outside Needs you into a card, then shall apply the changes when the pointer rests that long or leaves the list.
+
+**LAYOUT-2.341** If the user clicks a worktree row or its Clear attention button within 600 milliseconds after a new request reaches the list or a held card appears, then the application shall ignore the click on Mac and mobile, because the row may have moved under the pointer.
+
+**LAYOUT-2.342** When a worktree search has results on Mac or mobile, the application shall group them under their project's name and show each row's worktree name without the project name.
+
+**LAYOUT-2.343** If a worktree search on Mac or mobile matches nothing, then the application shall state that no worktrees match and repeat the search text.
+
+**LAYOUT-2.344** While the selected worktree's folder has been deleted outside Graftty, the application shall state on Mac and mobile that the folder was deleted and offer Dismiss, plus Recreate from branch when the branch exists and no other worktree has it checked out, with a statement of what recreating removes, in place of the empty page and its New agent button. If terminals or conversations of that worktree remain, then the application shall show the notice above them.
+
+**LAYOUT-2.345** When the user chooses Recreate from branch for a deleted worktree that still has terminals or conversations, the application shall ask for confirmation on Mac and mobile before it removes them. If the worktree has neither, then the application shall recreate it without asking.
+
 **LAYOUT-2.350** While no worktree is selected on Mac, the application shall offer an Add Project button in the main area, and while there is no project it shall also say in one sentence what a worktree is for.
 
 **LAYOUT-2.351** When the user drops folders on the main area while no worktree is selected on Mac, the application shall add each folder as a project and ignore dropped files.
@@ -1186,7 +1198,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-4.1** While a worktree entry is not in the stale state and is not the repository's main checkout, the context menu shall include a "Delete Worktree" action.
 
-**GIT-4.2** When the user triggers "Delete Worktree", the application shall display a confirmation dialog whose informative text explicitly states "This will delete the worktree but not the branch."
+**GIT-4.2** When the user triggers "Delete Worktree", the application shall display a confirmation dialog that names the worktree, whose informative text explicitly states "This will delete the worktree but not the branch.", whose default button is Cancel, and that warns about processes still running in the worktree and about files ignored by Git, which are deleted without another warning. The dialog shall list the ignored files of a local worktree and shall warn about ignored files in general when it cannot list them.
 
 **GIT-4.3** When the user confirms "Delete Worktree", the application shall run `git worktree remove <path>` in the repository, leaving the worktree's branch ref untouched.
 
@@ -1306,7 +1318,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.30** When a creating worktree is selected, the application shall display its progress and output in the terminal content area, switch to the terminal on success, and retain failed or interrupted diagnostics until a terminal is explicitly opened.
 
-**GIT-5.31** When worktree creation succeeds on Mac or mobile, the application shall hide the sidebar's Creation complete status one minute after completion. While a worktree is running, the application shall hide prior failed or interrupted creation statuses in the sidebar and retain their diagnostics.
+**GIT-5.31** When worktree creation succeeds on Mac or mobile, the application shall hide the sidebar's Creation complete status no later than one minute after completion. While a worktree is running, the application shall hide prior failed or interrupted creation statuses in the sidebar and retain their diagnostics.
 
 **GIT-5.32** When pulling the default checkout before worktree creation, the application shall bound branch validation to five seconds and retain the fast-forward pull's twenty-second timeout.
 
@@ -1355,6 +1367,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **GIT-5.54** When the user drags images or files into the Add Worktree prompt on Mac or iPad, the application shall attach their contents to the draft without replacing the prompt text.
 
 **GIT-5.55** When the user expands Worktree options on Mac, the Add Worktree sheet shall grow to keep the prompt and creation controls visible, including when an image is attached.
+
+**GIT-5.56** When the application creates a worktree under `<repoPath>/.worktrees/` and Git does not already ignore that directory, the application shall append `.worktrees/` to `info/exclude` in the repository's common Git directory without repeating an existing entry or changing a tracked file, and shall continue creation if the file cannot be updated.
+
+**GIT-5.57** If a new worktree's agent could not start, then the application shall not show Creation complete on that worktree's row on Mac, a paired Mac or mobile, and shall not show a creation failure beside the notice that the agent could not start.
 
 **GIT-5.65** While Add Worktree on Mac or mobile is set to launch an agent, the application shall say that it names the worktree from the task and that a name can be entered under Worktree options.
 
@@ -1469,6 +1485,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **ATTN-1.31** When a managed agent launch into an existing worktree is retried after a lost reply, the CLI shall reuse the operation ID during transport retries and accept the same ID on a later invocation.
 
 **ATTN-1.32** When `graftty attention list`, `answer`, or `dismiss` is invoked, the application shall require capability support, validate exact occurrence IDs and live options, authorize answers semantically without double-prompting `sendPane`, dismiss without changing worktree selection, and route local and paired remote targets cleanly.
+
+**ATTN-1.33** If a worktree name given to the CLI matches no path, custom name, branch name, or `.worktrees` directory name, then the application shall resolve it as the name the sidebar shows for a linked worktree, and shall reject the name when more than one worktree shows it.
+
+**ATTN-1.34** When `graftty worktree list` or `graftty team list` prints a worktree whose sidebar name differs from its CLI name, the application shall print both names and shall keep the CLI name in the existing name field.
 
 ### ATTN-2.x — Communication Protocol
 
@@ -2880,7 +2900,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.16** When the mobile client decodes a `WorktreePanes` payload from a server that predates the sidebar-mirror fields (state, branch, isMainCheckout, prBadge, stats, attentionText), the application shall fall back to safe defaults — empty branch, `.running` state, no PR badge, no stats, no attention — rather than fail decoding, so a version mismatch in either direction keeps the mobile picker functional.
 
-**IOS-4.17** When the user selects a worktree from the picker (`IOS-4.1`) whose creation is not in progress and whose pane layout is a single leaf, the application shall push the fullscreen terminal for that pane directly onto the navigation stack, bypassing the worktree-detail screen (`IOS-4.10`). The system edge-swipe-back gesture and the in-app back button (`IOS-5.5`) shall return the user to the worktree picker.
+**IOS-4.17** When the user selects a worktree from the picker (`IOS-4.1`) whose creation is not in progress, whose folder has not been deleted (`LAYOUT-2.344`), and whose pane layout is a single leaf, the application shall push the fullscreen terminal for that pane directly onto the navigation stack, bypassing the worktree-detail screen (`IOS-4.10`). The system edge-swipe-back gesture and the in-app back button (`IOS-5.5`) shall return the user to the worktree picker.
 
 **IOS-4.18** While a `SessionClient` is operating as a worktree-detail pane preview (`IOS-4.10`, `IOS-4.12`), it shall identify itself with `DisplayClientRole.preview`, report `visible=false`, never claim display ownership, never forward libghostty bytes to the server, and never send takeover or `ownerResize` frames. Preview sizing shall render the authoritative grid locally; only fullscreen terminal input or an explicit fullscreen Take Control action can change the display owner.
 
@@ -3180,7 +3200,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-9.6** When the user swipes a worktree row in `WorktreePickerView`, the application shall offer worktree removal as "Delete" for non-stale rows and "Dismiss" for stale rows, except for main checkouts and in-flight worktrees where removal is unavailable.
 
-**IOS-9.7** When the user taps the trailing destructive action revealed by `IOS-9.6`, the application shall present a SwiftUI confirmation dialog before issuing any delete request. The dialog title shall be "Delete Worktree?" for non-stale rows and "Dismiss Worktree?" for `.stale` rows; the dialog body shall mirror the Mac's NSAlert copy ("This will delete the worktree but not the branch." / "This will remove this stale entry from Graftty."). On cancel, no request shall be issued.
+**IOS-9.7** When the user taps the trailing destructive action revealed by `IOS-9.6`, the application shall present a SwiftUI confirmation dialog before issuing any delete request. For a non-stale row, the dialog shall name the worktree in its title and use the text the Mac shows for a worktree on another host (GIT-4.2), which states "This will delete the worktree but not the branch." and warns about running processes and files ignored by Git. For a `.stale` row, the title shall be "Dismiss Worktree?" and the body "This will remove this stale entry from Graftty.". On cancel, no request shall be issued.
 
 **IOS-9.8** If a worktree delete management request returns an error with `forceAllowed: true`, then the application shall present a Force Delete confirmation surfacing the `shortStatus` field as the dialog body, and shall retry the request with `force: true` only on user confirmation. An error with `forceAllowed: false`, or any other non-deleted response, shall present a non-retryable error toast and shall not loop.
 
@@ -3374,7 +3394,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.15** While the Projects screen lists worktrees needing the user for something other than a question, the application shall name each one's project on its own line above the worktree, so a long worktree name can't crowd it out.
 
-**IOS-13.16** When the user taps a worktree with agents on iPhone, the application shall open the agent that most needs them, in the order asking, working, idle, failed, then finished, rather than a list of its agents.
+**IOS-13.16** When the user taps a worktree with agents on iPhone whose folder has not been deleted (`LAYOUT-2.344`), the application shall open the agent that most needs them, in the order asking, working, idle, failed, then finished, rather than a list of its agents.
 
 **IOS-13.17** While a terminal is open, the application shall name its worktree and host under the agent's name, because nothing else on that screen says where it is.
 
@@ -3862,7 +3882,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TEAM-4.2** When `graftty team send [--urgent] [--stdin] <address> [text]` is invoked, the application shall resolve the calling process's worktree via `WorktreeResolver.resolve()`, resolve short member names within the caller's team or canonical worktree paths across tracked repositories, and write a `team_message` row in the recipient repository's inbox with the caller's member name and supplied body. If the caller has no team, the recipient cannot be resolved, or no non-empty body is supplied, then the CLI shall exit non-zero with a stderr message; unresolved-recipient errors shall list the caller's current teammates.
 
-**TEAM-4.3** `graftty team list` shall print one line per team member of the caller's team to stdout: `<member-name>  branch=<branch>  worktree=<path>  main=<true|false>  running=<true|false>`. The first printed line shall be a header `team=<repo-display-name>  members=<count>`. The CLI shall exit non-zero with a stderr message if the calling worktree has no team.
+**TEAM-4.3** `graftty team list` shall print one line per team member of the caller's team to stdout: `<member-name>  branch=<branch>  worktree=<path>  main=<true|false>  running=<true|false>`, followed by `  sidebar=<name>` when ATTN-1.34 applies. The first printed line shall be a header `team=<repo-display-name>  members=<count>`. The CLI shall exit non-zero with a stderr message if the calling worktree has no team.
 
 **TEAM-4.4** The Graftty Team provider skill shall instruct agents to send direct and broadcast message bodies through standard input with a quoted, freshly generated heredoc delimiter that is absent from the message, never as a shell argument, so shell syntax in messages remains literal.
 

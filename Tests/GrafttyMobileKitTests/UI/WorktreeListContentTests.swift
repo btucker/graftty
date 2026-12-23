@@ -157,7 +157,7 @@ struct WorktreeListContentTests {
             try await Task.sleep(for: .milliseconds(20))
         }
         let confirmation = try #require(root.presentedViewController as? UIAlertController)
-        #expect(confirmation.title == "Delete Worktree?")
+        #expect(confirmation.title == "Delete “target”?")
         // A pushed update would move the target from Recent into a different ForEach.
         frames.continuation.yield(.frame(.snapshot([candidate(busy: true), sampleWorktree(path: "/repo/first")])))
         try await waitUntilRendered(window, ["Remove worktree target updated"])
@@ -165,6 +165,30 @@ struct WorktreeListContentTests {
         #expect(!confirmation.isBeingDismissed)
         let heldRemove = try #require(renderedObjects(in: window)["Remove worktree target updated"])
         #expect(abs(heldRemove.accessibilityFrame.minY - originalY) < 1)
+    }
+
+    @Test("A search without a match says so (LAYOUT-2.343)", .timeLimit(.minutes(1)))
+    func searchWithoutMatchShowsMessage() async throws {
+        let suite = "worktree-search-empty-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let frames = AsyncStream<RemoteWorktreeUpdate>.makeStream()
+        defer { frames.continuation.finish() }
+        frames.continuation.yield(.frame(.snapshot([sampleWorktree(path: "/repo/first")])))
+        let navigation = SidebarNavigationState(prefix: "test", defaults: defaults, collapsed: true)
+        let window = try host(WorktreeListContent(
+            feed: makeFeed(frames.stream), isSidebar: true,
+            onSelect: { _, _ in }, onSelectPane: { _, _, _ in }, navigation: navigation
+        ), defaults: defaults)
+        defer { window.isHidden = true }
+        try await waitUntilRendered(window, ["first"])
+        navigation.query = "zzzz"
+        try await waitUntilRendered(window, ["No worktrees match “zzzz”"])
+        // The old row can outlast the first frame that shows the message.
+        for _ in 0..<150 where renderedObjects(in: window)["first"] != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(renderedObjects(in: window)["first"] == nil)
     }
 
     @Test("@spec IOS-13.36: When the user deletes a merged mobile worktree whose row shows the trailing trash icon, the application shall anchor the confirmation popover to that trash icon rather than the whole row.", .timeLimit(.minutes(1)))
@@ -1053,7 +1077,8 @@ struct WorktreeListContentTests {
         while let object = pending.popLast(), seen.count < 4096 {
             guard seen.insert(ObjectIdentifier(object)).inserted else { continue }
             if let label = object.accessibilityLabel { labels[label] = object }
-            if let view = object as? UIView { pending.append(contentsOf: view.subviews) }
+            // A list keeps the cells of removed rows, hidden, to reuse them.
+            if let view = object as? UIView { pending.append(contentsOf: view.subviews.filter { !$0.isHidden }) }
             pending.append(contentsOf: (object.accessibilityElements ?? []).compactMap { $0 as? NSObject })
             for index in 0..<max(0, min(object.accessibilityElementCount(), 128)) {
                 if let child = object.accessibilityElement(at: index) as? NSObject { pending.append(child) }

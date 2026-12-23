@@ -318,7 +318,8 @@ public final class TeamInboxRequestHandler {
                         isReachable: agent.isReachable,
                         paneSessionName: agent.paneSessionName
                     )
-                }
+                },
+                worktreeName: member.sidebarName
             )
         }
         return (context.team.repoDisplayName, members)
@@ -660,7 +661,7 @@ public final class TeamInboxRequestHandler {
                     }
                 }
             }
-            return nil
+            return WorktreeNameLookup.lookup(name: worktreeScope, in: scopedRepos)
         }
         if let callerWorktree {
             return worktree(path: callerWorktree, in: scopedRepos)
@@ -844,7 +845,7 @@ public final class TeamInboxRequestHandler {
             return AddressedRecipient(member: recipient, runtime: nil, agentID: nil)
         }
         let paths = repos.flatMap(\.worktrees).map { $0.path }
-        let candidates = (paths + team.members.map(\.name)).sorted { lhs, rhs in
+        let candidates = (paths + team.members.map(\.name) + team.members.compactMap(\.sidebarName)).sorted { lhs, rhs in
             lhs.count > rhs.count
         }
         for candidate in candidates {

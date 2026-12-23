@@ -120,16 +120,16 @@ public enum WorktreePickerSwipeAction: Equatable {
         }
     }
 
-    public var dialogTitle: String {
+    public func dialogTitle(for worktree: WorktreePanes) -> String {
         switch self {
-        case .delete: return "Delete Worktree?"
+        case .delete: return WorktreeDeletionPrompt(row: worktree).title
         case .dismiss: return "Dismiss Worktree?"
         }
     }
 
-    public var dialogBody: String {
+    public func dialogBody(for worktree: WorktreePanes) -> String {
         switch self {
-        case .delete: return "This will delete the worktree but not the branch."
+        case .delete: return WorktreeDeletionPrompt(row: worktree).message
         case .dismiss: return "This will remove this stale entry from Graftty."
         }
     }

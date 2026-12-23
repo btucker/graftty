@@ -59,6 +59,7 @@ public struct WorktreeListContent: View {
     /// Holds rows still while someone is reaching for one, so a row doesn't
     /// move out from under a finger, report, or delete confirmation when activity arrives.
     @State private var rowHold: WorktreeActivitySections.Hold?
+    @State private var pointerGuard = SidebarPointerGuard()
     @State private var heldWorkingAgents: [WorkingAgent]?
     @State private var isTouchingList = false
     @State private var showsAllProjectsNeedingYou = false
@@ -240,6 +241,13 @@ public struct WorktreeListContent: View {
 
     private var selectedMergedID: String? { selectedMergedID(in: merged) }
 
+    /// Nil while the list covers every project.
+    private var listedProjectID: String? {
+        guard navigation.query.isEmpty else { return nil }
+        if !isSidebar, let projectID = destinationProjectID(in: merged) { return projectID }
+        return isSidebar && showsProjectRail ? selectedMergedID : nil
+    }
+
     private var state: LoadState {
         let rows = feed.state.rows
         if !rows.isEmpty || feed.hasSettled {
@@ -405,7 +413,14 @@ public struct WorktreeListContent: View {
                 rememberWorktree(worktree)
             }
         }
+        // This applies to held rows too: a request adds a status line, which moves the rows below it.
+        .onChange(of: projection.waiting) { old, new in
+            pointerGuard.waitingChanged(from: old, to: new, listed: listedProjectID)
+        }
         .onChange(of: isHoldingRows) { _, holding in
+            if !holding, let rowHold, rowHold.isMissingCard(in: projection.sections(projectID: listedProjectID)) {
+                pointerGuard.cardArrived()
+            }
             rowHold = holding ? projection.sections().hold : nil
             heldWorkingAgents = holding && isPhone && !isSidebar && showsProjectRail && destinationProjectID(in: merged) == nil
                 ? mobileProjection.workingAgents : nil
@@ -748,11 +763,11 @@ public struct WorktreeListContent: View {
                 hostForWorktree: { feed.host(for: $0) },
                 confirmedPreviewFilename: confirmedPreviewFilename,
                 reportPopover: { reportPopover($0, context: $1) },
-                onOpenAsk: openHomeDecision,
+                onOpenAsk: { if pointerGuard.acceptsClick() { openHomeDecision($0) } },
                 onOpenTerminalOnly: openHomeTerminalOnly,
                 onExplainAsk: explainHomeDecision,
                 onDismissWorktree: dismissRequest,
-                onOpenWorktree: beginSelectingWorktree,
+                onOpenWorktree: { if pointerGuard.acceptsClick() { beginSelectingWorktree($0) } },
                 onOpenWorkingAgent: { agent in
                     Task { await openReportTarget(agent.item, worktrees: [agent.worktree]) }
                 },
@@ -1247,17 +1262,24 @@ public struct WorktreeListContent: View {
         ScrollViewReader { proxy in
                     List {
                         if searching {
-                            ForEach(merged.projects) { project in
+                            let results = merged.projects.map { project in
                                 let ordered = projection.orderedRows(for: project.id)
-                                let rows = (ordered.pinned + ordered.temporary).filter { projection.context(for: $0.row).matches(query: navigation.query) }
-                                if !rows.isEmpty {
-                                    Section {
-                                        ForEach(rows) { row in worktreeRow(row, projection: projection) }
-                                    } header: {
-                                        Text(project.name).foregroundColor(theme?.sidebarPrimaryText(isActive: false))
-                                    }
-                                    .listSectionSeparator(.hidden)
+                                return (project: project, rows: (ordered.pinned + ordered.temporary)
+                                    .filter { projection.context(for: $0.row).matches(query: navigation.query) })
+                            }.filter { !$0.rows.isEmpty }
+                            if results.isEmpty {
+                                WorktreeSearchEmptyMessage(query: navigation.query)
+                                    .foregroundStyle(sectionTitleColor)
+                                    .listRowSeparator(.hidden)
+                                    .listRowBackground(Color.clear)
+                            }
+                            ForEach(results, id: \.project.id) { result in
+                                Section {
+                                    ForEach(result.rows) { row in worktreeRow(row, projection: projection) }
+                                } header: {
+                                    Text(result.project.name).foregroundColor(theme?.sidebarPrimaryText(isActive: false))
                                 }
+                                .listSectionSeparator(.hidden)
                             }
                         } else {
                             ForEach(projectIDs, id: \.self) { projectID in
@@ -1571,6 +1593,9 @@ public struct WorktreeListContent: View {
         )
     }
 
+    /// One project's tiles lead its list, so only another project's card can move them.
+    private var tileHasSettled: Bool { listedProjectID != nil || pointerGuard.acceptsClick() }
+
     private func pinnedTilePile(_ pile: PinnedTilePile, projectID: String, selectedRowID: String?,
                                 projection: SidebarListProjection) -> some View {
         let rep = pile.representative(selectedRowID: selectedRowID)
@@ -1585,7 +1610,9 @@ public struct WorktreeListContent: View {
         let word = PinnedTile.word(for: wt)
         let hostBadge = isSelected ? pile.hostDisplayName(for: rep, localDeviceID: nil) : nil
         let opening = pile.rows.contains { isOpening($0.row) }
-        let expand = { expandedPinnedPile = PinnedPileSelection(projectID: projectID, pileID: pile.id) }
+        let expand = {
+            if tileHasSettled { expandedPinnedPile = PinnedPileSelection(projectID: projectID, pileID: pile.id) }
+        }
         return PinnedTilePileFace(
             identity: wt.iconIdentity,
             project: project,
@@ -1620,7 +1647,7 @@ public struct WorktreeListContent: View {
         let host = row.showsHostLabel ? row.hostLabel : nil
         let opening = isOpening(wt)
         let open = {
-            if !opening {
+            if !opening, tileHasSettled {
                 beginSelectingWorktree(wt)
                 onDidSelect?()
             }
@@ -1743,8 +1770,8 @@ public struct WorktreeListContent: View {
             isSidebar: isSidebar,
             inNeedsYou: inQueue ? false : unpinSection.map { $0 == .needsYou },
             context: context,
-            onSelect: { beginSelectingWorktree(wt) },
-            onOpenQuestion: openQuestion,
+            onSelect: { if pointerGuard.acceptsClick() { beginSelectingWorktree(wt) } },
+            onOpenQuestion: { if pointerGuard.acceptsClick() { openQuestion($0) } },
             isCached: row.availability == .wakeable,
             hostText: namesProject ? nil : SidebarMergedRows.hostText(row, isLocal: false),
             eyebrow: namesProject
@@ -1759,7 +1786,7 @@ public struct WorktreeListContent: View {
             onQueueChange: row.availability == .reachable ? { changeQueue($0, for: wt) } : nil,
             moveTargets: moveTargets(for: wt, in: merged),
             onDismissRequest: { dismissRequest(wt) },
-            onSelectAgent: { openAgent($0, in: wt) }
+            onSelectAgent: { if pointerGuard.acceptsClick() { openAgent($0, in: wt) } }
         )
         .modifier(report)
         .modifier(deleteConfirmation(wt, anchor: .row))
@@ -2218,7 +2245,7 @@ struct WorktreeDeleteConfirmation: ViewModifier {
     func body(content: Content) -> some View {
         let presented = isPresented ? pending : nil
         content.confirmationDialog(
-            presented?.action.dialogTitle ?? "",
+            presented.map { $0.action.dialogTitle(for: $0.worktree) } ?? "",
             isPresented: Binding(
                 get: { isPresented },
                 set: { if !$0, isPresented { pending = nil } }
@@ -2229,7 +2256,7 @@ struct WorktreeDeleteConfirmation: ViewModifier {
             Button(request.action.buttonLabel, role: .destructive) { perform(request) }
             Button("Cancel", role: .cancel) { }
         } message: { request in
-            Text(request.action.dialogBody)
+            Text(request.action.dialogBody(for: request.worktree))
         }
     }
 }

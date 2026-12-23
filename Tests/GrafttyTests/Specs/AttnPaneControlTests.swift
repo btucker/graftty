@@ -295,6 +295,96 @@ struct WorktreeNameResolutionTests {
     }
 }
 
+/// One worktree outside `.worktrees`, whose directory and branch differ.
+private func sidebarNameRepos(extra: [WorktreeEntry] = []) -> [RepoEntry] {
+    [RepoEntry(path: "/tmp/harbor-api", displayName: "harbor-api", worktrees: [
+        WorktreeEntry(path: "/tmp/harbor-api", branch: "develop"),
+        WorktreeEntry(path: "/tmp/harbor-api-fix-login", branch: "fix-login"),
+    ] + extra)]
+}
+
+@Suite("@spec ATTN-1.33: If a worktree name given to the CLI matches no path, custom name, branch name, or `.worktrees` directory name, then the application shall resolve it as the name the sidebar shows for a linked worktree, and shall reject the name when more than one worktree shows it.")
+struct SidebarNameAddressTests {
+    @Test func sidebarNameResolves() {
+        let repos = sidebarNameRepos()
+        for name in ["harbor-api-fix-login", "fix-login"] {
+            #expect(WorktreeNameLookup.resolve(name: name, in: repos) == .found("/tmp/harbor-api-fix-login"))
+        }
+        // The main checkout's label is a branch it may not have checked out.
+        #expect(WorktreeNameLookup.resolve(name: "main", in: repos) == .notFound)
+    }
+
+    @Test func branchNameWinsOverAnotherWorktreesSidebarName() {
+        let repos = sidebarNameRepos(extra: [
+            WorktreeEntry(path: "/tmp/elsewhere", branch: "harbor-api-fix-login"),
+        ])
+        #expect(WorktreeNameLookup.resolve(name: "harbor-api-fix-login", in: repos) == .found("/tmp/elsewhere"))
+    }
+
+    @Test func sharedSidebarNameIsAmbiguous() {
+        let other = RepoEntry(path: "/tmp/other", displayName: "other", worktrees: [
+            WorktreeEntry(path: "/tmp/copies/harbor-api-fix-login", branch: "unrelated"),
+        ])
+        #expect(WorktreeNameLookup.resolve(name: "harbor-api-fix-login", in: sidebarNameRepos() + [other])
+            == .ambiguous(["/tmp/copies/harbor-api-fix-login", "/tmp/harbor-api-fix-login"]))
+    }
+
+    @Test func teamAddressAcceptsSidebarName() throws {
+        let repos = sidebarNameRepos()
+        let team = try #require(TeamView.team(for: repos[0].worktrees[0], in: repos))
+        #expect(team.memberNamed("harbor-api-fix-login")?.worktreePath == "/tmp/harbor-api-fix-login")
+        #expect(team.memberNamed("fix-login")?.worktreePath == "/tmp/harbor-api-fix-login")
+    }
+
+    /// Without a custom name, the main checkout's label is only a branch.
+    @Test func renamedMainCheckoutHasASidebarName() throws {
+        var repos = sidebarNameRepos()
+        repos[0].worktrees[0].customName = "Harbor home"
+        let team = try #require(TeamView.team(for: repos[0].worktrees[1], in: repos))
+        #expect(team.memberNamed("Harbor home")?.worktreePath == "/tmp/harbor-api")
+        #expect(team.memberNamed("develop")?.sidebarName == "Harbor home")
+        #expect(WorktreeNameLookup.resolve(name: "Harbor home", in: repos) == .found("/tmp/harbor-api"))
+    }
+}
+
+@Suite("@spec ATTN-1.34: When `graftty worktree list` or `graftty team list` prints a worktree whose sidebar name differs from its CLI name, the application shall print both names and shall keep the CLI name in the existing name field.")
+struct SidebarNameOutputTests {
+    private func item(at index: Int) -> WorktreeListItem {
+        let repo = sidebarNameRepos()[0]
+        return WorktreeSummaryBuilder.listItem(for: repo.worktrees[index], in: repo, hostID: "local", hostLabel: "Mac",
+                                               isLocal: true, prInfo: nil, presenceRecords: [])
+    }
+
+    @Test func worktreeListShowsBothNames() throws {
+        let linked = item(at: 1)
+        #expect(linked.name == "fix-login")
+        #expect(linked.sidebarName == "harbor-api-fix-login")
+        #expect(item(at: 0).sidebarName == nil)
+        let host = WorktreeListHostStatus(id: "local", label: "Mac", isLocal: true, status: .connected)
+        let lines = WorktreeList.formatHuman(WorktreeListResult(hosts: [host], worktrees: [item(at: 0), linked]))
+        #expect(lines.last?.contains("fix-login ") == true)
+        #expect(lines.last?.contains("sidebar:harbor-api-fix-login") == true)
+        #expect(lines.filter { $0.contains("sidebar:") }.count == 1)
+    }
+
+    @Test func teamListShowsBothNames() {
+        func member(_ name: String, label: String?, project: String? = nil) -> TeamListMember {
+            TeamListMember(name: name, branch: "fix-login", worktreePath: "/tmp/harbor-api-fix-login",
+                           isMainWorktree: false, isRunning: false, projectName: project, worktreeName: label)
+        }
+        #expect(TeamOutput.memberLine(member("fix-login", label: "harbor-api-fix-login"))
+            .hasSuffix("  sidebar=harbor-api-fix-login"))
+        #expect(!TeamOutput.memberLine(member("fix-login", label: nil)).contains("sidebar="))
+        #expect(!TeamOutput.memberLine(member("harbor-api/fix-login", label: "fix-login", project: "harbor-api"))
+            .contains("sidebar="))
+        // The roster puts the host's name in front.
+        #expect(!TeamOutput.memberLine(member("Mac mini/harbor-api/fix-login", label: "fix-login", project: "harbor-api"))
+            .contains("sidebar="))
+        #expect(TeamOutput.memberLine(member("Mac mini/harbor-api/fix-login", label: "Login work", project: "harbor-api"))
+            .hasSuffix("  sidebar=Login work"))
+    }
+}
+
 @Suite("""
 @spec ATTN-1.19: When `pane show` or `pane send` is invoked against a worktree that has more than one pane and the address omits the `<id>` part, the application shall print the equivalent of `pane list <wt>` to stderr, append a 'specify a pane' hint, and exit non-zero. With exactly one pane, the bare-worktree form shall target that pane.
 """)

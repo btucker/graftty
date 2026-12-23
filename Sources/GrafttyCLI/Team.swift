@@ -1275,7 +1275,7 @@ private enum TeamDiagnosticScope {
     }
 }
 
-private enum TeamOutput {
+enum TeamOutput {
     static func printMembers(_ response: ResponseMessage, json: Bool, command: String) throws {
         let (teamName, members) = try CLIEnv.expect(response, for: command) {
             if case let .teamList(teamName, members) = $0 { (teamName, members) } else { nil }
@@ -1303,6 +1303,14 @@ private enum TeamOutput {
 
     static func memberLine(_ member: TeamListMember) -> String {
         "\(member.name)  branch=\(member.branch)  worktree=\(member.worktreePath)  main=\(member.isMainWorktree)  running=\(member.isRunning)"
+            + (sidebarName(member).map { "  sidebar=\($0)" } ?? "")
+    }
+
+    /// Members on other hosts always carry a label. Their name is `<host>/<project>/<worktree>`.
+    private static func sidebarName(_ member: TeamListMember) -> String? {
+        guard let label = member.worktreeName, label != member.name else { return nil }
+        let qualified = "\(member.projectName ?? "")/\(label)"
+        return member.name == qualified || member.name.hasSuffix("/" + qualified) ? nil : label
     }
 
     static func inboxLine(_ message: TeamInboxMessage) -> String {

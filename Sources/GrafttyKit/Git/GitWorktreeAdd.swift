@@ -61,6 +61,11 @@ public enum GitWorktreeAdd {
             resolvedStartPoint = startPoint
         }
 
+        // Before Git creates the directory, so status never lists it (GIT-5.56).
+        if worktreePath.hasPrefix(repoPath + "/" + GitWorktreeExclude.entry) {
+            await GitWorktreeExclude.ensure(repoPath: repoPath)
+        }
+
         var args = argvFor(
             branch: branch,
             worktreePath: worktreePath,

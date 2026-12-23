@@ -18,6 +18,7 @@ public struct RootView: View {
     @State private var recentPaneOpeningID: UUID?
     @State private var recentPaneError: String?
     @State private var contextWorktreeError: String?
+    @State private var recreationError: String?
     @Environment(\.scenePhase) private var scenePhase
     @State private var iPadAppState = MobileAppModel()
     @State private var decisionStore = WorktreeDecisionStore()
@@ -162,6 +163,10 @@ public struct RootView: View {
         .alert("Could not open worktree", isPresented: Binding(
             get: { contextWorktreeError != nil }, set: { if !$0 { contextWorktreeError = nil } }
         )) { Button("OK") { contextWorktreeError = nil } } message: { Text(contextWorktreeError ?? "") }
+        .environment(\.reportRecreationFailure) { recreationError = $0 }
+        .alert("Could not recreate worktree", isPresented: Binding(
+            get: { recreationError != nil }, set: { if !$0 { recreationError = nil } }
+        )) { Button("OK") { recreationError = nil } } message: { Text(recreationError ?? "") }
         .environment(\.mobileNotificationPaneActivation, notificationPaneActivation)
         .environment(\.recentPaneActions, MobileRecentPaneActions(history: iPadAppState.recentPanes, open: { entry in
             let id = UUID()

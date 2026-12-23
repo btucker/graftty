@@ -240,8 +240,17 @@ struct MainWindow: View {
                             .task(id: "\(selectedRemoteMac.id.value)\u{0}\(row.path)\u{0}\(row.sidebar?.detailRevision ?? "")") {
                                 await remoteMacsModel.ensureDetailLoaded(for: row, identity: RemoteMacIdentity(selectedRemoteMac))
                             }
-                    } else if selectedRemoteWorktreePath != nil, selectedRemoteWorktreeSnapshot != nil {
-                        remoteWorkspaceContent(for: selectedRemoteMac)
+                    } else if selectedRemoteWorktreePath != nil, let row = selectedRemoteWorktreeSnapshot {
+                        VStack(spacing: 0) {
+                            if row.isDeletedOnDisk {
+                                deletedWorktreeNotice(remoteDeletedWorktreeActions(row, on: selectedRemoteMac),
+                                                      isBanner: row.keepsContentAfterDeletion)
+                                    .id("\(selectedRemoteMac.id.value)\u{0}\(row.path)")
+                            }
+                            if !row.isDeletedOnDisk || row.keepsContentAfterDeletion {
+                                remoteWorkspaceContent(for: selectedRemoteMac)
+                            }
+                        }
                     } else if remoteViewer.isOpeningSelectedWorktree {
                         ProgressView("Starting remote worktree…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -262,9 +271,16 @@ struct MainWindow: View {
                             _ = selectWorktree(row.path, acknowledging: false, inspectingCreation: false, openingTerminal: true)
                         } : nil,
                         onRetryAgent: retryFailedAgentLaunch(in: row))
+                } else if let row = selectedWorktree, isDeletedOnDisk(row), !keepsContentAfterDeletion(row) {
+                    deletedWorktreeNotice(deletedWorktreeActions(row), isBanner: false).id(row.id)
                 } else if let worktree = selectedWorktreeBinding {
                     let worktreeID = worktree.wrappedValue.id
                     let context = selectedContext
+                    // One container, so the terminals stay mounted when the notice appears.
+                    VStack(spacing: 0) {
+                    if isDeletedOnDisk(worktree.wrappedValue) {
+                        deletedWorktreeNotice(deletedWorktreeActions(worktree.wrappedValue), isBanner: true).id(worktreeID)
+                    }
                     WorkspaceContentView(
                         terminalManager: terminalManager,
                         worktree: worktree,
@@ -320,6 +336,7 @@ struct MainWindow: View {
                         agentScrollbackMaps: agentScrollbackMaps(for: context), attentionContext: context,
                         contextActions: contextActions, showsSidebar: agentsColumn.isShown(preferred: showsWorktreeContext)
                     ).id(worktreeID)
+                    }
                 } else {
                     EmptyDetail(remoteMacsModel: remoteMacsModel, hasLocalProjects: !appState.repos.isEmpty,
                                 onAddProject: addRepository, onAddPath: addPath)
@@ -894,11 +911,14 @@ struct MainWindow: View {
 
     private var selectedContext: SidebarWorktreeContext? {
         guard selectedRemoteIdentity == nil, let path = selectedWorktree?.path else { return nil }
-        return sidebarLocalWorktree(atPath: path, state: appState, owner: iconStore.owner, titles: terminalManager.displayTitles,
+        return localRow(atPath: path).map { sidebarNavigation.worktreeContext($0) }
+    }
+
+    private func localRow(atPath path: String) -> WorktreePanes? {
+        sidebarLocalWorktree(atPath: path, state: appState, owner: iconStore.owner, titles: terminalManager.displayTitles,
             liveness: claudeSessionRegistry.livenessBySession, prBadge: prStatusStore.infos[path].map { PRBadge(from: $0) },
             metadataCache: iconStore.localMetadata, rowCache: iconStore.localRowCache,
             defaultBranch: { remoteBranchStore.resolvedDefaultBranch(forRepoAt: $0.path, hint: $0.defaultBranchHint) })
-            .map { sidebarNavigation.worktreeContext($0) }
     }
 
     /// Computed command handler surfaced to `GrafttyApp.commands` via
@@ -1275,16 +1295,9 @@ struct MainWindow: View {
     ) {
         if worktree.state != .stale {
             guard let host = workspaceWindow.window else { return }
-            let config = SheetAlert.Configuration(
-                messageText: "Delete Worktree?",
-                informativeText:
-                    "This will delete the remote worktree but not the branch.",
-                style: .warning,
-                primaryButton: "Delete Worktree",
-                secondaryButton: "Cancel"
-            )
+            let config = DeleteWorktreeConfirmation.configuration(WorktreeDeletionPrompt(row: worktree))
             SheetAlert.present(config, on: host) { response in
-                guard response == .primary else { return }
+                guard response == .secondary else { return }
                 performDeleteRemoteWorktree(remoteMac, worktree: worktree)
             }
             return
@@ -1509,6 +1522,70 @@ struct MainWindow: View {
         terminalManager.promoteToFirstResponder(terminalID, when: shouldFocus, onFocused: onFocused)
     }
 
+    private func deletedWorktreeNotice(_ actions: DeletedWorktreeActions, isBanner: Bool) -> some View {
+        DeletedWorktreeNotice(actions: actions.reportingRecreationFailure(to: Self.showRecreationFailure), isBanner: isBanner, foreground: terminalManager.theme.foreground,
+                              background: terminalManager.theme.background)
+    }
+
+    private func isDeletedOnDisk(_ worktree: WorktreeEntry) -> Bool {
+        worktree.state == .stale && !appState.repos.contains { $0.path == worktree.path }
+    }
+
+    private static func showRecreationFailure(_ message: String) {
+        let alert = NSAlert()
+        alert.messageText = "Could not recreate worktree"
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        alert.runModal()
+    }
+
+    /// GIT-3.4 keeps the terminals of a worktree that was deleted while it ran.
+    private func keepsContentAfterDeletion(_ worktree: WorktreeEntry) -> Bool {
+        worktree.agents.contains { $0.presentationSlotID != nil } || hasOpenTerminal(worktree)
+    }
+
+    private func hasOpenTerminal(_ worktree: WorktreeEntry) -> Bool {
+        worktree.splitTree.allLeaves.contains { terminalManager.handle(for: $0) != nil }
+    }
+
+    private func remoteDeletedWorktreeActions(_ row: WorktreePanes, on remote: RemoteMac) -> DeletedWorktreeActions {
+        .remote(row) { try await remoteMacsModel.sendWorktreeManagement(identity: RemoteMacIdentity(remote), request: $0) }
+    }
+
+    private func deletedWorktreeActions(_ worktree: WorktreeEntry) -> DeletedWorktreeActions {
+        let repoPath = appState.repos.first { $0.worktrees.contains { $0.id == worktree.id } }?.path
+        func dismiss() async {
+            await StaleWorktreeDismissal.dismiss(
+                worktreeID: worktree.id, appState: $appState,
+                destroySurfaces: { terminalManager.destroySurfaces(terminalIDs: $0) },
+                clearPRStatus: { prStatusStore.clear(worktreePath: $0) },
+                clearStats: {
+                    statsStore.clear(worktreePath: $0)
+                    terminalManager.displayOwnershipStore?.removeWorktree(atPath: $0)
+                })
+        }
+        return DeletedWorktreeActions(branch: worktree.branch, removesContent: !worktree.agents.isEmpty || hasOpenTerminal(worktree), canRecreate: {
+            guard let repoPath else { return false }
+            return await GitWorktreeRecreation.isAvailable(branch: worktree.branch, repoPath: repoPath)
+        }, dismiss: {
+            await dismiss()
+            return nil
+        }, recreate: {
+            guard let repo = appState.repos.first(where: { $0.path == repoPath }) else { return "This project is no longer listed." }
+            // Git still has the deleted checkout registered.
+            if let message = await GitWorktreeRecreation.forget(worktreePath: worktree.path, repoPath: repo.path) { return message }
+            await dismiss()
+            let occupied = Set(repo.worktrees.filter { $0.id != worktree.id }.compactMap {
+                SidebarWorktreeLabel.managedRelativeName(forPath: $0.path, inRepoAtPath: repo.path)
+            })
+            var agent = WorktreeAgentConfiguration()
+            agent.launchAgent = false
+            return await addWorktree(repo: repo,
+                worktreeName: DeletedWorktreeActions.recreatedName(path: worktree.path, branch: worktree.branch, occupied: occupied),
+                branch: .useExisting(name: worktree.branch, source: .local), agent: agent)
+        })
+    }
+
     /// Dismiss after admission and let prompted agents start in the background.
     private func addWorktree(
         repo: RepoEntry,
@@ -1640,9 +1717,25 @@ struct MainWindow: View {
     /// `worktreeMonitorDidDetectDeletion` shortly after, but its update
     /// is idempotent so the eventual callback is harmless.
     private func deleteWorktreeWithConfirmation(_ worktreePath: String, on host: NSWindow) {
-        DeleteWorktreeConfirmation.present(worktreePath: worktreePath, on: host) { path, window in
+        DeleteWorktreeConfirmation.present(worktreePath: worktreePath, on: host, prompt: {
+            let ignoredFiles = await GitWorktreeIgnoredFiles.list(worktreePath: worktreePath)
+            // Read the row after the lookup. It can change or go away meanwhile.
+            guard let repo = appState.repos.first(where: { $0.worktrees.contains { $0.path == worktreePath } }),
+                  let worktree = repo.worktrees.first(where: { $0.path == worktreePath }) else { return nil }
+            return WorktreeDeletionPrompt(
+                name: sidebarLabel(for: worktree, in: repo),
+                localRow: localRow(atPath: worktreePath),
+                terminalNeedsConfirmation: terminalManager.needsConfirmQuit(terminalIDs: worktree.splitTree.allLeaves),
+                ignoredFiles: ignoredFiles)
+        }) { path, window in
             performDeleteWorktree(path, on: window)
         }
+    }
+
+    private func sidebarLabel(for worktree: WorktreeEntry, in repo: RepoEntry) -> String {
+        let defaultBranch = remoteBranchStore.resolvedDefaultBranch(forRepoAt: repo.path, hint: repo.defaultBranchHint)
+        return SidebarWorktreeLabel.text(for: worktree, inRepoAtPath: repo.path,
+            siblingPaths: repo.worktrees.map(\.path), defaultBranch: defaultBranch)
     }
 
     private func removeRepoWithConfirmation(_ repo: RepoEntry) {
@@ -1733,9 +1826,7 @@ struct MainWindow: View {
         Self.stopWorktree(worktreePath, in: $appState, confirm: { repo, worktree in
             guard terminalManager.needsConfirmQuit(terminalIDs: worktree.splitTree.allLeaves) else { return true }
             // TERM-1.3: use the sidebar label, which also names detached worktrees.
-            let defaultBranch = remoteBranchStore.resolvedDefaultBranch(forRepoAt: repo.path, hint: repo.defaultBranchHint)
-            let label = SidebarWorktreeLabel.text(for: worktree, inRepoAtPath: repo.path,
-                siblingPaths: repo.worktrees.map(\.path), defaultBranch: defaultBranch)
+            let label = sidebarLabel(for: worktree, in: repo)
             let alert = NSAlert()
             alert.messageText = "Stop Worktree?"
             alert.informativeText = "There are running processes in \(label). Stop all terminals?"

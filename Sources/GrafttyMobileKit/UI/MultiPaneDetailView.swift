@@ -44,9 +44,15 @@ struct MultiPaneDetailView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            stage
+            // One container, so the terminals stay mounted when the notice appears.
+            VStack(spacing: 0) {
+                if hydratedWorktree.isDeletedOnDisk {
+                    MobileDeletedWorktreeNotice(host: host, worktree: hydratedWorktree, theme: theme)
+                }
+                if !showsOnlyDeletedNotice { stage }
+            }
                 .worktreeHeaderWatermarkOverflow()
-            if showsGallery && !hydratedWorktree.showsCreationProgress {
+            if showsGallery && !hydratedWorktree.showsCreationProgress && !showsOnlyDeletedNotice {
                 MobileAgentGalleryColumn(host: host, worktree: hydratedWorktree, context: context, agents: galleryAgents,
                     onStage: Set(currentWorkspace.gallerySessions.filter(currentWorkspace.isOnStage)), theme: theme,
                     onSelect: stageSession,
@@ -143,11 +149,17 @@ struct MultiPaneDetailView: View {
         .animation(.easeInOut(duration: 0.25), value: keyboardFrame.bottomInset)
     }
 
+    private var showsOnlyDeletedNotice: Bool {
+        hydratedWorktree.isDeletedOnDisk && !hydratedWorktree.keepsContentAfterDeletion
+    }
+
     private var emptyWorkspace: some View {
         ContentUnavailableView {
             Label("No active agents", systemImage: "terminal")
         } actions: {
-            MobileNewAgentMenu(host: host, worktree: worktree.path, onSelect: onSelectPane)
+            if !hydratedWorktree.isDeletedOnDisk {
+                MobileNewAgentMenu(host: host, worktree: worktree.path, onSelect: onSelectPane)
+            }
         }
     }
 

@@ -203,6 +203,10 @@ struct SidebarView: View {
     }
 
     @State private var projectionCache = SidebarProjectionCache<ProjectionInputs, Projection>()
+    @State private var pointerGuard = SidebarPointerGuard()
+    /// Set while the pointer reaches for a row (LAYOUT-2.340).
+    @State private var rowHold: WorktreeActivitySections.Hold?
+    @State private var rowHoldRelease: Task<Void, Never>?
     @State private var pinnedTileCache = PinnedTileShelfCache()
     @State private var localLookupCache = SidebarProjectionCache<[RepoEntry], [String: (repo: RepoEntry, worktree: WorktreeEntry)]>()
 
@@ -445,13 +449,16 @@ struct SidebarView: View {
         return menu.droppingTrailingSeparator()
     }
     private func remoteSection(projection: Projection, projectFilter: String?, query: String = "",
-                               section: SidebarWorktreeSection = .all, singleRow: RemoteMacsSection.SingleRow? = nil) -> some View {
+                               section: SidebarWorktreeSection = .all, singleRow: RemoteMacsSection.SingleRow? = nil) -> RemoteMacsSection {
         // One row only reads its own worktree, and every row builds this view.
         RemoteMacsSection(model: remoteMacsModel, expansion: $remoteSectionExpansion, worktreePanesByRemote: singleRow == nil ? remoteMacsModel.worktreePanesByRemote : [:],
                           selectedRemoteIdentity: selectedRemoteIdentity, selectedRemoteWorktreePath: selectedRemoteWorktreePath,
                           selectedRemotePaneSessionName: selectedRemotePaneSessionName, theme: theme,
-                          onSelectRemoteMac: onSelectRemoteMac, onSelectRemoteWorktree: onSelectRemoteWorktree,
-                          onSelectRemoteAgent: { onSelectAgent(.init(remoteMac: $0, worktreePath: $1, agentID: $2)) },
+                          onSelectRemoteMac: onSelectRemoteMac,
+                          onSelectRemoteWorktree: { mac, path in ifSettled { onSelectRemoteWorktree(mac, path) } },
+                          onSelectRemoteAgent: { mac, path, agentID in
+                              ifSettled { onSelectAgent(.init(remoteMac: mac, worktreePath: path, agentID: agentID)) }
+                          },
                           onAddRemoteWorktree: { pendingAddWorktree = AddWorktreeRequest(target: .remote($0, $1)) },
                           onDeleteRemoteWorktree: onDeleteRemoteWorktree, onAddRemoteMac: onAddRemoteMac,
                           projectFilter: projectFilter, query: query,
@@ -463,6 +470,8 @@ struct SidebarView: View {
                           drawings: iconStore.remoteDrawingCache.images,
                           section: section, singleRow: singleRow,
                           onDismissRequest: { navigation.dismissRequest(in: $0) },
+                          ifSettled: ifSettled,
+                          keepsOutOfNeedsYou: { rowHold?.keepsOutOfNeedsYou(projection.routes.reportRow(for: $0)) == true },
                           contextForWorktree: projection.remoteContext,
                           moveDestinations: { worktree, remoteMac in
                               remoteWorktreeMigrationDestinations(worktree, on: remoteMac, merged: projection.list.merged)
@@ -508,6 +517,8 @@ struct SidebarView: View {
         let projection = projection
         let merged = projection.list.merged
         let selectedMergedID = merged.selectedProjectID(for: navigation.selectedProjectID)
+        // Nil while the list covers every project.
+        let listedProjectID = navigation.query.isEmpty && showsProjectRail ? selectedMergedID : nil
         // Read native chrome height before expanding underneath it.
         Color.clear
             .allowsHitTesting(false)
@@ -611,6 +622,19 @@ struct SidebarView: View {
                         }
                     }
                     .clipped()
+                    .onContinuousHover { phase in
+                        if case .active = phase { holdRows(projection) } else { releaseRows() }
+                    }
+                    // This runs with the rows that replace the held ones.
+                    .onChange(of: rowHold) { held, hold in
+                        if hold == nil, let held, held.isMissingCard(in: projection.list.sections(projectID: listedProjectID)) {
+                            pointerGuard.cardArrived()
+                        }
+                    }
+                    .onChange(of: projection.list.waiting) { old, new in
+                        // This applies to held rows too: a request adds a status line, which moves the rows below it.
+                        pointerGuard.waitingChanged(from: old, to: new, listed: listedProjectID)
+                    }
                 if !showsProjectRail {
                     Divider()
                     voiceDictationButton(collapsed: false)
@@ -701,6 +725,34 @@ struct SidebarView: View {
         }
     }
 
+    private func holdRows(_ projection: Projection) {
+        guard pointerGuard.moved() else { return }
+        rowHold = projection.list.sections().hold
+        rowHoldRelease?.cancel()
+        rowHoldRelease = Task { @MainActor in
+            while let remaining = pointerGuard.remainingHold() {
+                do { try await Task.sleep(for: remaining) } catch { return }
+            }
+            rowHold = nil
+        }
+    }
+
+    private func releaseRows() {
+        pointerGuard.exited()
+        rowHoldRelease?.cancel()
+        rowHold = nil
+    }
+
+    /// Drops a click that a newly arrived card may have moved under the pointer (LAYOUT-2.341).
+    private func ifSettled(_ action: () -> Void) {
+        if pointerGuard.acceptsClick() { action() }
+    }
+
+    /// With the rail, the tiles sit above the list and no card moves them (LAYOUT-2.89).
+    private func ifTileSettled(_ action: () -> Void) {
+        if showsProjectRail || pointerGuard.acceptsClick() { action() }
+    }
+
     private var searchRow: some View {
         SidebarSearchField(query: $navigation.query)
             .frame(height: 30)
@@ -725,12 +777,21 @@ struct SidebarView: View {
                 mergedProjectSection(project, merged: merged, section: section, projection: projection)
             }
         } else {
-            remoteSection(projection: projection, projectFilter: nil, query: navigation.query)
+            let remote = remoteSection(projection: projection, projectFilter: nil, query: navigation.query)
+            remote
             let results = projection.searchResults(query: navigation.query, repos: appState.repos, owner: owner.deviceID)
-            ForEach(appState.repos) { repo in
+            if !remote.hasSearchResults, results.values.allSatisfy(\.isEmpty) {
+                WorktreeSearchEmptyMessage(query: navigation.query)
+                    .foregroundColor(theme.sidebarSecondaryText)
+            }
+            ForEach(appState.repos.filter { results[$0.id]?.isEmpty == false }) { repo in
+                WorktreeSearchProjectTitle(repo.displayName)
+                    .foregroundColor(theme.foreground)
+                    .padding(.leading, SidebarWorktreeListStyle.contentInset).padding(.top, 6)
                 ForEach(results[repo.id] ?? []) { match in
-                    let name = "\(repo.displayName) / \(match.row.displayName)"
-                    worktreeBlock(match.entry, repo: repo, displayName: name, context: projection.list.context(for: match.row),
+                    worktreeBlock(match.entry, repo: repo, displayName: match.row.displayName,
+                        isHeldOutsideNeedsYou: rowHold?.keepsOutOfNeedsYou(match.row) == true,
+                        context: projection.list.context(for: match.row),
                         projectsByID: projection.projectsByID,
                         reportContext: {
                             // Reports opened from search carry the qualified name in recent history.
@@ -738,7 +799,7 @@ struct SidebarView: View {
                             metadata?.folders = []
                             metadata?.folderIDs = nil
                             var row = match.row.with(sidebar: metadata)
-                            row.displayName = name
+                            row.displayName = "\(repo.displayName) / \(match.row.displayName)"
                             return projection.list.context(for: row)
                         })
                 }
@@ -862,7 +923,7 @@ struct SidebarView: View {
     }
 
     private func openUnpinPreviewAtTop(for projectID: String, projection: Projection) {
-        let activity = projection.list.sections(projectID: projectID)
+        let activity = projection.list.sections(projectID: projectID, holding: rowHold)
         let section: UnpinListDragPreview.Section = if !activity.needsYou.isEmpty {
             .needsYou
         } else if !activity.working.isEmpty {
@@ -883,7 +944,7 @@ struct SidebarView: View {
             dragPreview.updateUnpin(existing, liftedRowID: activeLiftedPinnedRowID(for: projectID))
             return
         }
-        let activity = projection.list.sections(projectID: projectID)
+        let activity = projection.list.sections(projectID: projectID, holding: rowHold)
         let preview: UnpinListDragPreview = if !activity.recent.isEmpty {
             .init(projectID: projectID, section: .recent, insertionIndex: activity.recent.count)
         } else if !activity.working.isEmpty {
@@ -970,7 +1031,7 @@ struct SidebarView: View {
     @ViewBuilder
     private func mergedProjectRows(_ project: MergedProject, merged: SidebarMergedRows, section: SidebarWorktreeSection,
                                    projection: Projection) -> some View {
-        let projectSections = projection.list.sections(projectID: project.id)
+        let projectSections = projection.list.sections(projectID: project.id, holding: rowHold)
         let activity = projectSections.placed(in: section)
         if section != .tasks {
             pinnedTiles(activity.pinned, project: project, projection: projection)
@@ -1238,7 +1299,7 @@ struct SidebarView: View {
             }
         }
 
-        let expand = { expandedPinnedPile = PinnedPileSelection(projectID: project.id, pileID: pile.id) }
+        let expand = { ifTileSettled { expandedPinnedPile = PinnedPileSelection(projectID: project.id, pileID: pile.id) } }
         let anchor = pile.slotAnchor
         return PinnedTilePileFace(
             identity: rep.row.iconIdentity,
@@ -1303,7 +1364,7 @@ struct SidebarView: View {
         } else if let mac = remoteMacsModel.remoteMac(delivering: row.row) {
             remoteSection(projection: projection, projectFilter: nil, singleRow: .init(worktree: row.row, remoteMac: mac, displayName: row.relativeName,
                           hostLabel: badge, isCached: row.availability == .wakeable, isTile: true, isAnchorTile: isAnchor, tileWord: word, projectID: projectID, rowID: row.id,
-                          onOpen: onSelectOverride ?? { openMergedRow(row) },
+                          onOpen: { ifTileSettled(onSelectOverride ?? { openMergedRow(row) }) },
                           onOpenPane: { context in Task { _ = await openReport(context) } },
                           onHover: { after in
                               updatePinnedPreview(projectID: projectID, targetItemID: row.id, after: after, in: shelfItems)
@@ -1349,7 +1410,7 @@ struct SidebarView: View {
         let projectID = localProjectID(repo)
         let project = projectsByID[projectID]
             ?? SidebarProject(id: projectID, repositoryID: repo.id.uuidString, name: repo.displayName)
-        let select = onSelectOverride ?? { onSelect(worktree.path) }
+        let select = { ifTileSettled(onSelectOverride ?? { onSelect(worktree.path) }) }
         return PinnedTileFace(identity: context.worktree.iconIdentity, project: project,
                               imageData: isMain ? iconStore.iconData(for: repo) : iconStore.drawingData(for: worktree),
                               word: word,
@@ -1427,6 +1488,7 @@ struct SidebarView: View {
            let local = localWorktreesByPath[row.row.path] {
             worktreeBlock(local.worktree, repo: local.repo, displayName: row.relativeName,
                           hostLabel: SidebarMergedRows.hostText(row, isLocal: true), scrollID: row.id,
+                          isHeldOutsideNeedsYou: rowHold != nil && section != .needsYou,
                           dragProjectID: projectID,
                           dragRowID: row.id,
                           onUnpinHover: onUnpinHover,
@@ -1438,9 +1500,9 @@ struct SidebarView: View {
         } else if let mac = remoteMacsModel.remoteMac(delivering: row.row) {
             remoteSection(projection: projection, projectFilter: nil, singleRow: .init(worktree: row.row, remoteMac: mac, displayName: row.relativeName,
                           hostLabel: SidebarMergedRows.hostText(row, isLocal: false), isCached: row.availability == .wakeable,
-                          projectID: projectID, rowID: row.id,
-                          onOpen: { openMergedRow(row) },
-                          onOpenPane: { context in Task { _ = await openReport(context) } },
+                          projectID: projectID, rowID: row.id, isHeldOutsideNeedsYou: rowHold != nil && section != .needsYou,
+                          onOpen: { ifSettled { openMergedRow(row) } },
+                          onOpenPane: { context in ifSettled { Task { _ = await openReport(context) } } },
                           onDrop: { drop, after in
                               dragPreview.clearAll()
                               return handlePinnedDrop(drop, targetRowID: row.id, after: after, projectID: projectID)
@@ -2007,6 +2069,7 @@ struct SidebarView: View {
         displayName: String,
         hostLabel: String? = nil,
         scrollID: String? = nil,
+        isHeldOutsideNeedsYou: Bool = false,
         dragProjectID: String? = nil,
         dragRowID: String? = nil,
         onUnpinHover: (@MainActor (Bool) -> Void)? = nil,
@@ -2026,9 +2089,14 @@ struct SidebarView: View {
             PRBadge(number: $0.number, state: $0.state, checks: $0.checks,
                     mergeable: $0.mergeable, url: $0.url)
         }
-        let onCard = status.needsAttention && context.worktree.sidebarQueue == nil
+        let onCard = status.needsAttention && context.worktree.sidebarQueue == nil && !isHeldOutsideNeedsYou
+        let rowEntry = {
+            var entry = worktree
+            entry.creationProgress = status.creationProgress(for: context.worktree)
+            return entry
+        }()
         let heading = WorktreeRow(
-            entry: worktree,
+            entry: rowEntry,
             isActive: isActive,
             displayName: displayName,
             isMainCheckout: worktree.path == repo.path,
@@ -2060,11 +2128,11 @@ struct SidebarView: View {
             worktree: worktree, repoID: repo.id, isActive: isActive,
             theme: theme, appState: $appState,
             reorderingEnabled: navigation.query.isEmpty,
-            onSelect: { onSelect(worktree.path) },
+            onSelect: { ifSettled { onSelect(worktree.path) } },
             menu: { anchor in buildWorktreeMenu(worktree, repo: repo, context: reportContext?() ?? context, window: anchor.window) },
             needsAttention: onCard, isWorking: status.isWorking,
             wash: onCard ? identityView.wash : nil, cardRemovalButton: heading.cardRemovalButton,
-            onClearAttention: { dismissRequest(context) },
+            onClearAttention: { ifSettled { dismissRequest(context) } },
             dragProjectID: dragProjectID,
             dragRowID: dragRowID,
             onDrop: { drop, placement in
@@ -2078,14 +2146,16 @@ struct SidebarView: View {
             agentPreview: { logo in
                 AnyView(AgentCardPreview(context: reportContext?() ?? context, logo: logo, foreground: theme.foreground, background: theme.background))
             },
-            onSelectAgent: { onSelectAgent(.init(remoteMac: nil, worktreePath: worktree.path, agentID: $0)) }
+            onSelectAgent: { agentID in
+                ifSettled { onSelectAgent(.init(remoteMac: nil, worktreePath: worktree.path, agentID: agentID)) }
+            }
         ) {
             identityView
         } heading: {
             headingView
         } status: {
             let target = SidebarWorktreeStatusTarget(status: status, secondary: theme.foreground.opacity(0.68), onCard: onCard) {
-                Task { _ = await openReport(reportContext?() ?? context) }
+                ifSettled { Task { _ = await openReport(reportContext?() ?? context) } }
             }
             // An empty stack would still occupy a slot in the block, so only a
             // divergence brings one.
