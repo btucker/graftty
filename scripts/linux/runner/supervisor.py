@@ -58,10 +58,13 @@ def claude_updates_disabled(home, manual):
 
     if disabled(os.environ):
         return True
-    settings = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "settings.json"
+    settings = home / (os.environ.get("CLAUDE_CONFIG_DIR") or ".claude") / "settings.json"
     if not settings.is_file():
         return False
-    return disabled(json.loads(settings.read_text()).get("env", {}))
+    config = json.loads(settings.read_text())
+    if not isinstance(config, dict) or not isinstance(config.get("env", {}), dict):
+        raise ValueError("Invalid Claude settings or environment")
+    return disabled(config.get("env", {}))
 
 
 def update_claude(manual):
@@ -179,8 +182,17 @@ class Runner:
         return now >= self.retry and (self.manual.exists() or (self.automatic.exists() and now >= self.next_check))
 
     def check(self, manual):
+        def cancelled():
+            if self.stopping or (not manual and not self.automatic.exists()):
+                self.phase("idle")
+                return True
+            return False
+
         self.retry = time.monotonic() + 30
-        if self.status().get("paneCount") != 0:
+        status = self.status()
+        if cancelled():
+            return
+        if status.get("paneCount") != 0:
             self.phase("waiting")
             return
         self.retry = 0
@@ -192,15 +204,15 @@ class Runner:
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             print(f"Claude update failed: {error}", file=sys.stderr, flush=True)
             result = "failed"
-        if self.stopping or (not manual and not self.automatic.exists()):
-            self.phase("idle")
+        if cancelled():
             return
         candidate = self.stage()
-        if not manual and not self.automatic.exists():
-            self.phase("idle")
+        if cancelled():
             return
         if candidate:
             before = self.status()
+            if cancelled():
+                return
             if before.get("paneCount") != 0:
                 self.retry = time.monotonic() + 30
                 self.phase("waiting")

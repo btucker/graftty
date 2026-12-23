@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 import hashlib
 import io
 import tarfile
@@ -14,7 +15,9 @@ class RunnerTestCase(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
-        self.enterContext(patch.dict(s.os.environ, {"HOME": str(self.root)}, clear=True))
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(patch.dict(s.os.environ, {"HOME": str(self.root)}, clear=True))
         self.base = self.root / "base"
         self.base.mkdir()
         (self.base / "VERSION").write_text("1.0.0")
@@ -145,8 +148,8 @@ esac
         self.launcher.symlink_to(self.versions / "1")
         self.calls = self.root / "calls"
         self.runner.automatic.touch()
-        self.enterContext(patch.object(self.runner, "status", return_value=self.idle))
-        self.stage = self.enterContext(patch.object(self.runner, "stage", return_value=None))
+        self.stack.enter_context(patch.object(self.runner, "status", return_value=self.idle))
+        self.stage = self.stack.enter_context(patch.object(self.runner, "stage", return_value=None))
 
     def test_automatic_update_when_bundle_current(self):
         self.runner.check(False)
@@ -196,6 +199,36 @@ esac
         with patch.dict(s.os.environ, {"DISABLE_UPDATES": "true"}):
             self.runner.check(True)
         self.assertFalse(self.calls.exists())
+
+    def test_disabled_while_checking_idle(self):
+        def status():
+            self.runner.automatic.unlink()
+            return self.idle
+        self.runner.status.side_effect = status
+        self.runner.check(False)
+        self.assertFalse(self.calls.exists())
+        self.stage.assert_not_called()
+        self.assertEqual((self.settings / "phase").read_text(), "idle")
+
+    def test_relative_config_uses_claude_working_directory(self):
+        s.os.environ["CLAUDE_CONFIG_DIR"] = "config"
+        config = self.root / "config/settings.json"
+        config.parent.mkdir()
+        config.write_text('{"env":{"DISABLE_AUTOUPDATER":"1"}}')
+        self.runner.check(False)
+        self.assertFalse(self.calls.exists())
+
+    def test_malformed_settings_do_not_block_bundle(self):
+        config = self.root / ".claude/settings.json"
+        config.parent.mkdir()
+        for invalid in ("null", '{"env":null}', "{"):
+            with self.subTest(invalid=invalid):
+                config.write_text(invalid)
+                self.stage.reset_mock()
+                self.runner.check(False)
+                self.stage.assert_called_once()
+                self.assertFalse(self.calls.exists())
+                self.assertEqual((self.settings / "phase").read_text(), "failed")
 
     def test_failed_update_does_not_block_bundle(self):
         self.launcher.write_text("#!/bin/sh\nexit 1\n")
