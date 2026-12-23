@@ -484,6 +484,24 @@ public final class GitAutoTracking {
         git: GitCommand,
         restoring: () -> GitCommand
     ) async throws -> Bool {
+        // An explicit merge keeps unpushed main-checkout commits from
+        // stopping the pull when no pull.rebase preference is set.
+        let pull = ["pull", "--no-edit", "--no-rebase", "--", "origin", "refs/heads/\(branch)"]
+        // Git refuses, before changing anything, a pull that would overwrite
+        // an untracked file, so those alone are no reason to stash (GIT-6.22).
+        if let tracked = try? await git(["status", "--porcelain", "--untracked-files=no"]), tracked.isEmpty {
+            do {
+                _ = try await git(pull)
+                return true
+            } catch is IneligibleCheckout {
+                return false
+            } catch {
+                // CLIRunner forces LC_ALL=C for Git diagnostics.
+                guard (error as? GitFailure)?.output.contains("untracked working tree files would be") == true else {
+                    throw PullHandoffError(stash: nil, detail: describe(error))
+                }
+            }
+        }
         do {
             _ = try await git(["stash", "push", "--include-untracked", "-m", tag])
         } catch is IneligibleCheckout {
@@ -491,9 +509,21 @@ public final class GitAutoTracking {
         } catch {
             // Git stores the entry before resetting and cleaning the tree, so
             // a push that fails or times out late may hold some changes only
-            // in the stash.
-            let stored = try? await stashEntries(restoring()).first(where: { $0.subject.hasSuffix(": \(tag)") })?.commit
-            throw PullHandoffError(stash: stored.map { .conflicted(commit: $0) }, detail: describe(error))
+            // in the stash. Put them back rather than leave that to the user
+            // (GIT-6.21). Apply never overwrites a file the push left behind.
+            let pushFailure = describe(error)
+            guard let stored = try? await stashEntries(restoring()).first(where: { $0.subject.hasSuffix(": \(tag)") })?.commit else {
+                throw PullHandoffError(stash: nil, detail: pushFailure)
+            }
+            let restore = restoring()
+            do {
+                try await apply(stored, git: restore)
+            } catch {
+                let detail = (error as? IneligibleCheckout)?.detail ?? describe(error)
+                throw PullHandoffError(stash: .conflicted(commit: stored), detail: "\(pushFailure)\n\(detail)")
+            }
+            try? await drop(stored, git: restore)
+            throw PullHandoffError(stash: nil, detail: pushFailure)
         }
         let stash: String?
         do {
@@ -507,9 +537,7 @@ public final class GitAutoTracking {
         }
         var pullFailure: String?
         do {
-            // An explicit merge keeps unpushed main-checkout commits from
-            // stopping the pull when no pull.rebase preference is set.
-            _ = try await git(["pull", "--no-edit", "--no-rebase", "--", "origin", "refs/heads/\(branch)"])
+            _ = try await git(pull)
         } catch let change as IneligibleCheckout {
             guard let stash else { return false }
             throw PullHandoffError(stash: .unapplied(commit: stash), detail: change.detail)
