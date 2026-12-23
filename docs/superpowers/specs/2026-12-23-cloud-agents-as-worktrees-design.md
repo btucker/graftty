@@ -134,7 +134,9 @@ acknowledge must dispatch on the row's owner: local, paired Mac or cloud.
 ### Providers
 
 Each cloud provider supplies one source that lists its agents and states what it
-supports. Everything above it is shared. Codex Cloud differs today: its CLI
+supports. Everything above it is shared, including with Graftty hosts: paired
+hosts and cloud agents use the same rows, tiles, status, menus and chat. Only
+where an action is sent differs. Codex Cloud differs today: its CLI
 (checked 2026-12-23) has no command to list cloud tasks, and Graftty sees only
 the turns it observed. Its rows may therefore start from threads that Graftty
 launched or the user linked, without schedules or full history. Missing features

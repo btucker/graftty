@@ -4,7 +4,7 @@
 
 **Goal:** Cloud agents, starting with Claude Platform sessions and schedules, appear by themselves as worktree rows on the Mac, open into chat, and can be pinned, renamed and hidden.
 
-**Architecture:** A main-actor `CloudAgentStore` polls each Claude connection through a read-only `CloudDiscovery`, folds sessions and deployments into `CloudAgentRecord`s (one per session, or one per deployment), and projects them to `WorktreePanes`. `SidebarView` merges those rows beside paired-Mac rows. A separate selection opens `CloudAgentView`, which reuses `AgentChatView`.
+**Architecture:** A main-actor `CloudAgentStore` polls each Claude connection through a read-only `ClaudeCloudAgentSource`, folds sessions and deployments into `CloudAgentRecord`s (one per session, or one per deployment), and projects them to `WorktreePanes`. `SidebarView` merges those rows beside paired-Mac rows. A separate selection opens `CloudAgentView`, which reuses `AgentChatView`.
 
 **Tech Stack:** Swift, SwiftUI, Swift Testing, Claude Managed Agents REST API (`managed-agents-2026-04-01`).
 
@@ -36,11 +36,13 @@ Codex Cloud rows follow as a separate plan, using the same source, row and chat 
 - Requirements use the new `CLOUD-1.x` prefix in `@Test` titles. No literal double quotes in `@spec` titles. After each task run `scripts/generate-specs.py` and commit `SPECS.md`.
 - Build and test only through `scripts/swiftpm`, always filtered: the unfiltered local suite can hang in Ghostty tests. Confirm the named test's own passed line.
 - Encapsulate and compose (requested by the user):
-  - Only `CloudClient` and `CloudDiscovery` know Claude's URLs, JSON and event names for listing. `CloudAgentStore` depends on a small `CloudAgentSource` protocol (`snapshot(full:refreshing:)`, `phase(of:)`), which `CloudDiscovery` implements.
+  - Only `CloudClient` and `ClaudeCloudAgentSource` know Claude's URLs, JSON and event names for listing. `CloudAgentStore` depends on a small `CloudAgentSource` protocol (`snapshot(full:refreshing:)`, `phase(of:)`), which `ClaudeCloudAgentSource` implements.
   - Codex Cloud will later become rows the same way, so nothing outside a source may assume Claude. Records, rows and store use neutral names. `CloudAgentSource` declares `capabilities: Set<CloudAgentCapability>` (`schedules`, `agentFilter`, `interrupt`, `files`), and menus and settings read those instead of testing the provider. A source without schedules returns empty lists. `CloudAgentSession.agentID` and `agentName` are optional. `CloudAgentInfo.provider` (`claude` or `codex`) picks the icon.
   - Folding, visibility, poll timing and row projection are pure functions, separate from polling and saving.
   - The sidebar resolves who owns a row in one place, `SidebarRowOwner` (`local`, `pairedMac`, `cloud`, `unreachable`), and switches on it. Do not scatter `row.cloud != nil` checks.
   - Cloud rows, tiles, menus and the detail view live in their own files and receive values and closures. They do not reach into `SidebarView` or `MainWindow` state.
+  - Share code with Graftty hosts by default (requested by the user). Cloud agents and paired hosts use the same row, tile, status, hover card, drop target, menu building blocks and `AgentChatView`. Write cloud-only code just for what differs: the provider source, record folding, and actions that go to the provider instead of a host. If a cloud view starts to repeat a paired-host view, extract the common part instead.
+  - Shared views take values and closures. They must not mention `RemoteMac`, `RemoteMacsModel` or any cloud type.
   - Shared behavior, such as chat preview loading, becomes one reusable piece used by both callers, not a copy.
 - Kit code is macOS-only: wrap new `CloudAgents` files in `#if os(macOS)` and put their tests in `Tests/GrafttyKitTests/Apple/`.
 
@@ -56,7 +58,7 @@ Codex Cloud rows follow as a separate plan, using the same source, row and chat 
 
 | File | Responsibility |
 |---|---|
-| Create `Sources/GrafttyKit/CloudAgents/CloudDiscovery.swift` | Provider DTOs and read-only listing |
+| Create `Sources/GrafttyKit/CloudAgents/ClaudeCloudAgentSource.swift` | Provider DTOs and read-only listing |
 | Create `Sources/GrafttyKit/CloudAgents/CloudAgentRecord.swift` | Records, folding and visibility; pure |
 | Create `Sources/GrafttyKit/CloudAgents/CloudAgentStore.swift` | Polling, persistence, preferences |
 | Create `Sources/GrafttyKit/CloudAgents/CloudAgentRows.swift` | Projection to `WorktreePanes` and `SidebarProject` |
@@ -73,7 +75,7 @@ Codex Cloud rows follow as a separate plan, using the same source, row and chat 
 ### Task 1: Read-only discovery
 
 **Files:**
-- Create: `Sources/GrafttyKit/CloudAgents/CloudDiscovery.swift`, `Sources/GrafttyProtocol/CloudAgentInfo.swift` (phase only)
+- Create: `Sources/GrafttyKit/CloudAgents/ClaudeCloudAgentSource.swift`, `Sources/GrafttyProtocol/CloudAgentInfo.swift` (phase only)
 - Modify: `Sources/GrafttyKit/CloudAgents/CloudClient.swift`, `Sources/GrafttyKit/CloudAgents/CloudChat.swift` (`CloudHistory`)
 - Test: `Tests/GrafttyKitTests/Apple/ClaudeCloudAgentSourceTests.swift`
 
@@ -97,15 +99,15 @@ struct CloudAgentDeployment: Codable, Sendable, Equatable {
     let repositories: [String]
 }
 struct CloudAgentFailedRun: Codable, Sendable, Equatable { let deploymentID: String; let createdAt: Date; let message: String }
-struct CloudSnapshot: Sendable, Equatable {
+struct CloudAgentSnapshot: Sendable, Equatable {
     var sessions: [CloudAgentSession]
     var deployments: [CloudAgentDeployment]?   // nil: this read failed
     var failedRuns: [CloudAgentFailedRun]?           // nil: this read failed
 }
 protocol CloudAgentSource: Sendable { /* the two methods below */ }
-struct CloudDiscovery: CloudAgentSource {
+struct ClaudeCloudAgentSource: CloudAgentSource {
     init(client: CloudClient)
-    func snapshot(full: Bool, refreshing ids: Set<String>) async throws -> CloudSnapshot
+    func snapshot(full: Bool, refreshing ids: Set<String>) async throws -> CloudAgentSnapshot
     func phase(of session: CloudAgentSession) async throws -> CloudAgentPhase
 }
 // in CloudAgentInfo.swift, shared with the row model:
@@ -130,7 +132,7 @@ public enum CloudAgentPhase: String, Codable, Sendable, Hashable { case working,
 
 Also assert `sessions/<id>` returning 404 omits that session without failing the snapshot, and that a row with an invalid ID or unknown status is skipped.
 
-- [ ] **Step 2: Run** `scripts/swiftpm test --filter ClaudeCloudAgentSourceTests`. Expected: compile failure, `cannot find 'CloudDiscovery'`.
+- [ ] **Step 2: Run** `scripts/swiftpm test --filter ClaudeCloudAgentSourceTests`. Expected: compile failure, `cannot find 'ClaudeCloudAgentSource'`.
 
 - [ ] **Step 3: Implement.** Add to `CloudClient`:
 
@@ -183,7 +185,7 @@ struct CloudAgentRecord: Codable, Sendable, Equatable, Identifiable {
     func isVisible(now: Date, hiddenAgents: Set<String>) -> Bool
 }
 enum CloudAgentFolding {
-    static func records(from snapshot: CloudSnapshot, isFull: Bool, previous: [CloudAgentRecord],
+    static func records(from snapshot: CloudAgentSnapshot, isFull: Bool, previous: [CloudAgentRecord],
                         phases: [String: CloudAgentPhase], connectionID: UUID) -> [CloudAgentRecord]
 }
 ```
@@ -346,15 +348,16 @@ Tile state: working → `.working`, anything that notifies → `.waiting`, unava
 ### Task 5: Show, pin, rename and hide rows in the sidebar
 
 **Files:**
-- Create: `Sources/Graftty/Views/CloudAgents/CloudAgentSidebarRow.swift`
-- Modify: `Sources/Graftty/Views/SidebarView.swift` (`projects`, `ProjectionInputs`, `makeMerged`, `refreshNavigation`, `openMergedRow`, `mergedRow`, `pinnedTile`), `Sources/Graftty/Views/CloudAgents/CloudAgentSheet.swift` (`defaultsForm`)
+- Create: `Sources/Graftty/Views/HostedWorktreeRow.swift` (row and tile shared by paired hosts and cloud agents), `Sources/Graftty/Views/CloudAgents/CloudAgentSidebarRow.swift` (cloud values and actions only)
+- Modify: `Sources/Graftty/Views/RemoteMacsSection.swift` (use the shared row and tile), `Sources/Graftty/Views/SidebarView.swift` (`projects`, `ProjectionInputs`, `makeMerged`, `refreshNavigation`, `openMergedRow`, `mergedRow`, `pinnedTile`), `Sources/Graftty/Views/CloudAgents/CloudAgentSheet.swift` (`defaultsForm`)
 - Test: `Tests/GrafttyTests/Views/CloudAgentSidebarTests.swift`
 
 **Interfaces:**
 - Consumes: `CloudAgentStore.shared`, `CloudAgentSidebarInputs`
-- Produces: `enum SidebarRowOwner`; `SidebarView.onSelectCloudAgent: (String) -> Void` and `selectedCloudAgentID: String?` (both `MergedWorktreeList.identity` values); `CloudAgentMenu.items(for: CloudAgentRecord) -> [CloudAgentMenu.Item]`
+- Produces: `HostedWorktreeRow` and `HostedWorktreeTile`, which take a `SidebarWorktreeContext`, presentation values and a `HostedWorktreeActions` value of closures (open, open pane, open agent, load agent preview, clear attention, remove, menu); `enum SidebarRowOwner`; `SidebarView.onSelectCloudAgent: (String) -> Void` and `selectedCloudAgentID: String?` (both `MergedWorktreeList.identity` values); `CloudAgentMenu.items(for: CloudAgentRecord) -> [CloudAgentMenu.Item]`
 
-- [ ] **Step 1: Write the failing tests.**
+- [ ] **Step 1: Extract the shared row and tile, with no behavior change.** Run `scripts/swiftpm test --filter 'RemoteMacsSidebarTests|SidebarRemoteScrollTests|FailedLaunchNeedsYouTests'` first and record the pass counts. Move the drawing in `remoteWorktreeBlock` and `remoteTile` to `HostedWorktreeRow` and `HostedWorktreeTile`. `RemoteMacsSection` keeps connection checks, drag payloads and the paired-host menu, and passes them in. Run the same filter again. Expected: the same tests pass, with no assertion edited. Commit `Share hosted worktree rows and tiles`.
+- [ ] **Step 2: Write the failing tests.**
 
 ```swift
 @Test("@spec CLOUD-1.25: The sidebar shall list cloud agents with local and paired worktrees, ordered by activity and pin.")
@@ -366,16 +369,16 @@ Tile state: working → `.working`, anything that notifies → `.waiting`, unava
 @Test("@spec CLOUD-1.28: While an agent is unchecked in connection settings, the sidebar shall omit its cloud agents.")
 ```
 
-- [ ] **Step 2: Run** `scripts/swiftpm test --filter CloudAgentSidebarTests`. Expected: compile failure.
-- [ ] **Step 3: Implement.**
+- [ ] **Step 3: Run** `scripts/swiftpm test --filter CloudAgentSidebarTests`. Expected: compile failure.
+- [ ] **Step 4: Implement** with the shared row and tile.
   - Observe the store in `SidebarView`. `projects` becomes `iconStore.projects + cloud.projects`; pass cloud rows through `remoteRows`. Add the cloud inputs to `ProjectionInputs` so the cache invalidates. `knownOrigins` comes from `iconStore.projects.compactMap(\.originKey)`.
   - A project in `unavailableProjects` maps to `.wakeable`, not `.offline`, because offline rows are hidden.
   - Include cloud rows and projects in `navigation.reconcile`.
   - Replace the owner `if/else` chains in `openMergedRow`, `mergedRow` and `pinnedTile` with a switch over `SidebarRowOwner`, resolving cloud before paired Macs. Cloud rows and tiles accept no drag or drop in this plan.
   - Copy: menu items **Pin Agent**, **Unpin Agent**, **Rename…**, **Copy Session ID**, **Hide**. A schedule's session ID is its newest run's; omit the item when there are none.
   - Connection settings gain **Show in worktree list**: one checkbox per agent, on by default; the connection's failure text when set; and **Hidden** rows from `hiddenRows(connectionID:)`, each with a **Show** button.
-- [ ] **Step 4: Run** `scripts/swiftpm test --filter 'CloudAgentSidebarTests|SidebarMergedRowsTests|RemoteMacsSidebarTests'`. Expected: PASS.
-- [ ] **Step 5: Commit** `List cloud agents in the sidebar`.
+- [ ] **Step 5: Run** `scripts/swiftpm test --filter 'CloudAgentSidebarTests|SidebarMergedRowsTests|RemoteMacsSidebarTests|SidebarRemoteScrollTests|FailedLaunchNeedsYouTests'`. Expected: PASS.
+- [ ] **Step 6: Commit** `List cloud agents in the sidebar`.
 
 ---
 
