@@ -68,12 +68,16 @@ struct AgentStageSplitInteractionTests {
         }
 
         /// The view AppKit offers a drag to: the deepest one under the pointer
-        /// registered for a type on the pasteboard.
+        /// registered for a type on the pasteboard. SwiftUI registers broad types,
+        /// which macOS matches only where an installed Graftty declares the tab type,
+        /// so a clean machine needs them named here.
         func dropView(at point: NSPoint, for pasteboard: NSPasteboard) -> NSView? {
             func visit(_ view: NSView) -> NSView? {
                 guard !view.isHidden, view.bounds.contains(view.convert(point, from: nil)) else { return nil }
                 for child in view.subviews.reversed() { if let hit = visit(child) { return hit } }
-                return pasteboard.availableType(from: view.registeredDraggedTypes) == nil ? nil : view
+                let types = view.registeredDraggedTypes
+                let isBroad = types.contains { ["public.data", "public.item"].contains($0.rawValue) }
+                return isBroad || pasteboard.availableType(from: types) != nil ? view : nil
             }
             return visit(hosted)
         }
