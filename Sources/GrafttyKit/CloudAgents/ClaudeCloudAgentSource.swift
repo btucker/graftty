@@ -37,19 +37,8 @@ struct ClaudeCloudAgentSource: CloudAgentSource {
     }
 
     private func refresh(_ ids: Set<String>) async throws -> [CloudAgentSession] {
-        var remaining = ids.sorted()[...]
-        return try await withThrowingTaskGroup(of: CloudAgentSession?.self) { group in
-            func startNext() {
-                guard let id = remaining.popFirst() else { return }
-                group.addTask { try await client.session(id).flatMap(Self.session) }
-            }
-            for _ in 0..<Self.maxConcurrentReads { startNext() }
-            var found: [CloudAgentSession] = []
-            while let session = try await group.next() {
-                if let session { found.append(session) }
-                startNext()
-            }
-            return found
+        try await ids.sorted().concurrentCompactMap(limit: Self.maxConcurrentReads) {
+            try await client.session($0).flatMap(Self.session)
         }
     }
 

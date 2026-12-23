@@ -54,4 +54,33 @@ protocol CloudAgentSource: Sendable {
     func snapshot(full: Bool, refreshing ids: Set<String>) async throws -> CloudAgentSnapshot
     func phase(of session: CloudAgentSession) async throws -> CloudAgentPhase
 }
+
+/// The one place that maps a connection to its provider.
+enum CloudAgentSources {
+    /// Nil when the provider can't list agents yet, as with Codex Cloud.
+    @Sendable static func source(for connection: CloudConnection) -> (any CloudAgentSource)? {
+        connection.isCodex ? nil : ClaudeCloudAgentSource(client: CloudClient(connection))
+    }
+}
+
+extension Collection where Element: Sendable {
+    /// Transforms elements at most `limit` at a time. Results arrive in completion order.
+    func concurrentCompactMap<Result: Sendable>(
+        limit: Int, _ transform: @escaping @Sendable (Element) async throws -> Result?
+    ) async throws -> [Result] {
+        try await withThrowingTaskGroup(of: Result?.self) { group in
+            var remaining = makeIterator()
+            for _ in 0..<limit {
+                guard let element = remaining.next() else { break }
+                group.addTask { try await transform(element) }
+            }
+            var results: [Result] = []
+            while let result = try await group.next() {
+                if let result { results.append(result) }
+                if let element = remaining.next() { group.addTask { try await transform(element) } }
+            }
+            return results
+        }
+    }
+}
 #endif

@@ -7026,6 +7026,34 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CLOUD-1.5** When a session's activity changes, the Mac shall derive its phase from its newest events.
 
+**CLOUD-1.6** When several sessions come from one deployment, the Mac shall show one cloud agent for that deployment.
+
+**CLOUD-1.7** While a scheduled deployment has no saved pin choice, the Mac shall pin it without adopting it.
+
+**CLOUD-1.8** When any run of a schedule waits for approval, the schedule shall need approval even if a newer run is working.
+
+**CLOUD-1.9** If a scheduled run fails to start or the provider pauses the schedule, then the schedule shall report the problem.
+
+**CLOUD-1.10** The Mac shall show cloud agents active within 14 days, plus pinned or adopted ones, except those hidden or belonging to an unchecked agent.
+
+**CLOUD-1.11** If a response omits a pinned cloud agent, then the Mac shall keep its last known row.
+
+**CLOUD-1.12** When a cloud session has no usable title, the Mac shall name it after its agent.
+
+**CLOUD-1.13** If a cloud connection keeps failing, then the Mac shall double its wait after each failure up to 10 minutes.
+
+**CLOUD-1.14** If a cloud connection cannot be read, then the Mac shall keep its rows and report the reason.
+
+**CLOUD-1.15** When the Mac restarts offline, it shall restore cloud agents with their names, pins and hidden choices.
+
+**CLOUD-1.16** When a cloud connection is removed, the Mac shall drop its rows and ignore answers still in flight.
+
+**CLOUD-1.17** When a cloud session's activity time is unchanged, the Mac shall not read its events again.
+
+**CLOUD-1.18** While one cloud connection is unresponsive, the Mac shall keep refreshing the others.
+
+**CLOUD-1.19** If AWS sign-in has expired during background discovery, then the Mac shall report it without starting a browser sign-in.
+
 ## CONTEXT — CONTEXT
 
 ### CONTEXT-1.x

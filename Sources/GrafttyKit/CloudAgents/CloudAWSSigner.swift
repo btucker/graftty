@@ -115,7 +115,11 @@ actor CloudAWSSigner {
 
     private var cached: (credentials: Credentials, until: Date)?
     private let profile: String
-    init(profile: String) { self.profile = profile }
+    private let executor: any CLIExecutor
+    init(profile: String, executor: any CLIExecutor = CLIRunner()) {
+        self.profile = profile
+        self.executor = executor
+    }
 
     fileprivate static func exportCredentials(profile: String, executor: any CLIExecutor) async throws -> Credentials {
         let output = try await executor.run(command: "aws", args: [
@@ -140,7 +144,7 @@ actor CloudAWSSigner {
             credentials = cached.credentials
         } else {
             do {
-                credentials = try await Self.exportCredentials(profile: profile, executor: CLIRunner())
+                credentials = try await Self.exportCredentials(profile: profile, executor: executor)
                 cache(credentials)
             } catch {
                 throw ProviderError("AWS credentials unavailable. Check AWS CLI v2 and sign in to the selected profile again.")

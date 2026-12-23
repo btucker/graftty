@@ -64,11 +64,11 @@ public struct CloudClient: Sendable {
         self.init(config, unsavedKey: unsavedKey) { try await CloudTransport.session.data(for: $0) }
     }
 
-    init(_ config: CloudConnection, unsavedKey: String?,
+    init(_ config: CloudConnection, unsavedKey: String?, executor: any CLIExecutor = CLIRunner(),
          transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse)) {
         self.config = config
         self.unsavedKey = unsavedKey
-        self.signer = CloudAWSSigner(profile: config.profile)
+        self.signer = CloudAWSSigner(profile: config.profile, executor: executor)
         self.transport = transport
     }
 
