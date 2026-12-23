@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Claude Platform sessions and schedules appear by themselves as worktree rows on the Mac, open into chat, and can be pinned, renamed and hidden.
+**Goal:** Cloud agents, starting with Claude Platform sessions and schedules, appear by themselves as worktree rows on the Mac, open into chat, and can be pinned, renamed and hidden.
 
-**Architecture:** A main-actor `CloudAgentStore` polls each Claude connection through a read-only `CloudDiscovery`, folds sessions and deployments into `CloudAgentRecord`s (one per session, or one per deployment), and projects them to `WorktreePanes`. `SidebarView` merges those rows beside paired-Mac rows. A separate selection opens `CloudWorktreeView`, which reuses `AgentChatView`.
+**Architecture:** A main-actor `CloudAgentStore` polls each Claude connection through a read-only `CloudDiscovery`, folds sessions and deployments into `CloudAgentRecord`s (one per session, or one per deployment), and projects them to `WorktreePanes`. `SidebarView` merges those rows beside paired-Mac rows. A separate selection opens `CloudAgentView`, which reuses `AgentChatView`.
 
 **Tech Stack:** Swift, SwiftUI, Swift Testing, Claude Managed Agents REST API (`managed-agents-2026-04-01`).
 
@@ -32,12 +32,12 @@ Codex Cloud rows follow as a separate plan, using the same source, row and chat 
 - An empty or failed response never removes pinned rows.
 - Codex Cloud behaves as it does today in this plan. One factory maps a connection to its source and returns nil for Codex until it has one; do not test `isCodex` elsewhere in new code.
 - Rows stay on this Mac: do not add them to `RemoteMacsModel`, `iconStore.projects`, the panes feed or the web feed.
-- Never call it "Cloud Chat" in UI copy.
+- Call them "cloud agents" everywhere people read: UI copy, `@spec` text, docs and CLI help. New code uses `CloudAgent…` names. Never "Cloud Chat", "cloud row" or "cloud worktree" in copy. Name the provider only where it matters, such as connection setup or an error.
 - Requirements use the new `CLOUD-1.x` prefix in `@Test` titles. No literal double quotes in `@spec` titles. After each task run `scripts/generate-specs.py` and commit `SPECS.md`.
 - Build and test only through `scripts/swiftpm`, always filtered: the unfiltered local suite can hang in Ghostty tests. Confirm the named test's own passed line.
 - Encapsulate and compose (requested by the user):
   - Only `CloudClient` and `CloudDiscovery` know Claude's URLs, JSON and event names for listing. `CloudAgentStore` depends on a small `CloudAgentSource` protocol (`snapshot(full:refreshing:)`, `phase(of:)`), which `CloudDiscovery` implements.
-  - Codex Cloud will later become rows the same way, so nothing outside a source may assume Claude. Records, rows and store use neutral names. `CloudAgentSource` declares `capabilities: Set<CloudCapability>` (`schedules`, `agentFilter`, `interrupt`, `files`), and menus and settings read those instead of testing the provider. A source without schedules returns empty lists. `CloudRemoteSession.agentID` and `agentName` are optional. `CloudWorktreeInfo.provider` (`claude` or `codex`) picks the icon.
+  - Codex Cloud will later become rows the same way, so nothing outside a source may assume Claude. Records, rows and store use neutral names. `CloudAgentSource` declares `capabilities: Set<CloudAgentCapability>` (`schedules`, `agentFilter`, `interrupt`, `files`), and menus and settings read those instead of testing the provider. A source without schedules returns empty lists. `CloudAgentSession.agentID` and `agentName` are optional. `CloudAgentInfo.provider` (`claude` or `codex`) picks the icon.
   - Folding, visibility, poll timing and row projection are pure functions, separate from polling and saving.
   - The sidebar resolves who owns a row in one place, `SidebarRowOwner` (`local`, `pairedMac`, `cloud`, `unreachable`), and switches on it. Do not scatter `row.cloud != nil` checks.
   - Cloud rows, tiles, menus and the detail view live in their own files and receive values and closures. They do not reach into `SidebarView` or `MainWindow` state.
@@ -60,10 +60,10 @@ Codex Cloud rows follow as a separate plan, using the same source, row and chat 
 | Create `Sources/GrafttyKit/CloudAgents/CloudAgentRecord.swift` | Records, folding and visibility; pure |
 | Create `Sources/GrafttyKit/CloudAgents/CloudAgentStore.swift` | Polling, persistence, preferences |
 | Create `Sources/GrafttyKit/CloudAgents/CloudAgentRows.swift` | Projection to `WorktreePanes` and `SidebarProject` |
-| Create `Sources/GrafttyKit/CloudAgents/CloudRunTimeline.swift` | One chat over several runs |
-| Create `Sources/GrafttyProtocol/CloudWorktreeInfo.swift` | Cloud marker and phase on a row |
-| Create `Sources/Graftty/Views/CloudAgents/CloudWorktreeView.swift` | Detail area for a selected cloud row |
-| Create `Sources/Graftty/Views/CloudAgents/CloudSidebarRow.swift` | List row, tile and context menu |
+| Create `Sources/GrafttyKit/CloudAgents/CloudAgentTimeline.swift` | One chat over several runs |
+| Create `Sources/GrafttyProtocol/CloudAgentInfo.swift` | Cloud marker and phase on a row |
+| Create `Sources/Graftty/Views/CloudAgents/CloudAgentView.swift` | Detail area for a selected cloud row |
+| Create `Sources/Graftty/Views/CloudAgents/CloudAgentSidebarRow.swift` | List row, tile and context menu |
 | Modify `CloudClient.swift`, `CloudChat.swift`, `CloudLibrary.swift` | Single-page reads, per-run approvals, chat for a record |
 | Modify `WorktreePanes.swift`, `SidebarRowStatus.swift`, `PinnedTile.swift` | Carry and show the phase |
 | Modify `SidebarView.swift`, `MainWindow.swift`, `CloudAgentSheet.swift`, `GrafttyApp.swift` | Merge, select, settings, start polling |
@@ -73,16 +73,16 @@ Codex Cloud rows follow as a separate plan, using the same source, row and chat 
 ### Task 1: Read-only discovery
 
 **Files:**
-- Create: `Sources/GrafttyKit/CloudAgents/CloudDiscovery.swift`, `Sources/GrafttyProtocol/CloudWorktreeInfo.swift` (phase only)
+- Create: `Sources/GrafttyKit/CloudAgents/CloudDiscovery.swift`, `Sources/GrafttyProtocol/CloudAgentInfo.swift` (phase only)
 - Modify: `Sources/GrafttyKit/CloudAgents/CloudClient.swift`, `Sources/GrafttyKit/CloudAgents/CloudChat.swift` (`CloudHistory`)
-- Test: `Tests/GrafttyKitTests/Apple/CloudDiscoveryTests.swift`
+- Test: `Tests/GrafttyKitTests/Apple/ClaudeCloudAgentSourceTests.swift`
 
 **Interfaces:**
 - Consumes: `CloudClient.init(_:unsavedKey:transport:)`, `CloudConnection.validID(_:)`
 - Produces:
 
 ```swift
-struct CloudRemoteSession: Codable, Sendable, Equatable {
+struct CloudAgentSession: Codable, Sendable, Equatable {
     enum Status: String, Codable, Sendable { case rescheduling, running, idle, terminated }
     let id: String, title: String?, status: Status
     let createdAt: Date, updatedAt: Date
@@ -90,26 +90,26 @@ struct CloudRemoteSession: Codable, Sendable, Equatable {
     let repositories: [String]        // github_repository resource URLs, in order
     let deploymentID: String?
 }
-struct CloudRemoteDeployment: Codable, Sendable, Equatable {
+struct CloudAgentDeployment: Codable, Sendable, Equatable {
     let id: String, name: String, agentID: String
     let isPaused: Bool, pausedByError: Bool, isScheduled: Bool
     let nextRun: Date?                // first of schedule.upcoming_runs_at
     let repositories: [String]
 }
-struct CloudFailedRun: Codable, Sendable, Equatable { let deploymentID: String; let createdAt: Date; let message: String }
+struct CloudAgentFailedRun: Codable, Sendable, Equatable { let deploymentID: String; let createdAt: Date; let message: String }
 struct CloudSnapshot: Sendable, Equatable {
-    var sessions: [CloudRemoteSession]
-    var deployments: [CloudRemoteDeployment]?   // nil: this read failed
-    var failedRuns: [CloudFailedRun]?           // nil: this read failed
+    var sessions: [CloudAgentSession]
+    var deployments: [CloudAgentDeployment]?   // nil: this read failed
+    var failedRuns: [CloudAgentFailedRun]?           // nil: this read failed
 }
 protocol CloudAgentSource: Sendable { /* the two methods below */ }
 struct CloudDiscovery: CloudAgentSource {
     init(client: CloudClient)
     func snapshot(full: Bool, refreshing ids: Set<String>) async throws -> CloudSnapshot
-    func phase(of session: CloudRemoteSession) async throws -> CloudPhase
+    func phase(of session: CloudAgentSession) async throws -> CloudAgentPhase
 }
-// in CloudWorktreeInfo.swift, shared with the row model:
-public enum CloudPhase: String, Codable, Sendable, Hashable { case working, needsApproval, budgetReached, finished, ended }
+// in CloudAgentInfo.swift, shared with the row model:
+public enum CloudAgentPhase: String, Codable, Sendable, Hashable { case working, needsApproval, budgetReached, finished, ended }
 ```
 
 - [ ] **Step 1: Write the failing tests** using a recording transport that answers by path and fails the test for any method other than `GET`.
@@ -130,7 +130,7 @@ public enum CloudPhase: String, Codable, Sendable, Hashable { case working, need
 
 Also assert `sessions/<id>` returning 404 omits that session without failing the snapshot, and that a row with an invalid ID or unknown status is skipped.
 
-- [ ] **Step 2: Run** `scripts/swiftpm test --filter CloudDiscoveryTests`. Expected: compile failure, `cannot find 'CloudDiscovery'`.
+- [ ] **Step 2: Run** `scripts/swiftpm test --filter ClaudeCloudAgentSourceTests`. Expected: compile failure, `cannot find 'CloudDiscovery'`.
 
 - [ ] **Step 3: Implement.** Add to `CloudClient`:
 
@@ -169,8 +169,8 @@ struct CloudAgentRecord: Codable, Sendable, Equatable, Identifiable {
     let connectionID: UUID
     let kind: Kind
     var title: String
-    var runs: [CloudRemoteSession]    // newest first; one element for .session
-    var phase: CloudPhase
+    var runs: [CloudAgentSession]    // newest first; one element for .session
+    var phase: CloudAgentPhase
     var nextRun: Date?
     var problem: String?              // failed start or provider pause
     var isPaused: Bool
@@ -184,7 +184,7 @@ struct CloudAgentRecord: Codable, Sendable, Equatable, Identifiable {
 }
 enum CloudAgentFolding {
     static func records(from snapshot: CloudSnapshot, isFull: Bool, previous: [CloudAgentRecord],
-                        phases: [String: CloudPhase], connectionID: UUID) -> [CloudAgentRecord]
+                        phases: [String: CloudAgentPhase], connectionID: UUID) -> [CloudAgentRecord]
 }
 ```
 
@@ -283,24 +283,24 @@ Also assert the saved file contains neither the fixture workspace ID nor the pro
 
 **Files:**
 - Create: `Sources/GrafttyKit/CloudAgents/CloudAgentRows.swift`
-- Modify: `Sources/GrafttyProtocol/CloudWorktreeInfo.swift`, `Sources/GrafttyProtocol/WorktreePanes.swift`, `Sources/GrafttyCommandUI/SidebarRowStatus.swift`, `Sources/GrafttyCommandUI/PinnedTile.swift`
-- Test: `Tests/GrafttyKitTests/Apple/CloudAgentRowsTests.swift`, `Tests/GrafttyCommandUITests/CloudRowStatusTests.swift`, existing wire-fixture test
+- Modify: `Sources/GrafttyProtocol/CloudAgentInfo.swift`, `Sources/GrafttyProtocol/WorktreePanes.swift`, `Sources/GrafttyCommandUI/SidebarRowStatus.swift`, `Sources/GrafttyCommandUI/PinnedTile.swift`
+- Test: `Tests/GrafttyKitTests/Apple/CloudAgentRowsTests.swift`, `Tests/GrafttyCommandUITests/CloudAgentStatusTests.swift`, existing wire-fixture test
 
 **Interfaces:**
 - Consumes: `CloudAgentRecord`, `GitRepositoryOrigin.parse(_:)?.identityKey`
 - Produces:
 
 ```swift
-public struct CloudWorktreeInfo: Codable, Sendable, Hashable {
-    public var provider: String; public var phase: CloudPhase; public var nextRun: Date?; public var isPaused: Bool; public var problem: String?
+public struct CloudAgentInfo: Codable, Sendable, Hashable {
+    public var provider: String; public var phase: CloudAgentPhase; public var nextRun: Date?; public var isPaused: Bool; public var problem: String?
 }
-// WorktreePanes: public var cloud: CloudWorktreeInfo?   (optional key `cloud`, kept by with(...))
-public struct CloudSidebarInputs: Sendable, Equatable {
+// WorktreePanes: public var cloud: CloudAgentInfo?   (optional key `cloud`, kept by with(...))
+public struct CloudAgentSidebarInputs: Sendable, Equatable {
     public var rows: [WorktreePanes]; public var projects: [SidebarProject]
     public var unavailableProjects: Set<String>
 }
 extension CloudAgentStore {
-    public func sidebarInputs(connections: [CloudConnection], knownOrigins: Set<String>) -> CloudSidebarInputs
+    public func sidebarInputs(connections: [CloudConnection], knownOrigins: Set<String>) -> CloudAgentSidebarInputs
     public func record(forRow rowID: String) -> CloudAgentRecord?    // rowID is MergedWorktreeList.identity
 }
 ```
@@ -323,7 +323,7 @@ extension CloudAgentStore {
 
 Tile state: working → `.working`, anything that notifies → `.waiting`, unavailable → `.asleep`, otherwise `.idle`. A `WorktreePanes` without the `cloud` key decodes to nil.
 
-- [ ] **Step 2: Run** `scripts/swiftpm test --filter 'CloudAgentRowsTests|CloudRowStatusTests'`. Expected: compile failure.
+- [ ] **Step 2: Run** `scripts/swiftpm test --filter 'CloudAgentRowsTests|CloudAgentStatusTests'`. Expected: compile failure.
 - [ ] **Step 3: Implement.** Row fields:
 
 | Field | Value |
@@ -346,13 +346,13 @@ Tile state: working → `.working`, anything that notifies → `.waiting`, unava
 ### Task 5: Show, pin, rename and hide rows in the sidebar
 
 **Files:**
-- Create: `Sources/Graftty/Views/CloudAgents/CloudSidebarRow.swift`
+- Create: `Sources/Graftty/Views/CloudAgents/CloudAgentSidebarRow.swift`
 - Modify: `Sources/Graftty/Views/SidebarView.swift` (`projects`, `ProjectionInputs`, `makeMerged`, `refreshNavigation`, `openMergedRow`, `mergedRow`, `pinnedTile`), `Sources/Graftty/Views/CloudAgents/CloudAgentSheet.swift` (`defaultsForm`)
-- Test: `Tests/GrafttyTests/Views/CloudSidebarTests.swift`
+- Test: `Tests/GrafttyTests/Views/CloudAgentSidebarTests.swift`
 
 **Interfaces:**
-- Consumes: `CloudAgentStore.shared`, `CloudSidebarInputs`
-- Produces: `enum SidebarRowOwner`; `SidebarView.onSelectCloudRow: (String) -> Void` and `selectedCloudRowID: String?` (both `MergedWorktreeList.identity` values); `CloudRowMenu.items(for: CloudAgentRecord) -> [CloudRowMenu.Item]`
+- Consumes: `CloudAgentStore.shared`, `CloudAgentSidebarInputs`
+- Produces: `enum SidebarRowOwner`; `SidebarView.onSelectCloudAgent: (String) -> Void` and `selectedCloudAgentID: String?` (both `MergedWorktreeList.identity` values); `CloudAgentMenu.items(for: CloudAgentRecord) -> [CloudAgentMenu.Item]`
 
 - [ ] **Step 1: Write the failing tests.**
 
@@ -366,7 +366,7 @@ Tile state: working → `.working`, anything that notifies → `.waiting`, unava
 @Test("@spec CLOUD-1.28: While an agent is unchecked in connection settings, the sidebar shall omit its cloud agents.")
 ```
 
-- [ ] **Step 2: Run** `scripts/swiftpm test --filter CloudSidebarTests`. Expected: compile failure.
+- [ ] **Step 2: Run** `scripts/swiftpm test --filter CloudAgentSidebarTests`. Expected: compile failure.
 - [ ] **Step 3: Implement.**
   - Observe the store in `SidebarView`. `projects` becomes `iconStore.projects + cloud.projects`; pass cloud rows through `remoteRows`. Add the cloud inputs to `ProjectionInputs` so the cache invalidates. `knownOrigins` comes from `iconStore.projects.compactMap(\.originKey)`.
   - A project in `unavailableProjects` maps to `.wakeable`, not `.offline`, because offline rows are hidden.
@@ -374,7 +374,7 @@ Tile state: working → `.working`, anything that notifies → `.waiting`, unava
   - Replace the owner `if/else` chains in `openMergedRow`, `mergedRow` and `pinnedTile` with a switch over `SidebarRowOwner`, resolving cloud before paired Macs. Cloud rows and tiles accept no drag or drop in this plan.
   - Copy: menu items **Pin Agent**, **Unpin Agent**, **Rename…**, **Copy Session ID**, **Hide**. A schedule's session ID is its newest run's; omit the item when there are none.
   - Connection settings gain **Show in worktree list**: one checkbox per agent, on by default; the connection's failure text when set; and **Hidden** rows from `hiddenRows(connectionID:)`, each with a **Show** button.
-- [ ] **Step 4: Run** `scripts/swiftpm test --filter 'CloudSidebarTests|SidebarMergedRowsTests|RemoteMacsSidebarTests'`. Expected: PASS.
+- [ ] **Step 4: Run** `scripts/swiftpm test --filter 'CloudAgentSidebarTests|SidebarMergedRowsTests|RemoteMacsSidebarTests'`. Expected: PASS.
 - [ ] **Step 5: Commit** `List cloud agents in the sidebar`.
 
 ---
@@ -382,17 +382,17 @@ Tile state: working → `.working`, anything that notifies → `.waiting`, unava
 ### Task 6: One conversation across runs
 
 **Files:**
-- Create: `Sources/GrafttyKit/CloudAgents/CloudRunTimeline.swift`
+- Create: `Sources/GrafttyKit/CloudAgents/CloudAgentTimeline.swift`
 - Modify: `Sources/GrafttyKit/CloudAgents/CloudChat.swift`, `Sources/GrafttyKit/CloudAgents/CloudLibrary.swift`
-- Test: `Tests/GrafttyKitTests/Apple/CloudRunTimelineTests.swift`
+- Test: `Tests/GrafttyKitTests/Apple/CloudAgentTimelineTests.swift`
 
 **Interfaces:**
 - Consumes: `CloudClient.events(_:after:)`, `CloudClient.send(_:to:)`, `CloudAgentRecord.runs`
 - Produces:
 
 ```swift
-actor CloudRunTimeline {
-    init(runs: @escaping @Sendable () async -> [CloudRemoteSession],
+actor CloudAgentTimeline {
+    init(runs: @escaping @Sendable () async -> [CloudAgentSession],
          read: @escaping @Sendable (_ session: String, _ after: String?) async throws -> [[String: Any]],
          send: @escaping @Sendable (_ event: [String: Any], _ session: String) async throws -> Void)
     func events() async throws -> [[String: Any]]       // new events, in conversation order
@@ -415,7 +415,7 @@ extension CloudLibrary { public func chat(rowID: String) -> AgentChatConnection 
 @Test("@spec CLOUD-1.33: If a schedule has not run yet, then its chat shall say when it first runs and refuse messages.")
 ```
 
-- [ ] **Step 2: Run** `scripts/swiftpm test --filter CloudRunTimelineTests`. Expected: compile failure.
+- [ ] **Step 2: Run** `scripts/swiftpm test --filter CloudAgentTimelineTests`. Expected: compile failure.
 - [ ] **Step 3: Implement.**
   - Load the 10 newest runs. If older ones exist, begin with the notice "Earlier runs are in Claude Console."
   - Keep a cursor per run. After loading, poll the newest run and any run that is running or has an open request.
@@ -423,7 +423,7 @@ extension CloudLibrary { public func chat(rowID: String) -> AgentChatConnection 
   - Change `CloudHistory.pending` to `[request ID: run]`; idle, interrupt and terminated events resolve only their own run's requests. Untagged events share one run, so single sessions behave as before.
   - Only the newest run's status sets `running` and the six-hour warning. `terminated` in a timeline ends that run, not the chat.
   - `chat(rowID:)` uses `CloudChat` directly for `.session` and through a timeline for `.deployment`. It keeps one chat per row, stops it when the connection goes away, and calls `CloudAgentStore.shared.adopt` after the first accepted message. Previews resolve against the run that produced the item.
-- [ ] **Step 4: Run** `scripts/swiftpm test --filter 'CloudRunTimelineTests|CloudAgentTests|CloudPreviewTests|CloudTeamTests'`. Expected: PASS.
+- [ ] **Step 4: Run** `scripts/swiftpm test --filter 'CloudAgentTimelineTests|CloudAgentTests|CloudPreviewTests|CloudTeamTests'`. Expected: PASS.
 - [ ] **Step 5: Commit** `Join scheduled runs into one conversation`.
 
 ---
@@ -431,14 +431,14 @@ extension CloudLibrary { public func chat(rowID: String) -> AgentChatConnection 
 ### Task 7: Open a cloud row
 
 **Files:**
-- Create: `Sources/Graftty/Views/CloudAgents/CloudWorktreeView.swift`
+- Create: `Sources/Graftty/Views/CloudAgents/CloudAgentView.swift`
 - Modify: `Sources/Graftty/Views/MainWindow.swift` (selection, detail branch, `breadcrumbBar`), `Sources/Graftty/Views/CloudAgents/CloudLaunchForm.swift` (share the preview loader)
-- Test: `Tests/GrafttyTests/Views/CloudSelectionTests.swift`
+- Test: `Tests/GrafttyTests/Views/CloudAgentSelectionTests.swift`
 - Docs: `docs/agents.md`
 
 **Interfaces:**
 - Consumes: `CloudLibrary.chat(rowID:)`, `CloudAgentStore.record(forRow:)`, Task 5's callbacks
-- Produces: `struct CloudSelection { private(set) var rowID: String?; mutating func select(_:); mutating func clear(); mutating func reconcile(rowIDs: Set<String>) }`
+- Produces: `struct CloudAgentSelection { private(set) var rowID: String?; mutating func select(_:); mutating func clear(); mutating func reconcile(rowIDs: Set<String>) }`
 
 - [ ] **Step 1: Write the failing tests.**
 
@@ -448,10 +448,10 @@ extension CloudLibrary { public func chat(rowID: String) -> AgentChatConnection 
 @Test("@spec CLOUD-1.36: If the selected cloud agent is hidden or its connection is removed, then the Mac shall clear the selection.")
 ```
 
-- [ ] **Step 2: Run** `scripts/swiftpm test --filter CloudSelectionTests`. Expected: compile failure.
+- [ ] **Step 2: Run** `scripts/swiftpm test --filter CloudAgentSelectionTests`. Expected: compile failure.
 - [ ] **Step 3: Implement.**
   - The cloud branch comes first in the detail area. Clear it in `showLocalWorktree(_:)` when given a worktree, and in the paired-Mac selection paths. Selecting a cloud row calls `showLocalWorktree(nil)` and clears the paired selection.
-  - `CloudWorktreeView` hosts `AgentChatView` with `showTerminal: nil`, keyed by row ID, and a **Session** menu: **Session Files…**, **Interrupt**, **Copy Session ID**. Both actions use the newest run.
+  - `CloudAgentView` hosts `AgentChatView` with `showTerminal: nil`, keyed by row ID, and a **Session** menu: **Session Files…**, **Interrupt**, **Copy Session ID**. Both actions use the newest run.
   - Move the preview-loading task from `CloudChatPanel` into a shared modifier used by both views.
   - The breadcrumb shows project, row name and connection name, with no branch, PR or ports. Cloud rows are not in Back/Forward history yet.
   - Document finding, hiding and pinning cloud agents, and how schedules appear.

@@ -19,9 +19,12 @@ The user wants cloud agents treated "like any others":
   delegation does today.
 - Agents can message a Claude Platform agent as they message any agent, and it
   can reply.
-- Cloud worktrees can be pinned.
+- Cloud agents can be pinned.
 - Clicking the row opens the agent's chat. "Cloud Chat" stops being a separate
   feature or name.
+
+People see one name for all of these: **cloud agents**. The app, docs and CLI
+mention a provider only where it matters.
 
 ## Goals
 
@@ -208,7 +211,7 @@ so agents can delegate to Claude Platform through MCP as well as the CLI.
 operation IDs, a parent link, and `graftty agent list` and `show`. The cloud
 agent is its worktree's ongoing primary agent. Its parent is told when a turn
 finishes, fails or needs approval, even if the agent sends no message. Adding a
-second agent to a cloud worktree is rejected with an explanation. **(call)**
+second agent to a cloud agent's worktree is rejected with an explanation. **(call)**
 
 **Existing launch options.** Keep memory stores, reviewed local excerpts and
 shared role instructions, moved into the Add Worktree options when a Claude
