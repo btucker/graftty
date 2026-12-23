@@ -16,7 +16,7 @@ struct ChannelRoutingMatrixView: View {
         RowDescriptor(label: "PR/MR state changed",   event: .prStateChanged,         keyPath: \.prStateChanged),
         RowDescriptor(label: "PR/MR merged",          event: .prMerged,               keyPath: \.prMerged),
         RowDescriptor(label: "CI conclusion changed", event: .ciConclusionChanged,    keyPath: \.ciConclusionChanged),
-        RowDescriptor(label: "Mergability changed",   event: .mergabilityChanged,     keyPath: \.mergabilityChanged),
+        RowDescriptor(label: "Mergeability changed",  event: .mergabilityChanged,     keyPath: \.mergabilityChanged),
         RowDescriptor(label: "Auto-track failed",     event: .autoTrackFailed,        keyPath: \.autoTrackFailed),
         RowDescriptor(label: "Ask unanswered (5m)",   event: .worktreeAskPending,     keyPath: \.worktreeAskPending),
         RowDescriptor(label: "Blocker changed",       event: .worktreeBlockerChanged, keyPath: \.worktreeBlockerChanged),

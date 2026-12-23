@@ -38,7 +38,7 @@ public struct WorktreeListContent: View {
     @Bindable private var navigation: SidebarNavigationState
     @Environment(WorktreeDecisionStore.self) private var decisionStore: WorktreeDecisionStore?
     @Environment(\.remoteConnectionCoordinator) private var coordinator
-    /// The project New worktree was tapped in, so the sheet starts there.
+    /// The project Add worktree was tapped in, so the sheet starts there.
     @State private var newWorktreeProjectID: String?
     /// Shared with the screens pushed above the list, so their headers draw
     /// the same images; a local cache stands in when none is provided.
@@ -1701,14 +1701,14 @@ public struct WorktreeListContent: View {
             if compact {
                 Label("New", systemImage: "plus").labelStyle(.iconOnly)
             } else {
-                Label("New worktree", systemImage: "plus")
+                Label(ProjectActionLabels.addWorktree, systemImage: "plus")
                     .font(.subheadline)
                     .foregroundStyle(sectionTitleColor)
                     .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
                     .contentShape(Rectangle())
             }
         }
-        .accessibilityLabel("New worktree in \(projectName)")
+        .accessibilityLabel(ProjectActionLabels.addWorktree(to: projectName))
         .modifier(MobileUnpinRowDropTarget(
             isEnabled: !orderMutationInFlight,
             acceptsActiveDrag: {

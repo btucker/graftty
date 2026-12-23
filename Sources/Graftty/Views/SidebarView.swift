@@ -21,7 +21,7 @@ private struct SleepingWorktreeIndicator: View {
     }
 }
 
-/// @spec LAYOUT-2.62: When the project rail setting changes, the application shall place Add Repository beside Manage Remote Hosts in the project footer if enabled, or retain the labeled Add Repository button in the single-sidebar footer if disabled.
+/// @spec LAYOUT-2.62: When the project rail setting changes, the application shall place Add Project beside Manage Remote Hosts in the project footer if enabled, or retain the labeled Add Project button in the single-sidebar footer if disabled.
 
 /// @spec LAYOUT-2.64: When the pointer rests over a repository or remote Mac footer icon, the application shall display a tooltip describing the button's action.
 struct SidebarView: View {
@@ -482,10 +482,10 @@ struct SidebarView: View {
         Button(action: onAddRepo) {
             Image(systemName: "folder.badge.plus")
                 .frame(minWidth: 28, minHeight: 32).contentShape(Rectangle())
-                .help("Add Repository")
+                .help(ProjectActionLabels.addProject)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Add Repository")
+        .accessibilityLabel(ProjectActionLabels.addProject)
     }
 
     private var remoteManagementButton: some View {
@@ -639,7 +639,7 @@ struct SidebarView: View {
                     Divider()
                     voiceDictationButton(collapsed: false)
                     HStack {
-                        Button(action: onAddRepo) { Label("Add Repository", systemImage: "plus") }
+                        Button(action: onAddRepo) { Label(ProjectActionLabels.addProject, systemImage: "plus") }
                         Spacer()
                         remoteManagementButton
                     }.buttonStyle(.plain).font(.caption).padding(10)
@@ -1449,7 +1449,7 @@ struct SidebarView: View {
         Button(action: action) {
             HStack(spacing: 7) {
                 Image(systemName: "plus").font(.system(size: 12, weight: .medium)).frame(width: 18)
-                Text("New worktree").font(.system(size: 12))
+                Text(ProjectActionLabels.addWorktree).font(.system(size: 12))
                 Spacer(minLength: 0)
             }
             .foregroundColor(theme.sidebarSecondaryText)
@@ -1457,8 +1457,8 @@ struct SidebarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("New worktree in \(projectName)")
-        .accessibilityLabel("New worktree in \(projectName)")
+        .help(ProjectActionLabels.addWorktree(to: projectName))
+        .accessibilityLabel(ProjectActionLabels.addWorktree(to: projectName))
     }
 
     /// One row, drawn by whichever view owns its data: local rows read live

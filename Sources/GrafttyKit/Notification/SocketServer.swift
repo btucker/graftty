@@ -32,6 +32,9 @@ public final class SocketServer: @unchecked Sendable {
     @TaskLocal public static var requestPeer: RequestPeer?
     public var allowsHostConfirmation = false
 
+    /// Called by a handler when its request starts waiting for the host user.
+    @TaskLocal public static var reportHostConfirmation: @Sendable () -> Void = {}
+
     private let socketPath: String
     private var listenFD: Int32 = -1
     private var source: DispatchSourceRead?
@@ -376,7 +379,11 @@ public final class SocketServer: @unchecked Sendable {
                 let response = await Self.$requestIsActive.withValue({ [weak self] in
                     self?.isRequestActive(fd: fd, lease: lease, requestID: requestID) == true
                 }) {
-                    await Self.$requestPeer.withValue(peer) { await onAsyncRequest(message) }
+                    await Self.$requestPeer.withValue(peer) {
+                        await Self.$reportHostConfirmation.withValue({ [weak self] in
+                            self?.signalHostConfirmation(fd: fd, lease: lease, requestID: requestID)
+                        }) { await onAsyncRequest(message) }
+                    }
                 }
                 self?.clientQueue.async { [weak self] in
                     self?.completeRequest(
@@ -557,6 +564,15 @@ public final class SocketServer: @unchecked Sendable {
     private func isRequestActive(fd: Int32, lease: ClientLease, requestID: UInt64) -> Bool {
         stateLock.withLock {
             isRunning && activeRequests[fd] == ActiveRequest(lease: lease, requestID: requestID)
+        }
+    }
+
+    /// Sends the blank line that says a request waits for the host user (ATTN-2.40). Every CLI release skips it.
+    private func signalHostConfirmation(fd: Int32, lease: ClientLease, requestID: UInt64) {
+        // Holding the lock keeps a timeout from closing the descriptor, and its number from being reused.
+        stateLock.withLock {
+            guard isRunning, activeRequests[fd] == ActiveRequest(lease: lease, requestID: requestID) else { return }
+            _ = GrafttyPOSIX.send(fd, "\n", 1, Int32(MSG_DONTWAIT))
         }
     }
 

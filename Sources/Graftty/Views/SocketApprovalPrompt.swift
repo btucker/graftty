@@ -7,6 +7,12 @@ import LocalAuthenticationEmbeddedUI
 struct SocketApprovalPrompt {
     enum Decision { case deny, once, remember }
 
+    static let refusal = "Host approval required. The request was declined, or nobody approved it within 60 seconds. "
+        + "Run the command again and approve the prompt on this Mac."
+    /// For actions that a pane may take in its own worktree without asking.
+    static let worktreeRefusal = refusal
+        + " A command run in a Graftty pane needs no approval for that pane's own worktree. Other worktrees need it."
+
     let reason: String
     var scope: String?
     var rememberByDefault = false

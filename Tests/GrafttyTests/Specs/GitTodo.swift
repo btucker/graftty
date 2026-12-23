@@ -14,7 +14,7 @@ struct GitTodo {
     func git_1_1() async throws { }
 
     @Test("""
-@spec GIT-1.2: When the user picks a folder in the Add Repository flow and `git worktree list --porcelain` fails on that folder (not a git repository, missing `git` binary, permission denied), the application shall present an `NSAlert` showing the folder path and the underlying error message, rather than silently returning from the Task. Without this, the user clicks a menu, picks a folder, and sees nothing happen — no log, no error, no repo added.
+@spec GIT-1.2: When the user picks a folder in the Add Project flow and `git worktree list --porcelain` fails on that folder (not a git repository, missing `git` binary, permission denied), the application shall present an `NSAlert` showing the folder path and the underlying error message, rather than silently returning from the Task. Without this, the user clicks a menu, picks a folder, and sees nothing happen — no log, no error, no repo added.
 """, .disabled("not yet implemented"))
     func git_1_2() async throws { }
 

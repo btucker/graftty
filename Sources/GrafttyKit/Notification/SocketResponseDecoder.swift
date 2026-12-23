@@ -6,7 +6,7 @@ import Foundation
 public enum SocketResponseDecoder {
 
     public enum Failure: Error, Equatable {
-        /// Empty bytes. The pure decoder cannot distinguish an idle read
+        /// No bytes, or only the blank line that says a request waits for approval. The pure decoder cannot distinguish an idle read
         /// deadline from peer EOF; callers with socket metadata must use the
         /// terminating errno to report the correct transport failure.
         case timeout
@@ -16,7 +16,7 @@ public enum SocketResponseDecoder {
     }
 
     public static func decode(_ buffer: Data) -> Result<ResponseMessage, Failure> {
-        if buffer.isEmpty { return .failure(.timeout) }
+        if buffer.allSatisfy({ $0 == UInt8(ascii: "\n") }) { return .failure(.timeout) }
         guard
             let str = String(data: buffer, encoding: .utf8),
             let line = str.components(separatedBy: "\n").first(where: { !$0.isEmpty }),
