@@ -8,9 +8,10 @@ import Observation
 @MainActor @Observable
 final class RemoteSocketApprovals {
     enum Operation: Hashable {
-        case read(RemoteMacConnectionSummary.ID)
-        case write(RemoteMacConnectionSummary.ID)
+        case files(RemoteMacConnectionSummary.ID)
         case attention(RemoteMacConnectionSummary.ID)
+        /// Covers any prompt: each delegated task has its own, so matching on it would never reuse a grant.
+        case localAgents(project: UUID)
         case launch(RemoteDeviceID, connection: UUID, parameters: [SHA256.Digest?])
 
         /// Hash the full UTF-8 request fields, never the truncated dialog preview.
@@ -50,7 +51,9 @@ final class RemoteSocketApprovals {
 
     init(defaults: UserDefaults? = .standard) {
         self.defaults = defaults
-        rememberByDefault = defaults?.bool(forKey: SettingsKeys.rememberRemoteApprovals) ?? false
+        let key = SettingsKeys.rememberRemoteApprovals
+        // Only a missing value means no choice. `bool(forKey:)` also reads text such as "NO".
+        rememberByDefault = defaults.map { $0.object(forKey: key) == nil || $0.bool(forKey: key) } ?? true
     }
 
     func remember(_ grant: Grant, generation: Int) {
