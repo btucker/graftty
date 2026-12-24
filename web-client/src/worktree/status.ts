@@ -1,0 +1,195 @@
+import type { Occurrence, QueueAction } from '../host';
+import {
+  displayTitle, paneLeaves,
+  type AgentSession, type AgentStop, type AttentionOption, type PaneLeaf, type WorktreePanes, type WorktreeQueue,
+} from '../paneTypes';
+
+export interface WorktreeQuestion {
+  text: string;
+  background?: string;
+  options: AttentionOption[];
+  /** The pane that asked, when it is still open. */
+  session: string | null;
+  occurrence: Occurrence;
+  /** A live provider prompt has no reported choices and is answered in its terminal or Chat. */
+  canAnswer: boolean;
+  askedAt: number;
+}
+export interface WorktreeNotice { text: string; session: string | null; scope: string | undefined; occurrence: Occurrence; askedAt: number }
+export type WorktreeStatus =
+  | { kind: 'question'; text: string }
+  | { kind: 'notice'; text: string }
+  | { kind: 'working'; text: string }
+  | { kind: 'summary'; text: string; unread: boolean }
+  | { kind: 'none' };
+
+export const stopOccurrence = (stop: AgentStop): Occurrence =>
+  ({ timestamp: stop.timestamp, timestampExact: stop.timestamp, text: `${stop.agentName} stopped`, source: 'agentStop' });
+
+function hasResumed(stop: AgentStop, wt: WorktreePanes): boolean {
+  const progress = wt.sidebar?.agentProgressTimes ?? {};
+  const at = stop.providerSessionKey ? progress[stop.providerSessionKey] : Math.max(-Infinity, ...Object.values(progress));
+  return at !== undefined && at >= stop.timestamp;
+}
+
+/** The pane a stop came from, or null once that pane has closed. */
+function stopSession(stop: AgentStop, wt: WorktreePanes): string | null {
+  const leaves = paneLeaves(wt.layout);
+  if (stop.paneSlotID) return leaves.find((leaf) => wt.sidebar?.paneIDs?.[leaf.sessionName] === stop.paneSlotID)?.sessionName ?? null;
+  if (stop.paneTitle?.trim()) {
+    const matches = leaves.filter((leaf) => leaf.title === stop.paneTitle);
+    return matches.length === 1 ? matches[0].sessionName : null;
+  }
+  return leaves.length === 1 ? leaves[0].sessionName : null;
+}
+
+/** The finished turn nobody has looked at yet, unless its agent has moved on. */
+function unseenStop(wt: WorktreePanes): AgentStop | null {
+  const stop = wt.sidebar?.unseenAgentStop;
+  return stop && !hasResumed(stop, wt) ? stop : null;
+}
+
+function paneOccurrence(leaf: PaneLeaf, wt: WorktreePanes): Occurrence {
+  const slot = wt.sidebar?.paneIDs?.[leaf.sessionName] ?? leaf.sessionName;
+  const timestamp = wt.sidebar?.attentionTimestamps?.[slot] ?? leaf.attentionTimestamp;
+  return {
+    ...(timestamp === undefined ? {} : { timestamp, timestampExact: timestamp }),
+    text: leaf.attentionText ?? '',
+    ...(leaf.attentionSource ? { source: leaf.attentionSource } : {}),
+  };
+}
+
+export function questionOf(wt: WorktreePanes): WorktreeQuestion | null {
+  const stop = unseenStop(wt);
+  const need = stop?.recap?.need?.trim();
+  if (stop && need) {
+    const session = stopSession(stop, wt);
+    return { text: need, background: stop.recap?.catchUp, options: stop.recap?.options ?? [], session,
+      occurrence: stopOccurrence(stop), canAnswer: session !== null, askedAt: stop.timestamp };
+  }
+  const prompt = paneLeaves(wt.layout).find((leaf) => leaf.attentionText && leaf.attentionSource === 'agentStop' && !leaf.isBusy);
+  if (!prompt) return null;
+  const occurrence = paneOccurrence(prompt, wt);
+  return { text: prompt.attentionText!, options: [], session: prompt.sessionName, occurrence,
+    canAnswer: false, askedAt: occurrence.timestampExact ?? -Infinity };
+}
+
+export function noticesOf(wt: WorktreePanes): WorktreeNotice[] {
+  const stops = wt.sidebar?.unreadAgentNotices ?? [];
+  const reported = stops.map((stop): WorktreeNotice => ({
+    text: stop.recap?.notice ?? `${stop.agentName} stopped`, session: stopSession(stop, wt), scope: undefined,
+    occurrence: stopOccurrence(stop), askedAt: stop.timestamp,
+  }));
+  const timestamp = wt.sidebar?.attentionTimestamps?.worktree ?? wt.attentionTimestamp;
+  const own: WorktreeNotice[] = wt.attentionText && wt.attentionSource !== 'agentStop' ? [{
+    text: wt.attentionText, session: null, scope: undefined, askedAt: timestamp ?? -Infinity,
+    occurrence: { ...(timestamp === undefined ? {} : { timestamp, timestampExact: timestamp }), text: wt.attentionText,
+      ...(wt.attentionSource ? { source: wt.attentionSource } : {}) },
+  }] : [];
+  const panes = paneLeaves(wt.layout)
+    .filter((leaf) => leaf.attentionText && leaf.attentionSource !== 'agentStop' && !leaf.isBusy)
+    .map((leaf): WorktreeNotice => {
+      const occurrence = paneOccurrence(leaf, wt);
+      return { text: leaf.attentionText!, session: leaf.sessionName, scope: leaf.sessionName, occurrence,
+        askedAt: occurrence.timestampExact ?? -Infinity };
+    });
+  return [...reported, ...own, ...panes];
+}
+
+/** A finished turn that asked nothing: leaving the worktree marks it seen (STATE-2.13). */
+export function routineStop(wt: WorktreePanes): AgentStop | null {
+  const stop = wt.sidebar?.unseenAgentStop;
+  return stop && !stop.recap?.need?.trim() && !stop.recap?.notice ? stop : null;
+}
+
+/** The one line a row shows under its name, in the Mac sidebar's order of importance. */
+export function statusOf(wt: WorktreePanes): WorktreeStatus {
+  const question = questionOf(wt);
+  if (question) return { kind: 'question', text: question.text };
+  const notice = noticesOf(wt)[0];
+  if (notice) return { kind: 'notice', text: notice.text };
+  const stop = unseenStop(wt);
+  // Pane activity lags a stop, so the pane that stopped does not count as working.
+  const stopped = stop ? stopSession(stop, wt) : null;
+  const working = paneLeaves(wt.layout).filter((leaf) => leaf.isBusy && (!stop || (stopped !== null && leaf.sessionName !== stopped)));
+  if (working.length === 1) return { kind: 'working', text: displayTitle(working[0]) };
+  if (working.length > 1) return { kind: 'working', text: `${working.length} agents working` };
+  const text = wt.sidebar?.brief?.completed.trim() || (stop ? `${stop.agentName} stopped` : '');
+  return text ? { kind: 'summary', text, unread: stop !== null } : { kind: 'none' };
+}
+
+export const blockerOf = (queue: WorktreeQueue | undefined) => (queue && 'blocked' in queue ? queue.blocked._0 : null);
+export const isArchived = (wt: WorktreePanes) =>
+  (wt.sidebar?.queue !== undefined && 'archived' in wt.sidebar.queue)
+  || (wt.state === 'stale' && !wt.isMainCheckout && !wt.sidebar?.isPinned);
+
+export interface WorktreeSections {
+  pinned: WorktreePanes[];
+  working: WorktreePanes[];
+  recent: WorktreePanes[];
+  blocked: WorktreePanes[];
+  archived: WorktreePanes[];
+}
+
+const askedAt = (wt: WorktreePanes) => questionOf(wt)?.askedAt ?? noticesOf(wt)[0]?.askedAt ?? -Infinity;
+const byActivity = (a: WorktreePanes, b: WorktreePanes) => (b.sidebar?.activityTime ?? 0) - (a.sidebar?.activityTime ?? 0);
+
+/** Worktrees waiting for the person, newest request first. */
+export function needsYou(worktrees: WorktreePanes[]): WorktreePanes[] {
+  return worktrees
+    .filter((wt) => !wt.sidebar?.queue && !isArchived(wt) && (questionOf(wt) || noticesOf(wt).length > 0))
+    .sort((a, b) => askedAt(b) - askedAt(a));
+}
+
+export function sectionsOf(worktrees: WorktreePanes[]): WorktreeSections {
+  const sections: WorktreeSections = { pinned: [], working: [], recent: [], blocked: [], archived: [] };
+  for (const wt of worktrees) {
+    if (isArchived(wt)) sections.archived.push(wt);
+    else if (wt.isMainCheckout || wt.sidebar?.isPinned) sections.pinned.push(wt);
+    else if (blockerOf(wt.sidebar?.queue)) sections.blocked.push(wt);
+    else if (wt.state === 'creating' || statusOf(wt).kind === 'working') sections.working.push(wt);
+    else sections.recent.push(wt);
+  }
+  sections.pinned.sort((a, b) => Number(b.isMainCheckout) - Number(a.isMainCheckout)
+    || compareRank(a.sidebar?.pinnedRank, b.sidebar?.pinnedRank));
+  sections.working.sort(byActivity);
+  sections.recent.sort(byActivity);
+  return sections;
+}
+
+// Ranks are ASCII sort keys, so compare code units rather than locale order.
+function compareRank(a = '~', b = '~'): number { return a < b ? -1 : a > b ? 1 : 0; }
+
+/** The host's row identity, needed to change a worktree's queue. */
+export function entryIDOf(wt: WorktreePanes): string | null {
+  const prefix = `${wt.sidebar?.projectID}:`;
+  return wt.sidebar?.id.startsWith(prefix) ? wt.sidebar.id.slice(prefix.length) : null;
+}
+
+export function queueActions(wt: WorktreePanes): { title: string; action: QueueAction }[] {
+  const queue = wt.sidebar?.queue;
+  const blocker = blockerOf(queue);
+  if (blocker) {
+    return [{ title: 'Mark unblocked', action: { unblock: { id: blocker.id } } },
+      { title: 'Archive', action: { archive: { blockerID: blocker.id } } }];
+  }
+  if (queue) return [{ title: 'Restore', action: { restore: {} } }];
+  return [{ title: 'Mark blocked', action: { block: {} } }, { title: 'Archive', action: { archive: {} } }];
+}
+
+export const isCompleted = (agent: AgentSession) => agent.completionID !== undefined || agent.status === 'closed';
+export const agentName = (agent: AgentSession) => agent.name || agent.suggestedName || agent.provider;
+
+/** The worktree's panes as the Mac arranges them: agents on the stage, shells in the drawer. */
+export function workspaceOf(wt: WorktreePanes) {
+  const leaves = paneLeaves(wt.layout);
+  const live = new Set(leaves.map((leaf) => leaf.sessionName));
+  const agents = wt.agents ?? [];
+  const staged = agents.filter((agent) => agent.sessionName && live.has(agent.sessionName) && !isCompleted(agent));
+  const owned = new Set(staged.map((agent) => agent.sessionName));
+  return {
+    staged,
+    finished: agents.filter(isCompleted),
+    shells: leaves.filter((leaf) => !owned.has(leaf.sessionName)),
+  };
+}

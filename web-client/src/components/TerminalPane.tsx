@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { init, Terminal } from 'ghostty-web';
+import { webSocketProtocols, webSocketURL } from '../host';
 
 type Status = 'connecting' | 'reconnecting' | 'disconnected' | 'error' | string;
 type DisplayClientKind = 'web' | 'mac' | 'ios' | 'preview';
@@ -211,10 +212,7 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
       pendingOutputFull = false;
     };
 
-    const wsUrl = (() => {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      return `${proto}//${window.location.host}/ws?session=${encodeURIComponent(sessionName)}`;
-    })();
+    const wsUrl = webSocketURL(`/ws?session=${encodeURIComponent(sessionName)}`);
 
     const currentGrid = () => {
       const term = termRef.current;
@@ -386,16 +384,9 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
       const request = new AbortController();
       credentialRequest = request;
       try {
-        const response = await fetch('/ws-token', {
-          credentials: 'same-origin',
-          headers: { 'X-Graftty-Request': '1' },
-          cache: 'no-store',
-          signal: request.signal,
-        });
-        if (!response.ok) throw new Error('WebSocket credential unavailable');
-        const credential = await response.text();
+        const protocols = await webSocketProtocols(request.signal);
         if (request.signal.aborted || disposed || ended) return;
-        ws = new WebSocket(wsUrl, ['graftty', `graftty-auth.${credential}`]);
+        ws = new WebSocket(wsUrl, protocols);
       } catch {
         if (!request.signal.aborted) scheduleReconnect();
         return;

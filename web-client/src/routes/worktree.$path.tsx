@@ -1,6 +1,7 @@
 import { useParams } from '@tanstack/react-router';
 import { useWorktreePanes } from '../hooks/useWorktreePanes';
 import { PaneOverview } from '../panes/PaneOverview';
+import { StartWorktree } from '../worktree/StartWorktree';
 
 export function WorktreeDetailPage() {
   const { path } = useParams({ from: '/worktree/$path' });
@@ -9,5 +10,6 @@ export function WorktreeDetailPage() {
   const worktree = state.kind === 'ready'
     ? state.worktrees.find((w) => w.path === worktreePath) ?? null
     : null;
+  if (worktree && !worktree.layout) return <StartWorktree worktree={worktree} />;
   return <PaneOverview layout={worktree?.layout ?? null} />;
 }

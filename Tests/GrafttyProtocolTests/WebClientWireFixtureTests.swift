@@ -1,0 +1,50 @@
+import Foundation
+import GrafttyProtocol
+import Testing
+
+/// The web client mirrors these types by hand in TypeScript and reads the same
+/// fixtures (`paneTypes.wireFixture.test.ts`, `chat/transcript.test.ts`). A
+/// round trip drops any key Swift does not know, so a renamed or reshaped
+/// field fails here before the browser misreads it.
+struct WebClientWireFixtureTests {
+    private struct Chat: Codable {
+        var client: [AgentChatClientMessage]
+        var server: [AgentChatServerMessage]
+    }
+
+    private func expectRoundTrip<T: Codable>(_ type: T.Type, _ name: String) throws {
+        let data = try WireFixture.data(name)
+        let encoded = try JSONEncoder().encode(JSONDecoder().decode(type, from: data))
+        let actual = try JSONSerialization.jsonObject(with: encoded) as? NSObject
+        let expected = try JSONSerialization.jsonObject(with: data) as? NSObject
+        #expect(actual == expected)
+    }
+
+    @Test func worktreeRowsMatchTheWebClient() throws { try expectRoundTrip([WorktreePanes].self, "worktree-panes-web") }
+    @Test func agentChatMatchesTheWebClient() throws { try expectRoundTrip(Chat.self, "agent-chat-wire") }
+
+    /// Every command the web client sends, spelled as `web-client/src/host.ts` spells it.
+    @Test func hostCommandsDecodeAsTheWebClientSendsThem() throws {
+        struct Commands: Decodable { var worktree: [WorktreeManagementRequest]; var pane: [PaneControlRequest] }
+        let commands = try JSONDecoder().decode(Commands.self, from: WireFixture.data("web-host-commands"))
+        let id = try #require(UUID(uuidString: "11111111-2222-3333-4444-555555555555"))
+        let occurrence = SidebarAttentionOccurrence(
+            timestamp: Date(timeIntervalSinceReferenceDate: 700000001.5), text: "Claude stopped", source: .agentStop)
+        #expect(commands.worktree == [
+            .open(worktreeID: "/w"), .rename(worktreeID: "/w", name: "n"), .delete(worktreeID: "/w", force: true),
+            .acknowledgeOccurrence(worktreeID: "/w", paneID: nil, occurrence: occurrence),
+            .answerRequest(worktreeID: "/w", paneID: "s", occurrence: occurrence, text: "Yes"),
+            .explainRequest(worktreeID: "/w", paneID: "s"),
+            .setWorktreePinned(repositoryID: "/r", worktreeID: "/w", isPinned: true),
+            .setWorktreeQueue(repositoryID: "/r", worktreeID: "/w", entryID: id, action: .archive(blockerID: nil)),
+            .setWorktreeQueue(repositoryID: "/r", worktreeID: "/w", entryID: id, action: .restore),
+            .setWorktreeQueue(repositoryID: "/r", worktreeID: "/w", entryID: id, action: .block(reason: nil, interval: nil, checked: nil)),
+            .setWorktreeQueue(repositoryID: "/r", worktreeID: "/w", entryID: id, action: .unblock(id: id, reason: nil)),
+            .addAgent(worktreeID: "/w", provider: "codex", operationID: id),
+            .worktreeIcon(worktreeID: "/w", revision: "abc:1", preferSVG: true),
+        ])
+        #expect(commands.pane == [
+            .split(target: "s", direction: .down), .close(target: "s", confirmIfRunning: true), .close(target: "s"),
+        ])
+    }
+}
