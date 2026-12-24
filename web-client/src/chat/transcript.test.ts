@@ -14,6 +14,7 @@ describe('applyUpdate over the host fixture', () => {
     expect(chat.requests.map((request) => request.id)).toEqual(['r2']);
     expect(chat.commands[0].name).toBe('compact');
     expect(chat.queuedMessages?.[0].text).toBe('Next');
+    expect(chat.terminalDraft).toBe('Hal');
   });
   it('clears everything pending when the conversation ends', () => {
     const chat = updates.reduce(applyUpdate, start);
@@ -29,7 +30,7 @@ describe('applyUpdate over the host fixture', () => {
 
 it('explains why a message was not sent', () => {
   const results = messages.flatMap((message) => ('submitted' in message ? [submissionProblem(message.submitted.result)] : []));
-  expect(results).toEqual([null, expect.stringContaining('unsent text'), expect.stringContaining('could not confirm')]);
+  expect(results).toEqual([null, expect.stringContaining('terminal draft changed'), expect.stringContaining('could not confirm')]);
 });
 
 it('matches slash commands by prefix first and only while naming one', () => {
@@ -37,9 +38,4 @@ it('matches slash commands by prefix first and only while naming one', () => {
   expect(slashMatches('/com', commands).map((command) => command.name)).toEqual(['compact', 'recompact']);
   expect(slashMatches('/compact now', commands)).toEqual([]);
   expect(slashMatches('hi', commands)).toEqual([]);
-});
-
-it('covers unsent terminal text when the host reports a busy agent', () => {
-  // The host sends `busy` for a draft conflict to viewers without `terminalDraft`.
-  expect(submissionProblem({ rejected: { _0: 'busy' } })).toMatch(/busy.*unsent text/);
 });

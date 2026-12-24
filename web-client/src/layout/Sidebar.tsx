@@ -9,6 +9,8 @@ import { blockerOf, needsYou, questionOf, sectionsOf, statusOf, type WorktreeSec
 
 export interface SidebarProps {
   groups: RepoGroup[];
+  /** What a search covers, when that is more than `groups`. */
+  searchGroups?: RepoGroup[];
   selectedPath: string | null;
   focusedSessionName: string | null;
   onSelectWorktree: (path: string) => void;
@@ -22,8 +24,9 @@ function divergence(wt: WorktreePanes): string | null {
   return `↑${ahead} ↓${behind}`;
 }
 
-const matches = (wt: WorktreePanes, query: string) =>
-  `${wt.repoDisplayName} ${hostLabel(wt) ?? ''} ${wt.displayName} ${wt.displayBranch}`.toLowerCase().includes(query.trim().toLowerCase());
+/** A project is shown under its origin's name, which can differ from its folder's, so both count. */
+const matches = (group: RepoGroup, wt: WorktreePanes, query: string) =>
+  `${group.repoDisplayName} ${wt.repoDisplayName} ${hostLabel(wt) ?? ''} ${wt.displayName} ${wt.displayBranch}`.toLowerCase().includes(query.trim().toLowerCase());
 
 const SECTIONS: { key: keyof WorktreeSections; title: string; collapsed?: boolean }[] = [
   { key: 'pinned', title: 'Pinned' },
@@ -34,12 +37,12 @@ const SECTIONS: { key: keyof WorktreeSections; title: string; collapsed?: boolea
 ];
 
 export function Sidebar(props: SidebarProps) {
-  const { groups, onSelectWorktree, onSelectPane } = props;
+  const { groups, searchGroups = groups, onSelectWorktree, onSelectPane } = props;
   const [query, setQuery] = useState('');
   // Held here because a poll can move a row to another section while its dialog is open.
   const actions = useWorktreeActions();
-  const visible = groups
-    .map((group) => ({ ...group, worktrees: group.worktrees.filter((wt) => matches(wt, query)) }))
+  const visible = (query.trim() ? searchGroups : groups)
+    .map((group) => ({ ...group, worktrees: group.worktrees.filter((wt) => matches(group, wt, query)) }))
     .filter((group) => group.worktrees.length > 0);
   const waiting = needsYou(visible.flatMap((group) => group.worktrees));
   return (
@@ -63,7 +66,7 @@ export function Sidebar(props: SidebarProps) {
           <section key={group.key} className="sidebar-repo">
             <h2>{group.repoDisplayName}{group.host ? <> <small>{group.host}</small></> : null}</h2>
             {SECTIONS.map(({ key, title, collapsed }) => {
-              const rows = sections[key].map((wt) => <Row key={wt.path} worktree={wt} menu={actions.menu(wt)} {...props} />);
+              const rows = sections[key].map((wt) => <Row key={wt.path} worktree={wt} host={group.namesHosts ? hostLabel(wt) : null} menu={actions.menu(wt)} {...props} />);
               if (rows.length === 0) return null;
               if (!collapsed) return <div key={key} className="sidebar-section"><h3>{title}</h3>{rows}</div>;
               const holdsSelection = sections[key].some((wt) => wt.path === props.selectedPath);
@@ -77,6 +80,7 @@ export function Sidebar(props: SidebarProps) {
           </section>
         );
       })}
+      {visible.length === 0 ? <p className="sidebar-empty">{query.trim() ? 'No matches' : 'No worktrees'}</p> : null}
       {actions.dialog}
     </nav>
   );
@@ -92,8 +96,8 @@ function statusText(status: WorktreeStatus, wt: WorktreePanes): string | null {
   return status.kind === 'working' && !wt.cloud ? `Working · ${status.text}` : status.text;
 }
 
-function Row({ worktree: wt, menu, selectedPath, focusedSessionName, onSelectWorktree, onSelectPane }: SidebarProps & {
-  worktree: WorktreePanes; menu: ReactNode;
+function Row({ worktree: wt, host, menu, selectedPath, focusedSessionName, onSelectWorktree, onSelectPane }: SidebarProps & {
+  worktree: WorktreePanes; host: string | null; menu: ReactNode;
 }) {
   const active = wt.path === selectedPath;
   const div = divergence(wt);
@@ -105,7 +109,7 @@ function Row({ worktree: wt, menu, selectedPath, focusedSessionName, onSelectWor
         <button type="button" className="wt-row" data-active={active} aria-current={active} onClick={() => onSelectWorktree(wt.path)}>
           <WorktreeIcon worktree={wt} />
           <span className="wt-body">
-            <span className="wt-name" data-main={wt.isMainCheckout}>{wt.displayName}</span>
+            <span className="wt-name" data-main={wt.isMainCheckout}>{wt.displayName}{host ? <> <small>{host}</small></> : null}</span>
             {text
               ? <span className="wt-status" data-kind={status.kind} data-unread={status.kind === 'summary' && status.unread}>{text}</span>
               : wt.displayBranch && wt.displayBranch !== wt.displayName ? <span className="wt-status">{wt.displayBranch}</span> : null}

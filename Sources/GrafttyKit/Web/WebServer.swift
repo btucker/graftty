@@ -233,6 +233,8 @@ public final class WebServer {
             @Sendable () async -> [WorktreePanes]
         /// Worktrees on other Macs and cloud agents, for the web client (WEB-12).
         public let remoteWorktrees: WebRemoteWorktrees
+        /// Source for `GET /projects`, the web client's project column (WEB-14.1).
+        public let projectsProvider: @Sendable () async -> [WebProject]
         /// TERM-11.5: when set, each WebSocket bridge's WebSession
         /// registers its zmx attach so Mac panes know a remote client
         /// is present. Nil (tests, early boot) disables tracking.
@@ -269,6 +271,7 @@ public final class WebServer {
             relayedWorktreePanesProvider:
                 @escaping @Sendable () async -> [WorktreePanes] = { [] },
             remoteWorktrees: WebRemoteWorktrees = WebRemoteWorktrees(),
+            projectsProvider: @escaping @Sendable () async -> [WebProject] = { [] },
             remoteAttachmentRegistry: RemoteAttachmentRegistry? = nil,
             displayOwnershipStore: SessionDisplayOwnershipStore = SessionDisplayOwnershipStore()
         ) {
@@ -294,6 +297,7 @@ public final class WebServer {
             self.worktreePanesProvider = worktreePanesProvider
             self.relayedWorktreePanesProvider = relayedWorktreePanesProvider
             self.remoteWorktrees = remoteWorktrees
+            self.projectsProvider = projectsProvider
             self.remoteAttachmentRegistry = remoteAttachmentRegistry
             self.displayOwnershipStore = displayOwnershipStore
             self.ownershipBroadcaster = DisplayOwnershipBroadcaster(store: displayOwnershipStore)
@@ -945,6 +949,7 @@ public final class WebServer {
             "/agent-completions": { $0.serveAgentCompletions },
             "/repos": { $0.serveRepos },
             "/worktrees/panes": { $0.serveWorktreePanes },
+            "/projects": { $0.serveProjects },
             "/ghostty-config": { $0.serveGhosttyConfig },
             "/ghostty-keybindings": { $0.serveGhosttyKeybindings },
             "/worktrees": { $0.serveCreateWorktree },
@@ -1040,6 +1045,11 @@ public final class WebServer {
             let isWebClient = Self.advertises(RemoteWorktreeFeatures.webSidebar, head)
             answerLocalThenRelayed(context, head, local: config.worktreePanesProvider,
                                    relayed: isWebClient ? config.remoteWorktrees.rows : config.relayedWorktreePanesProvider)
+        }
+
+        private func serveProjects(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data) {
+            let provider = config.projectsProvider
+            answer(context, head: head) { .json(await provider()) }
         }
 
         /// The local rows followed by the one-hop relayed rows, which only

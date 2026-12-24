@@ -27,6 +27,7 @@ const ghosttyMock = vi.hoisted(() => {
       this.viewportY = line;
     });
     scrollLines = vi.fn();
+    registerLinkProvider = vi.fn();
 
     constructor(options: { cols: number; rows: number }) {
       this.cols = options.cols;
@@ -582,6 +583,45 @@ test('terminal host follows visual viewport and maps touch drag to scrollback', 
   host.dispatchEvent(makeTouchEvent('touchstart', 200, 2));
   host.dispatchEvent(makeTouchEvent('touchmove', 240, 2));
   expect(term.scrollLines).toHaveBeenCalledTimes(1);
+});
+
+// @spec WEB-14.8: When the person taps a link in a web terminal on a touch screen, the application shall open it in a new tab without opening the keyboard, and any other tap shall still focus the terminal.
+test('a tap opens the link under it and other touches do not', async () => {
+  const { term, host } = await renderReady();
+  const text = 'go https://a.test/b now'.padEnd(80);
+  term.buffer.active = {
+    type: 'normal', length: 24,
+    getLine: (y: number) => ({ length: 80, isWrapped: false, getCell: (x: number) => ({ getCodepoint: () => (y === 2 ? text.charCodeAt(x) : 0) }) }),
+  };
+  const canvas = host.appendChild(document.createElement('canvas'));
+  const focus = vi.fn();
+  canvas.addEventListener('touchend', focus);
+  const openWindow = vi.spyOn(window, 'open').mockReturnValue(null);
+  const touch = (type: string, x: number, y: number) => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    const points = [{ clientX: x, clientY: y }];
+    Object.assign(event, { touches: type === 'touchend' ? [] : points, changedTouches: points });
+    canvas.dispatchEvent(event);
+    return event;
+  };
+  try {
+    touch('touchstart', 60, 40);
+    expect(touch('touchend', 62, 41).defaultPrevented).toBe(true);
+    expect(openWindow.mock.calls).toEqual([['https://a.test/b', '_blank', 'noopener,noreferrer']]);
+    expect(focus).not.toHaveBeenCalled();
+
+    touch('touchstart', 4, 40);
+    touch('touchend', 4, 40);
+    expect(focus).toHaveBeenCalledTimes(1);
+
+    touch('touchstart', 60, 40);
+    touch('touchmove', 60, 90);
+    touch('touchmove', 60, 40);
+    touch('touchend', 60, 40);
+    expect(openWindow).toHaveBeenCalledTimes(1);
+  } finally {
+    openWindow.mockRestore();
+  }
 });
 
 test('terminal host CSS disables browser touch panning and overscroll', async () => {
