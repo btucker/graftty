@@ -53,11 +53,14 @@ export function EarlierSteps({ steps, onSelect }: { steps: Step[]; onSelect: () 
   const [open, setOpen] = useState<{ step: Step; right: number; top: number } | null>(null);
   const most = Math.max(...steps.map(linesOf));
   const past = steps.slice(0, -1).reverse();
-  if (past.length === 0) return null;
   const hidden = all ? 0 : Math.max(0, past.length - EARLIER);
+  const shown = past.slice(0, past.length - hidden);
+  // A line that goes away under the pointer reports no mouseleave.
+  if (open && !shown.some(({ id }) => id === open.step.id)) setOpen(null);
+  if (past.length === 0) return null;
   return (
     <div className="steps">
-      {past.slice(0, past.length - hidden).map((step) => (
+      {shown.map((step) => (
         <button key={step.id} type="button" onClick={onSelect} onMouseLeave={() => setOpen(null)}
                 onMouseEnter={(event) => {
                   const card = event.currentTarget.closest('.agent-card')?.getBoundingClientRect();

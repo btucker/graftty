@@ -1,3 +1,4 @@
+import { promptParts } from '../chat/prompt';
 import type { AgentSession, Checkpoint, ForgeEvent, WorktreeBrief, WorktreeHistory, WorktreeWireStats } from '../paneTypes';
 
 /** Rules the agent cards share with the Mac's (`AgentCard`, `AgentMilestoneBuilder`, `SinceYouveBeenGone`). */
@@ -87,8 +88,11 @@ function gist(text: string): string {
 }
 
 /** What the person typed in a prompt, without what Graftty or another agent added. */
-const wordsOf = ({ source, text, parts }: NonNullable<WorktreeHistory['inputs']>[number]) => (source === 'user' ? text
-  : (parts ?? []).filter((part) => part.source === 'user').map((part) => part.text).join('\n'));
+function wordsOf({ source, text, parts }: NonNullable<WorktreeHistory['inputs']>[number]): string {
+  if (!parts && source && !('user' in source)) return '';
+  const typed = parts ? parts.filter((part) => 'user' in part.source) : promptParts(text).filter((part) => !part.from);
+  return typed.map((part) => part.text).join('\n');
+}
 
 /** A pull request event this close to a step belongs to it. */
 const SAME_MOMENT = 90;

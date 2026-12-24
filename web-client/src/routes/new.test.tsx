@@ -347,7 +347,7 @@ test('starts on the task and leaves the name to the host', async () => {
   await waitFor(() => expect(posted).toEqual([{ repoPath: '/repo', worktreeName: '', branchName: '', agent: { taskDescription: 'Draw a harvest map' } }]));
 });
 
-// @spec WEB-7.21: When a person chooses an existing branch in the web client, the application shall list the repository's branches with a filter, refuse those that a worktree already has open, and name the worktree after the branch.
+// @spec WEB-7.21: When a person chooses an existing branch in the web client, the application shall list the repository's branches with a filter, refuse those that a worktree already has open, and name the worktree after the branch unless the person has typed a name.
 test('opens an existing branch', async () => {
   const user = userEvent.setup();
   const posted: Record<string, unknown>[] = [];
@@ -377,6 +377,21 @@ test('opens an existing branch', async () => {
   await user.click(screen.getByRole('radio', { name: 'Existing branch' }));
   await user.click(screen.getByRole('button', { name: 'Create' }));
   await waitFor(() => expect(posted[0]).toMatchObject({ worktreeName: 'fix/pears', branchName: 'fix/pears', existing: true }));
+});
+
+test('keeps a typed name when a branch is chosen', async () => {
+  const user = userEvent.setup();
+  installFetch({ repos: [{ path: '/repo', displayName: 'orchard' }], details: { branches: [{ name: 'plums', lastCommitDate: 1 }, { name: 'pears', lastCommitDate: 1 }] } });
+  render(<NewWorktreePage />);
+  await showOptions();
+  const name = screen.getByLabelText('Worktree name') as HTMLInputElement;
+  await user.type(name, 'review');
+  await user.click(screen.getByRole('radio', { name: 'Existing branch' }));
+  await user.click(await screen.findByRole('option', { name: /plums/ }));
+  expect(name.value).toBe('review');
+  await user.clear(name);
+  await user.click(screen.getByRole('option', { name: /pears/ }));
+  expect(name.value).toBe('pears');
 });
 
 // @spec WEB-7.22: When a person adds a worktree in the web client, the application shall name the host's default agent, offer the models the host reports for the chosen agent, and offer a shell with no agent.
@@ -425,6 +440,33 @@ test('sends attached files, and refuses more than the host takes', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Create' }));
   await waitFor(() => expect(posted[0]?.agent).toEqual({ taskDescription: '', promptFiles: [{ name: 'notes.txt', data: 'aGk=' }] }));
   await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: '/', state: { backgroundPath: '/w' } }));
+});
+
+test('keeps every file added while others are still being read', async () => {
+  const posted: { agent: { promptFiles?: { name: string }[] } }[] = [];
+  installFetch({ repos: [{ path: '/repo', displayName: 'orchard' }], post: async (init) => {
+    posted.push(JSON.parse(String(init?.body)));
+    return jsonResponse({ sessionName: 's', worktreePath: '/w' });
+  } });
+  // Each file is read only when the test says so.
+  const reads: (() => void)[] = [];
+  vi.stubGlobal('FileReader', class {
+    result = 'data:,aGk=';
+    onload?: () => void;
+    readAsDataURL() { reads.push(() => this.onload?.()); }
+  });
+  const { container } = render(<NewWorktreePage />);
+  await screen.findByRole('heading');
+  const field = container.querySelector('input[type="file"]')!;
+  for (const name of ['first.txt', 'second.txt']) fireEvent.change(field, { target: { files: [new File(['hi'], name)] } });
+  const create = screen.getByRole('button', { name: 'Create' }) as HTMLButtonElement;
+  reads[1]();
+  await screen.findByRole('button', { name: 'Remove second.txt' });
+  expect(create.disabled).toBe(true);
+  reads[0]();
+  await screen.findByRole('button', { name: 'Remove first.txt' });
+  fireEvent.click(create);
+  await waitFor(() => expect(posted[0]?.agent.promptFiles?.map(({ name }) => name).sort()).toEqual(['first.txt', 'second.txt']));
 });
 
 test('Escape leaves the form', async () => {

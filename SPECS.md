@@ -2386,6 +2386,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-2.8** While the web server is listening, the application shall cap total connections and pending connections per peer IP, and shall close pending connections that exceed the idle timeout or deadline.
 
+**WEB-2.9** When the head of a request arrives, the application shall authorize its peer, shall stop reading a body larger than 64 KiB until the peer is allowed, and shall let an allowed peer that keeps sending finish after the deadline for pending connections.
+
 ### WEB-3.x — Protocol
 
 **WEB-3.1** The application shall serve a single static page at `/` (and `/index.html`) that bootstraps the bundled web client.
@@ -2516,11 +2518,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-7.20** When the web client opens the Add Worktree form, the application shall put the keyboard in the task, fold the project, names and branch under Worktree options with a summary, and create the worktree on Command-Return.
 
-**WEB-7.21** When a person chooses an existing branch in the web client, the application shall list the repository's branches with a filter, refuse those that a worktree already has open, and name the worktree after the branch.
+**WEB-7.21** When a person chooses an existing branch in the web client, the application shall list the repository's branches with a filter, refuse those that a worktree already has open, and name the worktree after the branch unless the person has typed a name.
 
 **WEB-7.22** When a person adds a worktree in the web client, the application shall name the host's default agent, offer the models the host reports for the chosen agent, and offer a shell with no agent.
 
-**WEB-7.23** While the Add Worktree form is open at desktop width, the web client shall show it as a sheet over the workspace, which stays open and takes no input.
+**WEB-7.23** While the Add Worktree form is open at desktop width, the web client shall show it as a sheet over the workspace, which stays open and takes no input, and shall give the keyboard back to its terminal when the form closes.
 
 ### WEB-8.x — Web TLS (HTTPS)
 
@@ -2652,7 +2654,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-13.2** When a person drops an agent or a shell on a stage pane, or chooses the same place from its menu, the web client shall show it beside that pane on the dropped side, or in that pane when dropped on its centre, with each stage pane as its own live terminal or chat.
 
-**WEB-13.3** While one pane is on the stage, the web client shall show it without a header or tabs; while several are, it shall name each in a slim header that removes its pane from the stage without closing its agent. Agents that no pane shows shall be chosen from their cards.
+**WEB-13.3** While one pane is on the stage, the web client shall show it without a header or tabs; while several are, it shall name each in a slim header that removes its pane from the stage without closing its agent. Agents that no pane shows shall be chosen from their cards. While a shell has no header or drawer tab, the worktree's menu shall offer to close it, and to move it to the terminal drawer if the worktree has agents.
 
 **WEB-13.4** When a person drags a stage divider or presses an arrow key on it, the web client shall resize the panes on its two sides once the drag ends, leaving each at least a tenth of the split.
 

@@ -26,15 +26,19 @@ export function useCommand() {
 }
 
 /** What an agent asked when it stopped, with its choices. `onOpen` is left out where the agent is already on screen. */
-export function QuestionBody({ worktree, question, onOpen }: {
+export function QuestionBody({ worktree, question, drafts, onOpen }: {
   worktree: WorktreePanes; question: WorktreeQuestion; onOpen?: (session: string | null) => void;
+  /** Typed answers by question, for a caller that can take this off screen and bring it back. */
+  drafts?: Map<string, string>;
 }) {
-  const [draft, setDraft] = useState('');
+  const draftKey = `${worktree.path}:${question.askedAt}`;
+  const [draft, setDraft] = useState(() => drafts?.get(draftKey) ?? '');
+  const write = (text: string) => { setDraft(text); drafts?.set(draftKey, text); };
   const { busy, problem, run } = useCommand();
   const worktreeID = worktree.path;
   const { session } = question;
   const answer = async (text: string) => {
-    if (session && await run({ type: 'answer_request', worktreeID, paneID: session, occurrence: question.occurrence, text })) setDraft('');
+    if (session && await run({ type: 'answer_request', worktreeID, paneID: session, occurrence: question.occurrence, text })) write('');
   };
   return (
     <>
@@ -54,7 +58,7 @@ export function QuestionBody({ worktree, question, onOpen }: {
           ))}
           <form className="card-answer" onSubmit={(event) => { event.preventDefault(); if (draft.trim()) void answer(draft.trim()); }}>
             <input aria-label="Your answer" placeholder="Type an answer" value={draft} disabled={busy}
-                   onChange={(event) => setDraft(event.target.value)} />
+                   onChange={(event) => write(event.target.value)} />
             <button type="submit" disabled={busy || !draft.trim()}>Send</button>
           </form>
         </>

@@ -6,7 +6,9 @@ import { noticesOf, questionOf } from './status';
 import { useWash } from './Wash';
 import { WorktreeIcon } from './WorktreeIcon';
 
-export function NeedsYouCard({ worktree, onOpen }: { worktree: WorktreePanes; onOpen: (session: string | null) => void }) {
+export function NeedsYouCard({ worktree, drafts, onOpen }: {
+  worktree: WorktreePanes; drafts?: Map<string, string>; onOpen: (session: string | null) => void;
+}) {
   const wash = useWash(worktree);
   const question = questionOf(worktree);
   const notices = noticesOf(worktree);
@@ -27,7 +29,7 @@ export function NeedsYouCard({ worktree, onOpen }: { worktree: WorktreePanes; on
           <div className="button-row"><button type="button" onClick={() => onOpen(null)}>Open</button></div>
         </>
       ) : null}
-      {question ? <QuestionBody key={question.askedAt} worktree={worktree} question={question} onOpen={onOpen} /> : null}
+      {question ? <QuestionBody key={question.askedAt} worktree={worktree} question={question} drafts={drafts} onOpen={onOpen} /> : null}
       <NoticeList worktreeID={worktree.path} notices={notices} />
     </article>
   );

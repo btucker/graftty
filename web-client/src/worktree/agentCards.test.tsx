@@ -104,6 +104,18 @@ describe('cards', () => {
     expect(screen.queryByRole('tooltip')).toBeNull();
   });
 
+  it('takes the detail away with the step it belongs to', () => {
+    const steps = (count: number) => worktree({ nowSummary: 'Benchmarking',
+      milestones: Array.from({ length: count }, (_, index) => point(`Step ${index + 1}`, (index + 1) * 1000, { completed: `Detail ${index + 1}` })) });
+    const { rerender } = render(<Workspace worktree={steps(4)} focusedSession={null} onFocus={() => {}} />);
+    fireEvent.mouseEnter(screen.getByText('Step 3').closest('button')!);
+    expect(screen.getByRole('tooltip').textContent).toContain('Detail 3');
+    // A new step folds this one away, and an element that is removed reports no mouseleave.
+    rerender(<Workspace worktree={steps(5)} focusedSession={null} onFocus={() => {}} />);
+    expect(screen.queryByText('Step 3')).toBeNull();
+    expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
   it('answers a question on the card of the agent that asked', () => {
     const recap = { title: 't', completed: 'c', next: '', need: 'Ship now?', options: [{ label: 'Ship' }] };
     const base = worktree();
@@ -112,6 +124,9 @@ describe('cards', () => {
     const card = within(column.getByRole('article', { name: 'child' }));
     expect(card.getAllByText('asking you').length).toBeGreaterThan(0);
     expect(column.getByText('1 waiting on you')).toBeTruthy();
+    // A drag source would take the mouse from someone selecting the text or their answer.
+    expect(card.getByRole('textbox', { name: 'Your answer' }).closest('[draggable]')).toBeNull();
+    expect(card.getByRole('button', { name: /^child/ }).closest('[draggable]')).toBeTruthy();
     fireEvent.click(card.getByRole('button', { name: 'Ship' }));
     const [, init] = vi.mocked(fetch).mock.calls.find(([path]) => path === '/host/worktree-management')!;
     expect(JSON.parse(init!.body as string)).toMatchObject({ type: 'answer_request', paneID: 's-child', text: 'Ship' });
@@ -145,10 +160,17 @@ describe('steps', () => {
   });
 
   it('lets the conversation stand in until the lead has reported', () => {
-    const history = { inputs: [{ id: 'i', timestamp: 1, text: 'Fix the sync. It is slow.', source: 'user' }, { id: 'g', timestamp: 2, text: 'Graftty context', source: 'generated' }],
+    const history = { inputs: [{ id: 'i', timestamp: 1, text: 'Fix the sync. It is slow.', source: { user: {} } }, { id: 'g', timestamp: 2, text: 'Graftty context', source: { generated: {} } }],
       responses: [{ id: 'r', timestamp: 3, text: 'Looking at v1.2 now.\nMore' }] };
     expect(titles(stepsOf(lead, 'working', { checkpoints: [], history }))).toEqual(['prompt: You: Fix the sync.', 'research: Looking at v1.2 now.', 'working: Working…']);
     expect(stepsOf(agent('child'), 'idle', { checkpoints: [], history })).toEqual([]);
+  });
+
+  it('quotes only what the person typed, however the host saved it', () => {
+    const quoted = (input: object) => titles(stepsOf(lead, 'working', { checkpoints: [], history: { inputs: [{ id: 'i', timestamp: 1, text: 'Saved text', ...input }] } }));
+    expect(quoted({ parts: [{ source: { agent: { _0: 'Lead' } }, text: 'From Lead' }, { source: { user: {} }, text: 'From me' }] })).toEqual(['prompt: You: From me', 'working: Working…']);
+    expect(quoted({ source: { agent: {} } })).toEqual(['working: Working…']);
+    expect(quoted({})).toEqual(['prompt: You: Saved text', 'working: Working…']);
   });
 
   it('ends with what the agent does now, once', () => {

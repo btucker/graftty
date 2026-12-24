@@ -43,6 +43,8 @@ export function Sidebar(props: SidebarProps) {
   const [query, setQuery] = useState('');
   // Held here because a poll can move a row to another section while its dialog is open.
   const actions = useWorktreeActions();
+  // Held here because a search can move a card or take it away while its answer is being typed.
+  const [drafts] = useState(() => new Map<string, string>());
   const visible = (query.trim() ? searchGroups : groups)
     .map((group) => ({ ...group, worktrees: group.worktrees.filter((wt) => matches(group, wt, query)) }))
     .filter((group) => group.worktrees.length > 0);
@@ -52,7 +54,7 @@ export function Sidebar(props: SidebarProps) {
     <section className="sidebar-waiting">
       <h2>Needs you</h2>
       {waiting.map((wt) => (
-        <NeedsYouCard key={`${wt.path}:${questionOf(wt)?.occurrence.timestampExact}`} worktree={wt}
+        <NeedsYouCard key={`${wt.path}:${questionOf(wt)?.occurrence.timestampExact}`} worktree={wt} drafts={drafts}
                       onOpen={(session) => (session ? onSelectPane(wt.path, session) : onSelectWorktree(wt.path))} />
       ))}
     </section>

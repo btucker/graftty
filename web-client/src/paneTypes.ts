@@ -78,8 +78,10 @@ export interface ForgeEvent {
   id: string; kind: 'opened' | 'pushed' | 'merged' | 'closed'; timestamp: number; number: number; title: string;
   commit?: string; checks?: string;
 }
+/** Who wrote a prompt, as Swift encodes the enum. */
+export type PromptSource = { user: object } | { agent: { _0?: string } } | { generated: object };
 export interface WorktreeHistory {
-  inputs?: { id: string; timestamp: number; text: string; source?: string; parts?: { source: string; text: string }[] }[];
+  inputs?: { id: string; timestamp: number; text: string; source?: PromptSource; parts?: { source: PromptSource; text: string }[] }[];
   responses?: { id: string; timestamp: number; text: string }[];
   forgeEvents?: ForgeEvent[];
 }

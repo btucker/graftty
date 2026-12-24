@@ -90,6 +90,20 @@ describe('Needs you', () => {
     expect(field.value).toBe('Yes');
   });
 
+  it('keeps a typed answer while a search brings in other projects', () => {
+    const own = { key: 'repo', repoDisplayName: 'repo', host: null, worktrees: [asking] };
+    const other = { key: 'other', repoDisplayName: 'other repo', host: null, worktrees: [row('z', { repoDisplayName: 'other repo' })] };
+    render(<Sidebar groups={[own]} searchGroups={[own, other]} selectedPath={null} focusedSessionName={null} onSelectWorktree={vi.fn()} onSelectPane={vi.fn()} />);
+    const field = () => screen.getByRole('textbox', { name: 'Your answer' }) as HTMLInputElement;
+    const search = (value: string) => fireEvent.change(screen.getByRole('searchbox'), { target: { value } });
+    fireEvent.change(field(), { target: { value: 'After lunch' } });
+    search('repo');
+    expect(screen.getByRole('heading', { name: 'other repo' })).toBeTruthy();
+    expect(field().value).toBe('After lunch');
+    search('');
+    expect(field().value).toBe('After lunch');
+  });
+
   it('does not carry a typed answer over to the next question', () => {
     const { poll } = showSidebar(asking);
     fireEvent.change(screen.getByRole('textbox', { name: 'Your answer' }), { target: { value: 'Yes, delete it' } });

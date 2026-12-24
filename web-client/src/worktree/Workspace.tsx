@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Dialog } from '../components/Dialog';
+import type { MenuItem } from '../components/Menu';
 import { HostError, newID, paneCommand, worktreeCommand } from '../host';
 import { SplitLayout } from '../panes/SplitLayout';
 import { Icon, type IconName } from '../theme/Icon';
@@ -15,7 +16,7 @@ import { Stage } from './Stage';
 import { StartWorktree } from './StartWorktree';
 import { useArrangement } from './useArrangement';
 import { useColumn, useLastLeft } from './useColumn';
-import { hideDrawer, openDrawer, select, stagePanes } from './workspaceLayout';
+import { gallerySessions, hideDrawer, moveToDrawer, openDrawer, select, stagePanes } from './workspaceLayout';
 import { HeaderWash, useWash, Watermark } from './Wash';
 import { WorktreeIcon } from './WorktreeIcon';
 import { useWorktreeActions } from './useWorktreeActions';
@@ -77,6 +78,14 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
   const setChat = (session: string, on: boolean) =>
     setView({ chat: [...chats.filter((name) => name !== session), ...(on ? [session] : [])] });
 
+  // A shell without a pane header or a drawer tab has no other place for its commands.
+  const alone = !running ? undefined : staged ? (stagePanes(layout).length === 1 ? stagePanes(layout)[0].selected : undefined)
+    : arrangement.focused ?? shells[0]?.sessionName;
+  const shellItems: MenuItem[] = alone && !arrangement.agentOf(alone) ? [
+    ...(staged && gallerySessions(layout).length > 0 ? [{ title: 'Move to terminal drawer', run: () => change((draft) => moveToDrawer(draft, alone)) }] : []),
+    { title: 'Close terminal', run: () => void closePane(alone) },
+  ] : [];
+
   const lanPorts = (worktree.ports ?? []).filter((port) => port.scope === 'lan');
   return (
     <div className="workspace" style={wash.style}>
@@ -107,7 +116,7 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
           {isRemote(worktree) ? null : <Toggle label="Files" icon="document" on={view.files === true} onClick={() => setView({ files: !view.files })} />}
           <Toggle label="Agents" icon="sidebar" on={column.shown} onClick={() => setColumn({ shown: !column.shown })} />
         </div>
-        {actions.menu(worktree)}
+        {actions.menu(worktree, shellItems)}
       </header>
       {actions.dialog}
       {problem ? <div className="form-problem" role="alert">{problem}</div> : null}

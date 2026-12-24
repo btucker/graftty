@@ -55,6 +55,11 @@ describe('hosts in the sidebar', () => {
   });
 });
 
+it('names a worktree on another Mac where an agent can be added', () => {
+  open(on('studio', 'Studio', 'pears', { path: 'relay-worktree-Zm9v', layout: leaf('s1'), installedAgents: ['claude'] }));
+  expect(screen.getByRole('button', { name: 'New agent' }).textContent).toBe('Add agent to pears');
+});
+
 // @spec WEB-12.5: While a worktree is on another Mac, the web client shall show its ports without a link and say that they open from that Mac, because this Mac does not serve them.
 it('does not link the ports of a worktree on another Mac', () => {
   const ports = [{ host: '0.0.0.0', port: 3000, processName: 'node', scope: 'lan' as const }];

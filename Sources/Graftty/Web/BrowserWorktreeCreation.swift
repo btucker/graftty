@@ -14,6 +14,8 @@ extension WebServer.CreateWorktreeRequest {
             generate: generate)
         var agent = agent
         agent.automaticWorktreeName = names.automatic
-        return Self(repoPath: repoPath, worktreeName: names.worktree, branchName: names.branch, existing: existing, agent: agent)
+        // `resolve` trims dashes and dots, which are part of an existing branch's name.
+        return Self(repoPath: repoPath, worktreeName: names.worktree, branchName: existing ? branchName : names.branch,
+                    existing: existing, agent: agent)
     }
 }

@@ -36,12 +36,17 @@ export function applyTheme(theme: HostTheme, root: HTMLElement = document.docume
   for (const [name, color] of Object.entries(colors)) root.style.setProperty(`--${name}`, color);
 }
 
+/** Terminals wait for the theme before they open, so a host that does not answer must not hold them. */
+const PATIENCE_MS = 3000;
+
 let current: Promise<HostTheme | null> | undefined;
 
 /** The host's theme, asked for once per visit. Without one the page keeps its own colours. */
 export function hostTheme(): Promise<HostTheme | null> {
   current ??= (async () => {
-    const reply = await fetch('/theme');
+    const limit = new AbortController();
+    setTimeout(() => limit.abort(), PATIENCE_MS);
+    const reply = await fetch('/theme', { signal: limit.signal });
     return reply.ok ? await reply.json() as HostTheme : null;
   })().catch(() => null);
   return current;

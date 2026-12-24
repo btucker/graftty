@@ -5,6 +5,7 @@ import { Icon, ProviderIcon } from '../theme/Icon';
 import { ageOf, shownParent, stepsOf, treeOf, uncommittedChurn, linesOf, type CardStatus, type Step } from './agentCards';
 import { ArrangeMenu } from './ArrangeMenu';
 import { useInsertTarget } from './dropTargets';
+import { isRemote } from './hosts';
 import { ViewSwitch } from './PaneViews';
 import { PurposePanel } from './PurposePanel';
 import { NoticeList, QuestionBody } from './QuestionBody';
@@ -154,17 +155,20 @@ function AgentCard({ worktree, arrangement, chats, onChat, onClose, agent, sessi
   return (
     <article className="agent-card" aria-label={name} data-finished={done} data-staged={staged} style={{ marginLeft: depth * 12 }}
              data-status={status === 'asking' || status === 'working' ? status : undefined} data-switch={hasChat}
-             {...(placed ? arrangement.dragSource(session) : {})} {...(accepts ? insert : {})}>
-      {placed ? <button type="button" className="agent-main" aria-pressed={staged} title={agent.role} onClick={show}>{text}</button>
-        : <div className="agent-main">{text}</div>}
-      {placed ? (
-        <div className="agent-controls">
-          <ArrangeMenu arrangement={arrangement} session={session} items={[...beside(place - 1, false, 'Move up'), ...beside(place + 1, true, 'Move down'),
-            { title: 'Close agent', danger: true, run: () => onClose(session) }]} />
-          {hasChat ? <ViewSwitch chat={chats.includes(session)} onChat={(on) => onChat(session, on)} /> : null}
-        </div>
-      ) : null}
-      {staged && !done ? <EarlierSteps steps={steps} onSelect={show} /> : null}
+             {...(accepts ? insert : {})}>
+      {/* The request stays out of it: a drag would take the mouse from someone selecting text there. */}
+      <div {...(placed ? arrangement.dragSource(session) : {})}>
+        {placed ? <button type="button" className="agent-main" aria-pressed={staged} title={agent.role} onClick={show}>{text}</button>
+          : <div className="agent-main">{text}</div>}
+        {placed ? (
+          <div className="agent-controls">
+            <ArrangeMenu arrangement={arrangement} session={session} items={[...beside(place - 1, false, 'Move up'), ...beside(place + 1, true, 'Move down'),
+              { title: 'Close agent', danger: true, run: () => onClose(session) }]} />
+            {hasChat ? <ViewSwitch chat={chats.includes(session)} onChat={(on) => onChat(session, on)} /> : null}
+          </div>
+        ) : null}
+        {staged && !done ? <EarlierSteps steps={steps} onSelect={show} /> : null}
+      </div>
       {request ? <div className="agent-request">{request}</div> : null}
     </article>
   );
@@ -184,11 +188,13 @@ function Summary({ agent, steps, done }: { agent: AgentSession; steps: Step[]; d
 }
 
 function NewAgent({ worktree, onChoose }: { worktree: WorktreePanes; onChoose: (provider: string) => void }) {
+  // Another Mac's worktree has an alias here in place of its folder.
+  const name = isRemote(worktree) ? worktree.displayName : worktree.path.split('/').filter(Boolean).at(-1);
   return (
     <div className="agent-new">
       <Menu label="New agent" items={(worktree.installedAgents ?? []).map((provider) => (
         { title: PROVIDERS[provider] ?? provider, icon: <ProviderIcon provider={provider} />, run: () => onChoose(provider) }))}>
-        <Icon name="plus" size={14} /><span>Add agent to {worktree.path.split('/').filter(Boolean).at(-1)}</span>
+        <Icon name="plus" size={14} /><span>Add agent to {name}</span>
       </Menu>
     </div>
   );

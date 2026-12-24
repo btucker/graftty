@@ -75,13 +75,13 @@ export function DesktopShell() {
     setSelectedPath(path);
     setFocusedSession(session);
     try { localStorage.setItem(SELECTED_KEY, path); } catch { /* Private browsing: selection lasts for this visit. */ }
+    // This choice is newer than a worktree that still waits to be listed, which must not replace it.
+    if (openedPath) void navigate({ to: '/', replace: true });
   };
 
   const opened = find(openedPath)?.path;
   useEffect(() => {
-    if (!opened) return;
-    select(opened, null);
-    void navigate({ to: '/', replace: true });
+    if (opened) select(opened, null);
   }, [opened]);
 
   const openProject = (next: WebProject) => {

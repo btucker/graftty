@@ -103,7 +103,7 @@ struct WebServerRouteGoldenTests {
         Call(label: "create-get", method: "GET", path: "/worktrees"),
         Call(label: "create-bad-json", method: "POST", path: "/worktrees", body: "{"),
         Call(label: "create-empty", method: "POST", path: "/worktrees",
-             body: #"{"repoPath":"/r","worktreeName":" ","branchName":"b"}"#),
+             body: #"{"repoPath":"/r","worktreeName":"a","branchName":" "}"#),
         Call(label: "create-ok", method: "POST", path: "/worktrees",
              body: #"{"repoPath":"/r","worktreeName":"a","branchName":"a"}"#),
         Call(label: "create-invalid", method: "POST", path: "/worktrees",

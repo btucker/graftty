@@ -195,7 +195,9 @@
             "timestamp": 699981000,
             "text": "Match the Mac",
             "wasTruncated": false,
-            "source": "user"
+            "source": {
+              "user": {}
+            }
           }
         ],
         "responses": [

@@ -30,6 +30,12 @@ struct BrowserWorktreeCreationTests {
         #expect(named == request)
     }
 
+    /// Git allows a branch to end in a dash. A name that Graftty makes never does.
+    @Test func keepsAnExistingBranchNameExactly() async throws {
+        let request = WebServer.CreateWorktreeRequest(repoPath: "/r", worktreeName: "wip", branchName: "wip-", existing: true)
+        #expect(try await request.named(in: repository()) { _ in nil }.branchName == "wip-")
+    }
+
     @Test func keepsAnExistingBranch() async throws {
         let request = WebServer.CreateWorktreeRequest(
             repoPath: "/r", worktreeName: "", branchName: "harvest-map", existing: true, agent: .init(taskDescription: "Finish it"))

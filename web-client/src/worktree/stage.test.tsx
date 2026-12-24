@@ -136,7 +136,7 @@ describe('side by side', () => {
   });
 });
 
-// @spec WEB-13.3: While one pane is on the stage, the web client shall show it without a header or tabs; while several are, it shall name each in a slim header that removes its pane from the stage without closing its agent. Agents that no pane shows shall be chosen from their cards.
+// @spec WEB-13.3: While one pane is on the stage, the web client shall show it without a header or tabs; while several are, it shall name each in a slim header that removes its pane from the stage without closing its agent. Agents that no pane shows shall be chosen from their cards. While a shell has no header or drawer tab, the worktree's menu shall offer to close it, and to move it to the terminal drawer if the worktree has agents.
 describe('pane headers', () => {
   it('has none for a pane on its own', () => {
     show();
@@ -144,6 +144,36 @@ describe('pane headers', () => {
     expect(screen.queryByRole('tab')).toBeNull();
     fireEvent.click(tile('two'));
     expect(terminals()).toEqual(['s-two']);
+  });
+
+  const actions = () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for a' }));
+    return screen.getAllByRole('menuitem').map((item) => item.textContent);
+  };
+
+  it('closes a shell on its own from the worktree menu', async () => {
+    show(worktree([]));
+    expect(actions()).toContain('Close terminal');
+    expect(screen.queryByRole('menuitem', { name: 'Move to terminal drawer' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Close terminal' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]!.body))).toEqual({ type: 'close', target: 'zsh', confirmIfRunning: true });
+  });
+
+  it('takes a shell that stands in for the agents back to the drawer', () => {
+    show(undefined, 'zsh');
+    fireEvent.click(screen.getByRole('button', { name: 'Arrange zsh' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Show beside the stage' }));
+    fireEvent.click(within(stagePane('one')).getByRole('button', { name: 'Remove one from stage' }));
+    expect(terminals()).toEqual(['zsh']);
+    actions();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to terminal drawer' }));
+    expect(terminals()).toContain('s-one');
+  });
+
+  it('leaves the worktree menu alone while an agent is on stage', () => {
+    show();
+    expect(actions()).not.toContain('Close terminal');
   });
 
   it('names each pane of a split stage and takes one away', () => {

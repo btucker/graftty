@@ -829,6 +829,10 @@ public final class WebServer {
         }
 
         func handlerRemoved(context: ChannelHandlerContext) {
+            endDeadline()
+        }
+
+        private func endDeadline() {
             task?.cancel()
             onRemove()
         }
@@ -839,6 +843,12 @@ public final class WebServer {
             } else {
                 context.fireUserInboundEventTriggered(event)
             }
+        }
+
+        /// For an allowed peer whose request is still arriving: it may take longer
+        /// than the deadline, but the idle timeout still ends one that stops sending.
+        static func endDeadline(on channel: Channel) {
+            (try? channel.pipeline.syncOperations.handler(type: PreAuthTimeout.self))?.endDeadline()
         }
 
         static func removeReadIdle(from channel: Channel) {
@@ -856,7 +866,7 @@ public final class WebServer {
     // @unchecked Sendable: NIO serializes handler callbacks onto a single
     // event loop, so `currentRequestHead` is thread-confined in practice.
     // The upgrade completionHandler closure requires Sendable capture.
-    private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
+    final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
         typealias InboundIn = HTTPServerRequestPart
         typealias OutboundOut = HTTPServerResponsePart
 
@@ -870,6 +880,9 @@ public final class WebServer {
         /// we cross `WebServer.maxBodyBytes`.
         var currentRequestBody: Data = Data()
         var bodyTooLarge: Bool = false
+        /// Whether the peer of the current request may be served, asked when its head arrives.
+        private var authorization: EventLoopFuture<Bool>?
+        private var isAuthorized = false
 
         init(config: Config, auth: AuthPolicy, expectedHost: String, credential: WebSocketCredential) {
             self.config = config
@@ -885,6 +898,7 @@ public final class WebServer {
                 currentRequestHead = head
                 currentRequestBody.removeAll(keepingCapacity: true)
                 bodyTooLarge = false
+                authorize(context: context)
             case .body(var buf):
                 guard !bodyTooLarge else { return }
                 if let bytes = buf.readBytes(length: buf.readableBytes) {
@@ -895,27 +909,19 @@ public final class WebServer {
                         currentRequestBody.append(contentsOf: bytes)
                     }
                 }
+                // Only a route that takes attachments gets this far. An unknown peer's wait in its socket.
+                if !isAuthorized, currentRequestBody.count > WebServer.maxBodyBytes(path: nil) {
+                    _ = context.channel.setOption(ChannelOptions.autoRead, value: false)
+                }
             case .end:
-                guard let head = currentRequestHead else { return }
+                guard let head = currentRequestHead, let authorization else { return }
                 currentRequestHead = nil
                 let body = currentRequestBody
                 let wasTooLarge = bodyTooLarge
                 currentRequestBody = Data()
                 bodyTooLarge = false
 
-                let peer = context.channel.remoteAddress?.ipAddress ?? "unknown"
-                let loop = context.eventLoop
-                let promise = loop.makePromise(of: Bool.self)
-                let auth = self.auth
-                // Register `whenComplete` *before* launching the Task so
-                // a very-fast auth check can't succeed the promise before
-                // the completion handler is hooked. Launch the Task
-                // directly — `promise.succeed` hops to the event loop
-                // internally, so wrapping the Task in
-                // `eventLoop.execute` is redundant and turned out to
-                // wedge on CI (macos-26) when nested bridges ran
-                // back-to-back (auth → endpoint handler → respond).
-                promise.futureResult.whenComplete { [weak self] result in
+                authorization.whenComplete { [weak self] result in
                     guard let self, context.channel.isActive else { return }
                     let allowed = (try? result.get()) ?? false
                     if !allowed {
@@ -929,12 +935,40 @@ public final class WebServer {
                     }
                     self.serveRequest(context: context, head: head, body: body)
                 }
-                let authTask = Task {
-                    let allowed = await auth.isAllowed(peer)
-                    promise.succeed(allowed && !Task.isCancelled)
-                }
-                context.channel.closeFuture.whenComplete { _ in authTask.cancel() }
             }
+        }
+
+        private func authorize(context: ChannelHandlerContext) {
+            let peer = context.channel.remoteAddress?.ipAddress ?? "unknown"
+            let promise = context.eventLoop.makePromise(of: Bool.self)
+            let auth = self.auth
+            isAuthorized = false
+            authorization = promise.futureResult
+            // Register `whenComplete` *before* launching the Task so
+            // a very-fast auth check can't succeed the promise before
+            // the completion handler is hooked. Launch the Task
+            // directly — `promise.succeed` hops to the event loop
+            // internally, so wrapping the Task in
+            // `eventLoop.execute` is redundant and turned out to
+            // wedge on CI (macos-26) when nested bridges ran
+            // back-to-back (auth → endpoint handler → respond).
+            promise.futureResult.whenComplete { [weak self] result in
+                guard let self, context.channel.isActive else { return }
+                if (try? result.get()) == true {
+                    isAuthorized = true
+                    PreAuthTimeout.endDeadline(on: context.channel)
+                } else {
+                    // The rest of the body is read and dropped, so that the refusal can follow it.
+                    bodyTooLarge = true
+                    currentRequestBody = Data()
+                }
+                _ = context.channel.setOption(ChannelOptions.autoRead, value: true)
+            }
+            let authTask = Task {
+                let allowed = await auth.isAllowed(peer)
+                promise.succeed(allowed && !Task.isCancelled)
+            }
+            context.channel.closeFuture.whenComplete { _ in authTask.cancel() }
         }
 
         /// Exact-path REST routes; any other path is a bundled asset or the

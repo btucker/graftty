@@ -143,6 +143,8 @@ html, body, #root, #app {
 .behind-sheet { display: contents; }
 .sheet { box-sizing: border-box; width: min(460px, calc(100vw - 32px)); max-height: 90vh; overflow: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); box-shadow: 0 24px 60px rgb(0 0 0 / 0.35); }
 .new-worktree { display: flex; box-sizing: border-box; width: 100%; max-width: 560px; margin: 0 auto; padding: 20px; flex-direction: column; gap: 14px; font: var(--ui); }
+/* At phone width it fills the page, which does not scroll. The sheet scrolls for itself. */
+#app > .new-worktree { height: 100%; overflow-y: auto; }
 .new-worktree h1 { margin: 0; font-size: 13px; font-weight: 700; }
 .new-worktree .caption { margin: -8px 0 0; color: var(--muted); font-size: 11px; }
 .new-worktree :is(button, input, select, textarea) { box-sizing: border-box; color: inherit; font: inherit; }
@@ -697,7 +699,7 @@ a.wt-pr:hover { text-decoration: underline; }
 .agent-card[data-status="asking"]::after { border-color: var(--asking-dot); }
 .agent-card[data-staged="true"][data-status]::after { inset: 3px; border-radius: 4px; }
 .agent-main { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; box-sizing: border-box; width: 100%; padding: 8px 10px 9px; border: 0; border-radius: 7px; background: none; color: inherit; font: inherit; text-align: left; }
-.agent-card[data-finished="true"] > .agent-main { opacity: 0.6; }
+.agent-card[data-finished="true"] .agent-main { opacity: 0.6; }
 .agent-runner { display: flex; flex: 1; order: -2; align-items: center; gap: 5px; min-height: 20px; color: var(--faint); font-size: 10.5px; font-weight: 500; white-space: nowrap; }
 .agent-state { order: -1; padding: 1.5px 6px; border-radius: 999px; background: color-mix(in srgb, var(--term-foreground) 8%, transparent); color: var(--muted); font-size: 10.5px; white-space: nowrap; }
 .agent-state[data-kind="asking"] { background: color-mix(in srgb, var(--asking-dot) 18%, transparent); color: var(--asking); font-weight: 600; }
@@ -712,7 +714,7 @@ a.wt-pr:hover { text-decoration: underline; }
 @media (hover: hover) {
   .agent-controls .menu:not([data-open="true"]) { opacity: 0; }
   .agent-card:is(:hover, :focus-within) .agent-controls .menu { opacity: 1; }
-  .agent-card:is(:hover, :focus-within) > .agent-main > .agent-state { visibility: hidden; }
+  .agent-card:is(:hover, :focus-within) .agent-main > .agent-state { visibility: hidden; }
 }
 @media (hover: none) { .agent-main > .agent-state { margin-right: calc(var(--beside, 0px) + 24px); } }
 /* As wide as the card, so the column does not cut the menu off. */

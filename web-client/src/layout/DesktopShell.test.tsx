@@ -94,6 +94,25 @@ describe('DesktopShell', () => {
     }
   });
 
+  it('stays with a worktree chosen before the host lists the new one', () => {
+    const [group] = state.groups;
+    const [a, b] = group.worktrees;
+    const c = { ...b, path: '/wt/c', displayName: 'c' };
+    try {
+      state.groups = [{ ...group, worktrees: [a, b] }];
+      location.state = { openedPath: '/wt/c' };
+      mockNavigate.mockImplementation(() => { location.state = {}; });
+      const view = render(<DesktopShell />);
+      fireEvent.click(within(screen.getByRole('navigation', { name: 'Worktrees' })).getByText('b'));
+      state.groups = [{ ...group, worktrees: [a, b, c] }];
+      view.rerender(<DesktopShell />);
+      expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('b');
+    } finally {
+      mockNavigate.mockReset();
+      state.groups = [group];
+    }
+  });
+
   it('skips a newly prompted worktree as a fallback but allows explicit selection', () => {
     location.state = { backgroundPath: '/wt/a' };
     render(<DesktopShell />);

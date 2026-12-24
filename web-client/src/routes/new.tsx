@@ -19,6 +19,9 @@ type ReposState = { kind: 'loading' } | { kind: 'error'; message: string } | { k
 /** The host refuses more than this with a new worktree: `maximumPromptImageBytes`. */
 const MAX_ATTACHED_BYTES = 2.5 * 1024 * 1024;
 
+interface Attached { images: DraftImage[]; documents: DraftDocument[] }
+const NOTHING: Attached = { images: [], documents: [] };
+
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export function NewWorktreePage() {
@@ -65,14 +68,16 @@ function NewWorktreeForm({ repos, asked }: { repos: RepoInfo[]; asked?: string }
   const [chosenAgent, setChosenAgent] = useState<AgentChoice | null>(null);
   const [model, setModel] = useState('');
   const [task, setTask] = useState('');
-  const [images, setImages] = useState<DraftImage[]>([]);
-  const [documents, setDocuments] = useState<DraftDocument[]>([]);
-  const [reading, setReading] = useState(false);
+  const [{ images, documents }, setAttached] = useState<Attached>(NOTHING);
+  const [reading, setReading] = useState(0);
   const [busy, setBusy] = useState<'creating' | 'pulling' | null>(null);
   const [settledBehind, setSettledBehind] = useState<string[]>([]);
   const [toggled, setToggled] = useState<boolean | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
+  /** The newest list, for files that finish reading before the next render. */
+  const attached = useRef(NOTHING);
+  const keep = (next: Attached) => { attached.current = next; setAttached(next); };
   const formOpen = useRef(true);
 
   const cancel = useCallback(() => { void navigate({ to: '/' }); }, [navigate]);
@@ -97,13 +102,14 @@ function NewWorktreeForm({ repos, asked }: { repos: RepoInfo[]; asked?: string }
   const behind = mode === 'new' && !settledBehind.includes(repo.path) && (repo.defaultBranchStatus?.behindCount ?? 0) > 0
     ? repo.defaultBranchStatus! : null;
   const optionsOpen = toggled ?? (!launches || behind !== null || (repos.length > 1 && !named));
-  const ready = busy === null && !reading && canCreate({ name, mode, branch });
+  const ready = busy === null && reading === 0 && canCreate({ name, mode, branch });
 
   const changeName = (raw: string) => {
     const next = sanitizeWorktreeName(raw);
     setName(next);
     if (mode === 'new' && branchFollowsName) setNewBranch(next);
-    if (mode === 'existing' && picked && next !== picked.name) setNameFollowsBranch(false);
+    // A name the person typed stays; one that a branch gave, or none, takes the next branch's.
+    setNameFollowsBranch(next === '' || (mode === 'existing' && picked !== null && next === sanitizeWorktreeName(picked.name)));
   };
   const changeNewBranch = (raw: string) => {
     const next = sanitizeWorktreeName(raw);
@@ -116,20 +122,20 @@ function NewWorktreeForm({ repos, asked }: { repos: RepoInfo[]; asked?: string }
   };
   const attach = async (files: File[]) => {
     if (files.length === 0) return;
-    setReading(true);
+    setProblem(null);
+    setReading((count) => count + 1);
     const pictures = files.filter((file) => file.type.startsWith('image/'));
     const added = await Promise.all([
       Promise.all(pictures.map(pngImage)), Promise.all(files.filter((file) => !pictures.includes(file)).map(draftDocument)),
     ]).catch(() => null);
-    setReading(false);
+    setReading((count) => count - 1);
     if (!added) { setProblem('That file could not be read.'); return; }
-    const all = { images: [...images, ...added[0]], documents: [...documents, ...added[1]] };
+    // More files can arrive while these are being read.
+    const all = { images: [...attached.current.images, ...added[0]], documents: [...attached.current.documents, ...added[1]] };
     const size = [...all.images, ...all.documents].reduce((sum, file) => sum + file.size, 0);
     const tooMuch = attachmentsProblem(all.images, all.documents) ?? (size > MAX_ATTACHED_BYTES ? 'Attachments must total 2.5 MB or less.' : null);
-    setProblem(tooMuch);
-    if (tooMuch) return;
-    setImages(all.images);
-    setDocuments(all.documents);
+    if (tooMuch) setProblem(tooMuch);
+    else keep(all);
   };
 
   const create = async () => {
@@ -194,11 +200,11 @@ function NewWorktreeForm({ repos, asked }: { repos: RepoInfo[]; asked?: string }
           <div className="prompt-files">
             {images.map((image, index) => (
               <button key={index} type="button" aria-label={`Remove image ${index + 1}`} disabled={busy !== null}
-                      onClick={() => setImages(images.filter((other) => other !== image))}><img src={image.url} alt="" /></button>
+                      onClick={() => keep({ images: images.filter((other) => other !== image), documents })}><img src={image.url} alt="" /></button>
             ))}
             {documents.map((document, index) => (
               <button key={index} type="button" aria-label={`Remove ${document.name}`} disabled={busy !== null}
-                      onClick={() => setDocuments(documents.filter((other) => other !== document))}><span>{document.name}</span><Icon name="close" size={10} /></button>
+                      onClick={() => keep({ images, documents: documents.filter((other) => other !== document) })}><span>{document.name}</span><Icon name="close" size={10} /></button>
             ))}
           </div>
         ) : null}
