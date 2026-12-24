@@ -486,8 +486,7 @@ public enum ControlRequestCore {
     /// activity and could register the subagent as the pane's agent.
     private static func subagentHook(_ request: TeamHookRequest, platform: any ControlPlatform) -> ResponseMessage {
         let revisionBefore = platform.state.persistenceRevision
-        switch AgentHookAttentionTransition.action(event: request.event, reason: request.attentionReason) {
-        case .record(let reason):
+        if let reason = request.subagentAttentionReason {
             if let notification = platform.state.recordAgentAttention(
                 callerPath: request.callerWorktree, callerAgentID: request.callerAgentID, runtime: request.runtime,
                 reason: reason, sessionID: request.sessionID, paneSessionName: request.paneSessionName,
@@ -495,12 +494,10 @@ public enum ControlRequestCore {
             ) {
                 platform.postAgentNotification(notification, worktreePath: request.callerWorktree)
             }
-        case .clear:
+        } else {
             platform.state.clearSubagentAttention(
-                callerPath: request.callerWorktree, callerAgentID: request.callerAgentID, runtime: request.runtime,
+                callerAgentID: request.callerAgentID, runtime: request.runtime,
                 sessionID: request.sessionID, subagentID: request.subagentID, toolCall: request.subagentToolCall)
-        case .recordStoppedTurn, .none:
-            break
         }
         if platform.state.persistenceRevision != revisionBefore {
             do { try platform.stateDidChange() } catch { return .error(String(describing: error)) }
@@ -547,8 +544,7 @@ public enum ControlRequestCore {
         case .recordStoppedTurn:
             // Saved here because a Stop that asks for a recap returns before the save below.
             if !subagentsRunning, !agentsInFlight,
-               platform.state.clearSubagentAttention(callerPath: callerPath, callerAgentID: callerAgentID,
-                                                     runtime: runtime, sessionID: sessionID) {
+               platform.state.clearSubagentAttention(callerAgentID: callerAgentID, runtime: runtime, sessionID: sessionID) {
                 do { try platform.stateDidChange() } catch { return .error(String(describing: error)) }
             }
             var consumedFallbackReportedAt: Date?
@@ -594,8 +590,8 @@ public enum ControlRequestCore {
                 platform.attentionRecaps.beginTurn(worktree: callerPath, agentID: callerAgentID)
             }
             if event == .sessionStart, runtime == .claude {
-                platform.state.clearSupersededSubagentAttention(callerPath: callerPath, callerAgentID: callerAgentID,
-                    runtime: runtime, sessionID: sessionID, paneSessionName: paneSessionName)
+                platform.state.clearSupersededSubagentAttention(callerAgentID: callerAgentID, runtime: runtime,
+                    sessionID: sessionID, paneSessionName: paneSessionName)
             }
             // The hook carries no prompt text, so it cannot tell the user's prompt from a teammate's
             // delivered message: the staged progress event dismisses notices instead (CONTEXT-103).

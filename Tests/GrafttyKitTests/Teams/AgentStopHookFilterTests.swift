@@ -102,6 +102,16 @@ struct ClaudeToolCallKeyTests {
         #expect(try key(#"{"hook_event_name":"Stop"}"#) == nil)
     }
 
+    /// Approval can change the input, for example when the user edits the proposed diff.
+    @Test func approvalThatChangesTheInputStillMatches() throws {
+        #expect(try key(#"{"tool_name":"Edit","tool_input":{"file_path":"/a","old_string":"x","new_string":"y"}}"#)
+            == key(#"{"tool_name":"Edit","tool_input":{"file_path":"/a","old_string":"x","new_string":"z","replace_all":false}}"#))
+        #expect(try key(#"{"tool_name":"Edit","tool_input":{"file_path":"/a"}}"#)
+            != key(#"{"tool_name":"Edit","tool_input":{"file_path":"/b"}}"#))
+        #expect(try key(#"{"tool_name":"mcp__files__run","tool_input":{"command":"create","path":"/a"}}"#)
+            != key(#"{"tool_name":"mcp__files__run","tool_input":{"command":"create","path":"/b"}}"#))
+    }
+
     @Test func answeredQuestionMatchesItsPrompt() throws {
         #expect(try key(#"{"tool_name":"AskUserQuestion","tool_input":{"questions":[]}}"#)
             == key(#"{"tool_name":"AskUserQuestion","tool_input":{"questions":[],"answers":{"Ship?":"Yes"}}}"#))

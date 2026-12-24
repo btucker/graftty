@@ -295,24 +295,41 @@ public extension AppState {
     /// `toolCall` is nil, or every subagent prompt of the session when
     /// `subagentID` is nil (AGENT-3.61).
     @discardableResult
-    mutating func clearSubagentAttention(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
+    mutating func clearSubagentAttention(callerAgentID: String?, runtime: TeamHookRuntime,
                                          sessionID: String?, subagentID: String? = nil, toolCall: String? = nil,
                                          progressedAt: Date = Date()) -> Bool {
         let key = AgentHookAttentionIdentity.key(runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID)
-        return updateWorktree(atPath: callerPath) {
+        return updateEveryWorktree {
             $0.clearSubagentAttention(parentSessionKey: key, subagentID: subagentID, toolCall: toolCall, progressedAt: progressedAt)
         }
     }
 
     /// Drops a subagent prompt left in the pane by a session that this one replaced (AGENT-3.61).
-    mutating func clearSupersededSubagentAttention(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
+    mutating func clearSupersededSubagentAttention(callerAgentID: String?, runtime: TeamHookRuntime,
                                                    sessionID: String?, paneSessionName: String?) {
         guard let paneSessionName, let key = AgentHookAttentionIdentity.key(
             runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID) else { return }
-        updateWorktree(atPath: callerPath) { worktree in
+        updateEveryWorktree { worktree in
             guard let slot = worktree.paneSlot(forSessionName: paneSessionName) else { return false }
             return worktree.clearSupersededSubagentAttention(pane: slot, currentSessionKey: key)
         }
+    }
+
+    /// The parent's hooks report the directory Claude works in, which `cd` and
+    /// EnterWorktree change. Its subagents' prompts stay in the worktree where
+    /// the session started, so only the session or pane finds them.
+    @discardableResult
+    private mutating func updateEveryWorktree(_ body: (inout WorktreeEntry) -> Bool) -> Bool {
+        var changed = false
+        for repo in repos.indices {
+            for index in repos[repo].worktrees.indices {
+                var worktree = repos[repo].worktrees[index]
+                guard body(&worktree) else { continue }
+                repos[repo].worktrees[index] = worktree
+                changed = true
+            }
+        }
+        return changed
     }
 
     private func indices(forPaneSlot slot: PaneSlotID) -> (repo: Int, worktree: Int)? {

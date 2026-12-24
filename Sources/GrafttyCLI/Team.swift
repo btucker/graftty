@@ -434,15 +434,14 @@ struct TeamHook: ParsableCommand {
         guard let subagentID = AgentStopHookFilter.attentionSubagentID(
             runtime: runtime, event: event, reason: attentionReason, stdinJSON: payload
         ), let worktreePath = projectDirectory.flatMap(resolveWorktree) ?? resolveWorktree(currentDirectory) else { return nil }
-        // A host older than this message takes it for the parent's hook. It would
-        // end the parent's turn on Stop, and answer PostToolUse with queued team
-        // messages and mark them read, though nothing here delivers them.
-        // PostToolUseFailure clears without either.
+        // A host older than this message takes it for the parent's hook. Any other
+        // event would end the parent's turn, clear its question, or mark queued team
+        // messages read. A permission request without a reason does nothing there.
         return .teamHook(
-            callerWorktree: worktreePath, runtime: runtime,
-            event: event == .postToolUse || event == .stop ? .postToolUseFailure : event,
-            sessionID: sessionID, paneSessionName: paneSessionName, attentionReason: attentionReason,
-            subagentID: subagentID, subagentToolCall: AgentStopHookFilter.toolCallKey(stdinJSON: payload))
+            callerWorktree: worktreePath, runtime: runtime, event: .permissionRequest,
+            sessionID: sessionID, paneSessionName: paneSessionName,
+            subagentID: subagentID, subagentToolCall: AgentStopHookFilter.toolCallKey(stdinJSON: payload),
+            subagentAttentionReason: attentionReason)
     }
 
     /// A second Claude `PermissionRequest` hook that offers the tool call to

@@ -31,15 +31,28 @@ struct SubagentHookCLITests {
         #expect(try message(.permissionRequest, reason: .permission, tracked: []) == nil)
     }
 
-    /// A host that predates subagent prompts would answer the parent's PostToolUse with
-    /// queued team messages and mark them read, and this hook never delivers them.
-    @Test func finishedToolNeverAsksAnOlderHostForTeamMessages() throws {
+    /// A host that predates subagent prompts takes these hooks for the parent's. There, any tool
+    /// event clears the parent's own question and marks it busy, and PostToolUse also marks
+    /// queued team messages read. The app can be older than the CLI until it restarts.
+    @MainActor
+    @Test func olderHostIgnoresSubagentHooks() throws {
+        for sent in [try message(.permissionRequest, reason: .permission), try message(.postToolUse),
+                     try message(.postToolUseFailure), try message(.stop)] {
+            let sent = try #require(sent)
+            #expect(ControlRequestCore.isAttentionOnlyTeamHook(runtime: .claude, event: sent.event))
+            #expect(AgentHookAttentionTransition.action(event: sent.event, reason: sent.attentionReason) == AgentHookAttentionAction.none)
+            let liveness = ClaudeSessionRegistry()
+            liveness.recordHook(runtime: .claude, event: sent.event, sessionID: "session", paneSessionName: "pane",
+                                attentionReason: sent.attentionReason)
+            #expect(liveness.livenessBySession.isEmpty)
+        }
+    }
+
+    @Test func finishedToolCarriesItsPromptsKey() throws {
         let prompt = try #require(try message(.permissionRequest, reason: .permission))
         let finished = try #require(try message(.postToolUse))
-        #expect(prompt.event == .permissionRequest)
-        #expect(ControlRequestCore.isAttentionOnlyTeamHook(runtime: .claude, event: prompt.event))
-        #expect(ControlRequestCore.isAttentionOnlyTeamHook(runtime: .claude, event: finished.event))
-        #expect(AgentHookAttentionTransition.action(event: finished.event, reason: finished.attentionReason) == .clear)
+        #expect(prompt.subagentAttentionReason == .permission)
+        #expect(finished.subagentAttentionReason == nil)
         #expect(prompt.subagentToolCall != nil)
         #expect(finished.subagentToolCall == prompt.subagentToolCall)
     }
@@ -47,7 +60,7 @@ struct SubagentHookCLITests {
     /// Never forwarded as a Stop, which would end the parent's turn.
     @Test func finishedSubagentClearsAllItsPrompts() throws {
         let sent = try #require(try message(.stop, payload: ["hook_event_name": "SubagentStop", "agent_id": "sub-a"]))
-        #expect(sent.event == .postToolUseFailure)
+        #expect(sent.subagentAttentionReason == nil)
         #expect(sent.subagentID == "sub-a")
         #expect(sent.subagentToolCall == nil)
         #expect(try message(.stop, payload: ["hook_event_name": "SubagentStop"]) == nil)

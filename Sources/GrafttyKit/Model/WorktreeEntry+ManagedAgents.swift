@@ -60,7 +60,8 @@ public extension WorktreeEntry {
            stop.providerSessionKey.map(keys.contains) ?? (stop.paneSlotID == agent.paneSlotID?.id.uuidString) {
             unseenAgentStop = nil
         }
-        if attention?.source == .agentStop, let owner = attention?.providerSessionKey, keys.contains(owner) {
+        if attention?.source == .agentStop, let owner = attention?.providerSessionKey,
+           keys.contains(where: { AgentHookAttentionIdentity.isOwned(owner, bySession: $0) }) {
             attention = nil
         }
     }

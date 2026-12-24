@@ -11,13 +11,14 @@ struct SubagentAttentionTests {
     private func hook(_ event: TeamHookEvent, reason: AgentHookAttentionReason? = nil, subagent: String? = nil,
                       call: String? = nil, subagentsRunning: Bool = false, session: String = "session",
                       stopHookActive: Bool = true, contextRequired: Bool? = nil, agentsInFlight: Bool? = nil,
-                      runtime: TeamHookRuntime = .claude,
+                      runtime: TeamHookRuntime = .claude, worktree: String = "/repo",
                       on platform: ControlRequestCoreTests.RecordingPlatform) async {
         _ = await ControlRequestCore.handleRequest(.teamHook(
-            callerWorktree: "/repo", callerAgentID: "claude-parent", runtime: runtime, event: event,
-            sessionID: session, paneSessionName: platform.paneSession, attentionReason: reason,
+            callerWorktree: worktree, callerAgentID: "claude-parent", runtime: runtime, event: event,
+            sessionID: session, paneSessionName: platform.paneSession, attentionReason: subagent == nil ? reason : nil,
             stopHookActive: stopHookActive, subagentsRunning: subagentsRunning, contextRequired: contextRequired,
-            subagentID: subagent, subagentToolCall: call, agentsInFlight: agentsInFlight), platform: platform)
+            subagentID: subagent, subagentToolCall: call, subagentAttentionReason: subagent == nil ? nil : reason,
+            agentsInFlight: agentsInFlight), platform: platform)
     }
 
     private func listed(_ platform: ControlRequestCoreTests.RecordingPlatform) async throws -> [AttentionListItem] {
@@ -120,6 +121,40 @@ struct SubagentAttentionTests {
         #expect(try await listed(platform).isEmpty)
     }
 
+    /// `cd` and EnterWorktree move the parent's hooks to another worktree. Its subagents'
+    /// prompts stay in the worktree where the session started, which owns the pane.
+    @Test(arguments: [TeamHookEvent.stop, .sessionStart])
+    func parentInAnotherWorktreeClearsThePrompt(event: TeamHookEvent) async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        platform.state.repos[0].worktrees.append(WorktreeEntry(path: "/repo/entered", branch: "entered", state: .running))
+        await hook(.permissionRequest, reason: .permission, subagent: "sub-a", call: "one", on: platform)
+        #expect(platform.state.repos[0].worktrees[0].paneAttention.count == 1)
+        await hook(event, session: event == .stop ? "session" : "new", worktree: "/repo/entered", on: platform)
+        #expect(platform.state.repos[0].worktrees[0].paneAttention.isEmpty)
+    }
+
+    /// No later hook from a terminated session can clear a prompt that no pane owns.
+    @Test func terminatedAgentTakesItsSubagentsWorktreePromptAlong() throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
+        var agent = ManagedAgent(name: "Claude", provider: .claude, parent: nil)
+        agent.paneSlotID = slot
+        agent.paneSessionID = platform.state.repos[0].worktrees[0].paneSessions[slot]
+        let session = UUID().uuidString.lowercased()
+        agent.providerSessionID = session
+        _ = agent.observeWaiting(false)
+        platform.state.repos[0].worktrees[0].agents = [agent]
+        for (owner, isCleared) in [("other", false), (session, true)] {
+            platform.state.repos[0].worktrees[0].attention = nil
+            _ = platform.state.recordAgentAttention(callerPath: "/repo", callerAgentID: nil, runtime: .claude,
+                reason: .permission, sessionID: owner, paneSessionName: nil, subagentID: "sub-a", toolCall: "one")
+            var worktree = platform.state.repos[0].worktrees[0]
+            #expect(worktree.attention != nil)
+            try worktree.recordTermination(agent)
+            #expect((worktree.attention == nil) == isCleared)
+        }
+    }
+
     @Test func stopThatRequestsARecapStillSavesTheClearedPrompt() async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
         await hook(.permissionRequest, reason: .permission, subagent: "sub-a", call: "one", on: platform)
@@ -152,6 +187,10 @@ struct SubagentAttentionTests {
         for event: TeamHookEvent in [.sessionStart, .userPromptSubmit, .preToolUse] {
             #expect(forwarded(event, payload: payload) == nil)
         }
+        // A teammate's plan goes to the lead agent, so its ExitPlanMode call asks the user nothing.
+        // Claude runs PermissionRequest as well when a plan or a question does reach the user.
+        #expect(forwarded(.preToolUse, .planReview, payload: payload) == nil)
+        #expect(forwarded(.permissionRequest, .planReview, payload: payload) == "sub-a")
         #expect(forwarded(.permissionRequest, .permission, payload: ["session_id": "session"]) == nil)
         #expect(forwarded(.postToolUse, runtime: .codex, payload: payload) == nil)
     }
@@ -159,7 +198,7 @@ struct SubagentAttentionTests {
     @Test func subagentIDSurvivesTheWire() throws {
         let request = TeamHookRequest(callerWorktree: "/repo", runtime: .claude, event: .permissionRequest,
                                       sessionID: "session", paneSessionName: nil, subagentID: "sub-a",
-                                      subagentToolCall: "call", agentsInFlight: true)
+                                      subagentToolCall: "call", subagentAttentionReason: .question, agentsInFlight: true)
         let data = try JSONEncoder().encode(request)
         #expect(try JSONDecoder().decode(TeamHookRequest.self, from: data) == request)
     }

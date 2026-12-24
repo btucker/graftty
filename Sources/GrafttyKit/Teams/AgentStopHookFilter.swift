@@ -29,26 +29,36 @@ public enum AgentStopHookFilter {
         guard runtime == .claude, let subagentID = stdinJSON["agent_id"] as? String, !subagentID.isEmpty else { return nil }
         switch event {
         case .postToolUse, .postToolUseFailure, .stop: return subagentID
-        case .permissionRequest, .preToolUse: return reason == nil ? nil : subagentID
-        case .sessionStart, .userPromptSubmit: return nil
+        case .permissionRequest: return reason == nil ? nil : subagentID
+        // Claude asks through PermissionRequest too when a question or plan reaches the user.
+        // PreToolUse alone can be a teammate's plan, which the lead agent reviews instead.
+        case .preToolUse, .sessionStart, .userPromptSubmit: return nil
         }
     }
 
     /// Pairs a PermissionRequest with the PostToolUse of the same call. Claude
-    /// sends `tool_use_id` with PostToolUse but not with PermissionRequest; the
-    /// tool name and input are the same in both, including after the user
-    /// approves in the terminal. Answers are added to a question's input, so a
-    /// question matches by name.
+    /// sends `tool_use_id` with PostToolUse but not with PermissionRequest, so
+    /// the tool name and input identify the call. Approval can change the input:
+    /// answers are added to a question's, so a question matches by name, and the
+    /// user can edit a proposed diff, so an edit matches by file.
     /// https://code.claude.com/docs/en/hooks#permissionrequest-input
     public static func toolCallKey(stdinJSON: [String: Any]) -> String? {
         guard let toolName = stdinJSON["tool_name"] as? String else { return nil }
         let isQuestion = AgentHookAttentionClassifier.reason(
             runtime: .claude, event: .preToolUse, stdinJSON: stdinJSON) != nil
-        let input = isQuestion ? [:] : stdinJSON["tool_input"] as? [String: Any] ?? [:]
+        var input = isQuestion ? [:] : stdinJSON["tool_input"] as? [String: Any] ?? [:]
+        if let target = approvalStableInput[toolName], let value = input[target] { input = [target: value] }
         guard let call = try? JSONSerialization.data(
             withJSONObject: ["tool_name": toolName, "tool_input": input], options: .sortedKeys) else { return nil }
         return SHA256.hash(data: call).prefix(8).map { String(format: "%02x", $0) }.joined()
     }
+
+    /// What approval leaves alone. Claude runs calls that change files one at a
+    /// time, so two open prompts of one subagent do not share a key.
+    /// https://code.claude.com/docs/en/agent-sdk/agent-loop#parallel-tool-execution
+    private static let approvalStableInput = [
+        "Bash": "command", "Edit": "file_path", "Write": "file_path", "NotebookEdit": "notebook_path",
+    ]
 
     /// A top-level Claude Stop can end the main thread's turn while Agent-tool
     /// subagents keep working in the background. Claude lists in-flight work

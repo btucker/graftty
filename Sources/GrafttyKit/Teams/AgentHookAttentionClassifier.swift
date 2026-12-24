@@ -109,6 +109,11 @@ public enum AgentHookAttentionIdentity {
 
     static func isSubagentKey(_ key: String) -> Bool { key.contains(subagentMarker) }
 
+    /// Whether a prompt belongs to the session itself or to one of its subagents.
+    static func isOwned(_ key: String, bySession sessionKey: String) -> Bool {
+        key == sessionKey || key.hasPrefix(subagentPrefix(parent: sessionKey))
+    }
+
     private static let subagentMarker = ":subagent:"
 
     private static func normalized(_ value: String?) -> String? {

@@ -96,6 +96,9 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
     /// Identifies the tool call that raised or ended the prompt. Nil when the
     /// subagent itself ended.
     public var subagentToolCall: String?
+    /// Why that subagent asks the user. Nil when its hook clears a prompt instead.
+    /// Separate from `attentionReason`, which an older host would take for the parent's.
+    public var subagentAttentionReason: AgentHookAttentionReason?
     /// True on a Stop that leaves agents running that can own an open prompt.
     public var agentsInFlight: Bool?
 
@@ -104,7 +107,8 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
                 attentionReason: AgentHookAttentionReason? = nil, stopHookActive: Bool = false,
                 providerSleepActivity: ProviderSleepActivity? = nil, turnID: String? = nil, fallbackReport: AttentionFileRecapEvent? = nil,
                 subagentsRunning: Bool = false, contextRequired: Bool? = nil,
-                subagentID: String? = nil, subagentToolCall: String? = nil, agentsInFlight: Bool? = nil) {
+                subagentID: String? = nil, subagentToolCall: String? = nil,
+                subagentAttentionReason: AgentHookAttentionReason? = nil, agentsInFlight: Bool? = nil) {
         self.callerWorktree = callerWorktree
         self.callerAgentID = callerAgentID
         self.runtime = runtime
@@ -120,6 +124,7 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
         self.subagentsRunning = subagentsRunning
         self.subagentID = subagentID
         self.subagentToolCall = subagentToolCall
+        self.subagentAttentionReason = subagentAttentionReason
         self.agentsInFlight = agentsInFlight
     }
 
@@ -138,6 +143,7 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
         case subagentsRunningFlag = "subagents_running"
         case subagentID = "subagent_id"
         case subagentToolCall = "subagent_tool_call"
+        case subagentAttentionReason = "subagent_attention_reason"
         case agentsInFlight = "agents_in_flight"
     }
 
@@ -162,6 +168,8 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
             contextRequired: try container.decodeIfPresent(Bool.self, forKey: .contextRequired),
             subagentID: try container.decodeIfPresent(String.self, forKey: .subagentID),
             subagentToolCall: try container.decodeIfPresent(String.self, forKey: .subagentToolCall),
+            subagentAttentionReason: try container.decodeIfPresent(String.self, forKey: .subagentAttentionReason)
+                .flatMap(AgentHookAttentionReason.init(rawValue:)),
             agentsInFlight: try container.decodeIfPresent(Bool.self, forKey: .agentsInFlight)
         )
     }
