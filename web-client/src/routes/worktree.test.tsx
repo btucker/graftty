@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { row } from '../testRows';
 
 const path = 'graftty-cloud://cloud-1/a';
@@ -13,7 +13,7 @@ vi.mock('../hooks/useWorktreePanes', () => ({ useWorktreePanes: () => ({ kind: '
 
 import { WorktreeDetailPage } from './worktree.$path';
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it('opens a cloud agent as a conversation on a phone', () => {
   render(<WorktreeDetailPage />);
@@ -21,4 +21,14 @@ it('opens a cloud agent as a conversation on a phone', () => {
   expect(screen.getByRole('link', { name: '‹' })).toBeTruthy();
   // The stylesheet gives fields and buttons their phone form only inside a phone page.
   expect(screen.getByTestId('chat').closest('.compact-session')).toBeTruthy();
+});
+
+it('keeps a cloud agent’s composer above the software keyboard', () => {
+  const visible = Object.assign(new EventTarget(), { width: 390, height: 640 });
+  vi.stubGlobal('visualViewport', visible);
+  render(<WorktreeDetailPage />);
+  const page = screen.getByTestId('chat').closest<HTMLElement>('.compact-session')!;
+  visible.height = 300;
+  act(() => { visible.dispatchEvent(new Event('resize')); });
+  expect(page.style.height).toBe('300px');
 });

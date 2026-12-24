@@ -2568,6 +2568,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-10.11** When a person closes a pane in the web client while something runs in it, the application shall ask before stopping it.
 
+**WEB-10.12** When a chat message holds text that the person did not write, the web client shall leave out Graftty's own instructions and Why requests, and shall fold another agent's note under that agent's name.
+
+**WEB-10.13** While the software keyboard covers part of a phone's screen, the web client shall keep an agent's page, with its terminal or its Chat composer, inside the part that remains visible.
+
 ### WEB-12.x
 
 **WEB-12.1** When a browser opens a terminal that belongs to another Mac, the application shall carry its output, input and window size over the web connection in order, holding input until the other Mac has opened the terminal.

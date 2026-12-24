@@ -48,4 +48,23 @@ struct WebClientWireFixtureTests {
             .split(target: "s", direction: .down), .close(target: "s", confirmIfRunning: true), .close(target: "s"),
         ])
     }
+
+    /// Web Chat separates a person's words from Graftty's own text as native Chat does.
+    /// A reworded instruction fails here until the fixture and `chat/prompt.ts` follow.
+    @Test func userPromptsReadAsInNativeChat() throws {
+        struct Prompt: Decodable {
+            struct Part: Decodable { var from: String?; var text: String }
+            var text: String
+            var parts: [Part]
+        }
+        let prompts = try JSONDecoder().decode([Prompt].self, from: WireFixture.data("chat-user-prompts"))
+        for prompt in prompts {
+            let parts = WorktreePromptContent.parts(in: ManagedAgentPrompt.userText(prompt.text))
+            #expect(parts.map(\.text) == prompt.parts.map(\.text))
+            #expect(parts.map { $0.source == .user } == prompt.parts.map { $0.from == nil })
+        }
+        let id = try #require(UUID(uuidString: "11111111-2222-3333-4444-555555555555"))
+        let current = ManagedAgentPrompt.allCases.map { $0.footer(id: "claude-1", assignmentID: id.uuidString) } + [AgentChatWhy.invocation(id)]
+        for text in current { #expect(prompts.contains { $0.text.contains(text) }, "\(text)") }
+    }
 }

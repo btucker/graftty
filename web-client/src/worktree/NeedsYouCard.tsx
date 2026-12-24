@@ -71,7 +71,7 @@ export function NeedsYouCard({ worktree, onOpen }: { worktree: WorktreePanes; on
               : null}
             <button type="button" disabled={busy} onClick={() => void run({
               type: 'acknowledge_occurrence', worktreeID, occurrence: question.occurrence,
-              ...(question.canAnswer || !session ? {} : { paneID: session }),
+              ...(question.scope ? { paneID: question.scope } : {}),
             })}>Dismiss</button>
           </div>
         </>
