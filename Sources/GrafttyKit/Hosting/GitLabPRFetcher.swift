@@ -88,7 +88,7 @@ public struct GitLabPRFetcher: PRFetcher {
             let detail = detailByIID[mr.iid]
             let checks: PRInfo.Checks = state.isTerminal
                 ? .none
-                : detail?.head_pipeline.map { Self.mapStatus($0.status) } ?? .none
+                : detail?.headChecks ?? .none
             let mergeable = state.isTerminal
                 ? PRInfo.Mergeable.unknown
                 : Self.mapMergeable(detail)
@@ -127,11 +127,27 @@ public struct GitLabPRFetcher: PRFetcher {
         let head_pipeline: RawPipeline?
         let has_conflicts: Bool?
         let merge_status: String?
+
+        /// GitLab keeps returning the previous commit's pipeline until it
+        /// creates one for a new push. Merged-results and merge-train pipelines
+        /// run on a temporary merge commit, so their SHA can't identify the head.
+        var headChecks: PRInfo.Checks {
+            guard let pipeline = head_pipeline else { return .none }
+            if let sha, let pipelineSHA = pipeline.sha, pipelineSHA != sha, !pipeline.runsOnMergeCommit { return .none }
+            return GitLabPRFetcher.mapStatus(pipeline.status)
+        }
     }
 
     private struct RawPipeline: Decodable {
         let id: Int
         let status: String
+        let sha: String?
+        let ref: String?
+
+        var runsOnMergeCommit: Bool {
+            guard let ref, ref.hasPrefix("refs/merge-requests/") else { return false }
+            return ref.hasSuffix("/merge") || ref.hasSuffix("/train")
+        }
     }
 
     private func listMRs(origin: HostingOrigin) async throws -> [RawMR] {

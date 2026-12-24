@@ -276,6 +276,32 @@ struct GitLabPRFetcherTests {
         #expect(!fake.invocations.contains { $0.args == detailArgs(900) })
     }
 
+    @Test("""
+    @spec PR-8.34: When GitLab still reports an earlier commit's pipeline as an open merge request's head pipeline, the application shall report no checks for the merge request. The application shall keep the status of merged-results and merge-train pipelines, whose commit never matches the merge request's head.
+    """, arguments: [
+        ("old", "feature", PRInfo.Checks.none),
+        ("new", "feature", .success),
+        ("old", "refs/merge-requests/11/head", .none),
+        ("merged", "refs/merge-requests/11/merge", .success),
+        ("merged", "refs/merge-requests/11/train", .success),
+    ])
+    func pipelineForAnEarlierCommitIsNotTheHeadsStatus(sha: String, ref: String, expected: PRInfo.Checks) async throws {
+        let fake = FakeCLIExecutor()
+        let list = """
+        [{"iid":11,"title":"A","web_url":"https://gitlab.com/foo/bar/-/merge_requests/11","state":"opened","source_branch":"feature","sha":"new","source_project_id":1,"target_project_id":1}]
+        """
+        let detail = """
+        {"sha":"new","head_pipeline":{"id":1,"status":"success","sha":"\(sha)","ref":"\(ref)"}}
+        """
+        fake.stub(command: "glab", args: listAllArgs, output: CLIOutput(stdout: list, stderr: "", exitCode: 0))
+        fake.stub(command: "glab", args: detailArgs(11), output: CLIOutput(stdout: detail, stderr: "", exitCode: 0))
+
+        let snapshot = try await GitLabPRFetcher(executor: fake).fetch(origin: origin, branchesOfInterest: ["feature"])
+
+        #expect(snapshot.prsByBranch["feature"]?.headSHA == "new")
+        #expect(snapshot.prsByBranch["feature"]?.checks == expected)
+    }
+
     @Test func detailRequestSelectsHostAndEncodesNestedProjectPath() async throws {
         let fake = FakeCLIExecutor()
         let selfHosted = HostingOrigin(
