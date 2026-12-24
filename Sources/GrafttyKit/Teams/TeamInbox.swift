@@ -349,22 +349,25 @@ public final class TeamInbox {
         }
     }
 
+    static let returnedKind = "message_returned"
+
     /// Takes an unread message out of its queue and tells its sender. Both
     /// happen under the queue's lock, so a recipient that resumes now either
     /// reads the message or has it returned. The return is logged first, under
     /// the original's ID, so an interruption can neither lose nor repeat it.
+    /// `body` runs under the lock and returns nil to leave the message queued.
     func returnToSender(
         _ original: TeamInboxMessage,
         teamID: String,
         senderTeamID: String,
         senderTeamName: String,
         to sender: TeamInboxEndpoint,
-        body: String
+        body: () -> String?
     ) throws {
-        let kind = "message_returned"
+        let kind = Self.returnedKind
         var failure: Error?
         _ = try claimPendingMessages(teamID: teamID, worktree: original.to.worktree) { available in
-            guard let row = available.first(where: { $0.id == original.id }) else { return [] }
+            guard let row = available.first(where: { $0.id == original.id }), let body = body() else { return [] }
             do {
                 if try !messages(teamID: senderTeamID).contains(where: { $0.kind == kind && $0.batchID == row.id }) {
                     try append(TeamInboxMessage(

@@ -173,7 +173,7 @@ public extension HeadlessHostRuntime {
                     liveSessions: names,
                     presenceRecords: records
                 )
-                await unreadMessageReturner.poll(platform: self.controlPlatform)
+                unreadMessageReturner.pollInBackground(platform: self.controlPlatform)
                 let targets = Dictionary(grouping: topLevel, by: \.worktree).compactMap { path, records -> HostTeamDeliveryTarget? in
                     guard let team = records.first?.teamID else { return nil }
                     return HostTeamDeliveryTarget(team: team, worktree: path)

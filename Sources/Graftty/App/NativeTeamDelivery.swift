@@ -171,7 +171,7 @@ final class NativeTeamDelivery {
             refreshDeliveryLiveness(records: records)
             await antigravityAttention.reconcile(records: records)
             await retryDelivery(records: records)
-            await unreadMessageReturner.poll(platform: lifecycleRouter)
+            unreadMessageReturner.pollInBackground(platform: lifecycleRouter)
         }
 
         // Subscribe Codex app-server and Claude peer delivery to inbox

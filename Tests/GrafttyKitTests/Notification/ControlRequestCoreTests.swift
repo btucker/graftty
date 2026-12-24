@@ -13,6 +13,8 @@ struct ControlRequestCoreTests {
         var sends: [(caller: String, agent: String?, recipient: String, text: String, priority: TeamInboxPriority)] = []
         var rosterRequests = 0
         var remoteAgents: [TeamListAgent] = []
+        var response: ResponseMessage = .ok
+        var beforeRoster: (() throws -> Void)?
         var remoteMember: TeamListMember {
             TeamListMember(name: "Studio/remote/main", branch: "main", worktreePath: "graftty-mac://studio/remote",
                 isMainWorktree: true, isRunning: true, agents: remoteAgents)
@@ -20,13 +22,14 @@ struct ControlRequestCoreTests {
 
         func members() async -> [TeamListMember] {
             rosterRequests += 1
+            try? beforeRoster?()
             return [remoteMember]
         }
 
         func send(callerWorktree: String, callerAgentID: String?, recipient: String,
                   text: String, priority: TeamInboxPriority) async -> ResponseMessage {
             sends.append((callerWorktree, callerAgentID, recipient, text, priority))
-            return .ok
+            return response
         }
     }
 

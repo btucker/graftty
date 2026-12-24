@@ -215,6 +215,11 @@ public struct TeamPresenceStorage: Sendable {
         return allRecords
     }
 
+    /// One team's records, or an error if any of them cannot be read.
+    func listStrictly(teamID: String) throws -> [TeamPresenceRecord] {
+        try records(in: presenceDirectory(teamID: teamID).path, strict: true, decoder: Self.recordDecoder())
+    }
+
     /// Reads only the team directory needed by endpoint-binding hooks instead
     /// of walking every repository registered with Graftty.
     public func list(

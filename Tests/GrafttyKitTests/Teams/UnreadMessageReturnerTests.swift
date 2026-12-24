@@ -9,7 +9,8 @@ import Testing
 @Suite("Unread messages whose session ended")
 struct UnreadMessageReturnerTests {
     private let bob = "/repo/.worktrees/bob"
-    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+    /// Whole seconds, as the log stores them. Returns are dated by the real clock.
+    private let start = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
     private let returner = UnreadMessageReturner()
     private let platform: ControlRequestCoreTests.RecordingPlatform
     private let inbox: TeamInbox
@@ -211,5 +212,84 @@ struct UnreadMessageReturnerTests {
             #expect(sent.agent == nil)
             #expect(sent.text.hasSuffix("Rename the flag."))
         }
+    }
+
+    /// A sender on a paired Mac that is reachable now.
+    private func pairedSender() -> (routing: ControlRequestCoreTests.RecordingRouting, endpoint: TeamInboxEndpoint) {
+        let routing = ControlRequestCoreTests.RecordingRouting()
+        platform.routing = routing
+        let worktree = routing.remoteMember.worktreePath
+        routing.remoteAgents = [.init(id: id("far"), address: worktree + "#" + id("far"), runtime: .claude,
+                                      displayName: "Far", isReachable: true, paneSessionName: nil)]
+        return (routing, .init(member: "studio/remote", worktree: worktree, runtime: "claude", agentID: id("far")))
+    }
+
+    @Test("A return that a paired Mac did not accept is tried again, but never after it was accepted.")
+    func retriesAPairedMac() async throws {
+        let (routing, sender) = pairedSender()
+        try send(to: id("gone"), from: sender)
+        routing.response = .error("Remote Mac is disconnected")
+        await pollPastWait()
+        #expect(routing.sends.count == 1)
+
+        routing.response = .ok
+        await returner.poll(platform: platform, now: start.addingTimeInterval(3_600))
+        #expect(routing.sends.count == 2)
+        #expect(try pending(bob).isEmpty)
+
+        // A restarted app remembers what it returned.
+        let restarted = UnreadMessageReturner()
+        await restarted.poll(platform: platform, now: start.addingTimeInterval(7_200))
+        await restarted.poll(platform: platform, now: start.addingTimeInterval(10_800))
+        #expect(routing.sends.count == 2)
+    }
+
+    @Test("A session that resumes while Graftty looks for the sender keeps its message.")
+    func resumingDuringAReturnKeepsTheMessage() async throws {
+        let (routing, sender) = pairedSender()
+        try send(to: id("one"), from: sender)
+        routing.beforeRoster = { try register("one", in: bob) }
+        await pollPastWait()
+        #expect(routing.rosterRequests == 1)
+        #expect(routing.sends.isEmpty)
+        #expect(try pending(bob).count == 1)
+    }
+
+    @Test("A return to a paired Mac comes from the main checkout once the recipient's worktree is removed.")
+    func returnsFromARemovedWorktree() async throws {
+        let (routing, sender) = pairedSender()
+        try send(to: id("gone"), from: sender)
+        platform.state.repos[0].worktrees.removeLast()
+        await pollPastWait()
+        #expect(routing.sends.map(\.caller) == ["/repo"])
+        #expect(routing.sends.first?.text.contains("Its worktree was removed.") == true)
+    }
+
+    @Test("A resumed agent that moved on to a new conversation does not hold messages for the old one.")
+    func replacedConversationIsGone() async throws {
+        var agent = ManagedAgent(name: "Bob", provider: .claude, parent: nil, launchOrigin: .resumedSession)
+        agent.isPrimary = true
+        agent.resumingSessionID = "one"
+        agent.providerSessionID = "two"
+        agent.nativeAgentID = id("two")
+        agent.processObservation = .reachable
+        platform.state.repos[0].worktrees[1].agents = [agent]
+        try register("two", in: bob)
+        try send(to: id("one"))
+        await pollPastWait()
+        #expect(try pending(bob).isEmpty)
+        #expect(try pending("/repo").count == 1)
+    }
+
+    @Test("An unreadable presence record holds back only its own repository.")
+    func unreadableRecordStaysInItsRepository() async throws {
+        try send(to: id("gone"))
+        let other = platform.teamPresence.rootDirectory.appendingPathComponent(TeamInbox.fileComponent("/other"))
+            .appendingPathComponent("presence")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: other.appendingPathComponent("future.json"))
+        platform.state.repos.append(RepoEntry(path: "/other", displayName: "other", worktrees: []))
+        await pollPastWait()
+        #expect(try pending("/repo").count == 1)
     }
 }
