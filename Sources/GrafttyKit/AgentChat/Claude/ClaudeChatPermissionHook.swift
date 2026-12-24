@@ -2,8 +2,8 @@ import Foundation
 import GrafttyProtocol
 
 /// The `graftty team hook claude chat-permission` loop. It registers the tool
-/// call with the host, then polls until Chat decides, the terminal answers,
-/// or time runs out. Every outcome but a decision prints nothing, which
+/// call with the host, again if the host restarts, then polls until Chat
+/// decides, the terminal answers, or time runs out. Every outcome but a decision prints nothing, which
 /// leaves the terminal's dialog in charge.
 ///
 /// Claude does not cancel the hook when its dialog is answered in the
@@ -15,6 +15,8 @@ public struct ClaudeChatPermissionHook {
     static let pollInterval: TimeInterval = 0.5
     /// Under the 600 s timeout in the plugin's hooks.json.
     static let timeout: TimeInterval = 590
+    /// How long to look for the host when Claude shows no dialog.
+    static let unreachableLimit: TimeInterval = 5
     static let inputValueLimit = 4_096
 
     private let send: (NotificationMessage) throws -> ResponseMessage
@@ -111,19 +113,38 @@ public struct ClaudeChatPermissionHook {
     }
 
     public func run(_ request: ChatPermissionRequest, toolInput: [String: Any]? = nil) -> String? {
-        guard (try? send(.chatPermissionRegister(request))) == .chatPermission(.pending) else { return nil }
         let parent = parentPID()
-        let deadline = now().addingTimeInterval(Self.timeout)
+        let started = now()
+        let deadline = started.addingTimeInterval(Self.timeout)
+        var registered = false
         var dialogShown = false
         while true {
+            // The host keeps requests in memory only. When Graftty restarts,
+            // register again: the dialog can stay open for minutes (AGENT-6.352).
+            if !registered {
+                switch try? send(.chatPermissionRegister(request)) {
+                case nil: break
+                case .chatPermission(.pending), .chatPermission(.answers), .chatPermission(.allow), .chatPermission(.deny):
+                    registered = true
+                default: return nil
+                }
+            }
             sleep(Self.pollInterval)
             guard now() < deadline, parentPID() == parent else { break }
             let status = sessionStatus(request.sessionID)
             if status == .idle || (dialogShown && status == .busy) { break }
             if status == .waiting { dialogShown = true }
+            guard registered else {
+                // With no dialog to answer, Claude may be waiting for this hook to end.
+                if !dialogShown, now() >= started.addingTimeInterval(Self.unreachableLimit) { return nil }
+                continue
+            }
             guard case .chatPermission(let state)? = try? send(
                 .chatPermissionPoll(requestID: request.requestID, secret: request.secret)
-            ) else { break }
+            ), state != .gone else {
+                registered = false
+                continue
+            }
             if state == .pending { continue }
             // Only a complete answer can release a question, including when
             // an older host mistakes its registration for a plain permission.
