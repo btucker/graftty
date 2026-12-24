@@ -146,9 +146,8 @@ struct TeamHookRendererTests {
         #expect(skill.contains("`member` attribute"))
         #expect(skill.contains("Graftty never picks a new recipient"))
         #expect(!skill.contains("except after a restart"))
-        // Codex addresses are launch-scoped: CodexHookSessionBinder keeps the
-        // agent ID when the process moves to another thread.
-        #expect(skill.contains("A Codex address names one Codex process"))
+        #expect(skill.contains("names one session, for every provider"))
+        #expect(skill.contains("gets its lasting address when its first turn starts"))
         #expect(skill.contains("which can be you"))
     }
 

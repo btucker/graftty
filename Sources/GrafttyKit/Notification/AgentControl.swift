@@ -145,10 +145,25 @@ public enum AgentControl {
             return agent.providerSessionID == nil
                 || (agent.observedProviderSessionID == nil && agent.resumingSessionID?.lowercased() == providerSessionID.lowercased())
         }
-        guard needsObservation() else { return }
+        // The CLI moves a pane's presence to a new session even while the app
+        // is closed, so the app can miss the SessionStart that did it. A nested
+        // agent also reports another session, but registers beside the first.
+        func missedSessionStart(in records: [TeamPresenceRecord]? = nil) -> Bool {
+            guard let providerSessionID, let worktree = platform.state.worktree(forPath: path),
+                  let slot = worktree.paneSlot(forSessionName: session),
+                  let agent = worktree.agents.first(where: { $0.paneSlotID == slot && $0.status != .closed }),
+                  agent.provider == provider, let recorded = agent.nativeAgentID, recorded != agentID else { return false }
+            guard let records else { return true }
+            let registered = records.filter { $0.worktree == path && $0.paneSessionName == session && $0.isSubagent != true }
+            return !registered.contains { TeamAgentDirectory.identity(for: $0).rawValue == recorded }
+                && registered.contains {
+                    TeamAgentDirectory.identity(for: $0).rawValue == agentID && $0.runtimeSessionID == providerSessionID
+                }
+        }
+        guard needsObservation() || missedSessionStart() else { return }
         let presence = platform.teamPresence
         let records = try await OffMainIO.run { try presence.listAll() }
-        guard needsObservation(), !records.contains(where: {
+        guard needsObservation() || missedSessionStart(in: records), !records.contains(where: {
             $0.isSubagent == true && TeamAgentDirectory.identity(for: $0).rawValue == agentID
         }) else { return }
         _ = try await sessionContext(path: path, agentID: agentID, paneSessionName: session,

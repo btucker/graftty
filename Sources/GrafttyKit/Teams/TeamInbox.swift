@@ -64,7 +64,7 @@ public struct TeamInboxMessage: Codable, Sendable, Equatable {
     public let team: String
     public let repoPath: String
     public let from: TeamInboxEndpoint
-    public let to: TeamInboxEndpoint
+    public internal(set) var to: TeamInboxEndpoint
     public let priority: TeamInboxPriority
     public let kind: String
     public let body: String

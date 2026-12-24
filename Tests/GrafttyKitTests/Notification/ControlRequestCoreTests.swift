@@ -477,6 +477,31 @@ struct ControlRequestCoreTests {
         #expect(platform.platformRequests.count == 3)
     }
 
+    @Test("A Codex agent can reply to a message that was sent to its launch ID", arguments: [false, true])
+    func replyToLaunchAddressedMessage(ownsLaunch: Bool) async throws {
+        let platform = try RecordingPlatform()
+        let agentID = TeamAgentIdentity(runtime: .codex, nativeSessionID: "thread-one").rawValue
+        try platform.teamPresence.write(.init(
+            teamID: "/repo", worktree: "/repo", runtime: .codex, paneSessionName: "pane", pid: 101,
+            registeredAt: Date(timeIntervalSince1970: 10), runtimeSessionID: "thread-one",
+            agentID: agentID, launchAgentID: ownsLaunch ? "codex-aaaaaaaaaaaa" : "codex-bbbbbbbbbbbb"
+        ))
+        let message = try platform.teamInbox.appendMessage(
+            teamID: "/repo", teamName: "repo", repoPath: "/repo",
+            from: .init(member: "main", worktree: "/repo", runtime: nil),
+            to: .init(member: "main", worktree: "/repo", runtime: "codex", agentID: "codex-aaaaaaaaaaaa"),
+            priority: .normal, body: "start here"
+        )
+
+        let response = await ControlRequestCore.handleRequest(
+            .teamReply(callerWorktree: "/repo", callerAgentID: agentID, messageID: message.id,
+                       text: "done", priority: .normal),
+            platform: platform
+        )
+
+        #expect(response == (ownsLaunch ? .ok : .error(TeamReplyError.wrongRecipient.description)))
+    }
+
     @Test("graftty-mac sends forward through remote routing after caller checks")
     func remoteForwarding() async throws {
         let platform = try RecordingPlatform()

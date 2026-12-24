@@ -435,9 +435,11 @@ public enum ControlRequestCore {
     public static func teamReply(_ reply: TeamReplyRequest, platform: any ControlTeamPlatform) async -> ResponseMessage {
         let inbox = platform.teamInbox
         let repos = platform.state.repos
+        let presence = platform.teamPresence
+        let readPresence = presenceRecordsReader
         do {
             let send = try await OffMainIO.run {
-                try TeamReplyResolver(inbox: inbox).resolve(
+                try TeamReplyResolver(inbox: inbox, agentRecords: { (try? readPresence(presence)) ?? [] }).resolve(
                     callerWorktree: reply.callerWorktree, callerAgentID: reply.callerAgentID,
                     messageID: reply.messageID, fallback: reply.fallback, text: reply.text,
                     priority: reply.priority, repos: repos
