@@ -6006,6 +6006,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-1.35** When a Markdown file is selected, the application shall offer to open its themed HTML rendering in the default browser without exposing the source file.
 
+**PREVIEW-1.36** While a worktree question is waiting, its Mac preview window shall show the question, choices, reply field and Send beside the document, or below it when the window is narrower than 640 points, and keep them in place while the user changes files.
+
+**PREVIEW-1.37** If a file named by a question cannot be previewed, then the Mac preview window shall name that file and keep the question answerable.
+
 ### PREVIEW-2.x
 
 **PREVIEW-2.1** When file preview offers arrive on mobile, the application shall select the latest preview for its owning pane and device, recognize legacy image intent, and exclude both from Browser resources.

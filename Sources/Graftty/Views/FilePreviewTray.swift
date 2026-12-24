@@ -13,9 +13,12 @@ struct FilePreviewTray: NSViewRepresentable {
     var onPopOut: (() -> Void)? = nil
     var theme: GhosttyTheme = .fallback
     var navigation: FilePreviewNavigation? = nil
+    var documentInsets = NativeFilePreviewTray.DocumentInsets()
     func makeNSView(context: Context) -> NativeFilePreviewTray {
-        NativeFilePreviewTray(preview: preview, onDismiss: onDismiss, onInteraction: onInteraction,
-                              isWindowed: isWindowed, onPopOut: onPopOut, theme: theme, navigation: navigation)
+        let view = NativeFilePreviewTray(preview: preview, onDismiss: onDismiss, onInteraction: onInteraction,
+                                         isWindowed: isWindowed, onPopOut: onPopOut, theme: theme, navigation: navigation)
+        view.documentInsets = documentInsets
+        return view
     }
     static func dismantleNSView(_ view: NativeFilePreviewTray, coordinator: ()) {
         view.tearDown()
@@ -24,6 +27,7 @@ struct FilePreviewTray: NSViewRepresentable {
         view.onDismiss = onDismiss
         view.onInteraction = onInteraction
         view.onPopOut = onPopOut
+        view.documentInsets = documentInsets
         view.configure(theme: theme, navigation: navigation, preview: preview)
     }
 }
@@ -31,6 +35,15 @@ struct FilePreviewTray: NSViewRepresentable {
 /// The tray owns collection navigation and placement for both document views.
 @MainActor
 final class NativeFilePreviewTray: NSView {
+    static let windowHeaderHeight: CGFloat = 40
+    /// Room beside or below the document for a question. The header keeps the full width.
+    struct DocumentInsets: Equatable {
+        var trailing: CGFloat = 0
+        var bottom: CGFloat = 0
+    }
+    var documentInsets = DocumentInsets() {
+        didSet { if documentInsets != oldValue { needsLayout = true } }
+    }
     let quickLook: QLPreviewView
     private var textPreview: SelectableFilePreview?
     let picker = NSPopUpButton()
@@ -455,7 +468,7 @@ final class NativeFilePreviewTray: NSView {
         let width = bounds.width
         let narrow = width < 300
         let twoRows = narrow && preview.files.count > 1
-        let headerHeight = min(twoRows ? 64.0 : (isWindowed ? 40.0 : 36.0), bounds.height)
+        let headerHeight = min(twoRows ? 64.0 : (isWindowed ? Self.windowHeaderHeight : 36.0), bounds.height)
         header.frame = NSRect(x: 0, y: bounds.height - headerHeight, width: width, height: headerHeight)
         let y = max(0, headerHeight - 30)
         var right = width - 6
@@ -503,10 +516,11 @@ final class NativeFilePreviewTray: NSView {
             label.frame.origin.y += 3
             label.frame.size.height = 18
         }
-        let bottomInset = isWindowed ? 0.0 : 10.0
-        quickLook.frame = NSRect(x: 0, y: bottomInset, width: width, height: max(0, bounds.height - headerHeight - bottomInset))
+        let bottomInset = (isWindowed ? 0.0 : 10.0) + documentInsets.bottom
+        let documentWidth = max(0, width - documentInsets.trailing)
+        quickLook.frame = NSRect(x: 0, y: bottomInset, width: documentWidth, height: max(0, bounds.height - headerHeight - bottomInset))
         textPreview?.frame = quickLook.frame
-        errorLabel.frame = NSRect(x: 8, y: 12, width: max(0, width - 40), height: 36)
+        errorLabel.frame = NSRect(x: 8, y: documentInsets.bottom + 12, width: max(0, documentWidth - 40), height: 36)
         bottom.frame = NSRect(x: 0, y: 0, width: max(0, width - 24), height: 10)
         grip.frame = NSRect(x: max(0, width - 24), y: 0, width: 24, height: 24)
     }

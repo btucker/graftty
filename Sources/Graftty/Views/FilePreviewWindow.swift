@@ -4,6 +4,30 @@ import GrafttyKit
 import GrafttyProtocol
 import GrafttyCommandUI
 
+/// A waiting question shown with its document. Its actions and drafts come from the
+/// Graftty window that opened it, so an answer still reaches the right host after the
+/// person selects another worktree there.
+@MainActor
+struct PreviewQuestion {
+    let context: SidebarWorktreeContext
+    let actions: WorktreeContextActions?
+    let store: WorktreeDecisionStore
+    /// Files the question names that its document lacks.
+    var missingFiles: [String] = []
+    /// Called when the person closes the window with the question still showing.
+    let onClose: () -> Void
+}
+
+enum PreviewQuestionLayout {
+    static let sideWidth: CGFloat = 300
+    static func isSideBySide(width: CGFloat) -> Bool { width >= 640 }
+
+    static func insets(in size: CGSize, contentHeight: CGFloat) -> NativeFilePreviewTray.DocumentInsets {
+        isSideBySide(width: size.width) ? .init(trailing: sideWidth)
+            : .init(bottom: min(contentHeight, size.height * 0.6))
+    }
+}
+
 /// Each worktree reuses a standard document window. Agent delivery never makes it key.
 @MainActor
 final class FilePreviewWindows: ObservableObject {
@@ -80,6 +104,12 @@ final class FilePreviewWindows: ObservableObject {
     }
     @Published private(set) var inlineTarget: InlineTarget?
 
+    /// Waiting questions by the worktree key of the window that shows each one.
+    @Published private var questions: [String: PreviewQuestion] = [:]
+    func question(for path: String) -> PreviewQuestion? { questions[path] }
+    /// Clearing a question keeps its document open.
+    func setQuestion(_ question: PreviewQuestion?, for path: String) { questions[path] = question }
+
     init(history: FilePreviewHistory, inline: ImagePreviewStore,
          windowAnimationBehavior: NSWindow.AnimationBehavior = .default) {
         self.history = history
@@ -146,6 +176,7 @@ final class FilePreviewWindows: ObservableObject {
             controller.onClose = { [weak self] in
                 self?.objectWillChange.send()
                 self?.controllers.removeValue(forKey: path)
+                self?.questions.removeValue(forKey: path)?.onClose()
             }
         }
         controller.model.catalogRequest = catalogRequests[entry.worktreePath]
@@ -336,9 +367,38 @@ private struct FilePreviewWindowContent: View {
             onSelectWorktree: { windows.raise(worktreePath: $0) }, onShowInTerminal: { model.showInline() })
     }
 
+    @State private var questionHeight: CGFloat = 0
+
+    /// The tray keeps one place in this tree, because rebuilding it reloads the document.
+    private var document: some View {
+        GeometryReader { proxy in
+            let question = windows.question(for: model.entry.worktreePath)
+            let insets = question == nil ? .init() : PreviewQuestionLayout.insets(in: proxy.size, contentHeight: questionHeight)
+            FilePreviewTray(preview: model.entry.preview, onDismiss: onClose, onInteraction: { _ in }, isWindowed: true,
+                            theme: windows.theme, navigation: navigation, documentInsets: insets)
+                .overlay(alignment: .bottomTrailing) {
+                    if let question { questionPanel(question, insets: insets, in: proxy.size) }
+                }
+        }
+    }
+
+    private func questionPanel(_ question: PreviewQuestion, insets: NativeFilePreviewTray.DocumentInsets, in size: CGSize) -> some View {
+        let beside = insets.trailing > 0
+        return WorktreeQuestionPanel(context: question.context, missingFiles: question.missingFiles) { questionHeight = $0 }
+            .id(question.context.questionOccurrence)
+            .environment(\.worktreeContextActions, question.actions)
+            .environment(question.store)
+            .frame(width: beside ? insets.trailing : size.width,
+                   height: beside ? max(0, size.height - NativeFilePreviewTray.windowHeaderHeight) : insets.bottom)
+            .foregroundStyle(windows.theme.foreground)
+            .background(windows.theme.core.contextBackground)
+            .overlay(alignment: beside ? .leading : .top) {
+                windows.theme.core.contextSeparator.frame(width: beside ? 1 : nil, height: beside ? nil : 1)
+            }
+    }
+
     var body: some View {
-        FilePreviewTray(preview: model.entry.preview, onDismiss: onClose,
-                        onInteraction: { _ in }, isWindowed: true, theme: windows.theme, navigation: navigation)
+        document
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .task(id: model.entry.worktreePath) {
                 // The toolbar's preview button for this worktree shares this poll.
