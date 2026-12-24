@@ -7140,6 +7140,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.351** While an exact agent's process runs, or Graftty is starting or restoring its conversation, the application shall keep that agent's unread messages queued for it.
 
+**AGENT-6.352** If Graftty is unreachable or has restarted while a Claude prompt is open in the terminal, then the Chat permission hook shall keep trying to register the prompt, so that Chat can answer it once Graftty is back.
+
 ## CLI — CLI
 
 ### CLI-1.x
