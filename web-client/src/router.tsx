@@ -10,6 +10,8 @@ declare module '@tanstack/react-router' {
   interface HistoryState {
     worktreeFocus?: { path: string; session: string | null };
     backgroundPath?: string;
+    /** The repository the Add Worktree form starts on. */
+    repoPath?: string;
   }
 }
 

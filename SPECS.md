@@ -2624,6 +2624,24 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-13.10** While the browser is at phone width, the web client shall show one agent at a time and shall leave the arrangement saved for wider windows unchanged.
 
+### WEB-14.x
+
+**WEB-14.1** When the web client asks for projects, the application shall list the Mac project column's projects in the same order, with one entry for a project on several hosts, its icon or initials, and a reason when its hosts are not connected.
+
+**WEB-14.2** While at desktop width, the web client shall show a project column left of the worktrees with each project's icon or initials, name, and counts of worktrees waiting for the person and agents working.
+
+**WEB-14.3** When the person collapses the web project column with its button or by dragging it narrower than 112 points, the application shall keep only the icons and counts in a 64-point column, and shall keep the collapse and the expanded width between visits.
+
+**WEB-14.4** When counting a project's activity in the web client, the application shall count each worktree with a question, a notice or an unread finished turn once as waiting and each busy agent as working, and shall leave out worktrees set aside in Blocked or Archive.
+
+**WEB-14.5** When the person chooses a project in the web project column, the application shall list only that project's worktrees and open the one last open there, or its first.
+
+**WEB-14.6** When the person searches worktrees in the web client at desktop width, the application shall search every project, and opening a result shall choose its project.
+
+**WEB-14.7** When a URL in a web terminal wraps over several rows, the application shall treat every row of it as one link to the whole URL, on the screen and in scrollback.
+
+**WEB-14.8** When the person taps a link in a web terminal on a touch screen, the application shall open it in a new tab without opening the keyboard, and any other tap shall still focus the terminal.
+
 ## OWN — Display Ownership
 
 ### OWN-1.x — Follower Convergence

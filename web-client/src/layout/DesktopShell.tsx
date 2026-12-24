@@ -1,16 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useSearch, useNavigate } from '@tanstack/react-router';
+import { ProjectRail } from './ProjectRail';
 import { Sidebar } from './Sidebar';
 import type { WorktreePanes } from '../paneTypes';
+import { useProjects } from '../hooks/useProjects';
 import { useWorktreePanes } from '../hooks/useWorktreePanes';
 import { hostLabel, isRemote } from '../worktree/hosts';
+import { countsOf, groupOf, projectIDOf, withUnlisted, worktreesIn, type WebProject } from '../worktree/projects';
+import { sectionsOf } from '../worktree/status';
 import { Workspace } from '../worktree/Workspace';
 import { acknowledgeOnOpen, useLeaveWorktree } from '../worktree/useLeaveWorktree';
 
 const SELECTED_KEY = 'graftty.selected';
+const BY_PROJECT_KEY = 'graftty.selectedByProject';
 
 function lastSelected(): string | null {
   try { return localStorage.getItem(SELECTED_KEY); } catch { return null; }
+}
+
+function lastSelectedByProject(): Record<string, string> {
+  try { return (JSON.parse(localStorage.getItem(BY_PROJECT_KEY) ?? '{}') ?? {}) as Record<string, string>; } catch { return {}; }
 }
 
 export function DesktopShell() {
@@ -37,24 +46,55 @@ export function DesktopShell() {
   const shown = selected ?? away;
   useLeaveWorktree(selected);
 
+  const projects = withUnlisted(useProjects(), all);
+  const projectOf = (wt: WorktreePanes | null) => projects.find((p) => wt && p.memberIDs.includes(projectIDOf(wt)));
+  // The column follows the open worktree, except for a project that has none to open.
+  const [emptyProjectID, setEmptyProjectID] = useState<string | null>(null);
+  const project = projects.find((p) => p.id === emptyProjectID) ?? projectOf(shown) ?? projects[0];
+
+  const remember = (worktree: WorktreePanes | null | undefined) => {
+    const owner = worktree && projectOf(worktree);
+    if (!owner) return;
+    try {
+      localStorage.setItem(BY_PROJECT_KEY, JSON.stringify({ ...lastSelectedByProject(), [owner.id]: worktree.path }));
+    } catch { /* Private browsing: a project opens its first worktree. */ }
+  };
+
   const select = (path: string, session: string | null) => {
     const worktree = find(path);
     if (worktree) acknowledgeOnOpen(worktree);
+    remember(worktree);
+    setEmptyProjectID(null);
     setSelectedPath(path);
     setFocusedSession(session);
     try { localStorage.setItem(SELECTED_KEY, path); } catch { /* Private browsing: selection lasts for this visit. */ }
   };
 
+  const openProject = (next: WebProject) => {
+    if (next.id === project?.id) return;
+    remember(shown);
+    const rows = worktreesIn(next, all);
+    const { pinned, working, recent } = sectionsOf(rows);
+    const target = rows.find((wt) => wt.path === lastSelectedByProject()[next.id])
+      ?? [...pinned, ...working, ...recent].find((wt) => wt.state !== 'deleting');
+    if (target) select(target.path, null);
+    else setEmptyProjectID(next.id);
+  };
+  const addTo = project && worktreesIn(project, all).find((wt) => !isRemote(wt) && !wt.cloud)?.repositoryID;
+
   return (
     <div className="desktop-shell">
+      <ProjectRail projects={projects} selectedID={project?.id ?? null} onSelect={openProject}
+                   counts={(p) => countsOf(worktreesIn(p, all))} />
       <div className="sidebar-column">
         <button type="button" className="sidebar-add-worktree" onClick={() => void navigate({
           to: '/new',
-          state: { worktreeFocus: shown ? { path: shown.path, session: focusedSession } : undefined },
+          state: { worktreeFocus: shown ? { path: shown.path, session: focusedSession } : undefined, repoPath: addTo },
         })}>+ Add worktree</button>
         {state.kind === 'error' ? <div className="form-problem" role="alert">{state.message}</div> : null}
         <Sidebar
-          groups={groups}
+          groups={project ? [groupOf(project, all)] : []}
+          searchGroups={projects.map((p) => groupOf(p, all))}
           selectedPath={selected?.path ?? null}
           focusedSessionName={focusedSession}
           onSelectWorktree={(path) => select(path, null)}

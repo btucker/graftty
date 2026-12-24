@@ -21,6 +21,7 @@ struct WebClientWireFixtureTests {
     }
 
     @Test func worktreeRowsMatchTheWebClient() throws { try expectRoundTrip([WorktreePanes].self, "worktree-panes-web") }
+    @Test func projectsMatchTheWebClient() throws { try expectRoundTrip([WebProject].self, "web-projects") }
     @Test func agentChatMatchesTheWebClient() throws { try expectRoundTrip(Chat.self, "agent-chat-wire") }
 
     /// Every command the web client sends, spelled as `web-client/src/host.ts` spells it.
@@ -43,6 +44,7 @@ struct WebClientWireFixtureTests {
             .addAgent(worktreeID: "/w", provider: "codex", operationID: id),
             .worktreeIcon(worktreeID: "/w", revision: "abc:1", preferSVG: true),
             .worktreeDetail(worktreeID: "/w"),
+            .projectIcon(repositoryID: "/r", revision: "abc"),
         ])
         #expect(commands.pane == [
             .split(target: "s", direction: .down), .close(target: "s", confirmIfRunning: true), .close(target: "s"),
