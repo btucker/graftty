@@ -69,18 +69,14 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
                 case .attached(let snapshot, let updates):
                     await adopt(connection, on: channel)
                     guard await send(.snapshot(snapshot), on: channel) else { return }
-                    for await update in updates {
-                        guard !Task.isCancelled, await send(.update(update), on: channel) else { return }
-                    }
+                    await follow(updates, hasEnded: snapshot.endedReason != nil, on: channel)
                 case .resumed(let resumedBinding, let resumedSequence, let missed, let updates, let token):
                     await adopt(connection, on: channel)
                     guard await send(
                         .resumed(binding: resumedBinding, sequence: resumedSequence, updates: missed, sessionToken: token),
                         on: channel
                     ) else { return }
-                    for await update in updates {
-                        guard !Task.isCancelled, await send(.update(update), on: channel) else { return }
-                    }
+                    await follow(updates, hasEnded: missed.contains { $0.endsConversation }, on: channel)
                 }
             }
         case .teamInbox(let id, let request):
@@ -173,6 +169,18 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
         }.get()
     }
 
+    /// Sends each update as it comes. Updates that stop before the conversation
+    /// ends mean the link to the agent's host is gone, so the viewer has to
+    /// attach again (WEB-12.12). A finished conversation keeps its channel.
+    private func follow(_ updates: AsyncStream<AgentChatUpdate>, hasEnded: Bool, on channel: Channel) async {
+        var hasEnded = hasEnded
+        for await update in updates {
+            guard !Task.isCancelled, await send(.update(update), on: channel) else { return }
+            if update.endsConversation { hasEnded = true }
+        }
+        if !hasEnded { channel.close(promise: nil) }
+    }
+
     /// Writes one frame and waits for it, so a slow viewer slows its own feed.
     @discardableResult
     private func send(_ message: AgentChatServerMessage, on channel: Channel) async -> Bool {
@@ -188,4 +196,8 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
             return false
         }
     }
+}
+
+private extension AgentChatUpdate {
+    var endsConversation: Bool { if case .ended = event { true } else { false } }
 }

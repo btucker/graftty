@@ -231,6 +231,8 @@ public final class WebServer {
         /// advertise `remote-worktrees-v1`.
         public let relayedWorktreePanesProvider:
             @Sendable () async -> [WorktreePanes]
+        /// Worktrees on other Macs and cloud agents, for the web client (WEB-12).
+        public let remoteWorktrees: WebRemoteWorktrees
         /// TERM-11.5: when set, each WebSocket bridge's WebSession
         /// registers its zmx attach so Mac panes know a remote client
         /// is present. Nil (tests, early boot) disables tracking.
@@ -266,6 +268,7 @@ public final class WebServer {
             worktreePanesProvider: @escaping @Sendable () async -> [WorktreePanes] = { [] },
             relayedWorktreePanesProvider:
                 @escaping @Sendable () async -> [WorktreePanes] = { [] },
+            remoteWorktrees: WebRemoteWorktrees = WebRemoteWorktrees(),
             remoteAttachmentRegistry: RemoteAttachmentRegistry? = nil,
             displayOwnershipStore: SessionDisplayOwnershipStore = SessionDisplayOwnershipStore()
         ) {
@@ -290,6 +293,7 @@ public final class WebServer {
             self.ghosttyKeybindingsProvider = ghosttyKeybindingsProvider
             self.worktreePanesProvider = worktreePanesProvider
             self.relayedWorktreePanesProvider = relayedWorktreePanesProvider
+            self.remoteWorktrees = remoteWorktrees
             self.remoteAttachmentRegistry = remoteAttachmentRegistry
             self.displayOwnershipStore = displayOwnershipStore
             self.ownershipBroadcaster = DisplayOwnershipBroadcaster(store: displayOwnershipStore)
@@ -538,6 +542,7 @@ public final class WebServer {
 
     private enum AuthorizedAttachment: Sendable {
         case terminal(session: String, spawn: ZmxSpawnConfiguration?)
+        case remoteTerminal(session: String)
         case chat(AgentChatChannelHandler.Opener)
     }
 
@@ -572,6 +577,10 @@ public final class WebServer {
                         promise.succeed(config.agentChatOpener.map(AuthorizedAttachment.chat))
                         return
                     }
+                    if await config.remoteWorktrees.hasTerminal(session) {
+                        promise.succeed(.remoteTerminal(session: session))
+                        return
+                    }
                     guard await config.registeredSessionProvider(session) != nil,
                           !Task.isCancelled else {
                         promise.succeed(nil)
@@ -600,14 +609,26 @@ public final class WebServer {
             upgradePipelineHandler: { channel, _ in
                 guard channel.isActive, let authorized = attachment.value else { return channel.close() }
                 attachment.value = nil
+                // A browser may split any message into frames, as Chromium does for a large paste.
+                // The handlers below take whole messages, and close the channel on this one's errors.
+                do {
+                    try channel.pipeline.syncOperations.addHandler(NIOWebSocketFrameAggregator(
+                        minNonFinalFragmentSize: 0, maxAccumulatedFrameCount: 1024,
+                        maxAccumulatedFrameSize: AgentChatClientMessage.maximumEncodedBytes))
+                } catch {
+                    return channel.eventLoop.makeFailedFuture(error)
+                }
+                if case .remoteTerminal(let session) = authorized {
+                    PreAuthTimeout.remove(from: channel)
+                    return channel.pipeline.addHandler(WebRemoteTerminalHandler(
+                        sessionName: session, open: config.remoteWorktrees.openTerminal,
+                        ownershipStore: config.displayOwnershipStore, ownershipBroadcaster: config.ownershipBroadcaster))
+                }
                 guard case let .terminal(session, spawn) = authorized else {
                     guard case .chat(let opener) = authorized else { return channel.close() }
                     PreAuthTimeout.remove(from: channel)
                     return channel.eventLoop.makeCompletedFuture {
                         try channel.pipeline.syncOperations.addHandlers([
-                            NIOWebSocketFrameAggregator(
-                                minNonFinalFragmentSize: 0, maxAccumulatedFrameCount: 1024,
-                                maxAccumulatedFrameSize: AgentChatClientMessage.maximumEncodedBytes),
                             WebSocketTextCodec(),
                             AgentChatChannelHandler(deviceID: RemoteDeviceID(value: "web"), opener: opener),
                         ])
@@ -1016,8 +1037,9 @@ public final class WebServer {
         /// IOS-4.10: worktrees + split-faithful pane trees for the mobile
         /// client's worktree → pane drilldown.
         private func serveWorktreePanes(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data) {
+            let isWebClient = Self.advertises(RemoteWorktreeFeatures.webSidebar, head)
             answerLocalThenRelayed(context, head, local: config.worktreePanesProvider,
-                                   relayed: config.relayedWorktreePanesProvider)
+                                   relayed: isWebClient ? config.remoteWorktrees.rows : config.relayedWorktreePanesProvider)
         }
 
         /// The local rows followed by the one-hop relayed rows, which only
@@ -1029,7 +1051,8 @@ public final class WebServer {
             local: @escaping @Sendable () async -> [Item],
             relayed: @escaping @Sendable () async -> [Item]
         ) {
-            let includeRelayed = Self.requestsRemoteWorktrees(head)
+            let includeRelayed = Self.advertises(RemoteWorktreeFeatures.oneHopRelay, head)
+                || Self.advertises(RemoteWorktreeFeatures.webSidebar, head)
             answer(context, head: head) {
                 // Local first, then the one-hop relay, as before #483.
                 let localItems = await local()
@@ -1246,9 +1269,7 @@ public final class WebServer {
             )
         }
 
-        private static func requestsRemoteWorktrees(
-            _ head: HTTPRequestHead
-        ) -> Bool {
+        private static func advertises(_ wanted: String, _ head: HTTPRequestHead) -> Bool {
             guard let advertised = head.headers.first(
                 name: RemoteWorktreeFeatures.headerName
             ) else {
@@ -1257,8 +1278,7 @@ public final class WebServer {
             return advertised
                 .split(separator: ",")
                 .contains { feature in
-                    feature.trimmingCharacters(in: .whitespacesAndNewlines)
-                        == RemoteWorktreeFeatures.oneHopRelay
+                    feature.trimmingCharacters(in: .whitespacesAndNewlines) == wanted
                 }
         }
 
@@ -1423,6 +1443,8 @@ public final class WebServer {
                 break
             }
         }
+
+        func errorCaught(context: ChannelHandlerContext, error: Error) { context.close(promise: nil) }
 
         func channelInactive(context: ChannelHandlerContext) {
             coordinator?.detach()

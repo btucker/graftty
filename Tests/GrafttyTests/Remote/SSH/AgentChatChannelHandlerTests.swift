@@ -40,6 +40,9 @@ struct AgentChatChannelHandlerTests {
             targets.forEach { $0.yield(update) }
         }
 
+        /// Stops every viewer's updates, as losing the link to the agent's host does.
+        func dropFeeds() { lock.withLock { continuations }.forEach { $0.finish() } }
+
         var opener: AgentChatChannelHandler.Opener {
             { [self] device, path, agent, features in
                 lock.withLock { _opens.append((device, path, agent, features)) }
@@ -114,6 +117,30 @@ struct AgentChatChannelHandlerTests {
             #expect(try await next(channel) == .update(update))
         }
         _ = try? await channel.finish()
+    }
+
+    @Test("@spec WEB-12.12: When the updates of an open agent chat stop although its conversation has not ended, the application shall close the viewer's chat channel, so that the viewer attaches again instead of showing a conversation that no longer changes.")
+    func aLostFeedClosesTheChannelUnlessTheConversationEnded() async throws {
+        let snapshot = AgentChatSnapshot(binding: binding)
+        let lost = Session(snapshot), lostChannel = try await channel(lost)
+        try await send(open, on: lostChannel)
+        #expect(try await next(lostChannel) == .snapshot(snapshot))
+        lost.dropFeeds()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while lostChannel.isActive, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!lostChannel.isActive)
+
+        // A finished conversation still answers its viewer.
+        let ended = Session(snapshot), endedChannel = try await channel(ended)
+        try await send(open, on: endedChannel)
+        #expect(try await next(endedChannel) == .snapshot(snapshot))
+        let end = AgentChatUpdate(sequence: 1, event: .ended(reason: "Done"))
+        ended.push(end)
+        ended.dropFeeds()
+        #expect(try await next(endedChannel) == .update(end))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(endedChannel.isActive)
+        _ = try? await endedChannel.finish()
     }
 
     @Test func inboxRequestsCannotBypassChatAttachment() async throws {

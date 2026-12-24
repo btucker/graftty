@@ -30,7 +30,7 @@ describe('useWorktreePanes', () => {
     if (result.current.kind === 'ready') {
       expect(result.current.groups[0].repoDisplayName).toBe('r1');
     }
-    expect(fetchMock).toHaveBeenCalledWith('/worktrees/panes', { credentials: 'same-origin' });
+    expect(fetchMock).toHaveBeenCalledWith('/worktrees/panes', { credentials: 'same-origin', headers: { 'X-Graftty-Features': 'web-sidebar-v1' } });
   });
 
   it('keeps last-good state when a later poll fails', async () => {

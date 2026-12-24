@@ -1,6 +1,7 @@
-import { useParams } from '@tanstack/react-router';
+import { Link, useParams } from '@tanstack/react-router';
 import { useWorktreePanes } from '../hooks/useWorktreePanes';
 import { PaneOverview } from '../panes/PaneOverview';
+import { CloudWorkspace } from '../worktree/CloudWorkspace';
 import { StartWorktree } from '../worktree/StartWorktree';
 import { useLeaveWorktree } from '../worktree/useLeaveWorktree';
 
@@ -12,6 +13,9 @@ export function WorktreeDetailPage() {
     ? state.worktrees.find((w) => w.path === worktreePath) ?? null
     : null;
   useLeaveWorktree(worktree);
+  if (worktree?.cloud) {
+    return <CloudWorkspace worktree={worktree} back={<Link to="/" className="icon-button" aria-label="Back to worktrees">‹</Link>} />;
+  }
   if (worktree && !worktree.layout) return <StartWorktree worktree={worktree} />;
   return <PaneOverview layout={worktree?.layout ?? null} />;
 }

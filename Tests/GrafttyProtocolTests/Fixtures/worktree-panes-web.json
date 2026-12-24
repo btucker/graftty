@@ -29,4 +29,14 @@
     "brief": {"title": "Web UI", "context": "Parity", "completed": "Built it", "next": "Ship", "decisions": ["Reuse the bridge"], "updatedAt": 700000001,
       "history": [{"id": "99999999-2222-3333-4444-555555555555", "timestamp": 699990000, "title": "Started", "completed": "Read the code", "decisions": []}]}
   }
+}, {
+  "path": "relay-worktree-1", "displayName": "remote", "repoDisplayName": "repo", "displayBranch": "remote",
+  "repositoryID": "relay-repository-1", "state": "running", "isMainCheckout": false, "ports": [],
+  "origin": {"deviceID": {"value": "studio"}, "deviceLabel": "Studio", "relayDepth": 1},
+  "sidebar": {"id": "studio:/repo:1", "projectID": "studio:/repo", "folders": [], "isPinned": false, "detailRevision": "r1"}
+}, {
+  "path": "graftty-cloud://cloud-1/sesn_1", "displayName": "Triage", "repoDisplayName": "Team", "displayBranch": "",
+  "repositoryID": "cloud-1:c", "state": "running", "isMainCheckout": false, "ports": [],
+  "origin": {"deviceID": {"value": "cloud-1"}, "deviceLabel": "Team", "relayDepth": 0},
+  "cloud": {"provider": "claude", "phase": "working", "nextRun": 700003600, "isPaused": false, "problem": "A run couldn’t start", "isUnavailable": true}
 }]

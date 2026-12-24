@@ -9,11 +9,13 @@ export interface QuestionDocument { question: string; files: string[]; previewID
 
 const basename = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
-/** Opens what an agent wants read before the person answers. */
-export function QuestionFiles({ worktreeID, document }: { worktreeID: string; document: QuestionDocument }) {
+/** Opens what an agent wants read before the person answers. `host` is the other Mac that has the files, if one does. */
+export function QuestionFiles({ worktreeID, host, document }: { worktreeID: string; host: string | null; document: QuestionDocument }) {
   /** Which named file was chosen, or -1 for a document the question does not name. */
   const [open, setOpen] = useState<number | null>(null);
   if (document.files.length === 0 && !document.previewID) return null;
+  // The host reads only its own Mac's shared files.
+  if (host !== null) return <p className="preview-note">Open {document.files.map(basename).join(', ') || 'the document'} on {host}.</p>;
   return (
     <div className="question-files">
       {document.files.map((path, index) => (

@@ -445,12 +445,13 @@ button:disabled { opacity: 0.45; cursor: default !important; }
 
 /* ── Workspace ───────────────────────────────────────────────────── */
 
-.workspace { display: flex; flex-direction: column; height: 100%; }
+.workspace { display: flex; flex-direction: column; height: 100%; font: var(--ui); }
 .workspace-header, .pane-bar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--surface); }
 .workspace-header h1 { margin: 0; overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-branch, .pane-role { min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-header a.wt-pr { text-decoration: none; }
 .workspace-header a.wt-pr:hover { text-decoration: underline; }
+.workspace-note { margin: 0; padding: 6px 12px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 .workspace-body { display: flex; flex: 1; min-height: 0; }
 .workspace-main { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .stage { position: relative; flex: 1; min-height: 0; }

@@ -43,7 +43,15 @@ export function useWorktreeActions(): { menu: (worktree: WorktreePanes) => React
     if (state === 'creating' || state === 'deleting') return null;
     const ask = (prompt: Prompt) => () => { setProblem(null); setOpen({ worktree, prompt }); };
     const items: MenuItem[] = [{ title: 'Rename…', run: ask({ kind: 'rename', name: worktree.displayName }) }];
-    if (!isMainCheckout && repositoryID) {
+    const pinned = sidebar?.isPinned === true;
+    const pin = () => run(worktree, { type: 'set_worktree_pinned', repositoryID: repositoryID!, worktreeID, isPinned: !pinned },
+      pinned ? 'Couldn’t unpin' : 'Couldn’t pin');
+    const pinItem: MenuItem = { title: pinned ? 'Unpin' : 'Pin', run: () => void pin() };
+    if (worktree.cloud) {
+      if (repositoryID) items.push(pinItem);
+      // Hiding only takes the agent off the lists. It keeps running, so nothing needs confirming.
+      items.push({ title: 'Hide', run: () => void run(worktree, { type: 'delete', worktreeID, force: false }, 'Couldn’t hide') });
+    } else if (!isMainCheckout && repositoryID) {
       const entryID = entryIDOf(worktree);
       if (state !== 'stale' && entryID) {
         for (const { title, action } of queueActions(worktree)) {
@@ -51,11 +59,7 @@ export function useWorktreeActions(): { menu: (worktree: WorktreePanes) => React
             { type: 'set_worktree_queue', repositoryID, worktreeID, entryID, queueAction: action }, `Couldn’t ${title.toLowerCase()}`) });
         }
       }
-      const pinned = sidebar?.isPinned === true;
-      if (pinned || state !== 'stale') {
-        items.push({ title: pinned ? 'Unpin' : 'Pin', run: () => void run(worktree,
-          { type: 'set_worktree_pinned', repositoryID, worktreeID, isPinned: !pinned }, pinned ? 'Couldn’t unpin' : 'Couldn’t pin') });
-      }
+      if (pinned || state !== 'stale') items.push(pinItem);
       if (!pinned && state !== 'stale') items.push({ title: 'Delete…', danger: true, run: ask({ kind: 'delete' }) });
     }
     return <Menu label={`Actions for ${worktree.displayName}`} className="icon-button" items={items}>⋯</Menu>;
@@ -68,7 +72,7 @@ export function useWorktreeActions(): { menu: (worktree: WorktreePanes) => React
     switch (prompt.kind) {
       case 'rename':
         return (
-          <Dialog title="Rename worktree" action="Rename" busy={busy || !prompt.name.trim()} problem={problem} onClose={close}
+          <Dialog title={worktree.cloud ? 'Rename agent' : 'Rename worktree'} action="Rename" busy={busy || !prompt.name.trim()} problem={problem} onClose={close}
                   onSubmit={() => void run(worktree, { type: 'rename', worktreeID, name: prompt.name.trim() })}>
             <input autoFocus aria-label="Name" value={prompt.name} onFocus={(event) => event.target.select()}
                    onChange={(event) => setOpen({ worktree, prompt: { kind: 'rename', name: event.target.value } })} />

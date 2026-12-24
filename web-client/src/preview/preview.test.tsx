@@ -254,3 +254,28 @@ describe('a question that names files', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Read more' })).toBeNull());
   });
 });
+
+// @spec WEB-11.12: While a worktree is on another Mac, the web client shall not offer its shared files, and shall name the files of its agent's question and the Mac they are on.
+describe('a worktree on another Mac', () => {
+  const origin = { deviceID: { value: 'studio' }, deviceLabel: 'Studio', relayDepth: 1 };
+
+  it('offers no Files panel, even one left open', () => {
+    localStorage.setItem('graftty.workspace./r/a', JSON.stringify({ files: true }));
+    render(<Workspace worktree={row('a', { origin })} focusedSession={null} onFocus={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'Files' })).toBeNull();
+    expect(screen.queryByRole('complementary', { name: 'Files' })).toBeNull();
+    expect(sent.filter(({ path }) => path.startsWith('/host/previews'))).toEqual([]);
+  });
+
+  it('says where the files of a question are', () => {
+    const files = { questionPreviewID: 'g', recap: { title: 't', completed: 'c', next: '', need: 'Ship?', files: ['docs/a.md', 'b.md'] } };
+    const card = (stop: object) => <NeedsYouCard onOpen={vi.fn()} worktree={row('a', {
+      origin, sidebar: { id: 'a', projectID: 'p', unseenAgentStop: { agentName: 'Claude', timestamp: 1, ...files, ...stop } } })} />;
+    const { rerender } = render(card({}));
+    expect(screen.getByText('Open a.md, b.md on Studio.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'a.md' })).toBeNull();
+    rerender(card({ recap: { ...files.recap, files: undefined } }));
+    expect(screen.getByText('Open the document on Studio.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Read more' })).toBeNull();
+  });
+});

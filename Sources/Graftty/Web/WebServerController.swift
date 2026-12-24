@@ -60,6 +60,8 @@ final class WebServerController: ObservableObject {
     private var worktreePanesProvider: (@Sendable () async -> [WorktreePanes])?
     private var relayedWorktreePanesProvider:
         (@Sendable () async -> [WorktreePanes])?
+    /// Worktrees on other Macs and cloud agents (WEB-12.1 to WEB-12.11).
+    private var remoteWorktrees = WebRemoteWorktrees()
     /// Supplies `GET /repos` (`WEB-7.1`). Same injection timing as
     /// `sessionsProvider` — both read from `AppState`.
     private var reposProvider: (@Sendable () async -> [WebServer.RepoInfo])?
@@ -281,6 +283,11 @@ final class WebServerController: ObservableObject {
         _ remover: @escaping @Sendable (WebServer.DeleteWorktreeRequest) async -> WebServer.DeleteWorktreeOutcome
     ) {
         worktreeRemover = remover
+        rebuildIfRunning()
+    }
+
+    func setRemoteWorktrees(_ remoteWorktrees: WebRemoteWorktrees) {
+        self.remoteWorktrees = remoteWorktrees
         rebuildIfRunning()
     }
 
@@ -566,6 +573,7 @@ final class WebServerController: ObservableObject {
                 worktreePanesProvider: worktreePanesProvider ?? { [] },
                 relayedWorktreePanesProvider:
                     relayedWorktreePanesProvider ?? { [] },
+                remoteWorktrees: remoteWorktrees,
                 remoteAttachmentRegistry: remoteAttachmentRegistry,
                 displayOwnershipStore: displayOwnershipStore
             ),

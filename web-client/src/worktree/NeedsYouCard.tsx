@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { worktreeCommand, type WorktreeCommand } from '../host';
 import type { WorktreePanes } from '../paneTypes';
 import { QuestionFiles } from '../preview/QuestionFiles';
+import { hostLabel, isRemote } from './hosts';
+import { cloudStatus } from './cloud';
 import { noticesOf, questionOf } from './status';
 import { WorktreeIcon } from './WorktreeIcon';
 
@@ -35,14 +37,21 @@ export function NeedsYouCard({ worktree, onOpen }: { worktree: WorktreePanes; on
       <button type="button" className="card-title" onClick={() => onOpen(session ?? notices[0]?.session ?? null)}>
         <WorktreeIcon worktree={worktree} />
         <span>{worktree.displayName}</span>
-        <small>{worktree.repoDisplayName}</small>
+        <small>{[...new Set([worktree.repoDisplayName, hostLabel(worktree)])].filter(Boolean).join(' · ')}</small>
       </button>
+      {worktree.cloud ? (
+        <>
+          <p className="card-question">{cloudStatus(worktree.cloud).text}</p>
+          <div className="button-row"><button type="button" onClick={() => onOpen(null)}>Open</button></div>
+        </>
+      ) : null}
       {question ? (
         <>
           <p className="card-question">{question.text}</p>
           {question.background ? <p className="card-background">{question.background}</p> : null}
           {/* An open document closes when another question takes this one's place. */}
-          <QuestionFiles key={question.askedAt} worktreeID={worktreeID} document={{ question: question.text, files: question.files, previewID: question.previewID }} />
+          <QuestionFiles key={question.askedAt} worktreeID={worktreeID} host={isRemote(worktree) ? hostLabel(worktree) : null}
+                         document={{ question: question.text, files: question.files, previewID: question.previewID }} />
           {question.canAnswer && session ? (
             <>
               {question.options.map((option) => (
