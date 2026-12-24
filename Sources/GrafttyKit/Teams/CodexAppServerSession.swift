@@ -21,6 +21,9 @@ public struct CodexAppServerSessionRecord: Codable, Equatable, Sendable {
     public let agentID: String?
     public let threadID: String?
     public let activeTurnID: String?
+    /// Other conversations this process started, oldest first. One can become
+    /// current again without a SessionStart, as when a side conversation closes.
+    public let earlierThreadIDs: [String]?
 
     public init(
         teamID: String,
@@ -35,7 +38,8 @@ public struct CodexAppServerSessionRecord: Codable, Equatable, Sendable {
         registeredAt: Date,
         agentID: String? = nil,
         threadID: String? = nil,
-        activeTurnID: String? = nil
+        activeTurnID: String? = nil,
+        earlierThreadIDs: [String]? = nil
     ) {
         self.teamID = teamID
         self.worktree = worktree
@@ -50,6 +54,7 @@ public struct CodexAppServerSessionRecord: Codable, Equatable, Sendable {
         self.agentID = agentID
         self.threadID = threadID
         self.activeTurnID = activeTurnID
+        self.earlierThreadIDs = earlierThreadIDs
     }
 }
 

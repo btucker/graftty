@@ -7,33 +7,39 @@ public struct CodexHookSessionBinding: Equatable, Sendable {
 }
 
 public enum CodexHookSessionBinder {
+    /// How much a hook may change an established, different binding.
+    public enum Trigger: Sendable {
+        /// Binds any conversation.
+        case sessionStart
+        /// Returns to a conversation this process already started.
+        case userPromptSubmit
+        /// Only fills an empty binding or confirms the current one, because it
+        /// can straggle in from a superseded conversation.
+        case other
+    }
+
     /// Joins the two facts established at different points in wrapper startup:
     /// the transport socket registered before the TUI launches and the exact
     /// thread ID reported later by Codex's SessionStart hook.
     ///
-    /// `allowRebind` is true only for session-start invocations: once a
-    /// non-empty thread ID is bound, a straggling post-tool-use hook from a
-    /// superseded thread may fill an empty binding or confirm a matching one,
-    /// but must not steer the records back into a dead thread.
+    /// The thread, not the process, owns the public agent ID, so a resumed
+    /// conversation keeps its address and a new one never inherits another's.
+    /// `launchAgentID` is the wrapper's `GRAFTTY_AGENT_ID`, which stays the
+    /// same in the process environment across threads.
+    ///
+    /// `trigger` decides whether the hook may replace an established binding.
     @discardableResult
     public static func bind(
         threadID: String,
         teamID: String,
         worktree: String,
         paneSessionName: String,
-        agentID: String,
-        allowRebind: Bool,
+        launchAgentID: String,
+        trigger: Trigger,
         presenceStorage: TeamPresenceStorage,
         sessionStorage: CodexAppServerSessionStorage
     ) throws -> CodexHookSessionBinding? {
         guard !threadID.isEmpty,
-              let presence = try presenceStorage.read(
-                  teamID: teamID,
-                  worktree: worktree,
-                  runtime: .codex,
-                  paneSessionName: paneSessionName,
-                  agentID: agentID
-              ),
               let session = try sessionStorage.read(
                   teamID: teamID,
                   worktree: worktree,
@@ -41,22 +47,55 @@ public enum CodexHookSessionBinder {
               ) else {
             return nil
         }
+        // Hooks fire on every tool call, so try the file the app-server record
+        // names before listing the team's presence.
+        func isOwned(_ record: TeamPresenceRecord) -> Bool {
+            record.paneSessionName == paneSessionName && record.isNamed(byInheritedID: launchAgentID)
+        }
+        func ownedRecords() throws -> [TeamPresenceRecord] {
+            try presenceStorage.list(teamID: teamID, worktree: worktree, runtime: .codex).filter(isOwned)
+        }
+        let recorded = try session.agentID.flatMap {
+            try presenceStorage.read(
+                teamID: teamID,
+                worktree: worktree,
+                runtime: .codex,
+                paneSessionName: paneSessionName,
+                agentID: $0
+            )
+        }
+        guard let presence = try recorded.flatMap({ isOwned($0) ? $0 : nil }) ?? ownedRecords().first else {
+            return nil
+        }
 
         // A straggling post-tool-use hook can still carry the thread ID of a
         // session that a re-host/resume has already superseded; rewriting the
-        // records would steer native delivery into the dead thread. Only
-        // session-start may replace an established, different binding.
-        if !allowRebind,
-           let boundThreadID = session.threadID,
-           !boundThreadID.isEmpty,
-           boundThreadID != threadID {
+        // records would steer native delivery into the dead thread. A prompt
+        // starts a turn, so it cannot straggle, but Codex's internal sessions
+        // submit prompts too and never report a session start.
+        let earlierThreadIDs = session.earlierThreadIDs ?? []
+        let boundThreadID = session.threadID.flatMap { $0.isEmpty ? nil : $0 }
+        let mayReplace = trigger == .sessionStart
+            || (trigger == .userPromptSubmit && earlierThreadIDs.contains(threadID))
+        if trigger == .userPromptSubmit, boundThreadID == nil { return nil }
+        if let boundThreadID, boundThreadID != threadID, !mayReplace {
             return CodexHookSessionBinding(
-                agentID: session.agentID ?? agentID,
+                agentID: session.agentID ?? TeamAgentDirectory.identity(for: presence).rawValue,
                 threadID: boundThreadID,
                 socketPath: session.socketPath
             )
         }
 
+        // A conversation keeps the address it is bound under until its next
+        // session start, which also updates the app's record of the agent
+        // (`AgentControl.sessionContext`). Otherwise one bound by an earlier
+        // Graftty would lose its recaps.
+        let keptAgentID = trigger != .sessionStart && (presence.runtimeSessionID ?? threadID) == threadID
+            ? presence.agentID : nil
+        let agentID = keptAgentID ?? TeamAgentIdentity(runtime: .codex, nativeSessionID: threadID).rawValue
+        let startedThreadIDs = Array(
+            (earlierThreadIDs + [boundThreadID].compactMap { $0 }).filter { $0 != threadID }.suffix(16)
+        )
         let boundSession = CodexAppServerSessionRecord(
             teamID: session.teamID,
             worktree: session.worktree,
@@ -72,7 +111,8 @@ public enum CodexHookSessionBinder {
             registeredAt: session.registeredAt,
             agentID: agentID,
             threadID: threadID,
-            activeTurnID: nil
+            activeTurnID: nil,
+            earlierThreadIDs: startedThreadIDs.isEmpty ? nil : startedThreadIDs
         )
         let boundPresence = TeamPresenceRecord(
             teamID: presence.teamID,
@@ -85,6 +125,7 @@ public enum CodexHookSessionBinder {
             runtimeSessionID: threadID,
             nativeDisplayName: presence.nativeDisplayName,
             agentID: agentID,
+            launchAgentID: launchAgentID,
             transport: .codex(
                 binaryPath: session.realBinaryPath,
                 socketPath: session.socketPath,
@@ -102,6 +143,14 @@ public enum CodexHookSessionBinder {
         }
         if boundPresence != presence {
             try presenceStorage.write(boundPresence)
+        }
+        // Write the new address before retiring the old one, so an
+        // interruption cannot leave the live process without a record. The
+        // next session start retires what an interruption left behind.
+        if trigger == .sessionStart || boundPresence != presence {
+            for superseded in try ownedRecords() where superseded.agentID != agentID {
+                try presenceStorage.deleteIfMatching(superseded)
+            }
         }
         return CodexHookSessionBinding(
             agentID: agentID,

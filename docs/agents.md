@@ -540,7 +540,8 @@ and an optional `#codex`, `#claude`, or exact agent suffix.
 
 Replies use the sender's device-qualified `agent` or `fallback-agent`
 address from the message envelope. An exact agent address fails if that
-session is gone. A provider address queues the message for that provider's
+session is gone, and the error lists the other agents reachable in that
+worktree. A provider address queues the message for that provider's
 next agent after the receiving Mac accepts it.
 
 A successful send means the receiving Mac wrote the message to its durable

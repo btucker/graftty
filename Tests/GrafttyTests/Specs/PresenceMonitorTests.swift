@@ -4,6 +4,33 @@ import Foundation
 
 @Suite("Presence monitor — stale record cleanup")
 struct PresenceMonitorTests {
+    @Test("A sweep keeps a conversation that resumed under the same address while the sweep ran.")
+    func resumedConversationSurvivesSweep() throws {
+        let tmpRoot = try makeTmpDir()
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+        let storage = TeamPresenceStorage(rootDirectory: tmpRoot)
+        func record(pid: Int32) -> TeamPresenceRecord {
+            .init(
+                teamID: "team-abc", worktree: "resumed", runtime: .codex,
+                paneSessionName: "pane", pid: pid, processStartTimeMicroseconds: nil,
+                registeredAt: Date(timeIntervalSince1970: 10), agentID: "codex-aaaaaaaaaaaa"
+            )
+        }
+        try storage.write(record(pid: 999_999))
+
+        TeamPresenceMonitor.cleanupStale(
+            storage: storage,
+            isAlive: { pid in
+                // `codex resume` replaces the dead process's record here.
+                try? storage.write(record(pid: 1))
+                return pid == 1
+            },
+            eventLog: nil
+        )
+
+        #expect(try storage.listAll().map(\.pid) == [1])
+    }
+
     @Test("@spec TEAM-PRESENCE-1.4: When an agent process exits without its wrapper trap firing (e.g. SIGKILL), the application's process monitor shall clear the stale presence record on next observation.")
     func staleRecordCleared() throws {
         let tmpRoot = try makeTmpDir()
