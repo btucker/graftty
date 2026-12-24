@@ -52,6 +52,7 @@ struct MobileBrowserProjectTests {
         do {
             for path in ["Apps/GrafttyMobile/project.yml", "Apps/GrafttyMobile/GrafttyNotificationService",
                          "Apps/GrafttyMobile/GrafttyMobileTestHost/Info.plist",
+                         "Apps/GrafttyMobile/GrafttyMobile/Assets.xcassets",
                          "Apps/GrafttyMobile/GrafttyMobile/Info.plist", "Apps/GrafttyMobile/GrafttyWatch/Info.plist"] {
                 let destination = fixture.appendingPathComponent(path)
                 try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)

@@ -19,6 +19,7 @@
 		1151FA2347FE21D01BA9CED4 /* MobileTerminalTeardownTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED17F675220FDB2C3347E8D6 /* MobileTerminalTeardownTests.swift */; };
 		132AF2CB2F76CA9F44FB7DB4 /* LayoutPassProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = C275A4CDA39513788E94B0D3 /* LayoutPassProbe.swift */; };
 		1369BAD2AA61E6DE756B5A3C /* MobileWorktreePresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2375604B734A298A34CED68 /* MobileWorktreePresentationTests.swift */; };
+		142FDC03687013302CE5DF06 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1B4204CA01B233B9F19E518B /* Assets.xcassets */; };
 		14CF5AD1D1DA5E8191ADCCC5 /* MobileRecentPanesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5EF30684C54B14430657AE2 /* MobileRecentPanesTests.swift */; };
 		16F9774F4AD6CAB9EB7BA47C /* RootViewSizeClassTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A4E23E7D15FDB354063BF2C /* RootViewSizeClassTests.swift */; };
 		1979A63164CFEDFAA56AD475 /* SessionReconnectTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9D9235F4AB2E4D6E89AEE13 /* SessionReconnectTests.swift */; };
@@ -49,6 +50,7 @@
 		3A89F6D94F70456D0DB4219B /* NotificationActivationFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCCC6309F3C665D30C50F451 /* NotificationActivationFixture.swift */; };
 		3E55CE05219D7255AAB062C1 /* MobileNotificationRoutingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A9624F53D07F71322292D49 /* MobileNotificationRoutingTests.swift */; };
 		3E96C780613389DBC12D8F23 /* TerminalSnapshotCanvasTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10840996E1975837228BFD55 /* TerminalSnapshotCanvasTests.swift */; };
+		404F2775704C4C1E53491D36 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1B4204CA01B233B9F19E518B /* Assets.xcassets */; };
 		463F3DDE1B8F32901EEA4A17 /* GrafttyWatchKit in Frameworks */ = {isa = PBXBuildFile; productRef = A91AE8001BEE44BEB4C026FC /* GrafttyWatchKit */; };
 		47453C7702697742D415A0AB /* HostBrowserProxyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CB56C09547732A7C94AAB02 /* HostBrowserProxyTests.swift */; };
 		480B794EC612E67A6073B77D /* SessionRenderPaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BC9CD23B5D3CA7F71AF6EDC /* SessionRenderPaceTests.swift */; };
@@ -860,6 +862,7 @@
 			buildConfigurationList = 936145CE3D68CCBB4AA7E68E /* Build configuration list for PBXNativeTarget "GrafttyMobileTestHost" */;
 			buildPhases = (
 				4039E14FB772F3087A8ACC2D /* Sources */,
+				FD7DE50142273F4416D3A5EE /* Resources */,
 			);
 			buildRules = (
 			);
@@ -954,6 +957,7 @@
 			buildConfigurationList = 7393B48463815C4D86A7D7FF /* Build configuration list for PBXNativeTarget "GrafttyMobileInteractionHost" */;
 			buildPhases = (
 				047D64C7416748AF725B327D /* Sources */,
+				7E94962E351CBECEA50CECE7 /* Resources */,
 				14DBAFD753ED4C1DDB1C7473 /* Frameworks */,
 			);
 			buildRules = (
@@ -1058,11 +1062,27 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		7E94962E351CBECEA50CECE7 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				404F2775704C4C1E53491D36 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		B33A52A78571EEA03BEAD710 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				35C41B671B18C684821BA725 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FD7DE50142273F4416D3A5EE /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				142FDC03687013302CE5DF06 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
