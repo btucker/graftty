@@ -391,6 +391,7 @@ export function arrange(saved: WorkspaceLayout | undefined, worktree: WorktreePa
       const unfinished = open.filter((agent) => !isCompleted(agent));
       const lead = unfinished.find((agent) => agent.isPrimary) ?? unfinished[0] ?? open[0];
       if (lead) select(draft, lead.sessionName!);
+      draft.selectedTerminal = draft.terminals[0] ?? null;
       draft.drawerVisible = !lead;
     }
     if (focus) select(draft, focus);

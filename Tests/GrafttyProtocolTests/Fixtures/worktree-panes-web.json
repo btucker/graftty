@@ -7,7 +7,7 @@
   "layout": {"kind": "leaf", "sessionName": "s-agent", "title": "claude", "attentionText": "Allow?", "attentionSource": "agentStop", "attentionTimestamp": 700000001},
   "agents": [{
     "id": "claude-1", "name": "Builder", "provider": "claude", "status": "running", "sessionName": "s-agent",
-    "completionID": "c1", "result": "Done", "chatAvailable": true, "role": "Builds the page",
+    "completionID": "c1", "result": "Done", "chatAvailable": true, "chatConversationID": "thread-1", "role": "Builds the page",
     "suggestedName": "builder", "nowSummary": "Writing tests", "isPrimary": true, "launched": true
   }],
   "sidebar": {

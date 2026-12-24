@@ -94,6 +94,8 @@ export interface AgentSession {
   completionID?: string;
   result?: string;
   chatAvailable?: boolean;
+  /** The provider conversation Chat would open; it changes when the agent starts a new one. */
+  chatConversationID?: string;
   role?: string;
   suggestedName?: string;
   nowSummary?: string;

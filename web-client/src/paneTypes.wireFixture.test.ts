@@ -123,7 +123,7 @@ describe('worktree-panes-web', () => {
       [sidebar!.unreadAgentNotices![0].recap!, ['notice'] satisfies (keyof AttentionRecap)[]],
       [sidebar!.brief!, ['title', 'context', 'completed', 'next', 'decisions', 'updatedAt', 'history'] satisfies (keyof WorktreeBrief)[]],
       [sidebar!.brief!.history[0], ['id', 'timestamp', 'title', 'completed', 'decisions'] satisfies (keyof Checkpoint)[]],
-      [agents![0], ['id', 'name', 'provider', 'status', 'sessionName', 'completionID', 'result', 'chatAvailable', 'role',
+      [agents![0], ['id', 'name', 'provider', 'status', 'sessionName', 'completionID', 'result', 'chatAvailable', 'chatConversationID', 'role',
         'suggestedName', 'nowSummary', 'isPrimary', 'launched'] satisfies (keyof AgentSession)[]],
       [ports![0], ['host', 'port', 'processName', 'scope'] satisfies (keyof WorktreePort)[]],
     ];

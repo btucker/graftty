@@ -117,7 +117,7 @@ export function applyUpdate(chat: ChatSnapshot, { sequence, event }: ChatUpdate)
 }
 
 const REJECTIONS: Record<string, string> = {
-  busy: 'The agent is busy. Try again when it finishes.',
+  busy: 'The agent is busy, or its terminal has unsent text. Check the terminal, then try again.',
   ended: 'This conversation has ended.',
   staleBinding: 'This tab now holds a different conversation. Reopen Chat.',
   notController: 'Another device is controlling this agent.',

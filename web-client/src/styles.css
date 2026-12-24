@@ -529,6 +529,7 @@ button:disabled { opacity: 0.45; cursor: default !important; }
 .chat-agent :is(td, th) { padding: 4px 8px; border: 1px solid var(--line); }
 .chat-step { margin: 4px 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .chat-step summary { cursor: pointer; }
+.chat-peer p { margin: 6px 0; white-space: pre-wrap; }
 .chat-step[data-running="true"], .chat-working { font-style: italic; }
 .chat-note, .chat-working { margin: 8px 0; color: var(--muted); font-size: 12px; }
 .chat-request { margin: 0 0 8px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); }
@@ -553,7 +554,7 @@ button:disabled { opacity: 0.45; cursor: default !important; }
 .compact-list .picker-header { margin: 0; padding: 14px 14px 6px; }
 .compact-list .picker-header h1 { font-size: 20px; }
 .compact-list .wt-row { padding: 9px 6px; }
-.compact-session { display: flex; flex-direction: column; height: 100dvh; }
+.compact-session { display: flex; flex-direction: column; }
 /* iOS zooms into a smaller focused field. */
 @media (pointer: coarse) { :is(.compact-list, .compact-session, .dialog) :is(input, textarea) { font-size: 16px !important; } }
 

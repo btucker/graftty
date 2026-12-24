@@ -35,6 +35,9 @@ vi.mock('../hooks/useWorktreePanes', async () => {
   return { ...actual, useWorktreePanes: () => state };
 });
 
+const command = vi.hoisted(() => vi.fn(async (_: unknown) => ({ type: 'ok' })));
+vi.mock('../host', async (original) => ({ ...(await original<typeof import('../host')>()), worktreeCommand: command }));
+
 import { DesktopShell } from './DesktopShell';
 
 afterEach(() => { cleanup(); delete search.path; location.state = {}; mockNavigate.mockClear(); localStorage.clear(); });
@@ -59,6 +62,16 @@ describe('DesktopShell', () => {
     render(<DesktopShell />);
     const tps = screen.getAllByTestId('tp');
     expect(tps.map((t) => t.getAttribute('data-session')).sort()).toEqual(['s3', 's4']);
+  });
+
+  it('marks a finished turn seen when the person selects another worktree', () => {
+    const first = state.groups[0].worktrees[0] as { sidebar?: object };
+    first.sidebar = { id: 'p:a', projectID: 'p', unseenAgentStop: { agentName: 'Claude', timestamp: 10 } };
+    render(<DesktopShell />);
+    expect(command).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole('navigation')).getByText('b'));
+    expect(command.mock.calls).toEqual([[expect.objectContaining({ type: 'acknowledge_occurrence', worktreeID: '/wt/a' })]]);
+    delete first.sidebar;
   });
 
   it('restores the previous worktree and pane after prompted creation', () => {

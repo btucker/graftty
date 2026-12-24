@@ -67,7 +67,7 @@ function StagePane({ worktree, arrangement, group, rect, chats, onChat, onClose 
       <div className="pane-content">
         {agent && showsChat ? (
           <div className="pane-chat" onMouseDown={takeFocus} onFocus={takeFocus}>
-            <ChatPanel key={agent.id} worktreePath={worktree.path} agentID={agent.id} name={title} />
+            <ChatPanel key={agent.id} worktreePath={worktree.path} agentID={agent.id} conversationID={agent.chatConversationID} name={title} />
           </div>
         ) : <PaneTile session={session} focused={focused} onFocus={arrangement.focus} />}
         {arrangement.dragging ? <StageDrop arrangement={arrangement} pane={group.id} dragging={arrangement.dragging} /> : null}

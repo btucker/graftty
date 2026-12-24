@@ -13,7 +13,7 @@ import { StartWorktree } from './StartWorktree';
 import { useArrangement } from './useArrangement';
 import { hideDrawer, openDrawer, select, showsGallery, stagePanes, toggleGallery } from './workspaceLayout';
 import { WorktreeIcon } from './WorktreeIcon';
-import { WorktreeMenu } from './WorktreeMenu';
+import { useWorktreeActions } from './useWorktreeActions';
 
 export interface WorkspaceProps {
   worktree: WorktreePanes;
@@ -26,6 +26,7 @@ export function Workspace({ worktree, focusedSession, onFocus }: WorkspaceProps)
   const { layout, change } = arrangement;
   const [problem, setProblem] = useState<string | null>(null);
   const [closing, setClosing] = useState<string | null>(null);
+  const actions = useWorktreeActions();
   const main = useRef<HTMLDivElement>(null);
   const available = useHeight(main);
   const staged = running && layout.root !== null;
@@ -96,8 +97,9 @@ export function Workspace({ worktree, focusedSession, onFocus }: WorkspaceProps)
                                              onClick={() => change((draft) => toggleGallery(draft, agentCount))}>Agents</button> : null}
         <button type="button" className="button" aria-pressed={view.context === true}
                 onClick={() => setView({ context: !view.context })}>Context</button>
-        <WorktreeMenu worktree={worktree} />
+        {actions.menu(worktree)}
       </header>
+      {actions.dialog}
       {problem ? <div className="form-problem" role="alert">{problem}</div> : null}
       <div className="workspace-body">
         {!running ? <StartWorktree worktree={worktree} /> : staged ? (

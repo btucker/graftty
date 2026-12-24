@@ -38,3 +38,8 @@ it('matches slash commands by prefix first and only while naming one', () => {
   expect(slashMatches('/compact now', commands)).toEqual([]);
   expect(slashMatches('hi', commands)).toEqual([]);
 });
+
+it('covers unsent terminal text when the host reports a busy agent', () => {
+  // The host sends `busy` for a draft conflict to viewers without `terminalDraft`.
+  expect(submissionProblem({ rejected: { _0: 'busy' } })).toMatch(/busy.*unsent text/);
+});
