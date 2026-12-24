@@ -6,7 +6,7 @@ import Glibc
 #endif
 
 /// Identifies an unchanged inbox log or provider registration with one stat.
-struct TeamFileSignature: Equatable, Sendable {
+struct TeamFileSignature: Hashable, Sendable {
     let device: UInt64
     let fileNumber: UInt64
     let size: Int64

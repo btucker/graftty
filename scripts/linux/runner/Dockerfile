@@ -1,3 +1,10 @@
+FROM ubuntu:24.04 AS bundle
+# The build context contains only this recipe, its supervisor and a trusted Linux archive.
+ADD graftty-linux.tar.gz /bundle/
+# The libraries rarely change between releases. Their own layer lets an
+# upgrade download only the executables.
+RUN mv /bundle/lib /bundle-lib
+
 FROM ubuntu:24.04
 
 LABEL org.opencontainers.image.title="graftty-runner" \
@@ -5,8 +12,12 @@ LABEL org.opencontainers.image.title="graftty-runner" \
       org.opencontainers.image.source="https://github.com/btucker/graftty" \
       org.opencontainers.image.licenses="MIT"
 
+# Release builds reuse this layer from the previous image. The year and week
+# expire it so Ubuntu's security updates still reach new releases.
+ARG PACKAGES_WEEK=
 # Use CI's reachable x86 mirror; ARM's ports URI and signing keys stay intact.
-RUN sed -E -i.bak 's#http://(archive|security)\.ubuntu\.com/ubuntu/#http://azure.archive.ubuntu.com/ubuntu/#g' /etc/apt/sources.list.d/ubuntu.sources \
+RUN : "packages from ${PACKAGES_WEEK:-now}" \
+    && sed -E -i.bak 's#http://(archive|security)\.ubuntu\.com/ubuntu/#http://azure.archive.ubuntu.com/ubuntu/#g' /etc/apt/sources.list.d/ubuntu.sources \
     && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update \
     && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends \
         bash ca-certificates curl gh git glab librsvg2-bin openssh-client tini python3 \
@@ -14,9 +25,9 @@ RUN sed -E -i.bak 's#http://(archive|security)\.ubuntu\.com/ubuntu/#http://azure
     && useradd --uid 10001 --create-home --shell /bin/bash runner \
     && install -d -o runner -g runner /home/runner/projects
 
-# The build context contains only this recipe, its supervisor and a trusted Linux archive.
-# Reuse its launchers, Swift libraries, resources, and Graftty-patched zmx.
-ADD graftty-linux.tar.gz /opt/graftty-base/
+# Reuse the archive's launchers, Swift libraries, resources, and Graftty-patched zmx.
+COPY --from=bundle /bundle-lib /opt/graftty-base/lib
+COPY --from=bundle /bundle /opt/graftty-base
 COPY supervisor.py /opt/supervisor.py
 RUN install -d -o runner -g runner /opt/graftty-runtime \
     && ln -s /opt/graftty-base /opt/graftty-runtime/current \

@@ -9,7 +9,14 @@ final class HostMaintenance: WorktreeMonitorDelegate {
     var task: Task<Void, Never>?
     var portTask: Task<Void, Never>?
     var resourceTask: Task<Void, Never>?
+    /// Repositories with a reported change.
     var dirty: Set<String> = []
+    /// Repositories due for a periodic check, with no reported change.
+    var dueSweeps: Set<String> = []
+    /// Worktrees whose index changed.
+    var dirtyWorktrees: Set<String> = []
+    /// Worktrees that were running in the previous pass.
+    var runningWorktrees: Set<String> = []
     init(runtime: HeadlessHostRuntime, handoff: AttentionFileHandoff) {
         self.runtime = runtime
         self.handoff = handoff
@@ -42,37 +49,66 @@ final class HostMaintenance: WorktreeMonitorDelegate {
         task = Task { [weak self] in
             var iteration = 0
             while !Task.isCancelled {
-                guard let self, let runtime = self.runtime else { return }
-                try? runtime.consumeAttentionActivities(handoff: self.handoff)
-                if iteration % 15 == 0 { self.dirty.formUnion(runtime.state.repos.map(\.path)) }
-                let paths = self.dirty
-                self.dirty.removeAll()
-                for path in paths {
-                    do {
-                        try await runtime.refreshRepository(path)
-                        if let repo = runtime.state.repos.first(where: { $0.path == path }) { self.monitor.installRepoWatchers(repo: repo) }
-                    } catch { self.dirty.insert(path) }
-                }
+                guard let self, self.runtime != nil else { return }
+                await self.runPass(iteration: iteration)
                 guard !Task.isCancelled else { return }
-                runtime.prStatusStore.poll { [weak runtime] in
-                    guard let runtime, !runtime.isShuttingDown else { return [] }
-                    return runtime.state.repos
-                }
                 iteration += 1
                 try? await Task.sleep(for: .seconds(1))
             }
         }
     }
+    /// Reported repository changes rescan everything. A changed index rescans
+    /// only its worktree, and the periodic sweep skips closed worktrees except
+    /// on every eighth sweep.
+    func runPass(iteration: Int) async {
+        guard let runtime else { return }
+        try? runtime.consumeAttentionActivities(handoff: handoff)
+        if iteration % 120 == 0 { dirty.formUnion(runtime.state.repos.map(\.path)) }
+        else if iteration % 15 == 0 { dueSweeps.formUnion(runtime.state.repos.map(\.path)) }
+        // Sweeps skip a worktree once it closes, so pick up its last edits now.
+        let running = Set(runtime.state.repos.flatMap(\.worktrees).filter { $0.state == .running }.map(\.path))
+        dirtyWorktrees.formUnion(runningWorktrees.subtracting(running))
+        runningWorktrees = running
+        let changed = dirty
+        let sweeps = dueSweeps.subtracting(changed)
+        // A full rescan covers every worktree in its repository.
+        let worktrees = dirtyWorktrees.filter { path in
+            runtime.state.repo(forWorktreePath: path).map { !changed.contains($0.path) } ?? false
+        }
+        dirty.removeAll()
+        dueSweeps.removeAll()
+        dirtyWorktrees.removeAll()
+        for path in changed where await !refresh(path, runningOnly: false) { dirty.insert(path) }
+        for path in sweeps where await !refresh(path, runningOnly: true) { dueSweeps.insert(path) }
+        for path in worktrees {
+            do { try await runtime.refreshWorktree(path) } catch { dirtyWorktrees.insert(path) }
+        }
+        guard !Task.isCancelled else { return }
+        runtime.prStatusStore.poll { [weak runtime] in
+            guard let runtime, !runtime.isShuttingDown else { return [] }
+            return runtime.state.repos
+        }
+    }
+    private func refresh(_ path: String, runningOnly: Bool) async -> Bool {
+        guard let runtime else { return true }
+        do { try await runtime.refreshRepository(path, runningOnly: runningOnly) } catch { return false }
+        if let repo = runtime.state.repos.first(where: { $0.path == path }) { monitor.installRepoWatchers(repo: repo) }
+        return true
+    }
+    func repositoryChanged(_ path: String) { dirty.insert(path) }
+    func worktreeContentChanged(_ path: String) { dirtyWorktrees.insert(path) }
     func stop() { resourceTask?.cancel(); resourceTask = nil; runtime?.hostResources = nil; task?.cancel(); task = nil; portTask?.cancel(); portTask = nil; monitor.stopAll() }
     nonisolated func worktreeMonitorDidDetectChange(_ monitor: WorktreeMonitor, repoPath: String) {
-        Task { @MainActor [weak self] in self?.dirty.insert(repoPath) }
+        Task { @MainActor [weak self] in self?.repositoryChanged(repoPath) }
     }
     nonisolated func worktreeMonitorDidDetectOriginRefChange(_ monitor: WorktreeMonitor, repoPath: String) {
-        Task { @MainActor [weak self] in self?.dirty.insert(repoPath) }
+        Task { @MainActor [weak self] in self?.repositoryChanged(repoPath) }
     }
     nonisolated func worktreeMonitorDidDetectDeletion(_ monitor: WorktreeMonitor, worktreePath: String) { markWorktree(worktreePath) }
     nonisolated func worktreeMonitorDidDetectBranchChange(_ monitor: WorktreeMonitor, worktreePath: String) { markWorktree(worktreePath) }
-    nonisolated func worktreeMonitorDidDetectContentChange(_ monitor: WorktreeMonitor, worktreePath: String) { markWorktree(worktreePath) }
+    nonisolated func worktreeMonitorDidDetectContentChange(_ monitor: WorktreeMonitor, worktreePath: String) {
+        Task { @MainActor [weak self] in self?.worktreeContentChanged(worktreePath) }
+    }
     private nonisolated func markWorktree(_ path: String) {
         Task { @MainActor [weak self] in
             guard let self, let repo = self.runtime?.state.repo(forWorktreePath: path) else { return }
@@ -92,6 +128,12 @@ public extension HeadlessHostRuntime {
     }
 
     func refreshRepository(_ path: String) async throws {
+        try await refreshRepository(path, runningOnly: false)
+    }
+
+    /// `runningOnly` keeps a closed worktree's existing stats unless this scan
+    /// finds that its refs moved. The monitor cannot see every repository's refs.
+    internal func refreshRepository(_ path: String, runningOnly: Bool) async throws {
         guard let repo = state.repos.first(where: { $0.path == path }) else { throw HostRuntimeError.notFound("repository is not registered") }
         guard !busyPaths.contains(where: { $0 == path || $0.hasPrefix(path + "/") }), !repo.worktrees.contains(where: { busyPaths.contains($0.path) }) else {
             throw HostRuntimeError.busy("repository operations in progress")
@@ -136,7 +178,28 @@ public extension HeadlessHostRuntime {
             try save()
         }
         let refreshed = state.repos[ri]
-        if let defaultBranch = refreshed.defaultBranchHint {
+        let baseMoved = previousRefs?.remoteTips != branches.remoteTips || refreshed.defaultBranchHint != previousDefaultBranchHint
+        await refreshStats(for: refreshed.worktrees.filter {
+            !runningOnly || baseMoved || $0.state == .running || worktreeStats[$0.path] == nil
+                || previousBranches[$0.path] != $0.branch
+                || previousRefs?.localTips[$0.branch] != branches.localTips[$0.branch]
+        }, in: refreshed, branches: branches)
+    }
+
+    /// Recomputes one worktree from the repository's latest ref snapshot.
+    internal func refreshWorktree(_ path: String) async throws {
+        guard let repo = state.repo(forWorktreePath: path), let worktree = state.worktree(forPath: path) else { return }
+        guard !busyPaths.contains(repo.path), !busyPaths.contains(path) else {
+            throw HostRuntimeError.busy("worktree operation in progress")
+        }
+        guard let branches = remoteBranchStore.branchesByRepo[repo.path] else {
+            return try await refreshRepository(repo.path, runningOnly: false)
+        }
+        await refreshStats(for: [worktree], in: repo, branches: branches)
+    }
+
+    private func refreshStats(for worktrees: [WorktreeEntry], in repo: RepoEntry, branches: RemoteBranchSnapshot) async {
+        if let defaultBranch = repo.defaultBranchHint {
             let defaultIsASCII = defaultBranch.utf8.allSatisfy { $0 < 128 }
             let defaultRef = "origin/\(defaultBranch)"
             let defaultTip = defaultIsASCII ? branches.remoteTips[defaultBranch] : nil
@@ -145,10 +208,10 @@ public extension HeadlessHostRuntime {
             // every per-worktree rev-list against origin/<defaultBranch> would fail.
             if !(defaultIsASCII && defaultTip == nil && hasSnapshotRefs) {
                 let isShallow = await OffMainIO.run {
-                    OriginMetadataInspector.isShallowRepository(repoPath: path)
+                    OriginMetadataInspector.isShallowRepository(repoPath: repo.path)
                 }
                 let statsCache = (isShallow == false) ? commitStatsCache : nil
-                for worktree in refreshed.worktrees where worktree.state.hasOnDiskWorktree {
+                for worktree in worktrees where worktree.state.hasOnDiskWorktree {
                     let branchIsASCII = worktree.branch.utf8.allSatisfy { $0 < 128 }
                     let refs: UpstreamRefs
                     let resolvedRefs: UpstreamRefs?

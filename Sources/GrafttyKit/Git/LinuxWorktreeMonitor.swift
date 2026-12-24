@@ -5,12 +5,17 @@ import Foundation
 public final class WorktreeMonitor: @unchecked Sendable {
     public weak var delegate: WorktreeMonitorDelegate?
     public var liveFdCountForTesting: Int { 0 }
-    private enum Kind { case worktrees, deletion, head, origin, index }
+    private enum Kind { case worktrees, deletion, head, refs, packedRefs, index }
     private struct Watch {
         let path: String
         let owner: String
         let kind: Kind
-        var signature: String
+        var signature: Signature
+    }
+    private enum Signature {
+        case file(String)
+        case registrations(WorktreeRegistrationFingerprint)
+        case refs(RefDirectoryFingerprint)
     }
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "com.graftty.worktree-monitor")
@@ -43,12 +48,15 @@ public final class WorktreeMonitor: @unchecked Sendable {
         register("head:\(worktreePath)", path: gitDirectory(worktreePath) + "/HEAD", owner: worktreePath, kind: .head)
     }
     public func watchOriginRefs(repoPath: String) {
-        register("origin:\(repoPath)", path: commonGitDirectory(repoPath) + "/refs/remotes", owner: repoPath, kind: .origin)
-        register("packed:\(repoPath)", path: commonGitDirectory(repoPath) + "/packed-refs", owner: repoPath, kind: .origin)
+        register("origin:\(repoPath)", path: commonGitDirectory(repoPath) + "/refs/remotes", owner: repoPath, kind: .refs)
+        register("packed:\(repoPath)", path: commonGitDirectory(repoPath) + "/packed-refs", owner: repoPath, kind: .packedRefs)
+        register("reftable:\(repoPath)", path: commonGitDirectory(repoPath) + "/reftable/tables.list", owner: repoPath, kind: .packedRefs)
     }
     public func watchWorktreeContents(worktreePath: String) {
         guard watchContents else { return }
         register("index:\(worktreePath)", path: gitDirectory(worktreePath) + "/index", owner: worktreePath, kind: .index)
+        // Commits and soft resets can move HEAD without writing the index.
+        register("reflog:\(worktreePath)", path: gitDirectory(worktreePath) + "/logs/HEAD", owner: worktreePath, kind: .index)
     }
     public func stopWatchingWorktree(_ worktreePath: String) { remove(owner: worktreePath) }
     public func stopWatching(repoPath: String) { remove(owner: repoPath) }
@@ -63,7 +71,8 @@ public final class WorktreeMonitor: @unchecked Sendable {
     private func register(_ key: String, path: String, owner: String, kind: Kind) {
         lock.lock()
         defer { lock.unlock() }
-        guard watches[key] == nil else { return }
+        // A worktree that reuses a moved one's path has another Git directory.
+        guard watches[key]?.path != path else { return }
         watches[key] = Watch(path: path, owner: owner, kind: kind, signature: signature(path, kind: kind))
         if timer == nil {
             let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -84,9 +93,7 @@ public final class WorktreeMonitor: @unchecked Sendable {
         lock.lock()
         var changed: [Watch] = []
         for (key, var watch) in watches {
-            let next = signature(watch.path, kind: watch.kind)
-            guard next != watch.signature else { continue }
-            watch.signature = next
+            guard refresh(&watch) else { continue }
             watches[key] = watch
             changed.append(watch)
         }
@@ -99,27 +106,43 @@ public final class WorktreeMonitor: @unchecked Sendable {
                     delegate?.worktreeMonitorDidDetectDeletion(self, worktreePath: watch.owner)
                 }
             case .head: delegate?.worktreeMonitorDidDetectBranchChange(self, worktreePath: watch.owner)
-            case .origin: delegate?.worktreeMonitorDidDetectOriginRefChange(self, repoPath: watch.owner)
+            case .refs, .packedRefs: delegate?.worktreeMonitorDidDetectOriginRefChange(self, repoPath: watch.owner)
             case .index: delegate?.worktreeMonitorDidDetectContentChange(self, worktreePath: watch.owner)
             }
         }
     }
 
-    private func signature(_ path: String, kind: Kind) -> String {
+    private func refresh(_ watch: inout Watch) -> Bool {
+        switch watch.signature {
+        case .refs(var refs):
+            guard refs.refresh() else { return false }
+            watch.signature = .refs(refs)
+        case .registrations(let previous):
+            let next = WorktreeRegistrationFingerprint(directory: watch.path)
+            guard next != previous else { return false }
+            watch.signature = .registrations(next)
+        case .file(let previous):
+            let next = fileSignature(watch.path, kind: watch.kind)
+            guard next != previous else { return false }
+            watch.signature = .file(next)
+        }
+        return true
+    }
+
+    private func signature(_ path: String, kind: Kind) -> Signature {
+        switch kind {
+        case .worktrees: .registrations(WorktreeRegistrationFingerprint(directory: path))
+        case .refs: .refs(RefDirectoryFingerprint(root: path))
+        case .deletion, .head, .packedRefs, .index: .file(fileSignature(path, kind: kind))
+        }
+    }
+
+    private func fileSignature(_ path: String, kind: Kind) -> String {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: path) else { return "missing" }
         if kind == .deletion { return "present" }
-        var parts = ["\((attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0):\(attributes[.size] ?? "")"]
-        if attributes[.type] as? FileAttributeType == .typeDirectory,
-           let entries = FileManager.default.enumerator(atPath: path) {
-            for _ in 0..<4096 {
-                guard let name = entries.nextObject() as? String else { break }
-                let metadata = entries.fileAttributes ?? [:]
-                parts.append("\(name):\((metadata[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0):\(metadata[.size] ?? "")")
-            }
-        } else if kind == .head, let head = try? String(contentsOfFile: path, encoding: .utf8) {
-            parts.append(head)
-        }
-        return parts.sorted().joined(separator: "\n")
+        let metadata = "\((attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0):\(attributes[.size] ?? "")"
+        guard kind == .head, let head = try? String(contentsOfFile: path, encoding: .utf8) else { return metadata }
+        return metadata + "\n" + head
     }
 
     private func gitDirectory(_ path: String) -> String {
