@@ -126,7 +126,7 @@ extension View {
     /// Keeps `presentation` on the worktree's question and lets its banner reopen it.
     package func worktreeDecisionTracking(_ context: SidebarWorktreeContext?, automaticallyPresent: Bool = true,
                                           presentation: WorktreeDecisionPresentation) -> some View {
-        modifier(WorktreeDecisionTracking(context: context, automaticallyPresent: automaticallyPresent, presentation: presentation))
+        modifier(WorktreeDecisionTracking(boxed: .context(context), automaticallyPresent: automaticallyPresent, presentation: presentation))
     }
 
     /// A sheet gives the decision its own keyboard focus while keeping every
@@ -136,17 +136,29 @@ extension View {
     package func worktreeDecision<Sheet: View>(_ context: SidebarWorktreeContext?, automaticallyPresent: Bool = true,
         presentation: WorktreeDecisionPresentation? = nil,
         @ViewBuilder sheet: @escaping (SidebarWorktreeContext, @escaping () -> Void) -> Sheet) -> some View {
-        modifier(WorktreeDecisionModifier(context: context, automaticallyPresent: automaticallyPresent,
+        modifier(WorktreeDecisionModifier(boxed: .context(context), automaticallyPresent: automaticallyPresent,
                                          sheet: sheet, presentation: presentation ?? WorktreeDecisionPresentation()))
     }
 }
 
+/// A context takes over 4 KB. Stored inline, it grows every view that shows a question,
+/// and a large terminal view can exhaust an iPhone's main stack.
+private indirect enum BoxedWorktreeContext {
+    case context(SidebarWorktreeContext?)
+
+    var value: SidebarWorktreeContext? {
+        switch self { case .context(let context): context }
+    }
+}
+
 private struct WorktreeDecisionTracking: ViewModifier {
-    let context: SidebarWorktreeContext?
+    let boxed: BoxedWorktreeContext
     let automaticallyPresent: Bool
     let presentation: WorktreeDecisionPresentation
     @Environment(WorktreeDecisionStore.self) private var store: WorktreeDecisionStore?
     @Environment(WorktreeDecisionPresentation.self) private var inherited: WorktreeDecisionPresentation?
+
+    private var context: SidebarWorktreeContext? { boxed.value }
 
     func body(content: Content) -> some View {
         let request = context.flatMap(WorkspaceInputRequestDismissals.Request.init)
@@ -160,10 +172,12 @@ private struct WorktreeDecisionTracking: ViewModifier {
 }
 
 private struct WorktreeDecisionModifier<Sheet: View>: ViewModifier {
-    let context: SidebarWorktreeContext?
+    let boxed: BoxedWorktreeContext
     let automaticallyPresent: Bool
     let sheet: (SidebarWorktreeContext, @escaping () -> Void) -> Sheet
     @State var presentation: WorktreeDecisionPresentation
+
+    private var context: SidebarWorktreeContext? { boxed.value }
 
     func body(content: Content) -> some View {
         content
