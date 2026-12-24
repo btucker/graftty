@@ -29,6 +29,12 @@ it('keeps unchanged rows while text streams, so only the last one renders again'
   expect(after.map((row, index) => row === before[index])).toEqual([true, true, false]);
 });
 
+it('keeps a brief message that shares a cloud file out of the work around it', () => {
+  const items = itemsOf([['tool', 'Search', 't'], ['agent', 'Here is the chart.', 't'], ['tool', 'Publish', 't']]);
+  expect(rowsOf(items)).toHaveLength(1);
+  expect(rowsOf([items[0], { ...items[1], cloudPreviews: [{}] }, items[2]])).toHaveLength(3);
+});
+
 it('names the running step only in the newest work of a running turn', () => {
   const items = itemsOf([['command', 'swift test', 't'], ['reasoning', 'Hm', 't']]);
   const chat = (last: boolean, turnState: ChatSnapshot['turnState'] = 'active') => {

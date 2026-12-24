@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { attachmentsProblem, draftDocument, pngImage } from './attachments';
-import { followTerminal, type useDraft } from './drafts';
+import { followTerminal, takeTerminal, type useDraft } from './drafts';
 import { slashMatches, type ChatCommand, type ChatSnapshot, type QueuedMessage } from './transcript';
 import type { AgentChat } from './useAgentChat';
 
@@ -14,19 +14,23 @@ export function Composer({ chat, name, live, composer, sendsMidTurn, actions, re
   const setDraft = (text: string) => change(() => ({ text }));
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [editing, setEditing] = useState(false);
+  /** How many drops or pastes are still being read. A message sent now would leave without them. */
+  const [attaching, setAttaching] = useState(0);
+  /** One queue change at a time: the host answers by message, so a second one would take the first one's answer. */
+  const [changingQueue, setChangingQueue] = useState(false);
   const [browsing, setBrowsing] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [highlighted, setHighlighted] = useState(0);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
 
   const queue = chat.queuedMessages;
   const hasQueue = queue !== undefined;
   const active = chat.turnState === 'active';
   const isEmpty = draft.trim() === '' && images.length + documents.length === 0;
-  const ready = live && !sending && !isEmpty;
+  const ready = live && !sending && attaching === 0 && !isEmpty;
   // A pending request comes first: the terminal would take the text as its answer.
   const canSend = ready && chat.requests.length === 0 && (chat.turnState === 'idle' || (active && (hasQueue || sendsMidTurn)));
   const canQueue = ready && hasQueue && chat.turnState !== 'idle';
@@ -39,6 +43,7 @@ export function Composer({ chat, name, live, composer, sendsMidTurn, actions, re
 
   useEffect(() => { if (terminalDraft !== undefined && !sending) change((now) => followTerminal(now, terminalDraft)); }, [terminalDraft, sending, change]);
   useEffect(() => { setHighlighted(0); }, [draft]);
+  useEffect(() => { list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' }); }, [chosen, draft]);
   useEffect(() => {
     const element = field.current;
     if (!element) return;
@@ -53,6 +58,7 @@ export function Composer({ chat, name, live, composer, sendsMidTurn, actions, re
     if (tooMuch) { change(() => ({ problem: tooMuch })); return; }
     setSending(true);
     setExpanded(false);
+    setBrowsing(false);
     onSend();
     // Empty the field now: a slow terminal can take seconds, and the next message may already be on its way.
     change(() => ({ text: '', images: [], documents: [], problem: null }));
@@ -69,42 +75,55 @@ export function Composer({ chat, name, live, composer, sendsMidTurn, actions, re
     }));
   };
   const attach = async (files: File[]) => {
-    const pictures = files.filter((file) => file.type.startsWith('image/') && chat.supportsImages);
-    const others = files.filter((file) => !pictures.includes(file) && chat.supportsDocuments);
-    const added = await Promise.all([Promise.all(pictures.map(pngImage)), Promise.all(others.map(draftDocument))]).catch(() => null);
+    const isPicture = (file: File) => file.type.startsWith('image/') && chat.supportsImages === true;
+    if (!chat.supportsDocuments && !files.every(isPicture)) { change(() => ({ problem: 'This agent cannot take that kind of file.' })); return; }
+    setAttaching((count) => count + 1);
+    const added = await Promise.all(files.map(async (file) => {
+      if (isPicture(file)) {
+        // A browser cannot redraw every picture, such as an SVG. That one goes as a file.
+        try { return { image: await pngImage(file) }; } catch (error) { if (!chat.supportsDocuments) throw error; }
+      }
+      return { document: await draftDocument(file) };
+    })).catch(() => null);
+    setAttaching((count) => count - 1);
     change((now) => {
       if (!added) return { problem: 'That file could not be read.' };
-      if (pictures.length + others.length < files.length) return { problem: 'This agent cannot take that kind of file.' };
-      const all = { images: [...now.images, ...added[0]], documents: [...now.documents, ...added[1]] };
+      const all = {
+        images: [...now.images, ...added.flatMap(({ image }) => image ?? [])],
+        documents: [...now.documents, ...added.flatMap(({ document }) => document ?? [])],
+      };
       const tooMuch = attachmentsProblem(all.images, all.documents);
       return tooMuch ? { problem: tooMuch } : { ...all, problem: null };
     });
   };
   const choose = (command: ChatCommand) => { setDraft(`${command.invocation} `); setBrowsing(false); field.current?.focus(); };
   const stop = async () => { setStopping(true); await report(actions.interrupt()); setStopping(false); };
+  const changeQueue = async (outcome: Promise<string | null>) => {
+    setChangingQueue(true);
+    const done = await report(outcome);
+    setChangingQueue(false);
+    return done;
+  };
   const edit = async (message: QueuedMessage) => {
-    setEditing(true);
+    if (!await changeQueue(actions.cancelQueued(message.submissionID))) return;
     // Keep what was typed while the host took the message back.
-    if (await report(actions.cancelQueued(message.submissionID))) {
-      change((now) => ({ text: [message.text, now.text].filter(Boolean).join('\n\n') }));
-      field.current?.focus();
-    }
-    setEditing(false);
+    change((now) => ({ text: [message.text, now.text].filter(Boolean).join('\n\n') }));
+    field.current?.focus();
   };
 
   /** Returns whether the key did something here instead of in the field. */
   const handleKey = (key: string, { alt, shift }: { alt: boolean; shift: boolean }): boolean => {
     if (key === 'Enter' && alt && !shift) { void send(canQueue ? 'queue' : 'steer'); return true; }
+    if (key === 'Escape' && (browsing || chosen)) { setBrowsing(false); setDismissed(draft); return true; }
     if (chosen) {
       if (key === 'ArrowDown') { setHighlighted(Math.min(highlighted + 1, matches.length - 1)); return true; }
       if (key === 'ArrowUp') { setHighlighted(Math.max(highlighted - 1, 0)); return true; }
       if (key === 'Tab' || (key === 'Enter' && !shift)) { choose(chosen); return true; }
-      if (key === 'Escape') { setDismissed(draft); return true; }
       return false;
     }
     if (key === 'Enter' && !shift) { void send('steer'); return true; }
     const last = queue?.at(-1);
-    if (key === 'ArrowUp' && draft === '' && isEmpty && last && !editing) { void edit(last); return true; }
+    if (key === 'ArrowUp' && !browsing && draft === '' && isEmpty && last && !changingQueue) { void edit(last); return true; }
     if (key === 'Escape' && draft === '' && isEmpty && canStop && !stopping) { void stop(); return true; }
     return false;
   };
@@ -117,9 +136,9 @@ export function Composer({ chat, name, live, composer, sendsMidTurn, actions, re
           {queue.map((message) => (
             <div key={message.submissionID} className="chat-queued">
               <span>{message.text}</span>
-              <button type="button" onClick={() => void report(actions.promoteQueued(message.submissionID))}>Send now</button>
-              <button type="button" disabled={editing} onClick={() => void edit(message)}>Edit</button>
-              <button type="button" onClick={() => void report(actions.cancelQueued(message.submissionID))}>Remove</button>
+              <button type="button" disabled={changingQueue} onClick={() => void changeQueue(actions.promoteQueued(message.submissionID))}>Send now</button>
+              <button type="button" disabled={changingQueue} onClick={() => void edit(message)}>Edit</button>
+              <button type="button" disabled={changingQueue} onClick={() => void changeQueue(actions.cancelQueued(message.submissionID))}>Remove</button>
             </div>
           ))}
         </div>
@@ -133,10 +152,9 @@ export function Composer({ chat, name, live, composer, sendsMidTurn, actions, re
               void attach(files);
             }}>
         {browsing || chosen ? (
-          <div className="composer-commands" role="listbox" aria-label="Commands">
+          <div ref={list} className="composer-commands" role="listbox" aria-label="Commands">
             {(browsing ? chat.commands : matches).map((command) => (
-              <button key={command.name} type="button" role="option" aria-selected={command === chosen} onClick={() => choose(command)}
-                      ref={(element) => { if (command === chosen) element?.scrollIntoView?.({ block: 'nearest' }); }}>
+              <button key={command.name} type="button" role="option" aria-selected={command === chosen} onClick={() => choose(command)}>
                 <span>{command.invocation}</span>
                 {command.argumentHint ? <code>{command.argumentHint}</code> : null}
                 <small>{command.description}</small>
@@ -158,13 +176,14 @@ export function Composer({ chat, name, live, composer, sendsMidTurn, actions, re
             ))}
           </div>
         ) : null}
+        {attaching > 0 ? <div className="chat-note" role="status">Attaching…</div> : null}
         {problem ? <div className="form-problem" role="alert">{problem}</div> : null}
         {diverged ? (
           <div className="chat-note chat-terminal-draft" role="status">
             {terminalDraft === '' ? 'The terminal draft changed.' : (
               <>
                 <span>The terminal holds “{terminalDraft.length > MAX_SHOWN ? `${terminalDraft.slice(0, MAX_SHOWN)}…` : terminalDraft}”.</span>
-                <button type="button" onClick={() => change(() => ({ text: terminalDraft, terminalBase: terminalDraft, problem: null }))}>Edit it here</button>
+                <button type="button" onClick={() => change((now) => takeTerminal(now, terminalDraft))}>Edit it here</button>
                 <button type="button" onClick={() => change(() => ({ terminalBase: terminalDraft, problem: null }))}>Replace it when I send</button>
               </>
             )}

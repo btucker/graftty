@@ -23,15 +23,29 @@ export async function pngImage(file: File): Promise<DraftImage> {
   return { url, data, size: Math.ceil(data.length * 3 / 4) };
 }
 
+const MAX_NAME_BYTES = 255;
+const bytesIn = (text: string) => new TextEncoder().encode(text).length;
+
+/** A longer name makes the host close the connection. The extension stays, because it tells the agent what the file is. */
+function hostName(name: string): string {
+  const safe = name.replace(/[/\\:\p{Cc}]/gu, '-');
+  const extension = /\.[^.]{1,16}$/.exec(safe)?.[0] ?? '';
+  const stem = [...safe.slice(0, safe.length - extension.length)];
+  while (stem.length > 0 && bytesIn(stem.join('') + extension) > MAX_NAME_BYTES) stem.pop();
+  return stem.join('') + extension;
+}
+
 /** Any other file goes as it is, under a name the host accepts. */
 export async function draftDocument(file: File): Promise<DraftDocument> {
+  // `attachmentsProblem` refuses this one for its size, so do not read gigabytes first.
+  if (file.size > MAX_TOTAL_BYTES) return { name: hostName(file.name), data: '', size: file.size };
   const url = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(file);
   });
-  return { name: file.name.replace(/[/\\:\p{Cc}]/gu, '-'), data: url.slice(url.indexOf(',') + 1), size: file.size };
+  return { name: hostName(file.name), data: url.slice(url.indexOf(',') + 1), size: file.size };
 }
 
 const total = (files: { size: number }[]) => files.reduce((sum, file) => sum + file.size, 0);

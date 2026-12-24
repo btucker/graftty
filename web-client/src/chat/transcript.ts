@@ -11,6 +11,8 @@ export interface ChatItem {
   submissionID?: string;
   isComplete: boolean;
   isSteer?: boolean;
+  /** Files a cloud agent shared with this message. */
+  cloudPreviews?: object[];
 }
 export interface ChatQuestion {
   id: string;

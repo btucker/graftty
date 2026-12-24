@@ -1,4 +1,4 @@
-import { memo, useRef, type ReactNode } from 'react';
+import { createContext, memo, useContext, useRef, type ReactNode } from 'react';
 import Markdown, { type Components, type Options } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
@@ -23,12 +23,21 @@ function remarkCallouts() {
 
 const isWeb = (url: string | undefined) => /^(?:https?:|mailto:)/i.test(url ?? '');
 
+const InLink = createContext(false);
+
+/** The page's content policy blocks pictures from the web, so a reply links to one. A badge already sits in a link. */
+function Picture({ src, alt }: { src?: unknown; alt?: string }) {
+  const inLink = useContext(InLink);
+  const label = alt || 'Image';
+  return typeof src === 'string' && isWeb(src) && !inLink
+    ? <a href={src} target="_blank" rel="noreferrer">{label}</a> : <span className="chat-path">{label}</span>;
+}
+
 const COMPONENTS: Components = {
   // A path on the host is not an address that this browser can open.
   a: ({ href, children }) => (isWeb(href)
-    ? <a href={href} target="_blank" rel="noreferrer">{children}</a> : <span className="chat-path" title={href}>{children}</span>),
-  img: ({ src, alt }) => (typeof src === 'string' && isWeb(src)
-    ? <img src={src} alt={alt ?? ''} loading="lazy" /> : <span className="chat-path">{alt || 'Image'}</span>),
+    ? <a href={href} target="_blank" rel="noreferrer"><InLink value={true}>{children}</InLink></a> : <span className="chat-path" title={href}>{children}</span>),
+  img: ({ src, alt }) => <Picture src={src} alt={alt} />,
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
 };
 const REMARK = [remarkGfm, remarkCallouts] as Options['remarkPlugins'];

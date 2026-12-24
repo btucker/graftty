@@ -42,10 +42,12 @@ let resized: () => void = () => {};
 beforeEach(() => {
   FakeSocket.all = [];
   drafts.clear();
+  const observers = new Set<() => void>();
+  resized = () => observers.forEach((callback) => callback());
   vi.stubGlobal('ResizeObserver', class {
-    constructor(callback: () => void) { resized = callback; }
+    constructor(readonly callback: () => void) { observers.add(callback); }
     observe() {}
-    disconnect() {}
+    disconnect() { observers.delete(this.callback); }
   });
   vi.stubGlobal('WebSocket', FakeSocket);
   vi.stubGlobal('fetch', vi.fn(async () => new Response('token')));
@@ -329,6 +331,32 @@ describe('ChatPanel', () => {
     expect(composer().value).toBe('new');
   });
 
+  it('keeps what the person typed when they take the terminal’s text', async () => {
+    const socket = await open(snapshot({ terminalDraft: 'hal', queuedMessages: [] }));
+    fireEvent.change(composer(), { target: { value: 'Mine' } });
+    socket.receive(update(2, { terminalDraft: { _0: 'other' } }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit it here' }));
+    expect(composer().value).toBe('other\n\nMine');
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(lastSubmission(socket)).toMatchObject({ expectedDraft: 'other' });
+  });
+
+  it('does not repeat text that the terminal and the composer both hold', async () => {
+    const socket = await open(snapshot({ terminalDraft: '', queuedMessages: [] }));
+    fireEvent.change(composer(), { target: { value: 'Same' } });
+    socket.receive(update(2, { terminalDraft: { _0: 'Same' } }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit it here' }));
+    expect(composer().value).toBe('Same');
+  });
+
+  it('offers the rest of a long message once a narrower pane cuts it', async () => {
+    await open(snapshot({ items: [{ id: 'i', kind: 'user', text: 'Words '.repeat(80), isComplete: true }] }));
+    expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
+    Object.defineProperty(document.querySelector('.chat-words')!, 'scrollHeight', { value: 400 });
+    act(() => resized());
+    expect(screen.getByRole('button', { name: 'Show more' })).toBeTruthy();
+  });
+
   // @spec WEB-15.5: When the person edits a queued message in web chat, or presses Up in an empty composer, the application shall take the message out of the queue and put its text in the composer.
   it('moves a queued message back to the composer', async () => {
     const queuedMessages = [{ submissionID: 'q1', text: 'First', createdAt: 1 }, { submissionID: 'q2', text: 'Last', createdAt: 2 }];
@@ -338,6 +366,18 @@ describe('ChatPanel', () => {
     fireEvent.change(composer(), { target: { value: 'typed' } });
     socket.receive({ queueUpdated: { submissionID: 'q2', accepted: true } });
     await waitFor(() => expect(composer().value).toBe('Last\n\ntyped'));
+  });
+
+  it('changes the queue one step at a time, so a message taken back is not lost', async () => {
+    const socket = await open(snapshot({ turnState: 'active', queuedMessages: [{ submissionID: 'q1', text: 'First', createdAt: 1 }] }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    const sent = socket.sent.length;
+    fireEvent.click(screen.getAllByRole('button', { name: 'Send now' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(socket.sent).toHaveLength(sent);
+    socket.receive({ queueUpdated: { submissionID: 'q1', accepted: true } });
+    await waitFor(() => expect(composer().value).toBe('First'));
+    expect((screen.getByRole('button', { name: 'Remove' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   // @spec WEB-15.6: While the person types a slash command in web chat, the application shall list matching commands with their arguments, move through them with the arrow keys, choose with Return or Tab, and close the list with Escape.
@@ -356,6 +396,39 @@ describe('ChatPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Commands' }));
     fireEvent.click(screen.getByRole('option', { name: /compact/ }));
     expect(composer().value).toBe('/compact ');
+  });
+
+  it('closes the list of all commands with Escape instead of stopping the turn', async () => {
+    const commands = [{ name: 'compact', description: 'Do compact', invocation: '/compact' }];
+    const socket = await open(snapshot({ commands, turnState: 'active', queuedMessages: [{ submissionID: 'q', text: 'Later', createdAt: 1 }] }));
+    const browse = () => fireEvent.click(screen.getByRole('button', { name: 'Commands' }));
+    browse();
+    fireEvent.keyDown(composer(), { key: 'ArrowUp' });
+    fireEvent.keyDown(composer(), { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(socket.sent).toHaveLength(1);
+    fireEvent.change(composer(), { target: { value: 'Now' } });
+    browse();
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('scrolls the command list only when the highlighted command changes', async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const commands = ['compact', 'context'].map((name) => ({ name, description: '', invocation: `/${name}` }));
+      const socket = await open(snapshot({ commands, turnState: 'active', queuedMessages: [] }));
+      fireEvent.change(composer(), { target: { value: '/co' } });
+      expect(scrollIntoView).toHaveBeenCalled();
+      scrollIntoView.mockClear();
+      socket.receive(update(2, { textDelta: { itemID: 'x', kind: 'agent', delta: 'Hel' } }));
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      fireEvent.keyDown(composer(), { key: 'ArrowDown' });
+      expect(scrollIntoView).toHaveBeenCalledOnce();
+    } finally {
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    }
   });
 
   it('opens work, its output and its diff on request', async () => {
@@ -406,6 +479,33 @@ describe('ChatPanel', () => {
     expect(screen.getByRole('link', { name: 'site' })).toBeTruthy();
   });
 
+  it('links to a web picture, because this page may not load one', async () => {
+    const text = '![Chart](https://example.org/chart.png) [![Badge](https://example.org/badge.svg)](https://example.org/build)';
+    await open(snapshot({ items: [{ id: 'i', kind: 'agent', text, isComplete: true }] }));
+    expect(document.querySelector('.chat-agent img')).toBeNull();
+    expect(screen.getAllByRole('link').map((link) => [link.textContent, link.getAttribute('href')]))
+      .toEqual([['Chart', 'https://example.org/chart.png'], ['Badge', 'https://example.org/build']]);
+  });
+
+  it('cuts a document name to the 255 bytes the host accepts, and keeps its extension', async () => {
+    await open(snapshot({ supportsDocuments: true, queuedMessages: [] }));
+    fireEvent.paste(composer(), { clipboardData: { files: [new File(['abc'], `${'題'.repeat(120)}.pdf`, { type: 'application/pdf' })] } });
+    const label = (await screen.findByRole('button', { name: /^Remove / })).getAttribute('aria-label')!;
+    expect(label).toMatch(/題\.pdf$/);
+    expect(new TextEncoder().encode(label.slice('Remove '.length)).length).toBeLessThanOrEqual(255);
+  });
+
+  it('refuses a file over the limit without reading it', async () => {
+    await open(snapshot({ supportsDocuments: true, queuedMessages: [] }));
+    const read = vi.spyOn(FileReader.prototype, 'readAsDataURL');
+    const film = new File(['x'], 'film.mov', { type: 'video/quicktime' });
+    Object.defineProperty(film, 'size', { value: 2 ** 31 });
+    fireEvent.paste(composer(), { clipboardData: { files: [film] } });
+    expect((await screen.findByRole('alert')).textContent).toBe('Attachments must total 4 MB or less.');
+    expect(read).not.toHaveBeenCalled();
+    read.mockRestore();
+  });
+
   it('attaches documents under a name the host accepts', async () => {
     const socket = await open(snapshot({ supportsDocuments: true, queuedMessages: [] }));
     fireEvent.paste(composer(), { clipboardData: { files: [new File(['abc'], 'a:b.txt', { type: 'text/plain' })] } });
@@ -442,6 +542,19 @@ describe('ChatPanel', () => {
       await waitFor(() => expect(thumbnails()).toHaveLength(0));
     });
 
+    it('waits for an attachment before it sends the message', async () => {
+      const socket = await open(snapshot({ supportsImages: true }));
+      fireEvent.change(composer(), { target: { value: 'Look' } });
+      paste('a');
+      const sent = socket.sent.length;
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      expect(socket.sent).toHaveLength(sent);
+      expect(composer().value).toBe('Look');
+      await waitFor(() => expect(thumbnails()).toHaveLength(1));
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      expect(lastSubmission(socket)).toMatchObject({ text: 'Look', images: ['AAAA'] });
+    });
+
     it('refuses more than the host takes in one message', async () => {
       await open(snapshot({ supportsImages: true }));
       paste(...'123456789');
@@ -466,6 +579,13 @@ describe('ChatPanel', () => {
       send();
       expect(screen.getByRole('alert').textContent).toBe('Attach up to 8 images.');
       expect(socket.sent).toHaveLength(sent);
+    });
+
+    it('attaches a picture the browser cannot redraw as a file, where the agent takes files', async () => {
+      await open(snapshot({ supportsImages: true, supportsDocuments: true }));
+      paste('a', 'broken');
+      expect(await screen.findByRole('button', { name: 'Remove broken' })).toBeTruthy();
+      expect(thumbnails()).toHaveLength(1);
     });
 
     it('says when an image cannot be read', async () => {
