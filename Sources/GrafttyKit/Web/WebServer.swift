@@ -206,6 +206,8 @@ public final class WebServer {
         public let worktreeManager: (@Sendable (WorktreeManagementRequest) async -> WorktreeManagementResponse)?
         public let paneController: (@Sendable (PaneControlRequest) async -> PaneControlResponse)?
         public let agentChatOpener: AgentChatChannelHandler.Opener?
+        /// Files for `POST /host/previews` and `/host/previews/read`. Nil answers 503.
+        public let previewStore: RemoteOpenStore?
         /// Source for `GET /ghostty-config`. Returns the Mac-resolved
         /// Ghostty config so a remote client (GrafttyMobile) can render
         /// terminals with the same fonts, theme, and colors as the
@@ -262,6 +264,7 @@ public final class WebServer {
             worktreeManager: (@Sendable (WorktreeManagementRequest) async -> WorktreeManagementResponse)? = nil,
             paneController: (@Sendable (PaneControlRequest) async -> PaneControlResponse)? = nil,
             agentChatOpener: AgentChatChannelHandler.Opener? = nil,
+            previewStore: RemoteOpenStore? = nil,
             ghosttyConfigProvider: @escaping @Sendable () async -> String = { "" },
             ghosttyKeybindingsProvider: (@Sendable () async -> [GhosttyAction: ShortcutChord])? = nil,
             worktreePanesProvider: @escaping @Sendable () async -> [WorktreePanes] = { [] },
@@ -288,6 +291,7 @@ public final class WebServer {
             self.worktreeManager = worktreeManager
             self.paneController = paneController
             self.agentChatOpener = agentChatOpener
+            self.previewStore = previewStore
             self.ghosttyConfigProvider = ghosttyConfigProvider
             self.ghosttyKeybindingsProvider = ghosttyKeybindingsProvider
             self.worktreePanesProvider = worktreePanesProvider
@@ -689,6 +693,7 @@ public final class WebServer {
         let port: Int
         private var authority: String { port == 443 ? host : "\(host):\(port)" }
         var webSocketSource: String { "wss://\(authority)" }
+        var httpsSource: String { "https://\(authority)" }
 
         func matchesHost(in headers: HTTPHeaders) -> Bool {
             let hostHeader = Self.asciiLowercasedHeader("Host", in: headers)
@@ -952,6 +957,8 @@ public final class WebServer {
             "/worktrees/delete": { $0.serveDeleteWorktree },
             "/host/worktree-management": { $0.serveWorktreeManagement },
             "/host/pane-control": { $0.servePaneControl },
+            "/host/previews": { $0.servePreviewList },
+            "/host/previews/read": { $0.servePreviewRead },
         ]
 
         private func serveRequest(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data) {
@@ -983,6 +990,14 @@ public final class WebServer {
                     return
                 }
                 Self.respond(context: context, .text(credential.token))
+                return
+            }
+            if path == WebPreviewFrame.path {
+                guard head.method == .GET, let origin, origin.matchesHost(in: head.headers) else {
+                    Self.respond(context: context, .text("forbidden\n", status: .forbidden))
+                    return
+                }
+                WebPreviewFrame.respond(context: context, origin: origin)
                 return
             }
             if let route = Self.routes[path] {
@@ -1129,6 +1144,32 @@ public final class WebServer {
                       unavailable: "pane commands not available", response: { .json($0) }, missingField: { _ in nil })
         }
 
+        /// WEB-11.1: a worktree's files that name no recipient.
+        private func servePreviewList(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data) {
+            let run = config.previewStore.map { store in
+                { @Sendable (request: WebPreviewListRequest) async -> RESTResponse in
+                    .json(await store.filesForBrowsers(worktree: request.worktreeID))
+                }
+            }
+            servePost(context: context, head: head, body: body, handler: run,
+                      unavailable: "previews not available", response: { $0 }, missingField: { _ in nil })
+        }
+
+        /// WEB-11.2: one file's bytes, typed so that no browser renders them. POST-only
+        /// although it changes nothing, because a POST carries the origin checks (WEB-11.5).
+        private func servePreviewRead(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data) {
+            let run = config.previewStore.map { store in
+                { @Sendable (request: WebPreviewReadRequest) async -> RESTResponse in
+                    guard let bytes = try? await store.fileForBrowsers(id: request.id, worktree: request.worktreeID) else {
+                        return .error(.notFound, "This file is no longer available.")
+                    }
+                    return RESTResponse(status: .ok, body: bytes, contentType: "application/octet-stream")
+                }
+            }
+            servePost(context: context, head: head, body: body, handler: run,
+                      unavailable: "previews not available", response: { $0 }, missingField: { _ in nil })
+        }
+
         /// A POST-only mutation: 405 for other verbs (so caching proxies and
         /// curl probes don't surprise the client), 503 before the app wires
         /// the handler, 400 for a body that does not decode or lacks a
@@ -1208,7 +1249,7 @@ public final class WebServer {
         private static func respondStatic(
             context: ChannelHandlerContext, head: HTTPRequestHead, asset: WebStaticResources.Asset, origin: RequestOrigin?
         ) {
-            let webSocketSource = asset.contentType.hasPrefix("text/html") ? origin?.webSocketSource : nil
+            let clientOrigin = asset.contentType.hasPrefix("text/html") ? origin : nil
             let tag = etag(for: asset.data)
             let normalizedTag = normalizeWeakETag(tag)
             let ifNoneMatch = head.headers.first(name: "If-None-Match")?
@@ -1222,7 +1263,7 @@ public final class WebServer {
                     contentType: asset.contentType,
                     etag: tag,
                     cacheControl: "no-cache",
-                    webSocketSource: webSocketSource
+                    clientOrigin: clientOrigin
                 )
                 return
             }
@@ -1234,7 +1275,7 @@ public final class WebServer {
                 acceptsGzip: acceptsGzip(head),
                 etag: tag,
                 cacheControl: "no-cache",
-                webSocketSource: webSocketSource
+                clientOrigin: clientOrigin
             )
         }
 
