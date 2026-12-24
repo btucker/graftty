@@ -2556,9 +2556,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-10.5** While an agent has an unanswered question, the web client shall list its worktree first under Needs you with the question, its background and its choices, and shall send a chosen or typed answer to the pane that asked.
 
-**WEB-10.6** While an agent waits for an approval or an answer in web chat, the application shall offer only the decisions the host accepts, and shall direct requests it cannot answer to the terminal.
+**WEB-10.6** While an agent waits for an approval or an answer in web chat, the application shall offer only the decisions the host accepts, and shall offer to open the terminal for a request it cannot answer.
 
-**WEB-10.7** While an agent is working, the web chat composer shall queue a sent message by default, offer to send it into the current turn, and offer to stop the turn.
+**WEB-10.7** While an agent is working, the web chat composer shall send a message into the current turn by default, offer to queue it with a button or Option-Return, and offer to stop the turn with a button or Escape.
 
 **WEB-10.8** When a person opens a worktree's menu in the web client, the application shall offer to rename it and, for a linked worktree, to pin, block, archive and delete it, using the same host commands as a paired device.
 
@@ -2667,6 +2667,24 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WEB-14.7** When a URL in a web terminal wraps over several rows, the application shall treat every row of it as one link to the whole URL, on the screen and in scrollback.
 
 **WEB-14.8** When the person taps a link in a web terminal on a touch screen, the application shall open it in a new tab without opening the keyboard, and any other tap shall still focus the terminal.
+
+### WEB-15.x
+
+**WEB-15.1** While showing an agent's conversation, the web client shall fold consecutive work into one row with the Mac's summary, short paths, file changes with counts, and previewed files.
+
+**WEB-15.2** When an agent asks questions in web chat, the application shall show each one's heading, choices and whether several may be chosen, let the person change or withdraw a choice, and keep unsent answers while the terminal is shown.
+
+**WEB-15.3** When an agent stops with a question, its web chat shall show the question and its choices while the agent is idle and its terminal holds no unsent text.
+
+**WEB-15.4** While an agent's terminal holds unsent text, an untouched web chat composer shall show that text, and when it changes after the person edited the composer, the application shall show it and replace it only when the person chooses to.
+
+**WEB-15.5** When the person edits a queued message in web chat, or presses Up in an empty composer, the application shall take the message out of the queue and put its text in the composer.
+
+**WEB-15.6** While the person types a slash command in web chat, the application shall list matching commands with their arguments, move through them with the arrow keys, choose with Return or Tab, and close the list with Escape.
+
+**WEB-15.7** While the person reads earlier messages in web chat, new text shall not move the page, and the application shall offer to go to the latest message.
+
+**WEB-15.8** When an agent's reply holds a callout, code or a path on its own host, the web client shall style the callout, colour the code, and show the path as text rather than as a link the browser cannot open.
 
 ## OWN — Display Ownership
 
@@ -7157,6 +7175,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.350** If a provider plugin installation started from Agents Settings fails, then the application shall show every failure in full and point once to the manual setup commands below it on the same page.
 
 **AGENT-6.351** While an exact agent's process runs, or Graftty is starting or restoring its conversation, the application shall keep that agent's unread messages queued for it.
+
+**AGENT-6.352** If Graftty is unreachable or has restarted while a Claude prompt is open in the terminal, then the Chat permission hook shall keep trying to register the prompt, so that Chat can answer it once Graftty is back.
 
 ## CLI — CLI
 

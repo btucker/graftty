@@ -241,7 +241,7 @@ html, body, #root, #app {
 :is(.desktop-shell, .compact-list, .compact-session, .dialog-backdrop) {
   font: var(--ui);
 }
-:is(.desktop-shell, .compact-list, .compact-session, .dialog-backdrop) :is(button, input, textarea) {
+:where(.desktop-shell, .compact-list, .compact-session, .dialog-backdrop) :is(button, input, textarea) {
   font: inherit;
   color: inherit;
 }
@@ -282,7 +282,7 @@ button:disabled { opacity: 0.45; cursor: default !important; }
 .spacer { flex: 1; }
 .form-problem { padding: 6px 10px; color: var(--danger); overflow-wrap: anywhere; }
 
-.desktop-shell :is(input, textarea), .compact-list input, .compact-session textarea, .dialog input {
+:where(.desktop-shell, .compact-session) :is(input, textarea), :where(.compact-list, .dialog) input {
   box-sizing: border-box;
   width: 100%;
   padding: 6px 9px;
@@ -583,39 +583,13 @@ button:disabled { opacity: 0.45; cursor: default !important; }
 
 /* ── Chat ────────────────────────────────────────────────────────── */
 
-.chat { display: flex; flex-direction: column; height: 100%; background: var(--surface); }
-.chat-scroll { flex: 1; min-height: 0; padding: 16px max(16px, calc(50% - 380px)); overflow-y: auto; }
-.chat-footer { max-height: 60%; padding: 0 max(16px, calc(50% - 380px)) 12px; overflow-y: auto; }
-.chat-empty { padding: 32px; color: var(--muted); text-align: center; }
-.chat-user { width: fit-content; max-width: 80%; margin: 14px 0 14px auto; padding: 8px 12px; border-radius: 12px; background: #2b3f59; overflow-wrap: anywhere; white-space: pre-wrap; }
 .chat-agent { margin: 10px 0; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
 .chat-agent :first-child { margin-top: 0; }
 .chat-agent a { color: var(--accent); }
-.chat-agent pre, .chat-step pre, .chat-request pre { margin: 6px 0; padding: 10px; overflow: auto; border-radius: 7px; background: rgba(0, 0, 0, 0.35); font: 12px/1.45 Menlo, monospace; }
-.chat-step pre { max-height: 300px; }
+.chat-agent pre, .chat-steps pre, .chat-request pre { margin: 6px 0; padding: 10px; overflow: auto; border-radius: 7px; background: rgba(0, 0, 0, 0.35); font: 12px/1.45 Menlo, monospace; }
 .chat-agent code { font: 0.88em Menlo, monospace; }
 .chat-agent table { display: block; overflow-x: auto; border-collapse: collapse; }
 .chat-agent :is(td, th) { padding: 4px 8px; border: 1px solid var(--line); }
-.chat-step { margin: 4px 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.chat-step summary { cursor: pointer; }
-.chat-peer p { margin: 6px 0; white-space: pre-wrap; }
-.chat-step[data-running="true"], .chat-working { font-style: italic; }
-.chat-note, .chat-working { margin: 8px 0; color: var(--muted); font-size: 12px; }
-.chat-request { margin: 0 0 8px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); }
-.chat-request fieldset { margin: 0 0 10px; padding: 0; border: 0; }
-.chat-request legend { margin-bottom: 8px; font-weight: 600; }
-.chat-queued { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; color: var(--muted); }
-.chat-queued span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.composer { padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); }
-.composer textarea { display: block; max-height: 200px; border: 0; background: none; font-size: 14px; line-height: 1.45; resize: none; }
-.composer textarea:focus-visible { outline: none; }
-.composer:focus-within { border-color: var(--accent); }
-.composer-commands button { display: flex; gap: 10px; width: 100%; padding: 5px 9px; border: 0; border-radius: 6px; background: none; text-align: left; }
-.composer-commands button:hover { background: var(--hover); }
-.composer-commands small { min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
-.composer-images { display: flex; gap: 6px; }
-.composer-images button { padding: 0; border: 0; background: none; }
-.composer-images img { height: 52px; border-radius: 6px; }
 
 /* ── Compact width ───────────────────────────────────────────────── */
 
