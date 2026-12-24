@@ -141,13 +141,17 @@ struct WebRemoteWorktreeEndpointTests {
                       isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
     }
 
+    private static let project = ProjectMerge.merge(
+        [SidebarProject(id: "p", repositoryID: "/r", name: "app")], availability: { _ in .reachable }, localDeviceID: nil
+    ).map(WebProject.init)[0]
+
     private static func withServer(
         remote: WebRemoteWorktrees, allowed: Bool = true, _ body: (Int) async throws -> Void
     ) async throws {
         let config = WebServer.Config(
             port: 0, zmxExecutable: URL(fileURLWithPath: "/dev/null"), zmxDir: URL(fileURLWithPath: "/tmp"),
             worktreePanesProvider: { [row("/local")] }, relayedWorktreePanesProvider: { [row("relay-worktree-1")] },
-            remoteWorktrees: remote)
+            remoteWorktrees: remote, projectsProvider: { [project] })
         let server = WebServer(config: config, auth: .init(isAllowed: { _ in allowed }),
                                bindAddresses: ["127.0.0.1"], tlsProvider: try makeTestTLSProvider())
         try await server.startAsync()
@@ -172,6 +176,15 @@ struct WebRemoteWorktreeEndpointTests {
                 let (data, _) = try await trustAllData(for: request)
                 #expect(try JSONDecoder().decode([WorktreePanes].self, from: data).map(\.path) == paths)
             }
+        }
+    }
+
+    @Test(arguments: [true, false]) func projectsAreForTheOwnerOnly(allowed: Bool) async throws {
+        if skipInCI() { return }
+        try await Self.withServer(remote: WebRemoteWorktrees(), allowed: allowed) { port in
+            let (data, response) = try await trustAllData(for: URLRequest(url: URL(string: "https://localhost:\(port)/projects")!))
+            #expect((response as? HTTPURLResponse)?.statusCode == (allowed ? 200 : 403))
+            if allowed { #expect(try JSONDecoder().decode([WebProject].self, from: data) == [Self.project]) }
         }
     }
 

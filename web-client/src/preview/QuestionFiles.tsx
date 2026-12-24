@@ -5,7 +5,13 @@ import type { PreviewFile } from './previews';
 import { usePreviews } from './usePreviews';
 import './preview.css';
 
-export interface QuestionDocument { question: string; files: string[]; previewID?: string }
+export interface QuestionDocument {
+  question: string;
+  files: string[];
+  previewID?: string;
+  /** Without a `previewID`, show the newest shared file with the first name. */
+  newest?: boolean;
+}
 
 const basename = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
@@ -28,7 +34,7 @@ export function QuestionFiles({ worktreeID, host, document }: { worktreeID: stri
   );
 }
 
-function DocumentDialog({ worktreeID, document: shown, chosen, onClose }: {
+export function DocumentDialog({ worktreeID, document: shown, chosen, onClose }: {
   worktreeID: string; document: QuestionDocument; chosen: number; onClose: () => void;
 }) {
   const { collections, problem } = usePreviews(worktreeID);
@@ -39,7 +45,8 @@ function DocumentDialog({ worktreeID, document: shown, chosen, onClose }: {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);
   // The host links one collection to a question. It leaves out a file it could not read.
-  const linked = collections?.find(({ id }) => id === shown.previewID);
+  const linked = collections?.find(({ id, files }) => (shown.newest
+    ? files.some(({ filename }) => filename.toLowerCase() === basename(shown.files[0]).toLowerCase()) : id === shown.previewID));
   const { positions, missing } = matchFiles(shown.files, linked?.files ?? []);
   const unavailable = missing.length > 0 ? `Not available: ${missing.join(', ')}` : linked ? null : 'This document is no longer available.';
   return createPortal(

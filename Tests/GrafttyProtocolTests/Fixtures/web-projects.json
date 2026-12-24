@@ -1,0 +1,5 @@
+[
+  {"id": "origin:github.com/me/app", "name": "app", "initials": "AP", "colorIndex": 2, "accentHex": "3366cc",
+   "icon": {"repositoryID": "/r/app", "revision": "r1"}, "memberIDs": ["here:app", "there:app"], "isOnSeveralHosts": true},
+  {"id": "there:solo", "name": "solo", "initials": "SO", "colorIndex": 5, "memberIDs": ["there:solo"], "isOnSeveralHosts": false, "status": "Offline"}
+]

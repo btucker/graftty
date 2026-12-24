@@ -3,7 +3,9 @@ import { ChatPanel } from '../chat/ChatPanel';
 import type { WorktreePanes } from '../paneTypes';
 import { ArrangeMenu } from './ArrangeMenu';
 import { StageDrop, useInsertTarget } from './dropTargets';
+import { isRemote } from './hosts';
 import { PaneTile, ViewSwitch } from './PaneViews';
+import { chatQuestion } from './QuestionBody';
 import { ResizeHandle } from './ResizeHandle';
 import type { Arrangement } from './useArrangement';
 import { groupOf, moveTab, select, setRatio, stageGeometry, type Rect, type StageDivider, type StageGroup } from './workspaceLayout';
@@ -67,7 +69,8 @@ function StagePane({ worktree, arrangement, group, rect, chats, onChat, onClose 
       <div className="pane-content">
         {agent && showsChat ? (
           <div className="pane-chat" onMouseDown={takeFocus} onFocus={takeFocus}>
-            <ChatPanel key={agent.id} worktreePath={worktree.path} agentID={agent.id} conversationID={agent.chatConversationID} name={title} />
+            <ChatPanel key={agent.id} worktreePath={worktree.path} agentID={agent.id} conversationID={agent.chatConversationID} name={title}
+                       canPreview={!isRemote(worktree)} onTerminal={() => onChat(session, false)} question={chatQuestion(worktree, session)} />
           </div>
         ) : <PaneTile session={session} focused={focused} onFocus={arrangement.focus} />}
         {arrangement.dragging ? <StageDrop arrangement={arrangement} pane={group.id} dragging={arrangement.dragging} /> : null}

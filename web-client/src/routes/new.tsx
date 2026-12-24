@@ -33,7 +33,7 @@ type ReposState =
 ///   dots (matches the Swift `submitTrimSet`).
 export function NewWorktreePage() {
   const navigate = useNavigate();
-  const { worktreeFocus } = useLocation().state;
+  const { worktreeFocus, repoPath } = useLocation().state;
   const [reposState, setReposState] = useState<ReposState>({ kind: 'loading' });
   const [selectedRepo, setSelectedRepo] = useState<string>('');
   const [worktreeName, setWorktreeName] = useState<string>('');
@@ -58,7 +58,7 @@ export function NewWorktreePage() {
         const repos = (await res.json()) as RepoInfo[];
         if (cancelled) return;
         setReposState({ kind: 'ready', repos });
-        if (repos.length > 0) setSelectedRepo(repos[0].path);
+        if (repos.length > 0) setSelectedRepo((repos.find((repo) => repo.path === repoPath) ?? repos[0]).path);
       } catch (err) {
         if (!cancelled) {
           setReposState({
@@ -72,7 +72,7 @@ export function NewWorktreePage() {
       cancelled = true;
       formOpen.current = false;
     };
-  }, []);
+  }, [repoPath]);
 
   const handleWorktreeNameChange = (raw: string) => {
     const sanitized = sanitizeWorktreeName(raw);

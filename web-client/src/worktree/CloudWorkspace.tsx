@@ -33,7 +33,7 @@ export function CloudWorkspace({ worktree, back }: { worktree: WorktreePanes; ba
       <div className="workspace-body">
         <div className="workspace-main">
           {/* The row names the conversation, so the host ignores the agent ID. */}
-          <ChatPanel key={worktree.path} worktreePath={worktree.path} agentID="cloud" conversationID={undefined} name={worktree.displayName} />
+          <ChatPanel key={worktree.path} worktreePath={worktree.path} agentID="cloud" conversationID={undefined} name={worktree.displayName} sendsMidTurn />
         </div>
       </div>
     </div>

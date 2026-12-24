@@ -14,7 +14,8 @@ export type WorktreeCommand =
   | { type: 'set_worktree_pinned'; repositoryID: string; worktreeID: string; isPinned: boolean }
   | { type: 'set_worktree_queue'; repositoryID: string; worktreeID: string; entryID: string; queueAction: QueueAction }
   | { type: 'add_agent'; worktreeID: string; provider?: string; operationID: string }
-  | { type: 'worktree_icon'; worktreeID: string; revision: string; preferSVG: boolean };
+  | { type: 'worktree_icon'; worktreeID: string; revision: string; preferSVG: boolean }
+  | { type: 'project_icon'; repositoryID: string; revision: string };
 export type PaneCommand =
   | { type: 'split'; target: string; direction: 'horizontal' | 'vertical' }
   | { type: 'close'; target: string; confirmIfRunning?: boolean };

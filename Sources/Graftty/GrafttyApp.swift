@@ -1440,6 +1440,7 @@ struct GrafttyApp: App {
         // the ones for worktrees elsewhere (WEB-12.1 to WEB-12.11).
         let browserRemotes = BrowserRemoteWorktrees(model: services.remoteMacsModel, localDeviceID: localWorktreeOrigin.deviceID)
         webController.setRemoteWorktrees(browserRemotes.webServer)
+        webController.setProjectsProvider { await browserRemotes.projects() }
         let chatService = services.agentChatService
         let commandServices = services
         let manageLocal = Self.makeWorktreeManagementMutator(

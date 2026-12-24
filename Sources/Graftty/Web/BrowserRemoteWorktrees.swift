@@ -10,6 +10,7 @@ struct BrowserRemoteWorktrees {
     let localDeviceID: RemoteDeviceID
     var cloudAgents = CloudAgentStore.shared
     var cloudInputs: @MainActor () -> CloudAgentSidebarInputs = { SidebarHostController.shared.cloudAgents }
+    var savedProjects: @MainActor () -> [SidebarProject] = { SidebarHostController.shared.projects }
     var cloudChat: @MainActor (_ rowID: String) -> AgentChatConnection = { CloudLibrary.shared.chat(rowID: $0, agents: .shared) }
 
     func rows() -> [WorktreePanes] {
@@ -27,6 +28,23 @@ struct BrowserRemoteWorktrees {
                 return agent
             })
         } + cloudRows()
+    }
+
+    /// The Mac project column's projects: merged across hosts, in the shared order (WEB-14.1).
+    func projects() -> [WebProject] {
+        let cloud = cloudInputs()
+        let sleeping = model.sleepingSnapshot()
+        let saved = savedProjects() + cloud.projects
+        let known = Set(saved.map(\.id))
+        return SidebarMergedRows.make(
+            projects: saved + sleeping.projects.filter { !known.contains($0.id) },
+            localRows: [], remoteRows: rows(), localDeviceID: localDeviceID,
+            availability: { project in
+                if cloud.unavailableProjects.contains(project.id) { return .wakeable }
+                if project.owner?.deviceID == localDeviceID || project.isAvailable { return .reachable }
+                return project.owner.map { sleeping.hostIDs.contains($0.deviceID) } == true ? .wakeable : .offline
+            }
+        ).projects.map(WebProject.init)
     }
 
     private func cloudRows() -> [WorktreePanes] {

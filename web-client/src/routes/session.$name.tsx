@@ -4,7 +4,9 @@ import { ChatPanel } from '../chat/ChatPanel';
 import { TerminalPane } from '../components/TerminalPane';
 import { fitToVisibleViewport } from '../components/visibleViewport';
 import { useWorktreePanes } from '../hooks/useWorktreePanes';
+import { isRemote } from '../worktree/hosts';
 import { ViewSwitch } from '../worktree/PaneViews';
+import { chatQuestion } from '../worktree/QuestionBody';
 import { agentName, workspaceOf } from '../worktree/status';
 import { useLeaveWorktree } from '../worktree/useLeaveWorktree';
 import { useWorkspaceState } from '../worktree/useWorkspaceState';
@@ -46,7 +48,8 @@ function AgentSessionPage({ worktree, agent, session }: { worktree: WorktreePane
       <div className="pane-content">
         {chat
           ? <ChatPanel key={agent.id} worktreePath={worktree.path} agentID={agent.id} conversationID={agent.chatConversationID}
-                       name={agentName(agent)} />
+                       name={agentName(agent)} canPreview={!isRemote(worktree)} question={chatQuestion(worktree, session)}
+                       onTerminal={() => setView({ chat: others })} />
           : <TerminalPane sessionName={session} fit="container" />}
       </div>
     </div>

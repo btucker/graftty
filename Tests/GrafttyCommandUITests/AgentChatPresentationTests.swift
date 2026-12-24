@@ -5,6 +5,35 @@ import GrafttyProtocol
 @testable import GrafttyCommandUI
 
 struct AgentChatPresentationTests {
+    /// `web-client/src/chat/activity.test.ts` reads the same file.
+    @Test func webClientSharesTheTranscriptRules() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("GrafttyProtocolTests/Fixtures/chat-activity-rows.json")
+        let fixture = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        for sample in try #require(fixture["cases"] as? [[String: Any]]) {
+            let name = Comment(rawValue: sample["name"] as? String ?? "")
+            let items = try #require(sample["items"] as? [[String]]).enumerated().map { index, row in
+                AgentChatItem(id: String(index), turnID: row[2], kind: try #require(AgentChatItem.Kind(rawValue: row[0])),
+                              text: row[1], detail: row.count > 3 ? row[3] : nil, isComplete: true)
+            }
+            let rows = AgentChatPresentation.rows(items, worktreePath: fixture["worktreePath"] as? String)
+            let work = rows.filter(\.isActivity)
+            #expect(rows.map { $0.items.map(\.kind.rawValue) } == sample["rows"] as? [[String]], name)
+            #expect(work.map(\.summary) == sample["summaries"] as? [String], name)
+            if let steps = sample["steps"] as? [String] { #expect(work.flatMap(\.steps).map(\.text) == steps, name) }
+            let diffs = work.flatMap(\.fileDiffs)
+            let expected = sample["diffs"] as? [[Any]] ?? []
+            #expect(diffs.map(\.title) == expected.map { $0[0] as? String }, name)
+            #expect(diffs.map { [$0.diff.additions, $0.diff.deletions] } == expected.map { [$0[1] as? Int, $0[2] as? Int] }, name)
+            #expect(work.flatMap(\.previewAttachments).map(\.displayPath) == sample["previews"] as? [String] ?? [], name)
+        }
+        for sample in try #require(fixture["messages"] as? [[String: Any]]) {
+            let content = AgentChatPresentation.userMessageContent(try #require(sample["text"] as? String))
+            #expect(content.text == sample["shown"] as? String)
+            #expect(content.attachments.map(\.label) == sample["attachments"] as? [String])
+        }
+    }
+
     @Test("@spec AGENT-6.297: While Agent Chat is visible, the application shall use plain wording for mid-turn actions, status, tooltips and accessibility labels.")
     func plainWording() throws {
         let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

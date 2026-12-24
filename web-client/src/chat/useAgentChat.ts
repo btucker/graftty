@@ -15,7 +15,7 @@ export type ChatState =
 type Outcome = Promise<string | null>;
 export interface AgentChat {
   state: ChatState;
-  submit: (text: string, options?: { mode?: Submission['mode']; images?: string[] }) => Outcome;
+  submit: (text: string, options?: Omit<Submission, 'binding' | 'submissionID' | 'text'>) => Outcome;
   answer: (requestID: string, decision: Decision) => Outcome;
   cancelQueued: (submissionID: string) => Outcome;
   promoteQueued: (submissionID: string) => Outcome;
@@ -27,8 +27,7 @@ export interface AgentChat {
 /** A command the host has not replied to yet. */
 interface Pending { settle: (problem: string | null) => void; refused: string; lost: string }
 
-// Not `terminalDraft`: this viewer has nowhere to show the terminal's unsent text.
-const FEATURES = ['midTurnSteering', 'images'];
+const FEATURES = ['terminalDraft', 'midTurnSteering', 'images', 'documents'];
 const MAX_RETRY_MS = 15_000;
 const LOST = 'The connection dropped before the Mac replied. Try again.';
 
