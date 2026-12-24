@@ -1,4 +1,4 @@
-import type { AttentionSource } from './paneTypes';
+import type { AttentionSource, Checkpoint } from './paneTypes';
 
 /** Commands a browser may send; the host's allowlist is `isAvailableToBrowsers` (WEB-10.1). */
 export interface Occurrence { timestamp?: number; timestampExact?: number; text: string; source?: AttentionSource }
@@ -26,6 +26,7 @@ export interface WorktreeReply {
   svg?: string;
   hue?: number;
   imageData?: string;
+  detailResult?: { kind: 'detail' | 'unchanged' | 'empty'; detail?: { revision: string; briefHistory?: Checkpoint[] } };
 }
 
 export class HostError extends Error {

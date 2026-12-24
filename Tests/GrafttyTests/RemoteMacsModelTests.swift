@@ -501,6 +501,91 @@ struct RemoteMacsModelTests {
         ])
     }
 
+    @Test("@spec WEB-12.9: While Macs are connected, the web client's worktrees shall match those the Mac sidebar lists from other Macs, and shall offer Chat for each agent whose Mac this Mac can reach directly.")
+    func browserListsOtherMacsWorktrees() async throws {
+        let remote = try remoteMac()
+        let recorder = RemoteMacsModelManagementRecorder()
+        let (model, registry) = try await projectControlModel(remotes: [remote], recorder: recorder)
+        let identity = RemoteMacIdentity(remote)
+        defer { model.disconnect(identity: identity) }
+        let here = RemoteDeviceID(value: "here")
+        func row(_ name: String, from device: String, depth: Int, chat: Bool?) -> WorktreePanes {
+            var agent = AgentSessionInfo(id: "agent", name: "Builder", provider: "claude", status: "running", sessionName: "pane-\(name)")
+            agent.chatAvailable = chat
+            return WorktreePanes(path: "/repo/\(name)", displayName: name, repoDisplayName: "repo", repositoryID: "/repo", displayBranch: name,
+                state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+                layout: .leaf(sessionName: "pane-\(name)", title: "", attentionText: nil, isBusy: false, attentionSource: nil),
+                origin: .init(deviceID: .init(value: device), deviceLabel: device, relayDepth: depth),
+                sidebar: .init(id: "\(device):\(name)", projectID: "\(device):repo", isPinned: false), agents: [agent])
+        }
+        registry.onPaneSnapshot(identity, [
+            row("direct", from: remote.id.value, depth: 0, chat: true), row("worker", from: "worker", depth: 1, chat: nil),
+            row("mine", from: here.value, depth: 1, chat: nil),
+        ])
+        _ = await model.sidebarRelaySnapshot(includeRelayed: true)
+        let browser = BrowserRemoteWorktrees(model: model, localDeviceID: here, cloudInputs: { .init() })
+
+        let rows = browser.rows()
+        #expect(rows.map(\.displayName) == ["direct", "worker"])
+        #expect(rows.map { $0.agents?.first?.chatAvailable } == [true, nil])
+        let direct = try #require(rows.first), pane = try #require(direct.layout?.leaves.first?.sessionName)
+        #expect(await browser.webServer.rows() == rows)
+        #expect(await browser.webServer.hasTerminal(pane))
+        #expect(await !browser.webServer.hasTerminal("pane-direct"))
+        #expect(browser.chat(worktreePath: direct.path, agentID: "agent", features: .fullChat) != nil)
+        #expect(browser.chat(worktreePath: "/repo/direct", agentID: "agent", features: .fullChat) == nil)
+        await #expect(throws: (any Error).self) { _ = try await browser.webServer.openTerminal("relay-pane-gone", nil) }
+    }
+
+    @Test("@spec WEB-12.10: When a browser sends a worktree or pane command for a worktree on another Mac, the application shall run it on that Mac, including one reached through a second Mac.")
+    func browserCommandsReachTheOwningMac() async throws {
+        let panes = RemoteMacsModelPaneControlRecorder(splitCreatedSessionName: "created")
+        let client = PaneControlClient(driver: panes)
+        try await client.open()
+        let management = RemoteMacsModelManagementRecorder()
+        let registry = RemoteMacConnectionRegistry { remoteMac, identity in
+            .init(id: UUID(), identity: identity, remoteMac: remoteMac, createdAt: Date(),
+                  connection: RemoteMacsModelRecordingConnection(managementRecorder: management),
+                  paneEnvironment: .init(worktreePanesStore: nil, paneControlClient: client))
+        }
+        let remote = try remoteMac(), store = RemoteMacStore(storeURL: try tempStoreURL())
+        try store.add(remote)
+        let model = RemoteMacsModel(store: store, connectionRegistry: registry)
+        await model.loadSavedRemotes()
+        _ = try await model.connect(to: remote)
+        defer { model.disconnect(identity: RemoteMacIdentity(remote)) }
+        registry.onPaneSnapshot(RemoteMacIdentity(remote), [WorktreePanes(
+            path: "worker-alias", displayName: "feature", repoDisplayName: "repo", repositoryID: "repository-alias", displayBranch: "feature",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+            layout: .leaf(sessionName: "pane-alias", title: "", attentionText: nil, isBusy: false, attentionSource: nil),
+            origin: .init(deviceID: .init(value: "worker"), deviceLabel: "Worker", relayDepth: 1))])
+        let browser = BrowserRemoteWorktrees(model: model, localDeviceID: .init(value: "here"), cloudInputs: { .init() })
+        let row = try #require(browser.rows().first), pane = try #require(row.layout?.leaves.first?.sessionName)
+
+        #expect(await browser.manage(.rename(worktreeID: row.path, name: "New")) == .ok)
+        #expect(await management.requests() == [.rename(worktreeID: "worker-alias", name: "New")])
+        guard case .splitCreated(let created) = await browser.control(.split(target: pane, direction: .down)) else {
+            Issue.record("expected a new pane"); return
+        }
+        #expect(await panes.requests() == [.split(target: "pane-alias", direction: .down)])
+        #expect(await browser.webServer.hasTerminal(created))
+        // The next snapshot gives the new pane the name the browser already opened.
+        registry.onPaneSnapshot(RemoteMacIdentity(remote), [WorktreePanes(
+            path: "worker-alias", displayName: "feature", repoDisplayName: "repo", repositoryID: "repository-alias", displayBranch: "feature",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+            layout: .leaf(sessionName: "created", title: "", attentionText: nil, isBusy: false, attentionSource: nil),
+            origin: .init(deviceID: .init(value: "worker"), deviceLabel: "Worker", relayDepth: 1))])
+        #expect(browser.rows().first?.layout?.leaves.first?.sessionName == created)
+
+        // This Mac's own worktrees keep their handlers, and a stale route says why it failed.
+        #expect(await browser.manage(.rename(worktreeID: "/repo", name: "New")) == nil)
+        #expect(await browser.control(.close(target: "local")) == nil)
+        guard case .error(code: "not-found", _, _, _) = await browser.manage(.open(worktreeID: "relay-worktree-gone")) else {
+            Issue.record("expected not-found"); return
+        }
+        #expect(await browser.control(.close(target: "relay-pane-gone")) != nil)
+    }
+
     @Test func connectedParentChecksForDelegatedConversationBackups() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

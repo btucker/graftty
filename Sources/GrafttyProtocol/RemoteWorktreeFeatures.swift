@@ -8,4 +8,6 @@
 public enum RemoteWorktreeFeatures {
     public static let headerName = "X-Graftty-Features"
     public static let oneHopRelay = "remote-worktrees-v1"
+    /// The web client, which opens worktrees on every connected Mac and cloud agents.
+    public static let webSidebar = "web-sidebar-v1"
 }

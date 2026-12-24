@@ -14,7 +14,7 @@ const wt: WorktreePanes = {
     left: { kind: 'leaf', sessionName: 's1', title: 'bash', attentionText: null, isBusy: false, attentionSource: null },
     right: { kind: 'leaf', sessionName: 's2', title: 'claude', attentionText: null, isBusy: true, attentionSource: null } },
 };
-const groups: RepoGroup[] = [{ repoDisplayName: 'graftty', worktrees: [wt] }];
+const groups: RepoGroup[] = [{ key: 'graftty', repoDisplayName: 'graftty', host: null, worktrees: [wt] }];
 
 // @spec WEB-9.6: When listing worktrees, the application shall group panes under their worktree rather than listing each pane separately.
 describe('Sidebar', () => {
