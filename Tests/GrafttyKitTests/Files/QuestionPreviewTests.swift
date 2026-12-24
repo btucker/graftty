@@ -33,9 +33,10 @@ struct QuestionPreviewTests {
                 scope: .init(worktree: root.path), store: store, now: stop)
         }
 
-        func preview(_ text: String, name: String, at date: Date, pane: String = "pane") async throws -> UUID? {
+        func preview(_ text: String, name: String, at date: Date, pane: String = "pane",
+                     owner: RemoteDeviceID? = nil) async throws -> UUID? {
             try await store.publishPreviews([.init(filename: name, bytes: Data(text.utf8))], worktree: root.path,
-                paneSessionName: pane, ownerDeviceID: nil, now: date).first?.previewGroupID
+                paneSessionName: pane, ownerDeviceID: owner, now: date).first?.previewGroupID
         }
 
         func offers(in group: UUID?) async -> [RemoteOpenOffer] {
@@ -98,7 +99,7 @@ struct QuestionPreviewTests {
         #expect(try await fixture.text(of: changed?.id) == "changed")
     }
 
-    @Test("@spec CONTEXT-130: When an agent stops with a question and no named file is readable, the host shall link the preview opened during that turn, or else publish the agent's last message from that turn as the question's document.")
+    @Test("@spec CONTEXT-130: When an agent stops with a question and no named file is readable, the host shall link the preview opened during that turn, or else publish the agent's last message from that turn as the question's document, keeping its earlier reply when the last one is a shorter response to a context update request.")
     func fallsBackToThisTurnsPreviewThenMessage() async throws {
         let fixture = try Fixture()
         _ = try await fixture.preview("old", name: "old.md", at: fixture.turnStart.addingTimeInterval(-10))
@@ -147,6 +148,24 @@ struct QuestionPreviewTests {
         #expect(owners == [phone, nil])
     }
 
+    /// While a preview waits for the phone that leads its pane, other devices cannot list it (REMOTE-13.83).
+    @Test(arguments: [["design.md"], []])
+    func everyDeviceCanOpenTheDocument(files: [String]) async throws {
+        let fixture = try Fixture()
+        try fixture.write("design", to: "design.md")
+        let phone = RemoteDeviceID(value: "phone"), tablet = RemoteDeviceID(value: "tablet")
+        let addressed = try await fixture.preview("design", name: "design.md", at: fixture.stop.addingTimeInterval(-10), owner: phone)
+        let linked = try #require(try await fixture.publish(files: files, message: fixture.message("Ready.")))
+        for device in [phone, tablet] {
+            let offers = await fixture.store.list(worktree: fixture.root.path, deviceID: device, now: fixture.stop)
+            let offer = try #require(offers.first { $0.previewGroupID == linked.id }, "\(device) cannot list the document")
+            let bytes = try await fixture.store.read(id: offer.id, worktree: fixture.root.path, offset: 0, deviceID: device, now: fixture.stop)
+            #expect(offer.filename == "design.md" && bytes == Data("design".utf8))
+        }
+        let pending = await fixture.store.list(worktree: fixture.root.path, now: fixture.stop).filter { $0.previewOwnerDeviceID == phone }
+        #expect(pending.map(\.previewGroupID) == [addressed], "The phone still opens its own delivery")
+    }
+
     @Test func stopsFromOlderHostsDecodeWithoutALink() throws {
         let stop = try JSONDecoder().decode(SidebarAgentStop.self, from: Data(#"{"agentName":"Claude","timestamp":1}"#.utf8))
         #expect(stop.questionPreviewID == nil)
@@ -172,5 +191,43 @@ struct QuestionPreviewTests {
         #expect(request.turnStartedAt == Date(timeIntervalSinceReferenceDate: 100))
         #expect(QuestionPreview.request(in: worktree, stoppedAt: .distantPast, paneSessionName: "pane", agentID: "asker",
                                         sessionID: "asker", finalMessage: nil) == nil, "Another stop owns the question")
+    }
+
+    /// When the turn that asked at 200 began, as the host's request reports it.
+    private func turnStart(in worktree: WorktreeEntry) throws -> Double? {
+        var worktree = worktree
+        let recap = AttentionRecap(title: "Design", completed: "Ready.", next: "Decide.", need: "Approve?")
+        let stop = SidebarAgentStop(agentName: "Claude", stoppedAt: Date(timeIntervalSinceReferenceDate: 200), recap: recap)
+        worktree.recordAgentStop(stop)
+        return try #require(QuestionPreview.request(in: worktree, stoppedAt: stop.stoppedAt, paneSessionName: "pane", agentID: "asker",
+                                                    sessionID: "asker", finalMessage: nil)).turnStartedAt?.timeIntervalSinceReferenceDate
+    }
+
+    /// The task an agent is launched with stays out of the history, but it starts the first turn.
+    @Test func aLaunchPromptStartsTheFirstTurn() throws {
+        var worktree = WorktreeEntry(path: "/task", branch: "feature")
+        worktree.expectLaunchPrompt("Design it", runtime: .claude)
+        worktree.recordTurnProgress(input: .init(text: "Design it", at: Date(timeIntervalSinceReferenceDate: 100), runtime: "claude"),
+                                    agentID: "asker", sessionID: "asker", hookEvent: .userPromptSubmit)
+        #expect(worktree.history?.inputs.isEmpty == true)
+        let restored = try JSONDecoder().decode(WorktreeEntry.self, from: JSONEncoder().encode(worktree))
+        #expect(try turnStart(in: restored) == 100)
+        let wire = try JSONEncoder().encode(try #require(restored.history).strippingHostInternalState())
+        #expect(!String(decoding: wire, as: UTF8.self).contains("asker"), "Clients do not need it")
+        worktree.recordTurnProgress(input: .init(text: "Shorter", at: Date(timeIntervalSinceReferenceDate: 150), runtime: "claude"),
+                                    agentID: "asker", sessionID: "asker", hookEvent: .userPromptSubmit)
+        #expect(try turnStart(in: worktree) == 150)
+    }
+
+    /// An answer to a question the agent's own tool asked arrives in the middle of a turn.
+    @Test func anAnswerDuringTheTurnDoesNotRestartIt() throws {
+        var worktree = WorktreeEntry(path: "/task", branch: "feature")
+        worktree.recordTurnProgress(input: .init(text: "Design it", at: Date(timeIntervalSinceReferenceDate: 100), runtime: "claude"),
+                                    agentID: "asker", sessionID: "asker", hookEvent: .userPromptSubmit)
+        // `AttentionFileHandoff.input` queues transcript answers without an agent or a hook event.
+        worktree.recordTurnProgress(input: .init(text: "Use tabs", at: Date(timeIntervalSinceReferenceDate: 150), runtime: "claude"),
+                                    agentID: nil, sessionID: "asker", hookEvent: nil)
+        #expect(worktree.history?.inputs.count == 2)
+        #expect(try turnStart(in: worktree) == 100)
     }
 }

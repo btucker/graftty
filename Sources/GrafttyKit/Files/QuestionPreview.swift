@@ -11,7 +11,7 @@ public enum QuestionPreview {
         public let paneSessionName: String
         /// Paths as the agent wrote them.
         public let files: [String]
-        /// The asking agent's latest input. Nil when the host never saw one.
+        /// When the asking agent's prompt arrived. Nil when the host never saw one.
         public let turnStartedAt: Date?
         public let stoppedAt: Date
         public let finalMessage: AgentFinalMessage?
@@ -44,12 +44,9 @@ public enum QuestionPreview {
                                sessionID: String?, finalMessage: AgentFinalMessage?) -> Request? {
         guard let paneSessionName, let stop = worktree.unseenAgentStop, stop.question != nil,
               stop.timestamp == stoppedAt.timeIntervalSinceReferenceDate, stop.questionPreviewID == nil else { return nil }
-        let start = worktree.history?.inputs.last { input in
-            input.timestamp <= stop.timestamp
-                && ((agentID != nil && input.agentID == agentID) || (sessionID != nil && input.sessionID == sessionID))
-        }
+        let start = worktree.history?.turnStart(agentID: agentID, sessionID: sessionID, at: stop.timestamp)
         return Request(worktree: worktree.path, paneSessionName: paneSessionName, files: stop.recap?.files ?? [],
-                       turnStartedAt: start.map { Date(timeIntervalSinceReferenceDate: $0.timestamp) },
+                       turnStartedAt: start.map(Date.init(timeIntervalSinceReferenceDate:)),
                        stoppedAt: stoppedAt, finalMessage: finalMessage)
     }
 
@@ -73,15 +70,15 @@ public enum QuestionPreview {
         if !files.isEmpty {
             let snapshots = files.map(\.snapshot)
             if let turn = request.turn, let id = await store.preview(matching: snapshots, worktree: request.worktree,
-                                                                     paneSessionName: request.paneSessionName, created: turn) {
+                                                                     paneSessionName: request.paneSessionName, created: turn, now: now) {
                 return Result(id: id, followed: [])
             }
             let id = try await store.publishQuestionDocument(snapshots, worktree: request.worktree,
                 paneSessionName: request.paneSessionName, isMessage: false, request: token, now: now)
             return Result(id: id, followed: files)
         }
-        if let turn = request.turn, let id = await store.latestPreview(worktree: request.worktree,
-                                                                      paneSessionName: request.paneSessionName, created: turn) {
+        if let turn = request.turn, let id = await store.latestPreview(worktree: request.worktree, paneSessionName: request.paneSessionName,
+                                                                      created: turn, request: token, now: now) {
             return Result(id: id, followed: [])
         }
         guard let message = request.finalMessage, !message.text.isEmpty,

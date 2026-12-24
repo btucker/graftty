@@ -75,28 +75,45 @@ public actor RemoteOpenStore {
         return group
     }
 
-    func latestPreview(worktree: String, paneSessionName: String, created interval: ClosedRange<Date>) -> UUID? {
-        (try? catalog.previews(worktree: worktree, paneSessionName: paneSessionName, created: interval))?.first?.first?.previewGroupID
+    /// A pane's newest preview in `interval`, or a copy that every device can list.
+    func latestPreview(worktree: String, paneSessionName: String, created interval: ClosedRange<Date>,
+                       request: UUID, now: Date) -> UUID? {
+        purge(now: now)
+        guard let offers = (try? catalog.previews(worktree: worktree, paneSessionName: paneSessionName, created: interval))?.first,
+              let group = offers.first?.previewGroupID else { return nil }
+        guard isAddressed(group) else { return group }
+        let copy = try? publishQuestionDocument(offers.map { .init(filename: $0.filename, bytes: try contents(of: $0, worktree: worktree)) },
+                                                worktree: worktree, paneSessionName: paneSessionName, isMessage: false,
+                                                request: request, now: now)
+        return copy ?? group
     }
 
-    /// The newest of a pane's previews in `interval` with exactly these files.
+    /// Until its delivery ends, only the recipient can list this preview (REMOTE-13.83).
+    private func isAddressed(_ group: UUID) -> Bool {
+        entries.contains { $0.offer.previewGroupID == group && $0.offer.previewOwnerDeviceID != nil }
+    }
+
+    /// The newest of a pane's previews in `interval` with exactly these files that every device can list.
     func preview(matching snapshots: [FilePreviewLoader.Snapshot], worktree: String, paneSessionName: String,
-                 created interval: ClosedRange<Date>) -> UUID? {
+                 created interval: ClosedRange<Date>, now: Date) -> UUID? {
+        purge(now: now)
         let candidates = (try? catalog.previews(worktree: worktree, paneSessionName: paneSessionName, created: interval)) ?? []
         return candidates.first { offers in
             offers.map(\.filename) == snapshots.map(\.filename) && offers.map(\.byteCount) == snapshots.map(\.bytes.count)
-                && zip(offers, snapshots).allSatisfy { holds($0, $1.bytes, worktree: worktree) }
+                && offers.first?.previewGroupID.map(isAddressed) == false
+                && zip(offers, snapshots).allSatisfy { (try? contents(of: $0, worktree: worktree)) == $1.bytes }
         }?.first?.previewGroupID
     }
 
-    private func holds(_ offer: RemoteOpenOffer, _ bytes: Data, worktree: String) -> Bool {
-        var offset = 0
-        while offset < bytes.count {
-            guard let chunk = try? catalog.read(id: offer.id, worktree: worktree, offset: offset, now: Date()), !chunk.isEmpty,
-                  bytes[(bytes.startIndex + offset)...].starts(with: chunk) else { return false }
-            offset += chunk.count
+    private func contents(of offer: RemoteOpenOffer, worktree: String) throws -> Data {
+        var bytes = Data()
+        while bytes.count < offer.byteCount {
+            guard let chunk = try catalog.read(id: offer.id, worktree: worktree, offset: bytes.count, now: Date()), !chunk.isEmpty else {
+                throw Failure.expired
+            }
+            bytes.append(chunk)
         }
-        return true
+        return bytes
     }
 
     /// Updates a stored collection whose source files changed. A pending delivery

@@ -7512,7 +7512,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-130.x
 
-**CONTEXT-130** When an agent stops with a question and no named file is readable, the host shall link the preview opened during that turn, or else publish the agent's last message from that turn as the question's document.
+**CONTEXT-130** When an agent stops with a question and no named file is readable, the host shall link the preview opened during that turn, or else publish the agent's last message from that turn as the question's document, keeping its earlier reply when the last one is a shorter response to a context update request.
 
 ### CONTEXT-131.x
 

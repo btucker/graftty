@@ -402,9 +402,17 @@ public struct AttentionFileHandoff: Sendable {
             let confirmed = confirmedAt(worktree: worktree, agentID: agentID)
             if requiresContext(worktree: worktree, agentID: agentID)
                 || ContextReporting.required(brief: try? context(worktree: worktree).brief, confirmedAt: confirmed, now: stoppedAt) {
+                let answer = answerURL(worktree: worktree, agentID: agentID)
+                try? FileManager.default.removeItem(at: answer)
+                if let finalMessage { try? JSONEncoder().encode(finalMessage).write(to: answer, options: .atomic) }
                 return .requestRecap
             }
         }
+        // After a correction, the last reply may only confirm the context update.
+        let answer = agentID.map { answerURL(worktree: worktree, agentID: $0) }
+        let earlier = stopHookActive ? answer.flatMap { try? read($0, limit: Self.stopLimit) }
+            .flatMap { try? JSONDecoder().decode(AgentFinalMessage.self, from: $0) } : nil
+        let finalMessage = [finalMessage, earlier].compactMap { $0 }.max { $0.text.utf8.count < $1.text.utf8.count }
         let event = AttentionFileStopEvent(
             worktree: worktree,
             agentID: agentID,
@@ -421,7 +429,7 @@ public struct AttentionFileHandoff: Sendable {
         try enqueueStop(event)
         if let agentID { completeCheck(worktree: worktree, agentID: agentID, reportedAt: published?.reportedAt) }
         if let marker { try? Data(completedTurn.utf8).write(to: marker, options: .atomic) }
-        if let report { try? FileManager.default.removeItem(at: report) }
+        for receipt in [report, answer].compactMap({ $0 }) { try? FileManager.default.removeItem(at: receipt) }
         return .queued
     }
 
@@ -448,7 +456,7 @@ public struct AttentionFileHandoff: Sendable {
             var receipts = [markerURL(worktree: worktree, agentID: agentID, sessionID: sessionID)]
             if let agentID {
                 receipts += [requirementURL(worktree, agentID), reportURL(worktree: worktree, agentID: agentID),
-                             publishedURL(worktree: worktree, agentID: agentID)]
+                             publishedURL(worktree: worktree, agentID: agentID), answerURL(worktree: worktree, agentID: agentID)]
             }
             for url in receipts where FileManager.default.fileExists(atPath: url.path) {
                 try FileManager.default.removeItem(at: url)
@@ -634,6 +642,11 @@ public struct AttentionFileHandoff: Sendable {
 
     private func publishedURL(worktree: String, agentID: String) -> URL {
         rootDirectory.appendingPathComponent("published-\(key(for: "\(worktree)\0\(agentID)")).txt")
+    }
+
+    /// The turn's reply when Stop asked for a context update.
+    private func answerURL(worktree: String, agentID: String) -> URL {
+        rootDirectory.appendingPathComponent("answer-\(key(for: "\(worktree)\0\(agentID)")).json")
     }
 
     private func enqueueStop(_ event: AttentionFileStopEvent) throws {

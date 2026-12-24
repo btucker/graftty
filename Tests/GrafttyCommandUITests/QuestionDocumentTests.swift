@@ -40,7 +40,8 @@ struct QuestionDocumentTests {
                                       stoppedAt: stop, question: "Preview?", background: nil, files: []) == nil)
     }
 
-    private func context(files: [String]? = nil, linked: UUID?, need: String = "Which layout?") -> SidebarWorktreeContext {
+    private func context(files: [String]? = nil, linked: UUID?, need: String = "Which layout?",
+                         routed: Bool = true) -> SidebarWorktreeContext {
         var recap = AttentionRecap(title: "Layout", completed: "Ready.", next: "Decide.", need: need)
         recap.files = files
         var stop = SidebarAgentStop(agentName: "Claude", stoppedAt: Date(timeIntervalSinceReferenceDate: 100), recap: recap,
@@ -49,7 +50,7 @@ struct QuestionDocumentTests {
         return SidebarWorktreeContext(worktree: WorktreePanes(path: "/tree", displayName: "Layout", repoDisplayName: "App",
             displayBranch: "design", state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
             layout: .leaf(sessionName: "agent", title: "Claude", attentionText: nil, isBusy: false, attentionSource: nil),
-            sidebar: .init(id: "/tree", projectID: "app", paneIDs: ["agent": "slot"], unseenAgentStop: stop, lastAgentStop: stop)))
+            sidebar: .init(id: "/tree", projectID: "app", paneIDs: routed ? ["agent": "slot"] : [:], unseenAgentStop: stop, lastAgentStop: stop)))
     }
 
     private func offer(_ name: String, group: UUID, pane: String = "agent", time: Double = 90) -> RemoteOpenOffer {
@@ -83,12 +84,57 @@ struct QuestionDocumentTests {
         #expect(QuestionDocument.match(in: [], context: context, device: nil) == nil)
     }
 
-    @Test func reportsNamedFilesTheDocumentLacks() throws {
+    /// A reconnecting host lists the question before its panes, and a closed pane never returns.
+    @Test func linkedDocumentNeedsNoPaneRoute() {
         let group = UUID()
-        let collection = try #require(RemoteOpenOffer.previewCollections(in: [offer("plan.md", group: group)]).first)
-        #expect(QuestionDocument.missingFiles(in: collection, context: context(files: ["docs/plan.md", "docs/missing.md"], linked: group))
+        let unrouted = context(files: ["plan.md"], linked: group, routed: false)
+        #expect(unrouted.questionPaneID == nil)
+        #expect(QuestionDocument.hasReference(in: unrouted))
+        #expect(QuestionDocument.match(in: [offer("plan.md", group: group)], context: unrouted, device: nil)?.collection.id == group)
+        #expect(QuestionDocument.match(in: [offer("plan.md", group: UUID())], context: unrouted, device: nil) == nil)
+        #expect(!QuestionDocument.hasReference(in: context(files: ["plan.md"], linked: nil, routed: false)))
+    }
+
+    @Test func onlyTheLinkedDocumentReplacesTheOneShown() throws {
+        let group = UUID()
+        let older = offer("plan.md", group: UUID()), linked = offer("plan.md", group: group)
+        let context = context(files: ["plan.md"], linked: group)
+        let match = try #require(QuestionDocument.match(in: [older, linked], context: context, device: nil))
+        #expect(match.replaces(older, for: context), "It opened before the host linked the document")
+        #expect(!match.replaces(linked, for: context), "It is already on screen")
+        #expect(match.replaces(linked.revised(byteCount: 2, contentRevision: 1), for: context))
+        let unlinked = self.context(files: ["plan.md"], linked: nil)
+        let named = try #require(QuestionDocument.match(in: [linked, older], context: unlinked, device: nil))
+        #expect(!named.replaces(linked, for: unlinked), "A newer preview must not replace what the person is reading")
+    }
+
+    /// Quick Look on iPhone cannot show every source file that a question names.
+    @Test func aFileTheDeviceCannotShowKeepsTheRest() throws {
+        let group = UUID()
+        let offers = ["Dockerfile", "notes.txt", "plan.md"].map { offer($0, group: group) }
+        let files = offers.map { URL(fileURLWithPath: "/tmp/" + $0.filename) }
+        func shown(_ named: String, canPreview: (URL) -> Bool) throws -> (names: [String], index: Int)? {
+            let match = try #require(QuestionDocument.match(in: offers, context: context(files: [named], linked: group), device: nil))
+            return match.showable(files, canPreview: canPreview).map { ($0.files.map(\.lastPathComponent), $0.index) }
+        }
+        let plan = try #require(try shown("docs/plan.md") { !$0.pathExtension.isEmpty })
+        #expect(plan.names == ["notes.txt", "plan.md"] && plan.index == 1, "The question still opens on plan.md")
+        #expect(try #require(try shown("Dockerfile") { !$0.pathExtension.isEmpty }).index == 0)
+        #expect(try #require(try shown("docs/plan.md") { _ in true }).index == 2)
+        #expect(try shown("docs/plan.md") { _ in false } == nil)
+    }
+
+    @Test func reportsEachUnreadableFileWithASharedName() {
+        let context = context(files: ["app/README.md", "docs/README.md"], linked: UUID())
+        #expect(QuestionDocument.missingFiles(in: ["README.md"], context: context) == ["README.md"])
+        #expect(QuestionDocument.missingFiles(in: ["README.md", "README.md"], context: context).isEmpty)
+    }
+
+    @Test func reportsNamedFilesTheDocumentLacks() {
+        let group = UUID()
+        #expect(QuestionDocument.missingFiles(in: ["Plan.md"], context: context(files: ["docs/plan.md", "docs/missing.md"], linked: group))
             == ["missing.md"])
-        #expect(QuestionDocument.missingFiles(in: collection, context: context(linked: group)).isEmpty)
+        #expect(QuestionDocument.missingFiles(in: ["Plan.md"], context: context(linked: group)).isEmpty)
     }
 
     @Test func homeOpensTheLinkedAttachmentWithoutListingTheLastMessage() throws {

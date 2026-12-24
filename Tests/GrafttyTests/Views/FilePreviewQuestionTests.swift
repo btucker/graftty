@@ -21,7 +21,7 @@ struct FilePreviewQuestionTests {
     }
 
     private func context(_ need: String = "Approve this design?", at seconds: Double = 100, files: [String]? = nil,
-                         linked: UUID? = nil, path: String = "/a") -> SidebarWorktreeContext {
+                         linked: UUID? = nil, path: String = "/a", routed: Bool = true) -> SidebarWorktreeContext {
         var recap = AttentionRecap(title: "Design", completed: "Ready.", next: "Build.", need: need)
         recap.options = [.init(label: "Approve", suggested: true), .init(label: "Change it")]
         recap.files = files
@@ -32,7 +32,7 @@ struct FilePreviewQuestionTests {
         return SidebarWorktreeContext(worktree: WorktreePanes(path: path, displayName: "a", repoDisplayName: "App",
             displayBranch: "a", state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
             layout: .leaf(sessionName: "agent", title: "Claude", attentionText: nil, isBusy: false, attentionSource: nil),
-            sidebar: .init(id: path, projectID: "app", paneIDs: ["agent": "slot"], unseenAgentStop: stop, lastAgentStop: stop)))
+            sidebar: .init(id: path, projectID: "app", paneIDs: routed ? ["agent": "slot"] : [:], unseenAgentStop: stop, lastAgentStop: stop)))
     }
 
     private func question(missing: [String] = [], onClose: @escaping () -> Void = {}) -> PreviewQuestion {
@@ -120,25 +120,30 @@ struct FilePreviewQuestionTests {
 
     // MARK: Opening from a worktree
 
+    @MainActor
     fileprivate final class Library {
         var offers: [RemoteOpenOffer] = []
         var failsReads = false
+        var holdsReads = false
+        private(set) var isReading = false
         private var bytes: [UUID: Data] = [:]
 
-        func add(_ names: [String], group: UUID) {
+        func add(_ names: [String], group: UUID, at seconds: Double = 101) {
             for name in names {
                 let data = Data(("Contents of " + name).utf8)
                 let offer = RemoteOpenOffer(id: UUID(), filename: name, byteCount: data.count, paneSessionName: "agent",
-                                            previewKind: "file", previewGroupID: group, createdAt: Date(timeIntervalSinceReferenceDate: 101))
+                                            previewKind: "file", previewGroupID: group, createdAt: Date(timeIntervalSinceReferenceDate: seconds))
                 offers.append(offer)
                 bytes[offer.id] = data
             }
         }
 
-        func respond(_ request: RemoteOpenRequest) throws -> RemoteOpenResponse {
+        func respond(_ request: RemoteOpenRequest) async throws -> RemoteOpenResponse {
             switch request {
             case .list: return .offers(offers)
             case .read(let id, let offset):
+                isReading = true
+                while holdsReads { try await Task.sleep(for: .milliseconds(5)) }
                 guard !failsReads, let data = bytes[id] else { throw RemoteOpenStore.Failure.invalidFile }
                 return .chunk(data.dropFirst(offset))
             default: throw RemoteOpenStore.Failure.invalidFile
@@ -168,7 +173,7 @@ struct FilePreviewQuestionTests {
         var body: some View {
             WorkspaceProbe(workspace: workspace)
                 .worktreeQuestionPreview(workspace.context, previewPath: workspace.path, actions: workspace.actions,
-                                         request: { try library.respond($0) }, windows: windows)
+                                         request: { try await library.respond($0) }, windows: windows)
         }
     }
 
@@ -182,7 +187,7 @@ struct FilePreviewQuestionTests {
     }
 
     private func wait(_ comment: Comment, _ ready: () -> Bool) async throws {
-        for _ in 0..<150 where !ready() { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<300 where !ready() { try await Task.sleep(for: .milliseconds(20)) }
         try #require(ready(), comment)
     }
 
@@ -260,6 +265,103 @@ struct FilePreviewQuestionTests {
         let terminal = mount(workspace, library, windows)
         defer { terminal.close(); windows.closeAll() }
         try await wait("The question opens on its own") { title(windows) == "Question.md" && windows.question(for: "/a") != nil }
+    }
+
+    /// A person can open the question before the host links its document.
+    @Test(arguments: [false, true])
+    func theLinkedDocumentReplacesAnEarlierVersion(picksAnother: Bool) async throws {
+        let windows = makeWindows(), library = Library(), older = UUID(), group = UUID()
+        library.add(["plan.md"], group: older, at: 90)
+        let workspace = Workspace(context(files: ["plan.md"]))
+        let terminal = mount(workspace, library, windows)
+        defer { terminal.close(); windows.closeAll() }
+        try await wait("The earlier version opens") { windows.selectedEntry(for: "/a")?.id == older }
+        if picksAnother { windows.show(try entry("other.txt"), activate: false) }
+
+        library.add(["plan.md"], group: group)
+        workspace.context = context(files: ["plan.md"], linked: group)
+        if picksAnother {
+            // Long enough for the shared poll to list the linked document.
+            try await Task.sleep(for: .seconds(ResourceOfferPolls.interval + 0.5))
+            #expect(title(windows) == "other.txt", "A late link must not replace a file the person chose")
+        } else {
+            try await wait("The linked version replaces it") { windows.selectedEntry(for: "/a")?.id == group }
+        }
+        #expect(windows.question(for: "/a") != nil)
+    }
+
+    @Test func aSlowDownloadShowsTheQuestionFirst() async throws {
+        let windows = makeWindows(), library = Library(), group = UUID()
+        library.add(["plan.md"], group: group)
+        library.holdsReads = true
+        let workspace = Workspace(context(files: ["plan.md"], linked: group))
+        let terminal = mount(workspace, library, windows)
+        defer { library.holdsReads = false; terminal.close(); windows.closeAll() }
+        try await wait("The question does not wait for its document") {
+            title(windows) == "Question.md" && windows.question(for: "/a") != nil
+        }
+        #expect(library.isReading)
+        #expect(windows.question(for: "/a")?.missingFiles == [], "A file still downloading is not missing")
+        library.holdsReads = false
+        try await wait("The document replaces the stand-in") { title(windows) == "plan.md" }
+    }
+
+    /// The host can restore the asking pane's route during a download.
+    @Test func aDownloadKeepsTheQuestionsNewestDetails() async throws {
+        let windows = makeWindows(), library = Library(), group = UUID()
+        let workspace = Workspace(context(files: ["plan.md"], linked: group, routed: false))
+        let terminal = mount(workspace, library, windows)
+        defer { library.holdsReads = false; terminal.close(); windows.closeAll() }
+        try await wait("The question opens on its own") { title(windows) == "Question.md" }
+        library.holdsReads = true
+        library.add(["plan.md"], group: group)
+        try await wait("The download starts") { library.isReading }
+        windows.refreshQuestions { _ in context(files: ["plan.md"], linked: group) }
+        library.holdsReads = false
+        try await wait("The document arrives") { title(windows) == "plan.md" }
+        #expect(windows.question(for: "/a")?.context.questionPaneID == "agent")
+    }
+
+    @Test func anOpenDocumentStillNamesMissingFiles() async throws {
+        let windows = makeWindows(), group = UUID()
+        let workspace = Workspace(SidebarWorktreeContext(worktree: context().worktree, isViewed: { _ in true }))
+        let terminal = mount(workspace, Library(), windows)
+        defer { terminal.close(); windows.closeAll() }
+        try await wait("The visit starts before the question arrives") { workspace.presentation != nil }
+        let files = [try FilePreviewFile(.init(filename: "plan.md", bytes: Data("Plan".utf8)))]
+        windows.show(history.record(files: files, pane: PaneSlotID(), worktreePath: "/a", id: group), activate: false)
+        // The shared listing has not caught up with this preview.
+        workspace.context = context(files: ["docs/plan.md", "docs/missing.md"], linked: group)
+        try await wait("The open document gains the question") { windows.question(for: "/a") != nil }
+        #expect(windows.question(for: "/a")?.missingFiles == ["missing.md"])
+    }
+
+    @Test func hidingAndRestoringKeepsTheAnswerPanel() async throws {
+        let windows = makeWindows()
+        let workspace = Workspace(context())
+        let terminal = mount(workspace, Library(), windows)
+        defer { terminal.close(); windows.closeAll() }
+        try await wait("The question is its own document") { title(windows) == "Question.md" }
+        let standIn = try #require(windows.selectedEntry(for: "/a"))
+        windows.hide(standIn, inlinePane: nil)
+        #expect(windows.question(for: "/a") == nil && windows.window(for: "/a") == nil)
+        #expect(windows.restoreHidden(for: "/a", inlinePane: nil, resolveWorktree: nil))
+        #expect(windows.selectedEntry(for: "/a")?.id == standIn.id)
+        #expect(windows.question(for: "/a")?.context.question == "Approve this design?")
+
+        // A question that ended while hidden does not return with its document.
+        #expect(windows.followedQuestions.keys.sorted() == ["/a"])
+        windows.hide(standIn, inlinePane: nil)
+        #expect(windows.followedQuestions.keys.sorted() == ["/a"])
+        windows.refreshQuestions { _ in nil }
+        #expect(windows.restoreHidden(for: "/a", inlinePane: nil, resolveWorktree: nil))
+        #expect(windows.question(for: "/a") == nil)
+
+        // Nor does another document bring one back.
+        windows.setQuestion(question(), for: "/a")
+        windows.hide(standIn, inlinePane: nil)
+        windows.show(try entry("other.txt"), activate: false)
+        #expect(windows.question(for: "/a") == nil)
     }
 
     @Test("@spec CONTEXT-131: When a question is answered, superseded or dismissed while its Mac preview window is open, the application shall remove the answer panel and keep the document open, whichever worktree is selected.")

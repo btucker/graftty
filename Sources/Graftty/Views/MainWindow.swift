@@ -400,7 +400,7 @@ struct MainWindow: View {
         }
         .onChange(of: reachablePreviewWorktrees, initial: true) { _, paths in previewWindows.updateReachableWorktrees(paths) }
         .onChange(of: previewWindows.worktreeTarget) { _, target in
-            if let target, isActiveWorkspaceWindow { goToPreviewedWorktree(target.previewPath) }
+            if let target, workspaceWindows.front === workspaceWindow { goToPreviewedWorktree(target.previewPath) }
         }
         .onChange(of: previewedQuestions) { _, current in previewWindows.refreshQuestions { current[$0] } }
         .onChange(of: previewWindows.inlineTarget) { _, target in
@@ -517,6 +517,8 @@ struct MainWindow: View {
 
     private func detachWorkspaceWindow(_ window: NSWindow) {
         workspaceWindows.detach(workspaceWindow, from: window)
+        // Without a workspace window, nothing can act on Go to worktree. The next one lists them again.
+        if workspaceWindows.front == nil { previewWindows.updateReachableWorktrees([]) }
         terminalManager.surfaceBudget.trim(using: appState.runningSplitTreesByPath())
     }
 
@@ -926,7 +928,7 @@ struct MainWindow: View {
     /// What each question open in a preview window is about now, in any worktree.
     private var previewedQuestions: [String: SidebarWorktreeContext] {
         var current: [String: SidebarWorktreeContext] = [:]
-        for key in previewWindows.questionPaths {
+        for (key, followed) in previewWindows.followedQuestions {
             if let (mac, path) = previewedRemoteWorktree(key) {
                 let identity = RemoteMacIdentity(mac)
                 if let rows = remoteMacsModel.worktreePanesByRemote[identity] {
@@ -934,7 +936,7 @@ struct MainWindow: View {
                         .map { sidebarNavigation.worktreeContext(remoteMacsModel.hydrated($0, identity: identity)) }
                 } else {
                     // A disconnected host hasn't said that the question is over.
-                    current[key] = previewWindows.question(for: key)?.context
+                    current[key] = followed
                 }
             } else {
                 current[key] = localRow(atPath: key).map { sidebarNavigation.worktreeContext($0) }

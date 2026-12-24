@@ -46,6 +46,25 @@ struct AgentFinalMessageTests {
         }
     }
 
+    /// Claude writes its transcript in the background, so Stop can run before the last reply is in it.
+    @Test func stopReportsAReplyTheTranscriptLacks() throws {
+        try withCapture("I'll read the parser first.") { capture, payload in
+            func message(_ reported: String, transcript: Bool = true, completed: Bool = true) throws -> String? {
+                var payload = payload
+                payload["last_assistant_message"] = reported
+                if !transcript { payload["transcript_path"] = "/missing.jsonl" }
+                return try capture.capture(payload: payload, runtime: .claude, worktree: "/task", sessionID: "session",
+                                           turnCompleted: completed)?.text
+            }
+            let reported = try message("The whole design."), withoutTranscript = try? message("The whole design.", transcript: false)
+            #expect(reported == "The whole design.")
+            #expect(withoutTranscript == "The whole design.")
+            let blank = try message(" \n"), unfinished = try message("Not done yet.", completed: false)
+            #expect(blank == "I'll read the parser first.", "Use the transcript when the hook has no reply")
+            #expect(unfinished == nil)
+        }
+    }
+
     @Test func finalMessageIsBounded() throws {
         try withCapture("a" + String(repeating: "é", count: 50_000)) { capture, payload in
             let message = try #require(try capture.capture(payload: payload, runtime: .claude, worktree: "/task",
@@ -53,6 +72,36 @@ struct AgentFinalMessageTests {
             #expect(message.text.utf8.count == AgentFinalMessage.maximumBytes - 1)
             #expect(message.text.last == "é")
         }
+    }
+
+    /// Stop can send the agent back to update its context. What it says then is not its answer.
+    @Test func contextCorrectionKeepsTheAnswer() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let handoff = AttentionFileHandoff(rootDirectory: root)
+        func stop(_ text: String?, turn: String, correcting: Bool) throws -> AttentionFileStopAction {
+            try handoff.stop(worktree: "/task", agentID: "claude-a", runtime: .claude, sessionID: "session",
+                             paneSessionName: nil, stopHookActive: correcting, turnID: turn,
+                             finalMessage: text.map { AgentFinalMessage(text: $0, timestamp: 1) })
+        }
+        func delivered() throws -> [String?] {
+            var texts: [String?] = []
+            try handoff.consumeStops { texts.append($0.finalMessage?.text) }
+            return texts
+        }
+        #expect(try stop("The whole design, in detail.", turn: "1", correcting: false) == .requestRecap)
+        #expect(try stop("Context updated.", turn: "1", correcting: true) == .queued)
+        #expect(try delivered() == ["The whole design, in detail."])
+
+        #expect(try stop("The next answer, at length.", turn: "2", correcting: false) == .requestRecap)
+        #expect(try stop(nil, turn: "2", correcting: true) == .queued)
+        #expect(try delivered() == ["The next answer, at length."])
+
+        // An interrupted correction must not leave its answer for a later turn.
+        #expect(try stop("An answer the user interrupted.", turn: "3", correcting: false) == .requestRecap)
+        try handoff.progress(worktree: "/task", agentID: "claude-a", runtime: .claude, sessionID: "session", startsTurn: true)
+        #expect(try stop("Short reply.", turn: "4", correcting: true) == .queued)
+        #expect(try delivered() == ["Short reply."])
     }
 
     @Test func stopWithoutMessageDecodes() throws {

@@ -14,7 +14,8 @@ struct PreviewQuestion {
     let store: WorktreeDecisionStore
     /// Files the question names that its document lacks.
     var missingFiles: [String] = []
-    /// The stand-in entry shown because the question's document has not arrived.
+    /// The entry that the question's own document replaces: a stand-in, or a file matched by
+    /// name before the host linked one.
     var placeholderID: UUID?
     /// Called when the person closes the window with the question still showing.
     let onClose: () -> Void
@@ -45,6 +46,8 @@ final class FilePreviewWindows: ObservableObject {
     private struct HiddenPreview {
         let entry: FilePreviewHistory.Entry
         let pane: PaneSlotID?
+        /// Shown again with `entry` if it is still waiting.
+        var question: PreviewQuestion?
     }
     private var hiddenPreviews: [HiddenPreview] = []
     private var syncing: Set<UUID> = []
@@ -80,7 +83,7 @@ final class FilePreviewWindows: ObservableObject {
     func hide(_ entry: FilePreviewHistory.Entry, inlinePane: PaneSlotID?) {
         objectWillChange.send()
         hiddenPreviews.removeAll { $0.entry.worktreePath == entry.worktreePath }
-        hiddenPreviews.insert(HiddenPreview(entry: entry, pane: inlinePane), at: 0)
+        hiddenPreviews.insert(HiddenPreview(entry: entry, pane: inlinePane, question: questions[entry.worktreePath]), at: 0)
         hiddenPreviews = Array(hiddenPreviews.prefix(FilePreviewHistory.maximumEntries))
         if let inlinePane { inline.dismiss(inlinePane) }
         else { controllers[entry.worktreePath]?.close() }
@@ -125,18 +128,31 @@ final class FilePreviewWindows: ObservableObject {
     func question(for path: String) -> PreviewQuestion? { questions[path] }
     /// Clearing a question keeps its document open.
     func setQuestion(_ question: PreviewQuestion?, for path: String) { questions[path] = question }
-    var questionPaths: [String] { Array(questions.keys) }
+    private var hiddenQuestions: [String: PreviewQuestion] {
+        Dictionary(hiddenPreviews.compactMap { hidden in hidden.question.map { (hidden.entry.worktreePath, $0) } }) { first, _ in first }
+    }
+    /// The questions to follow, including those hidden with their document.
+    var followedQuestions: [String: SidebarWorktreeContext] {
+        questions.merging(hiddenQuestions) { open, _ in open }.mapValues(\.context)
+    }
 
-    /// Follows every open question, whichever worktree is selected. One that was answered,
+    /// Follows every question, whichever worktree is selected. One that was answered,
     /// superseded or dismissed goes away and leaves its document open.
     func refreshQuestions(_ current: (String) -> SidebarWorktreeContext?) {
+        func refreshed(_ question: PreviewQuestion, for path: String) -> PreviewQuestion? {
+            guard let context = current(path), context.questionIsStoppedTurn,
+                  context.questionOccurrence == question.context.questionOccurrence else { return nil }
+            var question = question
+            question.context = context
+            return question
+        }
         for (path, question) in questions {
-            if let context = current(path), context.questionIsStoppedTurn,
-               context.questionOccurrence == question.context.questionOccurrence {
-                if context != question.context { questions[path]?.context = context }
-            } else {
-                questions[path] = nil
-            }
+            let refreshed = refreshed(question, for: path)
+            if refreshed?.context != question.context { questions[path] = refreshed }
+        }
+        for index in hiddenPreviews.indices {
+            guard let question = hiddenPreviews[index].question else { continue }
+            hiddenPreviews[index].question = refreshed(question, for: hiddenPreviews[index].entry.worktreePath)
         }
     }
 
@@ -216,6 +232,10 @@ final class FilePreviewWindows: ObservableObject {
         let retainedPaths = Set(worktreePaths + [entry.worktreePath])
         catalogRequests = catalogRequests.filter { retainedPaths.contains($0.key) }
         if let catalogRequest { catalogRequests[entry.worktreePath] = catalogRequest }
+        if questions[entry.worktreePath] == nil,
+           let hidden = hiddenPreviews.first(where: { $0.entry.worktreePath == entry.worktreePath && $0.entry.id == entry.id }) {
+            questions[entry.worktreePath] = hidden.question
+        }
         hiddenPreviews.removeAll { $0.entry.worktreePath == entry.worktreePath }
         inline.dismiss(previewID: entry.id)
         let controller: FilePreviewWindowController
@@ -260,7 +280,8 @@ final class FilePreviewWindows: ObservableObject {
         inline.applyRevision(of: previewID, files: files, contentRevision: contentRevision)
         hiddenPreviews = hiddenPreviews.map { hidden in
             guard hidden.entry.id == previewID, hidden.entry.worktreePath == worktreePath else { return hidden }
-            return HiddenPreview(entry: hidden.entry.revised(files: files, contentRevision: contentRevision), pane: hidden.pane)
+            return HiddenPreview(entry: hidden.entry.revised(files: files, contentRevision: contentRevision), pane: hidden.pane,
+                                 question: hidden.question)
         }
         if let model = controllers[worktreePath]?.model, model.entry.id == previewID {
             model.applyRevision(files: files, contentRevision: contentRevision)

@@ -11,7 +11,7 @@ import Crypto
 public struct AgentFinalMessage: Codable, Sendable, Equatable {
     public static let maximumBytes = 64 * 1024
     public let text: String
-    /// `timeIntervalSinceReferenceDate` of the transcript record.
+    /// `timeIntervalSinceReferenceDate` of the transcript record, or of the Stop that reported the reply.
     public let timestamp: Double
 
     public init(text: String, timestamp: Double) {
@@ -46,6 +46,20 @@ public struct AgentResponseCapture {
     @discardableResult
     public func capture(payload: [String: Any], runtime: TeamHookRuntime, worktree: String, sessionID: String?,
                         turnCompleted: Bool = false, onFileChange: () -> Void = {}) throws -> AgentFinalMessage? {
+        let recorded = Result {
+            try readTranscript(payload: payload, runtime: runtime, worktree: worktree, sessionID: sessionID,
+                               turnCompleted: turnCompleted, onFileChange: onFileChange)
+        }
+        // Claude writes its transcript in the background, so at Stop the last reply can be missing from it.
+        if turnCompleted, !AgentStopHookFilter.isSubagentStop(stdinJSON: payload),
+           let reply = (payload["last_assistant_message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !reply.isEmpty {
+            return AgentFinalMessage(text: reply, timestamp: Date().timeIntervalSinceReferenceDate)
+        }
+        return try recorded.get()
+    }
+
+    private func readTranscript(payload: [String: Any], runtime: TeamHookRuntime, worktree: String, sessionID: String?,
+                                turnCompleted: Bool, onFileChange: () -> Void) throws -> AgentFinalMessage? {
         guard !AgentStopHookFilter.isSubagentStop(stdinJSON: payload),
               let sessionID, !sessionID.isEmpty,
               let path = payload["transcript_path"] as? String, path.hasPrefix("/") else { return nil }

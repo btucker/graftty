@@ -62,9 +62,9 @@ private struct WorktreeQuestionPreview: ViewModifier {
             }
             .onChange(of: documentIsOpen, initial: true) { _, open in
                 guard open, let context, let entry = windows.selectedEntry(for: previewPath) else { return }
-                let shown = RemoteOpenOffer.previewCollections(in: windows.offerPolls.snapshot(for: previewPath)?.offers ?? [])
-                    .first { $0.id == entry.id }
-                setQuestion(context, missing: shown.map { QuestionDocument.missingFiles(in: $0, context: context) } ?? [])
+                // The shared listing can still predate a document opened moments ago.
+                let filenames = entry.preview.files.map(\.url.lastPathComponent)
+                setQuestion(context, missing: QuestionDocument.missingFiles(in: filenames, context: context))
             }
     }
 
@@ -80,16 +80,25 @@ private struct WorktreeQuestionPreview: ViewModifier {
 
     private func open(_ context: SidebarWorktreeContext, for opening: WorktreeDecisionPresentation.Opening) async {
         let path = previewPath, windows = self.windows
-        /// The stand-in now on screen, until the person picks another file.
+        /// The entry that the question's document replaces, until the person picks another file.
         var placeholder: UUID?
-        if let shown = windows.question(for: path), windows.window(for: path) != nil,
+        if var shown = windows.question(for: path), windows.window(for: path) != nil,
            shown.context.questionOccurrence == context.questionOccurrence {
+            shown.context = context
+            windows.setQuestion(shown, for: path)
             if opening.byUser, raised != opening { windows.raise(worktreePath: path) }
             raised = opening
             guard shown.placeholderID != nil, windows.selectedEntry(for: path)?.id == shown.placeholderID else { return }
             placeholder = shown.placeholderID
         }
         raised = opening
+        /// `refreshQuestions` keeps an open question's details current while this waits.
+        func latest() -> SidebarWorktreeContext {
+            guard let shown = windows.question(for: path)?.context,
+                  shown.questionOccurrence == context.questionOccurrence else { return context }
+            return shown
+        }
+        let linked = context.questionPreviewID
         let hasReference = QuestionDocument.hasReference(in: context)
         let deadline = ContinuousClock.now + (hasReference ? .seconds(1) : .zero)
         // A cached listing can predate the question, so only a linked document counts from it.
@@ -97,32 +106,54 @@ private struct WorktreeQuestionPreview: ViewModifier {
         var failed: Int?
         while !Task.isCancelled {
             if let snapshot = windows.offerPolls.snapshot(for: path), snapshot.responses != failed,
-               let match = QuestionDocument.match(in: snapshot.offers, context: context, device: nil), match.opensFirst,
-               match.collection.id == context.questionPreviewID || snapshot.responses != cached {
-                do {
-                    let entry = try await windows.entry(for: match.collection, worktreePath: path, pane: inlinePane ?? PaneSlotID(),
-                                                        initialIndex: match.index, request: previewRequest)
-                    try Task.checkCancellation()
-                    if placeholder != nil, windows.selectedEntry(for: path)?.id != placeholder { return }
-                    setQuestion(context, missing: QuestionDocument.missingFiles(in: match.collection, context: context))
-                    if placeholder == nil { show(entry, activate: opening.byUser) } else { windows.select(entry) }
-                    return
-                } catch {
+               let match = QuestionDocument.match(in: snapshot.offers, context: latest(), device: nil), match.opensFirst,
+               match.collection.id == linked || snapshot.responses != cached {
+                if match.collection.id == placeholder {
+                    // Already on screen, so only a linked document is worth waiting for.
+                    guard linked != nil else { return }
+                } else {
+                    // A slow download must not hold back the question.
+                    let standIn = placeholder != nil ? nil : Task { () -> UUID? in
+                        try? await Task.sleep(until: deadline, clock: .continuous)
+                        return Task.isCancelled ? nil : showStandIn(for: context, missing: [], activate: opening.byUser)
+                    }
+                    let entry = try? await withTaskCancellationHandler {
+                        try await windows.entry(for: match.collection, worktreePath: path, pane: inlinePane ?? PaneSlotID(),
+                                                initialIndex: match.index, request: previewRequest)
+                    } onCancel: { standIn?.cancel() }
+                    standIn?.cancel()
+                    if let shown = await standIn?.value ?? nil { placeholder = shown }
                     if Task.isCancelled { return }
+                    if let placeholder, windows.selectedEntry(for: path)?.id != placeholder { return }
+                    if let entry {
+                        setQuestion(latest(), missing: QuestionDocument.missingFiles(in: match.collection.offers.map(\.filename), context: context),
+                                    placeholder: entry.id == linked ? nil : entry.id)
+                        if placeholder == nil { show(entry, activate: opening.byUser) } else { windows.select(entry) }
+                        return
+                    }
                     failed = snapshot.responses // Try again after another listing.
+                    if let placeholder {
+                        setQuestion(latest(), missing: QuestionDocument.missingFiles(in: [], context: context), placeholder: placeholder)
+                    }
                 }
             }
             if placeholder == nil, failed != nil || ContinuousClock.now >= deadline {
-                guard let entry = Self.placeholder(for: context, pane: inlinePane ?? PaneSlotID(), worktreePath: path) else { return }
-                setQuestion(context, missing: context.questionFiles.map { ($0 as NSString).lastPathComponent }, placeholder: entry.id)
-                show(entry, activate: opening.byUser)
-                placeholder = entry.id
+                placeholder = showStandIn(for: context, missing: QuestionDocument.missingFiles(in: [], context: context),
+                                          activate: opening.byUser)
+                if placeholder == nil { return }
             }
             if let placeholder {
                 guard hasReference, windows.selectedEntry(for: path)?.id == placeholder else { return }
             }
             try? await Task.sleep(for: .milliseconds(placeholder == nil ? 50 : 250))
         }
+    }
+
+    private func showStandIn(for context: SidebarWorktreeContext, missing: [String], activate: Bool) -> UUID? {
+        guard let entry = Self.placeholder(for: context, pane: inlinePane ?? PaneSlotID(), worktreePath: previewPath) else { return nil }
+        setQuestion(context, missing: missing, placeholder: entry.id)
+        show(entry, activate: activate)
+        return entry.id
     }
 
     private func show(_ entry: FilePreviewHistory.Entry, activate: Bool) {
