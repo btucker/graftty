@@ -42,6 +42,7 @@ struct WebClientWireFixtureTests {
             .setWorktreeQueue(repositoryID: "/r", worktreeID: "/w", entryID: id, action: .unblock(id: id, reason: nil)),
             .addAgent(worktreeID: "/w", provider: "codex", operationID: id),
             .worktreeIcon(worktreeID: "/w", revision: "abc:1", preferSVG: true),
+            .worktreeDetail(worktreeID: "/w"),
         ])
         #expect(commands.pane == [
             .split(target: "s", direction: .down), .close(target: "s", confirmIfRunning: true), .close(target: "s"),

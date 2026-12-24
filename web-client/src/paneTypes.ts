@@ -84,6 +84,8 @@ export interface SidebarMetadata {
   isPinned?: boolean;
   activityTime?: number;
   pinnedRank?: string;
+  /** Set when the host left history and results out of the row (`worktree_detail`). */
+  detailRevision?: string;
 }
 export interface AgentSession {
   id: string;
@@ -98,6 +100,18 @@ export interface AgentSession {
   suggestedName?: string;
   nowSummary?: string;
   isPrimary?: boolean;
+}
+/** The host a row belongs to. `relayDepth` is 0 on this Mac, and on a cloud agent's own row. */
+export interface WorktreeOrigin { deviceID: { value: string }; deviceLabel: string; relayDepth: number }
+/** Present on a row that runs at a cloud provider instead of on a host. */
+export interface CloudAgent {
+  provider: string;
+  phase: 'working' | 'needsApproval' | 'budgetReached' | 'finished' | 'ended';
+  nextRun?: number;
+  isPaused: boolean;
+  problem?: string;
+  /** Its connection failed the last read, so nothing is known to be running. */
+  isUnavailable?: boolean;
 }
 export interface WorktreePort { host: string; port: number; processName: string; scope: 'loopback' | 'lan' }
 
@@ -121,6 +135,8 @@ export interface WorktreePanes {
   agents?: AgentSession[];
   ports?: WorktreePort[];
   installedAgents?: string[];
+  origin?: WorktreeOrigin;
+  cloud?: CloudAgent;
 }
 
 const ATTENTION_SOURCES: AttentionSource[] = ['agentStop', 'userNotify', 'commandFinished'];
@@ -190,6 +206,8 @@ function parseOne(value: unknown): WorktreePanes | null {
     ...optional('agents', Array.isArray(o.agents)),
     ...optional('ports', Array.isArray(o.ports)),
     ...optional('installedAgents', Array.isArray(o.installedAgents)),
+    ...optional('origin', !!o.origin && typeof o.origin === 'object'),
+    ...optional('cloud', !!o.cloud && typeof o.cloud === 'object'),
     path: o.path,
     displayName: o.displayName,
     repoDisplayName: o.repoDisplayName,

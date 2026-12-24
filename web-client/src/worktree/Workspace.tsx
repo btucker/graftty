@@ -6,7 +6,9 @@ import { TerminalPane } from '../components/TerminalPane';
 import { HostError, newID, paneCommand, worktreeCommand } from '../host';
 import { SplitLayout } from '../panes/SplitLayout';
 import { displayTitle, paneLeaves, type AgentSession, type PaneLeaf, type WorktreePanes } from '../paneTypes';
+import { CloudWorkspace } from './CloudWorkspace';
 import { ContextPanel } from './ContextPanel';
+import { hostLabel, isRemote } from './hosts';
 import { StartWorktree } from './StartWorktree';
 import { WorktreeIcon } from './WorktreeIcon';
 import { WorktreeMenu } from './WorktreeMenu';
@@ -21,7 +23,11 @@ export interface WorkspaceProps {
   onFocus: (session: string) => void;
 }
 
-export function Workspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
+export function Workspace(props: WorkspaceProps) {
+  return props.worktree.cloud ? <CloudWorkspace worktree={props.worktree} /> : <HostWorkspace {...props} />;
+}
+
+function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
   const [view, setView] = useWorkspaceState(worktree.path);
   const [problem, setProblem] = useState<string | null>(null);
   const [closing, setClosing] = useState<string | null>(null);
@@ -75,13 +81,17 @@ export function Workspace({ worktree, focusedSession, onFocus }: WorkspaceProps)
       <header className="workspace-header">
         <WorktreeIcon worktree={worktree} />
         <h1>{worktree.displayName}</h1>
-        <span className="workspace-branch">{worktree.displayBranch}</span>
+        <span className="workspace-branch">{[worktree.displayBranch, hostLabel(worktree)].filter(Boolean).join(' · ')}</span>
         {worktree.prBadge
           ? <a className="wt-pr" data-checks={worktree.prBadge.checks} href={worktree.prBadge.url} target="_blank" rel="noreferrer">
               #{worktree.prBadge.number} {worktree.prBadge.state}
             </a>
           : null}
-        {lanPorts.map((port) => (
+        {lanPorts.map((port) => isRemote(worktree) ? (
+          <span key={port.port} className="wt-pr" title={`Open this port from ${hostLabel(worktree)}. This Mac does not serve it.`}>
+            {port.processName} :{port.port}
+          </span>
+        ) : (
           <a key={port.port} className="wt-pr" href={`http://${window.location.hostname}:${port.port}/`} target="_blank" rel="noreferrer">
             {port.processName} :{port.port}
           </a>

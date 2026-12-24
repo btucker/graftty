@@ -3,6 +3,7 @@ import {
   displayTitle, paneLeaves,
   type AgentSession, type AgentStop, type AttentionOption, type PaneLeaf, type WorktreePanes, type WorktreeQueue,
 } from '../paneTypes';
+import { cloudStatus } from './cloud';
 
 export interface WorktreeQuestion {
   text: string;
@@ -104,6 +105,10 @@ export function routineStop(wt: WorktreePanes): AgentStop | null {
 
 /** The one line a row shows under its name, in the Mac sidebar's order of importance. */
 export function statusOf(wt: WorktreePanes): WorktreeStatus {
+  if (wt.cloud) {
+    const { kind, text } = cloudStatus(wt.cloud);
+    return kind === 'waiting' ? { kind: 'notice', text } : kind === 'working' ? { kind, text } : { kind: 'summary', text, unread: false };
+  }
   const question = questionOf(wt);
   if (question) return { kind: 'question', text: question.text };
   const notice = noticesOf(wt)[0];
@@ -131,13 +136,14 @@ export interface WorktreeSections {
   archived: WorktreePanes[];
 }
 
-const askedAt = (wt: WorktreePanes) => questionOf(wt)?.askedAt ?? noticesOf(wt)[0]?.askedAt ?? -Infinity;
+const isWaitingInCloud = (wt: WorktreePanes) => wt.cloud !== undefined && cloudStatus(wt.cloud).kind === 'waiting';
+const askedAt = (wt: WorktreePanes) => (isWaitingInCloud(wt) ? wt.sidebar?.activityTime : undefined) ?? questionOf(wt)?.askedAt ?? noticesOf(wt)[0]?.askedAt ?? -Infinity;
 const byActivity = (a: WorktreePanes, b: WorktreePanes) => (b.sidebar?.activityTime ?? 0) - (a.sidebar?.activityTime ?? 0);
 
 /** Worktrees waiting for the person, newest request first. */
 export function needsYou(worktrees: WorktreePanes[]): WorktreePanes[] {
   return worktrees
-    .filter((wt) => !wt.sidebar?.queue && !isArchived(wt) && (questionOf(wt) || noticesOf(wt).length > 0))
+    .filter((wt) => !wt.sidebar?.queue && !isArchived(wt) && (isWaitingInCloud(wt) || questionOf(wt) || noticesOf(wt).length > 0))
     .sort((a, b) => askedAt(b) - askedAt(a));
 }
 

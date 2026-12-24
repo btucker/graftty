@@ -39,8 +39,15 @@ export function WorktreeMenu({ worktree }: { worktree: WorktreePanes }) {
   };
 
   if (state === 'creating' || state === 'deleting') return null;
+  const pinned = sidebar?.isPinned === true;
+  const pinItem = (repository: string): MenuItem => ({ title: pinned ? 'Unpin' : 'Pin', run: () => void run(
+    { type: 'set_worktree_pinned', repositoryID: repository, worktreeID, isPinned: !pinned }, pinned ? 'Couldn’t unpin' : 'Couldn’t pin') });
   const items: MenuItem[] = [{ title: 'Rename…', run: () => setPrompt({ kind: 'rename', name: worktree.displayName }) }];
-  if (!isMainCheckout && repositoryID) {
+  if (worktree.cloud) {
+    if (repositoryID) items.push(pinItem(repositoryID));
+    // Hiding only takes the agent off the lists. It keeps running, so nothing needs confirming.
+    items.push({ title: 'Hide', run: () => void run({ type: 'delete', worktreeID, force: false }, 'Couldn’t hide') });
+  } else if (!isMainCheckout && repositoryID) {
     const entryID = entryIDOf(worktree);
     if (state !== 'stale' && entryID) {
       for (const { title, action } of queueActions(worktree)) {
@@ -48,18 +55,14 @@ export function WorktreeMenu({ worktree }: { worktree: WorktreePanes }) {
           { type: 'set_worktree_queue', repositoryID, worktreeID, entryID, queueAction: action }, `Couldn’t ${title.toLowerCase()}`) });
       }
     }
-    const pinned = sidebar?.isPinned === true;
-    if (pinned || state !== 'stale') {
-      items.push({ title: pinned ? 'Unpin' : 'Pin', run: () => void run(
-        { type: 'set_worktree_pinned', repositoryID, worktreeID, isPinned: !pinned }, pinned ? 'Couldn’t unpin' : 'Couldn’t pin') });
-    }
+    if (pinned || state !== 'stale') items.push(pinItem(repositoryID));
     if (!pinned && state !== 'stale') items.push({ title: 'Delete…', danger: true, run: () => setPrompt({ kind: 'delete' }) });
   }
   return (
     <>
       <Menu label={`Actions for ${worktree.displayName}`} className="icon-button" items={items}>⋯</Menu>
       {prompt?.kind === 'rename' ? (
-        <Dialog title="Rename worktree" action="Rename" busy={busy || !prompt.name.trim()} problem={problem} onClose={close}
+        <Dialog title={worktree.cloud ? 'Rename agent' : 'Rename worktree'} action="Rename" busy={busy || !prompt.name.trim()} problem={problem} onClose={close}
                 onSubmit={() => void run({ type: 'rename', worktreeID, name: prompt.name.trim() })}>
           <input autoFocus aria-label="Name" value={prompt.name} onFocus={(event) => event.target.select()}
                  onChange={(event) => setPrompt({ kind: 'rename', name: event.target.value })} />

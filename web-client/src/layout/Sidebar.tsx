@@ -4,6 +4,7 @@ import type { RepoGroup } from '../hooks/useWorktreePanes';
 import { NeedsYouCard } from '../worktree/NeedsYouCard';
 import { WorktreeIcon } from '../worktree/WorktreeIcon';
 import { WorktreeMenu } from '../worktree/WorktreeMenu';
+import { hostLabel } from '../worktree/hosts';
 import { blockerOf, needsYou, sectionsOf, statusOf, type WorktreeSections, type WorktreeStatus } from '../worktree/status';
 
 export interface SidebarProps {
@@ -22,7 +23,7 @@ function divergence(wt: WorktreePanes): string | null {
 }
 
 const matches = (wt: WorktreePanes, query: string) =>
-  `${wt.repoDisplayName} ${wt.displayName} ${wt.displayBranch}`.toLowerCase().includes(query.trim().toLowerCase());
+  `${wt.repoDisplayName} ${hostLabel(wt) ?? ''} ${wt.displayName} ${wt.displayBranch}`.toLowerCase().includes(query.trim().toLowerCase());
 
 const SECTIONS: { key: keyof WorktreeSections; title: string; collapsed?: boolean }[] = [
   { key: 'pinned', title: 'Pinned' },
@@ -57,8 +58,8 @@ export function Sidebar(props: SidebarProps) {
         const sections = sectionsOf(group.worktrees.filter((wt) => !waiting.includes(wt) || wt.isMainCheckout || wt.sidebar?.isPinned));
         if (Object.values(sections).every((rows) => rows.length === 0)) return null;
         return (
-          <section key={group.repoDisplayName} className="sidebar-repo">
-            <h2>{group.repoDisplayName}</h2>
+          <section key={group.key} className="sidebar-repo">
+            <h2>{group.repoDisplayName}{group.host ? <> <small>{group.host}</small></> : null}</h2>
             {SECTIONS.map(({ key, title, collapsed }) => {
               const rows = sections[key].map((wt) => <Row key={wt.path} worktree={wt} {...props} />);
               if (rows.length === 0) return null;
@@ -85,7 +86,7 @@ function statusText(status: WorktreeStatus, wt: WorktreePanes): string | null {
   const blocker = blockerOf(wt.sidebar?.queue);
   if (blocker?.reason) return blocker.reason;
   if (status.kind === 'none') return null;
-  return status.kind === 'working' ? `Working · ${status.text}` : status.text;
+  return status.kind === 'working' && !wt.cloud ? `Working · ${status.text}` : status.text;
 }
 
 function Row({ worktree: wt, selectedPath, focusedSessionName, onSelectWorktree, onSelectPane }: SidebarProps & { worktree: WorktreePanes }) {

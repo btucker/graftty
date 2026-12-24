@@ -1436,19 +1436,31 @@ struct GrafttyApp: App {
             await .init(worktreeManagement.delete(worktreePath: req.worktreePath, force: req.force))
         }
 
-        // WEB-10.2 to WEB-10.4: browsers use the paired-device handlers.
+        // WEB-10.2 to WEB-10.4: browsers use the paired-device handlers, after
+        // the ones for worktrees elsewhere (WEB-12.1 to WEB-12.11).
+        let browserRemotes = BrowserRemoteWorktrees(model: services.remoteMacsModel, localDeviceID: localWorktreeOrigin.deviceID)
+        webController.setRemoteWorktrees(browserRemotes.webServer)
         let chatService = services.agentChatService
         let commandServices = services
+        let manageLocal = Self.makeWorktreeManagementMutator(
+            appState: appStateBinding, workspaceWindows: workspaceWindows, terminalManager: terminalManager,
+            services: { commandServices }, worktreeManagement: worktreeManagement, portScanner: portScanner,
+            localWorktreeOrigin: localWorktreeOrigin)
+        let controlLocal = Self.makePaneControlMutator(
+            appState: appStateBinding, terminalManager: terminalManager, services: services)
         webController.setHostCommands(
-            worktreeManager: Self.makeWorktreeManagementMutator(
-                appState: appStateBinding, workspaceWindows: workspaceWindows, terminalManager: terminalManager,
-                services: { commandServices }, worktreeManagement: worktreeManagement, portScanner: portScanner,
-                localWorktreeOrigin: localWorktreeOrigin),
-            paneController: Self.makePaneControlMutator(
-                appState: appStateBinding, terminalManager: terminalManager, services: services),
+            worktreeManager: { request in
+                if let response = await browserRemotes.manage(request) { return response }
+                return await manageLocal(request)
+            },
+            paneController: { request in
+                if let response = await browserRemotes.control(request) { return response }
+                return await controlLocal(request)
+            },
             agentChatOpener: { _, worktreePath, agentID, features in
                 await MainActor.run {
-                    chatService.connection(worktreePath: worktreePath, agentID: agentID, features: features)
+                    browserRemotes.chat(worktreePath: worktreePath, agentID: agentID, features: features)
+                        ?? chatService.connection(worktreePath: worktreePath, agentID: agentID, features: features)
                 }
             })
 

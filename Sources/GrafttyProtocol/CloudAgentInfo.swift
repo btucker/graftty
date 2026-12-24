@@ -13,6 +13,8 @@ public struct CloudAgentInfo: Codable, Sendable, Hashable {
     public var nextRun: Date?
     public var isPaused: Bool
     public var problem: String?
+    /// True when its connection failed the last read. Only browsers read this; the Mac tracks it per project.
+    public var isUnavailable: Bool?
 
     public init(provider: String, phase: CloudAgentPhase, nextRun: Date?, isPaused: Bool, problem: String?) {
         self.provider = provider

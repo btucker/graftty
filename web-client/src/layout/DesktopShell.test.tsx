@@ -13,7 +13,7 @@ vi.mock('../components/TerminalPane', () => ({
 const state = {
   kind: 'ready' as const,
   worktrees: [] as unknown[],
-  groups: [{ repoDisplayName: 'graftty', worktrees: [
+  groups: [{ key: 'graftty', repoDisplayName: 'graftty', host: null, worktrees: [
     {
       path: '/wt/a', displayName: 'a', repoDisplayName: 'graftty', displayBranch: 'a', state: 'running',
       isMainCheckout: false, prBadge: null, stats: null, attentionText: null,
@@ -81,5 +81,35 @@ describe('DesktopShell', () => {
     expect(screen.getAllByTestId('tp')[0].getAttribute('data-session')).toBe('s3');
     fireEvent.click(within(screen.getByRole('navigation')).getByText('a'));
     expect(screen.getAllByTestId('tp')[0].getAttribute('data-session')).toBe('s1');
+  });
+
+  // @spec WEB-12.13: When the open worktree is on another Mac and leaves the list, the web client shall keep it open as unavailable until it returns or the person chooses another, rather than move the keyboard to another worktree's terminal.
+  it.each([['chosen', true], ['opened by default', false]])('keeps a worktree on another Mac open while that Mac is away (%s)', (_, choose) => {
+    const [group] = state.groups;
+    const [a, b] = group.worktrees;
+    const remote = { ...b, path: 'relay-worktree-b', origin: { deviceID: { value: 'studio' }, deviceLabel: 'Studio', relayDepth: 1 } };
+    const list = (...worktrees: unknown[]) => { state.groups = [{ ...group, worktrees: worktrees as typeof group.worktrees }]; };
+    try {
+      list(...(choose ? [a, remote] : [remote, a]));
+      const view = render(<DesktopShell />);
+      if (choose) fireEvent.click(within(screen.getByRole('navigation')).getByText('b'));
+      expect(screen.getAllByTestId('tp')[0].getAttribute('data-session')).toBe('s3');
+
+      list(a);
+      view.rerender(<DesktopShell />);
+      expect(screen.queryAllByTestId('tp')).toEqual([]);
+      expect(screen.getByRole('status').textContent).toContain('b on Studio is not available');
+
+      list(a, remote);
+      view.rerender(<DesktopShell />);
+      expect(screen.getAllByTestId('tp')[0].getAttribute('data-session')).toBe('s3');
+
+      list(a);
+      view.rerender(<DesktopShell />);
+      fireEvent.click(within(screen.getByRole('navigation')).getByText('a'));
+      expect(screen.getAllByTestId('tp')[0].getAttribute('data-session')).toBe('s1');
+    } finally {
+      state.groups = [group];
+    }
   });
 });

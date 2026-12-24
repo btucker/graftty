@@ -27,7 +27,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
 
 function showSidebar(...worktrees: WorktreePanes[]) {
   const onSelectPane = vi.fn();
-  render(<Sidebar groups={[{ repoDisplayName: 'repo', worktrees }]} selectedPath={null} focusedSessionName={null}
+  render(<Sidebar groups={[{ key: 'repo', repoDisplayName: 'repo', host: null, worktrees }]} selectedPath={null} focusedSessionName={null}
                   onSelectWorktree={vi.fn()} onSelectPane={onSelectPane} />);
   return { onSelectPane };
 }

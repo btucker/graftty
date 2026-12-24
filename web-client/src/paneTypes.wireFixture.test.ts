@@ -3,8 +3,8 @@ import releasedRows from '../../Tests/GrafttyProtocolTests/Fixtures/worktree-pan
 import webRows from '../../Tests/GrafttyProtocolTests/Fixtures/worktree-panes-web.json';
 import enumCaseRows from '../../Tests/GrafttyProtocolTests/Fixtures/worktree-panes-enum-cases.json';
 import {
-  parseWorktreePanes, type AgentSession, type AgentStop, type AttentionOption, type AttentionRecap, type Checkpoint, type PaneLeaf,
-  type PaneSplit, type PRBadge, type SidebarMetadata, type WorktreeBrief, type WorktreePanes, type WorktreePort,
+  parseWorktreePanes, type AgentSession, type AgentStop, type AttentionOption, type AttentionRecap, type Checkpoint, type CloudAgent, type PaneLeaf,
+  type PaneSplit, type PRBadge, type SidebarMetadata, type WorktreeBrief, type WorktreeOrigin, type WorktreePanes, type WorktreePort,
   type WorktreeWireStats,
 } from './paneTypes';
 
@@ -38,7 +38,7 @@ const OMITTED_WHEN_FALSE = new Set(['isBusy']);
 
 // Optional values the parser copies without reshaping. Their types are pinned
 // by worktree-panes-web.json below.
-const COPIED = new Set(['repositoryID', 'attentionSource', 'attentionTimestamp', 'sidebar', 'agents', 'ports', 'installedAgents']);
+const COPIED = new Set(['repositoryID', 'attentionSource', 'attentionTimestamp', 'sidebar', 'agents', 'ports', 'installedAgents', 'origin', 'cloud']);
 const isCopied = (shape: Shape, key: string) => COPIED.has(key) && !(MIRRORED_KEYS[shape] as string[]).includes(key);
 
 function shapeOf(key: string, value: object): Shape {
@@ -108,7 +108,7 @@ describe('parseWorktreePanes against the host wire fixtures', () => {
 // Swift round-trips this file (WebClientWireFixtureTests), so a key it lacks
 // is a key the host does not send.
 describe('worktree-panes-web', () => {
-  const [row] = parseWorktreePanes(webRows);
+  const [row, remote, cloudAgent] = parseWorktreePanes(webRows);
 
   it('carries every field the web client reads', () => {
     const { sidebar, agents, ports } = row;
@@ -125,6 +125,10 @@ describe('worktree-panes-web', () => {
       [sidebar!.brief!.history[0], ['id', 'timestamp', 'title', 'completed', 'decisions'] satisfies (keyof Checkpoint)[]],
       [agents![0], ['id', 'name', 'provider', 'status', 'sessionName', 'completionID', 'result', 'chatAvailable', 'role',
         'suggestedName', 'nowSummary', 'isPrimary'] satisfies (keyof AgentSession)[]],
+      [remote, ['origin'] satisfies (keyof WorktreePanes)[]],
+      [remote.origin!, ['deviceID', 'deviceLabel', 'relayDepth'] satisfies (keyof WorktreeOrigin)[]],
+      [remote.sidebar!, ['detailRevision'] satisfies (keyof SidebarMetadata)[]],
+      [cloudAgent.cloud!, ['provider', 'phase', 'nextRun', 'isPaused', 'problem', 'isUnavailable'] satisfies (keyof CloudAgent)[]],
       [ports![0], ['host', 'port', 'processName', 'scope'] satisfies (keyof WorktreePort)[]],
     ];
     for (const [value, keys] of shapes) expect(Object.keys(value)).toEqual(expect.arrayContaining(keys));

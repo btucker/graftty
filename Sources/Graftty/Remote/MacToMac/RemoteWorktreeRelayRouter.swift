@@ -9,6 +9,7 @@ struct RelayedPaneTarget: Sendable, Equatable {
     let identity: RemoteMacIdentity
     let worktreePath: String
     let sessionName: String
+    var downstreamOwnerID: RemoteDeviceID? = nil
 }
 
 struct RelayedWorktreeTarget: Sendable, Equatable {
@@ -441,7 +442,7 @@ final class RemoteWorktreeRelayRouter {
         panesByAlias[paneAlias] = RelayedPaneTarget(
             identity: identity,
             worktreePath: path,
-            sessionName: paneSessionName
+            sessionName: paneSessionName, downstreamOwnerID: downstreamOwner
         )
         let expiresAt = now().addingTimeInterval(pendingRouteLifetime)
         pendingWorktreesByAlias[worktreeAlias] = PendingRoute(
@@ -458,13 +459,14 @@ final class RemoteWorktreeRelayRouter {
     func registerCreatedPane(
         identity: RemoteMacIdentity,
         worktreePath: String,
-        sessionName: String
+        sessionName: String,
+        downstreamOwner: RemoteDeviceID? = nil
     ) -> String {
-        let alias = paneAlias(identity: identity, worktreePath: worktreePath, sessionName: sessionName)
+        let alias = paneAlias(identity: identity, downstreamOwner: downstreamOwner, worktreePath: worktreePath, sessionName: sessionName)
         let target = RelayedPaneTarget(
             identity: identity,
             worktreePath: worktreePath,
-            sessionName: sessionName
+            sessionName: sessionName, downstreamOwnerID: downstreamOwner
         )
         panesByAlias[alias] = target
         pendingPanesByAlias[alias] = PendingRoute(
@@ -600,7 +602,7 @@ final class RemoteWorktreeRelayRouter {
                 target: RelayedPaneTarget(
                     identity: identity,
                     worktreePath: worktreePath,
-                    sessionName: sessionName
+                    sessionName: sessionName, downstreamOwnerID: downstreamOwner
                 )
             ))
             return .leaf(
@@ -644,7 +646,7 @@ final class RemoteWorktreeRelayRouter {
     }
 
     func worktreeAlias(for target: RelayedPaneTarget) -> String {
-        alias(kind: "worktree", identity: target.identity, value: target.worktreePath)
+        alias(kind: "worktree", identity: target.identity, downstreamOwner: target.downstreamOwnerID, value: target.worktreePath)
     }
 
     private func paneAlias(identity: RemoteMacIdentity, downstreamOwner: RemoteDeviceID? = nil, worktreePath: String, sessionName: String) -> String {
