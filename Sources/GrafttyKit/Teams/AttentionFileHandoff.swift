@@ -28,6 +28,7 @@ public struct AttentionFileStopEvent: Codable, Sendable {
     public var turnID: String? = nil
     // Optional so stop files queued by older CLIs remain readable.
     public var subagentsRunning: Bool? = nil
+    public var finalMessage: AgentFinalMessage? = nil
 }
 
 /// The CLI publishes this independently of the provider's eventual Stop.
@@ -129,6 +130,8 @@ public struct AttentionFileHandoff: Sendable {
     }
 
     private static let reportLimit = 131_072
+    /// JSON can take six bytes for one byte of the final message.
+    private static let stopLimit = reportLimit + 6 * AgentFinalMessage.maximumBytes
     private static let contextLimit = 262_144
     public let rootDirectory: URL
 
@@ -366,7 +369,8 @@ public struct AttentionFileHandoff: Sendable {
         stopHookActive: Bool,
         turnID: String? = nil,
         subagentsRunning: Bool = false,
-        stoppedAt: Date = Date()
+        stoppedAt: Date = Date(),
+        finalMessage: AgentFinalMessage? = nil
     ) throws -> AttentionFileStopAction {
         try ensureDirectory()
         let lease = try ExclusiveFileLock(url: rootDirectory.appendingPathComponent(".handoff.lock"))
@@ -411,7 +415,8 @@ public struct AttentionFileHandoff: Sendable {
             stoppedAt: stoppedAt,
             recapReportedAt: published?.reportedAt,
             turnID: turnID,
-            subagentsRunning: subagentsRunning ? true : nil
+            subagentsRunning: subagentsRunning ? true : nil,
+            finalMessage: finalMessage
         )
         try enqueueStop(event)
         if let agentID { completeCheck(worktree: worktree, agentID: agentID, reportedAt: published?.reportedAt) }
@@ -562,7 +567,7 @@ public struct AttentionFileHandoff: Sendable {
         for file in files {
             // Sparse receipts also carry their original update, including the drawing.
             let name = file.lastPathComponent
-            let limit = name.hasPrefix("recap-") || name.hasPrefix("stop-") ? Self.reportLimit : 65_536
+            let limit = name.hasPrefix("stop-") ? Self.stopLimit : name.hasPrefix("recap-") ? Self.reportLimit : 65_536
             let data: Data
             do {
                 data = try LocalIPC.readRegularFile(directoryFD: directory, name: name, limit: limit)
