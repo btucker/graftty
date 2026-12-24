@@ -3,9 +3,11 @@ import { QuestionBody, useCommand } from './QuestionBody';
 import { hostLabel } from './hosts';
 import { cloudStatus } from './cloud';
 import { noticesOf, questionOf } from './status';
+import { useWash } from './Wash';
 import { WorktreeIcon } from './WorktreeIcon';
 
 export function NeedsYouCard({ worktree, onOpen }: { worktree: WorktreePanes; onOpen: (session: string | null) => void }) {
+  const wash = useWash(worktree);
   const { busy, problem, run } = useCommand();
   const question = questionOf(worktree);
   const notices = noticesOf(worktree);
@@ -14,11 +16,13 @@ export function NeedsYouCard({ worktree, onOpen }: { worktree: WorktreePanes; on
   const session = question?.session ?? null;
 
   return (
-    <article className="card" aria-label={`${worktree.displayName} needs you`}>
+    <article className="card" style={wash.style} aria-label={`${worktree.displayName} needs you`}>
       <button type="button" className="card-title" onClick={() => onOpen(session ?? notices[0]?.session ?? null)}>
-        <WorktreeIcon worktree={worktree} />
-        <span>{worktree.displayName}</span>
-        <small>{[...new Set([worktree.repoDisplayName, hostLabel(worktree)])].filter(Boolean).join(' · ')}</small>
+        <span className="card-names">
+          <span>{worktree.displayName}</span>
+          <small>{[...new Set([worktree.repoDisplayName, hostLabel(worktree)])].filter(Boolean).join(' · ')}</small>
+        </span>
+        <WorktreeIcon glyph={wash.glyph} />
       </button>
       {worktree.cloud ? (
         <>

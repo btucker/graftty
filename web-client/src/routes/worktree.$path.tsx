@@ -1,4 +1,5 @@
 import { Link, useParams } from '@tanstack/react-router';
+import { Icon } from '../theme/Icon';
 import { useWorktreePanes } from '../hooks/useWorktreePanes';
 import { PaneOverview } from '../panes/PaneOverview';
 import { CloudWorkspace } from '../worktree/CloudWorkspace';
@@ -14,7 +15,7 @@ export function WorktreeDetailPage() {
     : null;
   useLeaveWorktree(worktree);
   if (worktree?.cloud) {
-    return <CloudWorkspace worktree={worktree} back={<Link to="/" className="icon-button" aria-label="Back to worktrees">‹</Link>} />;
+    return <CloudWorkspace worktree={worktree} back={<Link to="/" className="icon-button" aria-label="Back to worktrees"><Icon name="left" /></Link>} />;
   }
   if (worktree && !worktree.layout) return <StartWorktree worktree={worktree} />;
   return <PaneOverview layout={worktree?.layout ?? null} />;

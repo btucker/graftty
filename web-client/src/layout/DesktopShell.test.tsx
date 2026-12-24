@@ -81,7 +81,7 @@ describe('DesktopShell', () => {
     const view = render(<DesktopShell />);
     fireEvent.click(within(screen.getByRole('navigation', { name: 'Worktrees' })).getByText('b'));
     fireEvent.mouseDown(screen.getAllByTestId('tp')[1]);
-    fireEvent.click(screen.getByText('+ Add worktree'));
+    fireEvent.click(screen.getByRole('button', { name: 'Add worktree' }));
     const worktreeFocus = { path: '/wt/b', session: 's4' };
     expect(mockNavigate).toHaveBeenCalledWith({ to: '/new', state: { worktreeFocus, repoPath: undefined } });
     view.unmount();
@@ -221,7 +221,7 @@ describe('DesktopShell', () => {
 
     it('starts a new worktree in the chosen project', () => {
       render(<DesktopShell />);
-      fireEvent.click(screen.getByText('+ Add worktree'));
+      fireEvent.click(screen.getByRole('button', { name: 'Add worktree' }));
       expect(mockNavigate).toHaveBeenCalledWith(expect.objectContaining({ state: expect.objectContaining({ repoPath: '/r/one' }) }));
     });
   });

@@ -2460,6 +2460,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-5.14** When the server reports that a session ended, the web client shall retain the ended status and stop reconnecting to that session.
 
+**WEB-5.15** When the web client opens a terminal, the application shall give it a Ghostty instance of its own, so that text from a terminal that closed earlier cannot appear in its unwritten cells.
+
 ### WEB-6.x — Security and non-goals
 
 **WEB-6.1** The web server shall bind HTTPS only, using a cert+key pair fetched from Tailscale LocalAPI for the machine's MagicDNS name (WEB-8.2). The application shall not bind any HTTP listener; clients with old `http://` bookmarks will fail to connect until they update the URL.
@@ -2685,6 +2687,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WEB-15.7** While the person reads earlier messages in web chat, new text shall not move the page, and the application shall offer to go to the latest message.
 
 **WEB-15.8** When an agent's reply holds a callout, code or a path on its own host, the web client shall style the callout, colour the code, and show the path as text rather than as a link the browser cannot open.
+
+### WEB-16.x
+
+**WEB-16.1** When the web client asks for the theme, the application shall send the colours and fonts resolved from the host's Ghostty configuration, with the contrast rules native Chat uses already applied.
+
+**WEB-16.2** When the web client opens, the application shall paint its chrome, Chat and terminals in the host's theme, light or dark, and if the host has no theme, then it shall keep the client's own colours.
+
+**WEB-16.3** While a worktree is open, the web client shall wash its header and the columns on its right with the predominant hue of its drawing, emoji or project icon, and shall leave them plain when that picture has no hue.
+
+**WEB-16.4** While worktrees are pinned, the web client shall show them as tiles on a shelf with their picture, name and a mark for one that works or waits, and shall list the open one's panes below the shelf.
+
+**WEB-16.5** While several agents run in a worktree, the web client shall show their providers' marks on its row and ring those that work or wait for the person.
 
 ## OWN — Display Ownership
 

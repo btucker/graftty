@@ -1,3 +1,4 @@
+import { Icon } from '../theme/Icon';
 import { ArrangeMenu } from './ArrangeMenu';
 import { PaneTile } from './PaneViews';
 import { ResizeHandle } from './ResizeHandle';
@@ -28,10 +29,10 @@ export function Drawer({ arrangement, available, onNew, onClose }: {
                     {...arrangement.dragSource(session)}>{titleOf(session)}</button>
           ))}
         </div>
-        <button type="button" className="icon-button" aria-label="New terminal" onClick={onNew}>+</button>
+        <button type="button" className="icon-button" aria-label="New terminal" onClick={onNew}><Icon name="plus" /></button>
         <span className="spacer" />
         {selected ? <ArrangeMenu key={selected} arrangement={arrangement} session={selected} /> : null}
-        {selected ? <button type="button" className="icon-button" aria-label="Close terminal" onClick={() => onClose(selected)}>×</button> : null}
+        {selected ? <button type="button" className="icon-button" aria-label="Close terminal" onClick={() => onClose(selected)}><Icon name="close" size={14} /></button> : null}
       </div>
       <div className="pane-content">
         {selected

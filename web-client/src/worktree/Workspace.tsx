@@ -3,6 +3,7 @@ import { Dialog } from '../components/Dialog';
 import { Menu } from '../components/Menu';
 import { HostError, newID, paneCommand, worktreeCommand } from '../host';
 import { SplitLayout } from '../panes/SplitLayout';
+import { Icon, ProviderIcon, type IconName } from '../theme/Icon';
 import { paneLeaves, type WorktreePanes } from '../paneTypes';
 import { PreviewPanel } from '../preview/PreviewPanel';
 import { CloudWorkspace } from './CloudWorkspace';
@@ -15,6 +16,7 @@ import { Stage } from './Stage';
 import { StartWorktree } from './StartWorktree';
 import { useArrangement } from './useArrangement';
 import { hideDrawer, openDrawer, select, showsGallery, stagePanes, toggleGallery } from './workspaceLayout';
+import { HeaderWash, useWash, Watermark } from './Wash';
 import { WorktreeIcon } from './WorktreeIcon';
 import { useWorktreeActions } from './useWorktreeActions';
 
@@ -34,6 +36,7 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
   const [problem, setProblem] = useState<string | null>(null);
   const [closing, setClosing] = useState<string | null>(null);
   const actions = useWorktreeActions();
+  const wash = useWash(worktree);
   const main = useRef<HTMLDivElement>(null);
   const available = useHeight(main);
   const staged = running && layout.root !== null;
@@ -78,14 +81,18 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
   const installed = worktree.installedAgents ?? [];
   const lanPorts = (worktree.ports ?? []).filter((port) => port.scope === 'lan');
   return (
-    <div className="workspace">
+    <div className="workspace" style={wash.style}>
+      <HeaderWash wash={wash} tabs={staged} />
       <header className="workspace-header">
-        <WorktreeIcon worktree={worktree} />
+        <span className="workspace-repo">{worktree.repoDisplayName}</span>
+        <WorktreeIcon glyph={wash.glyph} />
         <h1>{worktree.displayName}</h1>
-        <span className="workspace-branch">{[worktree.displayBranch, hostLabel(worktree)].filter(Boolean).join(' · ')}</span>
+        <span className="workspace-branch">
+          {[worktree.displayBranch === worktree.displayName ? null : worktree.displayBranch, hostLabel(worktree)].filter(Boolean).join(' · ')}
+        </span>
         {worktree.prBadge
-          ? <a className="wt-pr" data-checks={worktree.prBadge.checks} href={worktree.prBadge.url} target="_blank" rel="noreferrer">
-              #{worktree.prBadge.number} {worktree.prBadge.state}
+          ? <a className="wt-pr" data-state={worktree.prBadge.state} data-checks={worktree.prBadge.checks} href={worktree.prBadge.url} target="_blank" rel="noreferrer">
+              <Icon name="pull" size={13} />#{worktree.prBadge.number} {worktree.prBadge.state}
             </a>
           : null}
         {lanPorts.map((port) => isRemote(worktree) ? (
@@ -100,16 +107,17 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
         <span className="spacer" />
         {running && installed.length > 0
           ? <Menu label="New agent" className="button" items={installed.map((provider) => (
-              { title: PROVIDERS[provider] ?? provider, run: () => void newAgent(provider) }))}>+ Agent</Menu>
+              { title: PROVIDERS[provider] ?? provider, icon: <ProviderIcon provider={provider} />, run: () => void newAgent(provider) }))}><Icon name="plus" size={14} />New agent</Menu>
           : null}
-        {running ? <button type="button" className="button" aria-pressed={staged ? layout.drawerVisible : undefined}
-                           onClick={staged ? toggleDrawer : () => void newTerminal()}>{staged ? 'Terminal' : '+ Terminal'}</button> : null}
-        {running && agentCount > 0 ? <button type="button" className="button" aria-pressed={galleryShown}
-                                             onClick={() => change((draft) => toggleGallery(draft, agentCount))}>Agents</button> : null}
-        {isRemote(worktree) ? null : <button type="button" className="button" aria-pressed={view.files === true}
-                                             onClick={() => setView({ files: !view.files })}>Files</button>}
-        <button type="button" className="button" aria-pressed={view.context === true}
-                onClick={() => setView({ context: !view.context })}>Context</button>
+        <div className="controls">
+          {!running ? null : staged
+            ? <Toggle label="Terminal" icon="terminal" on={layout.drawerVisible} onClick={toggleDrawer} />
+            : <button type="button" className="icon-button" aria-label="New terminal" title="New terminal" onClick={() => void newTerminal()}><Icon name="terminal" /></button>}
+          {running && agentCount > 0
+            ? <Toggle label="Agents" icon="agents" on={galleryShown} onClick={() => change((draft) => toggleGallery(draft, agentCount))} /> : null}
+          {isRemote(worktree) ? null : <Toggle label="Files" icon="document" on={view.files === true} onClick={() => setView({ files: !view.files })} />}
+          <Toggle label="Context" icon="sidebar" on={view.context === true} onClick={() => setView({ context: !view.context })} />
+        </div>
         {actions.menu(worktree)}
       </header>
       {actions.dialog}
@@ -127,6 +135,7 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
             <PaneTile session={leaf.sessionName} focused={(arrangement.focused ?? shells[0]?.sessionName) === leaf.sessionName} onFocus={arrangement.focus} />
           )} />
         )}
+        <Watermark glyph={wash.glyph} />
         {running && agentCount > 0 && galleryShown ? <Gallery worktree={worktree} arrangement={arrangement} /> : null}
         {view.files && !isRemote(worktree) ? <PreviewPanel worktreeID={worktree.path} /> : null}
         {view.context ? <ContextPanel worktree={worktree} /> : null}
@@ -138,6 +147,10 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
       ) : null}
     </div>
   );
+}
+
+function Toggle({ label, icon, on, onClick }: { label: string; icon: IconName; on: boolean; onClick: () => void }) {
+  return <button type="button" className="icon-button" aria-label={label} title={label} aria-pressed={on} onClick={onClick}><Icon name={icon} /></button>;
 }
 
 /** An element's height, followed as it changes. */

@@ -1,5 +1,6 @@
+import { hostTheme, terminalStyle } from '../theme/theme';
 import { useEffect, useRef, useState } from 'react';
-import { init, Terminal } from 'ghostty-web';
+import { Ghostty, Terminal } from 'ghostty-web';
 import { webSocketProtocols, webSocketURL } from '../host';
 import { installLinks, linkAtPoint, openLink } from './terminalLinks';
 import { fitToVisibleViewport } from './visibleViewport';
@@ -112,17 +113,6 @@ function parseOwnershipSnapshot(value: unknown): OwnershipSnapshot | null {
     revision: typeof snapshot.revision === 'number' ? snapshot.revision : 0,
     ownerless: typeof snapshot.ownerless === 'boolean' ? snapshot.ownerless : ownerClientID == null,
   };
-}
-
-// ghostty-web's `init()` loads the inlined WASM once into a process-wide
-// Ghostty instance. Memoize the promise so parallel pane mounts don't race.
-// Reset on rejection so a transient failure doesn't poison future mounts.
-let ghosttyReady: Promise<void> | null = null;
-function ensureGhostty() {
-  if (!ghosttyReady) {
-    ghosttyReady = init().catch((err) => { ghosttyReady = null; throw err; });
-  }
-  return ghosttyReady;
 }
 
 // WEB-5.6: reconnect backoff. 500ms → 1s → 2s → 4s → 8s cap. Jitter
@@ -496,19 +486,18 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
       host.style.height = '100%';
     }
 
-    ensureGhostty()
-      .then(() => {
+    // WEB-5.15: an instance reuses the memory of terminals it closed without clearing it,
+    // so sharing one would show their old text here.
+    Promise.all([hostTheme(), Ghostty.load()])
+      .then(([theme, ghostty]) => {
         if (disposed) return;
         const term = new Terminal({
+          ghostty,
           cols: DEFAULT_GRID.cols,
           rows: DEFAULT_GRID.rows,
           scrollback: 10000,
           fontSize: 14,
-          fontFamily: 'Menlo, Consolas, "DejaVu Sans Mono", "Courier New", monospace',
-          theme: {
-            background: '#0d0d0d',
-            foreground: '#e5e5e5',
-          },
+          ...terminalStyle(theme),
         });
         term.open(host);
         installLinks(term);
@@ -603,7 +592,7 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
       });
 
     // Kick off the first connection in parallel with wasm init —
-    // ghostty-web's init can take ~300ms on a cold load, and we
+    // loading ghostty-web can take ~300ms on a cold load, and we
     // shouldn't lose that time off the socket handshake.
     connect();
 

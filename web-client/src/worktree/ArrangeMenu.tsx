@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Dialog } from '../components/Dialog';
 import { Menu, type MenuItem } from '../components/Menu';
+import { Icon } from '../theme/Icon';
 import type { Arrangement } from './useArrangement';
 import { focusedGroup, groupOf, isOnStage, moveTab, moveToDrawer, removePane, stage, stagePanes, type Edge, type StageGroup } from './workspaceLayout';
 
@@ -31,7 +32,7 @@ export function ArrangeMenu({ arrangement, session, items = [] }: { arrangement:
   if (available.length === 0) return null;
   return (
     <>
-      <Menu label={`Arrange ${titleOf(session)}`} className="icon-button" items={available}>⋯</Menu>
+      <Menu label={`Arrange ${titleOf(session)}`} className="icon-button" items={available}><Icon name="more" /></Menu>
       {/* Outside the tile, so that a drag inside the dialog does not drag the agent. */}
       {moving && places.length > 0 ? createPortal(
         <MoveDialog arrangement={arrangement} session={session} panes={places} onClose={() => setMoving(false)} />, document.body) : null}

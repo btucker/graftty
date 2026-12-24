@@ -114,7 +114,7 @@ describe('cloud agents', () => {
     show(cloud('w', { phase: 'working' }), cloud('f'), cloud('e', { phase: 'ended' }), cloud('p', { isPaused: true }),
       cloud('n', { nextRun: later }), cloud('u', { phase: 'working', isUnavailable: true }));
     expect(screen.queryByText('Needs you')).toBeNull();
-    const text = (name: string) => screen.getByText(name).nextElementSibling?.textContent;
+    const text = (name: string) => screen.getByText(name).closest('.wt-body')?.querySelector('.wt-status')?.textContent;
     expect(text('w')).toBe('Working');
     expect(text('f')).toBe('Finished');
     expect(text('e')).toBe('Ended');

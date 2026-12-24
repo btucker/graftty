@@ -4,12 +4,14 @@ import { fitToVisibleViewport } from '../components/visibleViewport';
 import type { WorktreePanes } from '../paneTypes';
 import { cloudStatus } from './cloud';
 import { hostLabel } from './hosts';
+import { HeaderWash, useWash, Watermark } from './Wash';
 import { WorktreeIcon } from './WorktreeIcon';
 import { useWorktreeActions } from './useWorktreeActions';
 
 /** A cloud agent's conversation. It has no folder, panes or terminal. `back` makes it a phone's whole page. */
 export function CloudWorkspace({ worktree, back }: { worktree: WorktreePanes; back?: ReactNode }) {
   const actions = useWorktreeActions();
+  const wash = useWash(worktree);
   const page = useRef<HTMLDivElement>(null);
   const isPage = back !== undefined;
   useLayoutEffect(() => {
@@ -19,10 +21,11 @@ export function CloudWorkspace({ worktree, back }: { worktree: WorktreePanes; ba
     return () => abort.abort();
   }, [isPage]);
   return (
-    <div ref={page} className={isPage ? 'workspace compact-session' : 'workspace'}>
+    <div ref={page} className={isPage ? 'workspace compact-session' : 'workspace'} style={wash.style}>
+      <HeaderWash wash={wash} tabs={false} />
       <header className="workspace-header">
         {back}
-        <WorktreeIcon worktree={worktree} />
+        <WorktreeIcon glyph={wash.glyph} />
         <h1>{worktree.displayName}</h1>
         <span className="workspace-branch">{hostLabel(worktree)} · {cloudStatus(worktree.cloud!).text}</span>
         <span className="spacer" />
@@ -35,6 +38,7 @@ export function CloudWorkspace({ worktree, back }: { worktree: WorktreePanes; ba
           {/* The row names the conversation, so the host ignores the agent ID. */}
           <ChatPanel key={worktree.path} worktreePath={worktree.path} agentID="cloud" conversationID={undefined} name={worktree.displayName} sendsMidTurn />
         </div>
+        <Watermark glyph={wash.glyph} />
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
-export interface MenuItem { title: string; danger?: boolean; run: () => void }
+export interface MenuItem { title: string; icon?: ReactNode; danger?: boolean; run: () => void }
 
 /** A button that opens a short list of commands. */
 export function Menu({ label, className, children, items }: {
@@ -17,14 +17,14 @@ export function Menu({ label, className, children, items }: {
     return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); };
   }, [open]);
   return (
-    <div className="menu" ref={root}>
+    <div className="menu" data-open={open} ref={root}>
       <button type="button" className={className} aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open}
               onClick={() => setOpen(!open)}>{children}</button>
       {open ? (
         <div className="menu-items" role="menu">
           {items.map((item) => (
             <button key={item.title} type="button" role="menuitem" data-danger={item.danger}
-                    onClick={() => { setOpen(false); item.run(); }}>{item.title}</button>
+                    onClick={() => { setOpen(false); item.run(); }}>{item.icon}{item.title}</button>
           ))}
         </div>
       ) : null}

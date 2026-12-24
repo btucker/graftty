@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { worktreeCommand } from '../host';
+import { accentOf, ProjectTile, useProjectImage, useProjectOf } from '../layout/ProjectIcon';
 import type { WorktreePanes } from '../paneTypes';
+import { Icon } from '../theme/Icon';
 
 /** `WorktreeDrawingSVG.palette` for a worktree's hue. */
 function palette(hue: number): Record<string, string> {
@@ -34,7 +36,13 @@ function loadDrawing(worktreeID: string, revision: string): Promise<string | nul
   return load;
 }
 
-export function WorktreeIcon({ worktree }: { worktree: WorktreePanes }) {
+/** What stands for a worktree: its drawing, its emoji, or its project for the main checkout. */
+export type Glyph =
+  | { kind: 'drawing'; image: string }
+  | { kind: 'emoji'; emoji: string }
+  | { kind: 'project'; image: string | null; initials: string; accent: string };
+
+export function useGlyph(worktree: WorktreePanes): Glyph | null {
   const { path, isMainCheckout, sidebar } = worktree;
   const revision = isMainCheckout || (sidebar?.emojiChosenByUser && sidebar.emoji) ? undefined : sidebar?.drawingRevision;
   const [drawing, setDrawing] = useState<{ revision: string; url: string } | null>(null);
@@ -44,11 +52,20 @@ export function WorktreeIcon({ worktree }: { worktree: WorktreePanes }) {
     void loadDrawing(path, revision).then((url) => { if (current && url) setDrawing({ revision, url }); });
     return () => { current = false; };
   }, [path, revision]);
-  return (
-    <span className="wt-icon" aria-hidden="true">
-      {revision && drawing?.revision === revision
-        ? <img src={drawing.url} alt="" />
-        : isMainCheckout ? '⌂' : sidebar?.emoji ?? '⑂'}
-    </span>
-  );
+  const owner = useProjectOf(worktree);
+  const project = isMainCheckout ? owner : undefined;
+  const image = useProjectImage(project);
+  if (project) return { kind: 'project', image, initials: project.initials, accent: accentOf(project) };
+  if (revision && drawing?.revision === revision) return { kind: 'drawing', image: drawing.url };
+  return !isMainCheckout && sidebar?.emoji ? { kind: 'emoji', emoji: sidebar.emoji } : null;
+}
+
+export function GlyphView({ glyph }: { glyph: Glyph }) {
+  if (glyph.kind === 'emoji') return <>{glyph.emoji}</>;
+  if (glyph.kind === 'drawing') return <img src={glyph.image} alt="" />;
+  return <ProjectTile image={glyph.image} initials={glyph.initials} accent={glyph.accent} />;
+}
+
+export function WorktreeIcon({ glyph }: { glyph: Glyph | null }) {
+  return <span className="wt-icon" aria-hidden="true">{glyph ? <GlyphView glyph={glyph} /> : <Icon name="branch" size={18} />}</span>;
 }

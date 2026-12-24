@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Dialog } from '../components/Dialog';
 import { Menu, type MenuItem } from '../components/Menu';
+import { Icon } from '../theme/Icon';
 import { HostError, worktreeCommand, type WorktreeCommand } from '../host';
 import type { WorktreePanes } from '../paneTypes';
 import { entryIDOf, queueActions } from './status';
@@ -62,7 +63,7 @@ export function useWorktreeActions(): { menu: (worktree: WorktreePanes) => React
       if (pinned || state !== 'stale') items.push(pinItem);
       if (!pinned && state !== 'stale') items.push({ title: 'Delete…', danger: true, run: ask({ kind: 'delete' }) });
     }
-    return <Menu label={`Actions for ${worktree.displayName}`} className="icon-button" items={items}>⋯</Menu>;
+    return <Menu label={`Actions for ${worktree.displayName}`} className="icon-button" items={items}><Icon name="more" /></Menu>;
   };
 
   const dialog = () => {

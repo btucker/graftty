@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { ChatPanel } from '../chat/ChatPanel';
 import type { WorktreePanes } from '../paneTypes';
+import { Icon, ProviderIcon } from '../theme/Icon';
 import { ArrangeMenu } from './ArrangeMenu';
 import { StageDrop, useInsertTarget } from './dropTargets';
 import { isRemote } from './hosts';
@@ -59,12 +60,12 @@ function StagePane({ worktree, arrangement, group, rect, chats, onChat, onClose 
           <div className="tabs" role="tablist" aria-label="Agents in this pane">
             {group.sessions.map((tab) => <StageTab key={tab} arrangement={arrangement} session={tab} selected={tab === session} />)}
           </div>
-        ) : <strong {...arrangement.dragSource(session)}>{title}</strong>}
+        ) : <strong {...arrangement.dragSource(session)}>{agent ? <ProviderIcon provider={agent.provider} size={13} /> : null}{title}</strong>}
         {agent?.role ? <span className="pane-role">{agent.role}</span> : null}
         <span className="spacer" />
         {agent?.chatAvailable ? <ViewSwitch chat={showsChat} onChat={(on) => onChat(session, on)} /> : null}
         <ArrangeMenu key={session} arrangement={arrangement} session={session} />
-        <button type="button" className="icon-button" aria-label={`Close ${title}`} onClick={() => onClose(session)}>×</button>
+        <button type="button" className="icon-button" aria-label={`Close ${title}`} onClick={() => onClose(session)}><Icon name="close" size={14} /></button>
       </div>
       <div className="pane-content">
         {agent && showsChat ? (
@@ -80,6 +81,7 @@ function StagePane({ worktree, arrangement, group, rect, chats, onChat, onClose 
 }
 
 function StageTab({ arrangement, session, selected }: { arrangement: Arrangement; session: string; selected: boolean }) {
+  const agent = arrangement.agentOf(session);
   const insert = useInsertTarget(arrangement, 'x', (moved, after) => arrangement.change((draft) => {
     const arrives = groupOf(draft, moved) !== groupOf(draft, session);
     moveTab(draft, moved, session, after);
@@ -87,6 +89,6 @@ function StageTab({ arrangement, session, selected }: { arrangement: Arrangement
   }));
   return (
     <button type="button" role="tab" aria-selected={selected} onClick={() => arrangement.focus(session)}
-            {...arrangement.dragSource(session)} {...insert}>{arrangement.titleOf(session)}</button>
+            {...arrangement.dragSource(session)} {...insert}>{agent ? <ProviderIcon provider={agent.provider} size={13} /> : null}{arrangement.titleOf(session)}</button>
   );
 }

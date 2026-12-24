@@ -252,9 +252,9 @@ describe('gallery', () => {
     show(worktree(['one', 'two'], {
       layout: { kind: 'split', direction: 'horizontal', ratio: 0.5, left: asks('s-one', 'Allow ls?'), right: asks('s-two', 'Allow rm?') },
     }));
-    expect(tile('one').textContent).toBe('oneAllow ls?');
-    expect(tile('two').textContent).toBe('twoAllow rm?');
-    expect(tile('two').querySelector('.dot')?.getAttribute('data-kind')).toBe('asking');
+    expect(tile('one').textContent).toContain('Allow ls?');
+    expect(tile('two').textContent).toContain('Allow rm?');
+    expect(tile('two').closest('.agent-tile')?.getAttribute('data-status')).toBe('asking');
   });
 
   it('puts a finished agent on stage while its pane is open', () => {

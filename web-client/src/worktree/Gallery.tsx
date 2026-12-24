@@ -1,5 +1,6 @@
 import type { MenuItem } from '../components/Menu';
 import { paneLeaves, type AgentSession, type WorktreePanes } from '../paneTypes';
+import { ProviderIcon } from '../theme/Icon';
 import { ArrangeMenu } from './ArrangeMenu';
 import { useInsertTarget } from './dropTargets';
 import { agentName, isCompleted, questionOf } from './status';
@@ -33,13 +34,13 @@ export function Gallery({ worktree, arrangement }: { worktree: WorktreePanes; ar
       {working.map((session, index) => {
         const agent = arrangement.agentOf(session)!;
         const question = asking?.session === session ? asking.text : prompts.get(session);
+        const status = question ? 'asking' : busy.has(session) ? 'working' : undefined;
         return (
-          <Tile key={session} arrangement={arrangement} session={session}
+          <Tile key={session} arrangement={arrangement} session={session} status={status}
                 items={[...beside(session, index - 1, false, 'Move up'), ...beside(session, index + 1, true, 'Move down')]}>
-            <span className="agent-name">
-              {question || busy.has(session) ? <i className="dot" data-kind={question ? 'asking' : 'working'} /> : null}
-              {agentName(agent)}
-            </span>
+            <span className="agent-name">{agentName(agent)}</span>
+            <Runner agent={agent} />
+            {question ? <span className="agent-state">asking you</span> : null}
             <small>{question ?? agent.nowSummary ?? agent.role ?? PROVIDERS[agent.provider] ?? agent.provider}</small>
           </Tile>
         );
@@ -60,6 +61,7 @@ function FinishedTile({ arrangement, agent }: { arrangement: Arrangement; agent:
   const card = (
     <>
       <span className="agent-name">{agentName(agent)}</span>
+      <Runner agent={agent} />
       <small>{agent.result ?? agent.nowSummary ?? 'Finished'}</small>
     </>
   );
@@ -68,13 +70,22 @@ function FinishedTile({ arrangement, agent }: { arrangement: Arrangement; agent:
     : <div className="agent-tile" data-finished>{card}</div>;
 }
 
-function Tile({ arrangement, session, items, finished, children }: {
-  arrangement: Arrangement; session: string; items?: MenuItem[]; finished?: boolean; children: React.ReactNode;
+/** Which provider runs the agent. The card shows it above the name. */
+function Runner({ agent }: { agent: AgentSession }) {
+  return (
+    <span className="agent-runner">
+      <ProviderIcon provider={agent.provider} size={11} />{PROVIDERS[agent.provider] ?? agent.provider}{agent.isPrimary ? ' · lead' : ''}
+    </span>
+  );
+}
+
+function Tile({ arrangement, session, items, finished, status, children }: {
+  arrangement: Arrangement; session: string; items?: MenuItem[]; finished?: boolean; status?: 'asking' | 'working'; children: React.ReactNode;
 }) {
   const { layout, change } = arrangement;
   const insert = useInsertTarget(arrangement, 'y', (moved, after) => change((draft) => moveTile(draft, moved, session, after)));
   return (
-    <div className="agent-tile" data-finished={finished} data-staged={isOnStage(layout, session)} {...arrangement.dragSource(session)} {...insert}>
+    <div className="agent-tile" data-finished={finished} data-status={status} data-staged={isOnStage(layout, session)} {...arrangement.dragSource(session)} {...insert}>
       <button type="button" aria-pressed={isOnStage(layout, session)} onClick={() => change((draft) => stage(draft, session))}>{children}</button>
       <ArrangeMenu arrangement={arrangement} session={session} items={items} />
     </div>

@@ -1441,6 +1441,7 @@ struct GrafttyApp: App {
         let browserRemotes = BrowserRemoteWorktrees(model: services.remoteMacsModel, localDeviceID: localWorktreeOrigin.deviceID)
         webController.setRemoteWorktrees(browserRemotes.webServer)
         webController.setProjectsProvider { await browserRemotes.projects() }
+        webController.setThemeProvider { [terminalManager] in await MainActor.run { WebTheme(terminalManager.theme.core) } }
         let chatService = services.agentChatService
         let commandServices = services
         let manageLocal = Self.makeWorktreeManagementMutator(
