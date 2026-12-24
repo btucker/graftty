@@ -82,6 +82,8 @@ private struct WorktreeQuestionPreview: ViewModifier {
         let path = previewPath, windows = self.windows
         /// The entry that the question's document replaces, until the person picks another file.
         var placeholder: UUID?
+        /// The stand-in is up, but no listing has said whether the named files arrived.
+        var awaitsListing = false
         if var shown = windows.question(for: path), windows.window(for: path) != nil,
            shown.context.questionOccurrence == context.questionOccurrence {
             shown.context = context
@@ -90,6 +92,7 @@ private struct WorktreeQuestionPreview: ViewModifier {
             raised = opening
             guard shown.placeholderID != nil, windows.selectedEntry(for: path)?.id == shown.placeholderID else { return }
             placeholder = shown.placeholderID
+            awaitsListing = shown.missingFiles.isEmpty && windows.selectedEntry(for: path)?.preview.filename == Self.standInName
         }
         raised = opening
         /// `refreshQuestions` keeps an open question's details current while this waits.
@@ -105,9 +108,11 @@ private struct WorktreeQuestionPreview: ViewModifier {
         let cached = windows.offerPolls.snapshot(for: path)?.responses
         var failed: Int?
         while !Task.isCancelled {
-            if let snapshot = windows.offerPolls.snapshot(for: path), snapshot.responses != failed,
+            let snapshot = windows.offerPolls.snapshot(for: path)
+            let listed = snapshot != nil && snapshot?.responses != cached
+            if let snapshot, snapshot.responses != failed,
                let match = QuestionDocument.match(in: snapshot.offers, context: latest(), device: nil), match.opensFirst,
-               match.collection.id == linked || snapshot.responses != cached {
+               match.collection.id == linked || listed {
                 if match.collection.id == placeholder {
                     // Already on screen, so only a linked document is worth waiting for.
                     guard linked != nil else { return }
@@ -132,13 +137,18 @@ private struct WorktreeQuestionPreview: ViewModifier {
                         return
                     }
                     failed = snapshot.responses // Try again after another listing.
+                    awaitsListing = false
                     if let placeholder {
                         setQuestion(latest(), missing: QuestionDocument.missingFiles(in: [], context: context), placeholder: placeholder)
                     }
                 }
+            } else if listed, awaitsListing, let placeholder {
+                awaitsListing = false
+                setQuestion(latest(), missing: QuestionDocument.missingFiles(in: [], context: context), placeholder: placeholder)
             }
             if placeholder == nil, failed != nil || ContinuousClock.now >= deadline {
-                placeholder = showStandIn(for: context, missing: QuestionDocument.missingFiles(in: [], context: context),
+                awaitsListing = hasReference && !listed && failed == nil
+                placeholder = showStandIn(for: context, missing: awaitsListing ? [] : QuestionDocument.missingFiles(in: [], context: context),
                                           activate: opening.byUser)
                 if placeholder == nil { return }
             }
@@ -162,9 +172,11 @@ private struct WorktreeQuestionPreview: ViewModifier {
 
     /// Without a document, the agent's background is the thing to read. It is not a preview
     /// the agent made, so it stays out of the history.
+    private static let standInName = "Question.md"
+
     private static func placeholder(for context: SidebarWorktreeContext, pane: PaneSlotID, worktreePath: String) -> FilePreviewHistory.Entry? {
         let text = context.questionCatchUp ?? context.question ?? ""
-        guard let file = try? FilePreviewFile(.init(filename: "Question.md", bytes: Data(text.utf8))) else { return nil }
+        guard let file = try? FilePreviewFile(.init(filename: standInName, bytes: Data(text.utf8))) else { return nil }
         return .init(preview: .init(files: [file]), pane: pane, worktreePath: worktreePath)
     }
 }

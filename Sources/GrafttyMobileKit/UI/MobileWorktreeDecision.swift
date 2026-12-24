@@ -24,6 +24,8 @@ struct MobileWorktreeDecision: View {
     @State private var initialIndex = 0
     @State private var compact = false
     @State private var failure: String?
+    /// A document with no file that this device can show, so the question stands alone.
+    @State private var unshowable: QuestionDocument?
     @State private var failedRefresh: QuestionDocument?
 
     private var ready: Bool {
@@ -43,7 +45,7 @@ struct MobileWorktreeDecision: View {
         let checking = source != nil && QuestionDocument.hasReference(in: context)
         let download = ready && mode == .preview && failedRefresh != match ? match : nil
         let form = MobileDecisionForm(context: context, hide: hide, onAnswered: onAnswered, openTerminal: openTerminal,
-            showPreview: match != nil || preview != nil ? { failure = nil; mode = .preview } : nil)
+            showPreview: (match != nil && match != unshowable) || preview != nil ? { failure = nil; mode = .preview } : nil)
         ZStack {
             if let preview {
                 MobilePreviewCollection(urls: files, snapshot: preview, theme: theme,
@@ -111,7 +113,9 @@ struct MobileWorktreeDecision: View {
                 // Keep the last good document and retry only after another listing.
                 if preview != nil { failedRefresh = download; return }
                 if offer.previewOwnerDeviceID != nil { source.coordinator.completePreviewAutoOpen(offer.id) }
-                failure = "Could not open preview. " + error.localizedDescription
+                if error is NothingToShow { unshowable = download } else {
+                    failure = "Could not open preview. " + error.localizedDescription
+                }
                 mode = .question
             }
         }
@@ -120,10 +124,12 @@ struct MobileWorktreeDecision: View {
         }
     }
 
+    private struct NothingToShow: Error {}
+
     /// A question can name source files that this device cannot show. They must not hide the rest.
     private func show(_ entry: RemotePreviewHistory.Entry, for document: QuestionDocument) throws {
         guard let shown = document.showable(entry.files, canPreview: MobilePreviewCollection.canPreview) else {
-            throw FilePreviewDownload.Failure.invalidOffer
+            throw NothingToShow()
         }
         files = shown.files
         initialIndex = shown.index

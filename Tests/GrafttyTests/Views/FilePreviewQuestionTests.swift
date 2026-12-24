@@ -46,11 +46,17 @@ struct FilePreviewQuestionTests {
     }
 
     private func tray(in window: NSWindow) async throws -> NativeFilePreviewTray {
-        for _ in 0..<5 {
+        func current() -> NativeFilePreviewTray? { views(NativeFilePreviewTray.self, in: window.contentView).first }
+        try await settle(window, "The document appears") { current() != nil }
+        return try #require(current())
+    }
+
+    /// SwiftUI can take several passes to lay out the panel and the document around it.
+    private func settle(_ window: NSWindow, _ comment: Comment, _ ready: () -> Bool) async throws {
+        try await wait(comment) {
             window.contentView?.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(20))
+            return ready()
         }
-        return try #require(views(NativeFilePreviewTray.self, in: window.contentView).first)
     }
 
     @Test("@spec PREVIEW-1.36: While a worktree question is waiting, its Mac preview window shall show the question, choices, reply field and Send beside the document, or below it when the window is narrower than 640 points, and keep them in place while the user changes files.")
@@ -64,28 +70,31 @@ struct FilePreviewQuestionTests {
         window.setContentSize(NSSize(width: 900, height: 600))
         let tray = try await tray(in: window)
         #expect(tray.documentInsets == .init(trailing: 0, bottom: 0))
-        #expect(tray.quickLook.frame.width == 900)
+        try await settle(window, "The document fills the window") { tray.quickLook.frame.width == 900 }
 
         store.model(for: context())?.edit("A reply I started on the card")
         windows.setQuestion(question(), for: "/a")
+        try await settle(window, "The panel sits beside the document and shows the draft") {
+            tray.documentInsets == .init(trailing: 300, bottom: 0) && tray.quickLook.frame.width == 600
+                && views(NSTextField.self, in: window.contentView).contains { $0.stringValue == "A reply I started on the card" }
+        }
         #expect(try await self.tray(in: window) === tray, "Adding the panel must not reload the document")
-        #expect(tray.documentInsets == .init(trailing: 300, bottom: 0))
-        #expect(tray.quickLook.frame.width == 600)
         #expect(tray.header.frame.width == 900)
-        #expect(views(NSTextField.self, in: window.contentView).contains { $0.stringValue == "A reply I started on the card" })
 
         window.setContentSize(NSSize(width: 600, height: 600))
+        try await settle(window, "The panel moves below the document") {
+            tray.documentInsets.trailing == 0 && tray.documentInsets.bottom > 100
+                && tray.quickLook.frame.minY == tray.documentInsets.bottom
+        }
+        #expect(tray.documentInsets.bottom <= 360)
         #expect(try await self.tray(in: window) === tray, "Moving the panel must not reload the document")
-        #expect(tray.documentInsets.trailing == 0)
-        #expect(tray.documentInsets.bottom > 100 && tray.documentInsets.bottom <= 360)
-        #expect(tray.quickLook.frame.minY == tray.documentInsets.bottom)
 
         windows.show(try entry("second.txt"), activate: false)
         #expect(windows.question(for: "/a") != nil)
         #expect(try await self.tray(in: window) === tray)
         windows.setQuestion(nil, for: "/a")
+        try await settle(window, "The document gets its space back") { tray.documentInsets == .init(trailing: 0, bottom: 0) }
         #expect(try await self.tray(in: window) === tray)
-        #expect(tray.documentInsets == .init(trailing: 0, bottom: 0))
         #expect(windows.selectedEntry(for: "/a")?.preview.files.first?.url.lastPathComponent == "second.txt")
     }
 
@@ -125,6 +134,7 @@ struct FilePreviewQuestionTests {
         var offers: [RemoteOpenOffer] = []
         var failsReads = false
         var holdsReads = false
+        var holdsList = false
         private(set) var isReading = false
         private var bytes: [UUID: Data] = [:]
 
@@ -140,7 +150,9 @@ struct FilePreviewQuestionTests {
 
         func respond(_ request: RemoteOpenRequest) async throws -> RemoteOpenResponse {
             switch request {
-            case .list: return .offers(offers)
+            case .list:
+                while holdsList { try await Task.sleep(for: .milliseconds(5)) }
+                return .offers(offers)
             case .read(let id, let offset):
                 isReading = true
                 while holdsReads { try await Task.sleep(for: .milliseconds(5)) }
@@ -247,7 +259,7 @@ struct FilePreviewQuestionTests {
         let terminal = mount(workspace, library, windows)
         defer { terminal.close(); windows.closeAll() }
         try await wait("Nothing arrived, so the question is the document") { title(windows) == "Question.md" }
-        #expect(windows.question(for: "/a")?.missingFiles == ["plan.md"])
+        try await wait("The listing lacks the file") { windows.question(for: "/a")?.missingFiles == ["plan.md"] }
         let shown = try #require(windows.selectedEntry(for: "/a")?.preview.files.first?.url)
         #expect(try String(contentsOf: shown, encoding: .utf8) == "The draft is ready to read.")
         #expect(history.entries.isEmpty)
@@ -288,6 +300,21 @@ struct FilePreviewQuestionTests {
             try await wait("The linked version replaces it") { windows.selectedEntry(for: "/a")?.id == group }
         }
         #expect(windows.question(for: "/a") != nil)
+    }
+
+    @Test func aSlowListingDoesNotCallFilesMissing() async throws {
+        let windows = makeWindows(), library = Library(), group = UUID()
+        library.holdsList = true
+        let workspace = Workspace(context(files: ["plan.md"], linked: group))
+        let terminal = mount(workspace, library, windows)
+        defer { library.holdsList = false; terminal.close(); windows.closeAll() }
+        try await wait("The question does not wait for the listing") {
+            title(windows) == "Question.md" && windows.question(for: "/a") != nil
+        }
+        #expect(windows.question(for: "/a")?.missingFiles == [], "Nothing has said the file is missing")
+        library.holdsList = false
+        try await wait("The listing lacks the file") { windows.question(for: "/a")?.missingFiles == ["plan.md"] }
+        #expect(title(windows) == "Question.md")
     }
 
     @Test func aSlowDownloadShowsTheQuestionFirst() async throws {

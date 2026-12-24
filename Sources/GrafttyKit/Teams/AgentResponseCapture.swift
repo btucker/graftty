@@ -86,11 +86,11 @@ public struct AgentResponseCapture {
         var cursor = saved ?? Cursor(fileNumber: number)
         if isInitialScan { cursor = Cursor(fileNumber: number) }
         guard cursor.offset < size else {
-            if turnCompleted { try completeTurn(cursor: &cursor) }
+            let message = turnCompleted ? try completeTurn(cursor: &cursor) : nil
             if isInitialScan || turnCompleted {
                 try JSONEncoder().encode(cursor).write(to: cursorURL, options: .atomic)
             }
-            return turnCompleted ? cursor.lastMessage : nil
+            return message
         }
         // Backfill only the recent tail on first observation. Once established,
         // stream every unread record so large tool results cannot erase replies.
@@ -151,9 +151,9 @@ public struct AgentResponseCapture {
             }
             cursor.offset = cursor.discardingLine ? readOffset : recordOffset
         }
-        if turnCompleted { try completeTurn(cursor: &cursor) }
+        let message = turnCompleted ? try completeTurn(cursor: &cursor) : nil
         try JSONEncoder().encode(cursor).write(to: cursorURL, options: .atomic)
-        return turnCompleted ? cursor.lastMessage : nil
+        return message
     }
 
     static func input(from data: Data, runtime: TeamHookRuntime, sessionID: String, offset: UInt64 = 0,
@@ -195,12 +195,15 @@ public struct AgentResponseCapture {
     }
 
     /// Claude's final text can already have been drained at the previous tool boundary.
-    private func completeTurn(cursor: inout Cursor) throws {
-        guard var response = cursor.lastResponse, let destination = cursor.lastResponseWorktree,
-              response.isFinal != true else { return }
-        response.isFinal = true
-        try handoff.response(response, worktree: destination)
-        cursor.lastResponse = response
+    /// Returns the turn's last message once, so a later turn without a reply has none.
+    private func completeTurn(cursor: inout Cursor) throws -> AgentFinalMessage? {
+        if var response = cursor.lastResponse, let destination = cursor.lastResponseWorktree, response.isFinal != true {
+            response.isFinal = true
+            try handoff.response(response, worktree: destination)
+            cursor.lastResponse = response
+        }
+        defer { cursor.lastMessage = nil }
+        return cursor.lastMessage
     }
 
     static func response(from data: Data, runtime: TeamHookRuntime, sessionID: String,

@@ -56,12 +56,23 @@ struct AgentFinalMessageTests {
                 return try capture.capture(payload: payload, runtime: .claude, worktree: "/task", sessionID: "session",
                                            turnCompleted: completed)?.text
             }
+            let blank = try message(" \n"), unfinished = try message("Not done yet.", completed: false)
+            #expect(blank == "I'll read the parser first.", "Use the transcript when the hook has no reply")
             let reported = try message("The whole design."), withoutTranscript = try? message("The whole design.", transcript: false)
             #expect(reported == "The whole design.")
             #expect(withoutTranscript == "The whole design.")
-            let blank = try message(" \n"), unfinished = try message("Not done yet.", completed: false)
-            #expect(blank == "I'll read the parser first.", "Use the transcript when the hook has no reply")
             #expect(unfinished == nil)
+        }
+    }
+
+    @Test func aTurnWithoutAReplyHasNoMessage() throws {
+        try withCapture("The first turn's answer.") { capture, payload in
+            func stop() throws -> String? {
+                try capture.capture(payload: payload, runtime: .claude, worktree: "/task", sessionID: "session", turnCompleted: true)?.text
+            }
+            let first = try stop(), second = try stop()
+            #expect(first == "The first turn's answer.")
+            #expect(second == nil, "An earlier turn's reply is not this turn's")
         }
     }
 
