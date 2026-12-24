@@ -8,6 +8,10 @@ export interface WorktreeQuestion {
   text: string;
   background?: string;
   options: AttentionOption[];
+  /** Paths the question names, as the agent wrote them. */
+  files: string[];
+  /** The shared files the host linked to the question. */
+  previewID?: string;
   /** The pane that asked, when it is still open. */
   session: string | null;
   occurrence: Occurrence;
@@ -64,13 +68,14 @@ export function questionOf(wt: WorktreePanes): WorktreeQuestion | null {
   const need = stop?.recap?.need?.trim();
   if (stop && need) {
     const session = stopSession(stop, wt);
-    return { text: need, background: stop.recap?.catchUp, options: stop.recap?.options ?? [], session,
+    return { text: need, background: stop.recap?.catchUp, options: stop.recap?.options ?? [], files: stop.recap?.files ?? [],
+      previewID: stop.questionPreviewID, session,
       occurrence: stopOccurrence(stop), canAnswer: session !== null, askedAt: stop.timestamp };
   }
   const prompt = paneLeaves(wt.layout).find((leaf) => leaf.attentionText && leaf.attentionSource === 'agentStop' && !leaf.isBusy);
   if (!prompt) return null;
   const occurrence = paneOccurrence(prompt, wt);
-  return { text: prompt.attentionText!, options: [], session: prompt.sessionName, occurrence,
+  return { text: prompt.attentionText!, options: [], files: [], session: prompt.sessionName, occurrence,
     canAnswer: false, askedAt: occurrence.timestampExact ?? -Infinity };
 }
 

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { worktreeCommand, type WorktreeCommand } from '../host';
 import type { WorktreePanes } from '../paneTypes';
+import { QuestionFiles } from '../preview/QuestionFiles';
 import { noticesOf, questionOf } from './status';
 import { WorktreeIcon } from './WorktreeIcon';
 
@@ -40,6 +41,7 @@ export function NeedsYouCard({ worktree, onOpen }: { worktree: WorktreePanes; on
         <>
           <p className="card-question">{question.text}</p>
           {question.background ? <p className="card-background">{question.background}</p> : null}
+          <QuestionFiles worktreeID={worktreeID} document={{ question: question.text, files: question.files, previewID: question.previewID }} />
           {question.canAnswer && session ? (
             <>
               {question.options.map((option) => (

@@ -8,6 +8,7 @@ export interface WorkspaceState {
   chat?: string[];
   drawer?: boolean;
   context?: boolean;
+  files?: boolean;
 }
 
 const KEY = 'graftty.workspace.';

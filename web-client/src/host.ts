@@ -34,7 +34,8 @@ export class HostError extends Error {
   }
 }
 
-async function post<T>(path: string, body: unknown): Promise<T> {
+/** Sends a request with the headers every host POST needs. A refusal becomes a `HostError`. */
+export async function postToHost(path: string, body: unknown): Promise<Response> {
   const response = await fetch(path, {
     method: 'POST',
     credentials: 'same-origin',
@@ -45,7 +46,11 @@ async function post<T>(path: string, body: unknown): Promise<T> {
     const failure = (await response.json().catch(() => ({}))) as { error?: string };
     throw new HostError(failure.error ?? `Request failed (${response.status})`, String(response.status));
   }
-  return (await response.json()) as T;
+  return response;
+}
+
+async function post<T>(path: string, body: unknown): Promise<T> {
+  return (await (await postToHost(path, body)).json()) as T;
 }
 
 /** Runs a worktree command; the host's own refusal becomes a `HostError`. */

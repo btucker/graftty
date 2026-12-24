@@ -560,6 +560,7 @@ final class WebServerController: ObservableObject {
                 worktreeManager: worktreeManager,
                 paneController: paneController,
                 agentChatOpener: agentChatOpener,
+                previewStore: .shared,
                 ghosttyConfigProvider: { GhosttyConfigReader.resolvedConfig() },
                 ghosttyKeybindingsProvider: ghosttyKeybindingsProvider,
                 worktreePanesProvider: worktreePanesProvider ?? { [] },

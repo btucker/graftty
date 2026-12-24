@@ -6,6 +6,7 @@ import { TerminalPane } from '../components/TerminalPane';
 import { HostError, newID, paneCommand, worktreeCommand } from '../host';
 import { SplitLayout } from '../panes/SplitLayout';
 import { displayTitle, paneLeaves, type AgentSession, type PaneLeaf, type WorktreePanes } from '../paneTypes';
+import { PreviewPanel } from '../preview/PreviewPanel';
 import { ContextPanel } from './ContextPanel';
 import { StartWorktree } from './StartWorktree';
 import { WorktreeIcon } from './WorktreeIcon';
@@ -93,6 +94,8 @@ export function Workspace({ worktree, focusedSession, onFocus }: WorkspaceProps)
           : null}
         {running ? <button type="button" className="button" aria-pressed={stage ? drawerOpen : undefined}
                            onClick={stage ? toggleDrawer : () => void newTerminal()}>{stage ? 'Terminal' : '+ Terminal'}</button> : null}
+        <button type="button" className="button" aria-pressed={view.files === true}
+                onClick={() => setView({ files: !view.files })}>Files</button>
         <button type="button" className="button" aria-pressed={view.context === true}
                 onClick={() => setView({ context: !view.context })}>Context</button>
         <WorktreeMenu worktree={worktree} />
@@ -117,6 +120,7 @@ export function Workspace({ worktree, focusedSession, onFocus }: WorkspaceProps)
         {running && (staged.length > 1 || finished.length > 0)
           ? <Gallery worktree={worktree} staged={staged} finished={finished} selected={stage?.sessionName} onSelect={focusAgent} />
           : null}
+        {view.files ? <PreviewPanel worktreeID={worktree.path} /> : null}
         {view.context ? <ContextPanel worktree={worktree} /> : null}
       </div>
       {closing ? (
