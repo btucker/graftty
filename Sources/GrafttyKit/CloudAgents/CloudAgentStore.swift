@@ -207,6 +207,8 @@ public final class CloudAgentStore: ObservableObject {
         return Dictionary(read ?? [], uniquingKeysWith: { $1 })
     }
 
+    func record(_ id: String) -> CloudAgentRecord? { records.first { $0.id == id } }
+
     func visibleRecords(_ connectionID: UUID) -> [CloudAgentRecord] {
         let hidden = hiddenAgents[connectionID] ?? []
         return records.filter { $0.connectionID == connectionID && $0.isVisible(now: now(), hiddenAgents: hidden) }

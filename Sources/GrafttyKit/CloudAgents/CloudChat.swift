@@ -4,7 +4,11 @@ import GrafttyProtocol
 
 struct CloudHistory {
     private var seen = Set<String>()
-    private(set) var pending = Set<String>()
+    /// The run behind each open request. A single session's events name no run.
+    private var requests: [String: String] = [:]
+    /// The newest run in a timeline. Only its status is the conversation's.
+    private var currentRun = ""
+    var pending: Set<String> { Set(requests.keys) }
     private(set) var cursor: String?
     private(set) var lastInput: Date?
     private(set) var running = false
@@ -23,15 +27,21 @@ struct CloudHistory {
     }
 
     mutating func resolve(_ id: String) -> [AgentChatEvent] {
-        guard pending.remove(id) != nil else { return [] }
+        guard requests.removeValue(forKey: id) != nil else { return [] }
         return [.requestResolved(id: id)]
+    }
+
+    private mutating func resolveAll(in run: String, except kept: [String] = []) -> [AgentChatEvent] {
+        requests.filter { $0.value == run && !kept.contains($0.key) }.keys.flatMap { resolve($0) }
     }
 
     mutating func apply(_ event: [String:Any]) -> [AgentChatEvent] {
         guard let id = event["id"] as? String, let type = event["type"] as? String,
               seen.insert(id).inserted else { return [] }
         cursor = id
-        if type.hasPrefix("user."), let timestamp = (event["processed_at"] ?? event["created_at"]) as? String {
+        let run = event[CloudAgentTimeline.runKey] as? String ?? ""
+        let isCurrent = run == currentRun
+        if isCurrent, type.hasPrefix("user."), let timestamp = (event["processed_at"] ?? event["created_at"]) as? String {
             lastInput = Self.date(timestamp) ?? lastInput
         }
         func item(_ kind: AgentChatItem.Kind, _ text: String, detail: String? = nil) -> AgentChatEvent {
@@ -39,6 +49,14 @@ struct CloudHistory {
                         detail: detail.map { String($0.prefix(8000)) }, isComplete: true))
         }
         switch type {
+        case CloudAgentTimeline.runStarted:
+            currentRun = run
+            running = false
+            stopReason = nil
+            let started = (event["created_at"] as? String).flatMap(Self.date)
+            return [item(.notice, started.map { "Run started " + $0.formatted(date: .abbreviated, time: .shortened) } ?? "Run started")]
+        case CloudAgentTimeline.notice:
+            return [item(.notice, event["text"] as? String ?? "")]
         case "user.message", "agent.message":
             let parts = event["content"] as? [[String:Any]] ?? []
             var text = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
@@ -59,7 +77,7 @@ struct CloudHistory {
             let detail = encoded.flatMap { String(data: $0, encoding: .utf8) } ?? ""
             var events = [item(.tool, name, detail: detail)]
             if event["evaluated_permission"] as? String == "ask" {
-                pending.insert(id)
+                requests[id] = run
                 events.append(.requestOpened(.init(id: id, kind: .other, summary: name,
                     detail: String(detail.prefix(16000)), canAnswerInChat: true,
                     decisions: detail.count > 16000 ? [.decline] : [.accept,.decline])))
@@ -70,15 +88,19 @@ struct CloudHistory {
         case "agent.custom_tool_use":
             return [item(.notice, "This custom tool needs an external handler. Open Claude Console to review it.")]
         case "session.status_running", "session.status_rescheduled":
+            guard isCurrent else { return [] }
             running = true
             stopReason = nil
             return [.turnState(.active)]
         case "session.status_idle":
-            running = false
             let reason = event["stop_reason"] as? [String:Any]
-            var events: [AgentChatEvent] = [.turnState(.idle)]
+            var events: [AgentChatEvent] = []
             let stop = reason?["type"] as? String
-            stopReason = stop
+            if isCurrent {
+                running = false
+                stopReason = stop
+                events.append(.turnState(.idle))
+            }
             if stop == "budget_reached" {
                 events.append(item(.notice, "Session budget reached. Review it in Claude Console."))
             }
@@ -86,22 +108,21 @@ struct CloudHistory {
                 // On reconnect a historical tool use can still say "ask" after
                 // its thread has ended. Never offer an obsolete approval.
                 if let ids = reason?["event_ids"] as? [String] {
-                    for request in pending.subtracting(ids) { events.append(contentsOf: resolve(request)) }
+                    events += resolveAll(in: run, except: ids)
                 }
             } else {
-                for request in pending { events.append(contentsOf: resolve(request)) }
+                events += resolveAll(in: run)
             }
             return events
         case "user.interrupt":
-            var events = [item(.notice, "Interrupt requested.")]
-            for request in pending { events.append(contentsOf: resolve(request)) }
-            return events
+            return [item(.notice, "Interrupt requested.")] + resolveAll(in: run)
         case "session.status_terminated":
+            let resolved = resolveAll(in: run)
+            if isCurrent { running = false }
+            // The end of one run is not the end of its schedule.
+            guard run.isEmpty else { return resolved + (isCurrent ? [.turnState(.idle)] : []) }
             ended = true
-            running = false
-            var events: [AgentChatEvent] = []
-            for request in pending { events.append(contentsOf: resolve(request)) }
-            return events + [.ended(reason: "This cloud session has ended.")]
+            return resolved + [.ended(reason: "This cloud session has ended.")]
         case "session.error":
             return [item(.notice, "Claude reported a session error. Check the session in Claude Console.")]
         default: return []

@@ -7072,6 +7072,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CLOUD-1.28** While an agent is unchecked in connection settings, the sidebar shall omit its cloud agents.
 
+**CLOUD-1.29** When opening a schedule's chat, the Mac shall show its runs as one conversation, oldest first, with a divider at each run.
+
+**CLOUD-1.30** When a new run starts while its chat is open, the conversation shall continue with that run.
+
+**CLOUD-1.31** When the user answers an approval, the Mac shall send the answer to the run that asked.
+
+**CLOUD-1.32** When the user messages a schedule, the Mac shall send it to the newest run and never start a run.
+
+**CLOUD-1.33** If a schedule has not run yet, then its chat shall say when it first runs and refuse messages.
+
 **CLOUD-1.37** The Mac shall check cloud connections every 30 seconds while active and every 2 minutes otherwise.
 
 **CLOUD-1.38** When a pinned cloud agent shares its name with another pinned agent, the sidebar shall keep their tiles separate.

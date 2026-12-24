@@ -45,7 +45,7 @@ struct CloudAgentRecord: Codable, Sendable, Equatable, Identifiable {
 enum CloudAgentFolding {
     static let runFailed = "A run couldn’t start"
     static let pausedByError = "Schedule paused after an error"
-    private static let keptRuns = 10
+    static let keptRuns = 10
     private static let nameLimit = 80
 
     static func records(from snapshot: CloudAgentSnapshot, isFull: Bool, previous: [CloudAgentRecord],

@@ -1,0 +1,173 @@
+#if os(macOS)
+import Foundation
+import GrafttyProtocol
+import Testing
+import os
+@testable import GrafttyKit
+
+private let start = Date(timeIntervalSince1970: 1_760_000_000)
+
+/// Runs and their events, as a provider would report them.
+private final class FakeRuns: @unchecked Sendable {
+    private struct State {
+        var runs: [CloudAgentSession] = []
+        var events: [String: [[String: Any]]] = [:]
+        var failing: Set<String> = []
+        var sent: [(type: String, run: String)] = []
+        var reads: [String] = []
+    }
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
+
+    var sent: [(type: String, run: String)] { state.withLockUnchecked { $0.sent } }
+    var reads: [String] { state.withLockUnchecked { $0.reads } }
+    func clearReads() { state.withLockUnchecked { $0.reads = [] } }
+    func fail(_ run: String, _ fails: Bool = true) {
+        state.withLockUnchecked { if fails { $0.failing.insert(run) } else { $0.failing.remove(run) } }
+    }
+
+    /// Adds a run newer than the ones before it.
+    func add(_ id: String, _ events: [[String: Any]]) {
+        state.withLockUnchecked {
+            $0.runs.insert(.fixture(id, created: start.addingTimeInterval(Double($0.runs.count) * 3600), deployment: "depl_1"), at: 0)
+            $0.events[id] = events
+        }
+    }
+    func append(_ events: [[String: Any]], to run: String) { state.withLockUnchecked { $0.events[run, default: []] += events } }
+
+    var timeline: CloudAgentTimeline {
+        CloudAgentTimeline(
+            runs: { self.state.withLockUnchecked { $0.runs } },
+            firstRun: { start },
+            read: { run, after in
+                try self.state.withLockUnchecked { state in
+                    state.reads.append(run)
+                    if state.failing.contains(run) { throw ProviderError("Offline") }
+                    let events = state.events[run] ?? []
+                    guard let after, let index = events.firstIndex(where: { $0["id"] as? String == after }) else { return events }
+                    return Array(events[(index + 1)...])
+                }
+            },
+            send: { event, run in self.state.withLockUnchecked { $0.sent.append((event["type"] as? String ?? "", run)) } })
+    }
+}
+
+struct CloudAgentTimelineTests {
+    private let item = CloudSession(connectionID: UUID(), sessionID: "depl_1", path: "/demo", name: "Nightly")
+
+    private func said(_ id: String, _ text: String) -> [String: Any] {
+        ["id": id, "type": "agent.message", "content": [["type": "text", "text": text]]]
+    }
+    private func idle(_ id: String) -> [String: Any] { ["id": id, "type": "session.status_idle", "stop_reason": ["type": "end_turn"]] }
+    private func ask(_ id: String) -> [String: Any] {
+        ["id": id, "type": "agent.tool_use", "name": "edit", "evaluated_permission": "ask"]
+    }
+    private func ids(_ events: [[String: Any]]) -> [String] { events.compactMap { $0["id"] as? String } }
+
+    private func chat(_ timeline: CloudAgentTimeline) -> CloudChat {
+        CloudChat(session: item, aws: false, read: { _ in try await timeline.events() }, send: { try await timeline.send($0) })
+    }
+    private func snapshot(_ chat: CloudChat) async throws -> AgentChatSnapshot {
+        guard case .attached(let snapshot, _) = await chat.connection.open() else { throw ProviderError("Not attached") }
+        return snapshot
+    }
+
+    @Test("@spec CLOUD-1.29: When opening a schedule's chat, the Mac shall show its runs as one conversation, oldest first, with a divider at each run.")
+    func joinsRuns() async throws {
+        let runs = FakeRuns()
+        runs.add("sesn_a", [said("a1", "First"), idle("a2")])
+        runs.add("sesn_b", [said("b1", "Second"), idle("b2")])
+        #expect(ids(try await runs.timeline.events()) == ["run-sesn_a", "a1", "a2", "run-sesn_b", "b1", "b2"])
+        let chat = chat(runs.timeline)
+        let snapshot = try await snapshot(chat)
+        #expect(snapshot.items.map(\.kind) == [.notice, .agent, .notice, .agent])
+        #expect(snapshot.items.first?.text == "Run started " + start.formatted(date: .abbreviated, time: .shortened))
+        #expect(snapshot.turnState == .idle && snapshot.endedReason == nil)
+        await chat.stop()
+    }
+
+    @Test("@spec CLOUD-1.30: When a new run starts while its chat is open, the conversation shall continue with that run.")
+    func continuesWithTheNextRun() async throws {
+        let runs = FakeRuns(), timeline: CloudAgentTimeline
+        runs.add("sesn_a", [said("a1", "First")])
+        timeline = runs.timeline
+        var log = CloudHistory()
+        for event in try await timeline.events() { _ = log.apply(event) }
+        runs.append([["id": "a2", "type": "session.status_terminated"]], to: "sesn_a")
+        runs.add("sesn_b", [["id": "b1", "type": "session.status_running"]])
+        let next = try await timeline.events()
+        #expect(ids(next) == ["a2", "run-sesn_b", "b1"])
+        let updates = next.flatMap { log.apply($0) }
+        #expect(!updates.contains { if case .ended = $0 { true } else { false } })
+        #expect(!log.ended && log.running)
+        // The finished run is not read again.
+        runs.clearReads()
+        #expect(try await timeline.events().isEmpty)
+        #expect(runs.reads == ["sesn_b"])
+    }
+
+    @Test("@spec CLOUD-1.31: When the user answers an approval, the Mac shall send the answer to the run that asked.")
+    func answersTheRunThatAsked() async throws {
+        let runs = FakeRuns()
+        runs.add("sesn_a", [ask("a1"), ["id": "a2", "type": "session.status_idle",
+                                        "stop_reason": ["type": "requires_action", "event_ids": ["a1"]]]])
+        runs.add("sesn_b", [said("b1", "Done"), idle("b2")])
+        let chat = chat(runs.timeline)
+        // The newer run going idle leaves the older one's request open.
+        #expect(try await snapshot(chat).requests.map(\.id) == ["a1"])
+        #expect(await chat.connection.answer(item.binding, "a1", .accept))
+        #expect(runs.sent.map(\.run) == ["sesn_a"] && runs.sent.first?.type == "user.tool_confirmation")
+        await chat.stop()
+    }
+
+    @Test("@spec CLOUD-1.32: When the user messages a schedule, the Mac shall send it to the newest run and never start a run.")
+    func messagesTheNewestRun() async throws {
+        let runs = FakeRuns()
+        runs.add("sesn_a", [idle("a1")])
+        runs.add("sesn_b", [idle("b1")])
+        let chat = chat(runs.timeline)
+        _ = try await snapshot(chat)
+        #expect(await chat.submit(.init(binding: item.binding, submissionID: "1", text: "Continue")) == .accepted)
+        #expect(runs.sent.map(\.run) == ["sesn_b"] && runs.sent.first?.type == "user.message")
+        await chat.stop()
+    }
+
+    @Test("@spec CLOUD-1.33: If a schedule has not run yet, then its chat shall say when it first runs and refuse messages.")
+    func beforeTheFirstRun() async throws {
+        let runs = FakeRuns(), chat = chat(runs.timeline)
+        let snapshot = try await snapshot(chat)
+        #expect(snapshot.items.map(\.text) == ["This schedule first runs " + start.formatted(date: .abbreviated, time: .shortened) + "."])
+        #expect(await chat.submit(.init(binding: item.binding, submissionID: "1", text: "Hi")) == .rejected(.unavailable))
+        #expect(runs.sent.isEmpty)
+        await chat.stop()
+    }
+
+    @Test func anUnreadableOldRunLeavesTheOthersReadable() async throws {
+        let runs = FakeRuns()
+        runs.add("sesn_a", [said("a1", "First")])
+        runs.add("sesn_b", [said("b1", "Second")])
+        runs.fail("sesn_a")
+        #expect(ids(try await runs.timeline.events()) == ["run-sesn_a", "unread-sesn_a", "run-sesn_b", "b1"])
+    }
+
+    @Test func aFailedReadIsRetriedFromTheSamePlace() async throws {
+        let runs = FakeRuns()
+        runs.add("sesn_a", [said("a1", "First")])
+        let timeline = runs.timeline
+        runs.fail("sesn_a")
+        await #expect(throws: (any Error).self) { try await timeline.events() }
+        runs.fail("sesn_a", false)
+        #expect(ids(try await timeline.events()) == ["run-sesn_a", "a1"])
+    }
+
+    @Test func anOlderRunDoesNotSetTheTurnState() {
+        var log = CloudHistory()
+        let key = CloudAgentTimeline.runKey
+        for run in ["a", "b"] { _ = log.apply(["id": "run-" + run, "type": CloudAgentTimeline.runStarted, key: run, "created_at": "2026-01-01T00:00:00Z"]) }
+        _ = log.apply(["id": "b1", "type": "session.status_running", key: "b"])
+        #expect(log.apply(["id": "a1", "type": "session.status_idle", key: "a"]).isEmpty)
+        #expect(log.running)
+        #expect(log.apply(["id": "b2", "type": "session.status_terminated", key: "b"]) == [.turnState(.idle)])
+        #expect(!log.running && !log.ended)
+    }
+}
+#endif
