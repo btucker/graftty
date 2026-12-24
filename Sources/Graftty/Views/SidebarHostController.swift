@@ -17,6 +17,7 @@ final class SidebarHostController: ObservableObject {
         var multiHostOriginKeys: Set<String> = []
         var icons: [String: Data] = [:]
         var drawings: [String: Data] = [:]
+        var cloudAgents: [WorktreePanes] = []
     }
 
     static let shared = SidebarHostController()
@@ -85,6 +86,7 @@ final class SidebarHostController: ObservableObject {
     private func refreshCloudAgents() -> Bool {
         guard let next = cloudAgentStore?.sidebarInputs(knownOrigins: Set(projects.compactMap(\.originKey))), next != cloudAgents else { return false }
         cloudAgents = next
+        if headerState.cloudAgents != next.rows { headerState.cloudAgents = next.rows }
         return true
     }
 

@@ -7082,6 +7082,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CLOUD-1.33** If a schedule has not run yet, then its chat shall say when it first runs and refuse messages.
 
+**CLOUD-1.34** When the user selects a cloud agent, the Mac shall show its chat and clear any local or paired selection.
+
+**CLOUD-1.35** When the user selects a local or paired worktree, the Mac shall clear the cloud selection.
+
+**CLOUD-1.36** If the selected cloud agent is hidden or its connection is removed, then the Mac shall clear the selection.
+
 **CLOUD-1.37** The Mac shall check cloud connections every 30 seconds while active and every 2 minutes otherwise.
 
 **CLOUD-1.38** When a pinned cloud agent shares its name with another pinned agent, the sidebar shall keep their tiles separate.

@@ -288,12 +288,9 @@ struct CloudChatPanel: View {
     let config: CloudConnection
     let session: CloudSession
     let back: () -> Void
-    @State private var files: [CloudResource] = []
-    @State private var showingFiles = false
+    @State private var files: CloudSessionFiles?
     @State private var problem: String?
     @State private var model: AgentChatModel
-    @State private var requestedItem: String?
-    @State private var preview: ImagePreviewStore.Preview?
     @State private var profile = ""
     @State private var editingProfile = false
 
@@ -344,8 +341,7 @@ struct CloudChatPanel: View {
                     Button("Session Files…") {
                         Task {
                             do {
-                                files = try await CloudClient(config).files(session: session.sessionID)
-                                showingFiles = true
+                                files = try await CloudSessionFiles.load(config: config, session: session.sessionID)
                             } catch { problem = error.localizedDescription }
                         }
                     }
@@ -361,32 +357,7 @@ struct CloudChatPanel: View {
             AgentChatView(model: model, tabID: session.id, agentName: session.name,
                           connection: CloudLibrary.shared.chat(path: session.path, id: session.id, paired: false),
                           theme: .fallback, showTerminal: nil)
-                .environment(\.openChatPreview, { requestedItem = $0 })
-                .overlay { if requestedItem != nil { ProgressView("Loading preview…").padding().background(.regularMaterial) } }
-                .task(id: requestedItem) {
-                    guard let id = requestedItem else { return }
-                    defer { if requestedItem == id { requestedItem = nil } }
-                    problem = nil
-                    do {
-                        let offers = try await model.preparePreview(itemID: id)
-                        guard let collection = RemoteOpenOffer.previewCollections(in: offers).first,
-                              collection.offers == offers else { throw RemoteOpenStore.Failure.invalidFile }
-                        let files = try await FilePreviewCollectionLoader.load(collection) { request in
-                            guard case let .read(id, offset) = request else { throw RemoteOpenStore.Failure.invalidFile }
-                            return .chunk(try await model.readPreview(id: id, offset: offset))
-                        }
-                        try Task.checkCancellation()
-                        preview = .init(files: files)
-                    } catch {
-                        if !Task.isCancelled { problem = error.localizedDescription }
-                    }
-                }
-        }
-        .sheet(item: $preview) { item in
-            VStack(spacing: 0) {
-                FilePreviewTray(preview: item, onDismiss: { preview = nil }, onInteraction: { _ in }, isWindowed: true)
-                Button("Done") { preview = nil }.keyboardShortcut(.cancelAction).padding(8)
-            }.frame(minWidth: 640, minHeight: 480)
+                .cloudChatPreviews(model: model, problem: $problem)
         }
         .confirmationDialog("Team Inbox", isPresented: Binding(
             get: { confirmInbox != nil }, set: { if !$0 { confirmInbox = nil } }
@@ -415,20 +386,7 @@ struct CloudChatPanel: View {
         } message: {
             Text("In Codex Desktop, choose Set up SSH for this task. Enter that profile name to let this Mac fetch previews, including for paired viewers when sharing is on. Clear the name to disconnect.")
         }
-        .sheet(isPresented: $showingFiles) {
-            VStack {
-                Text("Session files").font(.headline)
-                if files.isEmpty { Text("No outputs yet. Ask Claude to save a patch in /mnt/session/outputs/.") }
-                List(files) { file in
-                    HStack {
-                        Text(file.name)
-                        Spacer()
-                        Button("Save…") { save(file) }
-                    }
-                }
-                Button("Done") { showingFiles = false }
-            }.padding().frame(width: 460, height: 320)
-        }
+        .sheet(item: $files) { CloudSessionFilesSheet(files: $0) { problem = $0 } }
     }
 
     private func changeInbox(_ enabled: Bool, for item: CloudSession) {
@@ -446,16 +404,5 @@ struct CloudChatPanel: View {
     private func copy(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-    }
-
-    private func save(_ file: CloudResource) {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = file.name
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task {
-            do {
-                try await CloudClient(config).download(file, to: url)
-            } catch { showingFiles = false; problem = error.localizedDescription }
-        }
     }
 }

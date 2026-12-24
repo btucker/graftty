@@ -107,6 +107,8 @@ extension CloudAgentStore {
         record(forRow: identity).map { .init(id: $0.id, name: $0.displayName, isPinned: $0.isPinned, sessionID: $0.runs.first?.id) }
     }
 
+    public func connectionID(forRow identity: String) -> UUID? { record(forRow: identity)?.connectionID }
+
     func record(forRow identity: String) -> CloudAgentRecord? {
         CloudAgentRows.recordID(forRow: identity).flatMap { id in records.first { $0.id == id } }
     }

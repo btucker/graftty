@@ -39,6 +39,7 @@ struct MainWindow: View {
     @State private var agentsColumn = AgentsColumnVisibility()
     @State private var detailWidth = DetailWidth()
     @State private var requestedRemoteAgent: String?
+    @State private var cloudSelection = CloudAgentSelection()
     @State private var sidebarNavigation: SidebarNavigationState
     @State private var inputRequestDismissals = WorkspaceInputRequestDismissals()
 
@@ -181,6 +182,8 @@ struct MainWindow: View {
                 selectedRemoteWorktreePath: selectedRemoteWorktreePath,
                 selectedRemotePaneSessionName: selectedRemotePaneSessionName,
                 onSelect: selectWorktree,
+                selectedCloudAgentID: cloudSelection.rowID,
+                onSelectCloudAgent: selectCloudAgent,
                 onOpenAttention: openAttentionTarget,
                 onSelectAgent: selectAgent,
                 onNavigationIntent: {
@@ -228,6 +231,8 @@ struct MainWindow: View {
                     WakingWorktreeView(flow: wakeFlow, theme: terminalManager.theme, onTryAgain: {
                         selectRemoteWorktree(wakeFlow.remoteMac, worktreePath: wakeFlow.worktreePath)
                     })
+                } else if let rowID = cloudSelection.rowID {
+                    CloudAgentView(rowID: rowID, theme: terminalManager.theme).id(rowID)
                 } else if let selectedRemoteMac {
                     if let row = selectedRemoteWorktreeSnapshot, row.showsCreationProgress,
                        let progress = row.creationProgress {
@@ -458,6 +463,9 @@ struct MainWindow: View {
                 deferEviction: true
             )
         }
+        .onChange(of: iconStore.headerState.cloudAgents) { _, rows in
+            cloudSelection.reconcile(rowIDs: Set(rows.map(MergedWorktreeList.identity)))
+        }
         .onChange(of: selectedWorktree?.visibleTerminalSlots) { _, _ in
             guard let path = selectedLocalWorktreePath else { return }
             ensureVisibleSurfaces(for: path)
@@ -536,6 +544,7 @@ struct MainWindow: View {
         if worktree != nil {
             pendingRemoteNotificationActivation = nil
             remoteViewer.leaveForLocalSelection()
+            cloudSelection.clear()
         }
         if let previousPath, previousPath != worktree?.path {
             setWorktreeSurfacesVisible(false, worktreePath: previousPath)
@@ -762,7 +771,8 @@ struct MainWindow: View {
             metadata: iconStore.localMetadata.metadata)
         let local = rows.selection(in: state)
         let worktree = local?.worktree
-        let remote = selectedRemoteWorktreeSnapshot
+        let cloud = selectedCloudAgent
+        let remote = cloud ?? selectedRemoteWorktreeSnapshot
         let mac = selectedRemoteMac
         let remoteID = selectedRemoteIdentity
         let identity = remote?.iconIdentity ?? local.map { $0.worktree.iconIdentity(in: $0.repo) }
@@ -784,8 +794,9 @@ struct MainWindow: View {
             repoName: remote?.repoDisplayName ?? local?.repo.displayName,
             worktreeDisplayName: remote?.displayName ?? rows.selectedName,
             worktreeEmoji: BreadcrumbBar.selectedWorktreeEmoji(localEmoji: worktree?.emoji, remoteWorktree: remote),
-            worktreePath: remote?.path ?? worktree?.path,
-            branchName: remote?.displayBranch ?? worktree?.displayBranch,
+            // A cloud agent has no folder or branch to name.
+            worktreePath: cloud == nil ? remote?.path ?? worktree?.path : nil,
+            branchName: cloud == nil ? remote?.displayBranch ?? worktree?.displayBranch : nil,
             isHomeCheckout: remote?.isMainCheckout ?? (local.map { $0.worktree.path == $0.repo.path } ?? false),
             prInfo: remote == nil ? worktree.flatMap { prStatusStore.infos[$0.path] } : nil,
             theme: terminalManager.theme,
@@ -804,9 +815,9 @@ struct MainWindow: View {
             previewInlinePane: remoteID == nil ? rows.previewInlinePane : nil,
             previewWorktreeForPane: { [weak terminalManager] pane in terminalManager?.worktreePath(for: pane) },
             previewCatalogRequest: previewCatalogRequest(identity: remoteID, snapshot: remote),
-            onToggleContext: worktree != nil || remote != nil ? { agentsColumn.toggle(preferred: &showsWorktreeContext) } : nil,
+            onToggleContext: cloud == nil && (worktree != nil || remote != nil) ? { agentsColumn.toggle(preferred: &showsWorktreeContext) } : nil,
             showsContext: agentsColumn.isShown(preferred: showsWorktreeContext),
-            hostLabel: headerHostLabel(remote: mac, local: local),
+            hostLabel: cloud?.origin?.deviceLabel ?? headerHostLabel(remote: mac, local: local),
             portChips: headerPortChips(remote: mac, row: remote, local: worktree),
             onOpenPort: remotePortOpener(mac: mac, row: remote)
         )
@@ -1287,6 +1298,22 @@ struct MainWindow: View {
     /// clears the local half of the sidebar selection.
     private func leaveLocalSelectionForRemote() {
         showLocalWorktree(nil)
+        cloudSelection.clear()
+    }
+
+    private func selectCloudAgent(_ rowID: String) {
+        attentionOpenGeneration &+= 1
+        pendingRemoteNotificationActivation = nil
+        routeSelector.cancel()
+        cloudSelection.select(rowID) {
+            showLocalWorktree(nil)
+            remoteViewer.leaveForLocalSelection()
+            terminalManager.clearFocus()
+        }
+    }
+
+    private var selectedCloudAgent: WorktreePanes? {
+        cloudSelection.rowID.flatMap { id in iconStore.headerState.cloudAgents.first { MergedWorktreeList.identity($0) == id } }
     }
 
     private func deleteRemoteWorktree(
