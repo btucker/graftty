@@ -90,7 +90,7 @@ struct WebTodo {
     func web_6_1() async throws { }
 
     @Test("""
-@spec WEB-6.2: Phase 2 shall not implement multi-pane layout, mouse events, OSC 52 clipboard sync, or reboot survival. (A minimal session-list picker is provided by `WEB-5.4`; worktree creation is provided by `WEB-7`.)
+@spec WEB-6.2: The web client shall not forward terminal mouse events or OSC 52 clipboard sync.
 """, .disabled("not yet implemented"))
     func web_6_2() async throws { }
 

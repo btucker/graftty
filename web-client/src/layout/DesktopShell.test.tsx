@@ -1,6 +1,6 @@
 // web-client/src/layout/DesktopShell.test.tsx
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, cleanup, screen, fireEvent } from '@testing-library/react';
+import { render, cleanup, screen, fireEvent, within } from '@testing-library/react';
 
 const search: { path?: string } = {};
 const location = { state: {} };
@@ -35,11 +35,14 @@ vi.mock('../hooks/useWorktreePanes', async () => {
   return { ...actual, useWorktreePanes: () => state };
 });
 
+const command = vi.hoisted(() => vi.fn(async (_: unknown) => ({ type: 'ok' })));
+vi.mock('../host', async (original) => ({ ...(await original<typeof import('../host')>()), worktreeCommand: command }));
+
 import { DesktopShell } from './DesktopShell';
 
-afterEach(() => { cleanup(); delete search.path; location.state = {}; mockNavigate.mockClear(); });
+afterEach(() => { cleanup(); delete search.path; location.state = {}; mockNavigate.mockClear(); localStorage.clear(); });
 
-// @spec WEB-9.7: While at desktop width, the application shall render the selected worktree panes as fully interactive terminals with click-to-focus keyboard routing.
+// @spec WEB-9.7: While at desktop width, the application shall render the selected worktree panes as fully interactive terminals with click-to-focus keyboard routing, showing one agent on the stage with shells in a terminal drawer when the worktree has agents, and the host split layout otherwise.
 describe('DesktopShell', () => {
   it('auto-selects the first worktree and renders its interactive panes', () => {
     render(<DesktopShell />);
@@ -49,7 +52,7 @@ describe('DesktopShell', () => {
 
   it('focuses the clicked pane (autoFocus flips to that tile)', () => {
     render(<DesktopShell />);
-    fireEvent.mouseDown(screen.getAllByTestId('pane-slot')[1]);
+    fireEvent.mouseDown(screen.getAllByTestId('tp')[1]);
     const s2 = screen.getAllByTestId('tp').find((t) => t.getAttribute('data-session') === 's2');
     expect(s2?.getAttribute('data-autofocus')).toBe('true');
   });
@@ -61,10 +64,20 @@ describe('DesktopShell', () => {
     expect(tps.map((t) => t.getAttribute('data-session')).sort()).toEqual(['s3', 's4']);
   });
 
+  it('marks a finished turn seen when the person selects another worktree', () => {
+    const first = state.groups[0].worktrees[0] as { sidebar?: object };
+    first.sidebar = { id: 'p:a', projectID: 'p', unseenAgentStop: { agentName: 'Claude', timestamp: 10 } };
+    render(<DesktopShell />);
+    expect(command).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole('navigation')).getByText('b'));
+    expect(command.mock.calls).toEqual([[expect.objectContaining({ type: 'acknowledge_occurrence', worktreeID: '/wt/a' })]]);
+    delete first.sidebar;
+  });
+
   it('restores the previous worktree and pane after prompted creation', () => {
     const view = render(<DesktopShell />);
-    fireEvent.click(screen.getByText('b'));
-    fireEvent.mouseDown(screen.getAllByTestId('pane-slot')[1]);
+    fireEvent.click(within(screen.getByRole('navigation')).getByText('b'));
+    fireEvent.mouseDown(screen.getAllByTestId('tp')[1]);
     fireEvent.click(screen.getByText('+ Add worktree'));
     const worktreeFocus = { path: '/wt/b', session: 's4' };
     expect(mockNavigate).toHaveBeenCalledWith({ to: '/new', state: { worktreeFocus } });
@@ -79,7 +92,7 @@ describe('DesktopShell', () => {
     location.state = { backgroundPath: '/wt/a' };
     render(<DesktopShell />);
     expect(screen.getAllByTestId('tp')[0].getAttribute('data-session')).toBe('s3');
-    fireEvent.click(screen.getByText('a'));
+    fireEvent.click(within(screen.getByRole('navigation')).getByText('a'));
     expect(screen.getAllByTestId('tp')[0].getAttribute('data-session')).toBe('s1');
   });
 });

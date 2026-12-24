@@ -200,6 +200,12 @@ public final class WebServer {
         /// (503), same contract as `worktreeCreator`. Production wires
         /// this to `DeleteWorktreeFlow.delete` via `GrafttyApp.startup()`.
         public let worktreeRemover: (@Sendable (DeleteWorktreeRequest) async -> DeleteWorktreeOutcome)?
+        /// Executes `POST /host/worktree-management`, `POST /host/pane-control`
+        /// and `/ws/chat` through the same handlers paired devices use. Nil
+        /// (tests, early boot) answers 503 or refuses the upgrade.
+        public let worktreeManager: (@Sendable (WorktreeManagementRequest) async -> WorktreeManagementResponse)?
+        public let paneController: (@Sendable (PaneControlRequest) async -> PaneControlResponse)?
+        public let agentChatOpener: AgentChatChannelHandler.Opener?
         /// Source for `GET /ghostty-config`. Returns the Mac-resolved
         /// Ghostty config so a remote client (GrafttyMobile) can render
         /// terminals with the same fonts, theme, and colors as the
@@ -249,6 +255,9 @@ public final class WebServer {
             worktreeCreator: (@Sendable (CreateWorktreeRequest) async -> CreateWorktreeOutcome)? = nil,
             defaultBranchPuller: (@Sendable (PullDefaultBranchRequest) async -> PullDefaultBranchOutcome)? = nil,
             worktreeRemover: (@Sendable (DeleteWorktreeRequest) async -> DeleteWorktreeOutcome)? = nil,
+            worktreeManager: (@Sendable (WorktreeManagementRequest) async -> WorktreeManagementResponse)? = nil,
+            paneController: (@Sendable (PaneControlRequest) async -> PaneControlResponse)? = nil,
+            agentChatOpener: AgentChatChannelHandler.Opener? = nil,
             ghosttyConfigProvider: @escaping @Sendable () async -> String = { "" },
             ghosttyKeybindingsProvider: (@Sendable () async -> [GhosttyAction: ShortcutChord])? = nil,
             worktreePanesProvider: @escaping @Sendable () async -> [WorktreePanes] = { [] },
@@ -270,6 +279,9 @@ public final class WebServer {
             self.worktreeCreator = worktreeCreator
             self.defaultBranchPuller = defaultBranchPuller
             self.worktreeRemover = worktreeRemover
+            self.worktreeManager = worktreeManager
+            self.paneController = paneController
+            self.agentChatOpener = agentChatOpener
             self.ghosttyConfigProvider = ghosttyConfigProvider
             self.ghosttyKeybindingsProvider = ghosttyKeybindingsProvider
             self.worktreePanesProvider = worktreePanesProvider
@@ -520,9 +532,9 @@ public final class WebServer {
 
     // MARK: - WS upgrader factory
 
-    private struct AuthorizedAttachment: Sendable {
-        let session: String
-        let spawn: ZmxSpawnConfiguration?
+    private enum AuthorizedAttachment: Sendable {
+        case terminal(session: String, spawn: ZmxSpawnConfiguration?)
+        case chat(AgentChatChannelHandler.Opener)
     }
 
     private static func makeWSUpgrader(
@@ -531,9 +543,11 @@ public final class WebServer {
     ) -> NIOWebSocketServerUpgrader {
         let attachment = NIOLoopBoundBox<AuthorizedAttachment?>(nil, eventLoop: eventLoop)
         return NIOWebSocketServerUpgrader(
+            // One upgrader serves both targets, and a chat message can carry images.
+            maxFrameSize: AgentChatClientMessage.maximumEncodedBytes,
             shouldUpgrade: { channel, head in
                 guard head.method == .GET,
-                      let session = webSocketSession(in: head.uri),
+                      let target = webSocketTarget(in: head.uri),
                       let origin = requestOrigin(host: expectedHost, channel: channel),
                       origin.matchesHost(in: head.headers), origin.matchesOrigin(in: head.headers),
                       credential.matchesProtocol(in: head.headers) else {
@@ -546,9 +560,15 @@ public final class WebServer {
                 let peer = channel.remoteAddress?.ipAddress ?? "unknown"
                 let promise = channel.eventLoop.makePromise(of: AuthorizedAttachment?.self)
                 let authTask = Task {
-                    guard await auth.isAllowed(peer),
-                          !Task.isCancelled,
-                          await config.registeredSessionProvider(session) != nil,
+                    guard await auth.isAllowed(peer), !Task.isCancelled else {
+                        promise.succeed(nil)
+                        return
+                    }
+                    guard case .terminal(let session) = target else {
+                        promise.succeed(config.agentChatOpener.map(AuthorizedAttachment.chat))
+                        return
+                    }
+                    guard await config.registeredSessionProvider(session) != nil,
                           !Task.isCancelled else {
                         promise.succeed(nil)
                         return
@@ -561,7 +581,7 @@ public final class WebServer {
                             promise.succeed(nil)
                             return
                         }
-                        promise.succeed(.init(session: session, spawn: spawn))
+                        promise.succeed(.terminal(session: session, spawn: spawn))
                     } catch {
                         promise.succeed(nil)
                     }
@@ -576,22 +596,35 @@ public final class WebServer {
             upgradePipelineHandler: { channel, _ in
                 guard channel.isActive, let authorized = attachment.value else { return channel.close() }
                 attachment.value = nil
+                guard case let .terminal(session, spawn) = authorized else {
+                    guard case .chat(let opener) = authorized else { return channel.close() }
+                    PreAuthTimeout.remove(from: channel)
+                    return channel.eventLoop.makeCompletedFuture {
+                        try channel.pipeline.syncOperations.addHandlers([
+                            NIOWebSocketFrameAggregator(
+                                minNonFinalFragmentSize: 0, maxAccumulatedFrameCount: 1024,
+                                maxAccumulatedFrameSize: AgentChatClientMessage.maximumEncodedBytes),
+                            WebSocketTextCodec(),
+                            AgentChatChannelHandler(deviceID: RemoteDeviceID(value: "web"), opener: opener),
+                        ])
+                    }
+                }
                 // NIO flushes the upgrade response before invoking this callback.
                 // Check pane registration again before starting the attach child.
                 let promise = channel.eventLoop.makePromise(of: RegisteredSession?.self)
                 let registrationTask = Task {
-                    promise.succeed(await config.registeredSessionProvider(authorized.session))
+                    promise.succeed(await config.registeredSessionProvider(session))
                 }
                 channel.closeFuture.whenComplete { _ in registrationTask.cancel() }
                 return promise.futureResult.flatMap { registration in
                     guard channel.isActive, let registration else { return channel.close() }
                     let workingDirectory = registration.worktreePath.map { URL(fileURLWithPath: $0, isDirectory: true) }
                     let wsHandler = WebSocketBridgeHandler(
-                        sessionName: authorized.session,
+                        sessionName: session,
                         zmxExecutable: config.zmxExecutable,
                         zmxDir: config.zmxDir,
                         workingDirectory: workingDirectory,
-                        spawnConfiguration: authorized.spawn,
+                        spawnConfiguration: spawn,
                         remoteAttachmentRegistry: config.remoteAttachmentRegistry,
                         ownershipStore: config.displayOwnershipStore,
                         ownershipBroadcaster: config.ownershipBroadcaster
@@ -891,6 +924,8 @@ public final class WebServer {
             "/worktrees": { $0.serveCreateWorktree },
             "/repos/default-branch/pull": { $0.servePullDefaultBranch },
             "/worktrees/delete": { $0.serveDeleteWorktree },
+            "/host/worktree-management": { $0.serveWorktreeManagement },
+            "/host/pane-control": { $0.servePaneControl },
         ]
 
         private func serveRequest(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data) {
@@ -1038,6 +1073,27 @@ public final class WebServer {
                       response: \.restResponse) { (request: DeleteWorktreeRequest) in
                 request.worktreePath.trimmingCharacters(in: .whitespaces).isEmpty ? "worktreePath is required" : nil
             }
+        }
+
+        /// WEB-10.2: the paired-device worktree commands. Command failures are
+        /// 200 with the handler's own error response, as on a paired channel.
+        private func serveWorktreeManagement(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data) {
+            let run = config.worktreeManager.map { manager in
+                { @Sendable (request: WorktreeManagementRequest) async -> RESTResponse in
+                    guard request.isAvailableToBrowsers else {
+                        return .error(.forbidden, "this command is not available in the browser")
+                    }
+                    return .json(await manager(request))
+                }
+            }
+            servePost(context: context, head: head, body: body, handler: run,
+                      unavailable: "worktree commands not available", response: { $0 }, missingField: { _ in nil })
+        }
+
+        /// WEB-10.3: the paired-device pane commands.
+        private func servePaneControl(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data) {
+            servePost(context: context, head: head, body: body, handler: config.paneController,
+                      unavailable: "pane commands not available", response: { .json($0) }, missingField: { _ in nil })
         }
 
         /// A POST-only mutation: 405 for other verbs (so caching proxies and

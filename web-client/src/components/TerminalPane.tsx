@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { init, Terminal } from 'ghostty-web';
+import { webSocketProtocols, webSocketURL } from '../host';
+import { fitToVisibleViewport } from './visibleViewport';
 
 type Status = 'connecting' | 'reconnecting' | 'disconnected' | 'error' | string;
 type DisplayClientKind = 'web' | 'mac' | 'ios' | 'preview';
@@ -211,10 +213,7 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
       pendingOutputFull = false;
     };
 
-    const wsUrl = (() => {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      return `${proto}//${window.location.host}/ws?session=${encodeURIComponent(sessionName)}`;
-    })();
+    const wsUrl = webSocketURL(`/ws?session=${encodeURIComponent(sessionName)}`);
 
     const currentGrid = () => {
       const term = termRef.current;
@@ -386,16 +385,9 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
       const request = new AbortController();
       credentialRequest = request;
       try {
-        const response = await fetch('/ws-token', {
-          credentials: 'same-origin',
-          headers: { 'X-Graftty-Request': '1' },
-          cache: 'no-store',
-          signal: request.signal,
-        });
-        if (!response.ok) throw new Error('WebSocket credential unavailable');
-        const credential = await response.text();
+        const protocols = await webSocketProtocols(request.signal);
         if (request.signal.aborted || disposed || ended) return;
-        ws = new WebSocket(wsUrl, ['graftty', `graftty-auth.${credential}`]);
+        ws = new WebSocket(wsUrl, protocols);
       } catch {
         if (!request.signal.aborted) scheduleReconnect();
         return;
@@ -495,42 +487,9 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
     };
     document.addEventListener('visibilitychange', onVisibilityChange, { signal: abort.signal });
 
-    // WEB-5.7 mobile viewport tracking. When the software keyboard
-    // opens, iOS/Android shrink `visualViewport.height` but leave
-    // `window.innerHeight` alone — so a container sized to `100vh`
-    // extends under the keyboard and the cursor row is hidden. Sizing
-    // `host` to `visualViewport.{width,height}` (fallback
-    // `window.inner{Width,Height}`) lets the existing ResizeObserver
-    // refit the PTY rows so the cursor stays above the keyboard.
-    // Width is tracked too: Android sometimes changes visual width
-    // when the IME opens.
-    // When fit='container', skip this wiring — the host fills its parent
-    // via CSS (width:100%;height:100%) and the ResizeObserver drives sizing.
+    // In a container the ResizeObserver below follows the parent's size instead.
     if (fit === 'viewport') {
-      const vv = window.visualViewport;
-      let lastAppliedW = -1;
-      let lastAppliedH = -1;
-      const applyViewportSize = () => {
-        if (disposed) return;
-        const w = vv ? vv.width : window.innerWidth;
-        const h = vv ? vv.height : window.innerHeight;
-        // iOS fires `visualViewport.scroll` continuously during
-        // momentum/IME animation — gate so we don't write the same px
-        // into inline style dozens of times per second.
-        if (w === lastAppliedW && h === lastAppliedH) return;
-        lastAppliedW = w;
-        lastAppliedH = h;
-        host.style.width = `${w}px`;
-        host.style.height = `${h}px`;
-      };
-      applyViewportSize();
-      if (vv) {
-        // `scroll` on visualViewport fires when iOS pans the viewport
-        // around the keyboard without resizing — cover both.
-        vv.addEventListener('resize', applyViewportSize, { signal: abort.signal });
-        vv.addEventListener('scroll', applyViewportSize, { signal: abort.signal });
-      }
-      window.addEventListener('resize', applyViewportSize, { signal: abort.signal });
+      fitToVisibleViewport(host, abort.signal);
     } else {
       host.style.width = '100%';
       host.style.height = '100%';

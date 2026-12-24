@@ -72,7 +72,7 @@ extension GrafttyApp {
     /// Builds the paired-device `PaneControlChannelHandler` mutator. Relayed
     /// panes forward to their owning Mac; local targets map session names to
     /// `PaneSlotID`s and drive the same pane-layout statics as the sidebar.
-    private static func makePaneControlMutator(
+    static func makePaneControlMutator(
         appState appStateBinding: Binding<AppState>,
         terminalManager: TerminalManager,
         services: AppServices
