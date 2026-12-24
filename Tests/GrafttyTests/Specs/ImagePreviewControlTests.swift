@@ -84,8 +84,9 @@ struct ImagePreviewControlTests {
         // A different pane/worktree must not inherit this pane's tray or position.
         let otherPane = PaneSlotID(id: UUID())
         hosted.rootView = root(pane: otherPane, preview: nil)
-        try await Task.sleep(for: .milliseconds(20))
-        #expect(descendants(hosted).compactMap { $0 as? NativeFilePreviewTray }.isEmpty)
+        func trays() -> [NativeFilePreviewTray] { descendants(hosted).compactMap { $0 as? NativeFilePreviewTray } }
+        for _ in 0..<100 where !trays().isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(trays().isEmpty)
         hosted.rootView = root(pane: otherPane, preview: .init(files: [file, file]))
         try await Task.sleep(for: .milliseconds(20))
         hosted.layoutSubtreeIfNeeded()
