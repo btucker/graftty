@@ -146,6 +146,10 @@ struct TeamHookRendererTests {
         #expect(skill.contains("`member` attribute"))
         #expect(skill.contains("Graftty never picks a new recipient"))
         #expect(!skill.contains("except after a restart"))
+        // Codex addresses are launch-scoped: CodexHookSessionBinder keeps the
+        // agent ID when the process moves to another thread.
+        #expect(skill.contains("A Codex address names one Codex process"))
+        #expect(skill.contains("which can be you"))
     }
 
     @Test("@spec TEAM-4.4: The Graftty Team provider skill shall instruct agents to send direct and broadcast message bodies through standard input with a quoted, freshly generated heredoc delimiter that is absent from the message, never as a shell argument, so shell syntax in messages remains literal.")

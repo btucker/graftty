@@ -7,8 +7,10 @@ public enum TeamInboxRequestError: Error, Equatable, CustomStringConvertible {
     case senderNotInTeam
     case recipientNotFound(name: String, available: [String])
     /// `others` holds the addresses the sender can choose from (AGENT-6.345).
-    case agentNotFound(String, others: [String] = [])
-    case agentUnavailable(String, others: [String] = [])
+    /// `localSender` is the sender's provider if it works in the same worktree,
+    /// where a message queued for that provider would come back to the sender.
+    case agentNotFound(String, others: [String] = [], localSender: TeamHookRuntime? = nil)
+    case agentUnavailable(String, others: [String] = [], localSender: TeamHookRuntime? = nil)
     case paginationRequired
     case paginationCursorNotFound(String)
 
@@ -22,13 +24,16 @@ public enum TeamInboxRequestError: Error, Equatable, CustomStringConvertible {
             return "internal error: caller not in resolved team"
         case .recipientNotFound(let name, let available):
             return "\(name) is not a teammate of this worktree; current teammates: \(available.joined(separator: ", "))"
-        case .agentNotFound(let id, let others):
-            return "team agent not found: \(id). The message was not sent. That session may have ended. "
-                + Self.choices(insteadOf: id, others: others)
-        case .agentUnavailable(let id, let others):
+        case .agentNotFound(let id, let others, let localSender):
+            let cause = TeamAgentIdentity(rawValue: id) == nil
+                ? "That is not an agent ID or a provider name. "
+                : "That session may have ended. "
+            return "team agent not found: \(id). The message was not sent. " + cause
+                + Self.choices(insteadOf: id, others: others, localSender: localSender)
+        case .agentUnavailable(let id, let others, let localSender):
             return "team agent is no longer reachable: \(id). The message was not sent. "
                 + "That session is still registered and may come back. "
-                + Self.choices(insteadOf: id, others: others)
+                + Self.choices(insteadOf: id, others: others, localSender: localSender)
         case .paginationRequired:
             return "team inbox request is missing pagination support; use the CLI bundled with this Graftty version"
         case .paginationCursorNotFound(let id):
@@ -36,11 +41,21 @@ public enum TeamInboxRequestError: Error, Equatable, CustomStringConvertible {
         }
     }
 
-    private static func choices(insteadOf id: String, others: [String]) -> String {
+    private static func choices(
+        insteadOf id: String,
+        others: [String],
+        localSender: TeamHookRuntime?
+    ) -> String {
         guard !others.isEmpty else {
-            let runtime = TeamAgentIdentity(rawValue: id)?.runtime.rawValue ?? id
-            return "No other agent is reachable in that worktree now. To leave the message for a later agent, "
-                + "add the context it needs and send to the same worktree address ending in #\(runtime) instead."
+            let none = "No other agent is reachable in that worktree now. "
+            // A mistyped suffix names no provider, so offer each real one.
+            let providers = TeamAgentIdentity(rawValue: id).map { [$0.runtime] } ?? TeamHookRuntime.allCases
+            let queues = providers.filter { $0 != localSender }.map { "#\($0.rawValue)" }
+            guard !queues.isEmpty else {
+                return none + "You work there too, so a message queued for your provider would come back to you."
+            }
+            return none + "To leave the message for a later agent, add the context it needs and send to the same "
+                + "worktree address ending in \(queues.joined(separator: " or ")) instead."
         }
         return "Reachable in that worktree now: \(others.joined(separator: ", ")). "
             + "Another session may not know your earlier conversation. Decide whether the message still makes sense "

@@ -113,6 +113,31 @@ struct TeamGoneAgentErrorTests {
         #expect(text.contains("No other agent is reachable"))
     }
 
+    /// The provider queue delivers to any agent of that provider, so a sender
+    /// of the same provider in that worktree would get its own message back.
+    @Test func senderIsNotToldToQueueForItself() throws {
+        let sameProvider = try rejection(
+            records: [record("reviewer")], reachable: ["reviewer"], caller: alice, callerAgentID: id("reviewer")
+        )
+        #expect(!sameProvider.contains("ending in #"))
+        #expect(sameProvider.contains("would come back to you"))
+
+        let otherProvider = try rejection(
+            of: id("gone", .codex),
+            records: [record("reviewer")], reachable: ["reviewer"], caller: alice, callerAgentID: id("reviewer")
+        )
+        #expect(otherProvider.contains("ending in #codex instead"))
+    }
+
+    @Test func mistypedSuffixOffersRealProviders() throws {
+        let text = try rejection(of: "cluade", records: [], reachable: [])
+        #expect(text.hasPrefix("team agent not found: cluade."))
+        #expect(text.contains("The message was not sent."))
+        #expect(!text.contains("may have ended"))
+        #expect(!text.contains("#cluade"))
+        #expect(text.contains("ending in #codex or #claude or #antigravity instead"))
+    }
+
     /// The receiving Mac does not know the address its peer uses for it, so a
     /// bare local path here would send the retry to the wrong Mac.
     @Test func pairedMacGetsAgentsWithoutALocalPath() throws {

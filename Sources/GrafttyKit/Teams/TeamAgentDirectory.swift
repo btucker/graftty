@@ -199,12 +199,15 @@ public struct TeamAgentDirectory: Sendable {
                     && $0.id.rawValue != agentID && $0.id.rawValue != senderAgentID
             }.map { $0.address(worktreeAddress: displayedWorktree) }
         }
+        func localSender() -> TeamHookRuntime? {
+            agents.first { $0.worktreePath == worktreePath && $0.id.rawValue == senderAgentID }?.runtime
+        }
         do {
             return try resolve(worktreePath: worktreePath, explicitAgentID: agentID)
         } catch TeamAgentDirectoryError.explicitAgentNotFound(let id) {
-            throw TeamInboxRequestError.agentNotFound(id, others: others())
+            throw TeamInboxRequestError.agentNotFound(id, others: others(), localSender: localSender())
         } catch TeamAgentDirectoryError.explicitAgentUnavailable(let id) {
-            throw TeamInboxRequestError.agentUnavailable(id, others: others())
+            throw TeamInboxRequestError.agentUnavailable(id, others: others(), localSender: localSender())
         }
     }
 
