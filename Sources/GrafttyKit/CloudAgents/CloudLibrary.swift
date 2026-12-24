@@ -12,7 +12,17 @@ public final class CloudLibrary: ObservableObject {
     @Published public private(set) var sessions: [CloudSession]
     private var chats: [String:CloudChat] = [:]
     private var codexChats: [String:CodexCloudChat] = [:]
+    /// Chats opened from a cloud agent's row, by record ID.
+    private var agentChats: [String: OpenAgentChat] = [:]
     private var viewerGenerations: [String: UUID] = [:]
+
+    private struct OpenAgentChat {
+        let connectionID: UUID
+        let chat: CloudChat
+        /// Nil for a single session.
+        let timeline: CloudAgentTimeline?
+    }
+
     let teamStore: CloudTeamStore
     private let defaults: UserDefaults
     private static let profilesKey = "claudePlatformConnections.v1"
@@ -65,6 +75,10 @@ public final class CloudLibrary: ObservableObject {
     public func remove(_ config: CloudConnection) async throws {
         if config.usesKeychain { try CloudKeychain.delete(config.id) }
         for session in sessions where session.connectionID == config.id { stop(session) }
+        for (id, open) in agentChats where open.connectionID == config.id {
+            agentChats[id] = nil
+            Task { await open.chat.stop() }
+        }
         let cleanup = try saveSessions(sessions.filter { $0.connectionID != config.id })
         let remaining = connections.filter { $0.id != config.id }
         defaults.set(try JSONEncoder().encode(remaining), forKey: Self.profilesKey)
@@ -171,6 +185,73 @@ public final class CloudLibrary: ObservableObject {
             return info
         }
         return matches.isEmpty ? nil : matches
+    }
+
+    /// The conversation behind a cloud agent's row. A schedule's runs read as one.
+    public func chat(rowID: String, agents: CloudAgentStore) -> AgentChatConnection {
+        let unavailable = "This cloud agent is no longer available."
+        guard let id = agents.record(forRow: rowID)?.id else { return .unavailable(unavailable) }
+        // Opening can move the chat to another connection, so each request looks it up again.
+        let current: @MainActor @Sendable () -> OpenAgentChat? = { [weak self] in self?.agentChats[id] }
+        let transfer = CloudPreviewTransfer()
+        return AgentChatConnection(
+            preview: { @MainActor [weak self] request in
+                guard let open = current(), let config = self?.connections.first(where: { $0.id == open.connectionID }) else { return .unavailable }
+                return await transfer.respond(request, profile: nil, allowed: { current()?.chat === open.chat }) { itemID in
+                    guard let references = await open.chat.previews(for: itemID) else { return [] }
+                    // The files belong to the run that made them.
+                    let run = await open.timeline?.run(ofEvent: itemID) ?? id
+                    return try await CloudPreview.fetch(references, config: config, session: CloudSession(
+                        connectionID: config.id, sessionID: run, path: rowID, name: id))
+                }
+            },
+            openResuming: { @MainActor [weak self] cursor in
+                guard let open = await self?.openChat(rowID: rowID, agents: agents) else { return .unavailable(unavailable) }
+                return await open.chat.connection.openResuming(cursor)
+            },
+            submit: { turn in
+                guard let chat = await current()?.chat else { return .rejected(.staleBinding) }
+                let result = await chat.connection.submit(turn)
+                if result == .accepted { await agents.adopt(id) }
+                return result
+            },
+            answer: { binding, request, decision in
+                guard let chat = await current()?.chat else { return false }
+                return await chat.connection.answer(binding, request, decision)
+            })
+    }
+
+    /// A chat that someone is reading keeps its connection. Otherwise it moves to one that works.
+    private func openChat(rowID: String, agents: CloudAgentStore) async -> OpenAgentChat? {
+        guard let id = CloudAgentRows.recordID(forRow: rowID) else { return nil }
+        if let open = agentChats[id], await !open.chat.hasViewers, agentChats[id]?.chat === open.chat,
+           let record = agents.record(forRow: rowID, using: open.connectionID), record.connectionID != open.connectionID {
+            agentChats[id] = nil
+            Task { await open.chat.stop() }
+        }
+        if let open = agentChats[id] { return open }
+        guard let record = agents.record(forRow: rowID), let config = connections.first(where: { $0.id == record.connectionID }) else { return nil }
+        let open = makeChat(for: record, rowID: rowID, client: CloudClient(config), agents: agents)
+        agentChats[id] = open
+        return open
+    }
+
+    private func makeChat(for record: CloudAgentRecord, rowID: String, client: CloudClient, agents: CloudAgentStore) -> OpenAgentChat {
+        let id = record.id, connectionID = record.connectionID, aws = client.config.auth != .direct
+        let item = CloudSession(connectionID: connectionID, sessionID: id, path: rowID, name: record.displayName)
+        guard case .deployment = record.kind else {
+            let chat = CloudChat(session: item, aws: aws, read: { try await client.events(id, after: $0) }, send: { try await client.send($0, to: id) })
+            return OpenAgentChat(connectionID: connectionID, chat: chat, timeline: nil)
+        }
+        let schedule: @MainActor @Sendable () -> CloudAgentRecord? = { agents.record(forRow: rowID, using: connectionID) }
+        let timeline = CloudAgentTimeline(
+            runs: { await schedule()?.runs },
+            // A paused schedule still lists the runs it would have had.
+            firstRun: { await schedule().flatMap { $0.isPaused ? nil : $0.nextRun } },
+            hasRun: { await schedule()?.lastRun != nil },
+            read: { try await client.events($0, after: $1) }, send: { try await client.send($0, to: $1) })
+        let chat = CloudChat(session: item, aws: aws, read: { _ in try await timeline.events() }, send: { try await timeline.send($0) })
+        return OpenAgentChat(connectionID: connectionID, chat: chat, timeline: timeline)
     }
 
     public func chat(path: String, id: String, paired: Bool) -> AgentChatConnection {

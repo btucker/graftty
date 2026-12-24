@@ -24,6 +24,6 @@ struct WorktreeRowGutterTests {
             isMainCheckout: false, prBadge: nil,
             stats: .init(ahead: 0, behind: 0, hasUncommittedChanges: false, baseRef: nil, mergeInProgress: sent),
             attentionText: nil, layout: nil)
-        #expect(RemoteMacsSection.sidebarStats(for: row)?.mergeInProgress == (sent == true))
+        #expect(HostedWorktree.sidebarStats(for: row)?.mergeInProgress == (sent == true))
     }
 }

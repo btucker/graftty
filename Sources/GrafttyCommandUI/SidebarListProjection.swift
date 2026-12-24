@@ -108,6 +108,7 @@ public final class SidebarListProjection {
     /// notices, worktree attention, or pane attention cannot wait for the user,
     /// so `waiting` skips building their `SidebarWorktreeContext` (PERF-1.86).
     nonisolated static func canWaitForUser(_ row: WorktreePanes) -> Bool {
+        if let cloud = row.cloud { return SidebarRowStatus.cloudAgent(cloud, isCached: false).waitsForUser }
         if row.sidebar?.unseenAgentStop != nil { return true }
         if let notices = row.sidebar?.unreadAgentNotices, !notices.isEmpty { return true }
         if row.attention != nil { return true }
@@ -130,6 +131,12 @@ public final class SidebarListProjection {
         var counts: [String: Int] = [:]
         var seen: Set<String> = []
         for wt in rows where wt.sidebarQueue == nil {
+            if let cloud = wt.cloud {
+                if seen.insert(MergedWorktreeList.identity(wt)).inserted, SidebarRowStatus.cloudAgent(cloud, isCached: false).isWorking {
+                    counts[SidebarProjection.projectID(wt), default: 0] += 1
+                }
+                continue
+            }
             guard let layout = wt.layout else { continue }
             var projectID: String?
             var stable: String?

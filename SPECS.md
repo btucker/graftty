@@ -7050,6 +7050,114 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CLI-1.12** When a command runs and exits 127, the application shall preserve its exit status and stderr.
 
+## CLOUD — CLOUD
+
+### CLOUD-1.x
+
+**CLOUD-1.1** When discovering cloud agents, the Mac shall list sessions, deployments and failed deployment runs using read-only requests.
+
+**CLOUD-1.2** While refreshing between full scans, the Mac shall read the newest page and individually refresh only known sessions missing from it.
+
+**CLOUD-1.3** If a workspace has more than 20 pages of sessions, then the Mac shall stop the scan at 20 pages.
+
+**CLOUD-1.4** If deployments cannot be read, then the Mac shall still report the sessions it read.
+
+**CLOUD-1.5** When a session's activity changes, the Mac shall derive its phase from its newest events.
+
+**CLOUD-1.6** When several sessions come from one deployment, the Mac shall show one cloud agent for that deployment.
+
+**CLOUD-1.7** While a scheduled deployment has no saved pin choice, the Mac shall pin it without adopting it.
+
+**CLOUD-1.8** When any run of a schedule waits for approval, the schedule shall need approval even if a newer run is working.
+
+**CLOUD-1.9** If a scheduled run fails to start or the provider pauses the schedule, then the schedule shall report the problem.
+
+**CLOUD-1.10** The Mac shall show cloud agents active within 14 days, plus pinned or adopted ones, except those hidden or belonging to an unchecked agent.
+
+**CLOUD-1.11** If a response omits a pinned cloud agent, then the Mac shall keep its last known row.
+
+**CLOUD-1.12** When a cloud session has no usable title, the Mac shall name it after its agent.
+
+**CLOUD-1.13** If a cloud connection keeps failing, then the Mac shall double its wait after each failure up to 10 minutes.
+
+**CLOUD-1.14** If a cloud connection cannot be read, then the Mac shall keep its rows and report the reason.
+
+**CLOUD-1.15** When the Mac restarts offline, it shall restore cloud agents with their names, pins and hidden choices.
+
+**CLOUD-1.16** When a cloud connection is removed, the Mac shall drop its rows and ignore answers still in flight.
+
+**CLOUD-1.17** When a cloud session's activity time is unchanged, the Mac shall not read its events again.
+
+**CLOUD-1.18** While one cloud connection is unresponsive, the Mac shall keep refreshing the others.
+
+**CLOUD-1.19** If AWS sign-in has expired during background discovery, then the Mac shall report it without starting a browser sign-in.
+
+**CLOUD-1.20** When a cloud agent uses a repository open in Graftty, the Mac shall list it in that project.
+
+**CLOUD-1.21** If a cloud agent has no repository open in Graftty, then the Mac shall list it in a group named after its connection.
+
+**CLOUD-1.22** When two connections reach the same cloud session, the Mac shall list it once.
+
+**CLOUD-1.23** While a cloud connection is unavailable, the Mac shall keep its rows visible and mark them not connected.
+
+**CLOUD-1.24** The sidebar shall show whether a cloud agent is working, needs the user, has finished or runs next.
+
+**CLOUD-1.25** The sidebar shall list cloud agents with local and paired worktrees, ordered by activity and pin.
+
+**CLOUD-1.26** When a cloud agent needs approval, the sidebar shall list it in Needs you.
+
+**CLOUD-1.27** The menu for a cloud agent shall offer only actions that work without local files.
+
+**CLOUD-1.28** While an agent is unchecked in connection settings, the sidebar shall omit its cloud agents.
+
+**CLOUD-1.29** When opening a schedule's chat, the Mac shall show its runs as one conversation, oldest first, with a divider at each run.
+
+**CLOUD-1.30** When a new run starts while its chat is open, the conversation shall continue with that run.
+
+**CLOUD-1.31** When the user answers an approval, the Mac shall send the answer to the run that asked.
+
+**CLOUD-1.32** When the user messages a schedule, the Mac shall send it to the newest run and never start a run.
+
+**CLOUD-1.33** If a schedule has not run yet, then its chat shall say when it first runs and refuse messages.
+
+**CLOUD-1.34** When the user selects a cloud agent, the Mac shall show its chat and clear any local or paired selection.
+
+**CLOUD-1.35** When the user selects a local or paired worktree, the Mac shall clear the cloud selection.
+
+**CLOUD-1.36** If the selected cloud agent is hidden or its connection is removed, then the Mac shall clear the selection.
+
+**CLOUD-1.37** The Mac shall check cloud connections every 30 seconds while active and every 2 minutes otherwise.
+
+**CLOUD-1.38** When a pinned cloud agent shares its name with another pinned agent, the sidebar shall keep their tiles separate.
+
+**CLOUD-1.39** When a cloud session is deleted or archived, the Mac shall drop it even while it is pinned.
+
+**CLOUD-1.40** If one cloud session cannot be refreshed, then the Mac shall keep its row and keep the connection available.
+
+**CLOUD-1.41** When any kept run of a schedule waits for approval, the Mac shall show the schedule as waiting.
+
+**CLOUD-1.42** When a schedule is archived, the Mac shall stop reporting its pause, next run and problem.
+
+**CLOUD-1.43** When another connection reaches a known cloud agent, the Mac shall keep the user's name, pin and hidden choice for it.
+
+**CLOUD-1.44** When two connections reach the same cloud agent and one is unavailable, the Mac shall open it through the other.
+
+**CLOUD-1.45** If an older run of a schedule cannot be loaded, then its chat shall show the other runs and try that run again.
+
+**CLOUD-1.46** If the newest run of a schedule is deleted, then its chat shall stay open and message the newest remaining run.
+
+**CLOUD-1.47** While a cloud agent waits only for custom tools that another program answers, the Mac shall show it as working.
+
+**CLOUD-1.48** When a schedule has run since a run failed to start, the Mac shall not report that failure, even if the later run is no longer listed.
+
+**CLOUD-1.49** If a schedule has run but none of its runs are listed, then its chat shall point to Claude Console instead of a first run.
+
+**CLOUD-1.50** When the user unchecks an agent that several connections reach, the sidebar shall omit its cloud agents from all of them.
+
+**CLOUD-1.51** The Mac shall read the activity of at most 200 cloud agents per check of a connection.
+
+**CLOUD-1.52** If the provider limits requests while the Mac reads cloud agents, then the Mac shall stop reading and wait longer before the next check.
+
 ## CONTEXT — CONTEXT
 
 ### CONTEXT-1.x
