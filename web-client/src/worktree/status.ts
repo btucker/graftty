@@ -9,6 +9,10 @@ export interface WorktreeQuestion {
   text: string;
   background?: string;
   options: AttentionOption[];
+  /** Paths the question names, as the agent wrote them. */
+  files: string[];
+  /** The shared files the host linked to the question. */
+  previewID?: string;
   /** The pane that asked, when it is still open. */
   session: string | null;
   /** The pane that holds the marker to dismiss, or undefined when the worktree does. */
@@ -77,7 +81,8 @@ export function questionOf(wt: WorktreePanes): WorktreeQuestion | null {
   const need = stop?.recap?.need?.trim();
   if (stop && need) {
     const session = stopSession(stop, wt);
-    return { text: need, background: stop.recap?.catchUp, options: stop.recap?.options ?? [], session, scope: undefined,
+    return { text: need, background: stop.recap?.catchUp, options: stop.recap?.options ?? [], files: stop.recap?.files ?? [],
+      previewID: stop.questionPreviewID, session, scope: undefined,
       occurrence: stopOccurrence(stop), canAnswer: session !== null && stop.paneSlotID !== undefined, askedAt: stop.timestamp };
   }
   const prompt = paneLeaves(wt.layout).find((leaf) => leaf.attentionText && leaf.attentionSource === 'agentStop' && !leaf.isBusy);
@@ -85,7 +90,7 @@ export function questionOf(wt: WorktreePanes): WorktreeQuestion | null {
   const own = wt.attentionSource === 'agentStop' ? wt.attentionText : null;
   if (!prompt && !own) return null;
   const occurrence = prompt ? paneOccurrence(prompt, wt) : ownOccurrence(wt, own!);
-  return { text: occurrence.text, options: [], session: prompt?.sessionName ?? null, scope: prompt?.sessionName, occurrence,
+  return { text: occurrence.text, options: [], files: [], session: prompt?.sessionName ?? null, scope: prompt?.sessionName, occurrence,
     canAnswer: false, askedAt: occurrence.timestampExact ?? -Infinity };
 }
 

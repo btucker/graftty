@@ -23,6 +23,11 @@ struct WebClientWireFixtureTests {
     @Test func worktreeRowsMatchTheWebClient() throws { try expectRoundTrip([WorktreePanes].self, "worktree-panes-web") }
     @Test func agentChatMatchesTheWebClient() throws { try expectRoundTrip(Chat.self, "agent-chat-wire") }
 
+    @Test func previewsMatchTheWebClient() throws {
+        struct Previews: Codable { var list: WebPreviewListRequest; var read: WebPreviewReadRequest; var files: [RemoteOpenOffer] }
+        try expectRoundTrip(Previews.self, "web-previews")
+    }
+
     /// Every command the web client sends, spelled as `web-client/src/host.ts` spells it.
     @Test func hostCommandsDecodeAsTheWebClientSendsThem() throws {
         struct Commands: Decodable { var worktree: [WorktreeManagementRequest]; var pane: [PaneControlRequest] }

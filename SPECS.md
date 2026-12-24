@@ -2572,6 +2572,32 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-10.13** While the software keyboard covers part of a phone's screen, the web client shall keep an agent's page, with its terminal or its Chat composer, inside the part that remains visible.
 
+### WEB-11.x
+
+**WEB-11.1** When a browser lists a worktree's files, the application shall return only the unexpired files offered in that worktree that name no recipient, and shall omit links and files addressed to a paired device.
+
+**WEB-11.2** When a browser reads a file, the application shall accept only the ID of a file it may list in the named worktree, and shall never interpret request text as a host path.
+
+**WEB-11.3** The application shall render agent-made HTML only in a frame whose Content-Security-Policy gives it an opaque origin, allows inline scripts and embedded data, blocks every HTTP and WebSocket request, and lets only the web client embed it.
+
+**WEB-11.4** The web client's Content-Security-Policy shall let its frames load only the empty preview frame, so that a preview cannot navigate its frame to another host route or site.
+
+**WEB-11.5** If a preview request comes from another user, another site or a preview's own opaque origin, then the application shall refuse it with 403.
+
+**WEB-11.6** When a person opens Files in the web client, the application shall list the worktree's shared files, newest first, show the newest, and refresh a shown file when its content changes.
+
+**WEB-11.7** When the web client shows an HTML file, the application shall render it only inside the preview frame, sandboxed without the web client's origin, popups, forms or top navigation, and hand it the file once.
+
+**WEB-11.8** When the web client shows a Markdown file, the application shall ignore its raw HTML, load no image that is not embedded in it, and open only absolute web links, in a new tab.
+
+**WEB-11.9** When the web client shows an image, text or other file, the application shall show an image as an embedded image and text as plain text, and shall offer every file as a download that the browser does not render.
+
+**WEB-11.10** While an agent's question names files or has a linked document, the web client shall offer to open them beside the question, and shall say which named file the host could not share.
+
+**WEB-11.11** If a shown HTML file takes the keyboard while the person has neither pointed at it nor tabbed into it, then the web client shall return the keyboard to where it was, and shall stop a file that keeps taking it.
+
+**WEB-11.12** While a worktree is on another Mac, the web client shall not offer its shared files, and shall name the files of its agent's question and the Mac they are on.
+
 ### WEB-12.x
 
 **WEB-12.1** When a browser opens a terminal that belongs to another Mac, the application shall carry its output, input and window size over the web connection in order, holding input until the other Mac has opened the terminal.
