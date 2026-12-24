@@ -44,6 +44,18 @@ extension PRInfo.Mergeable {
     }
 }
 
+extension View {
+    /// The capsule outline that marks a merge conflict, on a PR/MR badge
+    /// (PR-8.20) and on a worktree's unfinished merge (DIVERGE-1.9).
+    func mergeConflictOutline(_ isShown: Bool) -> some View {
+        overlay {
+            if isShown {
+                Capsule().strokeBorder(PRInfo.Mergeable.conflicting.statusColor, lineWidth: 1)
+            }
+        }
+    }
+}
+
 /// @spec PR-3.6
 /// While Reduce Motion is enabled, the application shall display the pending CI indicator at a steady opacity.
 public struct PulseIfPending: ViewModifier {

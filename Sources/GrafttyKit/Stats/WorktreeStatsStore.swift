@@ -1400,7 +1400,9 @@ public final class WorktreeStatsStore {
         for repo: RepoEntry,
         to candidates: inout [PollCandidate]
     ) {
-        for worktree in repo.worktrees where shouldPollStats(for: worktree, in: repo) {
+        // No event reports some aborts, so follow a marked merge until it ends.
+        for worktree in repo.worktrees where shouldPollStats(for: worktree, in: repo)
+            || (worktree.state.hasOnDiskWorktree && stats[worktree.path]?.mergeInProgress == true) {
             candidates.append(PollCandidate(
                 worktreePath: worktree.path,
                 repoPath: repo.path,
