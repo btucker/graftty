@@ -22,7 +22,7 @@ struct MobileWorktreeDecision: View {
     @State private var initialIndex = 0
     @State private var compact = false
     @State private var failure: String?
-    @State private var failedRefresh: DecisionPreview?
+    @State private var failedRefresh: QuestionDocument?
 
     private var ready: Bool {
         LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked)
@@ -37,8 +37,8 @@ struct MobileWorktreeDecision: View {
     var body: some View {
         let source = self.source
         let snapshot = source.flatMap { $0.coordinator.resourceOfferPolls.snapshot(for: $0.pollKey) }
-        let match = snapshot.flatMap { DecisionPreview.match(in: $0.offers, context: context, device: coordinator?.localDeviceID) }
-        let checking = source != nil && DecisionPreview.hasReference(in: context)
+        let match = snapshot.flatMap { QuestionDocument.match(in: $0.offers, context: context, device: coordinator?.localDeviceID) }
+        let checking = source != nil && QuestionDocument.hasReference(in: context)
         let download = ready && mode == .preview && failedRefresh != match ? match : nil
         let form = MobileDecisionForm(context: context, hide: hide, onAnswered: onAnswered, openTerminal: openTerminal,
             showPreview: match != nil || preview != nil ? { failure = nil; mode = .preview } : nil)

@@ -29,8 +29,8 @@ struct RemoteBrowserButtonTests {
             sidebar: .init(id: "/tree", projectID: "app", unseenAgentStop: stop, lastAgentStop: stop))
         let coordinator = RemoteConnectionCoordinator(connectionsAllowedInitially: false)
         let context = SidebarWorktreeContext(worktree: row)
-        try #require(DecisionPreview.hasReference(in: context))
-        try #require(DecisionPreview.match(in: [offer], context: context, device: nil)?.opensFirst == true)
+        try #require(QuestionDocument.hasReference(in: context))
+        try #require(QuestionDocument.match(in: [offer], context: context, device: nil)?.opensFirst == true)
         let host = Host(label: "Mac", baseURL: URL(string: "https://fixture.invalid")!)
         let key = ResourceOfferPolls.key(hostID: host.id, worktree: row.path)
         let warm = Task { await coordinator.resourceOfferPolls.watch(key) { [] } }
