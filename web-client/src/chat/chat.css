@@ -12,8 +12,10 @@
 .chat-attachments { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 14px; }
 .chat-attachments + .chat-user { margin-top: 6px; }
 .chat-attachments span { max-width: 240px; padding: 4px 10px; overflow: hidden; border: 1px solid var(--line); border-radius: 999px; background: var(--bubble); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.chat-scroll > .chat-agent { box-sizing: border-box; width: fit-content; max-width: calc(100% - 24px); padding: 10px 14px; border: 1px solid var(--line); border-radius: 16px 16px 16px 5px; background: var(--bubble); }
+.chat-scroll .chat-agent { box-sizing: border-box; width: fit-content; max-width: calc(100% - 24px); padding: 10px 14px; border: 1px solid var(--line); border-radius: 16px 16px 16px 5px; background: var(--bubble); }
 .chat-agent > :last-child { margin-bottom: 0; }
+.chat-agent .contains-task-list { padding-left: 4px; list-style: none; }
+.chat-agent input { width: auto; margin: 0 6px 0 0; }
 .chat-agent img { max-width: 100%; border-radius: 8px; }
 .chat-path { font: 0.88em Menlo, monospace; overflow-wrap: anywhere; }
 .chat-agent blockquote { margin: 10px 0; padding: 2px 0 2px 12px; border-left: 3px solid color-mix(in srgb, var(--accent) 45%, transparent); color: var(--muted); }

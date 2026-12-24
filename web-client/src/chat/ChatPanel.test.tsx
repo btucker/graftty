@@ -144,7 +144,7 @@ describe('ChatPanel', () => {
   it('stays at the end when the space for the conversation shrinks', async () => {
     await open(snapshot({ items: [{ id: 'i', kind: 'agent', text: 'Done', isComplete: true }] }));
     const scroller = screen.getByText('Done').closest('.chat-scroll')!;
-    Object.defineProperty(scroller, 'scrollHeight', { value: 900 });
+    Object.defineProperty(scroller, 'scrollHeight', { value: 900, configurable: true });
     resized();
     expect(scroller.scrollTop).toBe(900);
   });
@@ -380,13 +380,19 @@ describe('ChatPanel', () => {
     const reply = { id: 'i', kind: 'agent' as const, text: 'Done', isComplete: true };
     const socket = await open(snapshot({ items: [reply] }));
     const scroller = screen.getByText('Done').closest('.chat-scroll')!;
-    Object.defineProperty(scroller, 'scrollHeight', { value: 900 });
+    Object.defineProperty(scroller, 'scrollHeight', { value: 900, configurable: true });
+    socket.receive(update(2, { item: { _0: { ...reply, text: 'Done.' } } }));
+    expect(scroller.scrollTop).toBe(900);
+    // The page grew or the footer took space: nobody scrolled up.
+    Object.defineProperty(scroller, 'scrollHeight', { value: 1000 });
+    fireEvent.scroll(scroller);
+    expect(screen.queryByRole('button', { name: '↓ Latest' })).toBeNull();
     scroller.scrollTop = 100;
     fireEvent.scroll(scroller);
-    socket.receive(update(2, { item: { _0: { ...reply, id: 'j', text: 'More' } } }));
+    socket.receive(update(3, { item: { _0: { ...reply, id: 'j', text: 'More' } } }));
     expect(scroller.scrollTop).toBe(100);
     fireEvent.click(screen.getByRole('button', { name: '↓ Latest' }));
-    expect(scroller.scrollTop).toBe(900);
+    expect(scroller.scrollTop).toBe(1000);
     expect(screen.queryByRole('button', { name: '↓ Latest' })).toBeNull();
   });
 

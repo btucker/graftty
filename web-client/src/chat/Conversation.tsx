@@ -12,7 +12,9 @@ export function Conversation({ chat, name, worktreePath, canPreview, jump }: {
   chat: ChatSnapshot; name: string; worktreePath: string; canPreview: boolean; jump: number;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const position = useRef(0);
   const [away, setAway] = useState(false);
   const [preview, setPreview] = useState<PreviewFileName | null>(null);
   const previous = useRef<Row[]>([]);
@@ -25,12 +27,13 @@ export function Conversation({ chat, name, worktreePath, canPreview, jump }: {
   };
   useLayoutEffect(() => { if (following.current) toEnd(); }, [chat.items]);
   useLayoutEffect(toEnd, [jump]);
-  // A request card, a longer draft or the terminal drawer can take space from below.
+  // A request card or a longer draft takes space from below, and a loaded picture adds some above.
   useEffect(() => {
     const element = scroller.current;
-    if (!element) return;
+    if (!element || !content.current) return;
     const observer = new ResizeObserver(() => { if (following.current) element.scrollTop = element.scrollHeight; });
     observer.observe(element);
+    observer.observe(content.current);
     return () => observer.disconnect();
   }, []);
   const last = rows.at(-1);
@@ -39,14 +42,18 @@ export function Conversation({ chat, name, worktreePath, canPreview, jump }: {
     <div className="chat-body">
       <div className="chat-scroll" ref={scroller} onScroll={(event) => {
         const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
-        following.current = scrollHeight - scrollTop - clientHeight < 40;
+        // Only moving up leaves the end: the page also gets longer, or its window shorter, without anyone scrolling.
+        following.current = scrollHeight - scrollTop - clientHeight < 40 || (following.current && scrollTop >= position.current);
+        position.current = scrollTop;
         setAway(!following.current);
       }}>
-        {chat.items.length === 0 ? <div className="chat-empty">Send {name} a message to begin.</div> : null}
-        {rows.map((row) => (row.isActivity
-          ? <Activity key={row.id} row={row} current={row === last ? currentStep(row, chat) : null} onPreview={canPreview ? setPreview : undefined} />
-          : <Message key={row.id} item={row.items[0]} />))}
-        {working ? <div className="chat-working" role="status"><span className="chat-dots" aria-hidden="true"><i /><i /><i /></span>{liveLabel(last, chat)}</div> : null}
+        <div ref={content}>
+          {chat.items.length === 0 ? <div className="chat-empty">Send {name} a message to begin.</div> : null}
+          {rows.map((row) => (row.isActivity
+            ? <Activity key={row.id} row={row} current={row === last ? currentStep(row, chat) : null} onPreview={canPreview ? setPreview : undefined} />
+            : <Message key={row.id} item={row.items[0]} />))}
+          {working ? <div className="chat-working" role="status"><span className="chat-dots" aria-hidden="true"><i /><i /><i /></span>{liveLabel(last, chat)}</div> : null}
+        </div>
       </div>
       {away ? <button type="button" className="chat-latest" onClick={toEnd}>↓ Latest</button> : null}
       {preview ? <DocumentDialog worktreeID={worktreePath} document={{ question: preview.displayPath, files: [preview.filename], newest: true }}

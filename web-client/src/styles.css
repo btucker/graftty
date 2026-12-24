@@ -241,7 +241,7 @@ html, body, #root, #app {
 :is(.desktop-shell, .compact-list, .compact-session, .dialog-backdrop) {
   font: var(--ui);
 }
-:is(.desktop-shell, .compact-list, .compact-session, .dialog-backdrop) :is(button, input, textarea) {
+:where(.desktop-shell, .compact-list, .compact-session, .dialog-backdrop) :is(button, input, textarea) {
   font: inherit;
   color: inherit;
 }
@@ -282,7 +282,7 @@ button:disabled { opacity: 0.45; cursor: default !important; }
 .spacer { flex: 1; }
 .form-problem { padding: 6px 10px; color: var(--danger); overflow-wrap: anywhere; }
 
-.desktop-shell :is(input, textarea), .compact-list input, .compact-session textarea, .dialog input {
+:where(.desktop-shell, .compact-session) :is(input, textarea), :where(.compact-list, .dialog) input {
   box-sizing: border-box;
   width: 100%;
   padding: 6px 9px;
