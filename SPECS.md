@@ -2836,6 +2836,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PR-8.32** When a cancelled GitHub Actions run for an open pull request's head commit shares its app, workflow, triggering push, and push or pull_request event with a newer run, the application shall exclude the cancelled run's checks from the fetched contexts. A queued replacement shall report pending unless a current check reports failure or GitHub reports failure for a truncated check list.
 
+**PR-8.33** When a remote-tracking branch advances past the head commit of its open PR/MR and that PR/MR has reported CI, the application shall immediately show the PR/MR's CI as running until the forge reports checks for the new head, reports another head commit, or two minutes pass. The application shall not emit Forge events or record Forge observations from this inferred status.
+
+**PR-8.34** When GitLab still reports an earlier commit's pipeline as an open merge request's head pipeline, the application shall report no checks for the merge request. The application shall keep the status of merged-results and merge-train pipelines, whose commit never matches the merge request's head.
+
 ## IOS — iOS App
 
 ### IOS-1.x — Target and platform
