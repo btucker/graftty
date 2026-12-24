@@ -1751,6 +1751,37 @@ struct HeadlessHostRuntimeTests {
         #expect(!output.contains("Instruction files matching no current worktree"), "\(output)")
     }
 
+    /// Without the link, every client falls back to a document made from the question itself.
+    @Test func stoppedQuestionsGainASavedDocument() async throws {
+        let (root, config, _) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Files in the host's own state directory are never published, so the worktree lives elsewhere.
+        let (project, _, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: project) }
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let session = try await runtime.openWorktree(project.path)
+        try Data("The plan".utf8).write(to: project.appendingPathComponent("plan.md"))
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        func ask(_ files: [String]?, message: String) async throws -> [RemoteOpenOffer] {
+            try handoff.progress(worktree: project.path, agentID: "agent", runtime: .codex, sessionID: "session",
+                                 userPrompt: "Next", startsTurn: true)
+            try runtime.consumeAttentionActivities(handoff: handoff)
+            var recap = AttentionRecap(title: "Plan", completed: "Ready", next: "Build", need: "Approve \(message)")
+            recap.files = files
+            try handoff.stage(recap, worktree: project.path, agentID: "agent")
+            _ = try handoff.stop(worktree: project.path, agentID: "agent", runtime: .codex, sessionID: "session",
+                paneSessionName: session, stopHookActive: true, finalMessage: .init(text: message, timestamp: Date().timeIntervalSinceReferenceDate))
+            try runtime.consumeAttentionActivities(handoff: handoff)
+            func link() -> UUID? { runtime.state.worktree(forPath: project.path)?.unseenAgentStop?.questionPreviewID }
+            for _ in 0..<500 where link() == nil { try await Task.sleep(for: .milliseconds(10)) }
+            let id = try #require(link())
+            #expect(try AppState.load(from: root).worktree(forPath: project.path)?.unseenAgentStop?.questionPreviewID == id)
+            return await runtime.previewStore.list(worktree: project.path, now: Date()).filter { $0.previewGroupID == id }
+        }
+        #expect(try await ask(["plan.md"], message: "First").map(\.filename) == ["plan.md"])
+        #expect(try await ask(nil, message: "The whole answer").map(\.filename) == ["Last message.md"])
+    }
+
     @Test("@spec REMOTE-22.45: When a headless host records a provider's stopped turn, the application shall label it with the provider's display name and drop a stop older than that session's recorded progress.")
     func stoppedTurnMatchesMac() async throws {
         let (root, config, state) = try fixture()

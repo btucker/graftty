@@ -12,6 +12,8 @@ struct WorktreePreviewCatalog {
     struct Record: Codable {
         let worktree: String
         let offers: [RemoteOpenOffer]
+        /// An agent's last message, kept as a question's document. Each pane has at most one.
+        var isMessage: Bool? = nil
     }
     let directory: URL?
     private var records: [Record] = []
@@ -75,7 +77,7 @@ struct WorktreePreviewCatalog {
     }
 
     mutating func publish(_ snapshots: [FilePreviewLoader.Snapshot], worktree: String,
-                          paneSessionName: String, now: Date) throws -> [RemoteOpenOffer] {
+                          paneSessionName: String, isMessage: Bool = false, now: Date) throws -> [RemoteOpenOffer] {
         let lock = try transaction(create: true)
         defer { withExtendedLifetime(lock) {} }
         try load(now: now, forWriting: true)
@@ -86,8 +88,12 @@ struct WorktreePreviewCatalog {
                 paneSessionName: paneSessionName, previewKind: "file",
                 previewGroupID: group, createdAt: now)
         }
-        let record = Record(worktree: worktree, offers: offers)
-        try replace(with: retained(records + [record], now: now), offers: offers, snapshots: snapshots)
+        let record = Record(worktree: worktree, offers: offers, isMessage: isMessage ? true : nil)
+        // Messages must not crowd real previews out of the library.
+        let others = isMessage ? records.filter {
+            $0.isMessage != true || $0.worktree != worktree || $0.offers.first?.paneSessionName != paneSessionName
+        } : records
+        try replace(with: retained(others + [record], now: now), offers: offers, snapshots: snapshots)
         if needsBlobCleanup { try cleanBlobs() }
         return offers
     }
@@ -197,6 +203,17 @@ struct WorktreePreviewCatalog {
         defer { withExtendedLifetime(lock) {} }
         try load(now: now)
         return records.filter { $0.worktree == worktree }.flatMap(\.offers)
+    }
+
+    /// One pane's previews created in `interval`, newest first, without stored messages.
+    mutating func previews(worktree: String, paneSessionName: String, created interval: ClosedRange<Date>) throws -> [[RemoteOpenOffer]] {
+        let lock = try transaction()
+        defer { withExtendedLifetime(lock) {} }
+        try load(now: Date())
+        return records.reversed().filter { record in
+            record.worktree == worktree && record.isMessage != true && record.offers.first?.paneSessionName == paneSessionName
+                && record.offers.first?.createdAt.map(interval.contains) == true
+        }.map(\.offers)
     }
 
     mutating func read(id: UUID, worktree: String, offset: Int, now: Date) throws -> Data? {

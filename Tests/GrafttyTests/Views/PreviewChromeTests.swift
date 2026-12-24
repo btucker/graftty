@@ -7,6 +7,13 @@ import SwiftUI
 
 @MainActor
 struct PreviewChromeTests {
+    /// `performClick` runs a nested event loop that stops the test runner's main loop,
+    /// which ends the process with status 0 before the other tests finish.
+    private func press(_ button: NSButton) throws {
+        guard button.isEnabled else { return }
+        _ = NSApp.sendAction(try #require(button.action), to: button.target, from: button)
+    }
+
     @Test("@spec PREVIEW-1.25: While a preview's theme, navigation data and control visibility are unchanged, the Mac shall retain its menus and layout and use the latest actions.")
     func unchangedChromeRetainsMenuItemsAndUsesNewActions() throws {
         _ = NSApplication.shared
@@ -33,6 +40,72 @@ struct PreviewChromeTests {
         #expect(selected == "/b/topic")
         tray.onPopOut = nil
         #expect(tray.popOut.isHidden && tray.needsLayout)
+    }
+
+    @Test("@spec PREVIEW-1.38: When the user clicks Go to worktree in a Mac preview window, the application shall bring Graftty forward on that preview's worktree, local or remote, and leave the preview open.")
+    func goesToTheWorktree() throws {
+        _ = NSApplication.shared
+        let file = try FilePreviewFile(.init(filename: "plan.txt", bytes: Data()))
+        var went = 0, shownInTerminal = 0
+        var nav = FilePreviewNavigation(worktreePath: "/a", worktreePaths: ["/a", "/b"], canShowInTerminal: true,
+                                        canGoToWorktree: true, onShowInTerminal: { shownInTerminal += 1 }, onGoToWorktree: { went += 1 })
+        let tray = NativeFilePreviewTray(preview: .init(files: [file]), onDismiss: {}, onInteraction: { _ in },
+                                         isWindowed: true, navigation: nav)
+        defer { tray.tearDown() }
+        for width in [480.0, 900] {
+            tray.frame = NSRect(x: 0, y: 0, width: width, height: 400)
+            for paths in [["/a", "/b"], ["/a"]] {
+                nav.worktreePaths = paths
+                tray.configure(theme: .fallback, navigation: nav)
+                tray.needsLayout = true
+                tray.layoutSubtreeIfNeeded()
+                let worktree: NSView = paths.count > 1 ? tray.worktreePicker : tray.worktreeLabel
+                #expect(!tray.goToWorktree.isHidden && !worktree.isHidden)
+                #expect(tray.goToWorktree.frame.minX >= 80, "Clear of the window's close button")
+                #expect(tray.goToWorktree.frame.maxX <= worktree.frame.minX)
+            }
+        }
+        #expect(tray.goToWorktree.accessibilityLabel() == "Go to worktree")
+        try press(tray.goToWorktree)
+        #expect(went == 1 && shownInTerminal == 0)
+        try press(tray.showInTerminal)
+        #expect(went == 1 && shownInTerminal == 1)
+        nav.canGoToWorktree = false
+        tray.configure(theme: .fallback, navigation: nav)
+        #expect(!tray.goToWorktree.isEnabled)
+
+        let inline = NativeFilePreviewTray(preview: .init(files: [file]), onDismiss: {}, onInteraction: { _ in }, navigation: nav)
+        defer { inline.tearDown() }
+        #expect(inline.goToWorktree.isHidden)
+    }
+
+    @Test func goToWorktreeKeepsThePreviewOpen() async throws {
+        _ = NSApplication.shared
+        let history = FilePreviewHistory()
+        let windows = FilePreviewWindows(history: history, inline: ImagePreviewStore(), windowAnimationBehavior: .none)
+        defer { windows.closeAll() }
+        let file = try FilePreviewFile(.init(filename: "plan.txt", bytes: Data()))
+        windows.show(history.record(files: [file], pane: PaneSlotID(), worktreePath: "/a"), activate: false)
+        let content = try #require(windows.window(for: "/a")?.contentView)
+        content.layoutSubtreeIfNeeded()
+        let tray = try #require(descendants(content).compactMap { $0 as? NativeFilePreviewTray }.first)
+        #expect(!tray.goToWorktree.isEnabled, "The worktree is gone")
+        windows.updateReachableWorktrees(["/a"])
+        for _ in 0..<50 where !tray.goToWorktree.isEnabled { try await Task.sleep(for: .milliseconds(20)) }
+        try press(tray.goToWorktree)
+        let target = try #require(windows.worktreeTarget)
+        #expect(target.previewPath == "/a")
+        #expect(windows.window(for: "/a") != nil)
+        try press(tray.goToWorktree)
+        #expect(windows.worktreeTarget != target, "A second click goes there again")
+    }
+
+    @Test func remotePreviewKeysNameTheirHost() throws {
+        let mac = RemoteMacIdentity(id: RemoteDeviceID(value: "studio"), fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 1, count: 32)))
+        let other = RemoteMacIdentity(id: RemoteDeviceID(value: "laptop"), fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 2, count: 32)))
+        #expect(mac.previewedPath(mac.previewKey("/a:b")) == "/a:b")
+        #expect(other.previewedPath(mac.previewKey("/a")) == nil)
+        #expect(mac.previewedPath("/a") == nil)
     }
 
     @Test("@spec PREVIEW-1.12: While a Mac preview window is open, the application shall use one path bar for worktree, files and history, and disallow automatic system tabs.")

@@ -16,6 +16,14 @@ struct AgentPluginInstallerTests {
         }
     }
 
+    @Test("Both skills that cover review tell agents to preview documents", arguments: ["graftty", "graftty-preview"])
+    func skillsPreviewDocumentsForReview(name: String) throws {
+        for skill in try preparedSkillTexts(named: name) {
+            #expect(skill.contains("When you create a document for the user to review, always run `graftty preview` on it"))
+            #expect(skill.contains("`attention.files`"))
+        }
+    }
+
     @Test("@spec REMOTE-21.34: When a non-root runner prepares its bundled agent plugins, the application shall create user-owned, writable snapshots without requiring ownership of the installed resources.")
     func preparesPrivateWritablePluginCopies() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

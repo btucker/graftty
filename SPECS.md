@@ -6022,6 +6022,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-1.35** When a Markdown file is selected, the application shall offer to open its themed HTML rendering in the default browser without exposing the source file.
 
+**PREVIEW-1.36** While a worktree question is waiting, its Mac preview window shall show the question, choices, reply field and Send beside the document, or below it when the window is narrower than 640 points, and keep them in place while the user changes files.
+
+**PREVIEW-1.37** If a file named by a question cannot be previewed, then the Mac preview window shall name that file and keep the question answerable.
+
+**PREVIEW-1.38** When the user clicks Go to worktree in a Mac preview window, the application shall bring Graftty forward on that preview's worktree, local or remote, and leave the preview open.
+
 ### PREVIEW-2.x
 
 **PREVIEW-2.1** When file preview offers arrive on mobile, the application shall select the latest preview for its owning pane and device, recognize legacy image intent, and exclude both from Browser resources.
@@ -6060,7 +6066,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-2.18** When a mobile preview displays HTML, the application shall run inline JavaScript in a sandbox with an opaque origin.
 
-**PREVIEW-2.19** When a mobile agent question names a preview file or asks to review a preview, the application shall open the matching collection from the asking pane first and keep other questions directly accessible.
+**PREVIEW-2.19** When a mobile agent question has a linked document, names a preview file, or asks to review a preview, the application shall open the matching collection first and keep other questions directly accessible.
 
 **PREVIEW-2.20** While reviewing a preview for a mobile decision, the application shall keep the question at the bottom, compact it as the document scrolls, and let the user switch between the answer and the same document without losing their place.
 
@@ -6071,6 +6077,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### PREVIEW-3.x
 
 **PREVIEW-3.1** When an agent session starts, the application shall instruct agents to explain visually useful material with self-contained HTML and deliver it through graftty preview.
+
+**PREVIEW-3.2** When an agent session starts, the application shall instruct agents to run graftty preview on every document they create for the user to review and to name it in the files of any question about it.
 
 ### PREVIEW-4.x
 
@@ -7488,7 +7496,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-121.x
 
-**CONTEXT-121** When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision or its linked mobile preview by default unless closed for that question in this window, allow reopening from the sidebar question or terminal banner, and leave new arrivals in the banner during the same visit.
+**CONTEXT-121** When a worktree opens with a pending agent question, the application shall show the question with its document, in the preview window on Mac without taking keyboard focus and in the decision view on mobile, unless closed for that question in this window, allow reopening from the sidebar question or terminal banner, and leave new arrivals in the banner during the same visit.
 
 ### CONTEXT-122.x
 
@@ -7517,6 +7525,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-128.x
 
 **CONTEXT-128** When a decoded context update fails validation, the CLI and MCP shall identify the offending field or combination and explain how to correct it.
+
+### CONTEXT-129.x
+
+**CONTEXT-129** When an agent stops with a question that names files, the host shall publish the readable files as a worktree preview, reuse an identical preview from the same turn, and link that preview to the question.
+
+### CONTEXT-130.x
+
+**CONTEXT-130** When an agent stops with a question and no named file is readable, the host shall link the preview opened during that turn, or else publish the agent's last message from that turn as the question's document, keeping its earlier reply when the last one is a shorter response to a context update request.
+
+### CONTEXT-131.x
+
+**CONTEXT-131** When a question is answered, superseded or dismissed while its Mac preview window is open, the application shall remove the answer panel and keep the document open, whichever worktree is selected.
 
 ## MEM — MEM
 

@@ -45,6 +45,20 @@ extension GrafttyApp {
     }
 
     @MainActor
+    @discardableResult
+    static func publishQuestionPreview(_ request: QuestionPreview.Request, for occurrence: SidebarAttentionOccurrence,
+                                       appState: Binding<AppState>, store: RemoteOpenStore = .shared,
+                                       reload: FilePreviewLiveReload? = nil) -> Task<Void, Never> {
+        Task {
+            await QuestionPreview.publish(request, store: store, reload: reload ?? .shared) { id in
+                _ = persistingChanges(to: appState) {
+                    appState.wrappedValue.updateWorktree(atPath: request.worktree) { $0.setQuestionPreview(id, for: occurrence) }
+                }
+            }
+        }
+    }
+
+    @MainActor
     static func clearAgentAttention(
         callerPath: String,
         callerAgentID: String?,

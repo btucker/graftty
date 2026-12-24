@@ -12,6 +12,8 @@ description: >-
 
 When a visual would explain something better, create self-contained HTML and preview it. Use this for diagrams, comparisons, flows, timelines, layouts, and other explanations that benefit from a visual. Keep short factual answers in chat when a visual adds nothing.
 
+When you create a document for the user to review, always run `graftty preview` on it, including designs, plans and reports written in Markdown. If you are asking about it, also name it in `attention.files`; the user reads it beside the question.
+
 Before responding with a finished artifact for review, run `graftty preview` on its saved file. Do this without waiting for a separate viewing request. A tool image, `view_image`, Markdown embed, or file link alone does not open Graftty's native preview. Ordinary source edits and intermediate files used only for internal inspection do not need a preview.
 
 ```sh

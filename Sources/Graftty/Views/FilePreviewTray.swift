@@ -13,9 +13,12 @@ struct FilePreviewTray: NSViewRepresentable {
     var onPopOut: (() -> Void)? = nil
     var theme: GhosttyTheme = .fallback
     var navigation: FilePreviewNavigation? = nil
+    var documentInsets = NativeFilePreviewTray.DocumentInsets()
     func makeNSView(context: Context) -> NativeFilePreviewTray {
-        NativeFilePreviewTray(preview: preview, onDismiss: onDismiss, onInteraction: onInteraction,
-                              isWindowed: isWindowed, onPopOut: onPopOut, theme: theme, navigation: navigation)
+        let view = NativeFilePreviewTray(preview: preview, onDismiss: onDismiss, onInteraction: onInteraction,
+                                         isWindowed: isWindowed, onPopOut: onPopOut, theme: theme, navigation: navigation)
+        view.documentInsets = documentInsets
+        return view
     }
     static func dismantleNSView(_ view: NativeFilePreviewTray, coordinator: ()) {
         view.tearDown()
@@ -24,6 +27,7 @@ struct FilePreviewTray: NSViewRepresentable {
         view.onDismiss = onDismiss
         view.onInteraction = onInteraction
         view.onPopOut = onPopOut
+        view.documentInsets = documentInsets
         view.configure(theme: theme, navigation: navigation, preview: preview)
     }
 }
@@ -31,6 +35,15 @@ struct FilePreviewTray: NSViewRepresentable {
 /// The tray owns collection navigation and placement for both document views.
 @MainActor
 final class NativeFilePreviewTray: NSView {
+    static let windowHeaderHeight: CGFloat = 40
+    /// Room beside or below the document for a question. The header keeps the full width.
+    struct DocumentInsets: Equatable {
+        var trailing: CGFloat = 0
+        var bottom: CGFloat = 0
+    }
+    var documentInsets = DocumentInsets() {
+        didSet { if documentInsets != oldValue { needsLayout = true } }
+    }
     let quickLook: QLPreviewView
     private var textPreview: SelectableFilePreview?
     let picker = NSPopUpButton()
@@ -40,6 +53,7 @@ final class NativeFilePreviewTray: NSView {
     let separatorLabel = PreviewDragLabel(labelWithString: "/")
     let countLabel = PreviewDragLabel(labelWithString: "")
     let showInTerminal = FilePreviewButton(title: "Show in Terminal", target: nil, action: nil)
+    let goToWorktree = FilePreviewButton(title: "", target: nil, action: nil)
     private var navigation: FilePreviewNavigation?
     private var theme: GhosttyTheme
     private var appearanceObservation: NSKeyValueObservation?
@@ -80,6 +94,7 @@ final class NativeFilePreviewTray: NSView {
          isWindowed: Bool = false, onPopOut: (() -> Void)? = nil,
          theme: GhosttyTheme = .fallback, navigation: FilePreviewNavigation? = nil) {
         self.preview = preview
+        selectedIndex = Self.initialIndex(of: preview)
         self.theme = theme
         self.navigation = navigation
         self.openFile = openFile
@@ -136,7 +151,8 @@ final class NativeFilePreviewTray: NSView {
             (previous, "chevron.left", "Previous file", #selector(previousFile)),
             (next, "chevron.right", "Next file", #selector(nextFile)),
             (close, "xmark", "Close preview", #selector(closePreview)),
-            (popOut, "arrow.up.right.square", "Open preview in window", #selector(popOutPreview))
+            (popOut, "arrow.up.right.square", "Open preview in window", #selector(popOutPreview)),
+            (goToWorktree, "arrow.turn.up.left", "Go to worktree", #selector(goToPreviewWorktree))
         ] {
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
             button.setAccessibilityLabel(label)
@@ -159,7 +175,7 @@ final class NativeFilePreviewTray: NSView {
         errorLabel.backgroundColor = .windowBackgroundColor
         errorLabel.isHidden = true
         for view in [quickLook, header, bottom, grip, errorLabel] { addSubview(view) }
-        for view in [previous, next, picker, open, browser, close, popOut, worktreePicker, filenameLabel, worktreeLabel, separatorLabel, countLabel, showInTerminal] { header.addSubview(view) }
+        for view in [previous, next, picker, open, browser, close, popOut, goToWorktree, worktreePicker, filenameLabel, worktreeLabel, separatorLabel, countLabel, showInTerminal] { header.addSubview(view) }
         popOut.isHidden = onPopOut == nil || isWindowed
         close.isHidden = isWindowed
         bottom.isHidden = isWindowed
@@ -194,6 +210,10 @@ final class NativeFilePreviewTray: NSView {
         configure(theme: theme, navigation: navigation, preview: preview)
     }
 
+    private static func initialIndex(of preview: ImagePreviewStore.Preview) -> Int {
+        preview.files.indices.contains(preview.initialIndex) ? preview.initialIndex : 0
+    }
+
     private func replacePreview(_ preview: ImagePreviewStore.Preview) -> Bool {
         let isRevision = preview.id == self.preview.id
         guard !isRevision || !preview.files.elementsEqual(self.preview.files, by: { $0 === $1 }) else { return false }
@@ -201,7 +221,7 @@ final class NativeFilePreviewTray: NSView {
         withExtendedLifetime(self.preview) {
             self.preview = preview
             if !isRevision || !preview.files.indices.contains(selectedIndex) {
-                selectedIndex = 0
+                selectedIndex = Self.initialIndex(of: preview)
                 showOpenError(nil)
             }
             loadSelection()
@@ -214,6 +234,9 @@ final class NativeFilePreviewTray: NSView {
         let needsMenus = !Self.sameMenuInputs(self.navigation, navigation)
         if self.navigation?.canShowInTerminal != navigation?.canShowInTerminal {
             showInTerminal.isEnabled = navigation?.canShowInTerminal == true
+        }
+        if self.navigation?.canGoToWorktree != navigation?.canGoToWorktree {
+            goToWorktree.isEnabled = navigation?.canGoToWorktree == true
         }
         self.navigation = navigation // Callbacks may have changed even when all items match.
         let themeChanged = self.theme != theme
@@ -254,7 +277,7 @@ final class NativeFilePreviewTray: NSView {
         for label in [filenameLabel, worktreeLabel, separatorLabel, countLabel] {
             label.textColor = label === filenameLabel ? foreground : secondary
         }
-        for button in [previous, next, open, browser, close, popOut, showInTerminal] {
+        for button in [previous, next, open, browser, close, popOut, showInTerminal, goToWorktree] {
             button.contentTintColor = foreground
             button.font = .systemFont(ofSize: 12)
         }
@@ -363,6 +386,8 @@ final class NativeFilePreviewTray: NSView {
         preferredPickerWidth = ceil(widestTitle + chromeWidth)
         showInTerminal.isHidden = !isWindowed || navigation == nil
         showInTerminal.isEnabled = navigation?.canShowInTerminal == true
+        goToWorktree.isHidden = showInTerminal.isHidden
+        goToWorktree.isEnabled = navigation?.canGoToWorktree == true
         needsLayout = true
     }
 
@@ -394,6 +419,7 @@ final class NativeFilePreviewTray: NSView {
         }
         navigation?.onSelectWorktree(path)
     }
+    @objc private func goToPreviewWorktree() { navigation?.onGoToWorktree() }
     @objc private func returnToTerminal() { navigation?.onShowInTerminal() }
     @objc private func openSelectedFile() { Task { await openInDefaultApp() } }
     @objc private func openRenderedMarkdown() { Task { await openInDefaultApp(renderMarkdown: true) } }
@@ -455,7 +481,7 @@ final class NativeFilePreviewTray: NSView {
         let width = bounds.width
         let narrow = width < 300
         let twoRows = narrow && preview.files.count > 1
-        let headerHeight = min(twoRows ? 64.0 : (isWindowed ? 40.0 : 36.0), bounds.height)
+        let headerHeight = min(twoRows ? 64.0 : (isWindowed ? Self.windowHeaderHeight : 36.0), bounds.height)
         header.frame = NSRect(x: 0, y: bounds.height - headerHeight, width: width, height: headerHeight)
         let y = max(0, headerHeight - 30)
         var right = width - 6
@@ -478,6 +504,10 @@ final class NativeFilePreviewTray: NSView {
         worktreePicker.isHidden = !showWorktree || (navigation?.worktreePaths.count ?? 0) < 2
         worktreeLabel.isHidden = !showWorktree || !worktreePicker.isHidden
         separatorLabel.isHidden = !showWorktree
+        if !goToWorktree.isHidden {
+            goToWorktree.frame = NSRect(x: left, y: y, width: 24, height: 24)
+            left += 28
+        }
         if showWorktree {
             let control: NSView = worktreePicker.isHidden ? worktreeLabel : worktreePicker
             let desired = worktreePicker.isHidden ? worktreeLabel.intrinsicContentSize.width : worktreePicker.intrinsicContentSize.width
@@ -503,10 +533,11 @@ final class NativeFilePreviewTray: NSView {
             label.frame.origin.y += 3
             label.frame.size.height = 18
         }
-        let bottomInset = isWindowed ? 0.0 : 10.0
-        quickLook.frame = NSRect(x: 0, y: bottomInset, width: width, height: max(0, bounds.height - headerHeight - bottomInset))
+        let bottomInset = (isWindowed ? 0.0 : 10.0) + documentInsets.bottom
+        let documentWidth = max(0, width - documentInsets.trailing)
+        quickLook.frame = NSRect(x: 0, y: bottomInset, width: documentWidth, height: max(0, bounds.height - headerHeight - bottomInset))
         textPreview?.frame = quickLook.frame
-        errorLabel.frame = NSRect(x: 8, y: 12, width: max(0, width - 40), height: 36)
+        errorLabel.frame = NSRect(x: 8, y: documentInsets.bottom + 12, width: max(0, documentWidth - 40), height: 36)
         bottom.frame = NSRect(x: 0, y: 0, width: max(0, width - 24), height: 10)
         grip.frame = NSRect(x: max(0, width - 24), y: 0, width: 24, height: 24)
     }
