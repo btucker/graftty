@@ -8,7 +8,7 @@ import GrafttyTestSupport
 /// sender knows whether its message still makes sense to someone else, so
 /// Graftty reports who is there and never picks a new recipient.
 @Suite("""
-    @spec AGENT-6.345: If a sender on this Mac or a paired Mac addresses an exact agent that is not registered or not reachable, then the application shall reject the message without enqueuing it, even when a single other agent works in that worktree, and return an error that says the message was not sent, lists the other reachable top-level agents in that worktree without the sender, and leaves the choice of a new recipient to the sender.
+    @spec AGENT-6.345: If a sender on this Mac or a paired Mac addresses an exact agent that is not registered or not reachable, then the application shall reject the message without enqueuing it, even when a single other agent works in that worktree, and return an error that says the message was not sent, lists the other reachable top-level agents in that worktree without the sender, and leaves the choice of a new recipient to the sender. If a reachable Codex agent has replaced the addressed launch ID, then the error shall give that agent's current address instead.
 """)
 struct TeamGoneAgentErrorTests {
     private let alice = "/repo/.worktrees/alice"
@@ -84,6 +84,29 @@ struct TeamGoneAgentErrorTests {
         for hidden in ["unreachable", "subagent", "elsewhere"] {
             #expect(!text.contains(id(hidden)))
         }
+    }
+
+    /// The session is still there, so it must not read as gone or as a newcomer.
+    @Test func replacedLaunchAddressNamesTheSameSession() throws {
+        let launched = TeamPresenceRecord(
+            teamID: "/repo", worktree: alice, runtime: .codex, paneSessionName: "graftty-implementer",
+            pid: 101, registeredAt: Date(timeIntervalSince1970: 10), runtimeSessionID: "implementer",
+            agentID: id("implementer", .codex), launchAgentID: "codex-aaaaaaaaaaaa"
+        )
+        let text = try rejection(
+            of: "codex-aaaaaaaaaaaa", records: [launched, record("reviewer")], reachable: ["implementer", "reviewer"]
+        )
+        #expect(text.hasPrefix("team agent not found: codex-aaaaaaaaaaaa"))
+        #expect(text.contains("The message was not sent."))
+        #expect(text.contains("\(alice)#\(id("implementer", .codex))"))
+        #expect(!text.contains("may have ended"))
+        #expect(!text.contains("may not know"))
+
+        let unreachable = try rejection(
+            of: "codex-aaaaaaaaaaaa", records: [launched, record("reviewer")], reachable: ["reviewer"]
+        )
+        #expect(!unreachable.contains(id("implementer", .codex)))
+        #expect(unreachable.contains("\(alice)#\(id("reviewer"))"))
     }
 
     @Test func registeredAgentMayComeBack() throws {

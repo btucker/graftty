@@ -6,10 +6,10 @@ import Crypto
 import Foundation
 
 /// @spec AGENT-6.2
-/// Canonical Graftty identity for one top-level provider session. Native
-/// discovery derives the suffix from the provider's opaque session identity;
-/// transports that must register before that identity exists may supply an
-/// equivalent launch-scoped nonce. Mutable provider display names never route.
+/// Canonical Graftty identity for one top-level provider session. The suffix
+/// derives from the provider's opaque session identity. A transport that must
+/// register before that identity exists supplies a launch-scoped nonce, which
+/// the derived identity replaces. Mutable provider display names never route.
 public struct TeamAgentIdentity: RawRepresentable, Hashable, Codable, Sendable {
     public let runtime: TeamHookRuntime
     public let suffix: String
@@ -70,6 +70,8 @@ public struct TeamAgentDescriptor: Equatable, Sendable {
     public let transport: TeamAgentTransport?
     let pid: Int32
     let processStartTimeMicroseconds: Int64?
+    /// The address this agent had before its first turn.
+    var launchAgentID: String?
 
     public func address(worktreeAddress: String) -> String {
         "\(worktreeAddress)#\(id.rawValue)"
@@ -116,7 +118,8 @@ public struct TeamAgentDirectory: Sendable {
                 isReachable: isReachable(record),
                 transport: record.transport,
                 pid: record.pid,
-                processStartTimeMicroseconds: record.processStartTimeMicroseconds
+                processStartTimeMicroseconds: record.processStartTimeMicroseconds,
+                launchAgentID: record.launchAgentID
             )
         }.sorted(by: Self.isOrderedBefore)
     }
@@ -130,6 +133,32 @@ public struct TeamAgentDirectory: Sendable {
                 runtime: record.runtime,
                 nativeSessionID: identitySource(for: record)
             )
+    }
+
+    /// Whether `record`'s process started as the launch that `agentID` names.
+    /// The first turn replaces a Codex launch ID, and new messages to it are
+    /// refused from then on, but a row may already be addressed to it.
+    static func isLaunch(_ agentID: String, of record: TeamPresenceRecord) -> Bool {
+        record.launchAgentID == agentID && record.isSubagent != true
+    }
+
+    /// Readdresses rows sent to a launch to the agent it became.
+    static func followingLaunches(
+        _ messages: [TeamInboxMessage],
+        records: [TeamPresenceRecord]
+    ) -> [TeamInboxMessage] {
+        messages.map { message in
+            guard let target = message.to.agentID,
+                  let record = records.first(where: { isLaunch(target, of: $0) }) else { return message }
+            var readdressed = message
+            readdressed.to = TeamInboxEndpoint(
+                member: message.to.member,
+                worktree: message.to.worktree,
+                runtime: message.to.runtime,
+                agentID: identity(for: record).rawValue
+            )
+            return readdressed
+        }
     }
 
     static func identitySource(for record: TeamPresenceRecord) -> String {
@@ -205,6 +234,14 @@ public struct TeamAgentDirectory: Sendable {
         do {
             return try resolve(worktreePath: worktreePath, explicitAgentID: agentID)
         } catch TeamAgentDirectoryError.explicitAgentNotFound(let id) {
+            if let renamed = agents.first(where: {
+                $0.worktreePath == worktreePath && $0.launchAgentID == id && $0.isReachable
+                    && $0.id.rawValue != senderAgentID
+            }) {
+                throw TeamInboxRequestError.agentAddressChanged(
+                    id, to: renamed.address(worktreeAddress: displayedWorktree)
+                )
+            }
             throw TeamInboxRequestError.agentNotFound(id, others: others(), localSender: localSender())
         } catch TeamAgentDirectoryError.explicitAgentUnavailable(let id) {
             throw TeamInboxRequestError.agentUnavailable(id, others: others(), localSender: localSender())
@@ -252,15 +289,19 @@ public enum TeamAgentSessionIdentityResolver {
 }
 
 public enum TeamAgentReachability {
-    public static func isReachable(_ record: TeamPresenceRecord) -> Bool {
+    /// Whether the registered process still runs, even if it cannot take
+    /// messages right now.
+    static func isRunning(_ record: TeamPresenceRecord) -> Bool {
         guard record.pid > 0,
               TeamPresenceMonitor.kernelIsAlive(record.pid) else {
             return false
         }
-        if let expectedStart = record.processStartTimeMicroseconds,
-           ProcessIdentityReader.startTimeMicroseconds(ofPID: record.pid) != expectedStart {
-            return false
-        }
+        guard let expectedStart = record.processStartTimeMicroseconds else { return true }
+        return ProcessIdentityReader.startTimeMicroseconds(ofPID: record.pid) == expectedStart
+    }
+
+    public static func isReachable(_ record: TeamPresenceRecord) -> Bool {
+        guard isRunning(record) else { return false }
         guard let transport = record.transport else { return true }
         let socketPath: String
         switch transport {
@@ -336,20 +377,22 @@ public enum TeamCallerAgentIdentityResolver {
         records: [TeamPresenceRecord],
         isReachable: (TeamPresenceRecord) -> Bool
     ) -> String? {
-        let identities = Set(records.compactMap { record -> TeamAgentIdentity? in
-            guard record.worktree == worktree,
-                  record.paneSessionName == paneSessionName,
-                  record.isSubagent != true,
-                  isReachable(record) else {
-                return nil
-            }
-            return TeamAgentDirectory.identity(for: record)
-        })
+        let owned = records.filter { record in
+            record.worktree == worktree
+                && record.paneSessionName == paneSessionName
+                && record.isSubagent != true
+                && isReachable(record)
+        }
+        let identities = Set(owned.map(TeamAgentDirectory.identity(for:)))
         // Pane environments can inherit another agent's ID. Treat it as a
         // hint only after checking ownership in this worktree and pane.
         if let explicit = explicitAgentID.flatMap(TeamAgentIdentity.init(rawValue:)),
            identities.contains(explicit) {
             return explicit.rawValue
+        }
+        if let explicitAgentID,
+           let launched = owned.first(where: { $0.launchAgentID == explicitAgentID }) {
+            return TeamAgentDirectory.identity(for: launched).rawValue
         }
         guard identities.count == 1 else { return nil }
         return identities.first?.rawValue

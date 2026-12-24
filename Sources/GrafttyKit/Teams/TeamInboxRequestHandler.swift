@@ -11,6 +11,8 @@ public enum TeamInboxRequestError: Error, Equatable, CustomStringConvertible {
     /// where a message queued for that provider would come back to the sender.
     case agentNotFound(String, others: [String] = [], localSender: TeamHookRuntime? = nil)
     case agentUnavailable(String, others: [String] = [], localSender: TeamHookRuntime? = nil)
+    /// A launch ID that the same agent has since replaced (AGENT-6.348).
+    case agentAddressChanged(String, to: String)
     case paginationRequired
     case paginationCursorNotFound(String)
 
@@ -30,6 +32,9 @@ public enum TeamInboxRequestError: Error, Equatable, CustomStringConvertible {
                 : "That session may have ended. "
             return "team agent not found: \(id). The message was not sent. " + cause
                 + Self.choices(insteadOf: id, others: others, localSender: localSender)
+        case .agentAddressChanged(let id, let address):
+            return "team agent not found: \(id). The message was not sent. "
+                + "That session is still running and now has the address \(address). Send the message there."
         case .agentUnavailable(let id, let others, let localSender):
             return "team agent is no longer reachable: \(id). The message was not sent. "
                 + "That session is still registered and may come back. "
@@ -41,7 +46,7 @@ public enum TeamInboxRequestError: Error, Equatable, CustomStringConvertible {
         }
     }
 
-    private static func choices(
+    static func choices(
         insteadOf id: String,
         others: [String],
         localSender: TeamHookRuntime?
@@ -840,10 +845,8 @@ public final class TeamInboxRequestHandler {
         runtime: TeamHookRuntime,
         agentID: String
     ) -> [TeamInboxMessage] {
-        let directory = TeamAgentDirectory(
-            records: agentRecords().filter { $0.teamID == teamID },
-            isReachable: agentReachability
-        )
+        let records = agentRecords().filter { $0.teamID == teamID }
+        let directory = TeamAgentDirectory(records: records, isReachable: agentReachability)
         let defaultAgent = try? directory.resolve(
             worktreePath: worktree,
             explicitAgentID: nil
@@ -851,7 +854,7 @@ public final class TeamInboxRequestHandler {
         let acceptsUntargeted = defaultAgent == nil
             || (defaultAgent?.runtime == runtime && defaultAgent?.id.rawValue == agentID)
         return TeamInbox.runtimeDeliverableMessages(
-            messages,
+            TeamAgentDirectory.followingLaunches(messages, records: records),
             runtime: runtime.rawValue,
             agentID: agentID,
             acceptsUntargeted: acceptsUntargeted
