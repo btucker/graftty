@@ -150,14 +150,14 @@ describe('Workspace', () => {
   };
   const terminals = () => screen.queryAllByTestId('terminal').map((element) => element.textContent);
 
-  // @spec WEB-10.10: While a worktree has agents, the web client shall show one agent on the stage, list the others beside it, keep shells in a terminal drawer, and remember per agent whether it is shown as Chat or as its terminal.
+  // @spec WEB-10.10: While a worktree has agents, the web client shall first show one agent on the stage, list the others beside it, keep shells in a terminal drawer, and remember per agent whether it is shown as Chat or as its terminal.
   it('stages one agent, opens shells in the drawer and remembers Chat', () => {
     const { onFocus, focus } = show();
     expect(terminals()).toEqual(['terminal s-one']);
     fireEvent.click(screen.getByRole('button', { name: 'Terminal', pressed: false }));
     expect(onFocus).toHaveBeenLastCalledWith('zsh');
     expect(terminals()).toEqual(['terminal s-one', 'terminal zsh']);
-    fireEvent.click(within(screen.getByRole('complementary', { name: 'Agents' })).getByRole('button', { name: /two/ }));
+    fireEvent.click(within(screen.getByRole('complementary', { name: 'Agents' })).getByRole('button', { name: /^two/ }));
     focus('s-two');
     fireEvent.click(screen.getByRole('button', { name: 'Chat' }));
     expect(screen.getByText('chat two')).toBeTruthy();

@@ -2,7 +2,7 @@ import { Link, useParams } from '@tanstack/react-router';
 import { ChatPanel } from '../chat/ChatPanel';
 import { TerminalPane } from '../components/TerminalPane';
 import { useWorktreePanes } from '../hooks/useWorktreePanes';
-import { ViewSwitch } from '../worktree/Workspace';
+import { ViewSwitch } from '../worktree/PaneViews';
 import { agentName, workspaceOf } from '../worktree/status';
 import { useWorkspaceState } from '../worktree/useWorkspaceState';
 import type { AgentSession, WorktreePanes } from '../paneTypes';

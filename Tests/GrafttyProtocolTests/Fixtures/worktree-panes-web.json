@@ -8,7 +8,7 @@
   "agents": [{
     "id": "claude-1", "name": "Builder", "provider": "claude", "status": "running", "sessionName": "s-agent",
     "completionID": "c1", "result": "Done", "chatAvailable": true, "role": "Builds the page",
-    "suggestedName": "builder", "nowSummary": "Writing tests", "isPrimary": true
+    "suggestedName": "builder", "nowSummary": "Writing tests", "isPrimary": true, "launched": true
   }],
   "sidebar": {
     "id": "connected:/repo:11111111-2222-3333-4444-555555555555", "projectID": "connected:/repo", "folders": [],

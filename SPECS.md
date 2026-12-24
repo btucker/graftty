@@ -2532,7 +2532,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-9.6** When listing worktrees, the application shall group panes under their worktree rather than listing each pane separately.
 
-**WEB-9.7** While at desktop width, the application shall render the selected worktree panes as fully interactive terminals with click-to-focus keyboard routing, showing one agent on the stage with shells in a terminal drawer when the worktree has agents, and the host split layout otherwise.
+**WEB-9.7** While at desktop width, the application shall render the selected worktree panes as fully interactive terminals with click-to-focus keyboard routing, showing its agents on the stage with shells in a terminal drawer when the worktree has agents, and the host split layout otherwise.
 
 **WEB-9.8** While at compact width, the application shall navigate worktree list to overview to fullscreen as a push flow.
 
@@ -2564,9 +2564,31 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-10.9** While listing a repository's worktrees, the web client shall group them as Pinned, Working, Recent, Blocked and Archive with the Mac sidebar's rules, omit empty groups, and collapse Blocked and Archive until opened or searched.
 
-**WEB-10.10** While a worktree has agents, the web client shall show one agent on the stage, list the others beside it, keep shells in a terminal drawer, and remember per agent whether it is shown as Chat or as its terminal.
+**WEB-10.10** While a worktree has agents, the web client shall first show one agent on the stage, list the others beside it, keep shells in a terminal drawer, and remember per agent whether it is shown as Chat or as its terminal.
 
 **WEB-10.11** When a person closes a pane in the web client while something runs in it, the application shall ask before stopping it.
+
+### WEB-13.x — Arranging agents in the web client
+
+**WEB-13.1** While arranging a worktree's agents and shells, the web client shall follow the same stage, tab, gallery and drawer rules as the Mac workspace, keeping every session in exactly one position.
+
+**WEB-13.2** When a person drops an agent or a shell on a stage pane, or chooses the same place from its menu, the web client shall show it beside that pane on the dropped side, or in that pane when dropped on its centre, with each stage pane as its own live terminal or chat.
+
+**WEB-13.3** While a stage pane holds several agents, the web client shall show them as tabs of that pane, and shall let a person select, reorder and move tabs between panes.
+
+**WEB-13.4** When a person drags a stage divider or presses an arrow key on it, the web client shall resize the panes on its two sides once the drag ends, leaving each at least a tenth of the split.
+
+**WEB-13.5** When a person drags the terminal drawer's edge or presses an arrow key on it, the web client shall resize the drawer from its shown height, between 120 pixels and 70 percent of the workspace.
+
+**WEB-13.6** The web client shall offer a button that shows or hides the agent gallery, shall show it by default from the second agent, and shall let a person reorder its tiles without changing the stage.
+
+**WEB-13.7** The web client shall remember each worktree's arrangement in that browser, drop sessions that have closed from it, and keep it while the worktree is not running.
+
+**WEB-13.8** The web client shall offer a menu command or a key for every arrangement that dragging can make.
+
+**WEB-13.9** When a person removes a pane from a split stage in the web client, the application shall keep its agents running behind a neighbouring pane and return its shell to the terminal drawer.
+
+**WEB-13.10** While the browser is at phone width, the web client shall show one agent at a time and shall leave the arrangement saved for wider windows unchanged.
 
 ## OWN — Display Ownership
 

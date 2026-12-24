@@ -39,7 +39,7 @@ import { DesktopShell } from './DesktopShell';
 
 afterEach(() => { cleanup(); delete search.path; location.state = {}; mockNavigate.mockClear(); localStorage.clear(); });
 
-// @spec WEB-9.7: While at desktop width, the application shall render the selected worktree panes as fully interactive terminals with click-to-focus keyboard routing, showing one agent on the stage with shells in a terminal drawer when the worktree has agents, and the host split layout otherwise.
+// @spec WEB-9.7: While at desktop width, the application shall render the selected worktree panes as fully interactive terminals with click-to-focus keyboard routing, showing its agents on the stage with shells in a terminal drawer when the worktree has agents, and the host split layout otherwise.
 describe('DesktopShell', () => {
   it('auto-selects the first worktree and renders its interactive panes', () => {
     render(<DesktopShell />);
