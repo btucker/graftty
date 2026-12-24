@@ -48,7 +48,8 @@ struct IPadWorktreeSubtitle: ViewModifier {
     private static func divergence(_ stats: WorktreeWireStats?) -> String? {
         guard let stats, !stats.isEmpty else { return nil }
         let tokens = SidebarDivergenceGutter.tokens(ahead: stats.ahead, behind: stats.behind,
-                                                    hasUncommittedChanges: stats.hasUncommittedChanges)
+                                                    hasUncommittedChanges: stats.hasUncommittedChanges,
+                                                    mergeInProgress: stats.mergeInProgress == true)
         return [tokens.ahead, tokens.behind].compactMap { $0 }.joined(separator: " ")
     }
 

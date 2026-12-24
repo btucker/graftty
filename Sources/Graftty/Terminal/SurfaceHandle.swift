@@ -1287,6 +1287,7 @@ final class SurfaceNSView: NSView {
     /// repeated HIDDEN actions (e.g., while the user types). We only
     /// forward the first → hide, and on VISIBLE we unhide once.
     private var cursorHidden: Bool = false
+    private var hasSynchronizedOnScreen = false
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -1320,6 +1321,7 @@ final class SurfaceNSView: NSView {
         NotificationCenter.default.removeObserver(self, name: NSWindow.didMiniaturizeNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: NSWindow.didDeminiaturizeNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeScreenNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
         if let window {
             NotificationCenter.default.addObserver(self, selector: #selector(updateWindowVisibility(_:)),
                                                   name: NSWindow.didChangeOcclusionStateNotification, object: window)
@@ -1327,8 +1329,12 @@ final class SurfaceNSView: NSView {
                                                   name: NSWindow.didMiniaturizeNotification, object: window)
             NotificationCenter.default.addObserver(self, selector: #selector(updateWindowVisibility(_:)),
                                                   name: NSWindow.didDeminiaturizeNotification, object: window)
-            NotificationCenter.default.addObserver(self, selector: #selector(windowDidChangeScreen(_:)),
+            NotificationCenter.default.addObserver(self, selector: #selector(screenDidChange(_:)),
                                                   name: NSWindow.didChangeScreenNotification, object: window)
+            // A screen can reconnect without changing the window's screen
+            // identity or backing scale.
+            NotificationCenter.default.addObserver(self, selector: #selector(screenDidChange(_:)),
+                                                  name: NSApplication.didChangeScreenParametersNotification, object: nil)
             NotificationCenter.default.addObserver(self, selector: #selector(windowLostTextInputFocus(_:)),
                                                   name: NSWindow.didResignKeyNotification, object: window)
             NotificationCenter.default.addObserver(self, selector: #selector(windowGainedTextInputFocus(_:)),
@@ -1357,10 +1363,6 @@ final class SurfaceNSView: NSView {
         windowVisibilityChanged?(isWindowExposed)
     }
 
-    @objc private func windowDidChangeScreen(_ notification: Notification) {
-        synchronizeDisplayID()
-    }
-
     private func synchronizeDisplayID() {
         guard let surface,
               let screenNumber = window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
@@ -1373,6 +1375,20 @@ final class SurfaceNSView: NSView {
         super.viewDidChangeBackingProperties()
         guard window != nil else { return }
         synchronizeSurfaceSize(frame.size)
+    }
+
+    /// @spec TERM-4.5
+    /// Resynchronizes now and again a runloop turn later: the window's new
+    /// scale and AppKit's layout can settle only after the notification.
+    @objc private func screenDidChange(_ notification: Notification) {
+        guard window != nil else { return }
+        synchronizeDisplayID()
+        synchronizeSurfaceSize(frame.size)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window != nil else { return }
+            self.synchronizeDisplayID()
+            self.synchronizeSurfaceSize(self.frame.size)
+        }
     }
 
     /// Maintain a single full-bounds tracking area so AppKit routes
@@ -1450,6 +1466,11 @@ final class SurfaceNSView: NSView {
     @discardableResult
     private func synchronizeSurfaceSize(_ size: NSSize) -> Bool {
         guard let surface else { return false }
+        // A window between screens reports a temporary 1x scale. Preserve
+        // an existing grid, but allow the first layout to start the backend
+        // and followers to apply dimensions already supplied in pixels.
+        let betweenScreens = window != nil && window?.screen == nil
+        if betweenScreens && hasSynchronizedOnScreen && followerPixelSize == nil { return false }
         let pixels = followerPixelSize ?? convertToBacking(size)
         guard let proposed = SurfacePixelDimension.resizeProposal(
             width: pixels.width,
@@ -1457,8 +1478,11 @@ final class SurfaceNSView: NSView {
         ) else {
             return false
         }
-        let scale = Double(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
-        surfaceOperations.setContentScale?(surface, scale, scale)
+        if !betweenScreens {
+            if window != nil { hasSynchronizedOnScreen = true }
+            let scale = Double(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
+            surfaceOperations.setContentScale?(surface, scale, scale)
+        }
         surfaceOperations.setSize(
             surface,
             proposed.width,

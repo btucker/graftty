@@ -14,4 +14,11 @@ trap 'rm -rf -- "$context"' EXIT
 # Never send a checkout, home directory, or credentials to the image builder.
 cp "$recipe/Dockerfile" "$recipe/supervisor.py" "$context/"
 cp "$archive" "$context/graftty-linux.tar.gz"
-docker build --platform "$platform" --tag "$image" "$context"
+options=(--platform "$platform" --tag "$image")
+# Releases reuse unchanged layers from the previous image, so upgrades do not
+# download them again. A missing cache image only makes the build slower.
+if [[ -n ${GRAFTTY_RUNNER_CACHE_IMAGE:-} ]]; then
+    options+=(--cache-from "type=registry,ref=$GRAFTTY_RUNNER_CACHE_IMAGE" --build-arg BUILDKIT_INLINE_CACHE=1
+              --build-arg "PACKAGES_WEEK=${GRAFTTY_RUNNER_PACKAGES_WEEK:-$(date -u +%G-%V)}")
+fi
+docker build "${options[@]}" "$context"

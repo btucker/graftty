@@ -668,6 +668,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-5.4** When Graftty starts on macOS without Full Disk Access, the application shall check Full Disk Access off the main actor and present a window-attached sheet prompting the user to grant it in System Settings (`x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles`), firing at most once per process, skipping when Full Disk Access is granted or indeterminate, and remaining permanently suppressible via a "Don't Ask Again" choice persisted in UserDefaults.
 
+**LAYOUT-5.5** When restoring a saved main window frame at launch, the application shall require at least 40 points of overlap in both dimensions on one screen, keep a frame fully covered by the screens' visible areas, and otherwise move and if necessary shrink it to fit the visible area with the most overlap.
+
+**LAYOUT-5.6** When displays change after launch, the application shall leave the main window where AppKit places it and track its resulting windowed frame.
+
+**LAYOUT-5.7** If a display change interrupts a main window move or live resize, then the application shall save the final windowed frame.
+
+**LAYOUT-5.8** While the main window is in native full screen, the application shall leave placement to AppKit and preserve its saved windowed frame.
+
 ## STATE — Worktree Entry States
 
 ### STATE-1.x — State Definitions
@@ -751,6 +759,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TERM-4.3** When the user releases a divider drag, the application shall persist the new ratio in the worktree's split tree so that the layout survives app restarts. Intermediate positions during the drag need not be persisted.
 
 **TERM-4.4** When a pane is removed from the split tree, the application shall forward the new layout size to libghostty so remaining panes reflow to fill the vacated space.
+
+**TERM-4.5** When a window changes screens or displays are reconfigured, the application shall resynchronize each local terminal pane's content scale and backing-pixel viewport even if the scale is unchanged. While the window has no screen, the application shall preserve the last scale and size except for follower sizes supplied in pixels.
 
 ### TERM-5.x — Closing a Pane
 
@@ -1141,6 +1151,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **GIT-2.13** While the monitor's owner has not opted in to content-change events, the application shall not arm the working-tree content watcher from `GIT-2.6`, because only the headless host's maintenance loop consumes those events and an unconsumed recursive stream still runs its path filter on every build-output write.
 
 **GIT-2.14** When GitRunner launches a host Git command, the application shall override repository hooks, filesystem monitor, external diff, and SSH command configuration and enable system SSH only for an explicit transport operation.
+
+**GIT-2.15** When a linked worktree's index, reflog or lock files change and its repository does not use reftable storage, the Linux worktree monitor shall not report a change to the repository's worktree list; it shall report one when a worktree is added, removed, locked, moved, or switches branch.
+
+**GIT-2.16** While remote-tracking refs are unchanged, the Linux worktree monitor shall inspect only their directories, and it shall detect any created, updated or deleted ref regardless of how many exist.
 
 ### GIT-3.x — Change Handling
 
@@ -1964,6 +1978,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIVERGE-1.7** While an ordinary iPad sidebar row outside Needs you has Git divergence or uncommitted changes, the application shall show the ahead, behind and dirty indicators at the trailing edge of its status line unless the row offers to remove a merged worktree.
 
+**DIVERGE-1.9** While a worktree has an unfinished merge, the Mac and mobile sidebar rows shall draw the ahead and behind counts in the merge-conflict color and outline of a PR/MR badge, show a zero ahead count when there is nothing else to draw, and explain in hover or accessibility text that the merge must be committed or aborted.
+
 ### DIVERGE-2.x — Origin Default Branch Resolution
 
 **DIVERGE-2.1** The application shall resolve each repository's default branch name by running `git symbolic-ref --short refs/remotes/origin/HEAD` and stripping the `origin/` prefix from the result.
@@ -1988,6 +2004,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIVERGE-3.5** Divergence counts and the uncommitted-changes flag shall be held in memory only and shall not be written to `state.json`.
 
+**DIVERGE-3.7** While MERGE_HEAD exists in a worktree's own Git directory, including a linked worktree's, the application shall report an unfinished merge, ignore the file for one minute after HEAD moves to the commit that completes the merge, spawn Git for this only within a minute of HEAD moving, and carry it to paired clients.
+
 ### DIVERGE-4.x — Refresh Triggers
 
 **DIVERGE-4.1** When a repository is added to the sidebar, the application shall compute divergence counts for each of its worktrees.
@@ -2000,7 +2018,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIVERGE-4.5** When `WorktreeStatsStore.clear(worktreePath:)` is called — whether from a stale transition (GIT-3.13), a Dismiss (GIT-3.6), or a Delete (GIT-4.10) — a fetch that was already in flight at that moment shall not repopulate `stats` after the clear. Each `clear` bumps a per-path generation counter; `apply` captures the generation at refresh time and drops the write if the counter changed during the await. Without this, a `git worktree remove` that fires shortly after the 5s-polling refresh leaves the divergence indicator flashing back onto a cleared row for the duration of the git subprocess (~50–200ms). Mirrors `PRStatusStore`'s pattern (PR status gained this protection earlier; stats store was lagging).
 
-**DIVERGE-4.6** When the divergence-stats polling tick fires, the application shall recompute at most four eligible worktrees, including running worktrees and closed pinned or main worktrees with auto-tracking enabled, and advance a round-robin cursor so every eligible worktree is recomputed within `ceil(eligibleCount / 4)` ticks. If the same tick dispatches a per-repo `git fetch`, that repository's worktrees shall be skipped because the fetch handler itself recomputes them on success; fetch-due repositories outside the network batch shall remain eligible for the local recompute batch.
+**DIVERGE-4.6** When the divergence-stats polling tick fires, the application shall recompute at most four eligible worktrees, including running worktrees and closed pinned or main worktrees with auto-tracking enabled, and closed worktrees last seen with an unfinished merge, and advance a round-robin cursor so every eligible worktree is recomputed within `ceil(eligibleCount / 4)` ticks. If the same tick dispatches a per-repo `git fetch`, that repository's worktrees shall be skipped because the fetch handler itself recomputes them on success; fetch-due repositories outside the network batch shall remain eligible for the local recompute batch.
 
 **DIVERGE-4.7** When a remote-tracking-ref change event fires (GIT-2.5), the application shall immediately refresh divergence stats for every running worktree in the affected repository, without waiting for the polling fallback.
 
@@ -2301,6 +2319,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **DIST-4.25** When a container runner checks for updates, it shall install only a newer checksum-verified stable Linux bundle while idle and roll back if the replacement fails readiness checks.
 
 **DIST-4.26** When an idle container runner checks for updates manually or on its automatic schedule, it shall update an existing native Claude Code installation on its configured channel even when Graftty is current, respect update opt-outs, and leave custom installations alone.
+
+**DIST-4.27** When publishing graftty-runner, the image shall keep system packages, bundled libraries and Graftty's executables in separate layers and reuse unchanged layers from the previous release, refreshing system packages at least once per calendar week in which a release is published.
 
 ## WEB — Web Access
 
@@ -6002,6 +6022,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-1.35** When a Markdown file is selected, the application shall offer to open its themed HTML rendering in the default browser without exposing the source file.
 
+**PREVIEW-1.36** While a worktree question is waiting, its Mac preview window shall show the question, choices, reply field and Send beside the document, or below it when the window is narrower than 640 points, and keep them in place while the user changes files.
+
+**PREVIEW-1.37** If a file named by a question cannot be previewed, then the Mac preview window shall name that file and keep the question answerable.
+
+**PREVIEW-1.38** When the user clicks Go to worktree in a Mac preview window, the application shall bring Graftty forward on that preview's worktree, local or remote, and leave the preview open.
+
 ### PREVIEW-2.x
 
 **PREVIEW-2.1** When file preview offers arrive on mobile, the application shall select the latest preview for its owning pane and device, recognize legacy image intent, and exclude both from Browser resources.
@@ -6040,7 +6066,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-2.18** When a mobile preview displays HTML, the application shall run inline JavaScript in a sandbox with an opaque origin.
 
-**PREVIEW-2.19** When a mobile agent question names a preview file or asks to review a preview, the application shall open the matching collection from the asking pane first and keep other questions directly accessible.
+**PREVIEW-2.19** When a mobile agent question has a linked document, names a preview file, or asks to review a preview, the application shall open the matching collection first and keep other questions directly accessible.
 
 **PREVIEW-2.20** While reviewing a preview for a mobile decision, the application shall keep the question at the bottom, compact it as the document scrolls, and let the user switch between the answer and the same document without losing their place.
 
@@ -6051,6 +6077,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### PREVIEW-3.x
 
 **PREVIEW-3.1** When an agent session starts, the application shall instruct agents to explain visually useful material with self-contained HTML and deliver it through graftty preview.
+
+**PREVIEW-3.2** When an agent session starts, the application shall instruct agents to run graftty preview on every document they create for the user to review and to name it in the files of any question about it.
 
 ### PREVIEW-4.x
 
@@ -6210,7 +6238,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.57** When a worktree created with an automatic name receives its first valid drawing from the context owner, the application shall adopt an available short task name supplied with that drawing for display only, preserving manual names, the branch and the checkout path.
 
-**AGENT-3.58** When Needs Attention submits an answer or explanation request to a stopped Codex pane through the terminal, the host shall send the text as a bracketed paste followed by one Return.
+**AGENT-3.58** When Needs Attention submits an answer or explanation request to a stopped Claude or Codex pane through the terminal, the host shall send the text as bracketed paste followed by one Return.
+
+**AGENT-3.59** When Needs Attention submits text longer than 500 UTF-16 units to a stopped Claude pane, the host shall split it between characters into consecutive bracketed pastes of at most 500 units each before the one Return, so that Claude does not mark the answer as pasted content.
+
+**AGENT-3.60** When text that Needs Attention submits to a stopped Claude pane contains a PNG, JPEG, GIF or WebP file extension, the host shall start a new bracketed paste before the extension's last letter, so that Claude submits the file name as text instead of looking for an image.
 
 ### AGENT-4.x
 
@@ -7572,7 +7604,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-121.x
 
-**CONTEXT-121** When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision or its linked mobile preview by default unless closed for that question in this window, allow reopening from the sidebar question or terminal banner, and leave new arrivals in the banner during the same visit.
+**CONTEXT-121** When a worktree opens with a pending agent question, the application shall show the question with its document, in the preview window on Mac without taking keyboard focus and in the decision view on mobile, unless closed for that question in this window, allow reopening from the sidebar question or terminal banner, and leave new arrivals in the banner during the same visit.
 
 ### CONTEXT-122.x
 
@@ -7601,6 +7633,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-128.x
 
 **CONTEXT-128** When a decoded context update fails validation, the CLI and MCP shall identify the offending field or combination and explain how to correct it.
+
+### CONTEXT-129.x
+
+**CONTEXT-129** When an agent stops with a question that names files, the host shall publish the readable files as a worktree preview, reuse an identical preview from the same turn, and link that preview to the question.
+
+### CONTEXT-130.x
+
+**CONTEXT-130** When an agent stops with a question and no named file is readable, the host shall link the preview opened during that turn, or else publish the agent's last message from that turn as the question's document, keeping its earlier reply when the last one is a shorter response to a context update request.
+
+### CONTEXT-131.x
+
+**CONTEXT-131** When a question is answered, superseded or dismissed while its Mac preview window is open, the application shall remove the answer panel and keep the document open, whichever worktree is selected.
 
 ## MEM — MEM
 
@@ -7638,7 +7682,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.2** The window chrome tint bridge shall reapply AppKit `NSWindow` chrome mutations when either the Ghostty theme changes or SwiftUI moves the bridge view to a different host window.
 
-**PERF-1.3** While a closed worktree has no eligible auto-tracking opt-in, the application shall skip it during the stats polling loop's recurring local recompute cadence so CPU cost does not scale with sidebar history.
+**PERF-1.3** While a closed worktree has no eligible auto-tracking opt-in and was not last seen with an unfinished merge, the application shall skip it during the stats polling loop's recurring local recompute cadence so CPU cost does not scale with sidebar history.
 
 **PERF-1.4** When macOS hides the app, the selected worktree's terminal surfaces shall be marked not visible so libghostty can stop repaint work that is not reaching the screen.
 
@@ -7815,6 +7859,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERF-1.99** While remote terminal input is arriving, the Mac host shall hold one latency-critical user-initiated activity that allows idle system sleep and release it after five seconds without input.
 
 **PERF-1.100** When rows change height, rows are removed, or the Mac sidebar resizes with legacy scrollers, the application shall settle layout for both short and overflowing worktree lists.
+
+**PERF-1.101** When one worktree's index changes, the headless host shall recompute only that worktree's status instead of rescanning every worktree and ref in its repository.
+
+**PERF-1.102** While no repository change is reported or found, the headless host shall sweep refs and running worktrees about every fifteen seconds and closed worktrees about every two minutes, and it shall refresh a worktree once when it closes.
 
 ## PORTS — PORTS
 

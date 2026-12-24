@@ -412,9 +412,8 @@ struct GrafttyApp: App {
         // the title bar area; MainWindow leaves ~72pt of leading space
         // on the breadcrumb for the traffic lights.
         .windowStyle(.hiddenTitleBar)
-        // Default size only. Restoration of the exact saved frame is handled
-        // by WindowFrameTracker (see MainWindow), which applies the saved
-        // NSWindow.frame directly after the window is created. We cannot use
+        // Default size only. WindowFrameTracker (see MainWindow) fits the
+        // saved frame to the available screens after creation. We cannot use
         // SwiftUI's `.defaultPosition(_:)` for this because on macOS 14 it
         // takes a UnitPoint (normalized 0..1), not pixel coordinates — passing
         // pixel values is silently a no-op.
@@ -991,6 +990,7 @@ struct GrafttyApp: App {
                 let revisionBefore = state.persistenceRevision
                 var contextPaths = Set<String>()
                 var pendingNotifications: [(AgentStopNotificationContent, String)] = []
+                var questions: [(QuestionPreview.Request, SidebarAttentionOccurrence)] = []
                 for activity in events {
                     services.claudeSessionRegistry.recordFileActivity(activity, in: state)
                     switch activity {
@@ -1037,6 +1037,12 @@ struct GrafttyApp: App {
                         ) {
                             pendingNotifications.append((notification, event.worktree))
                         }
+                        if let worktree = state.worktree(forPath: event.worktree), let stop = worktree.unseenAgentStop,
+                           let request = QuestionPreview.request(in: worktree, stoppedAt: event.stoppedAt,
+                                                                 paneSessionName: event.paneSessionName, agentID: event.agentID,
+                                                                 sessionID: event.sessionID, finalMessage: event.finalMessage) {
+                            questions.append((request, stop.occurrence))
+                        }
                     }
                     if activity.publishesContextSnapshot { contextPaths.insert(activity.worktreePath) }
                 }
@@ -1046,6 +1052,9 @@ struct GrafttyApp: App {
                 }
                 for (notification, worktreePath) in pendingNotifications {
                     Self.postAgentNotification(notification, worktreePath: worktreePath, appState: binding)
+                }
+                for (request, occurrence) in questions {
+                    Self.publishQuestionPreview(request, for: occurrence, appState: binding)
                 }
                 var enqueuedContext = false
                 for path in contextPaths where state.worktree(forPath: path) != nil {

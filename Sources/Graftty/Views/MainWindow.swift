@@ -135,7 +135,8 @@ struct MainWindow: View {
                 }, onPaneCommandTargetChange: { pane in
                     workspaceWindow.remotePaneID = pane
                 }, agentScrollbackMaps: agentScrollbackMaps(for: context), attentionContext: context,
-                contextActions: contextActions, showsSidebar: agentsColumn.isShown(preferred: showsWorktreeContext), requestedAgent: requestedRemoteAgent, consumeAgentRequest: { requestedRemoteAgent = nil },
+                contextActions: contextActions, previewRequest: previewCatalogRequest(identity: RemoteMacIdentity(remote), snapshot: snapshot),
+                showsSidebar: agentsColumn.isShown(preferred: showsWorktreeContext), requestedAgent: requestedRemoteAgent, consumeAgentRequest: { requestedRemoteAgent = nil },
                 loadModels: AgentModelPicker.remote(target: snapshot.path) { request in
                     try await remoteMacsModel.sendWorktreeManagement(identity: RemoteMacIdentity(remote), request: request)
                 }, launchAgent: { provider, model, operationID in
@@ -402,6 +403,11 @@ struct MainWindow: View {
         .onChange(of: selectedVoicePaneID) { _, _ in
             voiceDictation.cancel()
         }
+        .onChange(of: reachablePreviewWorktrees, initial: true) { _, paths in previewWindows.updateReachableWorktrees(paths) }
+        .onChange(of: previewWindows.worktreeTarget) { _, target in
+            if let target, workspaceWindows.front === workspaceWindow { goToPreviewedWorktree(target.previewPath) }
+        }
+        .onChange(of: previewedQuestions) { _, current in previewWindows.refreshQuestions { current[$0] } }
         .onChange(of: previewWindows.inlineTarget) { _, target in
             guard isActiveWorkspaceWindow, let target,
                   let indices = appState.indicesOfWorktreeContaining(terminalID: target.pane),
@@ -474,6 +480,9 @@ struct MainWindow: View {
         .onReceive(remoteMacsModel.worktreePanesDidChange) { snapshots in
             remoteViewer.reconcile(worktreePanesByRemote: snapshots)
             refreshRemoteHistorySignatureIfNeeded()
+            let questions = previewedQuestions
+            previewWindows.refreshQuestions { questions[$0] }
+            previewWindows.updateReachableWorktrees(reachablePreviewWorktrees)
             retryPendingRemoteNotificationActivation()
         }
         .onReceive(remoteMacsModel.notificationActivationDidChange) { _ in
@@ -516,6 +525,8 @@ struct MainWindow: View {
 
     private func detachWorkspaceWindow(_ window: NSWindow) {
         workspaceWindows.detach(workspaceWindow, from: window)
+        // Without a workspace window, nothing can act on Go to worktree. The next one lists them again.
+        if workspaceWindows.front == nil { previewWindows.updateReachableWorktrees([]) }
         terminalManager.surfaceBudget.trim(using: appState.runningSplitTreesByPath())
     }
 
@@ -563,7 +574,8 @@ struct MainWindow: View {
     /// in `WindowFrameTracker` is the only reliable way.
     ///
     /// Priority:
-    /// 1. Saved non-default frame, if it overlaps a connected screen → apply as-is.
+    /// 1. Saved non-default frame with enough overlap for the tracker to
+    ///    restore it. The tracker fits it to the visible screens at launch.
     /// 2. Otherwise → center the default size (from `WindowFrame()`) on the
     ///    primary screen's visible frame. This covers both first launch and
     ///    the "user unplugged the external monitor the window was parked on"
@@ -811,7 +823,7 @@ struct MainWindow: View {
             onRefreshPR: { if let path = selectedLocalWorktreePath { refreshPR(worktreePath: path) } },
             project: artwork.project, projectIconData: artwork.image,
             worktreeIdentity: identity,
-            previewWorktreePath: remoteID.map { "remote-preview:\($0):\(remote?.path ?? "")" } ?? worktree?.path,
+            previewWorktreePath: remoteID.map { $0.previewKey(remote?.path ?? "") } ?? worktree?.path,
             previewInlinePane: remoteID == nil ? rows.previewInlinePane : nil,
             previewWorktreeForPane: { [weak terminalManager] pane in terminalManager?.worktreePath(for: pane) },
             previewCatalogRequest: previewCatalogRequest(identity: remoteID, snapshot: remote),
@@ -923,6 +935,58 @@ struct MainWindow: View {
     private var selectedContext: SidebarWorktreeContext? {
         guard selectedRemoteIdentity == nil, let path = selectedWorktree?.path else { return nil }
         return localRow(atPath: path).map { sidebarNavigation.worktreeContext($0) }
+    }
+
+    /// What each question open in a preview window is about now, in any worktree.
+    private var previewedQuestions: [String: SidebarWorktreeContext] {
+        var current: [String: SidebarWorktreeContext] = [:]
+        for (key, followed) in previewWindows.followedQuestions {
+            if let (mac, path) = previewedRemoteWorktree(key) {
+                let identity = RemoteMacIdentity(mac)
+                if let rows = remoteMacsModel.worktreePanesByRemote[identity] {
+                    current[key] = rows.first { $0.path == path }
+                        .map { sidebarNavigation.worktreeContext(remoteMacsModel.hydrated($0, identity: identity)) }
+                } else {
+                    // A disconnected host hasn't said that the question is over.
+                    current[key] = followed
+                }
+            } else {
+                current[key] = localRow(atPath: key).map { sidebarNavigation.worktreeContext($0) }
+            }
+        }
+        return current
+    }
+
+    private var reachablePreviewWorktrees: Set<String> {
+        Set(previewWindows.worktreePaths.filter { key in
+            if let (mac, path) = previewedRemoteWorktree(key) {
+                // A sleeping host lists nothing until it wakes, which selecting its worktree does.
+                guard let rows = remoteMacsModel.worktreePanesByRemote[RemoteMacIdentity(mac)] else { return true }
+                return rows.first { $0.path == path }?.state.hasOnDiskWorktree == true
+            }
+            return appState.worktree(forPath: key)?.state.hasOnDiskWorktree == true
+        })
+    }
+
+    private func goToPreviewedWorktree(_ key: String) {
+        var owner = workspaceWindow
+        if let (mac, path) = previewedRemoteWorktree(key) {
+            selectRemoteWorktree(mac, worktreePath: path)
+        } else if let worktree = appState.worktree(forPath: key) {
+            attentionOpenGeneration &+= 1
+            guard selectWorktree(key, acknowledging: true) else { return }
+            // Another Graftty window may already show it.
+            owner = workspaceWindows.windowShowing(worktree.id) ?? owner
+        } else { return }
+        NSApp.activate()
+        owner.bringForward()
+    }
+
+    private func previewedRemoteWorktree(_ key: String) -> (RemoteMac, String)? {
+        for mac in remoteMacsModel.savedRemoteMacs {
+            if let path = RemoteMacIdentity(mac).previewedPath(key) { return (mac, path) }
+        }
+        return nil
     }
 
     private func localRow(atPath path: String) -> WorktreePanes? {

@@ -19,17 +19,21 @@ struct MobileWorktreeDecision: View {
     private enum Mode { case checking, preview, question }
     @State private var mode = Mode.checking
     @State private var preview: RemotePreviewHistory.Entry?
+    /// The files of `preview` that this device can show.
+    @State private var files: [URL] = []
     @State private var initialIndex = 0
     @State private var compact = false
     @State private var failure: String?
-    @State private var failedRefresh: DecisionPreview?
+    /// A document with no file that this device can show, so the question stands alone.
+    @State private var unshowable: QuestionDocument?
+    @State private var failedRefresh: QuestionDocument?
 
     private var ready: Bool {
         LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked)
     }
 
     private var source: MobilePreviewSource? {
-        guard let coordinator, context.questionPaneID != nil else { return nil }
+        guard let coordinator, context.questionPaneID != nil || context.questionPreviewID != nil else { return nil }
         return MobilePreviewSource(host: host, worktree: context.worktree.path, coordinator: coordinator,
                                    managementTransport: managementTransport)
     }
@@ -37,14 +41,14 @@ struct MobileWorktreeDecision: View {
     var body: some View {
         let source = self.source
         let snapshot = source.flatMap { $0.coordinator.resourceOfferPolls.snapshot(for: $0.pollKey) }
-        let match = snapshot.flatMap { DecisionPreview.match(in: $0.offers, context: context, device: coordinator?.localDeviceID) }
-        let checking = source != nil && DecisionPreview.hasReference(in: context)
+        let match = snapshot.flatMap { QuestionDocument.match(in: $0.offers, context: context, device: coordinator?.localDeviceID) }
+        let checking = source != nil && QuestionDocument.hasReference(in: context)
         let download = ready && mode == .preview && failedRefresh != match ? match : nil
         let form = MobileDecisionForm(context: context, hide: hide, onAnswered: onAnswered, openTerminal: openTerminal,
-            showPreview: match != nil || preview != nil ? { failure = nil; mode = .preview } : nil)
+            showPreview: (match != nil && match != unshowable) || preview != nil ? { failure = nil; mode = .preview } : nil)
         ZStack {
             if let preview {
-                MobilePreviewCollection(urls: preview.files, snapshot: preview, theme: theme,
+                MobilePreviewCollection(urls: files, snapshot: preview, theme: theme,
                     dismiss: { mode = .question }, selection: initialIndex,
                     panel: PreviewDecisionPanel(form: form, expanded: mode == .question, compact: $compact,
                                                 expand: { mode = .question }))
@@ -85,13 +89,12 @@ struct MobileWorktreeDecision: View {
         .task(id: download) {
             guard let source, let download, let offer = download.collection.offers.last,
                   let session = offer.paneSessionName else { return }
-            if let preview, preview.offer.id != offer.id || preview.offer.contentRevision == offer.contentRevision { return }
+            if let preview, !download.replaces(preview.offer, for: context) { return }
             let scope = TerminalBrowserRequest.Scope(hostID: host.id, worktree: context.worktree.path,
                                                      sessionName: session, ownerDeviceID: offer.previewOwnerDeviceID)
             if let cached = source.coordinator.previewHistory.latest(in: scope),
-               cached.offer.id == offer.id, cached.offer.contentRevision == offer.contentRevision {
-                initialIndex = download.index
-                preview = cached
+               cached.offer.id == offer.id, cached.offer.contentRevision == offer.contentRevision,
+               (try? show(cached, for: download)) != nil {
                 return
             }
             do {
@@ -99,11 +102,10 @@ struct MobileWorktreeDecision: View {
                 let result = RemotePreviewHistory.Entry(offer: offer, scope: scope, files: files,
                     byteCount: download.collection.offers.reduce(0) { $0 + $1.byteCount })
                 try Task.checkCancellation()
-                guard files.allSatisfy(MobilePreviewCollection.canPreview) else { throw FilePreviewDownload.Failure.invalidOffer }
-                initialIndex = download.index
-                preview = result
+                try show(result, for: download)
                 if offer.previewOwnerDeviceID != nil {
-                    source.coordinator.previewHistory.record(result)
+                    // The pane's own preview reopens from this history and needs every file.
+                    if self.files.count == files.count { source.coordinator.previewHistory.record(result) }
                     source.coordinator.completePreviewAutoOpen(offer.id)
                 }
             } catch {
@@ -111,13 +113,27 @@ struct MobileWorktreeDecision: View {
                 // Keep the last good document and retry only after another listing.
                 if preview != nil { failedRefresh = download; return }
                 if offer.previewOwnerDeviceID != nil { source.coordinator.completePreviewAutoOpen(offer.id) }
-                failure = "Could not open preview. " + error.localizedDescription
+                if error is NothingToShow { unshowable = download } else {
+                    failure = "Could not open preview. " + error.localizedDescription
+                }
                 mode = .question
             }
         }
         .onChange(of: gate.isUnlocked) { _, unlocked in
             if !unlocked { preview = nil }
         }
+    }
+
+    private struct NothingToShow: Error {}
+
+    /// A question can name source files that this device cannot show. They must not hide the rest.
+    private func show(_ entry: RemotePreviewHistory.Entry, for document: QuestionDocument) throws {
+        guard let shown = document.showable(entry.files, canPreview: MobilePreviewCollection.canPreview) else {
+            throw NothingToShow()
+        }
+        files = shown.files
+        initialIndex = shown.index
+        preview = entry
     }
 }
 

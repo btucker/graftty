@@ -50,6 +50,9 @@ final class WorkspaceWindows {
         if active !== selection { active = selection }
     }
 
+    /// The window that acts on a request made outside every workspace window.
+    var front: WorkspaceWindowSelection? { active ?? selections.values.first { $0.window != nil } }
+
     func windowShowing(_ worktreeID: UUID) -> WorkspaceWindowSelection? {
         selections.values.first { $0.window != nil && $0.worktreeID == worktreeID }
     }

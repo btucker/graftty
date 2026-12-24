@@ -148,7 +148,7 @@ extension WorktreeDetailResult: Codable {
 
 extension WorktreePanes {
     /// Strips host-internal deduplication fields (`historyReceipts`,
-    /// `consumedLaunchInputIDs`, `launchExpectations`, forge baselines, etc.)
+    /// `consumedLaunchInputIDs`, `launchExpectations`, `launchTurns`, forge baselines, etc.)
     /// without removing user-visible history or cold detail.
     public func strippingHostInternalState() -> WorktreePanes {
         guard var metadata = sidebar else { return self }

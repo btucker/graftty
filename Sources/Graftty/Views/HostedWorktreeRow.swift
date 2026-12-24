@@ -33,14 +33,15 @@ struct HostedWorktree {
         return entry
     }
 
-    fileprivate var stats: WorktreeStats? {
+    static func sidebarStats(for worktree: WorktreePanes) -> WorktreeStats? {
         worktree.stats.map {
             WorktreeStats(
                 ahead: $0.ahead,
                 behind: $0.behind,
                 insertions: $0.insertions ?? 0,
                 deletions: $0.deletions ?? 0,
-                hasUncommittedChanges: $0.hasUncommittedChanges
+                hasUncommittedChanges: $0.hasUncommittedChanges,
+                mergeInProgress: $0.mergeInProgress == true
             )
         }
     }
@@ -79,7 +80,7 @@ struct HostedWorktreeRow<DragSource: View>: View {
             displayName: hosted.displayName,
             isMainCheckout: worktree.isMainCheckout,
             theme: theme,
-            stats: hosted.stats,
+            stats: HostedWorktree.sidebarStats(for: worktree),
             baseRef: worktree.stats?.baseRef,
             prBadge: worktree.prBadge,
             hostLabel: hosted.hostLabel,
