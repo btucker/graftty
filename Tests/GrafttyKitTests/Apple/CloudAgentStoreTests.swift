@@ -104,6 +104,32 @@ struct CloudAgentStoreTests {
         #expect(source.snapshots.count == 2)
     }
 
+    @Test("@spec CLOUD-1.28: While an agent is unchecked in connection settings, the sidebar shall omit its cloud agents.")
+    func uncheckedAgents() async throws {
+        let config = connection()
+        let source = StubSource([.fixture("sesn_a", agentID: "agent_1", agentName: "Triage"),
+                                 .fixture("sesn_b", agentID: "agent_2", agentName: "Docs")])
+        let store = await started(config, source)
+        func listed() -> [String?] { store.sidebarInputs(knownOrigins: []).rows.map { $0.sidebar?.id.split(separator: ":").last.map(String.init) } }
+        #expect(Set(listed()) == ["sesn_a", "sesn_b"])
+        store.setAgent("agent_1", shown: false, connectionID: config.id)
+        #expect(listed() == ["sesn_b"])
+        // The unchecked agent stays in settings, so it can be checked again.
+        #expect(store.agents(connectionID: config.id).map(\.name) == ["Docs", "Triage"])
+        store.setAgent("agent_1", shown: true, connectionID: config.id)
+        #expect(listed().count == 2)
+    }
+
+    @Test func detailsComeFromTheRow() async throws {
+        let config = connection()
+        let store = await started(config, StubSource([.fixture("sesn_a")]))
+        let row = try #require(store.sidebarInputs(knownOrigins: []).rows.first)
+        #expect(row.sidebar?.emoji == "☁️")
+        let details = try #require(store.details(forRow: MergedWorktreeList.identity(row)))
+        #expect(details == .init(id: "sesn_a", name: "Demo", isPinned: false, sessionID: "sesn_a"))
+        #expect(store.details(forRow: "mac\u{0}local") == nil)
+    }
+
     @Test func timerReadsTheCurrentConnections() async {
         let config = connection(), source = StubSource([.fixture("sesn_a")])
         let store = store([config.id: source])

@@ -47,6 +47,9 @@ struct SidebarView: View {
     let selectedRemoteWorktreePath: String?
     let selectedRemotePaneSessionName: String?
     let onSelect: (String) -> Void
+    /// The selected cloud agent's row, by `MergedWorktreeRow.id`.
+    var selectedCloudAgentID: String? = nil
+    var onSelectCloudAgent: (String) -> Void = { _ in }
     var onOpenAttention: (SidebarActivityItem) async -> Bool = { _ in false }
     /// Selects a worktree with one of its agents on stage, from the agent logo stack.
     var onSelectAgent: (SidebarAgentSelection) -> Void = { _ in }
@@ -103,7 +106,7 @@ struct SidebarView: View {
     @State private var expandedPinnedPile: PinnedPileSelection?
     @StateObject private var dragPreview = SidebarDragPreviewState()
     @ObservedObject private var iconStore = SidebarHostController.shared
-    private var projects: [SidebarProject] { iconStore.projects }
+    private var projects: [SidebarProject] { iconStore.projects + iconStore.cloudAgents.projects }
     @State private var navigationError: String?
     @State private var remoteProjectOperationInProgress = false
     @State private var cloud: CloudPresentation?
@@ -154,6 +157,7 @@ struct SidebarView: View {
         let local: [WorktreePanes]
         let projects: [SidebarProject]
         let remote: RemoteProjectionInputs
+        let cloud: CloudAgentSidebarInputs
         let attention: UUID
     }
 
@@ -225,6 +229,7 @@ struct SidebarView: View {
     private var projection: Projection {
         let inputs = ProjectionInputs(local: localWorktrees, projects: projects,
                                       remote: RemoteProjectionInputs(from: remoteMacsModel.sidebarInputs),
+                                      cloud: iconStore.cloudAgents,
                                       attention: navigation.contextVersion)
         return projectionCache.value(for: inputs) { previous in
             let promoted: [WorktreePanes]
@@ -239,7 +244,8 @@ struct SidebarView: View {
                 }.filter { $0.origin?.deviceID != owner.deviceID }
                 routes = SidebarPromotedRows(promoted: promoted, sources: sources)
             }
-            let live = inputs.local + promoted
+            // Nothing is known to be running behind a connection that failed.
+            let live = inputs.local + promoted + inputs.cloud.rows.filter { !inputs.cloud.unavailableProjects.contains(SidebarProjection.projectID($0)) }
             let merged = makeMerged(local: inputs.local)
             let list = SidebarListProjection(merged: merged, live: live,
                 placementRow: routes.placementRow,
@@ -261,9 +267,11 @@ struct SidebarView: View {
         let known = Set(projects.map(\.id))
         let localID = owner.deviceID
         return SidebarMergedRows.make(projects: projects + sleeping.projects.filter { !known.contains($0.id) }, localRows: local,
-            remoteRows: remoteMacsModel.worktreePanesByRemote.values.flatMap { $0 } + sleeping.rows, localDeviceID: localID,
+            remoteRows: remoteMacsModel.worktreePanesByRemote.values.flatMap { $0 } + sleeping.rows + iconStore.cloudAgents.rows, localDeviceID: localID,
             availability: { project in
                 if project.owner?.deviceID == localID || project.isAvailable { return .reachable }
+                // An unavailable connection keeps its rows, dimmed, like a sleeping host.
+                if iconStore.cloudAgents.unavailableProjects.contains(project.id) { return .wakeable }
                 return project.owner.map { sleeping.hostIDs.contains($0.deviceID) } == true ? .wakeable : .offline
             })
     }
@@ -287,10 +295,11 @@ struct SidebarView: View {
             .union(remote.projects.filter {
                 $0.owner.map { remote.authoritativeOwnerIDs.contains($0.deviceID) } == true
             }.map(\.id))
+            .union(iconStore.cloudAgents.projects.map(\.id))
         let local = iconStore.navigationLocalRows
         // Reuse the cached merged projection before reconcile may rotate `contextVersion`.
         let merged = projection.list.merged
-        navigation.reconcile(worktrees: local + remote.worktrees, projects: projects,
+        navigation.reconcile(worktrees: local + remote.worktrees + iconStore.cloudAgents.rows, projects: projects,
             authoritativeProjectIDs: authoritativeProjects)
         // Store the merged id, so the selection outlives whichever host set it.
         let selected = merged.selectedProjectID(for: navigation.selectedProjectID)
@@ -323,7 +332,7 @@ struct SidebarView: View {
         rememberRemoteSelection()
         let merged = mergedSidebar
         navigation.showProject(project.id); navigationError = nil
-        guard project.isAvailable else { navigationError = "The owning host is offline. Use Manage Remote Hosts to reconnect."; return }
+        guard project.isAvailable || iconStore.cloudAgents.unavailableProjects.contains(project.id) else { navigationError = "The owning host is offline. Use Manage Remote Hosts to reconnect."; return }
         let rows = merged.flattenedRows(for: project.id)
         // Choosing a project isn't reason enough to wake its hosts.
         guard let target = rows.first(where: { $0.id == rememberedRowIDs[project.id] }) ?? rows.first,
@@ -331,15 +340,36 @@ struct SidebarView: View {
         openMergedRow(target)
     }
     private func openMergedRow(_ row: MergedWorktreeRow) {
-        if row.hostID == owner.deviceID {
+        switch rowOwner(row) {
+        case .local:
             if let index = appState.repos.firstIndex(where: { $0.worktrees.contains { $0.path == row.row.path } }) {
                 appState.repos[index].isCollapsed = false
             }
             onSelect(row.row.path)
-        } else if let mac = remoteMacsModel.remoteMac(delivering: row.row) {
+        case .cloud: onSelectCloudAgent(row.id)
+        case .pairedMac(let mac):
             if row.availability == .wakeable { onWakeRemoteWorktree(mac, row.row.path) }
             else { onSelectRemoteWorktree(mac, row.row.path) }
+        case .unreachable: break
         }
+    }
+
+    /// Who a merged row's requests go to.
+    private enum SidebarRowOwner { case local, pairedMac(RemoteMac), cloud, unreachable }
+
+    private func rowOwner(_ row: MergedWorktreeRow) -> SidebarRowOwner {
+        if row.row.cloud != nil { return .cloud }
+        if row.hostID == owner.deviceID { return .local }
+        return remoteMacsModel.remoteMac(delivering: row.row).map(SidebarRowOwner.pairedMac) ?? .unreachable
+    }
+
+    private func hostedCloudAgent(_ row: MergedWorktreeRow, hostLabel: String?, projection: Projection) -> HostedWorktree {
+        let projectID = SidebarProjection.projectID(row.row)
+        return HostedWorktree(
+            worktree: row.row, context: projection.list.context(for: row.row), displayName: row.relativeName, hostLabel: hostLabel,
+            project: projection.projectsByID[projectID]
+                ?? SidebarProject(id: projectID, repositoryID: row.row.repositoryID ?? projectID, name: row.row.repoDisplayName),
+            isActive: selectedCloudAgentID == row.id, isCached: row.availability == .wakeable, theme: theme)
     }
     private func moveProject(_ id: String, _ target: String, _ after: Bool) {
         let merged = mergedSidebar
@@ -683,6 +713,12 @@ struct SidebarView: View {
                 navigation.selectedProjectID = mergedSidebar.mergedID(forMember: SidebarProjection.projectID(row))
             }
         }
+        .onChange(of: selectedCloudAgentID) { _, id in
+            guard let id, let row = iconStore.cloudAgents.rows.first(where: { MergedWorktreeList.identity($0) == id }) else { return }
+            let projectID = SidebarProjection.projectID(row)
+            navigation.selectedProjectID = mergedSidebar.mergedID(forMember: projectID)
+            remember(row, projectID: projectID)
+        }
         .onChange(of: showsProjectRail) { _, enabled in
             onNavigationIntent()
             navigation.query = ""
@@ -780,7 +816,18 @@ struct SidebarView: View {
             let remote = remoteSection(projection: projection, projectFilter: nil, query: navigation.query)
             remote
             let results = projection.searchResults(query: navigation.query, repos: appState.repos, owner: owner.deviceID)
-            if !remote.hasSearchResults, results.values.allSatisfy(\.isEmpty) {
+            let cloudResults = cloudAgentResults(merged: merged)
+            ForEach(cloudResults, id: \.project.id) { match in
+                WorktreeSearchProjectTitle(match.project.name)
+                    .foregroundColor(theme.foreground)
+                    .padding(.leading, SidebarWorktreeListStyle.contentInset).padding(.top, 6)
+                ForEach(match.rows) { row in
+                    CloudAgentSidebarRow(hosted: hostedCloudAgent(row, hostLabel: SidebarMergedRows.hostText(row, isLocal: false), projection: projection),
+                                         canBecomeCard: rowHold?.keepsOutOfNeedsYou(row.row) != true,
+                                         onOpen: { ifSettled { openMergedRow(row) } })
+                }
+            }
+            if !remote.hasSearchResults, cloudResults.isEmpty, results.values.allSatisfy(\.isEmpty) {
                 WorktreeSearchEmptyMessage(query: navigation.query)
                     .foregroundColor(theme.sidebarSecondaryText)
             }
@@ -804,6 +851,15 @@ struct SidebarView: View {
                         })
                 }
             }
+        }
+    }
+
+    private func cloudAgentResults(merged: SidebarMergedRows) -> [(project: MergedProject, rows: [MergedWorktreeRow])] {
+        merged.projects.compactMap { project in
+            let rows = merged.flattenedRows(for: project.id).filter {
+                $0.row.cloud != nil && SidebarInteractionPolicy.matches($0.row, query: navigation.query)
+            }
+            return rows.isEmpty ? nil : (project, rows)
         }
     }
 
@@ -1240,6 +1296,7 @@ struct SidebarView: View {
     }
 
     private func isSelectedPinnedRow(_ row: MergedWorktreeRow) -> Bool {
+        if let selectedCloudAgentID { return selectedCloudAgentID == row.id }
         if row.hostID == owner.deviceID {
             return selectedRemoteIdentity == nil && selectedLocalWorktreePath == row.row.path
         }
@@ -1355,7 +1412,10 @@ struct SidebarView: View {
                             isAnchor: Bool = false,
                             hostForLabel: String? = nil, onSelectOverride: (() -> Void)? = nil,
                             projection: Projection) -> some View {
-        if row.hostID == owner.deviceID,
+        if case .cloud = rowOwner(row) {
+            CloudAgentSidebarTile(hosted: hostedCloudAgent(row, hostLabel: badge, projection: projection), word: word, host: row.hostLabel,
+                                  onOpen: { ifTileSettled(onSelectOverride ?? { openMergedRow(row) }) })
+        } else if row.hostID == owner.deviceID,
            let local = localWorktreesByPath[row.row.path] {
             localPinnedTile(local.worktree, repo: local.repo, row: row, mergedProjectID: projectID, shelfItems: shelfItems,
                             word: word, badge: badge, isAnchor: isAnchor, hostForLabel: hostForLabel,
@@ -1484,7 +1544,12 @@ struct SidebarView: View {
             dragPreview.clearAll()
             return handleUnpinDrop(drop, projectID: projectID)
         }
-        if row.hostID == owner.deviceID,
+        if case .cloud = rowOwner(row) {
+            CloudAgentSidebarRow(hosted: hostedCloudAgent(row, hostLabel: SidebarMergedRows.hostText(row, isLocal: false), projection: projection),
+                                 canBecomeCard: rowHold == nil || section == .needsYou,
+                                 onOpen: { ifSettled { openMergedRow(row) } })
+                .modifier(MergedRowInsets(projectColumn: showsProjectRail))
+        } else if row.hostID == owner.deviceID,
            let local = localWorktreesByPath[row.row.path] {
             worktreeBlock(local.worktree, repo: local.repo, displayName: row.relativeName,
                           hostLabel: SidebarMergedRows.hostText(row, isLocal: true), scrollID: row.id,

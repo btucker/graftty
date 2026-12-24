@@ -78,6 +78,7 @@ struct CloudAgentMenuItems: View {
 struct CloudAgentSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var library = CloudLibrary.shared
+    @ObservedObject private var cloudAgents = CloudAgentStore.shared
     let presentation: CloudPresentation
     @State private var config: CloudConnection
     @State private var step: CloudRoute.Step
@@ -295,6 +296,7 @@ struct CloudAgentSheet: View {
             }
         }
         if presentation.route.connection != nil {
+            worktreeListSection
             Section("Saved sessions") {
                 ForEach(library.sessions.filter { $0.connectionID == config.id }) { item in
                     HStack {
@@ -307,6 +309,36 @@ struct CloudAgentSheet: View {
                     }.help("Forget this link. The cloud session keeps running.")
                 }
                 Button("Remove Connection…", role: .destructive) { removing = true }
+            }
+        }
+    }
+
+    /// Which of the connection's agents appear in the sidebar. Changes apply at once.
+    @ViewBuilder private var worktreeListSection: some View {
+        let listed = cloudAgents.agents(connectionID: config.id)
+        let known = Set(listed.map(\.id))
+        let choices = listed + agents.filter { !known.contains($0.id) }.map { (id: $0.id, name: $0.name) }
+        let hidden = cloudAgents.hiddenRows(connectionID: config.id)
+        let failure = cloudAgents.failures[config.id]
+        if !choices.isEmpty || !hidden.isEmpty || failure != nil {
+            Section("Show in worktree list") {
+                if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
+                ForEach(choices, id: \.id) { agent in
+                    Toggle(agent.name, isOn: Binding(
+                        get: { cloudAgents.isAgentShown(agent.id, connectionID: config.id) },
+                        set: { cloudAgents.setAgent(agent.id, shown: $0, connectionID: config.id) }))
+                }
+            }
+        }
+        if !hidden.isEmpty {
+            Section("Hidden") {
+                ForEach(hidden, id: \.id) { row in
+                    HStack {
+                        Text(row.name)
+                        Spacer()
+                        Button("Show") { cloudAgents.setHidden(false, id: row.id) }
+                    }
+                }
             }
         }
     }

@@ -9,6 +9,24 @@ public struct CloudAgentSidebarInputs: Sendable, Equatable {
     public var projects: [SidebarProject] = []
     /// Projects whose connections all failed their last read.
     public var unavailableProjects: Set<String> = []
+
+    public init() {}
+}
+
+/// What a row's menu needs to know about its cloud agent.
+public struct CloudAgentRowDetails: Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let isPinned: Bool
+    /// The newest run's session. Nil for a schedule that hasn't run.
+    public let sessionID: String?
+
+    public init(id: String, name: String, isPinned: Bool, sessionID: String?) {
+        self.id = id
+        self.name = name
+        self.isPinned = isPinned
+        self.sessionID = sessionID
+    }
 }
 
 /// Describes cloud agents as worktree rows, with each workspace as their host.
@@ -71,7 +89,7 @@ enum CloudAgentRows {
             path: "graftty-cloud://\(host.deviceID.value)/\(record.id)", displayName: record.displayName, repoDisplayName: project.name,
             repositoryID: project.repositoryID, displayBranch: "", state: .running, isMainCheckout: false, prBadge: nil, stats: nil,
             attentionText: nil, layout: nil, origin: host,
-            sidebar: .init(id: rowID(record, host), projectID: project.id, isPinned: record.isPinned,
+            sidebar: .init(id: rowID(record, host), projectID: project.id, emoji: "☁️", isPinned: record.isPinned,
                            activityTime: record.lastActivity.timeIntervalSinceReferenceDate))
         row.cloud = CloudAgentInfo(provider: provider, phase: record.phase, nextRun: record.nextRun,
                                    isPaused: record.isPaused, problem: record.problem)
@@ -80,9 +98,13 @@ enum CloudAgentRows {
 }
 
 extension CloudAgentStore {
-    public func sidebarInputs(connections: [CloudConnection], knownOrigins: Set<String>) -> CloudAgentSidebarInputs {
+    public func sidebarInputs(knownOrigins: Set<String>) -> CloudAgentSidebarInputs {
         CloudAgentRows.inputs(records: connections.flatMap { visibleRecords($0.id) }, connections: connections,
                               failedConnections: Set(failures.keys), knownOrigins: knownOrigins)
+    }
+
+    public func details(forRow identity: String) -> CloudAgentRowDetails? {
+        record(forRow: identity).map { .init(id: $0.id, name: $0.displayName, isPinned: $0.isPinned, sessionID: $0.runs.first?.id) }
     }
 
     func record(forRow identity: String) -> CloudAgentRecord? {

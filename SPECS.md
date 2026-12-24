@@ -7064,7 +7064,17 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CLOUD-1.24** The sidebar shall show whether a cloud agent is working, needs the user, has finished or runs next.
 
+**CLOUD-1.25** The sidebar shall list cloud agents with local and paired worktrees, ordered by activity and pin.
+
+**CLOUD-1.26** When a cloud agent needs approval, the sidebar shall list it in Needs you.
+
+**CLOUD-1.27** The menu for a cloud agent shall offer only actions that work without local files.
+
+**CLOUD-1.28** While an agent is unchecked in connection settings, the sidebar shall omit its cloud agents.
+
 **CLOUD-1.37** The Mac shall check cloud connections every 30 seconds while active and every 2 minutes otherwise.
+
+**CLOUD-1.38** When a pinned cloud agent shares its name with another pinned agent, the sidebar shall keep their tiles separate.
 
 ## CONTEXT — CONTEXT
 

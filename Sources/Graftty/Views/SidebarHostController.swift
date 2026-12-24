@@ -35,6 +35,10 @@ final class SidebarHostController: ObservableObject {
     /// needs them for its breadcrumb and header.
     @Published private(set) var projects: [SidebarProject] = []
     private(set) var remoteSidebar = RemoteSidebar()
+    /// Cloud agents, listed beside `projects` but owned by no host.
+    @Published private(set) var cloudAgents = CloudAgentSidebarInputs()
+    private weak var cloudAgentStore: CloudAgentStore?
+    private var cloudAgentChanges: AnyCancellable?
     /// The initial snapshot and later changes to window navigation inputs.
     private(set) var navigationLocalRows: [WorktreePanes] = []
     private var sleepingSnapshot = RemoteMacsModel.SleepingSnapshot()
@@ -65,6 +69,25 @@ final class SidebarHostController: ObservableObject {
 
     @Published private(set) var hostDataRevision = 0
 
+    func followCloudAgents(_ store: CloudAgentStore) {
+        cloudAgentStore = store
+        // The store announces a change before making it.
+        cloudAgentChanges = store.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.refreshCloudAgents(), self.hostDataRevision > 0 else { return }
+                self.hostDataRevision += 1
+            }
+        }
+        refreshCloudAgents()
+    }
+
+    @discardableResult
+    private func refreshCloudAgents() -> Bool {
+        guard let next = cloudAgentStore?.sidebarInputs(knownOrigins: Set(projects.compactMap(\.originKey))), next != cloudAgents else { return false }
+        cloudAgents = next
+        return true
+    }
+
     struct RemoteSidebar: Equatable {
         var projects: [SidebarProject] = []
         var worktrees: [WorktreePanes] = []
@@ -86,6 +109,7 @@ final class SidebarHostController: ObservableObject {
             authoritativeRemoteOwners: remote.authoritativeOwnerIDs,
             savedRemoteOwners: Set(remoteMacsModel.savedRemoteMacs.map(\.id)).union(remote.projects.compactMap { $0.owner?.deviceID }))
         if projects != snapshot.projects { projects = snapshot.projects }
+        let cloudAgentsChanged = refreshCloudAgents()
         let next = RemoteSidebar(projects: remote.projects, worktrees: remote.worktrees,
                                  authoritativeOwnerIDs: remote.authoritativeOwnerIDs)
         let remoteNavigationChanged = !Self.remoteSidebarsEqualIgnoringPaneTitles(remoteSidebar, next)
@@ -96,7 +120,7 @@ final class SidebarHostController: ObservableObject {
         navigationLocalRows = rows
         let sleeping = remoteMacsModel.sleepingSnapshot()
         if hostDataRevision == 0 || navigationProjects != snapshot.projects || remoteNavigationChanged
-            || localNavigationChanged || sleepingSnapshot != sleeping {
+            || localNavigationChanged || cloudAgentsChanged || sleepingSnapshot != sleeping {
             navigationProjects = snapshot.projects
             sleepingSnapshot = sleeping
             hostDataRevision += 1

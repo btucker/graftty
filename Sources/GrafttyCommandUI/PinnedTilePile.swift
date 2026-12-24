@@ -279,7 +279,9 @@ public struct PinnedTilePile: Identifiable, Equatable, Sendable {
     }
 
     private static func groupKey(for row: MergedWorktreeRow) -> String {
-        row.row.isMainCheckout ? "main" : "name:\(row.row.sidebar?.originalDisplayName ?? row.relativeName)"
+        // Cloud agents that share a name are still different agents.
+        if row.row.cloud != nil { return "cloud:\(row.id)" }
+        return row.row.isMainCheckout ? "main" : "name:\(row.row.sidebar?.originalDisplayName ?? row.relativeName)"
     }
 
     private static func hostIdentityKey(_ row: MergedWorktreeRow) -> String {

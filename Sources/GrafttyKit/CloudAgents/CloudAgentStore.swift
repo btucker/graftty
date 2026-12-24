@@ -20,6 +20,7 @@ public final class CloudAgentStore: ObservableObject {
     /// Why a connection's last read failed, by connection ID.
     @Published public private(set) var failures: [UUID: String] = [:]
     @Published private var hiddenAgents: [UUID: Set<String>] = [:]
+    @Published private(set) var connections: [CloudConnection] = []
 
     private struct Poll {
         let generation = UUID()
@@ -57,7 +58,6 @@ public final class CloudAgentStore: ObservableObject {
     private let now: () -> Date
     /// Nil when the saved file exists but can't be read, so it is never overwritten.
     private let writer: Writer?
-    private var connectionIDs: [UUID] = []
     private var polls: [UUID: Poll] = [:]
     private var phases: [String: ReadPhase] = [:]
     /// Reads in progress, by poll generation. A replaced poll's read stays here until it ends.
@@ -95,8 +95,8 @@ public final class CloudAgentStore: ObservableObject {
 
     /// Starts reading new or changed connections and forgets removed ones.
     public func update(connections: [CloudConnection]) {
-        connectionIDs = connections.map(\.id)
-        let kept = Set(connectionIDs)
+        self.connections = connections
+        let kept = Set(connections.map(\.id))
         for (id, poll) in polls where !connections.contains(poll.connection) {
             reads[poll.generation]?.cancel()
             polls[id] = nil
@@ -173,7 +173,7 @@ public final class CloudAgentStore: ObservableObject {
     private func fold(_ snapshot: CloudAgentSnapshot, isFull: Bool, into id: UUID) {
         let folded = CloudAgentFolding.records(from: snapshot, isFull: isFull, previous: records.filter { $0.connectionID == id },
                                                phases: phases.mapValues(\.phase), connectionID: id)
-        let updated = connectionIDs.flatMap { other in other == id ? folded : records.filter { $0.connectionID == other } }
+        let updated = connections.flatMap { other in other.id == id ? folded : records.filter { $0.connectionID == other.id } }
         if updated != records { records = updated }
     }
 
@@ -239,6 +239,16 @@ public final class CloudAgentStore: ObservableObject {
 
     public func isAgentShown(_ agentID: String, connectionID: UUID) -> Bool {
         hiddenAgents[connectionID]?.contains(agentID) != true
+    }
+
+    /// Every agent seen on a connection, including unchecked ones, by name.
+    public func agents(connectionID: UUID) -> [(id: String, name: String)] {
+        var names = Dictionary((hiddenAgents[connectionID] ?? []).map { ($0, $0) }, uniquingKeysWith: { first, _ in first })
+        for record in records where record.connectionID == connectionID {
+            guard let id = record.agentID else { continue }
+            names[id] = record.runs.lazy.compactMap(\.agentName).first ?? names[id] ?? id
+        }
+        return names.map { (id: $0.key, name: $0.value) }.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
     }
 
     public func hiddenRows(connectionID: UUID) -> [(id: String, name: String)] {
