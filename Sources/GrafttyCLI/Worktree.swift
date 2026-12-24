@@ -129,6 +129,9 @@ struct WorktreeList: ParsableCommand {
                 let nameCol = item.name.padding(toLength: nameWidth, withPad: " ", startingAt: 0)
                 let branchCol = item.branch.padding(toLength: branchWidth, withPad: " ", startingAt: 0)
                 var badges: [String] = [item.state.rawValue]
+                if let sidebarName = item.sidebarName {
+                    badges.append("sidebar:\(sidebarName)")
+                }
                 if let pr = item.pr {
                     badges.append("#\(pr.number):\(pr.state.rawValue)/\(pr.checks.rawValue)")
                 }

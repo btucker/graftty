@@ -61,6 +61,17 @@ struct PollingTickerTests {
         #expect(ticks == 1)
     }
 
+    @Test("@spec CLOUD-1.37: The Mac shall check cloud connections every 30 seconds while active and every 2 minutes otherwise.")
+    func cloudAgentCadence() {
+        for (isActive, expected) in [(true, Duration.seconds(30)), (false, .seconds(120))] {
+            let ticker = PollingTicker.cloudAgents(pressure: MacMemoryPressure(), isActive: { isActive })
+            ticker.start {}
+            defer { ticker.stop() }
+            let last = ContinuousClock.now
+            #expect(ticker.delayUntilTick(after: last, now: last) == expected)
+        }
+    }
+
     @Test("@spec DIVERGE-4.8: While the Mac is inactive and memory pressure is below critical, the application shall continue polling divergence stats.")
     func statsTickerBacksOffWhenInactiveAndWakesPromptlyForActiveOrPairedDevice() async throws {
         let pressure = MacMemoryPressure()

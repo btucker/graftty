@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 import GrafttyCommandUI
 import GrafttyHostAgent
 import GrafttyKit
@@ -174,6 +175,7 @@ struct GrafttyApp: App {
     private static let macHostShortcutCommands =
         GhosttyCommandRegistry.macSplitActions
         + GhosttyCommandRegistry.macPaneFocusActions
+        + GhosttyCommandRegistry.macUnlistedPaneActions
         + GhosttyCommandRegistry.macPaneLayoutActions
         + GhosttyCommandRegistry.macPaneLifecycleActions
         + GhosttyCommandRegistry.macZoomActions
@@ -197,12 +199,17 @@ struct GrafttyApp: App {
 
     @MainActor private final class MenuShortcuts: ObservableObject {
         @Published var byAction: [GhosttyAction: KeyboardShortcut] = [:]
+        private var refresh: AnyCancellable?
 
         init(_ manager: TerminalManager) {
             manager.$keybindBridge
                 .map { NavigationCommandShortcutPolicy.hostShortcutWinners(commands: GrafttyApp.macHostShortcutCommands, bridge: $0) }
                 .removeDuplicates()
                 .assign(to: &$byAction)
+            // TERM-8.16: SwiftUI must see the new value before its menus update.
+            refresh = $byAction.dropFirst().sink { _ in
+                DispatchQueue.main.async { MenuShortcutRefresh.apply(to: NSApp?.mainMenu) }
+            }
         }
     }
     /// Observable proxy for per-pane port bindings. Mutated by the
@@ -370,6 +377,9 @@ struct GrafttyApp: App {
                 teamEventDispatcher: services.teamEventDispatcher,
                 remoteMacsModel: services.remoteMacsModel
             )
+                .background {
+                    UnlistedPaneShortcuts(shortcuts: menuShortcuts.byAction, perform: handleGhosttyCommand)
+                }
                 .environment(\.localSetupChannel, localSetupChannel)
                 .environment(\.agentWorkspaceRequest, agentWorkspaceRequest)
                 .environment(\.agentChatService, services.agentChatService)
@@ -402,9 +412,8 @@ struct GrafttyApp: App {
         // the title bar area; MainWindow leaves ~72pt of leading space
         // on the breadcrumb for the traffic lights.
         .windowStyle(.hiddenTitleBar)
-        // Default size only. Restoration of the exact saved frame is handled
-        // by WindowFrameTracker (see MainWindow), which applies the saved
-        // NSWindow.frame directly after the window is created. We cannot use
+        // Default size only. WindowFrameTracker (see MainWindow) fits the
+        // saved frame to the available screens after creation. We cannot use
         // SwiftUI's `.defaultPosition(_:)` for this because on macOS 14 it
         // takes a UnitPoint (normalized 0..1), not pixel coordinates — passing
         // pixel values is silently a no-op.
@@ -413,7 +422,7 @@ struct GrafttyApp: App {
             let hostShortcutsByAction = menuShortcuts.byAction
 
             CommandGroup(after: .newItem) {
-                // "Add Repository..." keeps its hardcoded Cmd+Shift+O —
+                // "Add Project..." keeps its hardcoded Cmd+Shift+O —
                 // it's a Graftty-specific action with no Ghostty equivalent.
                 AddRepositoryCommandButton()
 
@@ -474,6 +483,10 @@ struct GrafttyApp: App {
             }
 
             CommandGroup(after: .toolbar) {
+                WorkspaceViewCommands()
+
+                Divider()
+
                 ZoomButtons(app: self, shortcuts: hostShortcutsByAction)
             }
 
@@ -977,6 +990,7 @@ struct GrafttyApp: App {
                 let revisionBefore = state.persistenceRevision
                 var contextPaths = Set<String>()
                 var pendingNotifications: [(AgentStopNotificationContent, String)] = []
+                var questions: [(QuestionPreview.Request, SidebarAttentionOccurrence)] = []
                 for activity in events {
                     services.claudeSessionRegistry.recordFileActivity(activity, in: state)
                     switch activity {
@@ -1023,6 +1037,12 @@ struct GrafttyApp: App {
                         ) {
                             pendingNotifications.append((notification, event.worktree))
                         }
+                        if let worktree = state.worktree(forPath: event.worktree), let stop = worktree.unseenAgentStop,
+                           let request = QuestionPreview.request(in: worktree, stoppedAt: event.stoppedAt,
+                                                                 paneSessionName: event.paneSessionName, agentID: event.agentID,
+                                                                 sessionID: event.sessionID, finalMessage: event.finalMessage) {
+                            questions.append((request, stop.occurrence))
+                        }
                     }
                     if activity.publishesContextSnapshot { contextPaths.insert(activity.worktreePath) }
                 }
@@ -1032,6 +1052,9 @@ struct GrafttyApp: App {
                 }
                 for (notification, worktreePath) in pendingNotifications {
                     Self.postAgentNotification(notification, worktreePath: worktreePath, appState: binding)
+                }
+                for (request, occurrence) in questions {
+                    Self.publishQuestionPreview(request, for: occurrence, appState: binding)
                 }
                 var enqueuedContext = false
                 for path in contextPaths where state.worktree(forPath: path) != nil {
@@ -1082,6 +1105,7 @@ struct GrafttyApp: App {
         nativeTeamDelivery.install()
 
         tm.restorePaneTitleMetadata(appState.savedPaneTitleMetadata)
+        Self.paneTitleSource = { [weak tm] in tm?.paneTitleMetadata ?? [:] }
         restoreRunningWorktrees()
 
         // Restoring running worktrees installs the durable pane-to-session
@@ -1202,6 +1226,9 @@ struct GrafttyApp: App {
         // The registry retains this ticker for AppServices' lifetime.
         let claudeAgentsTicker = PollingTicker.agentLiveness()
         services.claudeSessionRegistry.start(ticker: claudeAgentsTicker)
+        SidebarHostController.shared.followCloudAgents(.shared)
+        CloudAgentStore.shared.start(ticker: PollingTicker.cloudAgents(),
+                                     connections: CloudLibrary.shared.$connections.eraseToAnyPublisher())
 
         reconcileOnLaunch {
             staleWorktreeAutoDismissTicker.start {
@@ -1409,6 +1436,34 @@ struct GrafttyApp: App {
             await .init(worktreeManagement.delete(worktreePath: req.worktreePath, force: req.force))
         }
 
+        // WEB-10.2 to WEB-10.4: browsers use the paired-device handlers, after
+        // the ones for worktrees elsewhere (WEB-12.1 to WEB-12.11).
+        let browserRemotes = BrowserRemoteWorktrees(model: services.remoteMacsModel, localDeviceID: localWorktreeOrigin.deviceID)
+        webController.setRemoteWorktrees(browserRemotes.webServer)
+        let chatService = services.agentChatService
+        let commandServices = services
+        let manageLocal = Self.makeWorktreeManagementMutator(
+            appState: appStateBinding, workspaceWindows: workspaceWindows, terminalManager: terminalManager,
+            services: { commandServices }, worktreeManagement: worktreeManagement, portScanner: portScanner,
+            localWorktreeOrigin: localWorktreeOrigin)
+        let controlLocal = Self.makePaneControlMutator(
+            appState: appStateBinding, terminalManager: terminalManager, services: services)
+        webController.setHostCommands(
+            worktreeManager: { request in
+                if let response = await browserRemotes.manage(request) { return response }
+                return await manageLocal(request)
+            },
+            paneController: { request in
+                if let response = await browserRemotes.control(request) { return response }
+                return await controlLocal(request)
+            },
+            agentChatOpener: { _, worktreePath, agentID, features in
+                await MainActor.run {
+                    browserRemotes.chat(worktreePath: worktreePath, agentID: agentID, features: features)
+                        ?? chatService.connection(worktreePath: worktreePath, agentID: agentID, features: features)
+                }
+            })
+
         let makeTailcatStreamServer: (@Sendable () async -> DirectSSHHostServer)?
         if let hostKey = services.hostKey() {
             let watchPlatform = SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services)
@@ -1465,6 +1520,12 @@ struct GrafttyApp: App {
         let controller = webController
         let appServices = services
         let stateBinding = binding
+        // PERSIST-3.9: a title change alone does not save, so catch up here.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { Self.persistAppState(stateBinding.wrappedValue) }
+        }
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
             object: nil,

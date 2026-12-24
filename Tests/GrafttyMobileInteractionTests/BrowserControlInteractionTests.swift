@@ -765,7 +765,7 @@ final class TerminalReadabilityInteractionTests: XCTestCase {
 
 @MainActor
 final class WorktreeSidebarInteractionTests: XCTestCase {
-    /// @spec IOS-13.40: While a mobile project is open, the application shall offer New worktree above the pinned shelf and show the worktree list without row dividers or opaque section bands.
+    /// @spec IOS-13.40: While a mobile project is open, the application shall offer Add worktree above the pinned shelf and show the worktree list without row dividers or opaque section bands.
     func testProjectListChrome() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--worktree-delete-fixture"]
@@ -774,7 +774,7 @@ final class WorktreeSidebarInteractionTests: XCTestCase {
 
         let feature = app.cells.containing(.button, identifier: "feature-wt").firstMatch
         XCTAssertTrue(feature.waitForExistence(timeout: 10), app.debugDescription)
-        let add = app.buttons["New worktree in graftty"]
+        let add = app.buttons["Add worktree to graftty"]
         XCTAssertTrue(add.exists)
         XCTAssertLessThan(add.frame.midY, app.cells.firstMatch.frame.midY)
 
@@ -906,7 +906,7 @@ final class WorktreeDeleteInteractionTests: XCTestCase {
         XCTAssertTrue(row.waitForNonExistence(timeout: 4))
         XCTAssertTrue(app.buttons["feature-wt"].waitForExistence(timeout: 4))
         XCTAssertFalse(app.staticTexts["Worktree opened"].exists)
-        XCTAssertFalse(app.staticTexts["Delete Worktree?"].exists)
+        XCTAssertFalse(app.staticTexts["Delete “feature-wt”?"].exists)
     }
 
     /// @spec IOS-13.37: When the user triggers worktree deletion or stale entry removal from a mobile row's trailing swipe action, the application shall keep the confirmation popover presented until the user confirms or cancels it.
@@ -944,7 +944,8 @@ final class WorktreeDeleteInteractionTests: XCTestCase {
             return actionButton
         }
 
-        let deleteTitle = app.staticTexts["Delete Worktree?"].firstMatch
+        let deleteTitle = app.staticTexts["Delete “feature-wt”?"].firstMatch
+        let deleteMergedTitle = app.staticTexts["Delete “merged-wt”?"].firstMatch
         let dismissTitle = app.staticTexts["Dismiss Worktree?"].firstMatch
 
         // 1. Swipe Delete on non-merged row
@@ -957,15 +958,15 @@ final class WorktreeDeleteInteractionTests: XCTestCase {
         let trash = app.buttons["Remove worktree merged-wt"].firstMatch
         XCTAssertTrue(trash.waitForExistence(timeout: 5), app.debugDescription)
         trash.tap()
-        XCTAssertTrue(deleteTitle.waitForExistence(timeout: 5), "Trash button confirmation never appeared\n\(app.debugDescription)")
-        XCTAssertFalse(deleteTitle.waitForNonExistence(timeout: 1.0), "Trash button confirmation disappeared\n\(app.debugDescription)")
-        dismissConfirmation(deleteTitle)
+        XCTAssertTrue(deleteMergedTitle.waitForExistence(timeout: 5), "Trash button confirmation never appeared\n\(app.debugDescription)")
+        XCTAssertFalse(deleteMergedTitle.waitForNonExistence(timeout: 1.0), "Trash button confirmation disappeared\n\(app.debugDescription)")
+        dismissConfirmation(deleteMergedTitle)
 
         // 3. Swipe Delete on merged row
         revealSwipeAction(for: "merged-wt", button: "Delete").tap()
-        XCTAssertTrue(deleteTitle.waitForExistence(timeout: 5), "Merged swipe Delete confirmation never appeared\n\(app.debugDescription)")
-        XCTAssertFalse(deleteTitle.waitForNonExistence(timeout: 1.0), "Merged swipe Delete confirmation disappeared\n\(app.debugDescription)")
-        dismissConfirmation(deleteTitle)
+        XCTAssertTrue(deleteMergedTitle.waitForExistence(timeout: 5), "Merged swipe Delete confirmation never appeared\n\(app.debugDescription)")
+        XCTAssertFalse(deleteMergedTitle.waitForNonExistence(timeout: 1.0), "Merged swipe Delete confirmation disappeared\n\(app.debugDescription)")
+        dismissConfirmation(deleteMergedTitle)
 
         // 4. Swipe Dismiss on stale row
         revealSwipeAction(for: "stale-wt", button: "Dismiss").tap()

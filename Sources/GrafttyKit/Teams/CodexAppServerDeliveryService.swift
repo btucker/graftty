@@ -88,6 +88,11 @@ struct CodexAppServerTransport: TeamDeliveryTransport {
             return skip("error_app_server_read")
         }
         guard isLiveAppServer(record) else { return skip("skipped_stale_app_server") }
+        // The process can move to another conversation after `agent` was
+        // resolved. The next pass resolves the row against the new one.
+        guard record.agentID == nil || record.agentID == agent.id.rawValue else {
+            return skip("skipped_rebinding")
+        }
         guard !pending.isEmpty else { return skip("skipped_no_pending") }
 
         do {

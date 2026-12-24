@@ -14,6 +14,15 @@ struct TeamHookRendererTests {
         }
     }
 
+    @Test("@spec PREVIEW-3.2: When an agent session starts, the application shall instruct agents to run graftty preview on every document they create for the user to review and to name it in the files of any question about it.")
+    func asksForDocumentPreviews() throws {
+        for runtime in [TeamHookRuntime.codex, .claude] {
+            let context = try additionalContext(from: TeamHookRenderer.sessionStart(runtime: runtime))
+            #expect(context.contains("When you create a document for the user to review, always run `graftty preview` on it"))
+            #expect(context.contains("name it in `attention.files`"))
+        }
+    }
+
     @Test("@spec AGENT-6.53: When a Codex session starts, the application shall instruct the agent to request narrowly scoped elevated permission before its first main control-socket command in a restricted sandbox, retain that choice for subsequent commands, and keep Attention file reports unprivileged.")
     func codexSessionExplainsSocketPermissionBeforeFirstCommand() throws {
         let context = try additionalContext(from: TeamHookRenderer.sessionStart(runtime: .codex))
@@ -137,6 +146,19 @@ struct TeamHookRendererTests {
         #expect(skill.contains("graftty team list --json"))
         #expect(!skill.lowercased().contains("coworker"))
         #expect(!skill.contains("graftty team register"))
+    }
+
+    @Test("@spec AGENT-6.346: The Graftty Team provider skill shall tell agents to use an exact agent address only to continue a conversation with that session, to use the worktree address that a peer message's member attribute gives for messages that make sense to whoever works there, and to decide for themselves whether to resend a message whose exact agent is gone.")
+    func teamSkillExplainsSessionAndWorktreeAddresses() throws {
+        let skill = try GrafttyTeamSkillText.load()
+        #expect(skill.contains("An exact address names one session"))
+        #expect(skill.contains("`member` attribute"))
+        #expect(skill.contains("Graftty never picks a new recipient"))
+        #expect(!skill.contains("except after a restart"))
+        #expect(skill.contains("names one session, for every provider"))
+        #expect(skill.contains("Graftty returns the message to you"))
+        #expect(skill.contains("gets its lasting address when its first turn starts"))
+        #expect(skill.contains("which can be you"))
     }
 
     @Test("@spec TEAM-4.4: The Graftty Team provider skill shall instruct agents to send direct and broadcast message bodies through standard input with a quoted, freshly generated heredoc delimiter that is absent from the message, never as a shell argument, so shell syntax in messages remains literal.")

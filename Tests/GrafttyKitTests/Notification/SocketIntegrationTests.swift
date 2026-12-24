@@ -31,6 +31,40 @@ struct SocketIntegrationTests {
         #expect(try await Self.sendRequestOnThread(socketPath: path, json: json) == .ok)
     }
 
+    @Test("@spec ATTN-2.40: When a control-socket request starts waiting for host-user confirmation, the application shall send a blank line ahead of the response, which every CLI release skips when it decodes the response.")
+    func confirmationWaitIsSignalledAheadOfTheResponse() async throws {
+        let directory = URL(fileURLWithPath: "/tmp/g-wait-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("s").path
+        let (release, releaseContinuation) = AsyncStream.makeStream(of: Void.self)
+        defer { releaseContinuation.finish() }
+        let server = SocketServer(socketPath: path)
+        server.allowsHostConfirmation = true
+        server.onAsyncRequest = { _ in
+            SocketServer.reportHostConfirmation()
+            for await _ in release { break }
+            return .ok
+        }
+        try server.start()
+        defer { server.stop() }
+
+        let fd = try Self.connectSocket(to: path)
+        defer { close(fd) }
+        var timeout = timeval(tv_sec: 5, tv_usec: 0)
+        #expect(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0)
+        let request = NotificationMessage.sendPane(path: "/fixture", index: 1, text: "", pressEnter: false)
+        try SocketIO.writeAll(fd: fd, string: String(decoding: try JSONEncoder().encode(request), as: UTF8.self) + "\n")
+        _ = GrafttyPOSIX.shutdown(fd, Int32(SHUT_WR))
+
+        // The handler is still suspended here, so only the signal can have arrived.
+        let first = await Task.detached { SocketIO.readAll(fd: fd, cap: 1) }.value
+        #expect(first == Data("\n".utf8))
+        releaseContinuation.yield()
+        let rest = await Task.detached { SocketIO.readAll(fd: fd, cap: 4096) }.value
+        #expect(SocketResponseDecoder.decode(first + rest) == .success(.ok))
+    }
+
     @Test func serverReceivesMessage() async throws {
         // Use /tmp (short path) to keep the socket path under the 104-byte
         // sockaddr_un.sun_path limit. See startReplacesStaleSocketFile for

@@ -59,7 +59,7 @@ enum AgentPluginInstallOfferPresenter {
         guard let resultWindow = await SheetAlert.awaitReadyHostWindow() else { return }
         let details = report.succeeded
             ? report.summary
-            : report.summary + " Retry from Agents Settings."
+            : report.summary + " Retry, or copy the manual setup commands, from Agents Settings."
         await SheetAlert.presentAsync(
             .init(
                 messageText: report.succeeded

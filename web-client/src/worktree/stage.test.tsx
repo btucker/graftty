@@ -1,0 +1,419 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useState } from 'react';
+import { cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { agent, leaf, row } from '../testRows';
+import type { AgentSession, PaneLayoutNode, WorktreePanes } from '../paneTypes';
+import { Workspace } from './Workspace';
+
+vi.mock('../components/TerminalPane', () => ({
+  TerminalPane: (p: { sessionName: string; autoFocus?: boolean }) => <div data-testid="terminal" data-focus={p.autoFocus}>{p.sessionName}</div>,
+}));
+vi.mock('../chat/ChatPanel', () => ({ ChatPanel: (p: { agentID: string }) => <div>{`chat ${p.agentID}`}</div> }));
+let rows: WorktreePanes[] = [];
+vi.mock('../hooks/useWorktreePanes', () => ({ useWorktreePanes: () => ({ kind: 'ready', worktrees: rows, groups: [] }) }));
+vi.mock('@tanstack/react-router', () => ({
+  useParams: () => ({ name: 's-two' }), Link: (p: { children: unknown }) => <a href="/">{p.children as string}</a>,
+}));
+
+import { SessionPage } from '../routes/session.$name';
+
+const SIZE = { width: 1000, height: 600 };
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true, createdSessionName: 'sh-new' }))));
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(SIZE.width);
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(SIZE.height);
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, x: 0, y: 0, right: 100, bottom: 60, width: 100, height: 60 } as DOMRect);
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); localStorage.clear(); });
+
+const panes = (names: string[]) => names.slice(1).reduce<PaneLayoutNode>(
+  (left, name) => ({ kind: 'split', direction: 'horizontal', ratio: 0.5, left, right: leaf(name) }), leaf(names[0]));
+const worktree = (ids: string[], extra: Partial<WorktreePanes> = {}, details: Partial<AgentSession> = {}) => row('a', {
+  layout: panes([...ids.map((id) => `s-${id}`), 'zsh']), agents: ids.map((id) => agent(id, details)), installedAgents: ['claude'], ...extra,
+});
+
+/** Holds the focused session as DesktopShell does. */
+function Host({ worktree: shown, focus }: { worktree: WorktreePanes; focus: string | null }) {
+  const [session, setSession] = useState(focus);
+  return <><output aria-label="focus">{session}</output><Workspace worktree={shown} focusedSession={session} onFocus={setSession} /></>;
+}
+function show(shown = worktree(['one', 'two', 'three']), focus: string | null = null) {
+  const view = render(<Host worktree={shown} focus={focus} />);
+  return { update: (next: WorktreePanes) => view.rerender(<Host worktree={next} focus={focus} />) };
+}
+const terminals = () => screen.queryAllByTestId('terminal').map((element) => element.textContent);
+const keyboard = () => screen.queryAllByTestId('terminal').filter((element) => element.dataset.focus === 'true').map((element) => element.textContent);
+const stagePane = (name: string) => screen.getByRole('region', { name });
+const gallery = () => within(screen.getByRole('complementary', { name: 'Agents' }));
+const tile = (name: string) => gallery().getByRole('button', { name: new RegExp(`^${name}`) });
+const choose = (name: string, item: string) => {
+  fireEvent.click(gallery().getByRole('button', { name: `Arrange ${name}` }));
+  fireEvent.click(screen.getByRole('menuitem', { name: item }));
+};
+const frame = (name: string) => { const { left, top, width, height } = stagePane(name).style; return { left, top, width, height }; };
+
+// jsdom has no DragEvent, so the pointer position is added by hand.
+const dragOnto = (source: Element, target: () => Element, x: number, y: number, drop = true) => {
+  const dataTransfer = { setData: vi.fn(), effectAllowed: '', dropEffect: '' };
+  fireEvent.dragStart(source, { dataTransfer });
+  const at = (type: 'dragOver' | 'drop') => fireEvent(target(), Object.assign(createEvent[type](target(), { dataTransfer }), { clientX: x, clientY: y }));
+  at('dragOver');
+  if (drop) { at('drop'); fireEvent.dragEnd(source); }
+};
+const dropZone = (name: string) => () => within(stagePane(name)).getByTestId('stage-drop');
+
+// @spec WEB-13.2: When a person drops an agent or a shell on a stage pane, or chooses the same place from its menu, the web client shall show it beside that pane on the dropped side, or in that pane when dropped on its centre, with each stage pane as its own live terminal or chat.
+describe('side by side', () => {
+  it('splits the stage on the side a tile is dropped', () => {
+    show();
+    dragOnto(tile('two'), dropZone('one'), 90, 30);
+    expect(terminals()).toEqual(['s-one', 's-two']);
+    expect(frame('one')).toEqual({ left: '0%', top: '0%', width: '50%', height: '100%' });
+    expect(frame('two')).toEqual({ left: '50%', top: '0%', width: '50%', height: '100%' });
+    expect(keyboard()).toEqual(['s-two']);
+    expect(screen.queryByTestId('stage-drop')).toBeNull();
+  });
+
+  it('names the place a drop would take, and replaces from the centre', () => {
+    show();
+    dragOnto(tile('two'), dropZone('one'), 50, 5, false);
+    expect(dropZone('one')().textContent).toBe('Split above');
+    dragOnto(tile('two'), dropZone('one'), 50, 30);
+    expect(terminals()).toEqual(['s-two']);
+  });
+
+  it('starts each drag with nothing marked', () => {
+    show();
+    dragOnto(tile('two'), dropZone('one'), 90, 30);
+    fireEvent.dragStart(tile('three'), { dataTransfer: { setData: vi.fn() } });
+    expect(dropZone('one')().textContent).toBe('');
+  });
+
+  it('takes the drop surface away when the dragged agent closes', () => {
+    const { update } = show();
+    dragOnto(tile('two'), dropZone('one'), 50, 5, false);
+    update(worktree(['one', 'three']));
+    expect(screen.queryByTestId('stage-drop')).toBeNull();
+  });
+
+  it('ends a drag whose tile was redrawn before it could report the end', () => {
+    const { update } = show();
+    const source = tile('two');
+    fireEvent.dragStart(source, { dataTransfer: { setData: vi.fn() } });
+    update(row('a', { layout: panes(['s-one', 's-two', 'zsh']), agents: [agent('one'), agent('two', { completionID: 'c' })] }));
+    expect(source.isConnected).toBe(false);
+    fireEvent.mouseMove(document.body, { buttons: 1 });
+    expect(screen.getByTestId('stage-drop')).toBeTruthy();
+    fireEvent.mouseMove(document.body, { buttons: 0 });
+    expect(screen.queryByTestId('stage-drop')).toBeNull();
+  });
+
+  it('keeps a terminal mounted when another pane joins it', () => {
+    show();
+    const [first] = screen.getAllByTestId('terminal');
+    choose('two', 'Show beside the stage');
+    choose('three', 'Show beside the stage');
+    expect(screen.getAllByTestId('terminal')[0]).toBe(first);
+    expect(terminals()).toEqual(['s-one', 's-two', 's-three']);
+  });
+
+  it('puts a chosen agent in the focused pane', () => {
+    show();
+    choose('two', 'Show beside the stage');
+    fireEvent.mouseDown(screen.getAllByTestId('terminal')[0]);
+    fireEvent.click(tile('three'));
+    expect(terminals()).toEqual(['s-three', 's-two']);
+    expect(screen.getByRole('status', { name: 'focus' }).textContent).toBe('s-three');
+  });
+
+  it('shows Chat in one pane and a terminal in the other', () => {
+    show();
+    choose('two', 'Show beside the stage');
+    fireEvent.click(within(stagePane('two')).getByRole('button', { name: 'Chat' }));
+    expect(terminals()).toEqual(['s-one']);
+    expect(within(stagePane('two')).getByText('chat two')).toBeTruthy();
+  });
+});
+
+// @spec WEB-13.3: While a stage pane holds several agents, the web client shall show them as tabs of that pane, and shall let a person select, reorder and move tabs between panes.
+describe('tabs', () => {
+  const tabs = (name: string) => within(stagePane(name)).getAllByRole('tab').map((tab) => tab.textContent);
+
+  it('selects a tab and moves it by drag', () => {
+    show();
+    expect(tabs('one')).toEqual(['one', 'two', 'three']);
+    fireEvent.click(screen.getByRole('tab', { name: 'two' }));
+    expect(terminals()).toEqual(['s-two']);
+    dragOnto(screen.getByRole('tab', { name: 'three' }), () => screen.getByRole('tab', { name: 'one' }), 10, 5);
+    expect(tabs('two')).toEqual(['three', 'one', 'two']);
+    expect(terminals()).toEqual(['s-two']);
+  });
+
+  it('moves a tab to another pane and shows it there', () => {
+    show();
+    choose('three', 'Show beside the stage');
+    expect(within(stagePane('three')).queryByRole('tab')).toBeNull();
+    dragOnto(tile('three'), () => screen.getByRole('tab', { name: 'one' }), 90, 5);
+    expect(tabs('three')).toEqual(['one', 'three', 'two']);
+  });
+});
+
+// @spec WEB-13.4: When a person drags a stage divider or presses an arrow key on it, the web client shall resize the panes on its two sides once the drag ends, leaving each at least a tenth of the split.
+describe('stage divider', () => {
+  const divider = () => screen.getByRole('separator', { name: 'Resize panes' });
+
+  it('resizes when the drag ends and not before', () => {
+    show();
+    choose('two', 'Show beside the stage');
+    fireEvent.pointerDown(divider(), { clientX: 500, button: 0 });
+    fireEvent.pointerMove(divider(), { clientX: 700 });
+    expect(frame('one').width).toBe('50%');
+    fireEvent.pointerUp(divider(), { clientX: 700 });
+    expect(frame('one').width).toBe('70%');
+    fireEvent.pointerMove(divider(), { clientX: 100 });
+    expect(frame('one').width).toBe('70%');
+  });
+
+  it('leaves the keyboard with the terminal when pressed', () => {
+    show();
+    choose('two', 'Show beside the stage');
+    expect(fireEvent.mouseDown(divider())).toBe(false);
+  });
+
+  it('answers to the arrow keys and stops at a tenth', () => {
+    show();
+    choose('two', 'Show beside the stage');
+    fireEvent.keyDown(divider(), { key: 'ArrowLeft' });
+    expect(frame('one').width).toBe('45%');
+    fireEvent.keyDown(divider(), { key: 'ArrowUp' });
+    expect(frame('one').width).toBe('45%');
+    fireEvent.keyDown(divider(), { key: 'End' });
+    expect([divider().getAttribute('aria-valuenow'), frame('one').width]).toEqual(['90', '90%']);
+  });
+});
+
+// @spec WEB-13.5: When a person drags the terminal drawer's edge or presses an arrow key on it, the web client shall resize the drawer from its shown height, between 120 pixels and 70 percent of the workspace.
+describe('drawer', () => {
+  const edge = () => screen.getByRole('separator', { name: 'Resize terminals' });
+  const height = () => screen.getByRole('region', { name: 'Terminals' }).style.height;
+
+  it('resizes by drag and by key within its limits', () => {
+    show();
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal', pressed: false }));
+    expect(height()).toBe('240px');
+    fireEvent.pointerDown(edge(), { clientY: 360, button: 0 });
+    fireEvent.pointerUp(edge(), { clientY: 300 });
+    expect(height()).toBe('300px');
+    fireEvent.keyDown(edge(), { key: 'ArrowDown' });
+    expect(height()).toBe('276px');
+    fireEvent.pointerDown(edge(), { clientY: 300, button: 0 });
+    fireEvent.pointerUp(edge(), { clientY: -900 });
+    expect(height()).toBe('420px');
+  });
+
+  it('asks for a first terminal when opened empty', async () => {
+    show(row('a', { layout: leaf('s-one'), agents: [agent('one')] }));
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal', pressed: false }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(within(screen.getByRole('region', { name: 'Terminals' })).getAllByRole('button', { name: 'New terminal' }).length).toBeGreaterThan(0);
+  });
+});
+
+// @spec WEB-13.6: The web client shall offer a button that shows or hides the agent gallery, shall show it by default from the second agent, and shall let a person reorder its tiles without changing the stage.
+describe('gallery', () => {
+  it('hides and shows', () => {
+    show();
+    const button = screen.getByRole('button', { name: 'Agents' });
+    fireEvent.click(button);
+    expect(screen.queryByRole('complementary', { name: 'Agents' })).toBeNull();
+    fireEvent.click(button);
+    expect(tile('one')).toBeTruthy();
+  });
+
+  it('stays closed for one agent until asked for', () => {
+    show(worktree(['one']));
+    expect(screen.queryByRole('complementary', { name: 'Agents' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Agents' }));
+    expect(tile('one')).toBeTruthy();
+  });
+
+  const order = () => gallery().getAllByRole('button', { name: /^Arrange/ }).map((button) => button.getAttribute('aria-label'));
+  it('reorders tiles by drag and by menu', () => {
+    show();
+    dragOnto(tile('three'), () => tile('one'), 50, 5);
+    expect(order()).toEqual(['Arrange three', 'Arrange one', 'Arrange two']);
+    choose('one', 'Move down');
+    expect(order()).toEqual(['Arrange three', 'Arrange two', 'Arrange one']);
+    expect(terminals()).toEqual(['s-one']);
+  });
+
+  it('marks every agent that is asking, not only the first', () => {
+    const asks = (name: string, attentionText: string) => leaf(name, { attentionText, attentionSource: 'agentStop' });
+    show(worktree(['one', 'two'], {
+      layout: { kind: 'split', direction: 'horizontal', ratio: 0.5, left: asks('s-one', 'Allow ls?'), right: asks('s-two', 'Allow rm?') },
+    }));
+    expect(tile('one').textContent).toBe('oneAllow ls?');
+    expect(tile('two').textContent).toBe('twoAllow rm?');
+    expect(tile('two').querySelector('.dot')?.getAttribute('data-kind')).toBe('asking');
+  });
+
+  it('puts a finished agent on stage while its pane is open', () => {
+    show(row('a', { layout: panes(['s-one', 's-done']), agents: [agent('one'), agent('done', { completionID: 'c', result: 'Shipped' }), agent('gone', { completionID: 'd', sessionName: undefined })] }));
+    fireEvent.click(gallery().getByRole('button', { name: /^done/ }));
+    expect(terminals()).toEqual(['s-done']);
+    expect(gallery().queryByRole('button', { name: /^gone/ })).toBeNull();
+  });
+});
+
+// @spec WEB-13.7: The web client shall remember each worktree's arrangement in that browser, drop sessions that have closed from it, and keep it while the worktree is not running.
+describe('memory', () => {
+  it('restores the arrangement of each worktree', () => {
+    show();
+    choose('two', 'Show beside the stage');
+    fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize panes' }), { key: 'Home' });
+    fireEvent.click(screen.getByRole('button', { name: 'Agents' }));
+    cleanup();
+    show({ ...worktree(['one', 'two', 'three']), path: '/r/other' });
+    expect(terminals()).toEqual(['s-one']);
+    cleanup();
+    show();
+    expect(terminals()).toEqual(['s-one', 's-two']);
+    expect(frame('one').width).toBe('10%');
+    expect(screen.queryByRole('complementary', { name: 'Agents' })).toBeNull();
+  });
+
+  it('closes the pane of a session that ended and keeps the rest', () => {
+    const { update } = show();
+    choose('two', 'Show beside the stage');
+    update(worktree(['one', 'three']));
+    expect(terminals()).toEqual(['s-one']);
+    expect(frame('one').width).toBe('100%');
+    expect(keyboard()).toEqual(['s-one']);
+  });
+
+  it('survives a stopped worktree and damaged storage', () => {
+    const { update } = show();
+    choose('two', 'Show beside the stage');
+    update(worktree([], { state: 'closed', layout: null, agents: [] }));
+    update(worktree(['one', 'two', 'three']));
+    expect(terminals()).toEqual(['s-one', 's-two']);
+    cleanup();
+    localStorage.setItem('graftty.workspace./r/a', '{"layout":{"version":1,"groups":[{}]}}');
+    show();
+    expect(terminals()).toEqual(['s-one']);
+  });
+
+  it('is not changed on screen by another window', () => {
+    show();
+    choose('two', 'Show beside the stage');
+    const split = localStorage.getItem('graftty.workspace./r/a')!;
+    choose('two', 'Remove from stage');
+    cleanup();
+    const { update } = show();
+    localStorage.setItem('graftty.workspace./r/a', split);
+    update(worktree(['one', 'two', 'three'], { displayName: 'renamed' }));
+    expect(terminals()).toEqual(['s-one']);
+  });
+
+  it('shows a session chosen elsewhere once it appears', () => {
+    const { update } = show(worktree(['one']), 's-new');
+    expect(terminals()).toEqual(['s-one']);
+    update(worktree(['one', 'new']));
+    expect(terminals()).toEqual(['s-new']);
+  });
+});
+
+// @spec WEB-13.8: The web client shall offer a menu command or a key for every arrangement that dragging can make.
+describe('without dragging', () => {
+  const move = (pane: string, place: string) => {
+    fireEvent.change(screen.getByRole('combobox', { name: 'Pane' }), { target: { value: within(screen.getByRole('combobox', { name: 'Pane' })).getByRole<HTMLOptionElement>('option', { name: pane }).value } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Place' }), { target: { value: place } });
+    fireEvent.click(screen.getByRole('button', { name: 'Move' }));
+  };
+
+  it('moves an agent to any side of any pane, or into it', () => {
+    show();
+    choose('two', 'Show beside the stage');
+    choose('three', 'Move to…');
+    move('one', 'top');
+    expect(frame('three')).toEqual({ left: '0%', top: '0%', width: '50%', height: '50%' });
+    expect(frame('one')).toEqual({ left: '0%', top: '50%', width: '50%', height: '50%' });
+    choose('three', 'Move to…');
+    move('two', 'inside');
+    expect(terminals()).toEqual(['s-one', 's-three']);
+  });
+
+  it('keeps its dialog out of the tile, which a drag would move', () => {
+    show();
+    choose('two', 'Move to…');
+    expect(screen.getByRole('dialog', { name: 'Move two' }).closest('[draggable]')).toBeNull();
+  });
+
+  it('closes its dialog with the agent it would move, or the last pane it could move to', () => {
+    const { update } = show();
+    fireEvent.click(within(stagePane('one')).getByRole('button', { name: 'Arrange one' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to…' }));
+    update(worktree(['two', 'three']));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    cleanup();
+    localStorage.clear();
+    const shell = show(worktree(['one']));
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal', pressed: false }));
+    for (const item of ['Show beside the stage', 'Move to…']) {
+      fireEvent.click(screen.getByRole('button', { name: 'Arrange zsh' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: item }));
+    }
+    expect(screen.getByRole('dialog', { name: 'Move zsh' })).toBeTruthy();
+    shell.update(worktree([], { layout: leaf('zsh') }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(terminals()).toEqual(['zsh']);
+  });
+
+  it('reorders tabs', () => {
+    show();
+    fireEvent.click(within(stagePane('one')).getByRole('button', { name: 'Arrange one' }));
+    expect(screen.queryByRole('menuitem', { name: 'Move tab left' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move tab right' }));
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['two', 'one', 'three']);
+  });
+
+  it('puts a drawer shell on the stage and takes it back', () => {
+    show();
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal', pressed: false }));
+    fireEvent.click(screen.getByRole('button', { name: 'Arrange zsh' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Show beside the stage' }));
+    expect(terminals()).toEqual(['s-one', 'zsh']);
+    expect(within(screen.getByRole('region', { name: 'Terminals' })).queryByRole('tab')).toBeNull();
+    fireEvent.click(within(stagePane('zsh')).getByRole('button', { name: 'Arrange zsh' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to terminal drawer' }));
+    expect(within(screen.getByRole('region', { name: 'Terminals' })).getByRole('tab', { name: 'zsh' })).toBeTruthy();
+  });
+});
+
+// @spec WEB-13.9: When a person removes a pane from a split stage in the web client, the application shall keep its agents running behind a neighbouring pane and return its shell to the terminal drawer.
+it('removes a pane without closing its agent', () => {
+  show();
+  choose('two', 'Show beside the stage');
+  choose('two', 'Remove from stage');
+  expect(terminals()).toEqual(['s-one']);
+  expect(tile('two')).toBeTruthy();
+  expect(fetch).not.toHaveBeenCalled();
+  fireEvent.click(gallery().getByRole('button', { name: 'Arrange one' }));
+  expect(screen.queryByRole('menuitem', { name: 'Remove from stage' })).toBeNull();
+});
+
+// @spec WEB-13.10: While the browser is at phone width, the web client shall show one agent at a time and shall leave the arrangement saved for wider windows unchanged.
+it('shows one agent on a phone whatever the saved arrangement', () => {
+  show();
+  choose('two', 'Show beside the stage');
+  cleanup();
+  rows = [worktree(['one', 'two', 'three'])];
+  render(<SessionPage />);
+  expect(terminals()).toEqual(['s-two']);
+  fireEvent.click(screen.getByRole('button', { name: 'Chat' }));
+  expect(screen.getByText('chat two')).toBeTruthy();
+  cleanup();
+  show();
+  expect(terminals()).toEqual(['s-one']);
+  expect(within(stagePane('two')).getByText('chat two')).toBeTruthy();
+});

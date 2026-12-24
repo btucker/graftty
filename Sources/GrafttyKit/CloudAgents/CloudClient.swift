@@ -64,11 +64,11 @@ public struct CloudClient: Sendable {
         self.init(config, unsavedKey: unsavedKey) { try await CloudTransport.session.data(for: $0) }
     }
 
-    init(_ config: CloudConnection, unsavedKey: String?,
+    init(_ config: CloudConnection, unsavedKey: String?, executor: any CLIExecutor = CLIRunner(),
          transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse)) {
         self.config = config
         self.unsavedKey = unsavedKey
-        self.signer = CloudAWSSigner(profile: config.profile)
+        self.signer = CloudAWSSigner(profile: config.profile, executor: executor)
         self.transport = transport
     }
 
@@ -92,7 +92,7 @@ public struct CloudClient: Sendable {
         case 403 where path == CloudConnection.workspacesPath:
             throw ProviderError("AWS denied workspace listing. Check aws-external-anthropic:ListWorkspaces access or enter the workspace ID manually.")
         case 401, 403: throw ProviderError("Access denied. Check credentials, workspace and permissions for \(path.components(separatedBy: "/")[0]).")
-        case 429: throw ProviderError("Claude rate limit reached. Try again later.")
+        case 429: throw ProviderError("Claude rate limit reached. Try again later.", isRateLimit: true)
         default: throw ProviderError("Claude returned HTTP \(http.statusCode). Check your workspace, agent, environment and resource choices.")
         }
     }
@@ -113,10 +113,12 @@ public struct CloudClient: Sendable {
 
     /// Event history is newest first. Stop at the last folded event rather than
     /// repeatedly downloading the entire session. Replay pages in chronological order.
-    private func list(_ path: String, query: [String:String] = [:], until: String? = nil) async throws -> [[String:Any]] {
+    private func list(_ path: String, query: [String:String] = [:], until: String? = nil,
+                      maxPages: Int = .max) async throws -> [[String:Any]] {
         var params = query
         var cursors = Set<String>()
         var rows: [[String:Any]] = []
+        var pages = 0
         repeat {
             let result = try await object(path, query: params)
             guard let page = result["data"] as? [[String:Any]] else { throw ProviderError("Claude returned an invalid list.") }
@@ -124,6 +126,8 @@ public struct CloudClient: Sendable {
                 if let until, row["id"] as? String == until { return rows }
                 rows.append(row)
             }
+            pages += 1
+            guard pages < maxPages else { break }
             // Organization lists use ID cursors, unlike Managed Agents pages.
             let workspaces = path == CloudConnection.workspacesPath
             if workspaces, result["has_more"] as? Bool != true { break }
@@ -167,6 +171,23 @@ public struct CloudClient: Sendable {
         let result = try await object("memory_stores", body: ["name": name])
         guard let id = result["id"] as? String, CloudConnection.validID(id) else { throw ProviderError("Missing memory store ID.") }
         return CloudResource(id: id, name: name)
+    }
+
+    /// Rows from at most `maxPages` pages, in the provider's order.
+    func rows(_ path: String, query: [String: String], maxPages: Int) async throws -> [[String: Any]] {
+        try await list(path, query: query, maxPages: maxPages)
+    }
+
+    /// Nil when the session no longer exists.
+    func session(_ id: String) async throws -> [String: Any]? {
+        let path = "sessions/\(id)"
+        let (data, response) = try await transport(request(path))
+        if (response as? HTTPURLResponse)?.statusCode == 404 { return nil }
+        try check(response, path: path)
+        guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw ProviderError("Unexpected Claude response.")
+        }
+        return value
     }
 
     func launch(_ input: CloudLaunch) async throws -> String {

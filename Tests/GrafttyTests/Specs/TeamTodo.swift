@@ -14,7 +14,7 @@ struct TeamTodo {
     func team_1_5() async throws { }
 
     @Test("""
-@spec TEAM-1.8: The Agents Settings pane shall render a 4×3 matrix of toggles (rows: PR state changed / PR merged / CI conclusion changed / Mergability changed; columns: Root agent / Worktree agent / Other worktree agents). Each cell binds to one bit of a `RecipientSet` field on the persisted `TeamEventRoutingPreferences` `Codable` struct. Defaults: state-changed/CI/mergability → worktree only; merged → root only. The matrix is rendered under the Agents pane's Team events section, above the per-event prompt editor.
+@spec TEAM-1.8: The Agents Settings pane shall render a 4×3 matrix of toggles (rows: PR state changed / PR merged / CI conclusion changed / Mergeability changed; columns: Root agent / Worktree agent / Other worktree agents). Each cell binds to one bit of a `RecipientSet` field on the persisted `TeamEventRoutingPreferences` `Codable` struct. Defaults: state-changed/CI/mergeability → worktree only; merged → root only. The matrix is rendered under the Agents pane's Team events section, above the per-event prompt editor.
 """, .disabled("not yet implemented"))
     func team_1_8() async throws { }
 
@@ -49,7 +49,7 @@ struct TeamTodo {
     func team_4_2() async throws { }
 
     @Test("""
-@spec TEAM-4.3: `graftty team list` shall print one line per team member of the caller's team to stdout: `<member-name>  branch=<branch>  worktree=<path>  main=<true|false>  running=<true|false>`. The first printed line shall be a header `team=<repo-display-name>  members=<count>`. The CLI shall exit non-zero with a stderr message if the calling worktree has no team.
+@spec TEAM-4.3: `graftty team list` shall print one line per team member of the caller's team to stdout: `<member-name>  branch=<branch>  worktree=<path>  main=<true|false>  running=<true|false>`, followed by `  sidebar=<name>` when ATTN-1.34 applies. The first printed line shall be a header `team=<repo-display-name>  members=<count>`. The CLI shall exit non-zero with a stderr message if the calling worktree has no team.
 """, .disabled("not yet implemented"))
     func team_4_3() async throws { }
 

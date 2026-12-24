@@ -44,13 +44,16 @@ struct WorktreePickerSwipeActionTests {
     }
 
     @Test("""
-    @spec IOS-9.7: When the user taps the trailing destructive action revealed by `IOS-9.6`, the application shall present a SwiftUI confirmation dialog before issuing any delete request. The dialog title shall be "Delete Worktree?" for non-stale rows and "Dismiss Worktree?" for `.stale` rows; the dialog body shall mirror the Mac's NSAlert copy ("This will delete the worktree but not the branch." / "This will remove this stale entry from Graftty."). On cancel, no request shall be issued.
+    @spec IOS-9.7: When the user taps the trailing destructive action revealed by `IOS-9.6`, the application shall present a SwiftUI confirmation dialog before issuing any delete request. For a non-stale row, the dialog shall name the worktree in its title and use the text the Mac shows for a worktree on another host (GIT-4.2), which states "This will delete the worktree but not the branch." and warns about running processes and files ignored by Git. For a `.stale` row, the title shall be "Dismiss Worktree?" and the body "This will remove this stale entry from Graftty.". On cancel, no request shall be issued.
     """)
     func dialogCopyMatchesMacAlert() {
-        #expect(WorktreePickerSwipeAction.delete.dialogTitle == "Delete Worktree?")
-        #expect(WorktreePickerSwipeAction.delete.dialogBody == "This will delete the worktree but not the branch.")
-        #expect(WorktreePickerSwipeAction.dismiss.dialogTitle == "Dismiss Worktree?")
-        #expect(WorktreePickerSwipeAction.dismiss.dialogBody == "This will remove this stale entry from Graftty.")
+        let row = Self.wt(.running)
+        #expect(WorktreePickerSwipeAction.delete.dialogTitle(for: row) == "Delete “\(row.displayName)”?")
+        let body = WorktreePickerSwipeAction.delete.dialogBody(for: row)
+        #expect(body.hasPrefix("This will delete the worktree but not the branch."))
+        #expect(body.contains("such as .env"))
+        #expect(WorktreePickerSwipeAction.dismiss.dialogTitle(for: row) == "Dismiss Worktree?")
+        #expect(WorktreePickerSwipeAction.dismiss.dialogBody(for: row) == "This will remove this stale entry from Graftty.")
     }
 
     @Test("""

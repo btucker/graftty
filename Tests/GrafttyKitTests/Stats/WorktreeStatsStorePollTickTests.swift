@@ -12,7 +12,7 @@ import GrafttyTestSupport
 @Suite("""
 WorktreeStatsStore.pollTick
 
-@spec DIVERGE-4.6: When the divergence-stats polling tick fires, the application shall recompute at most four eligible worktrees, including running worktrees and closed pinned or main worktrees with auto-tracking enabled, and advance a round-robin cursor so every eligible worktree is recomputed within `ceil(eligibleCount / 4)` ticks. If the same tick dispatches a per-repo `git fetch`, that repository's worktrees shall be skipped because the fetch handler itself recomputes them on success; fetch-due repositories outside the network batch shall remain eligible for the local recompute batch.
+@spec DIVERGE-4.6: When the divergence-stats polling tick fires, the application shall recompute at most four eligible worktrees, including running worktrees and closed pinned or main worktrees with auto-tracking enabled, and closed worktrees last seen with an unfinished merge, and advance a round-robin cursor so every eligible worktree is recomputed within `ceil(eligibleCount / 4)` ticks. If the same tick dispatches a per-repo `git fetch`, that repository's worktrees shall be skipped because the fetch handler itself recomputes them on success; fetch-due repositories outside the network batch shall remain eligible for the local recompute batch.
 """)
 struct WorktreeStatsStorePollTickTests {
     private static let now = Date(timeIntervalSince1970: 1_000_000)
@@ -133,9 +133,35 @@ struct WorktreeStatsStorePollTickTests {
         #expect(!compute.calledPaths.contains("/r/gone"))
     }
 
+    /// Aborting a merge on a detached HEAD logs nothing, so only a poll can clear the marker (DIVERGE-1.9).
+    @MainActor
+    @Test func pollTickFollowsAnUnfinishedMergeInAClosedWorktreeUntilItClears() async throws {
+        let mergeHead = FileManager.default.temporaryDirectory.appendingPathComponent("MERGE_HEAD-\(UUID().uuidString)").path
+        try Data().write(to: URL(fileURLWithPath: mergeHead))
+        defer { try? FileManager.default.removeItem(atPath: mergeHead) }
+        let store = WorktreeStatsStore(compute: { _, _, _, _ in
+            .init(defaultBranch: "main", stats: .init(ahead: 0, behind: 0, insertions: 0, deletions: 0,
+                                                      mergeInProgress: FileManager.default.fileExists(atPath: mergeHead)))
+        }, fetch: { _ in Issue.record("A closed worktree must not cause network fetches") }, now: { Self.now })
+        let work = ManualWorkQueue()
+        store.dispatchWork = work.enqueue
+        let repo = RepoEntry(path: "/r", displayName: "r", worktrees: [WorktreeEntry(path: "/r/wt", branch: "feature")])
+        store.refresh(worktreePath: "/r/wt", repoPath: "/r", branch: "feature")
+        await work.runBatch()
+        #expect(store.stats["/r/wt"]?.mergeInProgress == true)
+
+        try FileManager.default.removeItem(atPath: mergeHead)
+        await store.pollTickForTesting(repos: [repo])
+        await work.runBatch()
+        #expect(store.stats["/r/wt"]?.mergeInProgress == false)
+
+        await store.pollTickForTesting(repos: [repo])
+        #expect(work.count == 0)
+    }
+
     @MainActor
     @Test("""
-@spec PERF-1.3: While a closed worktree has no eligible auto-tracking opt-in, the application shall skip it during the stats polling loop's recurring local recompute cadence so CPU cost does not scale with sidebar history.
+@spec PERF-1.3: While a closed worktree has no eligible auto-tracking opt-in and was not last seen with an unfinished merge, the application shall skip it during the stats polling loop's recurring local recompute cadence so CPU cost does not scale with sidebar history.
 """)
     func pollTickSkipsClosedWorktrees() async throws {
         let compute = RecordingCompute()

@@ -13,11 +13,29 @@ import NIOSSH
 /// `.delta` frames against its revision state or `resumeSeed`, and recovers
 /// transparently from `.resyncRequired` or `baseRevision` mismatches.
 public final class PanesStateChannelClient: @unchecked Sendable {
-    public enum ClientError: Error, Sendable {
+    public enum ClientError: LocalizedError, Sendable {
         case openFailed(any Error)
         case channelClosed
         case subsystemRejected
         case timedOut
+
+        public var errorDescription: String? {
+            switch self {
+            case .openFailed(let underlying):
+                if PanesStateChannelClient.hostNeverAnswered(underlying) { return "The connection to this host stopped responding." }
+                return (underlying as? ClientError)?.errorDescription ?? "Couldn't open the worktree list on this host."
+            case .channelClosed: return "The host closed the worktree list."
+            case .subsystemRejected: return "This host doesn't support the worktree list. Update Graftty on the host."
+            case .timedOut: return "The host took too long to open the worktree list."
+            }
+        }
+    }
+
+    /// True when the SSH peer never replied to a channel open. A host that
+    /// rejects or closes the feed is still answering, so its connection works.
+    public static func hostNeverAnswered(_ error: any Error) -> Bool {
+        if case ClientError.openFailed(let underlying) = error { return hostNeverAnswered(underlying) }
+        return error as? SSHChildChannelOpenError == .timedOut
     }
 
     public typealias OnSnapshot = @Sendable ([WorktreePanes]) async -> Void

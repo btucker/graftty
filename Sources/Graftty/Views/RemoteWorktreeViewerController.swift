@@ -324,6 +324,8 @@ final class RemoteWorktreeViewerController: ObservableObject {
     private let model: RemoteWorktreeViewerModel
     private let surfaces: RemoteWorktreeViewerSurfaces
     private let presentError: @MainActor (String) -> Void
+    /// Asks before a close ends work running on the host. Tests replace it.
+    var confirmClose: @MainActor (String) async -> Bool = PaneCloseConfirmation.ask(message:)
     private let allowsAppFocus: @MainActor () -> Bool
     private let sleep: @MainActor (Duration) async -> Void
     var ensureWorktree: (@MainActor (RemoteMac, WorktreePanes) async throws -> WorktreePanes)?
@@ -1096,6 +1098,11 @@ final class RemoteWorktreeViewerController: ObservableObject {
         } receive: { [weak self] event in
             guard let self else { return }
             switch event {
+            case .confirmClose(let session, let message):
+                Task { [weak self] in
+                    guard let self, await confirmClose(message) else { return }
+                    queuePaneMutation(.closeConfirmed, target: session, on: mac, worktree: worktree, followingFocus: false)
+                }
             case .error(let message):
                 presentError(message)
             case .timedOut:

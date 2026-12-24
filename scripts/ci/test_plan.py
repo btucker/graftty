@@ -26,6 +26,8 @@ MAC_ISOLATED_SUITES = {
     # Application activation, key windows, focus and system pasteboard.
     "AgentNotificationActivationTests", "DeleteWorktreeConfirmationTests",
     "FilePreviewCollectionTests", "FilePreviewWindowTests", "GhosttyClipboardReadTests",
+    # Launches a SwiftUI app in a child process and repeatedly shows and hides preview windows.
+    "FilePreviewWindowConstraintTests",
     "PairingVisibilityObserverWindowTests", "TerminalFocusBindingSyncTests",
     # Real browser processes.
     "CodexBrowserLauncherTests", "DedicatedChromeBackendTests",

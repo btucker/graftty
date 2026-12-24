@@ -31,10 +31,16 @@ func waitForSidebarLayout<Snapshot: Equatable>(_ host: NSView, snapshot: () -> S
 private final class SidebarScrollHarness: ObservableObject {
     @Published var state: AppState
     var selections: [String] = []
+    var remoteSelections: [String] = []
     @Published var pendingAddWorktree: AddWorktreeRequest?
+    /// SwiftUI builds its accessibility tree only when this is on.
+    @Published var buildsAccessibilityTree = false
     var deleteRequests: [(path: String, window: NSWindow)] = []
     let manager = TerminalManager(socketPath: "/tmp/sidebar-test-unused.sock")
-    let remotes = RemoteMacsModel(store: RemoteMacStore(storeURL: URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)))
+    let remoteStore = RemoteMacStore(storeURL: URL.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    /// The remote host only reports rows, so nothing needs to connect to it.
+    let remoteRegistry = RemoteMacConnectionRegistry { _, _ in throw CancellationError() }
+    lazy var remotes = RemoteMacsModel(store: remoteStore, connectionRegistry: remoteRegistry)
     let voice = VoiceDictationController()
     let stats = WorktreeStatsStore()
     let prs = PRStatusStore()
@@ -54,6 +60,16 @@ private final class SidebarScrollHarness: ObservableObject {
         rows += (0..<taskCount).map { WorktreeEntry(path: "/sidebar-test/.worktrees/task-\($0)", branch: "task-\($0)") }
         state = AppState(repos: [RepoEntry(path: "/sidebar-test", displayName: "Sidebar test", worktrees: rows)])
     }
+
+    /// Lists rows as if a paired Mac had just reported them.
+    func addRemoteHost(rows: [WorktreePanes]) async throws {
+        let remote = RemoteMac(id: .init(value: UUID().uuidString), label: "Test Mac",
+            fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 0x22, count: 32)),
+            lastKnownBaseURL: nil, addedAt: Date())
+        try remoteStore.add(remote)
+        await remotes.loadSavedRemotes()
+        remoteRegistry.onPaneSnapshot(RemoteMacIdentity(remote), rows)
+    }
 }
 
 private struct HostedSidebarScrollView: View {
@@ -70,7 +86,7 @@ private struct HostedSidebarScrollView: View {
                     harness.selections.append($0)
                     harness.state.selectedWorktreePath = $0
                 },
-                onSelectRemoteMac: { _ in }, onSelectRemoteWorktree: { _, _ in }, onWakeRemoteWorktree: { _, _ in },
+                onSelectRemoteMac: { _ in }, onSelectRemoteWorktree: { harness.remoteSelections.append($1) }, onWakeRemoteWorktree: { _, _ in },
                 onDeleteRemoteWorktree: { _, _ in },
                 onAddRemoteMac: {}, onAddRepo: {}, onAddPath: { _ in }, onRemoveRepo: { _ in }, onInitializeGit: { _ in },
                 onStopWorktree: { _ in }, onDeleteWorktree: { harness.deleteRequests.append(($0, $1)) },
@@ -83,6 +99,7 @@ private struct HostedSidebarScrollView: View {
                 }
                 .navigationSplitViewColumnWidth(min: 300, ideal: 440, max: 540)
         } detail: { Color.clear }
+        .transformEnvironment(\.accessibilityEnabled) { if harness.buildsAccessibilityTree { $0 = true } }
     }
 }
 
@@ -267,6 +284,46 @@ final class SidebarScrollLayoutTests: XCTestCase {
         XCTAssertEqual(hosted.harness.state.worktree(forPath: waiting.path)?.isPinned, true)
     }
 
+    /// @spec LAYOUT-2.341: If the user clicks a worktree row or its Clear attention button within 600 milliseconds after a new request reaches the list or a held card appears, then the application shall ignore the click on Mac and mobile, because the row may have moved under the pointer.
+    func testClickRightAfterACardArrivesIsIgnored() async throws {
+        let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 3, rail: true)
+        defer { hosted.tearDown() }
+        // The list can count its first rows as arrivals.
+        try await Task.sleep(for: .milliseconds(700))
+        let target = hosted.harness.state.repos[0].worktrees[2]
+        func row() -> WorktreeDragSourceView? { hosted.visibleRows.first { $0.reference?.path == target.path } }
+        let before = try XCTUnwrap(row()).convert(NSPoint.zero, to: nil)
+        hosted.harness.state.repos[0].worktrees[3].attention = .init(text: "Review", timestamp: Date())
+        try await waitUntil(in: hosted) { row().map { $0.convert(.zero, to: nil) != before } ?? false }
+        try XCTUnwrap(row()?.onClick)()
+        XCTAssertEqual(hosted.harness.selections, [], "The card moved this row an instant ago")
+        try await Task.sleep(for: .milliseconds(700))
+        try XCTUnwrap(row()?.onClick)()
+        XCTAssertEqual(hosted.harness.selections, [target.path])
+    }
+
+    /// Without the rail every project shares one list, so a card moves the tiles of the projects below it.
+    func testPinnedTileClickRightAfterACardInAnotherProjectIsIgnored() async throws {
+        let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 1, rail: false)
+        defer { hosted.tearDown() }
+        var pinned = WorktreeEntry(path: "/sidebar-below/.worktrees/pinned", branch: "pinned")
+        pinned.isPinned = true
+        hosted.harness.state.repos.append(RepoEntry(path: "/sidebar-below", displayName: "Below",
+            worktrees: [WorktreeEntry(path: "/sidebar-below", branch: "main"), pinned]))
+        func tile() -> WorktreeDragSourceView? { hosted.visibleRows.first { $0.reference?.path == pinned.path } }
+        try await hosted.settle { tile() != nil }
+        try await Task.sleep(for: .milliseconds(700))
+        let before = try XCTUnwrap(tile()).convert(NSPoint.zero, to: nil)
+        hosted.harness.state.repos[0].worktrees[1].attention = .init(text: "Review", timestamp: Date())
+        try await waitUntil(in: hosted) { tile().map { $0.convert(NSPoint.zero, to: nil) != before } ?? false }
+        XCTAssertNotEqual(tile()?.convert(NSPoint.zero, to: nil), before)
+        try XCTUnwrap(tile()?.onClick)()
+        XCTAssertEqual(hosted.harness.selections, [], "The card moved this tile an instant ago")
+        try await Task.sleep(for: .milliseconds(700))
+        try XCTUnwrap(tile()?.onClick)()
+        XCTAssertEqual(hosted.harness.selections, [pinned.path])
+    }
+
     private func waitUntil(
         in hosted: Hosted,
         timeout: Duration = .seconds(4),
@@ -374,7 +431,7 @@ final class SidebarScrollLayoutTests: XCTestCase {
         return best?.view
     }
 
-    /// @spec LAYOUT-2.89: While the ordinary worktree list scrolls with the project rail shown, the application shall keep the pinned tiles and the New worktree line fixed above its viewport; without the rail, each project's tiles shall scroll with its list.
+    /// @spec LAYOUT-2.89: While the ordinary worktree list scrolls with the project rail shown, the application shall keep the pinned tiles and the Add worktree line fixed above its viewport; without the rail, each project's tiles shall scroll with its list.
     func testOrdinaryScrollKeepsPinnedRowsFixed() async throws {
         for rail in [false, true] {
             try await ordinaryScrollKeepsPinnedRowsFixed(rail: rail)
@@ -416,7 +473,7 @@ final class SidebarScrollLayoutTests: XCTestCase {
         try hosted.captureIfRequested(name: "sidebar-rail-tiles-11")
     }
 
-    /// @spec LAYOUT-2.227: While the sidebar shows a project that can add worktrees, the application shall offer New worktree as a line directly below the pinned tiles and above Needs you, Working, and Recent, in both macOS sidebar modes.
+    /// @spec LAYOUT-2.227: While the sidebar shows a project that can add worktrees, the application shall offer Add worktree as a line directly below the pinned tiles and above Needs you, Working, and Recent, in both macOS sidebar modes.
     func testNewWorktreeLineSitsBetweenTilesAndList() async throws {
         for rail in [false, true] {
             let hosted = try await Hosted.make(pinnedCount: 1, rail: rail)
@@ -623,6 +680,101 @@ final class SidebarSearchNativeTests: XCTestCase {
                 }
             }
         }
+    }
+
+    /// @spec LAYOUT-2.342: When a worktree search has results on Mac or mobile, the application shall group them under their project's name and show each row's worktree name without the project name.
+    func testSearchNamesRowsByWorktree() async throws {
+        try await search(for: "task-29") { hosted, readsText in
+            try await hosted.settle { hosted.visibleRows.count == 1 }
+            guard readsText else { return }
+            let found = self.accessibilityTexts(in: hosted.hosting)
+            XCTAssertTrue(found.contains("task-29"), "\(found)")
+            XCTAssertTrue(found.contains("Sidebar test"), "\(found)")
+            XCTAssertFalse(found.contains { $0.contains("Sidebar test / ") }, "\(found)")
+        }
+    }
+
+    /// @spec LAYOUT-2.343: If a worktree search on Mac or mobile matches nothing, then the application shall state that no worktrees match and repeat the search text.
+    func testSearchWithoutMatchSaysSo() async throws {
+        try await search(for: "zzzz") { hosted, readsText in
+            let message = "No worktrees match “zzzz”"
+            let deadline = ContinuousClock.now + .seconds(4)
+            while !hosted.visibleRows.isEmpty || (readsText && !self.accessibilityTexts(in: hosted.hosting).contains(message)),
+                  ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertTrue(hosted.visibleRows.isEmpty)
+            if readsText { XCTAssertTrue(self.accessibilityTexts(in: hosted.hosting).contains(message)) }
+        }
+    }
+
+    /// A search draws other hosts' rows itself, so LAYOUT-2.341 has to reach them too.
+    func testSearchIgnoresAClickOnARemoteRowRightAfterACardArrives() async throws {
+        let hosted = try await SidebarScrollLayoutTests.Hosted.make(pinnedCount: 0, taskCount: 2, rail: true)
+        defer { hosted.tearDown() }
+        try await hosted.harness.addRemoteHost(rows: [
+            WorktreePanes(path: "/remote/far-task", displayName: "far-task", repoDisplayName: "Remote repo", repositoryID: "repo",
+                          displayBranch: "far-task", state: .closed, isMainCheckout: false, prBadge: nil, stats: nil,
+                          attentionText: nil, layout: nil, sidebar: .init(id: "far-task", projectID: "far:repo")),
+        ])
+        let field = try XCTUnwrap(SidebarScrollLayoutTests.find(NSTextField.self, in: hosted.hosting).first {
+            $0.placeholderString == "Search projects and worktrees"
+        })
+        XCTAssertTrue(hosted.window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.insertText("task", replacementRange: editor.selectedRange())
+        func row() -> RemoteWorktreeDragSourceView? {
+            SidebarScrollLayoutTests.find(RemoteWorktreeDragSourceView.self, in: hosted.hosting).first { $0.reference?.path == "/remote/far-task" }
+        }
+        try await hosted.settle { row() != nil && hosted.visibleRows.count == 2 }
+        try await Task.sleep(for: .milliseconds(700))
+        let task = try XCTUnwrap(hosted.visibleRows.first)
+        let height = task.bounds.height
+        hosted.harness.state.repos[0].worktrees[1].attention = .init(text: "Review", timestamp: Date())
+        try await hosted.settle { hosted.visibleRows.contains { $0.bounds.height != height } }
+        try XCTUnwrap(row()?.onClick)()
+        XCTAssertEqual(hosted.harness.remoteSelections, [], "The card may have moved this row an instant ago")
+        try await Task.sleep(for: .milliseconds(700))
+        try XCTUnwrap(row()?.onClick)()
+        XCTAssertEqual(hosted.harness.remoteSelections, ["/remote/far-task"])
+    }
+
+    /// Both layouts draw the same results. The project rail puts them in a scroll view,
+    /// whose text a test can't read, so `readsText` is true only without the rail.
+    private func search(
+        for query: String,
+        check: (_ hosted: SidebarScrollLayoutTests.Hosted, _ readsText: Bool) async throws -> Void
+    ) async throws {
+        for rail in [false, true] {
+            let hosted = try await SidebarScrollLayoutTests.Hosted.make(pinnedCount: 1, rail: rail)
+            defer { hosted.tearDown() }
+            hosted.harness.buildsAccessibilityTree = true
+            let field = try XCTUnwrap(SidebarScrollLayoutTests.find(NSTextField.self, in: hosted.hosting).first {
+                $0.placeholderString == "Search projects and worktrees"
+            })
+            XCTAssertTrue(hosted.window.makeFirstResponder(field))
+            let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+            editor.insertText(query, replacementRange: editor.selectedRange())
+            try await check(hosted, !rail)
+        }
+    }
+
+    private func accessibilityTexts(in root: NSView) -> Set<String> {
+        func value<T>(_ object: NSObject, _ name: String) -> T? {
+            let selector = NSSelectorFromString(name)
+            guard object.responds(to: selector) else { return nil }
+            return object.perform(selector)?.takeUnretainedValue() as? T
+        }
+        var texts: Set<String> = [], seen: Set<ObjectIdentifier> = [], pending: [NSObject] = [root]
+        while let object = pending.popLast(), seen.count < 8192 {
+            guard seen.insert(ObjectIdentifier(object)).inserted else { continue }
+            for name in ["accessibilityLabel", "accessibilityValue"] {
+                if let text: String = value(object, name) { texts.insert(text) }
+            }
+            pending += value(object, "accessibilityChildren") ?? [NSObject]()
+            if let view = object as? NSView { pending += view.subviews }
+        }
+        return texts
     }
 }
 

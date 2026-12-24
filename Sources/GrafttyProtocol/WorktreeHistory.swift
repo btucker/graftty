@@ -129,6 +129,14 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
     public private(set) var responses: [AgentResponse] = []
     private var consumedLaunchInputIDs: [UUID]?
     private var launchExpectations: [LaunchExpectation]?
+    /// First turns whose prompt is the launch task, which `inputs` leaves out.
+    private var launchTurns: [LaunchTurn]?
+
+    private struct LaunchTurn: Codable, Sendable, Hashable {
+        let agentID: String?
+        let sessionID: String?
+        let timestamp: Double
+    }
 
     private struct LaunchExpectation: Codable, Sendable, Hashable {
         let paneSessionName: String?
@@ -168,7 +176,7 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case origin, inputs, responses, consumedLaunchInputIDs, launchExpectations
+        case origin, inputs, responses, consumedLaunchInputIDs, launchExpectations, launchTurns
         case forgeEvents, forgeBaseline, forgeSawNoPullRequest
     }
 
@@ -190,6 +198,7 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
         }
         consumedLaunchInputIDs = try values.decodeIfPresent([UUID].self, forKey: .consumedLaunchInputIDs)
             ?? legacy.decodeIfPresent(UUID.self, forKey: .consumedLaunchInputID).map { [$0] }
+        launchTurns = try values.decodeIfPresent([LaunchTurn].self, forKey: .launchTurns)
         // CONTEXT-99: a newer host may send a landmark kind or state this version does not know.
         forgeEvents = try values.decodeIfPresent([Known<ForgeEvent>].self, forKey: .forgeEvents)?.compactMap(\.value)
         forgeBaseline = (try? values.decodeIfPresent(ForgeBaseline.self, forKey: .forgeBaseline)) ?? nil
@@ -294,6 +303,17 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
         consumedLaunchInputIDs?.contains(id) == true
     }
 
+    /// When the turn an agent was in at `timestamp` began. Nil when the host never saw its prompt.
+    public func turnStart(agentID: String?, sessionID: String?, at timestamp: Double) -> Double? {
+        func isAgent(_ agent: String?, _ session: String?) -> Bool {
+            (agentID != nil && agent == agentID) || (sessionID != nil && session == sessionID)
+        }
+        // An answer found only in the transcript has no agent. It arrives during a turn.
+        let prompts = inputs.filter { $0.agentID != nil && isAgent($0.agentID, $0.sessionID) }.map(\.timestamp)
+        let launches = (launchTurns ?? []).filter { isAgent($0.agentID, $0.sessionID) }.map(\.timestamp)
+        return (prompts + launches).filter { $0 <= timestamp }.max()
+    }
+
     /// Whether this history contains any viewer-visible timeline data once
     /// host-internal deduplication/baseline fields are excluded.
     public var hasVisibleContent: Bool {
@@ -309,6 +329,7 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
         var copy = self
         copy.consumedLaunchInputIDs = nil
         copy.launchExpectations = nil
+        copy.launchTurns = nil
         copy.forgeBaseline = nil
         copy.forgeSawNoPullRequest = nil
         return copy
@@ -330,6 +351,8 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
             // Later human repetitions are separate events, including after a restart.
             if input.promptDigest == launch.prompt.digest {
                 consumedLaunchInputIDs = Array(((consumedLaunchInputIDs ?? []) + [input.id]).suffix(128))
+                let turn = LaunchTurn(agentID: input.agentID, sessionID: input.sessionID, timestamp: input.timestamp)
+                launchTurns = Array(((launchTurns ?? []) + [turn]).suffix(128))
                 return true
             }
         }

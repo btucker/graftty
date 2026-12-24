@@ -64,7 +64,7 @@ public enum MobileWorktreePinDrop {
     }
 
     /// Plans a drop onto the project's temporary worktree area (temporary row,
-    /// section header, or New worktree row): unpins a linked pinned worktree
+    /// section header, or Add worktree row): unpins a linked pinned worktree
     /// from the same project and rejects all other drops.
     public static func unpinDropMutations(
         sourceID: String,

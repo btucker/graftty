@@ -17,6 +17,18 @@ extension GrafttyApp {
         )
     }()
 
+    /// Reads the live pane titles that a save records.
+    static var paneTitleSource: (@MainActor () -> [PaneSlotID: PaneTitleMetadata])?
+
+    /// Titles go into the saved copy only. Writing them to the live state
+    /// would invalidate every window each time a program changes its title.
+    private static func withPaneTitles(_ state: AppState) -> AppState {
+        guard let titles = paneTitleSource?() else { return state }
+        var copy = state
+        copy.capturePaneTitleMetadata(titles)
+        return copy
+    }
+
     private static let sharedAppStatePersister = AppStatePersister(directory: sharedAppStatePersisterDirectory)
 
     /// Process-wide owner of `state.json` writes (PERSIST-2.3).
@@ -29,7 +41,7 @@ extension GrafttyApp {
     /// this directly so their changes are saved even if no SwiftUI observer
     /// runs while no window is open (LAYOUT-5.1).
     static func persistAppState(_ state: AppState) {
-        appStatePersister.markDirty(state)
+        appStatePersister.markDirty(withPaneTitles(state))
     }
 
     /// Writes `state` (after any in-flight write) before returning, for
@@ -38,7 +50,7 @@ extension GrafttyApp {
     /// turn guarantees the flush writes this snapshot or a newer one.
     static func persistAppStateNow(_ state: AppState) async throws {
         let persister = appStatePersister
-        persister.markDirty(state)
+        persister.markDirty(withPaneTitles(state))
         try await persister.flushNow()
     }
 
@@ -68,7 +80,7 @@ extension GrafttyApp {
     /// (AGENT-5.8). Everything else uses `persistAppState` or
     /// `persistAppStateNow`.
     static func persistAppStateSynchronously(_ state: AppState) throws {
-        appStatePersister.markDirty(state)
+        appStatePersister.markDirty(withPaneTitles(state))
         try appStatePersister.flushSynchronously()
     }
 }

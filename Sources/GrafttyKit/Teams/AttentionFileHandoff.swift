@@ -28,6 +28,7 @@ public struct AttentionFileStopEvent: Codable, Sendable {
     public var turnID: String? = nil
     // Optional so stop files queued by older CLIs remain readable.
     public var subagentsRunning: Bool? = nil
+    public var finalMessage: AgentFinalMessage? = nil
 }
 
 /// The CLI publishes this independently of the provider's eventual Stop.
@@ -129,6 +130,8 @@ public struct AttentionFileHandoff: Sendable {
     }
 
     private static let reportLimit = 131_072
+    /// JSON can take six bytes for one byte of the final message.
+    private static let stopLimit = reportLimit + 6 * AgentFinalMessage.maximumBytes
     private static let contextLimit = 262_144
     public let rootDirectory: URL
 
@@ -366,7 +369,8 @@ public struct AttentionFileHandoff: Sendable {
         stopHookActive: Bool,
         turnID: String? = nil,
         subagentsRunning: Bool = false,
-        stoppedAt: Date = Date()
+        stoppedAt: Date = Date(),
+        finalMessage: AgentFinalMessage? = nil
     ) throws -> AttentionFileStopAction {
         try ensureDirectory()
         let lease = try ExclusiveFileLock(url: rootDirectory.appendingPathComponent(".handoff.lock"))
@@ -398,9 +402,17 @@ public struct AttentionFileHandoff: Sendable {
             let confirmed = confirmedAt(worktree: worktree, agentID: agentID)
             if requiresContext(worktree: worktree, agentID: agentID)
                 || ContextReporting.required(brief: try? context(worktree: worktree).brief, confirmedAt: confirmed, now: stoppedAt) {
+                let answer = answerURL(worktree: worktree, agentID: agentID)
+                try? FileManager.default.removeItem(at: answer)
+                if let finalMessage { try? JSONEncoder().encode(finalMessage).write(to: answer, options: .atomic) }
                 return .requestRecap
             }
         }
+        // After a correction, the last reply may only confirm the context update.
+        let answer = agentID.map { answerURL(worktree: worktree, agentID: $0) }
+        let earlier = stopHookActive ? answer.flatMap { try? read($0, limit: Self.stopLimit) }
+            .flatMap { try? JSONDecoder().decode(AgentFinalMessage.self, from: $0) } : nil
+        let finalMessage = [finalMessage, earlier].compactMap { $0 }.max { $0.text.utf8.count < $1.text.utf8.count }
         let event = AttentionFileStopEvent(
             worktree: worktree,
             agentID: agentID,
@@ -411,12 +423,13 @@ public struct AttentionFileHandoff: Sendable {
             stoppedAt: stoppedAt,
             recapReportedAt: published?.reportedAt,
             turnID: turnID,
-            subagentsRunning: subagentsRunning ? true : nil
+            subagentsRunning: subagentsRunning ? true : nil,
+            finalMessage: finalMessage
         )
         try enqueueStop(event)
         if let agentID { completeCheck(worktree: worktree, agentID: agentID, reportedAt: published?.reportedAt) }
         if let marker { try? Data(completedTurn.utf8).write(to: marker, options: .atomic) }
-        if let report { try? FileManager.default.removeItem(at: report) }
+        for receipt in [report, answer].compactMap({ $0 }) { try? FileManager.default.removeItem(at: receipt) }
         return .queued
     }
 
@@ -443,7 +456,7 @@ public struct AttentionFileHandoff: Sendable {
             var receipts = [markerURL(worktree: worktree, agentID: agentID, sessionID: sessionID)]
             if let agentID {
                 receipts += [requirementURL(worktree, agentID), reportURL(worktree: worktree, agentID: agentID),
-                             publishedURL(worktree: worktree, agentID: agentID)]
+                             publishedURL(worktree: worktree, agentID: agentID), answerURL(worktree: worktree, agentID: agentID)]
             }
             for url in receipts where FileManager.default.fileExists(atPath: url.path) {
                 try FileManager.default.removeItem(at: url)
@@ -562,7 +575,7 @@ public struct AttentionFileHandoff: Sendable {
         for file in files {
             // Sparse receipts also carry their original update, including the drawing.
             let name = file.lastPathComponent
-            let limit = name.hasPrefix("recap-") || name.hasPrefix("stop-") ? Self.reportLimit : 65_536
+            let limit = name.hasPrefix("stop-") ? Self.stopLimit : name.hasPrefix("recap-") ? Self.reportLimit : 65_536
             let data: Data
             do {
                 data = try LocalIPC.readRegularFile(directoryFD: directory, name: name, limit: limit)
@@ -629,6 +642,11 @@ public struct AttentionFileHandoff: Sendable {
 
     private func publishedURL(worktree: String, agentID: String) -> URL {
         rootDirectory.appendingPathComponent("published-\(key(for: "\(worktree)\0\(agentID)")).txt")
+    }
+
+    /// The turn's reply when Stop asked for a context update.
+    private func answerURL(worktree: String, agentID: String) -> URL {
+        rootDirectory.appendingPathComponent("answer-\(key(for: "\(worktree)\0\(agentID)")).json")
     }
 
     private func enqueueStop(_ event: AttentionFileStopEvent) throws {

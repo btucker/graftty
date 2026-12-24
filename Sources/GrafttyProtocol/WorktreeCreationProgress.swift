@@ -33,6 +33,18 @@ public struct WorktreeCreationProgress: Codable, Sendable, Hashable {
         isPending || (phase != .ready && !isRunning)
     }
 
+    /// The notice a worktree shows when an agent's launch fails.
+    public static func launchFailureNotice(provider: String) -> String { provider + launchFailureSuffix }
+    public static func isLaunchFailureNotice(_ text: String) -> Bool { text.hasSuffix(launchFailureSuffix) }
+    private static let launchFailureSuffix = " could not start"
+
+    /// The status a sidebar row shows, or nil when an agent's failed launch replaces it.
+    /// The launch notice reports the failure, so a creation failure isn't stated beside it.
+    public func sidebarStatus(launchFailed: Bool, hasNotice: Bool) -> Self? {
+        guard launchFailed, !isPending, phase == .ready || hasNotice else { return self }
+        return nil
+    }
+
     public var label: String {
         switch phase {
         case .preparing: "Preparing worktree"

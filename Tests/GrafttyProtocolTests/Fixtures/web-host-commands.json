@@ -1,0 +1,23 @@
+{
+  "worktree": [
+    {"type": "open", "worktreeID": "/w"},
+    {"type": "rename", "worktreeID": "/w", "name": "n"},
+    {"type": "delete", "worktreeID": "/w", "force": true},
+    {"type": "acknowledge_occurrence", "worktreeID": "/w", "occurrence": {"timestamp": 700000001.5, "timestampExact": 700000001.5, "text": "Claude stopped", "source": "agentStop"}},
+    {"type": "answer_request", "worktreeID": "/w", "paneID": "s", "occurrence": {"timestamp": 700000001.5, "timestampExact": 700000001.5, "text": "Claude stopped", "source": "agentStop"}, "text": "Yes"},
+    {"type": "explain_request", "worktreeID": "/w", "paneID": "s"},
+    {"type": "set_worktree_pinned", "repositoryID": "/r", "worktreeID": "/w", "isPinned": true},
+    {"type": "set_worktree_queue", "repositoryID": "/r", "worktreeID": "/w", "entryID": "11111111-2222-3333-4444-555555555555", "queueAction": {"archive": {}}},
+    {"type": "set_worktree_queue", "repositoryID": "/r", "worktreeID": "/w", "entryID": "11111111-2222-3333-4444-555555555555", "queueAction": {"restore": {}}},
+    {"type": "set_worktree_queue", "repositoryID": "/r", "worktreeID": "/w", "entryID": "11111111-2222-3333-4444-555555555555", "queueAction": {"block": {}}},
+    {"type": "set_worktree_queue", "repositoryID": "/r", "worktreeID": "/w", "entryID": "11111111-2222-3333-4444-555555555555", "queueAction": {"unblock": {"id": "11111111-2222-3333-4444-555555555555"}}},
+    {"type": "add_agent", "worktreeID": "/w", "provider": "codex", "operationID": "11111111-2222-3333-4444-555555555555"},
+    {"type": "worktree_icon", "worktreeID": "/w", "revision": "abc:1", "preferSVG": true},
+    {"type": "worktree_detail", "worktreeID": "/w"}
+  ],
+  "pane": [
+    {"type": "split", "target": "s", "direction": "vertical"},
+    {"type": "close", "target": "s", "confirmIfRunning": true},
+    {"type": "close", "target": "s"}
+  ]
+}

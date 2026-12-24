@@ -37,6 +37,7 @@ struct WorktreePanesWireFixtureTests {
             creationProgress: WorktreeCreationProgress(operationID: "fixture", startedAt: .distantPast), agents: [])
         current.cloudSessions = []
         current.installedAgents = ["claude"]
+        current.cloud = CloudAgentInfo(provider: "claude", phase: .working, nextRun: nil, isPaused: false, problem: nil)
         #expect(current.with().installedAgents == ["claude"])
         let currentRows = WorktreePanesWireFixture.rows + [current]
         let encoded = try JSONEncoder().encode(currentRows)

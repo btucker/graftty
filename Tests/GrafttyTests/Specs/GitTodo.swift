@@ -14,7 +14,7 @@ struct GitTodo {
     func git_1_1() async throws { }
 
     @Test("""
-@spec GIT-1.2: When the user picks a folder in the Add Repository flow and `git worktree list --porcelain` fails on that folder (not a git repository, missing `git` binary, permission denied), the application shall present an `NSAlert` showing the folder path and the underlying error message, rather than silently returning from the Task. Without this, the user clicks a menu, picks a folder, and sees nothing happen — no log, no error, no repo added.
+@spec GIT-1.2: When the user picks a folder in the Add Project flow and `git worktree list --porcelain` fails on that folder (not a git repository, missing `git` binary, permission denied), the application shall present an `NSAlert` showing the folder path and the underlying error message, rather than silently returning from the Task. Without this, the user clicks a menu, picks a folder, and sees nothing happen — no log, no error, no repo added.
 """, .disabled("not yet implemented"))
     func git_1_2() async throws { }
 
@@ -122,11 +122,6 @@ struct GitTodo {
 @spec GIT-4.1: While a worktree entry is not in the stale state and is not the repository's main checkout, the context menu shall include a "Delete Worktree" action.
 """, .disabled("not yet implemented"))
     func git_4_1() async throws { }
-
-    @Test("""
-@spec GIT-4.2: When the user triggers "Delete Worktree", the application shall display a confirmation dialog whose informative text explicitly states "This will delete the worktree but not the branch."
-""", .disabled("not yet implemented"))
-    func git_4_2() async throws { }
 
     @Test("""
 @spec GIT-4.3: When the user confirms "Delete Worktree", the application shall run `git worktree remove <path>` in the repository, leaving the worktree's branch ref untouched.

@@ -45,6 +45,7 @@ public enum SidebarRowStatus: Equatable, Sendable {
     /// `isCached` means the row came from the host's last report: nothing is
     /// known to be running, so only the saved where-we-are text is meaningful.
     public static func resolve(context: SidebarWorktreeContext, worktree: WorktreePanes, isCached: Bool) -> SidebarRowStatus {
+        if let agent = worktree.cloud { return cloudAgent(agent, isCached: isCached) }
         let completed = context.brief?.completed.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         // A stop stays unread until viewed, whether or not it asked anything.
         // It outranks pane liveness, which lags behind it, unless the agent resumed.
@@ -67,5 +68,20 @@ public enum SidebarRowStatus: Equatable, Sendable {
         if working.count == 1 { return .working(working[0].displayTitle) }
         if working.count > 1 { return .working("\(working.count) agents working") }
         return whereWeAre(isUnread: hasUnreadStop)
+    }
+}
+
+public extension SidebarRowStatus {
+    /// What a row with this status shows of the worktree's creation (GIT-5.57).
+    func creationProgress(for worktree: WorktreePanes) -> WorktreeCreationProgress? {
+        worktree.creationProgress?.sidebarStatus(
+            launchFailed: worktree.agents?.contains { $0.exitRecovery == .retryTask } == true,
+            hasNotice: showsLaunchFailure(of: worktree))
+    }
+
+    private func showsLaunchFailure(of worktree: WorktreePanes) -> Bool {
+        // A row in Blocked or Archive draws its queue in place of the notice.
+        guard worktree.sidebarQueue == nil, case .notification(let text, _) = self else { return false }
+        return WorktreeCreationProgress.isLaunchFailureNotice(text)
     }
 }

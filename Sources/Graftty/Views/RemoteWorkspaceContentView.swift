@@ -16,6 +16,8 @@ struct RemoteWorkspaceContentView: View {
     var attentionContext: SidebarWorktreeContext?
     /// A card's request answers and dismisses through these.
     var contextActions: WorktreeContextActions? = nil
+    /// Reads this worktree's previews from its host.
+    var previewRequest: ((RemoteOpenRequest) async throws -> RemoteOpenResponse)? = nil
     /// The header's sidebar button shows or hides the whole column (LAYOUT-2.266).
     var showsSidebar = true
     var requestedAgent: String? = nil
@@ -91,8 +93,11 @@ struct RemoteWorkspaceContentView: View {
                 .worktreeHeaderWatermarkOverflow()
             WorkspaceRightColumn(showsGallery: showsGallery) { commands.reportingErrors(gallery) }
         }
-        .worktreeDecision(attentionContext)
+        .worktreeQuestionPreview(attentionContext, previewPath: identity.previewKey(worktree.path), actions: contextActions,
+                                 request: previewRequest,
+                                 resolveInlineWorktree: { [weak terminalManager] in terminalManager?.worktreePath(for: $0) })
         .environment(\.worktreeContextActions, contextActions)
+        .focusedSceneValue(\.terminalDrawerToggle, .init(isShown: layout.drawerVisible, toggle: toggleDrawer))
         .onAppear {
             workspace = viewer.workspaceLayout(identity: identity, worktree: worktree)
             reconcile()
@@ -254,13 +259,13 @@ struct RemoteWorkspaceContentView: View {
             VStack(spacing: 0) {
                 if let visible = layout.visiblePaneLayout(in: worktree.layout, retainedAgents: worktree.agents ?? []) {
                     surface(visible, headers: true)
-                } else {
+                } else if !layout.drawerFillsStage {
                     VStack(spacing: 12) {
                         Text("No active agents").font(.headline)
                         newAgentMenu().controlSize(.large)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                if layout.drawerVisible {
+                if layout.drawerVisible, !layout.drawerFillsStage {
                     HorizontalResizeDivider(label: "Terminal drawer height", onResize: { translation in
                         drawerResize.update(translation: translation, savedHeight: layout.drawerHeight, available: geometry.size.height)
                     }, onResizeEnd: {
@@ -271,13 +276,13 @@ struct RemoteWorkspaceContentView: View {
                     Button(action: toggleDrawer) { Label("Terminal", systemImage: "terminal").labelStyle(.iconOnly) }
                         .help(layout.drawerVisible ? "Hide terminal" : "Show terminal")
                     if layout.drawerVisible {
-                        ScrollView(.horizontal, showsIndicators: false) {
+                        WorkspaceTabStrip(selected: layout.selectedTerminal) {
                             HStack(spacing: 4) {
                                 ForEach(layout.terminals, id: \.self) { session in
                                     Button { select(session) } label: {
-                                        Text(title(session)).lineLimit(1).padding(.horizontal, 8).frame(height: 30)
+                                        Text(title(session)).workspaceTabLabel().padding(.horizontal, 8).frame(height: 30)
                                             .workspaceTabUnderline(selected: layout.selectedTerminal == session, color: terminalManager.theme.foreground)
-                                    }.draggable(WorkspaceTabDrag(session))
+                                    }.id(session).help(fullTitle(session)).draggable(WorkspaceTabDrag(session))
                                         .contextMenu {
                                             ForEach(layout.groups) { group in
                                                 Button("Split beside \(title(group.selected))") { workspace?.split(session, beside: group.id, edge: .right); select(session) }
@@ -285,7 +290,7 @@ struct RemoteWorkspaceContentView: View {
                                         }
                                 }
                             }
-                        }.fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     Spacer()
                     Button(action: newTerminal) { Image(systemName: "plus") }.help("New terminal")
@@ -295,7 +300,7 @@ struct RemoteWorkspaceContentView: View {
                    let leaf = worktree.layout?.leaves.first(where: { $0.sessionName == session }) {
                     surface(.leaf(sessionName: session, title: leaf.title, attentionText: leaf.attentionText,
                         isBusy: leaf.isBusy, attentionSource: leaf.attentionSource, attentionTimestamp: leaf.attentionTimestamp), headers: false)
-                        .frame(height: drawerResize.previewHeight ?? drawerHeight(layout.drawerHeight, available: geometry.size.height))
+                        .frame(height: layout.drawerFillsStage ? nil : drawerResize.previewHeight ?? drawerHeight(layout.drawerHeight, available: geometry.size.height))
                 }
             }
         }
@@ -505,6 +510,11 @@ struct RemoteWorkspaceContentView: View {
         if !layout.drawerVisible { toggleDrawer() }
         else if let session = layout.selectedTerminal { select(session) }
         else { newTerminal() }
+    }
+
+    private func fullTitle(_ session: String) -> String {
+        let title = worktree.layout?.leaves.first { $0.sessionName == session }?.title ?? ""
+        return title.isEmpty ? self.title(session) : title
     }
 
     private func toggleDrawer() {

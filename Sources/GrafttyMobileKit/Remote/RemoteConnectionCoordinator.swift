@@ -906,17 +906,22 @@ public final class RemoteConnectionCoordinator {
         let hostID = host.id
         let deviceID = host.remoteDeviceID
         let attempt = Task<WorktreePanesStore?, Never> { [weak self] in
-            await Self.makePanesStore(
-                connection: connection,
-                hostID: hostID,
-                resumeSeed: { [weak self] in
-                    guard let deviceID else { return nil }
-                    return await self?.resumeSeed(for: deviceID)
-                },
-                directDeviceIDs: { [weak self] in
-                    await self?.currentDirectDeviceIDs(excluding: hostID) ?? []
-                }
-            )
+            do {
+                return try await Self.makePanesStore(
+                    connection: connection,
+                    hostID: hostID,
+                    resumeSeed: { [weak self] in
+                        guard let deviceID else { return nil }
+                        return await self?.resumeSeed(for: deviceID)
+                    },
+                    directDeviceIDs: { [weak self] in
+                        await self?.currentDirectDeviceIDs(excluding: hostID) ?? []
+                    }
+                )
+            } catch {
+                await self?.panesStoreOpenFailed(error, hostID: hostID, connection: connection)
+                return nil
+            }
         }
         let attemptID = UUID()
         panesStoreAttempts[host.id] = PanesAttempt(
@@ -981,13 +986,21 @@ public final class RemoteConnectionCoordinator {
         }
     }
 
+    /// A host that never answered has a dead connection. Close it so the next
+    /// request dials again instead of reusing it.
+    func panesStoreOpenFailed(_ error: any Error, hostID: UUID, connection: DirectSSHHostConnection) async {
+        guard PanesStateChannelClient.hostNeverAnswered(error) else { return }
+        evict(hostID: hostID, connectionIdentity: ObjectIdentifier(connection))
+        await connection.close()
+    }
+
     private nonisolated static func makePanesStore(
         connection: DirectSSHHostConnection,
         hostID: UUID,
         resumeSeed: @escaping @Sendable () async -> PanesStateResumeSeed?,
         directDeviceIDs: @escaping @Sendable () async -> [RemoteDeviceID]
-    ) async -> WorktreePanesStore? {
-        try? await PanesStateSubscription.open(
+    ) async throws -> WorktreePanesStore {
+        try await PanesStateSubscription.open(
             on: connection,
             resumeSeed: resumeSeed,
             directDeviceIDs: directDeviceIDs,

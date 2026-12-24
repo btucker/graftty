@@ -1203,6 +1203,7 @@ struct GitAutoTrackingTests {
         let compute = WorktreeStatsStore.makeDefaultCompute(executor: executor, useLocalDefault: true)
         let before = await compute(clone.path, clone.path, "role", "main")
         #expect(before.stats?.behind == 1)
+        #expect(before.stats?.mergeInProgress == false)
         #expect(before.stats?.upstreamRefs?.defaultRef == "refs/heads/main")
         let failure = await #expect(throws: GitAutoTracking.GitFailure.self) {
             try await GitAutoTracking.perform(.merge(path: clone.path, branch: "main"), using: executor)
@@ -1212,6 +1213,7 @@ struct GitAutoTrackingTests {
         let after = await compute(clone.path, clone.path, "role", "main")
         #expect(after.stats?.behind == 1)
         #expect(after.stats?.hasUncommittedChanges == true)
+        #expect(after.stats?.mergeInProgress == true)
         // The regular origin comparison cannot see the unpushed main commit.
         let origin = await WorktreeStatsStore.makeDefaultCompute(executor: executor)(clone.path, clone.path, "role", "main")
         #expect(origin.stats?.behind == 0)

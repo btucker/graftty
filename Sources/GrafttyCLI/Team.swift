@@ -262,7 +262,7 @@ struct TeamHook: ParsableCommand {
         // Capture commentary at tool boundaries as well as the final Stop. This
         // file handoff works even when the provider cannot reach the app socket.
         var transcriptWrite = false
-        try? AgentResponseCapture().capture(payload: stdinPayload, runtime: runtime,
+        let finalMessage = try? AgentResponseCapture().capture(payload: stdinPayload, runtime: runtime,
             worktree: worktreePath, sessionID: resolvedSessionID, turnCompleted: event == .stop,
             onFileChange: { transcriptWrite = true })
         let antigravityRegistration: AntigravityHook.RegistrationResult
@@ -306,7 +306,7 @@ struct TeamHook: ParsableCommand {
             )
         }
         if runtime == .codex,
-           effectiveEvent == .sessionStart || effectiveEvent == .postToolUse,
+           effectiveEvent == .sessionStart || effectiveEvent == .userPromptSubmit || effectiveEvent == .postToolUse,
            let resolvedSessionID {
             bindCodexNativeSession(
                 event: effectiveEvent,
@@ -347,7 +347,8 @@ struct TeamHook: ParsableCommand {
                 paneSessionName: paneSessionName,
                 stopHookActive: stopHookActive,
                 turnID: stopTurnID,
-                subagentsRunning: subagentsRunning
+                subagentsRunning: subagentsRunning,
+                finalMessage: finalMessage
            ) {
             emit(action == .requestRecap ? TeamHookRenderer.requestRecap() : "{}")
             return
@@ -599,8 +600,8 @@ struct TeamHook: ParsableCommand {
             teamID: TeamLookup.id(of: resolved.team),
             worktree: resolved.worktreePath,
             paneSessionName: paneSessionName,
-            agentID: agentID,
-            allowRebind: event == .sessionStart,
+            launchAgentID: agentID,
+            trigger: event == .sessionStart ? .sessionStart : event == .userPromptSubmit ? .userPromptSubmit : .other,
             presenceStorage: TeamPresenceStorage(rootDirectory: root),
             sessionStorage: CodexAppServerSessionStorage(rootDirectory: root)
         )
@@ -1275,7 +1276,7 @@ private enum TeamDiagnosticScope {
     }
 }
 
-private enum TeamOutput {
+enum TeamOutput {
     static func printMembers(_ response: ResponseMessage, json: Bool, command: String) throws {
         let (teamName, members) = try CLIEnv.expect(response, for: command) {
             if case let .teamList(teamName, members) = $0 { (teamName, members) } else { nil }
@@ -1303,6 +1304,14 @@ private enum TeamOutput {
 
     static func memberLine(_ member: TeamListMember) -> String {
         "\(member.name)  branch=\(member.branch)  worktree=\(member.worktreePath)  main=\(member.isMainWorktree)  running=\(member.isRunning)"
+            + (sidebarName(member).map { "  sidebar=\($0)" } ?? "")
+    }
+
+    /// Members on other hosts always carry a label. Their name is `<host>/<project>/<worktree>`.
+    private static func sidebarName(_ member: TeamListMember) -> String? {
+        guard let label = member.worktreeName, label != member.name else { return nil }
+        let qualified = "\(member.projectName ?? "")/\(label)"
+        return member.name == qualified || member.name.hasSuffix("/" + qualified) ? nil : label
     }
 
     static func inboxLine(_ message: TeamInboxMessage) -> String {

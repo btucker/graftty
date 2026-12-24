@@ -17,6 +17,14 @@ struct RemoteMacIdentity: Hashable, Sendable {
     init(_ remoteMac: RemoteMac) {
         self.init(id: remoteMac.id, fingerprint: remoteMac.fingerprint)
     }
+
+    /// Previews of a paired host's worktrees use this key where local ones use their path.
+    func previewKey(_ worktreePath: String) -> String { "remote-preview:\(self):" + worktreePath }
+    /// The worktree path in `key`, when it names one of this host's worktrees.
+    func previewedPath(_ key: String) -> String? {
+        let prefix = previewKey("")
+        return key.hasPrefix(prefix) ? String(key.dropFirst(prefix.count)) : nil
+    }
 }
 
 @MainActor
@@ -50,8 +58,8 @@ final class RemoteMacConnectionRegistry {
             switch request {
             case let .split(target, direction):
                 return try await client.split(target: target, direction: direction)
-            case .close(let target):
-                return try await client.close(target: target)
+            case let .close(target, confirmIfRunning):
+                return try await client.close(target: target, confirmIfRunning: confirmIfRunning)
             case let .swap(source, target):
                 return try await client.swap(source: source, target: target)
             case .equalize(let target):
@@ -722,7 +730,8 @@ final class RemoteMacConnectionRegistry {
     }
 
     /// Rebuild only a failed pane feed. The transport, terminal ownership,
-    /// pane-control client, team channel, and connection identity survive.
+    /// pane-control client, team channel, and connection identity survive,
+    /// unless the host never answers: then the connection is dead and is closed.
     func renewPaneFeed(identity: RemoteMacIdentity) async throws {
         guard let entry = entries[identity] else { throw ConnectionError.notConnected(identity) }
         let entryID = entry.id
@@ -730,21 +739,33 @@ final class RemoteMacConnectionRegistry {
         let feedID = UUID()
         paneFeedTokens[entryID] = feedID
         let deviceID = identity.id
-        let store = try await PanesStateSubscription.open(
-            on: connection,
-            resumeSeed: { [weak self] in
-                await self?.resumeSeed(for: deviceID)
-            },
-            directDeviceIDs: { [weak self] in
-                await self?.currentDirectDeviceIDs(excluding: deviceID) ?? []
-            },
-            onSnapshot: { [weak self] rows in
-                await self?.publishPaneSnapshot(rows, identity: identity, entryID: entryID, feedID: feedID)
-            },
-            onClosed: { [weak self] reason in
-                await self?.handlePaneChannelClose(reason: reason, identity: identity, entryID: entryID, feedID: feedID)
+        let store: WorktreePanesStore
+        do {
+            store = try await PanesStateSubscription.open(
+                on: connection,
+                resumeSeed: { [weak self] in
+                    await self?.resumeSeed(for: deviceID)
+                },
+                directDeviceIDs: { [weak self] in
+                    await self?.currentDirectDeviceIDs(excluding: deviceID) ?? []
+                },
+                onSnapshot: { [weak self] rows in
+                    await self?.publishPaneSnapshot(rows, identity: identity, entryID: entryID, feedID: feedID)
+                },
+                onClosed: { [weak self] reason in
+                    await self?.handlePaneChannelClose(reason: reason, identity: identity, entryID: entryID, feedID: feedID)
+                }
+            )
+        } catch {
+            // A newer renewal that is itself unanswered, or was cancelled,
+            // says nothing for the connection. One that opened a store does.
+            let hostAnsweredSince = pendingPaneStores[entryID] != nil
+                || entries[identity]?.paneEnvironment.worktreePanesStore !== entry.paneEnvironment.worktreePanesStore
+            if PanesStateChannelClient.hostNeverAnswered(error), !hostAnsweredSince {
+                handleTerminalState(.failed(reason: "host stopped answering"), identity: identity, entryID: entryID)
             }
-        )
+            throw error
+        }
         guard entries[identity]?.id == entryID, paneFeedTokens[entryID] == feedID else {
             await store.unsubscribe()
             throw CancellationError()

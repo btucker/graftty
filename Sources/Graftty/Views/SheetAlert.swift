@@ -230,6 +230,21 @@ enum SheetAlert {
         }
     }
 
+    /// Presents `config` once no other dialog is open, so notices that arrive together appear in turn.
+    /// Falls back to the ready host window if `preferred` is no longer visible.
+    @MainActor
+    static func presentWhenReady(
+        _ config: Configuration,
+        preferring preferred: NSWindow?,
+        center: NotificationCenter = .default,
+        readyWindow: @escaping @MainActor () -> NSWindow? = readyHostWindow,
+        present: @MainActor (Configuration, NSWindow) -> Void = { SheetAlert.present($0, on: $1) }
+    ) async {
+        guard let ready = await awaitReadyHostWindow(center: center, readyWindow: readyWindow) else { return }
+        let window = preferred.flatMap { $0.isVisible ? $0 : nil } ?? ready
+        present(config, window)
+    }
+
     @discardableResult
     @MainActor
     static func presentAsync(

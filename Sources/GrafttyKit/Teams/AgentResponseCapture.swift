@@ -6,6 +6,24 @@ import CryptoKit
 import Crypto
 #endif
 
+/// The reply that ended a turn, kept longer than the history timeline keeps it so that a
+/// question can show a whole design as its document.
+public struct AgentFinalMessage: Codable, Sendable, Equatable {
+    public static let maximumBytes = 64 * 1024
+    public let text: String
+    /// `timeIntervalSinceReferenceDate` of the transcript record, or of the Stop that reported the reply.
+    public let timestamp: Double
+
+    public init(text: String, timestamp: Double) {
+        var bytes = 0
+        self.text = String(text.prefix { character in
+            bytes += character.utf8.count
+            return bytes <= Self.maximumBytes
+        })
+        self.timestamp = timestamp
+    }
+}
+
 /// Reads only newly appended transcript records. Provider hooks supply the exact
 /// session path. Only visible replies and validated human question answers enter the timeline.
 public struct AgentResponseCapture {
@@ -15,6 +33,8 @@ public struct AgentResponseCapture {
         var discardingLine = false
         var lastResponse: WorktreeHistory.AgentResponse?
         var lastResponseWorktree: String?
+        /// Optional so cursors saved by older CLIs remain readable.
+        var lastMessage: AgentFinalMessage?
         var inputState: HarnessTimelineTranscriptState?
     }
 
@@ -22,14 +42,30 @@ public struct AgentResponseCapture {
 
     public init(handoff: AttentionFileHandoff = AttentionFileHandoff()) { self.handoff = handoff }
 
+    /// Returns the turn's last reply when `turnCompleted` is true.
+    @discardableResult
     public func capture(payload: [String: Any], runtime: TeamHookRuntime, worktree: String, sessionID: String?,
-                        turnCompleted: Bool = false, onFileChange: () -> Void = {}) throws {
+                        turnCompleted: Bool = false, onFileChange: () -> Void = {}) throws -> AgentFinalMessage? {
+        let recorded = Result {
+            try readTranscript(payload: payload, runtime: runtime, worktree: worktree, sessionID: sessionID,
+                               turnCompleted: turnCompleted, onFileChange: onFileChange)
+        }
+        // Claude writes its transcript in the background, so at Stop the last reply can be missing from it.
+        if turnCompleted, !AgentStopHookFilter.isSubagentStop(stdinJSON: payload),
+           let reply = (payload["last_assistant_message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !reply.isEmpty {
+            return AgentFinalMessage(text: reply, timestamp: Date().timeIntervalSinceReferenceDate)
+        }
+        return try recorded.get()
+    }
+
+    private func readTranscript(payload: [String: Any], runtime: TeamHookRuntime, worktree: String, sessionID: String?,
+                                turnCompleted: Bool, onFileChange: () -> Void) throws -> AgentFinalMessage? {
         guard !AgentStopHookFilter.isSubagentStop(stdinJSON: payload),
               let sessionID, !sessionID.isEmpty,
-              let path = payload["transcript_path"] as? String, path.hasPrefix("/") else { return }
+              let path = payload["transcript_path"] as? String, path.hasPrefix("/") else { return nil }
         let file = URL(fileURLWithPath: path)
         let attributes = try FileManager.default.attributesOfItem(atPath: path)
-        guard attributes[.type] as? FileAttributeType == .typeRegular else { return }
+        guard attributes[.type] as? FileAttributeType == .typeRegular else { return nil }
         let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
         let number = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
         try handoff.ensureDirectory()
@@ -43,18 +79,18 @@ public struct AgentResponseCapture {
         let cursorURL = directory.appendingPathComponent(key + ".json")
         // Parallel tool completions can run hooks together. The next hook retries
         // an occupied cursor instead of delaying the agent behind a file lock.
-        guard let lease = try? ExclusiveFileLock(url: cursorURL.appendingPathExtension("lock"), wait: false) else { return }
+        guard let lease = try? ExclusiveFileLock(url: cursorURL.appendingPathExtension("lock"), wait: false) else { return nil }
         defer { withExtendedLifetime(lease) {} }
         let saved = try? JSONDecoder().decode(Cursor.self, from: Data(contentsOf: cursorURL))
         let isInitialScan = saved == nil || saved?.fileNumber != number || (saved?.offset ?? 0) > size
         var cursor = saved ?? Cursor(fileNumber: number)
         if isInitialScan { cursor = Cursor(fileNumber: number) }
         guard cursor.offset < size else {
-            if turnCompleted { try completeTurn(cursor: &cursor) }
+            let message = turnCompleted ? try completeTurn(cursor: &cursor) : nil
             if isInitialScan || turnCompleted {
                 try JSONEncoder().encode(cursor).write(to: cursorURL, options: .atomic)
             }
-            return
+            return message
         }
         // Backfill only the recent tail on first observation. Once established,
         // stream every unread record so large tool results cannot erase replies.
@@ -91,11 +127,12 @@ public struct AgentResponseCapture {
                             try handoff.input(input, worktree: worktree, runtime: runtime, sessionID: sessionID)
                         }
                         cursor.inputState = inputState
-                        if let response = Self.response(from: record, runtime: runtime,
-                                                         sessionID: sessionID, offset: recordOffset) {
+                        if let (response, text) = Self.reply(from: record, runtime: runtime,
+                                                              sessionID: sessionID, offset: recordOffset) {
                             try handoff.response(response, worktree: worktree)
                             cursor.lastResponse = response
                             cursor.lastResponseWorktree = worktree
+                            cursor.lastMessage = AgentFinalMessage(text: text, timestamp: response.timestamp)
                         }
                     }
                 }
@@ -114,8 +151,9 @@ public struct AgentResponseCapture {
             }
             cursor.offset = cursor.discardingLine ? readOffset : recordOffset
         }
-        if turnCompleted { try completeTurn(cursor: &cursor) }
+        let message = turnCompleted ? try completeTurn(cursor: &cursor) : nil
         try JSONEncoder().encode(cursor).write(to: cursorURL, options: .atomic)
+        return message
     }
 
     static func input(from data: Data, runtime: TeamHookRuntime, sessionID: String, offset: UInt64 = 0,
@@ -157,12 +195,15 @@ public struct AgentResponseCapture {
     }
 
     /// Claude's final text can already have been drained at the previous tool boundary.
-    private func completeTurn(cursor: inout Cursor) throws {
-        guard var response = cursor.lastResponse, let destination = cursor.lastResponseWorktree,
-              response.isFinal != true else { return }
-        response.isFinal = true
-        try handoff.response(response, worktree: destination)
-        cursor.lastResponse = response
+    /// Returns the turn's last message once, so a later turn without a reply has none.
+    private func completeTurn(cursor: inout Cursor) throws -> AgentFinalMessage? {
+        if var response = cursor.lastResponse, let destination = cursor.lastResponseWorktree, response.isFinal != true {
+            response.isFinal = true
+            try handoff.response(response, worktree: destination)
+            cursor.lastResponse = response
+        }
+        defer { cursor.lastMessage = nil }
+        return cursor.lastMessage
     }
 
     static func response(from data: Data, runtime: TeamHookRuntime, sessionID: String,
@@ -173,6 +214,12 @@ public struct AgentResponseCapture {
 
     static func response(from record: [String: Any], runtime: TeamHookRuntime, sessionID: String,
                                  offset: UInt64) -> WorktreeHistory.AgentResponse? {
+        reply(from: record, runtime: runtime, sessionID: sessionID, offset: offset)?.response
+    }
+
+    /// The history response and the untruncated text it was made from.
+    private static func reply(from record: [String: Any], runtime: TeamHookRuntime, sessionID: String,
+                              offset: UInt64) -> (response: WorktreeHistory.AgentResponse, text: String)? {
         guard record["isSidechain"] as? Bool != true else { return nil }
         let message: [String: Any]
         let sourceID: String
@@ -214,7 +261,7 @@ public struct AgentResponseCapture {
             .map { String(format: "%02x", $0) }.joined()
         let phase = message["phase"] as? String ?? message["channel"] as? String
         let isFinal = ["final", "final_answer"].contains(phase ?? "") || message["stop_reason"] as? String == "end_turn"
-        return WorktreeHistory.AgentResponse(id: "response:\(key)", text: text, at: date, runtime: runtime.rawValue,
-                                            sessionID: sessionID, isFinal: isFinal)
+        return (WorktreeHistory.AgentResponse(id: "response:\(key)", text: text, at: date, runtime: runtime.rawValue,
+                                             sessionID: sessionID, isFinal: isFinal), text)
     }
 }

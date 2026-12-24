@@ -481,6 +481,36 @@ struct GrafttyAppPaneLifecycleTests {
         #expect(localCalls == 0)
     }
 
+    /// A key bound only in the Ghostty config skips the menu and arrives through
+    /// the same callback as a shell exit.
+    @Test func aGhosttyCloseKeyAsksButAShellExitDoesNot() async throws {
+        _ = NSApplication.shared
+        let manager = TerminalManager(socketPath: "/tmp/graftty-close-key-test.sock")
+        manager.initialize()
+        manager.zmxLauncher = ZmxLauncher(
+            executable: URL(fileURLWithPath: "/usr/bin/false"),
+            zmxDir: URL(fileURLWithPath: "/tmp/graftty-close-key-unused")
+        )
+        let id = PaneSlotID()
+        defer { manager.evictSurface(terminalID: id, forRetry: true) }
+        let handle = try #require(manager.createSurface(terminalID: id, paneSessionID: PaneSessionID(), worktreePath: "/tmp"))
+        var routed: [HostManagedPaneCommand] = []
+        manager.registerHostManagedPaneCommandHandler(for: id) { routed.append($0) }
+        func settle(count: Int) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while routed.count < count, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        }
+
+        let action = "close_surface"
+        #expect(ghostty_surface_binding_action(handle.surface, action, UInt(action.utf8.count)))
+        try await settle(count: 1)
+        #expect(routed == [.close])
+
+        ghostty_surface_process_exit(handle.surface, 0, 60_000)
+        try await settle(count: 2)
+        #expect(routed == [.close, .surfaceClosed])
+    }
+
     @Test("@spec AGENT-6.82: When a managed terminal changes directory into another registered worktree, the application shall preserve its owning worktree, session binding, and assignment.")
     func managedPaneStaysWithItsAssignment() {
         let slot = PaneSlotID(), session = PaneSessionID()

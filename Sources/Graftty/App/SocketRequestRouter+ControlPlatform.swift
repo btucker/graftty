@@ -26,6 +26,10 @@ extension SocketRequestRouter: ControlPlatform {
         worktreeManagement.prStatusStore.infos[path]
     }
 
+    func publishQuestionPreview(_ request: QuestionPreview.Request, for occurrence: SidebarAttentionOccurrence) {
+        GrafttyApp.publishQuestionPreview(request, for: occurrence, appState: appState)
+    }
+
     func stateDidChange() { GrafttyApp.persistAppState(appState.wrappedValue) }
 
     func drainAttentionHandoff() async -> Bool { await drainPendingAttention() }

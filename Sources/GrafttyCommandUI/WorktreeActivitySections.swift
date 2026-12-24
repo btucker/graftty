@@ -45,6 +45,16 @@ public struct WorktreeActivitySections: Sendable, Equatable {
     public struct Hold: Sendable, Equatable {
         fileprivate var placements: [String: Placement] = [:]
         fileprivate var positions: [String: Int] = [:]
+
+        /// True when `sections` asks for the user in a row that was held elsewhere.
+        public func isMissingCard(in sections: WorktreeActivitySections) -> Bool {
+            sections.needsYou.contains { placements[$0.id] != .needsYou }
+        }
+
+        /// True when the row was listed outside Needs you, so it must not become a card yet.
+        public func keepsOutOfNeedsYou(_ row: WorktreePanes) -> Bool {
+            placements[MergedWorktreeList.identity(row)].map { $0 != .needsYou } ?? false
+        }
     }
 
     fileprivate enum Placement: Sendable, Equatable { case needsYou, pinned, working, recent }

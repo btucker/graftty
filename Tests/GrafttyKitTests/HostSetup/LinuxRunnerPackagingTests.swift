@@ -7,6 +7,11 @@ struct LinuxRunnerPackagingTests {
         try run("python3", "scripts/linux/runner/test-runner.py", "RunnerBuildTests")
     }
 
+    @Test("@spec DIST-4.27: When publishing graftty-runner, the image shall keep system packages, bundled libraries and Graftty's executables in separate layers and reuse unchanged layers from the previous release, refreshing system packages at least once per calendar week in which a release is published.")
+    func unchangedLayersAreReused() throws {
+        try run("python3", "scripts/linux/runner/test-runner.py", "RunnerLayerTests")
+    }
+
     @Test("@spec DIST-4.13: When publishing graftty-runner, release automation shall preserve the full release version by mapping build metadata's plus sign to an underscore and shall assign latest only to stable releases.")
     func releaseTagsPreserveBuildMetadata() throws {
         try run("python3", "scripts/linux/runner/test-runner.py", "RunnerTagTests")
@@ -21,7 +26,12 @@ struct LinuxRunnerPackagingTests {
 
     @Test("@spec DIST-4.25: When a container runner checks for updates, it shall install only a newer checksum-verified stable Linux bundle while idle and roll back if the replacement fails readiness checks.")
     func containerUpdates() throws {
-        try run("python3", "scripts/linux/runner/test-supervisor.py")
+        try run("python3", "scripts/linux/runner/test-supervisor.py", "SupervisorTests")
+    }
+
+    @Test("@spec DIST-4.26: When an idle container runner checks for updates manually or on its automatic schedule, it shall update an existing native Claude Code installation on its configured channel even when Graftty is current, respect update opt-outs, and leave custom installations alone.")
+    func containerClaudeUpdates() throws {
+        try run("python3", "scripts/linux/runner/test-supervisor.py", "ClaudeUpdateTests")
     }
 
     private func run(_ executable: String, _ script: String, _ arguments: String...) throws {

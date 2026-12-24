@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 import hashlib
 import io
 import tarfile
@@ -9,11 +10,14 @@ from unittest.mock import patch
 import supervisor as s
 
 
-class SupervisorTests(unittest.TestCase):
+class RunnerTestCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(patch.dict(s.os.environ, {"HOME": str(self.root)}, clear=True))
         self.base = self.root / "base"
         self.base.mkdir()
         (self.base / "VERSION").write_text("1.0.0")
@@ -24,6 +28,8 @@ class SupervisorTests(unittest.TestCase):
         self.runner = s.Runner(self.current, self.settings, ["serve"])
         self.idle = dict(running=True, paneCount=0, repositoryCount=1, tailcat=True)
 
+
+class SupervisorTests(RunnerTestCase):
     def test_stable_upgrade_only(self):
         self.assertGreater(s.stable_version("1.10.0"), s.stable_version("1.9.0"))
         for version in ("1.0.1-beta.1", "../latest"):
@@ -118,6 +124,119 @@ class SupervisorTests(unittest.TestCase):
                 self.runner.replace(candidate, self.idle)
         self.assertEqual(starts, [candidate, self.base])
         self.assertEqual(self.current.resolve(), self.base)
+
+
+class ClaudeUpdateTests(RunnerTestCase):
+    def setUp(self):
+        super().setUp()
+        self.launcher = self.root / ".local/bin/claude"
+        self.launcher.parent.mkdir(parents=True)
+        self.versions = self.root / ".local/share/claude/versions"
+        self.versions.mkdir(parents=True)
+        for version in ("1", "2"):
+            tool = self.versions / version
+            tool.write_text("""#!/bin/sh
+set -eu
+echo "$*" >> "$HOME/calls"
+case "$*" in
+    update) /bin/ln -sf "$HOME/.local/share/claude/versions/2" "$0" ;;
+    --version) /usr/bin/readlink "$0" ;;
+    *) exit 1 ;;
+esac
+""")
+            tool.chmod(0o755)
+        self.launcher.symlink_to(self.versions / "1")
+        self.calls = self.root / "calls"
+        self.runner.automatic.touch()
+        self.stack.enter_context(patch.object(self.runner, "status", return_value=self.idle))
+        self.stage = self.stack.enter_context(patch.object(self.runner, "stage", return_value=None))
+
+    def test_automatic_update_when_bundle_current(self):
+        self.runner.check(False)
+        self.assertEqual(self.launcher.resolve(), self.versions / "2")
+        self.assertEqual(self.calls.read_text().splitlines(), ["update", "--version"])
+        self.assertEqual((self.settings / "phase").read_text(), "updated")
+        self.runner.check(False)
+        self.assertEqual((self.settings / "phase").read_text(), "current")
+
+    def test_manual_with_background_updates_disabled(self):
+        self.runner.automatic.unlink()
+        self.runner.manual.touch()
+        s.os.environ["DISABLE_AUTOUPDATER"] = "1"
+        self.runner.check(True)
+        self.assertEqual(self.launcher.resolve(), self.versions / "2")
+        self.assertFalse(self.runner.manual.exists())
+
+    def test_busy_then_idle(self):
+        self.runner.status.return_value = dict(self.idle, paneCount=1)
+        self.runner.check(False)
+        self.assertFalse(self.calls.exists())
+        self.runner.status.return_value = self.idle
+        self.runner.check(False)
+        self.assertTrue(self.calls.exists())
+
+    def test_skip_missing_and_custom_commands(self):
+        self.launcher.unlink()
+        self.runner.check(False)
+        self.launcher.write_text('#!/bin/sh\ntouch "$HOME/calls"\n')
+        self.launcher.chmod(0o755)
+        self.runner.check(False)
+        custom = self.root / "custom"
+        self.launcher.rename(custom)
+        self.launcher.symlink_to(custom)
+        self.runner.check(False)
+        self.assertFalse(self.calls.exists())
+
+    def test_respect_update_controls(self):
+        for key in ("DISABLE_UPDATES", "DISABLE_AUTOUPDATER"):
+            with patch.dict(s.os.environ, {key: "1"}):
+                self.runner.check(False)
+            config = self.root / ".claude/settings.json"
+            config.parent.mkdir(exist_ok=True)
+            config.write_text(s.json.dumps({"env": {key: "1"}}))
+            self.runner.check(False)
+            config.unlink()
+        with patch.dict(s.os.environ, {"DISABLE_UPDATES": "true"}):
+            self.runner.check(True)
+        self.assertFalse(self.calls.exists())
+
+    def test_disabled_while_checking_idle(self):
+        def status():
+            self.runner.automatic.unlink()
+            return self.idle
+        self.runner.status.side_effect = status
+        self.runner.check(False)
+        self.assertFalse(self.calls.exists())
+        self.stage.assert_not_called()
+        self.assertEqual((self.settings / "phase").read_text(), "idle")
+
+    def test_relative_config_uses_claude_working_directory(self):
+        s.os.environ["CLAUDE_CONFIG_DIR"] = "config"
+        config = self.root / "config/settings.json"
+        config.parent.mkdir()
+        config.write_text('{"env":{"DISABLE_AUTOUPDATER":"1"}}')
+        self.runner.check(False)
+        self.assertFalse(self.calls.exists())
+
+    def test_malformed_settings_do_not_block_bundle(self):
+        config = self.root / ".claude/settings.json"
+        config.parent.mkdir()
+        for invalid in ("null", '{"env":null}', "{"):
+            with self.subTest(invalid=invalid):
+                config.write_text(invalid)
+                self.stage.reset_mock()
+                self.runner.check(False)
+                self.stage.assert_called_once()
+                self.assertFalse(self.calls.exists())
+                self.assertEqual((self.settings / "phase").read_text(), "failed")
+
+    def test_failed_update_does_not_block_bundle(self):
+        self.launcher.write_text("#!/bin/sh\nexit 1\n")
+        self.stage.return_value = self.root / "next"
+        with patch.object(self.runner, "replace") as replace:
+            self.runner.check(False)
+            replace.assert_called_once_with(self.stage.return_value, self.idle)
+        self.assertEqual((self.settings / "phase").read_text(), "failed")
 
 
 if __name__ == "__main__":

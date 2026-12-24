@@ -16,6 +16,14 @@ struct AgentPluginInstallerTests {
         }
     }
 
+    @Test("Both skills that cover review tell agents to preview documents", arguments: ["graftty", "graftty-preview"])
+    func skillsPreviewDocumentsForReview(name: String) throws {
+        for skill in try preparedSkillTexts(named: name) {
+            #expect(skill.contains("When you create a document for the user to review, always run `graftty preview` on it"))
+            #expect(skill.contains("`attention.files`"))
+        }
+    }
+
     @Test("@spec REMOTE-21.34: When a non-root runner prepares its bundled agent plugins, the application shall create user-owned, writable snapshots without requiring ownership of the installed resources.")
     func preparesPrivateWritablePluginCopies() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1235,6 +1243,18 @@ struct AgentPluginInstallerTests {
         #expect(residue.isEmpty)
     }
 
+    /// The report is shown in Settings and in the startup offer, so each adds its own directions.
+    @Test func missingCLIIsReportedWithoutDirectionsToSettings() async throws {
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("graftty-agent-plugins-missing-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let plan = try AgentPluginInstaller().prepare(destinationRoot: destination)
+        let report = await AgentPluginInstaller().install(plan, executor: MissingCLIExecutor(), timeout: .seconds(1))
+        let error = try #require(report.results.first?.errorDescription)
+        #expect(error == "\(plan.installSteps[0].executable) was not found on Graftty's PATH.")
+        #expect(!report.summary.contains("Settings"))
+    }
+
     @Test("""
     @spec AGENT-6.14: If the user accepts the provider-plugin installation offer after preparation, then the application shall execute every provider-native marketplace and plugin installation step in displayed order, continue with the other provider after an individual failure, and report partial or complete success without requiring shell evaluation.
     """)
@@ -1685,6 +1705,16 @@ private actor InventoryPluginCLIExecutor: CLIExecutor {
     }
 
     func mutations() -> [Invocation] { recorded }
+}
+
+private struct MissingCLIExecutor: CLIExecutor {
+    func run(command: String, args: [String], at directory: String) async throws -> CLIOutput {
+        throw CLIError.notFound(command: command)
+    }
+
+    func capture(command: String, args: [String], at directory: String) async throws -> CLIOutput {
+        throw CLIError.notFound(command: command)
+    }
 }
 
 private actor RecordingPluginCLIExecutor: CLIExecutor {

@@ -69,6 +69,23 @@ struct WorkspaceWindowTests {
         #expect(windows.windowShowing(original) === second)
     }
 
+    /// Requests from outside a workspace window, such as Go to worktree, still need one to act.
+    @Test func anotherWindowTakesOverWhenTheActiveOneCloses() {
+        let windows = WorkspaceWindows()
+        let first = WorkspaceWindowSelection(), second = WorkspaceWindowSelection()
+        let firstWindow = NSWindow(), secondWindow = NSWindow()
+        #expect(windows.front == nil)
+        windows.attach(first, to: firstWindow)
+        windows.attach(second, to: secondWindow)
+        windows.makeActive(second)
+        #expect(windows.front === second)
+        windows.detach(second, from: secondWindow)
+        #expect(windows.active == nil)
+        #expect(windows.front === first)
+        windows.detach(first, from: firstWindow)
+        #expect(windows.front == nil)
+    }
+
     @Test func closingFlushesPendingWindowFrame() {
         let window = NSWindow()
         window.isReleasedWhenClosed = false
