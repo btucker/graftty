@@ -189,6 +189,11 @@ struct FirstRunTests {
         }
     }
 
+    /// The lock overlay looks its logo up in the main bundle, which here is the test host.
+    @Test func testHostBundlesTheLockLogo() {
+        #expect(UIImage(named: "GrafttyLogo", in: .main, compatibleWith: nil) != nil)
+    }
+
     @Test("@spec IOS-2.7: While no host is saved, the application shall start with a Pair your Mac step that says how to pair and offers its button, and shall hide the notification relay, GitHub sign-in, and Apple Watch settings unless they are already in use.",
           arguments: [UserInterfaceSizeClass.compact, .regular])
     func firstLaunchStartsWithPairing(_ sizeClass: UserInterfaceSizeClass) async throws {
