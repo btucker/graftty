@@ -246,6 +246,69 @@ struct CloudAgentStoreTests {
         #expect(source.snapshots[1].ids == ["sesn_run", "sesn_pin"])
     }
 
+    /// A Claude workspace whose sessions the test can change between reads.
+    private func workspace(_ first: [String], then second: [String], lookups: [String: CloudAgentFixtureTransport.Reply])
+        -> (source: ClaudeCloudAgentSource, change: () -> Void) {
+        let changed = OSAllocatedUnfairLock(initialState: false)
+        let transport = CloudAgentFixtureTransport { url in
+            switch url.lastPathComponent {
+            case "sessions": return CloudAgentFixtureTransport.list(changed.withLock { $0 } ? second : first)
+            case "deployments":
+                return CloudAgentFixtureTransport.list([#"{"id":"depl_1","name":"Nightly","agent":{"id":"agent_1"},"schedule":{"upcoming_runs_at":[]},"resources":[]}"#])
+            case "deployment_runs", "events": return CloudAgentFixtureTransport.list([])
+            default: return lookups[url.lastPathComponent] ?? (500, "{}")
+            }
+        }
+        return (ClaudeCloudAgentSource(client: transport.client()), { changed.withLock { $0 = true } })
+    }
+
+    @Test("@spec CLOUD-1.39: When a cloud session is deleted or archived, the Mac shall drop it even while it is pinned.")
+    func goneSessionsLeave() async throws {
+        typealias Fixture = CloudAgentFixtureTransport
+        let archived = Fixture.session("sesn_archived").replacingOccurrences(of: #""status""#, with: #""archived_at":"2026-12-23T11:00:00Z","status""#)
+        let workspace = workspace([Fixture.session("sesn_deleted"), Fixture.session("sesn_archived"),
+                                   Fixture.session("sesn_run", status: "running", deployment: "depl_1")],
+                                  then: [], lookups: ["sesn_deleted": (404, "{}"), "sesn_archived": (200, archived), "sesn_run": (404, "{}")])
+        let config = connection()
+        let store = await started(config, workspace.source)
+        #expect(store.records.count == 3)
+        // `now` is long before the fixtures' dates, so every row counts as recent.
+        store.setPinned(true, id: "sesn_deleted")
+        store.adopt("sesn_archived")
+        workspace.change()
+        await store.refresh(config.id)
+        let schedule = try #require(store.records.first)
+        #expect(store.records.map(\.id) == ["depl_1"])
+        #expect(schedule.runs.isEmpty && schedule.phase == .finished)
+    }
+
+    @Test("@spec CLOUD-1.40: If one cloud session cannot be refreshed, then the Mac shall keep its row and keep the connection available.")
+    func oneFailedRefreshIsNotAFailedConnection() async {
+        typealias Fixture = CloudAgentFixtureTransport
+        let workspace = workspace([Fixture.session("sesn_busy", status: "running")], then: [Fixture.session("sesn_new")],
+                                  lookups: ["sesn_busy": (429, "{}")])
+        let config = connection()
+        let store = await started(config, workspace.source)
+        workspace.change()
+        await store.refresh(config.id)
+        #expect(store.failures.isEmpty)
+        #expect(Set(store.records.map(\.id)) == ["depl_1", "sesn_busy", "sesn_new"])
+    }
+
+    @Test("@spec CLOUD-1.41: When any kept run of a schedule waits for approval, the Mac shall show the schedule as waiting.")
+    func olderRunNeedsApproval() async {
+        let config = connection()
+        let source = StubSource((0..<8).map { .fixture("sesn_\($0)", created: start + Double($0), deployment: "depl_1") })
+        source.set { state in
+            for index in 0..<8 { state.phases["sesn_\(index)"] = .finished }
+            state.phases["sesn_0"] = .needsApproval
+        }
+        let store = await started(config, source)
+        #expect(store.records.first?.phase == .needsApproval)
+        await store.refresh(config.id)
+        #expect(source.phaseReads.count == 8)
+    }
+
     @Test("@spec CLOUD-1.18: While one cloud connection is unresponsive, the Mac shall keep refreshing the others.")
     func slowConnectionDoesNotBlock() async {
         let slow = connection(), fast = connection()

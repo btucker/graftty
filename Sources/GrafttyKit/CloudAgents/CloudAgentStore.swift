@@ -12,8 +12,6 @@ public final class CloudAgentStore: ObservableObject {
         source: CloudAgentSources.source(for:), now: Date.init)
 
     private static let fullScanInterval: TimeInterval = 10 * 60
-    /// A schedule's older runs rarely change, so only its newest are read.
-    private static let readRuns = 3
     private static let concurrentReads = 4
 
     @Published private(set) var records: [CloudAgentRecord] = []
@@ -146,7 +144,7 @@ public final class CloudAgentStore: ObservableObject {
         let isFull = poll.lastFullScan.map { started.timeIntervalSince($0) >= Self.fullScanInterval } ?? true
         polls[id]?.lastAttempt = started
         do {
-            let snapshot = try await poll.source.snapshot(full: isFull, refreshing: sessionsToRefresh(id))
+            let snapshot = try await poll.source.snapshot(full: isFull, refreshing: sessionsToRefresh(id, isFull: isFull))
             guard isCurrent(poll, id) else { return }
             // Show rows first. Reading each one's events can take a while.
             fold(snapshot, isFull: isFull, into: id)
@@ -178,22 +176,20 @@ public final class CloudAgentStore: ObservableObject {
     }
 
     /// Sessions to look up when the newest page lacks them. The rest wait for the next full scan.
-    private func sessionsToRefresh(_ id: UUID) -> Set<String> {
+    private func sessionsToRefresh(_ id: UUID, isFull: Bool) -> Set<String> {
         Set(visibleRecords(id).flatMap { record in
             record.runs.enumerated().filter { index, run in
-                guard run.status != .terminated else { return false }
-                return run.status != .idle || phases[run.id]?.phase == .needsApproval
-                    || (index == 0 && (record.isPinned || record.preferences.isAdopted))
+                let isKept = index == 0 && (record.isPinned || record.preferences.isAdopted)
+                // An ended session can't change, but it can be deleted.
+                guard run.status != .terminated else { return isKept && isFull }
+                return isKept || run.status != .idle || phases[run.id]?.phase == .needsApproval
             }.map(\.element.id)
         })
     }
 
     private func sessionsToRead(_ id: UUID) -> [CloudAgentSession] {
         visibleRecords(id).flatMap { record in
-            record.runs.enumerated().filter { index, run in
-                run.status != .terminated && phases[run.id]?.isCurrent(for: run) != true
-                    && (index < Self.readRuns || phases[run.id]?.phase == .needsApproval)
-            }.map(\.element)
+            record.runs.filter { $0.status != .terminated && phases[$0.id]?.isCurrent(for: $0) != true }
         }
     }
 

@@ -17,8 +17,10 @@ struct ClaudeCloudAgentSource: CloudAgentSource {
         async let failedRuns = try? failedRuns()
         var sessions = try await client.rows("sessions", query: ["limit": "100", "order": "desc"],
                                              maxPages: full ? Self.maxPages : 1).compactMap(Self.session)
-        sessions += try await refresh(ids.subtracting(sessions.map(\.id)))
-        let snapshot = await CloudAgentSnapshot(sessions: sessions, deployments: deployments, failedRuns: failedRuns)
+        let looked = try await refresh(ids.subtracting(sessions.map(\.id)))
+        sessions += looked.compactMap(\.session)
+        let gone = Set(looked.filter { $0.session == nil }.map(\.id))
+        let snapshot = await CloudAgentSnapshot(sessions: sessions, deployments: deployments, failedRuns: failedRuns, gone: gone)
         // A cancelled read must not look like a workspace without schedules.
         try Task.checkCancellation()
         return snapshot
@@ -36,9 +38,13 @@ struct ClaudeCloudAgentSource: CloudAgentSource {
         return history.stopReason == "budget_reached" ? .budgetReached : .finished
     }
 
-    private func refresh(_ ids: Set<String>) async throws -> [CloudAgentSession] {
-        try await ids.sorted().concurrentCompactMap(limit: Self.maxConcurrentReads) {
-            try await client.session($0).flatMap(Self.session)
+    /// A nil session is deleted or archived. One that couldn't be read is left out, so what is known about it stays.
+    private func refresh(_ ids: Set<String>) async throws -> [(id: String, session: CloudAgentSession?)] {
+        try await ids.sorted().concurrentCompactMap(limit: Self.maxConcurrentReads) { id in
+            do {
+                guard let row = try await client.session(id), row["archived_at"] as? String == nil else { return (id, nil) }
+                return Self.session(row).map { (id, $0) }
+            } catch { return nil }
         }
     }
 

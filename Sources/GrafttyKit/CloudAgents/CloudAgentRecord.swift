@@ -50,6 +50,11 @@ enum CloudAgentFolding {
 
     static func records(from snapshot: CloudAgentSnapshot, isFull: Bool, previous: [CloudAgentRecord],
                         phases: [String: CloudAgentPhase], connectionID: UUID) -> [CloudAgentRecord] {
+        let previous = previous.filter { $0.kind != .session || !snapshot.gone.contains($0.id) }.map { record in
+            var record = record
+            record.runs.removeAll { snapshot.gone.contains($0.id) }
+            return record
+        }
         let known = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let deployments = Dictionary((snapshot.deployments ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let runs = Dictionary(grouping: snapshot.sessions.filter { $0.deploymentID != nil }, by: { $0.deploymentID ?? "" })

@@ -41,6 +41,8 @@ struct CloudAgentSnapshot: Sendable, Equatable {
     /// Nil when this part couldn't be read. Empty means there are none.
     var deployments: [CloudAgentDeployment]?
     var failedRuns: [CloudAgentFailedRun]?
+    /// Sessions the provider confirmed are deleted or archived. One that is only missing from a list isn't here.
+    var gone: Set<String> = []
 }
 
 /// Optional features. Menus and settings read these instead of testing the provider.

@@ -7092,6 +7092,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CLOUD-1.38** When a pinned cloud agent shares its name with another pinned agent, the sidebar shall keep their tiles separate.
 
+**CLOUD-1.39** When a cloud session is deleted or archived, the Mac shall drop it even while it is pinned.
+
+**CLOUD-1.40** If one cloud session cannot be refreshed, then the Mac shall keep its row and keep the connection available.
+
+**CLOUD-1.41** When any kept run of a schedule waits for approval, the Mac shall show the schedule as waiting.
+
 ## CONTEXT — CONTEXT
 
 ### CONTEXT-1.x
