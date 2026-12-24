@@ -599,7 +599,7 @@ struct RemoteMacsSection: View {
             displayName: resolvedDisplayName,
             isMainCheckout: worktree.isMainCheckout,
             theme: theme,
-            stats: sidebarStats(for: worktree),
+            stats: Self.sidebarStats(for: worktree),
             baseRef: worktree.stats?.baseRef,
             prBadge: worktree.prBadge,
             hostLabel: hostLabel,
@@ -842,14 +842,15 @@ struct RemoteMacsSection: View {
         return entry
     }
 
-    private func sidebarStats(for worktree: WorktreePanes) -> WorktreeStats? {
+    static func sidebarStats(for worktree: WorktreePanes) -> WorktreeStats? {
         worktree.stats.map {
             WorktreeStats(
                 ahead: $0.ahead,
                 behind: $0.behind,
                 insertions: $0.insertions ?? 0,
                 deletions: $0.deletions ?? 0,
-                hasUncommittedChanges: $0.hasUncommittedChanges
+                hasUncommittedChanges: $0.hasUncommittedChanges,
+                mergeInProgress: $0.mergeInProgress == true
             )
         }
     }
