@@ -139,12 +139,13 @@ struct TeamHookRendererTests {
         #expect(!skill.contains("graftty team register"))
     }
 
-    @Test("@spec AGENT-6.346: The Graftty Team provider skill shall instruct agents to reach a role such as main by its member name or canonical worktree path, which a peer message's member attribute gives, rather than by an exact agent address that a restart replaces.")
-    func teamSkillPrefersStableRoleAddresses() throws {
+    @Test("@spec AGENT-6.346: The Graftty Team provider skill shall tell agents to use an exact agent address only to continue a conversation with that session, to use the worktree address that a peer message's member attribute gives for messages that make sense to whoever works there, and to decide for themselves whether to resend a message whose exact agent is gone.")
+    func teamSkillExplainsSessionAndWorktreeAddresses() throws {
         let skill = try GrafttyTeamSkillText.load()
-        #expect(skill.contains("To reach a role later"))
+        #expect(skill.contains("An exact address names one session"))
         #expect(skill.contains("`member` attribute"))
-        #expect(skill.contains("sessions restart under new exact addresses"))
+        #expect(skill.contains("Graftty never picks a new recipient"))
+        #expect(!skill.contains("except after a restart"))
     }
 
     @Test("@spec TEAM-4.4: The Graftty Team provider skill shall instruct agents to send direct and broadcast message bodies through standard input with a quoted, freshly generated heredoc delimiter that is absent from the message, never as a shell argument, so shell syntax in messages remains literal.")

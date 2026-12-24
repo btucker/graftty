@@ -3,7 +3,7 @@ import GrafttyProtocol
 import Testing
 @testable import GrafttyKit
 
-@Suite("@spec TEAM-4.12: When a sender addresses a tracked local worktree by canonical path with an optional runtime or exact agent suffix, the application shall accept recipients across repositories, store the message in the recipient repository's inbox, preserve the sender's team display name and reply identity, and permit replies across repositories, while keeping short member names scoped to the caller's team and rejecting unavailable exact agents without enqueuing except where AGENT-6.345 applies.")
+@Suite("@spec TEAM-4.12: When a sender addresses a tracked local worktree by canonical path with an optional runtime or exact agent suffix, the application shall accept recipients across repositories, store the message in the recipient repository's inbox, preserve the sender's team display name and reply identity, and permit replies across repositories, while keeping short member names scoped to the caller's team and rejecting unavailable exact agents without enqueuing.")
 struct CrossRepositoryMessagingTests {
     private static func handler(
         inbox: TeamInbox,

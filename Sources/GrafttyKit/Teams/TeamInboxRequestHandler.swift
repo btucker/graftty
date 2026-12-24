@@ -6,8 +6,9 @@ public enum TeamInboxRequestError: Error, Equatable, CustomStringConvertible {
     case notInTeam
     case senderNotInTeam
     case recipientNotFound(name: String, available: [String])
-    case agentNotFound(String)
-    case agentUnavailable(String)
+    /// `others` holds the addresses the sender can choose from (AGENT-6.345).
+    case agentNotFound(String, others: [String] = [])
+    case agentUnavailable(String, others: [String] = [])
     case paginationRequired
     case paginationCursorNotFound(String)
 
@@ -21,15 +22,29 @@ public enum TeamInboxRequestError: Error, Equatable, CustomStringConvertible {
             return "internal error: caller not in resolved team"
         case .recipientNotFound(let name, let available):
             return "\(name) is not a teammate of this worktree; current teammates: \(available.joined(separator: ", "))"
-        case .agentNotFound(let id):
-            return "team agent not found: \(id)"
-        case .agentUnavailable(let id):
-            return "team agent is no longer reachable: \(id)"
+        case .agentNotFound(let id, let others):
+            return "team agent not found: \(id). The message was not sent. That session may have ended. "
+                + Self.choices(insteadOf: id, others: others)
+        case .agentUnavailable(let id, let others):
+            return "team agent is no longer reachable: \(id). The message was not sent. "
+                + "That session is still registered and may come back. "
+                + Self.choices(insteadOf: id, others: others)
         case .paginationRequired:
             return "team inbox request is missing pagination support; use the CLI bundled with this Graftty version"
         case .paginationCursorNotFound(let id):
             return "team inbox pagination cursor no longer exists: \(id)"
         }
+    }
+
+    private static func choices(insteadOf id: String, others: [String]) -> String {
+        guard !others.isEmpty else {
+            let runtime = TeamAgentIdentity(rawValue: id)?.runtime.rawValue ?? id
+            return "No other agent is reachable in that worktree now. To leave the message for a later agent, "
+                + "add the context it needs and send to the same worktree address ending in #\(runtime) instead."
+        }
+        return "Reachable in that worktree now: \(others.joined(separator: ", ")). "
+            + "Another session may not know your earlier conversation. Decide whether the message still makes sense "
+            + "there. If it does, send it again with the context it needs."
     }
 }
 
@@ -168,44 +183,24 @@ public final class TeamInboxRequestHandler {
         }
         // AGENT-6.17: an explicit `#agent-id` suffix binds the row to that
         // exact reachable agent and fails closed here when it is gone,
-        // unless a restarted agent holds its place (AGENT-6.345).
+        // telling the sender who else is there (AGENT-6.345).
         // AGENT-6.24: a `#runtime` suffix intentionally stays session-free
         // so it can wait durably for that provider's next agent. A plain
         // worktree address also stays unpinned: delivery re-resolves its
         // default agent per attempt (AGENT-6.3).
-        var recipientRuntime = addressed.runtime
-        var recipientAgentID: String?
-        var text = text
+        let selectedAgent: TeamAgentDescriptor?
         if let explicitAgentID = addressed.agentID {
-            let records = agentRecords()
-            let worktreePath = target.member.worktreePath
-            let directory = TeamAgentDirectory(
-                records: records.filter { $0.teamID == teamID(target.team) },
+            selectedAgent = try TeamAgentDirectory(
+                records: agentRecords().filter { $0.teamID == teamID(target.team) },
                 isReachable: agentReachability
+            ).recipient(
+                explicitAgentID,
+                in: target.member.worktreePath,
+                excluding: callerAgentID,
+                displayedWorktree: target.member.worktreePath
             )
-            do {
-                let agent = try directory.resolve(worktreePath: worktreePath, explicitAgentID: explicitAgentID)
-                recipientRuntime = agent?.runtime
-                recipientAgentID = agent?.id.rawValue
-            } catch TeamAgentDirectoryError.explicitAgentNotFound(let id) {
-                guard let runtime = Self.successorRuntime(
-                    of: id, in: worktreePath, callerWorktree: callerWorktree,
-                    records: records, directory: directory, repos: repos
-                ) else {
-                    throw TeamInboxRequestError.agentNotFound(id)
-                }
-                // The same row `team reply --fallback` queues. Leaving it
-                // unpinned lets it survive another restart before delivery.
-                recipientRuntime = runtime
-                text = """
-                    (Sent to \(worktreePath)#\(id), which is gone. Graftty delivered it to the \
-                    \(runtime.rawValue) agent now in this worktree.)
-
-                    \(text)
-                    """
-            } catch TeamAgentDirectoryError.explicitAgentUnavailable(let id) {
-                throw TeamInboxRequestError.agentUnavailable(id)
-            }
+        } else {
+            selectedAgent = nil
         }
         let senderIdentity = callerAgentID.flatMap(TeamAgentIdentity.init(rawValue:))
 
@@ -220,52 +215,10 @@ public final class TeamInboxRequestHandler {
             repos: repos,
             senderRuntime: senderIdentity?.runtime,
             senderAgentID: senderIdentity?.rawValue,
-            recipientRuntime: recipientRuntime,
-            recipientAgentID: recipientAgentID
+            recipientRuntime: selectedAgent?.runtime ?? addressed.runtime,
+            recipientAgentID: selectedAgent?.id.rawValue
         )!
         return TeamInboxDelivery(recipient: target.member, message: message)
-    }
-
-    /// AGENT-6.345: the provider whose queue takes a message for an agent that
-    /// is gone, or nil to keep failing closed. `records` spans every team
-    /// because an agent still registered elsewhere, or as a native subagent,
-    /// is absent from `directory` but not gone.
-    private static func successorRuntime(
-        of goneAgentID: String,
-        in worktreePath: String,
-        callerWorktree: String,
-        records: [TeamPresenceRecord],
-        directory: TeamAgentDirectory,
-        repos: [RepoEntry]
-    ) -> TeamHookRuntime? {
-        // The only agent in the sender's own worktree is the sender.
-        guard callerWorktree != worktreePath,
-              !records.contains(where: { TeamAgentDirectory.identity(for: $0).rawValue == goneAgentID }) else {
-            return nil
-        }
-        let agents = directory.agents.filter { $0.worktreePath == worktreePath }
-        guard agents.count == 1, let successor = agents.first, successor.isReachable,
-              successor.runtime == TeamAgentIdentity(rawValue: goneAgentID)?.runtime,
-              repos.lazy.flatMap(\.worktrees).flatMap(\.agents)
-                  .filter({ $0.nativeAgentID == goneAgentID })
-                  .allSatisfy({ tookOver(successor, from: $0) }) else {
-            return nil
-        }
-        return successor.runtime
-    }
-
-    /// A saved assignment keeps the old address after its session ends. An
-    /// agent that was already running then, such as a reviewer, shared the
-    /// worktree and is not the restarted session. Process start time is used
-    /// because `/clear` registers a running agent again.
-    private static func tookOver(_ successor: TeamAgentDescriptor, from saved: ManagedAgent) -> Bool {
-        if let pane = saved.paneSessionID, successor.paneSessionName == ZmxLauncher.sessionName(for: pane) {
-            return true
-        }
-        guard let ended = saved.completion?.date else { return false }
-        let started = successor.processStartTimeMicroseconds
-            .map { Date(timeIntervalSince1970: Double($0) / 1_000_000) } ?? successor.registeredAt
-        return started >= ended
     }
 
     @discardableResult

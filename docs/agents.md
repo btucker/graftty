@@ -520,8 +520,9 @@ unchanged into `graftty team send --stdin`. Remote addresses start with
 and an optional `#codex`, `#claude`, or exact agent suffix.
 
 Replies use the sender's device-qualified `agent` or `fallback-agent`
-address from the message envelope. An exact agent address on another Mac
-fails if that session is gone, even after it restarts. A provider address queues the message for that provider's
+address from the message envelope. An exact agent address fails if that
+session is gone, and the error lists the other agents reachable in that
+worktree. A provider address queues the message for that provider's
 next agent after the receiving Mac accepts it.
 
 A successful send means the receiving Mac wrote the message to its durable

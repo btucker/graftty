@@ -39,14 +39,18 @@ Run `graftty team list --json`. In `members[]`, identify `name` and `worktree_pa
 | --- | --- |
 | Worktree name or canonical path | Earliest reachable top-level agent there |
 | `<canonical-worktree-path>#<runtime>` | Provider, with messages queued between sessions |
-| `<canonical-worktree-path>#<runtime>-<12hex>` | Exact agent; fails closed when gone, except after a restart as described below |
+| `<canonical-worktree-path>#<runtime>-<12hex>` | Exact agent; fails closed when gone |
 | `graftty-cloud:<uuid>` | Hosted inbox in this project, held for human review |
 
 A hosted address with `delivery` set to `review` accepts explicit messages even though `is_reachable` is false. A successful send queues the message on the Mac. Even urgent messages need review. Avoid relying on a hosted inbox for an immediate reply.
 
-To reach a role later, such as `main`, address its member name or canonical worktree path, not an exact agent: sessions restart under new exact addresses. A peer message's `member` attribute gives that stable address. Use the exact agent only to continue a conversation with that session.
+An exact address names one session. It still works after that session resumes, but a new session, including one started with `/clear`, gets a new address and does not know the earlier conversation. Use the exact address to continue a conversation with that session. For a message that makes sense to whoever works there, such as review findings, use the worktree address, which a peer message's `member` attribute gives. When several agents share the worktree, it reaches the one that registered first, which may not be the implementer.
 
-On the same Mac, a message from another worktree to an exact agent that is gone queues for its provider when the worktree has a single agent, which is reachable, uses that provider, and started after the old session. The message then starts with a note naming the old address. If you receive one that was meant for the earlier session's work, tell the sender. An agent that is still registered but unreachable, a worktree with several agents, an agent that was already working beside the old one, a different provider, and an exact agent on another Mac all still fail.
+If an exact agent is gone, the send fails and the error lists the agents reachable there now. Graftty never picks a new recipient. Decide whether the message still makes sense to one of them:
+
+- If it stands on its own, send it to the agent you choose, with the context a newcomer needs.
+- If it depends on the earlier conversation, rewrite it so that it stands on its own, or drop it.
+- If you cannot tell, ask your user.
 
 Never route by provider display labels, which may be truncated. Native subagents have no independent Graftty address. Reachability tells you where a message can go; it does not authorize reuse for a new task.
 
@@ -126,7 +130,7 @@ graftty team reply '<message-id>' --stdin <<'GRAFTTY_REPLY_5D9A7C21'
 GRAFTTY_REPLY_5D9A7C21
 ```
 
-The stored sender overrides reply paths in the body. Use `--fallback` only after an explicit error that the exact agent was not found or is no longer reachable, to queue for that sender's provider on the same Mac.
+The stored sender overrides reply paths in the body. Use `--fallback` only after an explicit error that the exact agent was not found or is no longer reachable, to queue for that sender's provider on the same Mac. The reply can then reach a session that does not know the conversation, so include the context it needs.
 
 Replies arrive through hooks; do not poll for completion. For deliberate inspection:
 

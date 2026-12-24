@@ -183,6 +183,31 @@ public struct TeamAgentDirectory: Sendable {
         return exact
     }
 
+    /// The exact agent a sender addressed. If it is gone, throws an error that
+    /// lists the worktree's other reachable agents so the sender can choose.
+    /// `displayedWorktree` is empty for a paired Mac, which must not mistake a
+    /// path on this Mac for one of its own.
+    func recipient(
+        _ agentID: String,
+        in worktreePath: String,
+        excluding senderAgentID: String?,
+        displayedWorktree: String
+    ) throws -> TeamAgentDescriptor? {
+        func others() -> [String] {
+            agents.filter {
+                $0.worktreePath == worktreePath && $0.isReachable
+                    && $0.id.rawValue != agentID && $0.id.rawValue != senderAgentID
+            }.map { $0.address(worktreeAddress: displayedWorktree) }
+        }
+        do {
+            return try resolve(worktreePath: worktreePath, explicitAgentID: agentID)
+        } catch TeamAgentDirectoryError.explicitAgentNotFound(let id) {
+            throw TeamInboxRequestError.agentNotFound(id, others: others())
+        } catch TeamAgentDirectoryError.explicitAgentUnavailable(let id) {
+            throw TeamInboxRequestError.agentUnavailable(id, others: others())
+        }
+    }
+
     static func isOrderedBefore(
         _ lhs: TeamAgentDescriptor,
         _ rhs: TeamAgentDescriptor
