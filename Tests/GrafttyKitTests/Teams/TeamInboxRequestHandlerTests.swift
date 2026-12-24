@@ -519,6 +519,38 @@ struct TeamInboxRequestHandlerTests {
         #expect(split.agentPrompt == "Event for alice: PR opened")
     }
 
+    @Test("A Codex conversation's first SessionStart hook receives messages queued for its launch ID.")
+    func sessionStartReceivesLaunchAddressedMessages() throws {
+        let root = try makeTempDir()
+        let repo = TeamTestFixtures.makeRepo(path: "/repo", displayName: "repo", branches: ["main", "alice"])
+        let alice = "/repo/.worktrees/alice"
+        let inbox = TeamInbox(rootDirectory: root, idGenerator: Self.fixedIDs(["0001"]), now: { Self.fixedDate })
+        let agentID = TeamAgentIdentity(runtime: .codex, nativeSessionID: "thread-one").rawValue
+        let handler = Self.makeHandler(
+            inbox: inbox,
+            agentRecords: { [TeamPresenceRecord(
+                teamID: "/repo", worktree: alice, runtime: .codex, paneSessionName: "pane", pid: 101,
+                registeredAt: Self.fixedDate, runtimeSessionID: "thread-one",
+                agentID: agentID, launchAgentID: "codex-aaaaaaaaaaaa"
+            )] },
+            agentReachability: { _ in true }
+        )
+        _ = try inbox.appendMessage(
+            teamID: "/repo", teamName: "repo", repoPath: "/repo",
+            from: TeamInboxEndpoint(member: "main", worktree: "/repo", runtime: nil),
+            to: TeamInboxEndpoint(member: "alice", worktree: alice, runtime: "codex", agentID: "codex-aaaaaaaaaaaa"),
+            priority: .normal, body: "sent before the first turn"
+        )
+
+        let output = try handler.hook(
+            callerWorktree: alice, runtime: .codex, event: .sessionStart, sessionID: "thread-one",
+            paneSessionName: "pane", repos: [repo], agentID: agentID
+        )
+
+        #expect(output.contains("sent before the first turn"))
+        #expect(try inbox.worktreePendingMessages(teamID: "/repo", recipientWorktree: alice).isEmpty)
+    }
+
     @Test("""
     @spec AGENT-6.9: When a SessionStart hook fires, with or without the legacy `--skill-managed` flag, the application shall render no team primer of its own, leaving team guidance to the provider plugin's Graftty skills, while still delivering any queued exact-agent messages as separate transient context.
     """)

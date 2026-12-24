@@ -44,6 +44,16 @@ Run `graftty team list --json`. In `members[]`, identify `name` and `worktree_pa
 
 A hosted address with `delivery` set to `review` accepts explicit messages even though `is_reachable` is false. A successful send queues the message on the Mac. Even urgent messages need review. Avoid relying on a hosted inbox for an immediate reply.
 
+An exact address names one session, for every provider. It still works after that session resumes, but a new session, including one started with `/clear` or `/new`, gets a new address and does not know the earlier conversation. A Codex session gets its lasting address when its first turn starts; copy the address after that. A resumed Codex session has a temporary address until its next turn starts, so a send to its lasting address fails until then. Use the exact address to continue a conversation with that session. For a message that makes sense to whoever works there, such as review findings, use the worktree address, which a peer message's `member` attribute gives. When several agents share the worktree, it reaches the one that registered first, which may not be the implementer and which can be you. To reach another agent in your own worktree, use its exact address.
+
+If an exact agent is gone, the send fails and the error lists the agents reachable there now. Graftty never picks a new recipient. Decide whether the message still makes sense to one of them:
+
+- If it stands on its own, send it to the agent you choose, with the context a newcomer needs.
+- If it depends on the earlier conversation, rewrite it so that it stands on its own, or drop it.
+- If you cannot tell, ask your user.
+
+If an exact agent ends after your message was accepted but before it read it, Graftty returns the message to you after about five minutes, in a `<graftty-system-message>` that lists the agents reachable there. Decide in the same way.
+
 Never route by provider display labels, which may be truncated. Native subagents have no independent Graftty address. Reachability tells you where a message can go; it does not authorize reuse for a new task.
 
 For another repository, Mac, legacy message envelope, or native reply socket, read [routing details](references/routing.md).
@@ -122,7 +132,7 @@ graftty team reply '<message-id>' --stdin <<'GRAFTTY_REPLY_5D9A7C21'
 GRAFTTY_REPLY_5D9A7C21
 ```
 
-The stored sender overrides reply paths in the body. Use `--fallback` only after an explicit exact-agent-unavailable error to queue for that sender's provider on the same Mac.
+The stored sender overrides reply paths in the body. Use `--fallback` only after an explicit error that the exact agent was not found or is no longer reachable, to queue for that sender's provider on the same Mac. The reply can then reach a session that does not know the conversation, so include the context it needs.
 
 Replies arrive through hooks; do not poll for completion. For deliberate inspection:
 

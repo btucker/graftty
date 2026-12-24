@@ -170,7 +170,7 @@ public final class RemoteTeamService {
             selected = try TeamAgentDirectory(
                 records: agentRecords().filter { $0.teamID == teamID },
                 isReachable: agentReachability
-            ).resolve(worktreePath: recipientWorktree, explicitAgentID: identity.rawValue)
+            ).recipient(identity.rawValue, in: recipientWorktree, excluding: senderAgentID, displayedWorktree: "")
         } else {
             selected = nil
         }

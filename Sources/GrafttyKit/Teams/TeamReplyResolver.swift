@@ -26,8 +26,14 @@ public enum TeamReplyError: Error, Equatable, CustomStringConvertible {
 /// looking up provider display names. Resolution never advances the inbox.
 public struct TeamReplyResolver {
     private let inbox: TeamInbox
+    private let agentRecords: () -> [TeamPresenceRecord]
 
-    public init(inbox: TeamInbox) { self.inbox = inbox }
+    /// `agentRecords` is read only for a message addressed to another ID than
+    /// the caller's, which can be the launch ID the caller started under.
+    public init(inbox: TeamInbox, agentRecords: @escaping () -> [TeamPresenceRecord] = { [] }) {
+        self.inbox = inbox
+        self.agentRecords = agentRecords
+    }
 
     public func resolve(
         callerWorktree: String,
@@ -45,7 +51,13 @@ public struct TeamReplyResolver {
         guard let message = try inbox.messages(teamID: TeamLookup.id(forRepoPath: repo.path)).first(where: {
             $0.id == messageID && $0.to.worktree == callerWorktree
         }) else { throw TeamReplyError.messageNotFound }
-        if let target = message.to.agentID, target != callerAgentID { throw TeamReplyError.wrongRecipient }
+        if let target = message.to.agentID, target != callerAgentID,
+           !agentRecords().contains(where: {
+               $0.worktree == callerWorktree && TeamAgentDirectory.isLaunch(target, of: $0)
+                   && TeamAgentDirectory.identity(for: $0).rawValue == callerAgentID
+           }) {
+            throw TeamReplyError.wrongRecipient
+        }
         if let runtime = message.to.runtime,
            callerAgentID.flatMap(TeamAgentIdentity.init(rawValue:))?.runtime.rawValue != runtime {
             throw TeamReplyError.wrongRecipient

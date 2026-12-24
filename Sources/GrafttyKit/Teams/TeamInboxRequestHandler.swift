@@ -6,8 +6,13 @@ public enum TeamInboxRequestError: Error, Equatable, CustomStringConvertible {
     case notInTeam
     case senderNotInTeam
     case recipientNotFound(name: String, available: [String])
-    case agentNotFound(String)
-    case agentUnavailable(String)
+    /// `others` holds the addresses the sender can choose from (AGENT-6.345).
+    /// `localSender` is the sender's provider if it works in the same worktree,
+    /// where a message queued for that provider would come back to the sender.
+    case agentNotFound(String, others: [String] = [], localSender: TeamHookRuntime? = nil)
+    case agentUnavailable(String, others: [String] = [], localSender: TeamHookRuntime? = nil)
+    /// A launch ID that the same agent has since replaced (AGENT-6.348).
+    case agentAddressChanged(String, to: String)
     case paginationRequired
     case paginationCursorNotFound(String)
 
@@ -21,15 +26,45 @@ public enum TeamInboxRequestError: Error, Equatable, CustomStringConvertible {
             return "internal error: caller not in resolved team"
         case .recipientNotFound(let name, let available):
             return "\(name) is not a teammate of this worktree; current teammates: \(available.joined(separator: ", "))"
-        case .agentNotFound(let id):
-            return "team agent not found: \(id)"
-        case .agentUnavailable(let id):
-            return "team agent is no longer reachable: \(id)"
+        case .agentNotFound(let id, let others, let localSender):
+            let cause = TeamAgentIdentity(rawValue: id) == nil
+                ? "That is not an agent ID or a provider name. "
+                : "That session may have ended. "
+            return "team agent not found: \(id). The message was not sent. " + cause
+                + Self.choices(insteadOf: id, others: others, localSender: localSender)
+        case .agentAddressChanged(let id, let address):
+            return "team agent not found: \(id). The message was not sent. "
+                + "That session is still running and now has the address \(address). Send the message there."
+        case .agentUnavailable(let id, let others, let localSender):
+            return "team agent is no longer reachable: \(id). The message was not sent. "
+                + "That session is still registered and may come back. "
+                + Self.choices(insteadOf: id, others: others, localSender: localSender)
         case .paginationRequired:
             return "team inbox request is missing pagination support; use the CLI bundled with this Graftty version"
         case .paginationCursorNotFound(let id):
             return "team inbox pagination cursor no longer exists: \(id)"
         }
+    }
+
+    static func choices(
+        insteadOf id: String,
+        others: [String],
+        localSender: TeamHookRuntime?
+    ) -> String {
+        guard !others.isEmpty else {
+            let none = "No other agent is reachable in that worktree now. "
+            // A mistyped suffix names no provider, so offer each real one.
+            let providers = TeamAgentIdentity(rawValue: id).map { [$0.runtime] } ?? TeamHookRuntime.allCases
+            let queues = providers.filter { $0 != localSender }.map { "#\($0.rawValue)" }
+            guard !queues.isEmpty else {
+                return none + "You work there too, so a message queued for your provider would come back to you."
+            }
+            return none + "To leave the message for a later agent, add the context it needs and send to the same "
+                + "worktree address ending in \(queues.joined(separator: " or ")) instead."
+        }
+        return "Reachable in that worktree now: \(others.joined(separator: ", ")). "
+            + "Another session may not know your earlier conversation. Decide whether the message still makes sense "
+            + "there. If it does, send it again with the context it needs."
     }
 }
 
@@ -167,26 +202,23 @@ public final class TeamInboxRequestHandler {
             throw TeamInboxRequestError.recipientNotFound(name: recipient, available: available)
         }
         // AGENT-6.17: an explicit `#agent-id` suffix binds the row to that
-        // exact reachable agent and fails closed here when it is gone.
+        // exact reachable agent and fails closed here when it is gone,
+        // telling the sender who else is there (AGENT-6.345).
         // AGENT-6.24: a `#runtime` suffix intentionally stays session-free
         // so it can wait durably for that provider's next agent. A plain
         // worktree address also stays unpinned: delivery re-resolves its
         // default agent per attempt (AGENT-6.3).
         let selectedAgent: TeamAgentDescriptor?
         if let explicitAgentID = addressed.agentID {
-            do {
-                selectedAgent = try TeamAgentDirectory(
-                    records: agentRecords().filter { $0.teamID == teamID(target.team) },
-                    isReachable: agentReachability
-                ).resolve(
-                    worktreePath: target.member.worktreePath,
-                    explicitAgentID: explicitAgentID
-                )
-            } catch TeamAgentDirectoryError.explicitAgentNotFound(let id) {
-                throw TeamInboxRequestError.agentNotFound(id)
-            } catch TeamAgentDirectoryError.explicitAgentUnavailable(let id) {
-                throw TeamInboxRequestError.agentUnavailable(id)
-            }
+            selectedAgent = try TeamAgentDirectory(
+                records: agentRecords().filter { $0.teamID == teamID(target.team) },
+                isReachable: agentReachability
+            ).recipient(
+                explicitAgentID,
+                in: target.member.worktreePath,
+                excluding: callerAgentID,
+                displayedWorktree: target.member.worktreePath
+            )
         } else {
             selectedAgent = nil
         }
@@ -813,10 +845,8 @@ public final class TeamInboxRequestHandler {
         runtime: TeamHookRuntime,
         agentID: String
     ) -> [TeamInboxMessage] {
-        let directory = TeamAgentDirectory(
-            records: agentRecords().filter { $0.teamID == teamID },
-            isReachable: agentReachability
-        )
+        let records = agentRecords().filter { $0.teamID == teamID }
+        let directory = TeamAgentDirectory(records: records, isReachable: agentReachability)
         let defaultAgent = try? directory.resolve(
             worktreePath: worktree,
             explicitAgentID: nil
@@ -824,7 +854,7 @@ public final class TeamInboxRequestHandler {
         let acceptsUntargeted = defaultAgent == nil
             || (defaultAgent?.runtime == runtime && defaultAgent?.id.rawValue == agentID)
         return TeamInbox.runtimeDeliverableMessages(
-            messages,
+            TeamAgentDirectory.followingLaunches(messages, records: records),
             runtime: runtime.rawValue,
             agentID: agentID,
             acceptsUntargeted: acceptsUntargeted

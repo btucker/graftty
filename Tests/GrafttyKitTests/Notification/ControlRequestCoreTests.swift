@@ -12,18 +12,24 @@ struct ControlRequestCoreTests {
     final class RecordingRouting: ControlRemoteTeamRouting {
         var sends: [(caller: String, agent: String?, recipient: String, text: String, priority: TeamInboxPriority)] = []
         var rosterRequests = 0
-        let remoteMember = TeamListMember(name: "Studio/remote/main", branch: "main", worktreePath: "graftty-mac://studio/remote",
-            isMainWorktree: true, isRunning: true)
+        var remoteAgents: [TeamListAgent] = []
+        var response: ResponseMessage = .ok
+        var beforeRoster: (() throws -> Void)?
+        var remoteMember: TeamListMember {
+            TeamListMember(name: "Studio/remote/main", branch: "main", worktreePath: "graftty-mac://studio/remote",
+                isMainWorktree: true, isRunning: true, agents: remoteAgents)
+        }
 
         func members() async -> [TeamListMember] {
             rosterRequests += 1
+            try? beforeRoster?()
             return [remoteMember]
         }
 
         func send(callerWorktree: String, callerAgentID: String?, recipient: String,
                   text: String, priority: TeamInboxPriority) async -> ResponseMessage {
             sends.append((callerWorktree, callerAgentID, recipient, text, priority))
-            return .ok
+            return response
         }
     }
 
@@ -475,6 +481,31 @@ struct ControlRequestCoreTests {
                                               .reconnectRemoteClient(target: "mac")])
         _ = await ControlRequestCore.handleRequest(.teamList(callerWorktree: "/repo"), platform: platform)
         #expect(platform.platformRequests.count == 3)
+    }
+
+    @Test("A Codex agent can reply to a message that was sent to its launch ID", arguments: [false, true])
+    func replyToLaunchAddressedMessage(ownsLaunch: Bool) async throws {
+        let platform = try RecordingPlatform()
+        let agentID = TeamAgentIdentity(runtime: .codex, nativeSessionID: "thread-one").rawValue
+        try platform.teamPresence.write(.init(
+            teamID: "/repo", worktree: "/repo", runtime: .codex, paneSessionName: "pane", pid: 101,
+            registeredAt: Date(timeIntervalSince1970: 10), runtimeSessionID: "thread-one",
+            agentID: agentID, launchAgentID: ownsLaunch ? "codex-aaaaaaaaaaaa" : "codex-bbbbbbbbbbbb"
+        ))
+        let message = try platform.teamInbox.appendMessage(
+            teamID: "/repo", teamName: "repo", repoPath: "/repo",
+            from: .init(member: "main", worktree: "/repo", runtime: nil),
+            to: .init(member: "main", worktree: "/repo", runtime: "codex", agentID: "codex-aaaaaaaaaaaa"),
+            priority: .normal, body: "start here"
+        )
+
+        let response = await ControlRequestCore.handleRequest(
+            .teamReply(callerWorktree: "/repo", callerAgentID: agentID, messageID: message.id,
+                       text: "done", priority: .normal),
+            platform: platform
+        )
+
+        #expect(response == (ownsLaunch ? .ok : .error(TeamReplyError.wrongRecipient.description)))
     }
 
     @Test("graftty-mac sends forward through remote routing after caller checks")

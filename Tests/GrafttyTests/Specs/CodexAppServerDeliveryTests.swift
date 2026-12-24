@@ -231,6 +231,41 @@ struct CodexAppServerDeliveryTests {
         #expect(event.detail["outcome"] == "sent")
     }
 
+    @Test("A message for one Codex conversation waits rather than enter the next one in the same process.")
+    func exactMessageDoesNotEnterTheNextConversation() async throws {
+        let record = Fixture.presenceRecord(
+            pane: "graftty-owner", pid: 101, start: 1_001, registeredAt: 10, sessionID: "thread-one"
+        )
+        let f = try Fixture(presenceRecords: [record])
+        let message = try f.appendUnread(body: "about thread one", agentID: record.agentID)
+        // `/new` has moved the app-server record on; presence has yet to follow.
+        try f.writeOwnerSession(agentID: TeamAgentIdentity(runtime: .codex, nativeSessionID: "thread-two").rawValue)
+
+        await f.service.onMessageArrival(team: f.teamID, worktree: f.worktree)
+
+        #expect(await f.client.callCount() == 0)
+        #expect(try f.inbox.worktreePendingMessages(teamID: f.teamID, recipientWorktree: f.worktree) == [message])
+        #expect(try f.readEvents().last?.detail["outcome"] == "skipped_rebinding")
+    }
+
+    @Test("A message queued for a Codex launch reaches the conversation that launch started.")
+    func launchAddressedMessageReachesItsConversation() async throws {
+        let agentID = TeamAgentIdentity(runtime: .codex, nativeSessionID: "thread-one").rawValue
+        let f = try Fixture(presenceRecords: [.init(
+            teamID: "/repo", worktree: "/repo/.worktrees/alice", runtime: .codex,
+            paneSessionName: "graftty-owner", pid: 101, processStartTimeMicroseconds: 1_001,
+            registeredAt: Date(timeIntervalSince1970: 10), runtimeSessionID: "thread-one",
+            agentID: agentID, launchAgentID: "codex-aaaaaaaaaaaa"
+        )])
+        _ = try f.appendUnread(body: "sent before the first turn", agentID: "codex-aaaaaaaaaaaa")
+        try f.writeOwnerSession(agentID: agentID)
+
+        await f.service.onMessageArrival(team: f.teamID, worktree: f.worktree)
+
+        #expect(await f.client.callCount() == 1)
+        #expect(try f.inbox.worktreePendingMessages(teamID: f.teamID, recipientWorktree: f.worktree).isEmpty)
+    }
+
     @Test("An exact Codex address selects that agent's app-server instead of the earliest Codex owner.")
     func exactAddressSelectsLaterAgent() async throws {
         let firstID = TeamAgentIdentity(runtime: .codex, nativeSessionID: "codex-first").rawValue

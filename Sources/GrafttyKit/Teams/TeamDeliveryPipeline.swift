@@ -194,9 +194,9 @@ actor TeamDeliveryPipeline<Transport: TeamDeliveryTransport> {
         alreadyWoken: Bool,
         carriedBatch: CarriedBatch?
     ) async -> DeliveryPassResult {
-        let allUnread: [TeamInboxMessage]
+        let storedUnread: [TeamInboxMessage]
         do {
-            allUnread = try inbox.worktreePendingMessages(
+            storedUnread = try inbox.worktreePendingMessages(
                 teamID: team,
                 recipientWorktree: worktree
             )
@@ -208,17 +208,16 @@ actor TeamDeliveryPipeline<Transport: TeamDeliveryTransport> {
             }
             return .stopped
         }
-        guard !allUnread.isEmpty else { return .stopped }
+        guard !storedUnread.isEmpty else { return .stopped }
 
         // TEAM-11.15: quiet-only pending rows never wake the worktree or
         // contact native transports; they ride along on the next wake or turn.
         // Rows remaining from an already-woken batch after a partial ack stay
         // eligible so trailing quiet suffixes drain before the loop parks.
-        let wakeRows = allUnread.filter { !$0.isQuiet }
         let hasCarriedRows = carriedBatch.map { batch in
-            allUnread.contains { batch.remainingIDs.contains($0.id) }
+            storedUnread.contains { batch.remainingIDs.contains($0.id) }
         } ?? false
-        guard !wakeRows.isEmpty || hasCarriedRows else { return .stopped }
+        guard storedUnread.contains(where: { !$0.isQuiet }) || hasCarriedRows else { return .stopped }
 
         let records = worktreeRecords(team: team, worktree: worktree)
         guard transport.mayServe(records) else { return .stopped }
@@ -233,6 +232,8 @@ actor TeamDeliveryPipeline<Transport: TeamDeliveryTransport> {
         // otherwise select exclusively from wake rows so a quiet row for this
         // runtime cannot hijack a wake row targeted to a different runtime.
         let directory = TeamAgentDirectory(records: records, isReachable: isReachable)
+        let allUnread = TeamAgentDirectory.followingLaunches(storedUnread, records: records)
+        let wakeRows = allUnread.filter { !$0.isQuiet }
         let runtime = transport.runtime
         let selected: TeamAgentDescriptor?
         let activeCarriedBatch: CarriedBatch?
@@ -399,7 +400,7 @@ actor TeamDeliveryPipeline<Transport: TeamDeliveryTransport> {
         let directory = TeamAgentDirectory(records: records, isReachable: isReachable)
         let defaultAgent = try? directory.resolve(worktreePath: worktree, explicitAgentID: nil)
         return containsImmediateWake(
-            in: allUnread,
+            in: TeamAgentDirectory.followingLaunches(allUnread, records: records),
             worktree: worktree,
             directory: directory,
             defaultAgent: defaultAgent

@@ -29,7 +29,7 @@ GRAFTTY_API_TASK
 
 The command works from any directory. With `--project`, `--base HEAD` refers to the destination project's main checkout. Use `--project` with `graftty worktree add` when you need `--branch`, `--existing`, or `--command`.
 
-To confirm the agent is reachable, pass the returned absolute worktree path to `graftty team members --worktree '<worktree-path>' --json`. Copy the exact address from that roster for follow-up messages.
+To confirm the agent is reachable, pass the returned absolute worktree path to `graftty team members --worktree '<worktree-path>' --json`. Copy the exact address from that roster for follow-up messages. A Codex agent's address changes when its first turn starts, so copy it after that.
 
 ## Another Mac
 

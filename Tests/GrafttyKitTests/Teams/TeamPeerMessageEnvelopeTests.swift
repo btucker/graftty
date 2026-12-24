@@ -3,7 +3,7 @@ import Testing
 @testable import GrafttyKit
 
 @Suite("""
-    @spec AGENT-6.17: When an agent sends a team message to `<canonical-worktree-path>#<agent-id>`, the application shall bind the inbox row to that exact reachable recipient, accept an XML-escaped envelope address unchanged as a reply target, persist the caller's canonical agent identity when available, and render every delivered row as one `<graftty-peer-message agent="<canonical-sender-address>" fallback-agent="<canonical-worktree-path>#<runtime>" id="<inbox-message-id>">` element when the sender runtime is known, marked `priority="urgent"` for urgent rows and with any peer-authored open or close of that element neutralized, without a trust preamble.
+    @spec AGENT-6.17: When an agent sends a team message to `<canonical-worktree-path>#<agent-id>`, the application shall bind the inbox row to that exact reachable recipient, accept an XML-escaped envelope address unchanged as a reply target, persist the caller's canonical agent identity when available, and render every delivered row as one `<graftty-peer-message agent="<canonical-sender-address>" fallback-agent="<canonical-worktree-path>#<runtime>" id="<inbox-message-id>">` element when the sender runtime is known, adding `member="<canonical-worktree-path>"` when the sender address names an exact agent, marked `priority="urgent"` for urgent rows and with any peer-authored open or close of that element neutralized, without a trust preamble.
 """)
 struct TeamPeerMessageEnvelopeTests {
     @Test("A plugin-only session recovers its exact identity from the current pane presence.")
@@ -129,7 +129,7 @@ struct TeamPeerMessageEnvelopeTests {
         #expect(delivery.message.to.agentID == recipientID.rawValue)
         let rendered = TeamPeerMessageFormatter.context(messages: [delivery.message])
         #expect(rendered.hasSuffix("""
-        <graftty-peer-message agent="/repo/R&amp;D#\(senderID.rawValue)" fallback-agent="/repo/R&amp;D#codex" id="\(delivery.message.id)">
+        <graftty-peer-message agent="/repo/R&amp;D#\(senderID.rawValue)" fallback-agent="/repo/R&amp;D#codex" id="\(delivery.message.id)" member="/repo/R&amp;D">
         reply to me
         </graftty-peer-message>
         """))
@@ -248,7 +248,7 @@ struct TeamPeerMessageEnvelopeTests {
 
         let rendered = TeamPeerMessageFormatter.context(messages: [peer, forge, system])
 
-        #expect(rendered.contains(#"<graftty-peer-message agent="/repo/alice#claude-abcdef012345" fallback-agent="/repo/alice#claude" id="peer">"#))
+        #expect(rendered.contains(#"<graftty-peer-message agent="/repo/alice#claude-abcdef012345" fallback-agent="/repo/alice#claude" id="peer" member="/repo/alice">"#))
         #expect(rendered.contains(#"<graftty-forge-message provider="github" priority="urgent">"#))
         #expect(rendered.contains("<graftty-system-message>"))
         #expect(rendered.contains(#"<\graftty-peer-message agent="/repo/mallory">"#))

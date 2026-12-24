@@ -60,7 +60,7 @@ struct AgentControlTests {
         #expect(platform.state.repos[0].worktrees[0].agents.count == 1)
     }
 
-    @Test("@spec AGENT-6.121: When an already-running top-level provider sends a hook without a recorded agent identity, the application shall recover its provider identity in the existing session without adopting native subagents.", arguments: [TeamHookRuntime.claude, .codex], [false, true])
+    @Test("@spec AGENT-6.121: When an already-running top-level provider sends a hook without a recorded agent identity, or from a session that replaced the recorded one while Graftty was closed, the application shall recover its provider identity in the existing session without adopting native subagents.", arguments: [TeamHookRuntime.claude, .codex], [false, true])
     func ordinaryHookRecoversProviderIdentity(provider: TeamHookRuntime, subagent: Bool) async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
         let session = platform.paneSession
@@ -81,6 +81,36 @@ struct AgentControlTests {
             #expect(agents.first?.nativeAgentID == nativeID)
         }
         #expect(platform.state.repos[0].worktrees[0].paneSessions == before)
+    }
+
+    @Test("A session that started while Graftty was closed replaces the recorded one, but a nested agent does not.", arguments: [TeamHookRuntime.claude, .codex], [false, true])
+    func laterHookRecoversMissedSessionStart(provider: TeamHookRuntime, nested: Bool) async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        func id(_ session: String) -> String { TeamAgentIdentity(runtime: provider, nativeSessionID: session).rawValue }
+        func register(_ session: String, pid: Int32) throws {
+            try platform.teamPresence.write(.init(teamID: "/repo", worktree: "/repo", runtime: provider,
+                paneSessionName: platform.paneSession, pid: pid, registeredAt: Date(timeIntervalSince1970: 10),
+                runtimeSessionID: session, agentID: id(session)))
+        }
+        var agent = ManagedAgent(name: "Codex", provider: provider, parent: nil, launchOrigin: .observedSession)
+        agent.isPrimary = true
+        agent.nativeAgentID = id("one")
+        agent.providerSessionID = "one"
+        agent.observedProviderSessionID = "one"
+        agent.paneSlotID = platform.state.repos[0].worktrees[0].splitTree.allLeaves.first
+        platform.state.repos[0].worktrees[0].agents = [agent]
+        // A nested agent registers beside the one that started it.
+        if nested { try register("one", pid: 101) }
+        try register("two", pid: 102)
+
+        _ = await ControlRequestCore.handleRequest(.teamHook(callerWorktree: "/repo", callerAgentID: id("two"),
+            runtime: provider, event: .postToolUse, sessionID: "two", paneSessionName: platform.paneSession), platform: platform)
+
+        let current = try #require(platform.state.repos[0].worktrees[0].agents.first)
+        #expect(platform.state.repos[0].worktrees[0].agents.count == 1)
+        #expect(current.id == agent.id)
+        #expect(current.nativeAgentID == id(nested ? "one" : "two"))
+        #expect(current.providerSessionID == (nested ? "one" : "two"))
     }
 
     @Test("@spec AGENT-6.74: When parent cleanup succeeds, the application shall close only the completed child's bound session, retain its result, and make repeated cleanup harmless.")
