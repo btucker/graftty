@@ -2,6 +2,9 @@ import Testing
 import Foundation
 @testable import GrafttyKit
 import GrafttyProtocol
+import NIOCore
+import NIOEmbedded
+import NIOHTTP1
 
 @Suite("WebServer — auth gate", .serialized)
 struct WebServerAuthTests {
@@ -85,6 +88,81 @@ struct WebServerAuthTests {
             let (_, response) = try await trustAllData(for: request)
             #expect((response as? HTTPURLResponse)?.statusCode == status, "Fixture header: \(header)")
         }
+    }
+
+    @Test("@spec WEB-2.9: When the head of a request arrives, the application shall authorize its peer, shall stop reading a body larger than 64 KiB until the peer is allowed, and shall let an allowed peer that keeps sending finish after the deadline for pending connections.")
+    func allowedPeerMayUploadPastThePendingDeadline() async throws {
+        let server = WebServer(
+            config: .init(
+                port: 0,
+                zmxExecutable: URL(fileURLWithPath: "/dev/null"),
+                zmxDir: URL(fileURLWithPath: "/tmp"),
+                worktreeCreator: { _ in .success(.init(sessionName: "s", worktreePath: "/tmp/wt")) }
+            ),
+            auth: .init(isAllowed: { _ in true }),
+            bindAddresses: ["127.0.0.1"],
+            tlsProvider: try makeTestTLSProvider()
+        )
+        server.preAuthDeadlineForTests = .seconds(1)
+        try server.start()
+        defer { server.stop() }
+        guard case let .listening(_, port) = server.status else {
+            Issue.record("server not listening"); return
+        }
+
+        let body = try JSONEncoder().encode(WebServer.CreateWorktreeRequest(
+            repoPath: "/tmp/repo", worktreeName: "feature-x", branchName: "feature-x"
+        ))
+        var input: InputStream?
+        var output: OutputStream?
+        Stream.getBoundStreams(withBufferSize: 64 * 1024, inputStream: &input, outputStream: &output)
+        var request = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/worktrees")!)
+        request.httpBodyStream = input
+        nonisolated(unsafe) let upload = try #require(output)
+        let slowPhone = Task.detached {
+            upload.open()
+            defer { upload.close() }
+            for part in [body.prefix(10), body.dropFirst(10)] {
+                _ = part.withUnsafeBytes { upload.write($0.bindMemory(to: UInt8.self).baseAddress!, maxLength: part.count) }
+                try await Task.sleep(for: .milliseconds(1500))
+            }
+        }
+        defer { slowPhone.cancel() }
+        let (_, response) = try await trustAllData(for: request)
+        #expect((response as? HTTPURLResponse)?.statusCode == 200)
+    }
+
+    @Test(arguments: [true, false])
+    func bodyWaitsUntilItsPeerIsKnown(allowed: Bool) async throws {
+        let decision = AsyncStream<Bool>.makeStream()
+        let handler = WebServer.HTTPHandler(
+            config: Self.makeConfig(),
+            auth: .init(isAllowed: { _ in
+                for await decided in decision.stream { return decided }
+                return false
+            }),
+            expectedHost: "localhost", credential: .init()
+        )
+        let channel = NIOAsyncTestingChannel()
+        try await channel.pipeline.addHandler(handler)
+        try await channel.connect(to: .init(ipAddress: "127.0.0.1", port: 1))
+        @Sendable func reads() -> Bool? {
+            channel.options.last { $0.option is ChannelOptions.Types.AutoReadOption }?.value as? Bool
+        }
+        let head = HTTPRequestHead(version: .http1_1, method: .POST, uri: "/worktrees")
+        let part = ByteBuffer(repeating: UInt8(ascii: " "), count: 40 * 1024)
+        try await channel.writeInbound(HTTPServerRequestPart.head(head))
+        try await channel.writeInbound(HTTPServerRequestPart.body(part))
+        #expect(reads() != false, "A body within the ordinary limit does not wait")
+        try await channel.writeInbound(HTTPServerRequestPart.body(part))
+        #expect(reads() == false, "An unknown peer must not fill memory")
+
+        decision.continuation.yield(allowed)
+        for _ in 0..<200 where reads() != true { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(reads() == true)
+        let kept = try await channel.eventLoop.submit { handler.currentRequestBody.count }.get()
+        #expect(kept == (allowed ? 80 * 1024 : 0))
+        _ = try? await channel.finish()
     }
 
     @Test func connectionCapRejectsANewConnectionUntilASlotCloses() async throws {

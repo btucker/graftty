@@ -3,9 +3,9 @@ import releasedRows from '../../Tests/GrafttyProtocolTests/Fixtures/worktree-pan
 import webRows from '../../Tests/GrafttyProtocolTests/Fixtures/worktree-panes-web.json';
 import enumCaseRows from '../../Tests/GrafttyProtocolTests/Fixtures/worktree-panes-enum-cases.json';
 import {
-  parseWorktreePanes, type AgentSession, type AgentStop, type AttentionOption, type AttentionRecap, type Checkpoint, type CloudAgent, type PaneLeaf,
-  type PaneSplit, type PRBadge, type SidebarMetadata, type WorktreeBrief, type WorktreeOrigin, type WorktreePanes, type WorktreePort,
-  type WorktreeWireStats,
+  parseWorktreePanes, type AgentSession, type AgentStop, type AttentionOption, type AttentionRecap, type Checkpoint, type CloudAgent, type ForgeEvent, type PaneLeaf,
+  type PaneSplit, type PRBadge, type PurposeChange, type SidebarMetadata, type WorktreeBrief, type WorktreeOrigin, type WorktreePanes, type WorktreePort,
+  type WorktreeHistory, type WorktreeWireStats,
 } from './paneTypes';
 
 // Two host encodings of `[WorktreePanes]`, both pinned by Swift tests to the
@@ -38,7 +38,8 @@ const OMITTED_WHEN_FALSE = new Set(['isBusy']);
 
 // Optional values the parser copies without reshaping. Their types are pinned
 // by worktree-panes-web.json below.
-const COPIED = new Set(['repositoryID', 'attentionSource', 'attentionTimestamp', 'sidebar', 'agents', 'ports', 'installedAgents', 'origin', 'cloud']);
+const COPIED = new Set(['repositoryID', 'attentionSource', 'attentionTimestamp', 'sidebar', 'agents', 'ports', 'installedAgents', 'origin', 'cloud',
+  'insertions', 'deletions', 'uncommittedInsertions', 'uncommittedDeletions', 'branchInsertions', 'branchDeletions']);
 const isCopied = (shape: Shape, key: string) => COPIED.has(key) && !(MIRRORED_KEYS[shape] as string[]).includes(key);
 
 function shapeOf(key: string, value: object): Shape {
@@ -116,15 +117,25 @@ describe('worktree-panes-web', () => {
     const shapes: [object, string[]][] = [
       [row, ['repositoryID', 'attentionSource', 'attentionTimestamp', 'sidebar', 'agents', 'ports', 'installedAgents'] satisfies (keyof WorktreePanes)[]],
       [sidebar!, ['id', 'projectID', 'paneIDs', 'attentionTimestamps', 'unseenAgentStop', 'unreadAgentNotices', 'lastAgentStop', 'brief',
-        'agentProgressTimes', 'emoji', 'drawingRevision', 'emojiChosenByUser', 'queue', 'isPinned', 'activityTime', 'pinnedRank'] satisfies (keyof SidebarMetadata)[]],
+        'agentProgressTimes', 'emoji', 'drawingRevision', 'emojiChosenByUser', 'queue', 'isPinned', 'activityTime', 'pinnedRank', 'history'] satisfies (keyof SidebarMetadata)[]],
       [stop, ['agentName', 'timestamp', 'recap', 'paneTitle', 'paneSlotID', 'providerSessionKey', 'questionPreviewID'] satisfies (keyof AgentStop)[]],
       [stop.recap!, ['title', 'context', 'completed', 'next', 'need', 'catchUp', 'options', 'files'] satisfies (keyof AttentionRecap)[]],
       [stop.recap!.options![0], ['label', 'cost', 'suggested'] satisfies (keyof AttentionOption)[]],
       [sidebar!.unreadAgentNotices![0].recap!, ['notice'] satisfies (keyof AttentionRecap)[]],
-      [sidebar!.brief!, ['title', 'context', 'completed', 'next', 'decisions', 'updatedAt', 'history'] satisfies (keyof WorktreeBrief)[]],
+      [sidebar!.brief!, ['title', 'context', 'completed', 'next', 'decisions', 'updatedAt', 'history', 'purposeChanges'] satisfies (keyof WorktreeBrief)[]],
+      [sidebar!.brief!.purposeChanges![0], ['title', 'timestamp'] satisfies (keyof PurposeChange)[]],
+      [sidebar!.history!, ['inputs', 'responses', 'forgeEvents'] satisfies (keyof WorktreeHistory)[]],
+      [sidebar!.history!.inputs![0], ['id', 'timestamp', 'text', 'source']],
+      [sidebar!.history!.responses![0], ['id', 'timestamp', 'text']],
+      [sidebar!.history!.forgeEvents![0], ['id', 'kind', 'timestamp', 'number', 'title', 'commit', 'checks'] satisfies (keyof ForgeEvent)[]],
+      [row.stats!, ['insertions', 'deletions', 'uncommittedInsertions', 'uncommittedDeletions', 'branchInsertions', 'branchDeletions'] satisfies (keyof WorktreeWireStats)[]],
       [sidebar!.brief!.history[0], ['id', 'timestamp', 'title', 'completed', 'decisions'] satisfies (keyof Checkpoint)[]],
       [agents![0], ['id', 'name', 'provider', 'status', 'sessionName', 'completionID', 'result', 'chatAvailable', 'chatConversationID', 'role',
-        'suggestedName', 'nowSummary', 'isPrimary', 'launched'] satisfies (keyof AgentSession)[]],
+        'suggestedName', 'nowSummary', 'isPrimary', 'launched', 'requestedModel', 'parentAgentID', 'startedBy', 'finishedAt', 'nowUpdatedAt',
+        'milestones', 'launchSource', 'revisions'] satisfies (keyof AgentSession)[]],
+      [agents![0].milestones![0], ['agentID', 'insertions', 'deletions'] satisfies (keyof Checkpoint)[]],
+      [agents![0].launchSource!, ['launcherName', 'launcherWorktreeName', 'viaChain']],
+      [agents![0].revisions![0], ['id', 'timestamp', 'kind', 'subject', 'now', 'was']],
       [remote, ['origin'] satisfies (keyof WorktreePanes)[]],
       [remote.origin!, ['deviceID', 'deviceLabel', 'relayDepth'] satisfies (keyof WorktreeOrigin)[]],
       [remote.sidebar!, ['detailRevision'] satisfies (keyof SidebarMetadata)[]],

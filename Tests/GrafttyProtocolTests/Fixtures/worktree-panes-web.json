@@ -1,42 +1,287 @@
-[{
-  "path": "/repo/.worktrees/web", "displayName": "web", "repoDisplayName": "repo", "displayBranch": "web",
-  "repositoryID": "/repo", "state": "running", "isMainCheckout": false,
-  "attentionText": "Preview ready", "attentionSource": "userNotify", "attentionTimestamp": 700000000,
-  "installedAgents": ["claude", "codex"],
-  "ports": [{"host": "localhost", "port": 3000, "processName": "node", "scope": "loopback"}],
-  "layout": {"kind": "leaf", "sessionName": "s-agent", "title": "claude", "attentionText": "Allow?", "attentionSource": "agentStop", "attentionTimestamp": 700000001},
-  "agents": [{
-    "id": "claude-1", "name": "Builder", "provider": "claude", "status": "running", "sessionName": "s-agent",
-    "completionID": "c1", "result": "Done", "chatAvailable": true, "chatConversationID": "thread-1", "role": "Builds the page",
-    "suggestedName": "builder", "nowSummary": "Writing tests", "isPrimary": true, "launched": true
-  }],
-  "sidebar": {
-    "id": "connected:/repo:11111111-2222-3333-4444-555555555555", "projectID": "connected:/repo", "folders": [],
-    "paneIDs": {"s-agent": "slot-1"}, "attentionTimestamps": {"slot-1": 700000001},
-    "agentProgressTimes": {"key-1": 699999000}, "emoji": "🧪", "drawingRevision": "abc:120", "emojiChosenByUser": false,
-    "isPinned": true, "activityTime": 700000002, "pinnedRank": "a0",
-    "queue": {"blocked": {"_0": {"id": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", "reason": "Waiting for CI"}}},
-    "unseenAgentStop": {
-      "agentName": "Claude", "timestamp": 700000001.5, "paneTitle": "claude", "paneSlotID": "slot-1", "providerSessionKey": "key-1",
-      "questionPreviewID": "88888888-2222-3333-4444-555555555555",
-      "recap": {"title": "Web UI", "context": "Parity", "completed": "Built it", "next": "Ship", "need": "Ship now?",
-        "catchUp": "Tests pass.", "options": [{"label": "Ship", "cost": "Now", "suggested": true}, {"label": "Wait"}], "files": ["a.ts"]}
+[
+  {
+    "path": "/repo/.worktrees/web",
+    "displayName": "web",
+    "repoDisplayName": "repo",
+    "displayBranch": "web",
+    "repositoryID": "/repo",
+    "state": "running",
+    "isMainCheckout": false,
+    "attentionText": "Preview ready",
+    "attentionSource": "userNotify",
+    "attentionTimestamp": 700000000,
+    "installedAgents": [
+      "claude",
+      "codex"
+    ],
+    "ports": [
+      {
+        "host": "localhost",
+        "port": 3000,
+        "processName": "node",
+        "scope": "loopback"
+      }
+    ],
+    "layout": {
+      "kind": "leaf",
+      "sessionName": "s-agent",
+      "title": "claude",
+      "attentionText": "Allow?",
+      "attentionSource": "agentStop",
+      "attentionTimestamp": 700000001
     },
-    "unreadAgentNotices": [{
-      "agentName": "Codex", "timestamp": 699999999, "recap": {"title": "Review", "completed": "Reviewed", "next": "", "notice": "Review is ready"}
-    }],
-    "lastAgentStop": {"agentName": "Claude", "timestamp": 700000001.5},
-    "brief": {"title": "Web UI", "context": "Parity", "completed": "Built it", "next": "Ship", "decisions": ["Reuse the bridge"], "updatedAt": 700000001,
-      "history": [{"id": "99999999-2222-3333-4444-555555555555", "timestamp": 699990000, "title": "Started", "completed": "Read the code", "decisions": []}]}
+    "agents": [
+      {
+        "id": "claude-1",
+        "name": "Builder",
+        "provider": "claude",
+        "status": "running",
+        "sessionName": "s-agent",
+        "completionID": "c1",
+        "result": "Done",
+        "chatAvailable": true,
+        "chatConversationID": "thread-1",
+        "role": "Builds the page",
+        "suggestedName": "builder",
+        "nowSummary": "Writing tests",
+        "isPrimary": true,
+        "launched": true,
+        "requestedModel": "opus",
+        "parentAgentID": "codex-1",
+        "startedBy": "Lead",
+        "finishedAt": 700000000,
+        "nowUpdatedAt": 699999500,
+        "milestones": [
+          {
+            "id": "77777777-2222-3333-4444-555555555555",
+            "timestamp": 699995000,
+            "title": "Built the page",
+            "completed": "The page lists every row",
+            "decisions": [],
+            "agentID": "claude-1",
+            "insertions": 80,
+            "deletions": 12
+          }
+        ],
+        "launchSource": {
+          "launcherName": "Lead",
+          "launcherWorktreePath": "/repo",
+          "launcherWorktreeName": "main",
+          "launchedAt": 699980000,
+          "viaChain": [
+            {
+              "name": "Planner",
+              "worktreeName": "plans"
+            }
+          ]
+        },
+        "revisions": [
+          {
+            "id": "66666666-2222-3333-4444-555555555555",
+            "timestamp": 699999100,
+            "kind": "revise",
+            "subject": "Layout",
+            "now": "One column",
+            "was": "Two columns"
+          }
+        ]
+      }
+    ],
+    "sidebar": {
+      "id": "connected:/repo:11111111-2222-3333-4444-555555555555",
+      "projectID": "connected:/repo",
+      "folders": [],
+      "paneIDs": {
+        "s-agent": "slot-1"
+      },
+      "attentionTimestamps": {
+        "slot-1": 700000001
+      },
+      "agentProgressTimes": {
+        "key-1": 699999000
+      },
+      "emoji": "🧪",
+      "drawingRevision": "abc:120",
+      "emojiChosenByUser": false,
+      "isPinned": true,
+      "activityTime": 700000002,
+      "pinnedRank": "a0",
+      "queue": {
+        "blocked": {
+          "_0": {
+            "id": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+            "reason": "Waiting for CI"
+          }
+        }
+      },
+      "unseenAgentStop": {
+        "agentName": "Claude",
+        "timestamp": 700000001.5,
+        "paneTitle": "claude",
+        "paneSlotID": "slot-1",
+        "providerSessionKey": "key-1",
+        "questionPreviewID": "88888888-2222-3333-4444-555555555555",
+        "recap": {
+          "title": "Web UI",
+          "context": "Parity",
+          "completed": "Built it",
+          "next": "Ship",
+          "need": "Ship now?",
+          "catchUp": "Tests pass.",
+          "options": [
+            {
+              "label": "Ship",
+              "cost": "Now",
+              "suggested": true
+            },
+            {
+              "label": "Wait"
+            }
+          ],
+          "files": [
+            "a.ts"
+          ]
+        }
+      },
+      "unreadAgentNotices": [
+        {
+          "agentName": "Codex",
+          "timestamp": 699999999,
+          "recap": {
+            "title": "Review",
+            "completed": "Reviewed",
+            "next": "",
+            "notice": "Review is ready"
+          }
+        }
+      ],
+      "lastAgentStop": {
+        "agentName": "Claude",
+        "timestamp": 700000001.5
+      },
+      "brief": {
+        "title": "Web UI",
+        "context": "Parity",
+        "completed": "Built it",
+        "next": "Ship",
+        "decisions": [
+          "Reuse the bridge"
+        ],
+        "updatedAt": 700000001,
+        "history": [
+          {
+            "id": "99999999-2222-3333-4444-555555555555",
+            "timestamp": 699990000,
+            "title": "Started",
+            "completed": "Read the code",
+            "decisions": []
+          }
+        ],
+        "purposeChanges": [
+          {
+            "title": "Page",
+            "timestamp": 699980000
+          },
+          {
+            "title": "Web UI",
+            "timestamp": 699985000
+          }
+        ]
+      },
+      "history": {
+        "inputs": [
+          {
+            "id": "55555555-2222-3333-4444-555555555555",
+            "timestamp": 699981000,
+            "text": "Match the Mac",
+            "wasTruncated": false,
+            "source": {
+              "user": {}
+            }
+          }
+        ],
+        "responses": [
+          {
+            "id": "r1",
+            "timestamp": 699982000,
+            "text": "Reading the Mac code.",
+            "runtime": "claude",
+            "wasTruncated": false
+          }
+        ],
+        "forgeEvents": [
+          {
+            "id": "44444444-2222-3333-4444-555555555555",
+            "kind": "pushed",
+            "timestamp": 699996000,
+            "number": 7,
+            "title": "Web UI",
+            "commit": "abcdef0123",
+            "checks": "success"
+          }
+        ]
+      }
+    },
+    "stats": {
+      "ahead": 3,
+      "behind": 1,
+      "hasUncommittedChanges": true,
+      "insertions": 4,
+      "deletions": 2,
+      "uncommittedInsertions": 5,
+      "uncommittedDeletions": 1,
+      "branchInsertions": 120,
+      "branchDeletions": 30,
+      "baseRef": "origin/main"
+    }
+  },
+  {
+    "path": "relay-worktree-1",
+    "displayName": "remote",
+    "repoDisplayName": "repo",
+    "displayBranch": "remote",
+    "repositoryID": "relay-repository-1",
+    "state": "running",
+    "isMainCheckout": false,
+    "ports": [],
+    "origin": {
+      "deviceID": {
+        "value": "studio"
+      },
+      "deviceLabel": "Studio",
+      "relayDepth": 1
+    },
+    "sidebar": {
+      "id": "studio:/repo:1",
+      "projectID": "studio:/repo",
+      "folders": [],
+      "isPinned": false,
+      "detailRevision": "r1"
+    }
+  },
+  {
+    "path": "graftty-cloud://cloud-1/sesn_1",
+    "displayName": "Triage",
+    "repoDisplayName": "Team",
+    "displayBranch": "",
+    "repositoryID": "cloud-1:c",
+    "state": "running",
+    "isMainCheckout": false,
+    "ports": [],
+    "origin": {
+      "deviceID": {
+        "value": "cloud-1"
+      },
+      "deviceLabel": "Team",
+      "relayDepth": 0
+    },
+    "cloud": {
+      "provider": "claude",
+      "phase": "working",
+      "nextRun": 700003600,
+      "isPaused": false,
+      "problem": "A run couldn’t start",
+      "isUnavailable": true
+    }
   }
-}, {
-  "path": "relay-worktree-1", "displayName": "remote", "repoDisplayName": "repo", "displayBranch": "remote",
-  "repositoryID": "relay-repository-1", "state": "running", "isMainCheckout": false, "ports": [],
-  "origin": {"deviceID": {"value": "studio"}, "deviceLabel": "Studio", "relayDepth": 1},
-  "sidebar": {"id": "studio:/repo:1", "projectID": "studio:/repo", "folders": [], "isPinned": false, "detailRevision": "r1"}
-}, {
-  "path": "graftty-cloud://cloud-1/sesn_1", "displayName": "Triage", "repoDisplayName": "Team", "displayBranch": "",
-  "repositoryID": "cloud-1:c", "state": "running", "isMainCheckout": false, "ports": [],
-  "origin": {"deviceID": {"value": "cloud-1"}, "deviceLabel": "Team", "relayDepth": 0},
-  "cloud": {"provider": "claude", "phase": "working", "nextRun": 700003600, "isPaused": false, "problem": "A run couldn’t start", "isUnavailable": true}
-}]
+]

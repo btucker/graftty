@@ -2,8 +2,9 @@ import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Dialog } from '../components/Dialog';
 import { Menu, type MenuItem } from '../components/Menu';
+import { Icon } from '../theme/Icon';
 import type { Arrangement } from './useArrangement';
-import { focusedGroup, groupOf, isOnStage, moveTab, moveToDrawer, removePane, stage, stagePanes, type Edge, type StageGroup } from './workspaceLayout';
+import { focusedGroup, groupOf, isOnStage, moveToDrawer, removePane, stage, stagePanes, type Edge, type StageGroup } from './workspaceLayout';
 
 /** Every arrangement a drag can make, as commands. */
 export function ArrangeMenu({ arrangement, session, items = [] }: { arrangement: Arrangement; session: string; items?: MenuItem[] }) {
@@ -13,25 +14,22 @@ export function ArrangeMenu({ arrangement, session, items = [] }: { arrangement:
   const onStage = isOnStage(layout, session);
   const target = focusedGroup(layout);
   const places = destinations(layout, session);
-  const tab = group?.sessions.indexOf(session) ?? -1;
-  const tabBeside = (index: number, after: boolean) => () => change((draft) => moveTab(draft, session, group!.sessions[index], after));
   const commands: (MenuItem | false | undefined)[] = [
     group && !onStage && { title: 'Put on stage', run: () => change((draft) => stage(draft, session)) },
     !onStage && target && { title: 'Show beside the stage', run: () => arrangement.place(session, target.id, 'right') },
     places.length > 0 && { title: 'Move to…', run: () => setMoving(true) },
-    group && tab > 0 && { title: 'Move tab left', run: tabBeside(tab - 1, false) },
-    group && tab < group.sessions.length - 1 && { title: 'Move tab right', run: tabBeside(tab + 1, true) },
     ...items,
     group && !agentOf(session) && { title: 'Move to terminal drawer', run: () => change((draft) => moveToDrawer(draft, session)) },
     group && onStage && layout.groups.length > 1 && { title: 'Remove from stage', run: () => change((draft) => removePane(draft, group.id)) },
   ];
   // The other panes can close while the dialog is open.
   if (moving && places.length === 0) setMoving(false);
-  const available = commands.filter((command): command is MenuItem => !!command);
+  // Whatever ends something comes last.
+  const available = commands.filter((command): command is MenuItem => !!command).sort((a, b) => Number(a.danger ?? false) - Number(b.danger ?? false));
   if (available.length === 0) return null;
   return (
     <>
-      <Menu label={`Arrange ${titleOf(session)}`} className="icon-button" items={available}>⋯</Menu>
+      <Menu label={`Arrange ${titleOf(session)}`} className="icon-button" items={available}><Icon name="more" /></Menu>
       {/* Outside the tile, so that a drag inside the dialog does not drag the agent. */}
       {moving && places.length > 0 ? createPortal(
         <MoveDialog arrangement={arrangement} session={session} panes={places} onClose={() => setMoving(false)} />, document.body) : null}
@@ -44,7 +42,7 @@ const destinations = (layout: Arrangement['layout'], session: string) =>
   stagePanes(layout).filter((pane) => pane.sessions.some((other) => other !== session));
 
 const PLACES: [Edge | 'inside', string][] = [
-  ['right', 'To its right'], ['left', 'To its left'], ['top', 'Above it'], ['bottom', 'Below it'], ['inside', 'In it, as a tab'],
+  ['right', 'To its right'], ['left', 'To its left'], ['top', 'Above it'], ['bottom', 'Below it'], ['inside', 'In its place'],
 ];
 
 function MoveDialog({ arrangement, session, panes, onClose }: {

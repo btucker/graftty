@@ -1,11 +1,15 @@
 import { Link, useNavigate } from '@tanstack/react-router';
+import { useProjects } from '../hooks/useProjects';
 import { useWorktreePanes } from '../hooks/useWorktreePanes';
 import { paneLeaves } from '../paneTypes';
 import { acknowledgeOnOpen } from '../worktree/useLeaveWorktree';
+import { Icon } from '../theme/Icon';
+import { ProjectsContext } from './ProjectIcon';
 import { Sidebar } from './Sidebar';
 
 export function WorktreeListPage() {
   const state = useWorktreePanes();
+  const projects = useProjects();
   const navigate = useNavigate();
   if (state.kind === 'loading') return <div className="picker-status">Loading…</div>;
   if (state.kind === 'error') return <div className="picker-status picker-error">{state.message}</div>;
@@ -24,9 +28,9 @@ export function WorktreeListPage() {
     <div className="compact-list">
       <div className="picker-header">
         <h1>Worktrees</h1>
-        <Link to="/new" className="picker-add-worktree">+ Add worktree</Link>
+        <Link to="/new" className="picker-add-worktree"><Icon name="plus" />Add worktree</Link>
       </div>
-      <Sidebar groups={state.groups} selectedPath={null} focusedSessionName={null} onSelectWorktree={open} onSelectPane={open} />
+      <ProjectsContext.Provider value={projects}><Sidebar groups={state.groups} selectedPath={null} focusedSessionName={null} onSelectWorktree={open} onSelectPane={open} /></ProjectsContext.Provider>
     </div>
   );
 }

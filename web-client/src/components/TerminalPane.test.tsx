@@ -59,14 +59,14 @@ const ghosttyMock = vi.hoisted(() => {
   }
 
   return {
-    init: vi.fn(async () => {}),
+    load: vi.fn(async (): Promise<object> => ({})),
     Terminal: vi.fn(TerminalConstructor),
     instances,
   };
 });
 
 vi.mock('ghostty-web', () => ({
-  init: ghosttyMock.init,
+  Ghostty: { load: ghosttyMock.load },
   Terminal: ghosttyMock.Terminal,
 }));
 
@@ -127,7 +127,7 @@ let visualViewport: MockVisualViewport | undefined;
 beforeEach(() => {
   hostSize = { width: 800, height: 400 };
   ghosttyMock.instances.length = 0;
-  ghosttyMock.init.mockClear();
+  ghosttyMock.load.mockClear();
   ghosttyMock.Terminal.mockClear();
   MockWebSocket.instances.length = 0;
   vi.stubGlobal('WebSocket', MockWebSocket);
@@ -220,8 +220,8 @@ function ownershipFrame(
 
 // @spec WEB-5.11: While the terminal initializes, the web client shall buffer incoming PTY output from the current socket within a fixed limit and replay it in order when the terminal is ready.
 test('delayed terminal init replays buffered output and publishes the fitted owner grid', async () => {
-  let resolveInit: (() => void) | undefined;
-  ghosttyMock.init.mockImplementationOnce(() => new Promise<void>((resolve) => {
+  let resolveInit: ((ghostty: object) => void) | undefined;
+  ghosttyMock.load.mockImplementationOnce(() => new Promise<object>((resolve) => {
     resolveInit = resolve;
   }));
   hostSize = { width: 800, height: 400 };
@@ -229,7 +229,7 @@ test('delayed terminal init replays buffered output and publishes the fitted own
   render(<TerminalPane sessionName="demo session" />);
   await waitFor(() => expect(MockWebSocket.instances.length).toBe(1));
   const first = MockWebSocket.instances[0];
-  expect(ghosttyMock.init).toHaveBeenCalledTimes(1);
+  expect(ghosttyMock.load).toHaveBeenCalledTimes(1);
 
   vi.useFakeTimers();
   await act(async () => {
@@ -249,7 +249,7 @@ test('delayed terminal init replays buffered output and publishes the fitted own
   ws.receive(makeArrayBuffer([67]));
   ws.receive(new ArrayBuffer(1024 * 1024 + 1));
 
-  await act(async () => resolveInit?.());
+  await act(async () => resolveInit?.({}));
   await waitFor(() => {
     expect(ghosttyMock.instances.length).toBe(1);
     expect(ghosttyMock.instances[0].resizeHandler).toBeTruthy();
@@ -278,6 +278,16 @@ test('terminal pane constructs ghostty-web and connects to the encoded session w
   expect(ws.url).toBe('ws://localhost:3000/ws?session=demo%20session');
   expect(ws.protocols).toEqual(['graftty', `graftty-auth.${wsToken}`]);
   expect(ws.binaryType).toBe('arraybuffer');
+});
+
+// @spec WEB-5.15: When the web client opens a terminal, the application shall give it a Ghostty instance of its own, so that text from a terminal that closed earlier cannot appear in its unwritten cells.
+test('each terminal has its own Ghostty instance', async () => {
+  render(<><TerminalPane sessionName="one" /><TerminalPane sessionName="two" /></>);
+  await waitFor(() => expect(ghosttyMock.instances).toHaveLength(2));
+  const [one, two] = ghosttyMock.Terminal.mock.calls.map(([options]) => (options as { ghostty?: object }).ghostty);
+  expect(one).toBeTruthy();
+  expect(two).toBeTruthy();
+  expect(one).not.toBe(two);
 });
 
 // @spec WEB-5.2: The client shall send terminal data events as binary WebSocket frames.

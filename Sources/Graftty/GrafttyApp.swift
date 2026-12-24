@@ -1422,11 +1422,18 @@ struct GrafttyApp: App {
         // `@MainActor`: every write to appState and every terminal-surface
         // creation happens on the main actor, as from the sidebar's "+".
         webController.setWorktreeCreator { req in
-            let branch: BranchSelection = req.existing
-                ? .useExisting(name: req.branchName, source: .local)
-                : .createNew(name: req.branchName)
+            let repository = await worktreeManagement.repositories(includingBranches: true, path: req.repoPath).first
+            guard let req = try? await req.named(in: repository) else { return .internalFailure("The request was cancelled.") }
+            let branch: BranchSelection
+            if req.existing {
+                let source = try? await GitExistingBranchSource.resolve(repoPath: req.repoPath, branchName: req.branchName)
+                branch = .useExisting(name: req.branchName, source: source ?? .local)
+            } else {
+                branch = .createNew(name: req.branchName)
+            }
             return await .init(worktreeManagement.create(
-                repoPath: req.repoPath, worktreeName: req.worktreeName, branch: branch, entryPoint: .web, agent: req.agent
+                repoPath: req.repoPath, worktreeName: req.worktreeName, branch: branch, entryPoint: .web,
+                agent: req.agent, launchAgent: req.agent.launchAgent
             ))
         }
 
@@ -1441,6 +1448,7 @@ struct GrafttyApp: App {
         let browserRemotes = BrowserRemoteWorktrees(model: services.remoteMacsModel, localDeviceID: localWorktreeOrigin.deviceID)
         webController.setRemoteWorktrees(browserRemotes.webServer)
         webController.setProjectsProvider { await browserRemotes.projects() }
+        webController.setThemeProvider { [terminalManager] in await MainActor.run { WebTheme(terminalManager.theme.core) } }
         let chatService = services.agentChatService
         let commandServices = services
         let manageLocal = Self.makeWorktreeManagementMutator(

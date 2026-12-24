@@ -77,18 +77,40 @@ describe('DesktopShell', () => {
     delete first.sidebar;
   });
 
-  it('restores the previous worktree and pane after prompted creation', () => {
-    const view = render(<DesktopShell />);
-    fireEvent.click(within(screen.getByRole('navigation', { name: 'Worktrees' })).getByText('b'));
-    fireEvent.mouseDown(screen.getAllByTestId('tp')[1]);
-    fireEvent.click(screen.getByText('+ Add worktree'));
-    const worktreeFocus = { path: '/wt/b', session: 's4' };
-    expect(mockNavigate).toHaveBeenCalledWith({ to: '/new', state: { worktreeFocus, repoPath: undefined } });
-    view.unmount();
-    location.state = { worktreeFocus, backgroundPath: '/wt/a' };
-    render(<DesktopShell />);
-    const focused = screen.getAllByTestId('tp').find(t => t.getAttribute('data-autofocus') === 'true');
-    expect(focused?.getAttribute('data-session')).toBe('s4');
+  it('opens a new worktree once the host lists it', () => {
+    const [group] = state.groups;
+    const [a, b] = group.worktrees;
+    try {
+      state.groups = [{ ...group, worktrees: [a] }];
+      location.state = { openedPath: '/wt/b' };
+      const view = render(<DesktopShell />);
+      expect(screen.getAllByTestId('tp')[0].getAttribute('data-session')).toBe('s1');
+      state.groups = [group];
+      view.rerender(<DesktopShell />);
+      expect(screen.getAllByTestId('tp')[0].getAttribute('data-session')).toBe('s3');
+      expect(mockNavigate).toHaveBeenCalledWith({ to: '/', replace: true });
+    } finally {
+      state.groups = [group];
+    }
+  });
+
+  it('stays with a worktree chosen before the host lists the new one', () => {
+    const [group] = state.groups;
+    const [a, b] = group.worktrees;
+    const c = { ...b, path: '/wt/c', displayName: 'c' };
+    try {
+      state.groups = [{ ...group, worktrees: [a, b] }];
+      location.state = { openedPath: '/wt/c' };
+      mockNavigate.mockImplementation(() => { location.state = {}; });
+      const view = render(<DesktopShell />);
+      fireEvent.click(within(screen.getByRole('navigation', { name: 'Worktrees' })).getByText('b'));
+      state.groups = [{ ...group, worktrees: [a, b, c] }];
+      view.rerender(<DesktopShell />);
+      expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('b');
+    } finally {
+      mockNavigate.mockReset();
+      state.groups = [group];
+    }
   });
 
   it('skips a newly prompted worktree as a fallback but allows explicit selection', () => {
@@ -221,7 +243,7 @@ describe('DesktopShell', () => {
 
     it('starts a new worktree in the chosen project', () => {
       render(<DesktopShell />);
-      fireEvent.click(screen.getByText('+ Add worktree'));
+      fireEvent.click(screen.getByRole('button', { name: 'Add worktree' }));
       expect(mockNavigate).toHaveBeenCalledWith(expect.objectContaining({ state: expect.objectContaining({ repoPath: '/r/one' }) }));
     });
   });
