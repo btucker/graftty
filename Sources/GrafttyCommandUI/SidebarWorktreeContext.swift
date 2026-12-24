@@ -19,6 +19,8 @@ public struct SidebarWorktreeContext: Equatable {
     public let questionOptions: [AttentionRecap.Option]
     /// The files the agent named for `question`; empty unless it stopped with them.
     public let questionFiles: [String]
+    /// The preview collection its host linked to `question`; nil from older hosts.
+    public let questionPreviewID: UUID?
     /// The request an answer targets, so the host can refuse a stale one.
     public var questionOccurrence: SidebarAttentionOccurrence? { question == nil ? nil : questionItem?.occurrence }
     /// True when `question` came from a stopped turn, so the agent is at its
@@ -165,6 +167,7 @@ public struct SidebarWorktreeContext: Equatable {
         self.questionCatchUp = stopRequest?.agentStop?.recap?.catchUp
         self.questionOptions = stopRequest?.agentStop?.recap?.options ?? []
         self.questionFiles = stopRequest?.agentStop?.recap?.files ?? []
+        self.questionPreviewID = stopRequest?.agentStop?.questionPreviewID
     }
 
     private init(
@@ -178,6 +181,7 @@ public struct SidebarWorktreeContext: Equatable {
         questionCatchUp: String?,
         questionOptions: [AttentionRecap.Option],
         questionFiles: [String],
+        questionPreviewID: UUID?,
         agentPaneID: String?,
         isRunning: Bool,
         hasUnseenStop: Bool,
@@ -193,6 +197,7 @@ public struct SidebarWorktreeContext: Equatable {
         self.questionCatchUp = questionCatchUp
         self.questionOptions = questionOptions
         self.questionFiles = questionFiles
+        self.questionPreviewID = questionPreviewID
         self.agentPaneID = agentPaneID
         self.isRunning = isRunning
         self.hasUnseenStop = hasUnseenStop
@@ -214,6 +219,7 @@ public struct SidebarWorktreeContext: Equatable {
             questionCatchUp: questionCatchUp,
             questionOptions: questionOptions,
             questionFiles: questionFiles,
+            questionPreviewID: questionPreviewID,
             agentPaneID: agentPaneID,
             isRunning: isRunning,
             hasUnseenStop: hasUnseenStop,

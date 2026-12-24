@@ -20,7 +20,21 @@ package final class WorktreeDecisionPresentation {
     private var visit: Visit?
     private var store = WorktreeDecisionStore()
     private var request: WorkspaceInputRequestDismissals.Request?
-    package private(set) var isPresented = false
+
+    /// One showing of the question. Asking for a question already on screen makes a new
+    /// one, so its window can come forward.
+    package struct Opening: Equatable {
+        let id: Int
+        package let byUser: Bool
+    }
+    package private(set) var opening: Opening?
+    private var openings = 0
+    package var isPresented: Bool { opening != nil }
+
+    private func open(byUser: Bool) {
+        openings += 1
+        opening = Opening(id: openings, byUser: byUser)
+    }
 
     func update(_ context: SidebarWorktreeContext?, automaticallyPresent: Bool = true,
                 store: WorktreeDecisionStore? = nil) {
@@ -28,9 +42,10 @@ package final class WorktreeDecisionPresentation {
         let nextVisit = context.map(Visit.init)
         let nextRequest = context.flatMap { $0.questionIsStoppedTurn ? WorkspaceInputRequestDismissals.Request($0) : nil }
         if let nextRequest, self.store.consumeSidebarOpen(for: nextRequest) {
-            isPresented = true
+            open(byUser: true)
         } else if visit != nextVisit || request != nextRequest {
-            isPresented = automaticallyPresent && visit != nextVisit && nextRequest.map { !self.store.isClosed($0) } == true
+            opening = nil
+            if automaticallyPresent, visit != nextVisit, let nextRequest, !self.store.isClosed(nextRequest) { open(byUser: false) }
         }
         visit = nextVisit
         request = nextRequest
@@ -38,9 +53,16 @@ package final class WorktreeDecisionPresentation {
 
     func hide() {
         if isPresented, let request { store.close(request) }
-        isPresented = false
+        opening = nil
     }
-    func show() { isPresented = request != nil }
+    func show() { if request != nil { open(byUser: true) } }
+
+    /// Closes one question, which may no longer be the one this visit shows.
+    package func close(_ context: SidebarWorktreeContext) {
+        guard let closed = WorkspaceInputRequestDismissals.Request(context) else { return }
+        store.close(closed)
+        if closed == request { opening = nil }
+    }
 }
 
 /// The gallery and decision sheet share one answer per live occurrence.
@@ -101,31 +123,42 @@ public final class WorktreeDecisionStore {
 
 @MainActor
 extension View {
-    /// A sheet gives the decision its own keyboard focus while keeping every
-    /// terminal attached at its current grid size.
-    public func worktreeDecision(_ context: SidebarWorktreeContext?, automaticallyPresent: Bool = true) -> some View {
-        worktreeDecision(context, automaticallyPresent: automaticallyPresent) { context, hide in
-            WorktreeDecisionView(context: context, hide: hide)
-        }
+    /// Keeps `presentation` on the worktree's question and lets its banner reopen it.
+    package func worktreeDecisionTracking(_ context: SidebarWorktreeContext?, automaticallyPresent: Bool = true,
+                                          presentation: WorktreeDecisionPresentation) -> some View {
+        modifier(WorktreeDecisionTracking(boxed: .context(context), automaticallyPresent: automaticallyPresent, presentation: presentation))
     }
 
+    /// A sheet gives the decision its own keyboard focus while keeping every
+    /// terminal attached at its current grid size.
     /// The phone terminal shares this presentation state to yield keyboard
     /// input even when the user reopens a question.
     package func worktreeDecision<Sheet: View>(_ context: SidebarWorktreeContext?, automaticallyPresent: Bool = true,
         presentation: WorktreeDecisionPresentation? = nil,
         @ViewBuilder sheet: @escaping (SidebarWorktreeContext, @escaping () -> Void) -> Sheet) -> some View {
-        modifier(WorktreeDecisionModifier(context: context, automaticallyPresent: automaticallyPresent,
+        modifier(WorktreeDecisionModifier(boxed: .context(context), automaticallyPresent: automaticallyPresent,
                                          sheet: sheet, presentation: presentation ?? WorktreeDecisionPresentation()))
     }
 }
 
-private struct WorktreeDecisionModifier<Sheet: View>: ViewModifier {
-    let context: SidebarWorktreeContext?
+/// A context takes over 4 KB. Stored inline, it grows every view that shows a question,
+/// and a large terminal view can exhaust an iPhone's main stack.
+private indirect enum BoxedWorktreeContext {
+    case context(SidebarWorktreeContext?)
+
+    var value: SidebarWorktreeContext? {
+        switch self { case .context(let context): context }
+    }
+}
+
+private struct WorktreeDecisionTracking: ViewModifier {
+    let boxed: BoxedWorktreeContext
     let automaticallyPresent: Bool
-    let sheet: (SidebarWorktreeContext, @escaping () -> Void) -> Sheet
+    let presentation: WorktreeDecisionPresentation
     @Environment(WorktreeDecisionStore.self) private var store: WorktreeDecisionStore?
     @Environment(WorktreeDecisionPresentation.self) private var inherited: WorktreeDecisionPresentation?
-    @State var presentation: WorktreeDecisionPresentation
+
+    private var context: SidebarWorktreeContext? { boxed.value }
 
     func body(content: Content) -> some View {
         let request = context.flatMap(WorkspaceInputRequestDismissals.Request.init)
@@ -135,10 +168,24 @@ private struct WorktreeDecisionModifier<Sheet: View>: ViewModifier {
             .onChange(of: context.map(WorktreeDecisionPresentation.Visit.init), initial: true) { update() }
             .onChange(of: request) { update() }
             .onChange(of: store?.sidebarOpen) { update() }
+    }
+}
+
+private struct WorktreeDecisionModifier<Sheet: View>: ViewModifier {
+    let boxed: BoxedWorktreeContext
+    let automaticallyPresent: Bool
+    let sheet: (SidebarWorktreeContext, @escaping () -> Void) -> Sheet
+    @State var presentation: WorktreeDecisionPresentation
+
+    private var context: SidebarWorktreeContext? { boxed.value }
+
+    func body(content: Content) -> some View {
+        content
+            .worktreeDecisionTracking(context, automaticallyPresent: automaticallyPresent, presentation: presentation)
             .sheet(isPresented: Binding(get: { presentation.isPresented }, set: { if !$0 { presentation.hide() } })) {
                 if let context, context.questionIsStoppedTurn {
                     sheet(context, presentation.hide)
-                        .id(request)
+                        .id(WorkspaceInputRequestDismissals.Request(context))
                 }
             }
     }
@@ -219,9 +266,5 @@ package struct WorktreeDecisionView: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        #if os(macOS)
-        .frame(width: 592)
-        .frame(minHeight: 360, idealHeight: 620)
-        #endif
     }
 }

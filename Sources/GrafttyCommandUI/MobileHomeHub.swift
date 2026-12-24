@@ -72,7 +72,12 @@ public struct MobileHomePreviewReference: Equatable, Sendable {
     /// A named attachment may be a later member of an older collection.
     /// Relays alias the question's pane, so only use an unambiguous match there.
     public func offer(in offers: [RemoteOpenOffer], for context: SidebarWorktreeContext) -> RemoteOpenOffer? {
-        let matches = RemoteOpenOffer.previewCollections(in: offers).lazy.flatMap(\.offers)
+        let collections = RemoteOpenOffer.previewCollections(in: offers)
+        if let id = context.questionPreviewID,
+           let linked = collections.first(where: { $0.id == id })?.offers.first(where: { filename == nil || $0.filename == filename }) {
+            return linked
+        }
+        let matches = collections.lazy.flatMap(\.offers)
             .filter { filename == nil || $0.filename == filename }
         if let pane = context.questionPaneID, (context.worktree.origin?.relayDepth ?? 0) == 0 {
             return matches.first { $0.paneSessionName == pane } ?? matches.first { $0.paneSessionName == nil }

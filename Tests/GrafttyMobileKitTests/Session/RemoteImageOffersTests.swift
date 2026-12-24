@@ -4,41 +4,6 @@ import Testing
 @testable import GrafttyMobileKit
 
 struct RemoteImageOffersTests {
-    @Test("@spec PREVIEW-2.19: When a mobile agent question names a preview file or asks to review a preview, the application shall open the matching collection from the asking pane first and keep other questions directly accessible.")
-    func questionsChooseEvidenceFromTheAskingPane() throws {
-        let stop = Date(timeIntervalSince1970: 100)
-        let group = UUID()
-        func file(_ name: String, pane: String = "agent", owner: RemoteDeviceID? = nil,
-                  group: UUID? = nil, time: Double = 90) -> RemoteOpenOffer {
-            RemoteOpenOffer(id: UUID(), filename: name, byteCount: 10, paneSessionName: pane, previewKind: "file",
-                            previewOwnerDeviceID: owner, previewGroupID: group, createdAt: Date(timeIntervalSince1970: time))
-        }
-        let files = [file("one.html", group: group), file("two.html", group: group)]
-        let latest = file("other.md", time: 95)
-        let excluded = [file("two.html", pane: "peer"), file("two.html", owner: .init(value: "elsewhere")),
-                        file("two.html", time: 105)]
-        func match(_ question: String, background: String? = nil, paths: [String] = []) -> DecisionPreview? {
-            DecisionPreview.match(in: files + [latest] + excluded, session: "agent", device: scope.ownerDeviceID,
-                                  stoppedAt: stop, question: question, background: background, files: paths)
-        }
-        let named = try #require(match("Which layout?", paths: ["docs/two.html"]))
-        #expect(named.collection.offers == files)
-        #expect(named.index == 1)
-        #expect(named.opensFirst)
-        #expect(match("Approve two.html?") == named)
-        #expect(match("Which layout?", background: "See two.html.") == named)
-        let general = try #require(match("Which layout?", background: "Review the Preview."))
-        #expect(general.collection.offers == [latest])
-        #expect(general.opensFirst)
-        #expect(match("Should I commit?")?.opensFirst == false)
-        #expect(match("Approve new-two.html?")?.opensFirst == false)
-        #expect(match("Approve two.html.bak?")?.opensFirst == false)
-        #expect(match("Approve preview.html?")?.opensFirst == false)
-        #expect(match("Build?", paths: ["Sources/App.swift"])?.opensFirst == false)
-        #expect(DecisionPreview.match(in: excluded, session: "agent", device: scope.ownerDeviceID,
-                                      stoppedAt: stop, question: "Preview?", background: nil, files: []) == nil)
-    }
-
     @Test("@spec PREVIEW-2.1: When file preview offers arrive on mobile, the application shall select the latest preview for its owning pane and device, recognize legacy image intent, and exclude both from Browser resources.")
     func selectsFilesAndLegacyImages() {
         let legacy = image()

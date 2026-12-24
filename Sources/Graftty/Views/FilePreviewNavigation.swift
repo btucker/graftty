@@ -10,10 +10,12 @@ struct FilePreviewNavigation {
     var entries: [FilePreviewHistory.Entry] = []
     var catalog: [WorktreePreviewCollection] = []
     var canShowInTerminal = false
+    var canGoToWorktree = false
     var onSelectEntry: (FilePreviewHistory.Entry) -> Void = { _ in }
     var onOpenCollection: (WorktreePreviewCollection) -> Void = { _ in }
     var onSelectWorktree: (String) -> Void = { _ in }
     var onShowInTerminal: () -> Void = {}
+    var onGoToWorktree: () -> Void = {}
 
     var choices: [Choice] {
         let localIDs = Set(entries.map(\.id))
@@ -32,6 +34,19 @@ struct FilePreviewNavigation {
         var id: UUID { switch self { case .session(let entry): entry.id; case .stored(let collection): collection.id } }
         var createdAt: Date? { switch self { case .session(let entry): entry.createdAt; case .stored(let collection): collection.createdAt } }
         var title: String { switch self { case .session(let entry): entry.menuTitle; case .stored(let collection): collection.menuTitle } }
+    }
+}
+
+extension RemoteOpenStore {
+    /// Lists and reads this Mac's own previews, like the management request to a paired host.
+    static func previewRequest(worktree: String) -> (RemoteOpenRequest) async throws -> RemoteOpenResponse {
+        { request in
+            switch request {
+            case .list: return .offers(await shared.list(worktree: worktree))
+            case let .read(id, offset): return .chunk(try await shared.read(id: id, worktree: worktree, offset: offset))
+            default: throw Failure.invalidFile
+            }
+        }
     }
 }
 

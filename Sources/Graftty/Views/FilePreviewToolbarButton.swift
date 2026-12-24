@@ -130,12 +130,7 @@ struct FilePreviewToolbarButton: View {
     }
 
     private func request(_ request: RemoteOpenRequest) async throws -> RemoteOpenResponse {
-        if let catalogRequest { return try await catalogRequest(request) }
-        switch request {
-        case .list: return .offers(await RemoteOpenStore.shared.list(worktree: worktreePath))
-        case let .read(id, offset): return .chunk(try await RemoteOpenStore.shared.read(id: id, worktree: worktreePath, offset: offset))
-        default: throw RemoteOpenStore.Failure.invalidFile
-        }
+        try await (catalogRequest ?? RemoteOpenStore.previewRequest(worktree: worktreePath))(request)
     }
 
     private func openCollection(_ collection: WorktreePreviewCollection) {

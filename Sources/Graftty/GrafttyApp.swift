@@ -990,6 +990,7 @@ struct GrafttyApp: App {
                 let revisionBefore = state.persistenceRevision
                 var contextPaths = Set<String>()
                 var pendingNotifications: [(AgentStopNotificationContent, String)] = []
+                var questions: [(QuestionPreview.Request, SidebarAttentionOccurrence)] = []
                 for activity in events {
                     services.claudeSessionRegistry.recordFileActivity(activity, in: state)
                     switch activity {
@@ -1036,6 +1037,12 @@ struct GrafttyApp: App {
                         ) {
                             pendingNotifications.append((notification, event.worktree))
                         }
+                        if let worktree = state.worktree(forPath: event.worktree), let stop = worktree.unseenAgentStop,
+                           let request = QuestionPreview.request(in: worktree, stoppedAt: event.stoppedAt,
+                                                                 paneSessionName: event.paneSessionName, agentID: event.agentID,
+                                                                 sessionID: event.sessionID, finalMessage: event.finalMessage) {
+                            questions.append((request, stop.occurrence))
+                        }
                     }
                     if activity.publishesContextSnapshot { contextPaths.insert(activity.worktreePath) }
                 }
@@ -1045,6 +1052,9 @@ struct GrafttyApp: App {
                 }
                 for (notification, worktreePath) in pendingNotifications {
                     Self.postAgentNotification(notification, worktreePath: worktreePath, appState: binding)
+                }
+                for (request, occurrence) in questions {
+                    Self.publishQuestionPreview(request, for: occurrence, appState: binding)
                 }
                 var enqueuedContext = false
                 for path in contextPaths where state.worktree(forPath: path) != nil {
