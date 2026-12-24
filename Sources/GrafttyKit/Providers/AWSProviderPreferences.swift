@@ -8,7 +8,12 @@ import Glibc
 
 public struct ProviderError: Error, LocalizedError, CustomStringConvertible, Sendable {
     public let description: String
-    public init(_ description: String) { self.description = description }
+    /// The provider asked for fewer requests.
+    public let isRateLimit: Bool
+    public init(_ description: String, isRateLimit: Bool = false) {
+        self.description = description
+        self.isRateLimit = isRateLimit
+    }
     public var errorDescription: String? { description }
 }
 

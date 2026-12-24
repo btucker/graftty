@@ -22,7 +22,8 @@ struct WorktreeRowGutter: View {
                 ahead: stats.ahead,
                 behind: stats.behind,
                 hasUncommittedChanges: stats.hasUncommittedChanges,
-                aheadColor: Self.aheadColor(theme), behindColor: theme.foreground.opacity(0.75)
+                aheadColor: Self.aheadColor(theme), behindColor: theme.foreground.opacity(0.75),
+                mergeInProgress: stats.mergeInProgress
             )
             .help(tooltip(stats))
         }
@@ -37,8 +38,8 @@ struct WorktreeRowGutter: View {
     /// Hover tooltip detail: the committed-diff line counts, optionally
     /// followed by a note about uncommitted work and the base ref the
     /// diff was computed against. Shape is consistent across variants so
-    /// the user knows where to look.
-    private func tooltip(_ s: WorktreeStats) -> String {
+    /// the user knows where to look. An unfinished merge is explained first.
+    func tooltip(_ s: WorktreeStats) -> String {
         var parts: [String] = []
         if s.insertions > 0 || s.deletions > 0 {
             var linesParts: [String] = []
@@ -49,10 +50,11 @@ struct WorktreeRowGutter: View {
         if s.hasUncommittedChanges {
             parts.append("uncommitted changes")
         }
-        let body = parts.joined(separator: ", ")
+        var body = parts.joined(separator: ", ")
         if let baseRef, !baseRef.isEmpty, !body.isEmpty {
-            return "\(body) vs. \(baseRef)"
+            body += " vs. \(baseRef)"
         }
-        return body
+        guard s.mergeInProgress else { return body }
+        return [SidebarDivergenceGutter.mergeExplanation, body].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }

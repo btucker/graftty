@@ -52,6 +52,13 @@ final class PollingTicker: PollingTickerLike {
         PollingTicker(interval: interval, pressure: pressure, pauseWhenInactive: { false })
     }
 
+    /// Cloud agents keep running while the Mac is inactive, so their list does too, less often.
+    static func cloudAgents(pressure: MacMemoryPressure? = nil,
+                            isActive: @MainActor @escaping () -> Bool = { NSApp?.isActive ?? true }) -> PollingTicker {
+        PollingTicker(interval: .seconds(30), inactiveInterval: .seconds(120), pressure: pressure,
+                      initialIsActive: isActive, pauseWhenInactive: { false })
+    }
+
     func start(onTick: @MainActor @escaping () async -> Void) {
         guard timer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)

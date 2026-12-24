@@ -63,4 +63,30 @@ struct AgentRecapNotificationTests {
         record(450, recap: recap)
         #expect(notifications.count == 3)
     }
+
+    /// Without the link, every client falls back to a document made from the question itself.
+    @Test func stoppedQuestionsGainTheirDocument() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("The plan".utf8).write(to: root.appendingPathComponent("plan.md"))
+        var state = AppState(repos: [RepoEntry(path: root.path, displayName: "Repo",
+            worktrees: [WorktreeEntry(path: root.path, branch: "main")])])
+        let binding = Binding<AppState>(get: { state }, set: { state = $0 })
+        var recap = AttentionRecap(title: "Plan", completed: "Ready", next: "Build", need: "Approve the plan?")
+        recap.files = ["plan.md"]
+        let stoppedAt = Date()
+        GrafttyApp.recordStoppedTurn(callerPath: root.path, runtime: .codex, callerAgentID: "agent", sessionID: "session",
+            paneSessionName: "pane", recap: recap, stoppedAt: stoppedAt, appState: binding,
+            terminalManager: TerminalManager(socketPath: "/tmp/graftty-question-document-test.sock"), postNotification: { _ in })
+        let stop = try #require(state.repos[0].worktrees[0].unseenAgentStop)
+        let request = try #require(QuestionPreview.request(in: state.repos[0].worktrees[0], stoppedAt: stoppedAt,
+            paneSessionName: "pane", agentID: "agent", sessionID: "session", finalMessage: nil))
+        let store = RemoteOpenStore()
+        await GrafttyApp.publishQuestionPreview(request, for: stop.occurrence, appState: binding, store: store,
+                                                reload: FilePreviewLiveReload(store: store)).value
+        let id = try #require(state.repos[0].worktrees[0].unseenAgentStop?.questionPreviewID)
+        let linked = await store.list(worktree: root.path, now: Date()).filter { $0.previewGroupID == id }
+        #expect(linked.map(\.filename) == ["plan.md"])
+    }
 }

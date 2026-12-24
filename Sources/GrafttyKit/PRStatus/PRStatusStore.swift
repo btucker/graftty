@@ -98,6 +98,25 @@ public final class PRStatusStore {
     }
     @ObservationIgnored private var transitionBaselines: [String: MeaningfulTransitionBaseline] = [:]
 
+    /// A push the forge has not reported CI for yet.
+    private struct PushedCommit {
+        let tip: String
+        /// Heads this push replaced. The forge's status for them is out of date.
+        let replacedHeads: Set<String>
+        let observedAt: Date
+    }
+
+    /// Bounds the inferred status when the new commit never gets checks, such
+    /// as a push that skips CI. Leaves time for one poll after the push's own refresh.
+    private nonisolated static let pushedCommitTimeout: TimeInterval = 120
+
+    /// Keyed by repo path, then by the PR/MR's head ref.
+    @ObservationIgnored private var pushedCommits: [String: [String: PushedCommit]] = [:]
+    /// The forge's own last answer per repo and head ref. `prsByRepoBranch`
+    /// and `infos` show it with the status inferred from `pushedCommits`.
+    @ObservationIgnored private var reportedPRs: [String: [String: PRInfo]] = [:]
+    @ObservationIgnored private let now: () -> Date
+
     @ObservationIgnored private var ticker: PollingTickerLike?
     /// Set by `pulse()`, consumed by the next `tick()`: forces that
     /// tick's per-repo dispatches past the cadence gate (see `pulse()`,
@@ -144,6 +163,7 @@ public final class PRStatusStore {
         now: @escaping () -> Date = Date.init
     ) {
         self.executor = executor
+        self.now = now
         self.remoteBranchStore = remoteBranchStore
         self.scheduler = RepoPollScheduler(
             limiter: backgroundProcessLimiter,
@@ -178,8 +198,10 @@ public final class PRStatusStore {
 
         // A prune often follows a merge. Keep the link and its transition
         // baseline until the forge responds, even if the source ref is gone.
-        remoteBranchStore?.onChange = { [weak self] repoPath, _, _ in
-            self?.pulse(repoPath: repoPath)
+        remoteBranchStore?.onChange = { [weak self] repoPath, previous, current in
+            guard let self else { return }
+            if let previous { self.notePushedCommits(repoPath: repoPath, previous: previous, current: current) }
+            if previous?.branches ?? [] != current.branches { self.pulse(repoPath: repoPath) }
         }
     }
 
@@ -394,7 +416,60 @@ public final class PRStatusStore {
             }
     }
 
+    /// Shows CI as running for each open PR/MR whose head ref just advanced,
+    /// without waiting for the forge to notice the push. @spec PR-8.33
+    private func notePushedCommits(repoPath: String, previous: RemoteBranchSnapshot, current: RemoteBranchSnapshot) {
+        guard let prs = reportedPRs[repoPath] else { return }
+        var pushed = pushedCommits[repoPath] ?? [:]
+        for (headRef, tip) in current.remoteTips {
+            guard let previousTip = previous.remoteTips[headRef], previousTip != tip else { continue }
+            let unanswered = pushed.removeValue(forKey: headRef)
+            let replaced = (unanswered?.replacedHeads ?? []).union([previousTip])
+            // A forge head we never had locally is newer than this ref, as
+            // when a fetch catches up with a collaborator's push.
+            guard let pr = prs[headRef], pr.state == .open, pr.checks != .none || unanswered != nil,
+                  let head = pr.headSHA, head != tip, replaced.contains(head) else { continue }
+            pushed[headRef] = PushedCommit(tip: tip, replacedHeads: replaced.subtracting([tip]), observedAt: now())
+        }
+        pushedCommits[repoPath] = pushed.isEmpty ? nil : pushed
+        showPushedCommits(repoPath: repoPath)
+    }
+
+    /// Publishes the forge's last answer again after a push or an expiry.
+    private func showPushedCommits(repoPath: String) {
+        guard let reported = reportedPRs[repoPath] else { return }
+        let shown = showingPushedCommits(RepoPRSnapshot(prsByBranch: reported), repoPath: repoPath).prsByBranch
+        guard shown != prsByRepoBranch[repoPath] else { return }
+        prsByRepoBranch[repoPath] = shown
+        for wt in currentWorktreeViews(repoPath: repoPath) {
+            guard let info = infos[wt.path],
+                  let pr = shown.values.first(where: { $0.number == info.number }), pr != info else { continue }
+            infos[wt.path] = pr
+        }
+    }
+
+    /// `snapshot` with CI running for pushes the forge has yet to catch up with.
+    /// Forgets each push once the forge answers for it or its time runs out.
+    private func showingPushedCommits(_ snapshot: RepoPRSnapshot, repoPath: String) -> RepoPRSnapshot {
+        guard let pushed = pushedCommits[repoPath] else { return snapshot }
+        var prs = snapshot.prsByBranch
+        let waiting = pushed.filter { headRef, commit in
+            guard !isExpired(commit),
+                  let pr = prs[headRef], pr.state == .open, let head = pr.headSHA else { return false }
+            return commit.replacedHeads.contains(head) || (head == commit.tip && pr.checks == .none)
+        }
+        for headRef in waiting.keys { prs[headRef] = prs[headRef]?.withChecks(.pending) }
+        pushedCommits[repoPath] = waiting.isEmpty ? nil : waiting
+        return RepoPRSnapshot(prsByBranch: prs)
+    }
+
+    private func isExpired(_ commit: PushedCommit) -> Bool {
+        now().timeIntervalSince(commit.observedAt) >= Self.pushedCommitTimeout
+    }
+
     private func clearOrigin(repoPath: String) {
+        pushedCommits.removeValue(forKey: repoPath)
+        reportedPRs.removeValue(forKey: repoPath)
         hostByRepo.removeValue(forKey: repoPath)
         originByRepo.removeValue(forKey: repoPath)
         prsByRepoBranch.removeValue(forKey: repoPath)
@@ -440,6 +515,8 @@ public final class PRStatusStore {
 
     private func performRepoFetch(repoPath: String, fetchGeneration: Int) async {
         defer {
+            // An expired push ends here even if the poll never reached the forge.
+            showPushedCommits(repoPath: repoPath)
             if scheduler.release(repoPath, generation: fetchGeneration) {
                 if !forcedRepoPaths.isEmpty {
                     ticker?.pulse()
@@ -497,6 +574,9 @@ public final class PRStatusStore {
         origin: HostingOrigin?
     ) {
         let fallback = tipCommitFallback(repoPath: repoPath)
+        reportedPRs[repoPath] = snapshot.prsByBranch
+        // Events and observations below use the forge's own `snapshot`.
+        let shown = showingPushedCommits(snapshot, repoPath: repoPath).prsByBranch
         for wt in currentWorktreeViews(repoPath: repoPath) {
             if !Self.isFetchableBranch(wt.branch) {
                 clear(worktreePath: wt.path)
@@ -530,8 +610,9 @@ public final class PRStatusStore {
                     BranchMatch(branch: wt.branch, tip: $0, headRef: headRef, remoteTip: fallback.remoteTips[headRef])
                 }
             }
-            if prev != pr {
-                infos[wt.path] = pr
+            let shownPR = shown[headRef] ?? pr
+            if prev != shownPR {
+                infos[wt.path] = shownPR
             }
             if absent.contains(wt.path) {
                 absent.remove(wt.path)
@@ -539,8 +620,8 @@ public final class PRStatusStore {
         }
 
         // Publish the per-branch view for the picker.
-        if prsByRepoBranch[repoPath] != snapshot.prsByBranch {
-            prsByRepoBranch[repoPath] = snapshot.prsByBranch
+        if prsByRepoBranch[repoPath] != shown {
+            prsByRepoBranch[repoPath] = shown
         }
     }
 
@@ -774,6 +855,12 @@ extension PRStatusStore {
             }
         }
 
+        // Ask once more when a push's time runs out, even during a failure
+        // backoff. The inferred status ends whether or not the forge answers.
+        for (repoPath, pushed) in pushedCommits where pushed.values.contains(where: isExpired) {
+            forcedRepoPaths.insert(repoPath)
+        }
+
         let candidates = repos.filter {
             $0.isGitTracked
                 && $0.worktrees.contains(where: { $0.state.hasOnDiskWorktree })
@@ -845,8 +932,21 @@ extension PRStatusStore {
         for repoPath in prsByRepoBranch.keys where !currentRepoPaths.contains(repoPath) {
             prsByRepoBranch.removeValue(forKey: repoPath)
         }
+        for repoPath in pushedCommits.keys where !currentRepoPaths.contains(repoPath) {
+            pushedCommits.removeValue(forKey: repoPath)
+        }
+        for repoPath in reportedPRs.keys where !currentRepoPaths.contains(repoPath) {
+            reportedPRs.removeValue(forKey: repoPath)
+        }
         for repoPath in originByRepo.keys where !currentRepoPaths.contains(repoPath) {
             originByRepo.removeValue(forKey: repoPath)
         }
+    }
+}
+
+private extension PRInfo {
+    func withChecks(_ checks: Checks) -> PRInfo {
+        PRInfo(number: number, title: title, url: url, state: state, checks: checks,
+               mergeable: mergeable, headSHA: headSHA, fetchedAt: fetchedAt)
     }
 }

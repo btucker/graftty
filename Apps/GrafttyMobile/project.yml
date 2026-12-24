@@ -107,6 +107,8 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - GrafttyMobileTestHost
+      # The lock overlay loads its logo from the host app's catalog.
+      - path: GrafttyMobile/Assets.xcassets
     info:
       path: GrafttyMobileTestHost/Info.plist
       properties:
@@ -127,6 +129,8 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - GrafttyMobileTestHost
+      # The lock overlay loads its logo from the host app's catalog.
+      - path: GrafttyMobile/Assets.xcassets
       - path: ../../Tests/GrafttyTests/AgentIntegration/AgentIntegrationWire.swift
     settings:
       base:

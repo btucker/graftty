@@ -242,6 +242,42 @@ struct WorktreeMonitorTests {
         try await waitUntil(timeout: 2.0) { recorder.didFire }
     }
 
+    /// Aborting leaves HEAD where it was, but Git still logs the reset, so the
+    /// sidebar's merge marker (DIVERGE-1.9) clears without waiting for a poll.
+    @Test func branchChangeFiresOnMergeAbort() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("graftty-monitor-abort-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let file = tmp.appendingPathComponent("file.txt")
+        func commit(_ text: String) throws {
+            try text.write(to: file, atomically: true, encoding: .utf8)
+            try runGit(["add", "file.txt"], cwd: tmp)
+            try runGit(["commit", "-m", text], cwd: tmp)
+        }
+        try runGit(["init", "--initial-branch=main"], cwd: tmp)
+        try commit("base")
+        try runGit(["switch", "-c", "feature"], cwd: tmp)
+        try commit("feature")
+        try runGit(["switch", "main"], cwd: tmp)
+        try commit("main")
+        #expect(throws: GitCommandError.self) { try runGit(["merge", "feature"], cwd: tmp) }
+        #expect(GitWorktreeStats.hasMergeInProgress(worktreePath: tmp.path))
+
+        let recorder = BranchChangeRecorder()
+        let monitor = WorktreeMonitor()
+        monitor.delegate = recorder
+        monitor.watchHeadRef(worktreePath: tmp.path, repoPath: tmp.path)
+        defer { monitor.stopAll() }
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        try runGit(["merge", "--abort"], cwd: tmp)
+
+        try await waitUntil(timeout: 2.0) { recorder.didFire }
+        #expect(!GitWorktreeStats.hasMergeInProgress(worktreePath: tmp.path))
+    }
+
     // MARK: - Helpers
 
     private func runGit(_ args: [String], cwd: URL) throws {

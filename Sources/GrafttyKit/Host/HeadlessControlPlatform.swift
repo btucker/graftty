@@ -37,6 +37,19 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
     }
     func prInfo(forWorktreePath path: String) -> PRInfo? { runtime.prStatusStore.infos[path] }
 
+    func publishQuestionPreview(_ request: QuestionPreview.Request, for occurrence: SidebarAttentionOccurrence) {
+        guard !runtime.isShuttingDown else { return }
+        let configuration = runtime.configuration
+        Task { [weak runtime, store = runtime.previewStore, reload = runtime.previewReload] in
+            await QuestionPreview.publish(request, excluding: [configuration.stateDirectory, configuration.runtimeDirectory],
+                                          store: store, reload: reload) { id in
+                guard let runtime, !runtime.isShuttingDown,
+                      runtime.state.updateWorktree(atPath: request.worktree, { $0.setQuestionPreview(id, for: occurrence) }) else { return }
+                try runtime.save()
+            }
+        }
+    }
+
     func stateDidChange() throws { try runtime.save() }
     func drainAttentionHandoff() async -> Bool {
         guard let handoff = runtime.maintenance?.handoff else { return true }

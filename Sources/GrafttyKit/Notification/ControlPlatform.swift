@@ -29,6 +29,8 @@ public protocol ControlPlatform: ControlTeamPlatform {
     func paneTitle(for slot: PaneSlotID, in worktree: WorktreeEntry) -> String?
     func postUserAttention(worktreePath: String, pane: PaneSlotID?, timestamp: Date)
     func postAgentNotification(_ content: AgentStopNotificationContent, worktreePath: String)
+    /// Publishes a waiting question's document in the background and links it to `occurrence`.
+    func publishQuestionPreview(_ request: QuestionPreview.Request, for occurrence: SidebarAttentionOccurrence)
     /// Automatic-delivery ownership and reachability for one team hook,
     /// evaluated against the presence snapshot taken at hook entry.
     func hookDeliveryPolicy(presence: [TeamPresenceRecord]) -> TeamHookDeliveryPolicy
@@ -76,6 +78,7 @@ public protocol ControlPlatform: ControlTeamPlatform {
 }
 
 public extension ControlPlatform {
+    func publishQuestionPreview(_ request: QuestionPreview.Request, for occurrence: SidebarAttentionOccurrence) {}
     var contextHandoff: AttentionFileHandoff { AttentionFileHandoff() }
     var localHostIdentity: (id: String, label: String) { ("local", "Local") }
     func prInfo(forWorktreePath path: String) -> PRInfo? { nil }

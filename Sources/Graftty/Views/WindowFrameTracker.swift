@@ -3,14 +3,15 @@ import AppKit
 
 /// Attach to a view to restore and track its window's frame.
 ///
-/// On first attach to a window, applies `initialFrame` to the window — unless
-/// that frame is off-screen, in which case the OS's automatic window placement
-/// is used instead (avoids the classic "my saved position points to a monitor I
-/// no longer have plugged in" bug).
+/// On first attach, fits the saved frame to the available screens. If no
+/// screen shows enough of it, leaves the window where AppKit placed it.
 ///
 /// After attach, subscribes to `didResize` and `didMove` notifications and
 /// reports frame changes via `onFrameChange`, debounced so rapid drags don't
 /// generate a flood of writes.
+///
+/// After launch, AppKit owns placement across display changes. The
+/// tracker only records the resulting windowed frame.
 struct WindowFrameTracker: NSViewRepresentable {
     let initialFrame: CGRect?
     let debounceInterval: TimeInterval
@@ -133,31 +134,48 @@ struct WindowFrameTracker: NSViewRepresentable {
         private func applyInitialFrameIfNeeded(to window: NSWindow) {
             guard !didApplyInitialFrame, let frame = initialFrame else { return }
             didApplyInitialFrame = true
-            guard Self.frameIsVisibleOnAnyScreen(frame) else {
-                // Saved frame is on a monitor that's no longer attached.
-                // Leave the window where SwiftUI/AppKit placed it.
-                return
+            guard !window.styleMask.contains(.fullScreen),
+                  let fitted = Self.constrained(frame, to: NSScreen.screens.map(\.visibleFrame)) else { return }
+            window.setFrame(fitted, display: true)
+        }
+
+        /// @spec LAYOUT-5.5
+        /// Keep frames covered by several screens. Fit a partly hidden
+        /// frame to its best screen, or reject it if too little is visible.
+        static func constrained(_ frame: CGRect, to screens: [CGRect]) -> CGRect? {
+            let best = screens
+                .map { (screen: $0, overlap: $0.intersection(frame)) }
+                .filter { enoughOverlap($0.overlap) }
+                .max { $0.overlap.width * $0.overlap.height < $1.overlap.width * $1.overlap.height }
+            guard let screen = best?.screen else { return nil }
+            if screen.contains(frame) { return frame }
+            if screens.count > 1 {
+                // A bounding box would also include gaps between displays.
+                let visible = CGMutablePath()
+                visible.addRects(screens)
+                if CGPath(rect: frame, transform: nil).subtracting(visible).isEmpty { return frame }
             }
-            window.setFrame(frame, display: true)
+            let width = min(frame.width, screen.width)
+            let height = min(frame.height, screen.height)
+            let x = min(max(frame.minX, screen.minX), screen.maxX - width)
+            let y = min(max(frame.minY, screen.minY), screen.maxY - height)
+            return CGRect(x: x, y: y, width: width, height: height)
         }
 
         /// A frame is "visible" if it overlaps any connected screen's visible
         /// frame by at least 40pt in each dimension — enough to see the
         /// title bar and grab it.
         static func frameIsVisibleOnAnyScreen(_ frame: CGRect) -> Bool {
-            let minOverlap: CGFloat = 40
-            for screen in NSScreen.screens {
-                let intersection = screen.visibleFrame.intersection(frame)
-                if intersection.width >= minOverlap && intersection.height >= minOverlap {
-                    return true
-                }
-            }
-            return false
+            NSScreen.screens.contains { enoughOverlap($0.visibleFrame.intersection(frame)) }
+        }
+
+        private static func enoughOverlap(_ overlap: CGRect) -> Bool {
+            overlap.width >= 40 && overlap.height >= 40
         }
 
         private func scheduleFrameChange() {
+            guard let window, !window.styleMask.contains(.fullScreen) else { return }
             pendingTask?.cancel()
-            guard let window else { return }
             pendingFrame = window.frame
             pendingTask = Task { [weak self] in
                 guard let self else { return }

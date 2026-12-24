@@ -202,6 +202,9 @@ struct MobileAttentionPaneTests {
         #expect(text(WorktreeWireStats(ahead: 3, behind: 1, hasUncommittedChanges: true, baseRef: nil)) == "↑3+ ↓1")
         #expect(text(WorktreeWireStats(ahead: 0, behind: 2, hasUncommittedChanges: false, baseRef: nil)) == "↓2")
         #expect(text(WorktreeWireStats(ahead: 0, behind: 0, hasUncommittedChanges: false, baseRef: nil)) == nil)
+        // DIVERGE-1.9: a subtitle can't carry the conflict styling, so it shows the same plain counts.
+        #expect(text(WorktreeWireStats(ahead: 0, behind: 2, hasUncommittedChanges: true, baseRef: nil, mergeInProgress: true)) == "↑0+ ↓2")
+        #expect(text(WorktreeWireStats(ahead: 0, behind: 0, hasUncommittedChanges: false, baseRef: nil, mergeInProgress: true)) == "↑0")
     }
 
     @Test("@spec IPAD-1.39: While an iPad workspace is visible on iPadOS 26, the application shall leave the worktree's purpose out of the navigation subtitle, because the sidebar's purpose block shows it.")

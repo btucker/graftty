@@ -14,6 +14,15 @@ struct TeamHookRendererTests {
         }
     }
 
+    @Test("@spec PREVIEW-3.2: When an agent session starts, the application shall instruct agents to run graftty preview on every document they create for the user to review and to name it in the files of any question about it.")
+    func asksForDocumentPreviews() throws {
+        for runtime in [TeamHookRuntime.codex, .claude] {
+            let context = try additionalContext(from: TeamHookRenderer.sessionStart(runtime: runtime))
+            #expect(context.contains("When you create a document for the user to review, always run `graftty preview` on it"))
+            #expect(context.contains("name it in `attention.files`"))
+        }
+    }
+
     @Test("@spec AGENT-6.53: When a Codex session starts, the application shall instruct the agent to request narrowly scoped elevated permission before its first main control-socket command in a restricted sandbox, retain that choice for subsequent commands, and keep Attention file reports unprivileged.")
     func codexSessionExplainsSocketPermissionBeforeFirstCommand() throws {
         let context = try additionalContext(from: TeamHookRenderer.sessionStart(runtime: .codex))

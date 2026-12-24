@@ -7,6 +7,11 @@ struct LinuxRunnerPackagingTests {
         try run("python3", "scripts/linux/runner/test-runner.py", "RunnerBuildTests")
     }
 
+    @Test("@spec DIST-4.27: When publishing graftty-runner, the image shall keep system packages, bundled libraries and Graftty's executables in separate layers and reuse unchanged layers from the previous release, refreshing system packages at least once per calendar week in which a release is published.")
+    func unchangedLayersAreReused() throws {
+        try run("python3", "scripts/linux/runner/test-runner.py", "RunnerLayerTests")
+    }
+
     @Test("@spec DIST-4.13: When publishing graftty-runner, release automation shall preserve the full release version by mapping build metadata's plus sign to an underscore and shall assign latest only to stable releases.")
     func releaseTagsPreserveBuildMetadata() throws {
         try run("python3", "scripts/linux/runner/test-runner.py", "RunnerTagTests")

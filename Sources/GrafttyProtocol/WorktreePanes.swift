@@ -58,6 +58,9 @@ public struct WorktreeWireStats: Codable, Sendable, Hashable {
     /// tooltip on macOS; iOS may surface it via accessibility or a
     /// long-press affordance.
     public let baseRef: String?
+    /// True while a merge is waiting to be committed or aborted
+    /// (DIVERGE-3.7), otherwise omitted. Older hosts never send it.
+    public let mergeInProgress: Bool?
 
     public init(
         ahead: Int,
@@ -69,7 +72,8 @@ public struct WorktreeWireStats: Codable, Sendable, Hashable {
         uncommittedInsertions: Int? = nil,
         uncommittedDeletions: Int? = nil,
         branchInsertions: Int? = nil,
-        branchDeletions: Int? = nil
+        branchDeletions: Int? = nil,
+        mergeInProgress: Bool? = nil
     ) {
         self.ahead = ahead
         self.behind = behind
@@ -81,10 +85,11 @@ public struct WorktreeWireStats: Codable, Sendable, Hashable {
         self.uncommittedDeletions = uncommittedDeletions
         self.branchInsertions = branchInsertions
         self.branchDeletions = branchDeletions
+        self.mergeInProgress = mergeInProgress
     }
 
     public var isEmpty: Bool {
-        ahead == 0 && behind == 0 && !hasUncommittedChanges
+        ahead == 0 && behind == 0 && !hasUncommittedChanges && mergeInProgress != true
     }
 
     /// Total code diff across the branch plus live uncommitted edits, or nil when zero/unavailable.
@@ -161,6 +166,8 @@ public struct WorktreeRoute: Codable, Sendable, Hashable {
 /// `WorktreeRow`, allowing relayed rows to use the same presentation
 /// component without reconstructing filesystem-backed state locally.
 public struct WorktreePanes: Codable, Sendable, Hashable {
+    /// Set when a cloud provider runs this agent. Such a row has no folder or panes.
+    public var cloud: CloudAgentInfo?
     /// Only directly paired viewers have a channel to the Mac owning this session.
     public var cloudSessions: [CloudSessionInfo]?
     /// Agent CLIs the owning host can start. Nil when an older host does not say.
@@ -301,6 +308,7 @@ public struct WorktreePanes: Codable, Sendable, Hashable {
             layout: layout ?? self.layout, origin: origin ?? self.origin, route: route ?? self.route,
             sidebar: sidebar ?? self.sidebar, ports: ports, portBindings: portBindings, creationProgress: creationProgress ?? self.creationProgress, agents: agents ?? self.agents)
         copy.installedAgents = installedAgents
+        copy.cloud = cloud
         if (copy.origin?.relayDepth ?? 0) == 0 { copy.cloudSessions = cloudSessions }
         return copy
     }
@@ -314,11 +322,12 @@ public struct WorktreePanes: Codable, Sendable, Hashable {
     enum CodingKeys: String, CodingKey, CaseIterable {
         case path, displayName, repoDisplayName, repositoryID, displayBranch, state, creationProgress,
              isMainCheckout, prBadge, stats, attentionText, attentionSource,
-             attentionTimestamp, layout, origin, route, sidebar, ports, portBindings, agents, cloudSessions, installedAgents
+             attentionTimestamp, layout, origin, route, sidebar, ports, portBindings, agents, cloudSessions, installedAgents, cloud
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        cloud = try c.decodeIfPresent(CloudAgentInfo.self, forKey: .cloud)
         cloudSessions = try c.decodeIfPresent([CloudSessionInfo].self, forKey: .cloudSessions)
         installedAgents = try c.decodeIfPresent(Set<String>.self, forKey: .installedAgents)
         self.agents = try c.decodeIfPresent([AgentSessionInfo].self, forKey: .agents)
@@ -351,6 +360,7 @@ public struct WorktreePanes: Codable, Sendable, Hashable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(cloud, forKey: .cloud)
         try c.encodeIfPresent(cloudSessions, forKey: .cloudSessions)
         // Snapshot revisions hash these bytes, and a set has no fixed order.
         try c.encodeIfPresent(installedAgents?.sorted(), forKey: .installedAgents)

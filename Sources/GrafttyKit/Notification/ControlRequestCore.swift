@@ -270,13 +270,19 @@ public enum ControlRequestCore {
     /// Records a stopped turn and posts its request for input, if present.
     public static func recordStoppedTurn(callerPath: String, runtime: TeamHookRuntime, callerAgentID: String?,
                                          sessionID: String?, paneSessionName: String?, recap: AttentionRecap?,
-                                         stoppedAt: Date, recapReportedAt: Date? = nil, turnID: String? = nil, platform: any ControlPlatform) {
+                                         stoppedAt: Date, recapReportedAt: Date? = nil, turnID: String? = nil,
+                                         finalMessage: AgentFinalMessage? = nil, platform: any ControlPlatform) {
         if let notification = platform.state.recordStoppedTurn(
             callerPath: callerPath, runtime: runtime, callerAgentID: callerAgentID, sessionID: sessionID,
             paneSessionName: paneSessionName, recap: recap, stoppedAt: stoppedAt, recapReportedAt: recapReportedAt, turnID: turnID,
             paneTitle: { platform.paneTitle(for: $0, in: $1) }
         ) {
             platform.postAgentNotification(notification, worktreePath: callerPath)
+        }
+        if let worktree = platform.state.worktree(forPath: callerPath), let stop = worktree.unseenAgentStop,
+           let request = QuestionPreview.request(in: worktree, stoppedAt: stoppedAt, paneSessionName: paneSessionName,
+                                                 agentID: callerAgentID, sessionID: sessionID, finalMessage: finalMessage) {
+            platform.publishQuestionPreview(request, for: stop.occurrence)
         }
     }
 
