@@ -7500,6 +7500,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-128** When a decoded context update fails validation, the CLI and MCP shall identify the offending field or combination and explain how to correct it.
 
+### CONTEXT-129.x
+
+**CONTEXT-129** When an agent stops with a question that names files, the host shall publish the readable files as a worktree preview, reuse an identical preview from the same turn, and link that preview to the question.
+
+### CONTEXT-130.x
+
+**CONTEXT-130** When an agent stops with a question and no named file is readable, the host shall link the preview opened during that turn, or else publish the agent's last message from that turn as the question's document.
+
 ## MEM — MEM
 
 ### MEM-1.x

@@ -60,6 +60,45 @@ public actor RemoteOpenStore {
         return deliveries
     }
 
+    /// Stores a question's document without a recipient, leaving any pending delivery alone.
+    func publishQuestionDocument(_ snapshots: [FilePreviewLoader.Snapshot], worktree: String, paneSessionName: String,
+                                 isMessage: Bool, request: UUID, now: Date) throws -> UUID {
+        if pendingPreviewRequests.removeValue(forKey: request) != worktree { throw Failure.superseded }
+        try finishRemovalIfNeeded(worktree)
+        let published = try catalog.publish(snapshots, worktree: worktree, paneSessionName: paneSessionName,
+                                            isMessage: isMessage, now: now)
+        let retained = catalog.offerIDs
+        entries.removeAll { $0.catalogDelivery && !retained.contains($0.offer.id) }
+        guard let group = published.first?.previewGroupID, let first = published.first, retained.contains(first.id) else {
+            throw Failure.expired
+        }
+        return group
+    }
+
+    func latestPreview(worktree: String, paneSessionName: String, created interval: ClosedRange<Date>) -> UUID? {
+        (try? catalog.previews(worktree: worktree, paneSessionName: paneSessionName, created: interval))?.first?.first?.previewGroupID
+    }
+
+    /// The newest of a pane's previews in `interval` with exactly these files.
+    func preview(matching snapshots: [FilePreviewLoader.Snapshot], worktree: String, paneSessionName: String,
+                 created interval: ClosedRange<Date>) -> UUID? {
+        let candidates = (try? catalog.previews(worktree: worktree, paneSessionName: paneSessionName, created: interval)) ?? []
+        return candidates.first { offers in
+            offers.map(\.filename) == snapshots.map(\.filename) && offers.map(\.byteCount) == snapshots.map(\.bytes.count)
+                && zip(offers, snapshots).allSatisfy { holds($0, $1.bytes, worktree: worktree) }
+        }?.first?.previewGroupID
+    }
+
+    private func holds(_ offer: RemoteOpenOffer, _ bytes: Data, worktree: String) -> Bool {
+        var offset = 0
+        while offset < bytes.count {
+            guard let chunk = try? catalog.read(id: offer.id, worktree: worktree, offset: offset, now: Date()), !chunk.isEmpty,
+                  bytes[(bytes.startIndex + offset)...].starts(with: chunk) else { return false }
+            offset += chunk.count
+        }
+        return true
+    }
+
     /// Updates a stored collection whose source files changed. A pending delivery
     /// keeps its recipient and expiry, and tracks the new bytes.
     public func revisePreview(group: UUID, snapshots: [FilePreviewLoader.Snapshot], worktree: String) throws -> [RemoteOpenOffer] {

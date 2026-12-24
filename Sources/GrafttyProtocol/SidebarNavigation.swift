@@ -337,6 +337,9 @@ public struct SidebarAgentStop: Codable, Sendable, Hashable {
     /// Stable layout slot of the agent that stopped, independent of its terminal session or title.
     public var paneSlotID: String?
     public var providerSessionKey: String?
+    /// The preview collection to read beside `question`. Published after the stop, and absent
+    /// from older hosts. Not part of `occurrence`, so linking it cannot make an answer stale.
+    public var questionPreviewID: UUID?
     public init(agentName: String, stoppedAt: Date, recap: AttentionRecap? = nil,
                 paneTitle: String? = nil, paneSlotID: String? = nil, providerSessionKey: String? = nil) {
         self.agentName = agentName
