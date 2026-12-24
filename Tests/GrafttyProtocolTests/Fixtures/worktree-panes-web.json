@@ -18,6 +18,7 @@
     "queue": {"blocked": {"_0": {"id": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", "reason": "Waiting for CI"}}},
     "unseenAgentStop": {
       "agentName": "Claude", "timestamp": 700000001.5, "paneTitle": "claude", "paneSlotID": "slot-1", "providerSessionKey": "key-1",
+      "questionPreviewID": "88888888-2222-3333-4444-555555555555",
       "recap": {"title": "Web UI", "context": "Parity", "completed": "Built it", "next": "Ship", "need": "Ship now?",
         "catchUp": "Tests pass.", "options": [{"label": "Ship", "cost": "Now", "suggested": true}, {"label": "Wait"}], "files": ["a.ts"]}
     },

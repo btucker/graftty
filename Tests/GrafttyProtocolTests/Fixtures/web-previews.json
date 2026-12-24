@@ -1,0 +1,9 @@
+{
+  "list": {"worktreeID": "/w"},
+  "read": {"worktreeID": "/w", "id": "11111111-2222-3333-4444-555555555555"},
+  "files": [
+    {"id": "11111111-2222-3333-4444-555555555555", "filename": "plan.html", "byteCount": 12, "paneSessionName": "s1", "previewKind": "file",
+      "previewGroupID": "99999999-2222-3333-4444-555555555555", "createdAt": 700000001.5, "contentRevision": 2},
+    {"id": "22222222-2222-3333-4444-555555555555", "filename": "log.txt", "byteCount": 3}
+  ]
+}

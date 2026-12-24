@@ -36,7 +36,7 @@ describe('questionOf', () => {
   });
   it('shows a provider prompt that belongs to no pane', () => {
     const wt = row('a', { attentionText: 'Claude needs permission', attentionSource: 'agentStop', attentionTimestamp: 7 });
-    expect(questionOf(wt)).toEqual({ text: 'Claude needs permission', options: [], session: null, scope: undefined, canAnswer: false, askedAt: 7,
+    expect(questionOf(wt)).toEqual({ text: 'Claude needs permission', options: [], files: [], session: null, scope: undefined, canAnswer: false, askedAt: 7,
       occurrence: { timestamp: 7, timestampExact: 7, text: 'Claude needs permission', source: 'agentStop' } });
     expect(needsYou([wt])).toEqual([wt]);
   });

@@ -23,6 +23,9 @@ private func isCompressibleHTTPContentType(_ contentType: String) -> Bool {
 /// Used by the one-shot `WebServer.HTTPHandler`, which responds with
 /// `Connection: close`.
 ///
+/// `clientOrigin` marks the web client's own page. `framePolicy` replaces the
+/// whole policy for the one page that the web client may embed (WEB-11.3).
+///
 /// Chains `close` off the end-of-response flush promise rather than
 /// closing synchronously after `writeAndFlush(..., promise: nil)`. NIO's
 /// `close0(mode: .all)` cancels any writes still pending in
@@ -46,7 +49,8 @@ func writeHTTPResponse(
     acceptsGzip: Bool = false,
     etag: String? = nil,
     cacheControl: String = "no-store",
-    webSocketSource: String? = nil
+    clientOrigin: WebServer.RequestOrigin? = nil,
+    framePolicy: String? = nil
 ) {
     var payload = status == .notModified ? Data() : body
     var headers = HTTPHeaders()
@@ -70,13 +74,21 @@ func writeHTTPResponse(
         headers.add(name: "ETag", value: etag)
     }
     var policy = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
-    if let webSocketSource {
+    if let clientOrigin {
         // Ghostty fetches its bundled data: WASM and sets inline sizes and colors.
         policy += "; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'"
-        policy += "; connect-src 'self' \(webSocketSource) data:; img-src 'self' data:; font-src 'self'"
+        policy += "; connect-src 'self' \(clientOrigin.webSocketSource) data:; img-src 'self' data:; font-src 'self'"
+        policy += "; frame-src \(clientOrigin.httpsSource)\(WebPreviewFrame.path)"
+    }
+    if let framePolicy {
+        // `frame-ancestors` in the policy names the only page that may embed this one.
+        policy = framePolicy
+        headers.add(name: "Referrer-Policy", value: "no-referrer")
+        headers.add(name: "X-DNS-Prefetch-Control", value: "off")
+    } else {
+        headers.add(name: "X-Frame-Options", value: "DENY")
     }
     headers.add(name: "Content-Security-Policy", value: policy)
-    headers.add(name: "X-Frame-Options", value: "DENY")
     headers.add(name: "X-Content-Type-Options", value: "nosniff")
     headers.add(name: "Cache-Control", value: cacheControl)
     if status != .notModified {

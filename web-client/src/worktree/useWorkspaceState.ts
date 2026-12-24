@@ -7,6 +7,7 @@ export interface WorkspaceState {
   /** Sessions shown as Chat; agents otherwise open in their terminal, as on the Mac. */
   chat?: string[];
   context?: boolean;
+  files?: boolean;
 }
 
 const KEY = 'graftty.workspace.';

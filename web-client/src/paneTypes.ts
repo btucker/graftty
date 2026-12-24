@@ -54,6 +54,8 @@ export interface AgentStop {
   paneTitle?: string;
   paneSlotID?: string;
   providerSessionKey?: string;
+  /** The shared files to read beside the question. */
+  questionPreviewID?: string;
 }
 export interface Checkpoint { id: string; timestamp: number; title: string; completed: string; decisions: string[] }
 export interface WorktreeBrief {

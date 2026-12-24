@@ -4,6 +4,7 @@ import { Menu } from '../components/Menu';
 import { HostError, newID, paneCommand, worktreeCommand } from '../host';
 import { SplitLayout } from '../panes/SplitLayout';
 import { paneLeaves, type WorktreePanes } from '../paneTypes';
+import { PreviewPanel } from '../preview/PreviewPanel';
 import { CloudWorkspace } from './CloudWorkspace';
 import { ContextPanel } from './ContextPanel';
 import { Drawer } from './Drawer';
@@ -105,6 +106,8 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
                            onClick={staged ? toggleDrawer : () => void newTerminal()}>{staged ? 'Terminal' : '+ Terminal'}</button> : null}
         {running && agentCount > 0 ? <button type="button" className="button" aria-pressed={galleryShown}
                                              onClick={() => change((draft) => toggleGallery(draft, agentCount))}>Agents</button> : null}
+        {isRemote(worktree) ? null : <button type="button" className="button" aria-pressed={view.files === true}
+                                             onClick={() => setView({ files: !view.files })}>Files</button>}
         <button type="button" className="button" aria-pressed={view.context === true}
                 onClick={() => setView({ context: !view.context })}>Context</button>
         {actions.menu(worktree)}
@@ -125,6 +128,7 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
           )} />
         )}
         {running && agentCount > 0 && galleryShown ? <Gallery worktree={worktree} arrangement={arrangement} /> : null}
+        {view.files && !isRemote(worktree) ? <PreviewPanel worktreeID={worktree.path} /> : null}
         {view.context ? <ContextPanel worktree={worktree} /> : null}
       </div>
       {closing ? (

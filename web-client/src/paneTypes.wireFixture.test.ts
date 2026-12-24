@@ -117,7 +117,7 @@ describe('worktree-panes-web', () => {
       [row, ['repositoryID', 'attentionSource', 'attentionTimestamp', 'sidebar', 'agents', 'ports', 'installedAgents'] satisfies (keyof WorktreePanes)[]],
       [sidebar!, ['id', 'projectID', 'paneIDs', 'attentionTimestamps', 'unseenAgentStop', 'unreadAgentNotices', 'lastAgentStop', 'brief',
         'agentProgressTimes', 'emoji', 'drawingRevision', 'emojiChosenByUser', 'queue', 'isPinned', 'activityTime', 'pinnedRank'] satisfies (keyof SidebarMetadata)[]],
-      [stop, ['agentName', 'timestamp', 'recap', 'paneTitle', 'paneSlotID', 'providerSessionKey'] satisfies (keyof AgentStop)[]],
+      [stop, ['agentName', 'timestamp', 'recap', 'paneTitle', 'paneSlotID', 'providerSessionKey', 'questionPreviewID'] satisfies (keyof AgentStop)[]],
       [stop.recap!, ['title', 'context', 'completed', 'next', 'need', 'catchUp', 'options', 'files'] satisfies (keyof AttentionRecap)[]],
       [stop.recap!.options![0], ['label', 'cost', 'suggested'] satisfies (keyof AttentionOption)[]],
       [sidebar!.unreadAgentNotices![0].recap!, ['notice'] satisfies (keyof AttentionRecap)[]],
