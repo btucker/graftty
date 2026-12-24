@@ -106,6 +106,20 @@ final class FilePreviewWindows: ObservableObject {
     }
     @Published private(set) var inlineTarget: InlineTarget?
 
+    /// Observed by the active Graftty window, which selects the worktree. The preview stays open.
+    struct WorktreeTarget: Equatable {
+        let id = UUID()
+        let previewPath: String
+    }
+    @Published private(set) var worktreeTarget: WorktreeTarget?
+    func goToWorktree(_ previewPath: String) { worktreeTarget = WorktreeTarget(previewPath: previewPath) }
+
+    /// The previewed worktrees that Graftty can still select.
+    @Published private(set) var reachableWorktrees: Set<String> = []
+    func updateReachableWorktrees(_ paths: Set<String>) {
+        if paths != reachableWorktrees { reachableWorktrees = paths }
+    }
+
     /// Waiting questions by the worktree key of the window that shows each one.
     @Published private var questions: [String: PreviewQuestion] = [:]
     func question(for path: String) -> PreviewQuestion? { questions[path] }
@@ -403,8 +417,10 @@ private struct FilePreviewWindowContent: View {
         FilePreviewNavigation(worktreePath: model.entry.worktreePath, worktreePaths: windows.worktreePaths,
             entries: history.entries(for: model.entry.worktreePath, including: [model.entry]), catalog: catalog,
             canShowInTerminal: model.canShowInline,
+            canGoToWorktree: windows.reachableWorktrees.contains(model.entry.worktreePath),
             onSelectEntry: { pendingDownload = nil; model.entry = $0 }, onOpenCollection: { pendingDownload = Download(collection: $0) },
-            onSelectWorktree: { windows.raise(worktreePath: $0) }, onShowInTerminal: { model.showInline() })
+            onSelectWorktree: { windows.raise(worktreePath: $0) }, onShowInTerminal: { model.showInline() },
+            onGoToWorktree: { windows.goToWorktree(model.entry.worktreePath) })
     }
 
     @State private var questionHeight: CGFloat = 0

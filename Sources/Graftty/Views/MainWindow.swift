@@ -398,6 +398,10 @@ struct MainWindow: View {
         .onChange(of: selectedVoicePaneID) { _, _ in
             voiceDictation.cancel()
         }
+        .onChange(of: reachablePreviewWorktrees, initial: true) { _, paths in previewWindows.updateReachableWorktrees(paths) }
+        .onChange(of: previewWindows.worktreeTarget) { _, target in
+            if let target, isActiveWorkspaceWindow { goToPreviewedWorktree(target.previewPath) }
+        }
         .onChange(of: previewedQuestions) { _, current in previewWindows.refreshQuestions { current[$0] } }
         .onChange(of: previewWindows.inlineTarget) { _, target in
             guard isActiveWorkspaceWindow, let target,
@@ -470,6 +474,7 @@ struct MainWindow: View {
             refreshRemoteHistorySignatureIfNeeded()
             let questions = previewedQuestions
             previewWindows.refreshQuestions { questions[$0] }
+            previewWindows.updateReachableWorktrees(reachablePreviewWorktrees)
             retryPendingRemoteNotificationActivation()
         }
         .onReceive(remoteMacsModel.notificationActivationDidChange) { _ in
@@ -936,6 +941,31 @@ struct MainWindow: View {
             }
         }
         return current
+    }
+
+    private var reachablePreviewWorktrees: Set<String> {
+        Set(previewWindows.worktreePaths.filter { key in
+            if let (mac, path) = previewedRemoteWorktree(key) {
+                // A sleeping host lists nothing until it wakes, which selecting its worktree does.
+                guard let rows = remoteMacsModel.worktreePanesByRemote[RemoteMacIdentity(mac)] else { return true }
+                return rows.first { $0.path == path }?.state.hasOnDiskWorktree == true
+            }
+            return appState.worktree(forPath: key)?.state.hasOnDiskWorktree == true
+        })
+    }
+
+    private func goToPreviewedWorktree(_ key: String) {
+        var owner = workspaceWindow
+        if let (mac, path) = previewedRemoteWorktree(key) {
+            selectRemoteWorktree(mac, worktreePath: path)
+        } else if let worktree = appState.worktree(forPath: key) {
+            attentionOpenGeneration &+= 1
+            guard selectWorktree(key, acknowledging: true) else { return }
+            // Another Graftty window may already show it.
+            owner = workspaceWindows.windowShowing(worktree.id) ?? owner
+        } else { return }
+        NSApp.activate()
+        owner.bringForward()
     }
 
     private func previewedRemoteWorktree(_ key: String) -> (RemoteMac, String)? {

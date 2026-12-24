@@ -10,10 +10,12 @@ struct FilePreviewNavigation {
     var entries: [FilePreviewHistory.Entry] = []
     var catalog: [WorktreePreviewCollection] = []
     var canShowInTerminal = false
+    var canGoToWorktree = false
     var onSelectEntry: (FilePreviewHistory.Entry) -> Void = { _ in }
     var onOpenCollection: (WorktreePreviewCollection) -> Void = { _ in }
     var onSelectWorktree: (String) -> Void = { _ in }
     var onShowInTerminal: () -> Void = {}
+    var onGoToWorktree: () -> Void = {}
 
     var choices: [Choice] {
         let localIDs = Set(entries.map(\.id))
