@@ -2462,6 +2462,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-5.15** When the web client opens a terminal, the application shall give it a Ghostty instance of its own, so that text from a terminal that closed earlier cannot appear in its unwritten cells.
 
+**WEB-5.16** While a web terminal is open, the application shall draw its text at the screen's current pixel density with cells a whole number of screen pixels in size, including after the window moves to another display or the page zooms.
+
+**WEB-5.17** While a web terminal's scrollbar shows or fades, the application shall draw it over the text and shall leave every column readable once it is gone.
+
 ### WEB-6.x — Security and non-goals
 
 **WEB-6.1** The web server shall bind HTTPS only, using a cert+key pair fetched from Tailscale LocalAPI for the machine's MagicDNS name (WEB-8.2). The application shall not bind any HTTP listener; clients with old `http://` bookmarks will fail to connect until they update the URL.
@@ -2578,7 +2582,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-10.9** While listing a repository's worktrees, the web client shall group them as Pinned, Working, Recent, Blocked and Archive with the Mac sidebar's rules, omit empty groups, and collapse Blocked and Archive until opened or searched.
 
-**WEB-10.10** While a worktree has agents, the web client shall first show one agent on the stage, list the others beside it, keep shells in a terminal drawer, and remember per agent whether it is shown as Chat or as its terminal.
+**WEB-10.10** While a worktree has agents, the web client shall first show one agent on the stage, list every agent in a column beside it, keep shells in a terminal drawer, and remember per agent whether it is shown as Chat or as its terminal.
 
 **WEB-10.11** When a person closes a pane in the web client while something runs in it, the application shall ask before stopping it.
 
@@ -2624,7 +2628,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-12.5** While a worktree is on another Mac, the web client shall show its ports without a link and say that they open from that Mac, because this Mac does not serve them.
 
-**WEB-12.6** When a person opens the context of a worktree whose history its host keeps back, the web client shall ask that host for the history and show it.
+**WEB-12.6** While the agents column shows a worktree whose history its host keeps back, the web client shall ask that host for the history and show it.
 
 **WEB-12.7** While cloud agents are listed, the web client shall show each one's state in the Mac sidebar's words, list those that wait for the person under Needs you, and show an agent whose connection failed as not connected.
 
@@ -2648,13 +2652,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-13.2** When a person drops an agent or a shell on a stage pane, or chooses the same place from its menu, the web client shall show it beside that pane on the dropped side, or in that pane when dropped on its centre, with each stage pane as its own live terminal or chat.
 
-**WEB-13.3** While a stage pane holds several agents, the web client shall show them as tabs of that pane, and shall let a person select, reorder and move tabs between panes.
+**WEB-13.3** While one pane is on the stage, the web client shall show it without a header or tabs; while several are, it shall name each in a slim header that removes its pane from the stage without closing its agent. Agents that no pane shows shall be chosen from their cards.
 
 **WEB-13.4** When a person drags a stage divider or presses an arrow key on it, the web client shall resize the panes on its two sides once the drag ends, leaving each at least a tenth of the split.
 
 **WEB-13.5** When a person drags the terminal drawer's edge or presses an arrow key on it, the web client shall resize the drawer from its shown height, between 120 pixels and 70 percent of the workspace.
 
-**WEB-13.6** The web client shall offer a button that shows or hides the agent gallery, shall show it by default from the second agent, and shall let a person reorder its tiles without changing the stage.
+**WEB-13.6** The web client shall show the agents column beside every worktree until a person hides it with its button, shall let the person drag its edge between 180 and 600 pixels, shall keep both choices for every worktree in that browser, and shall let the person reorder cards without changing the stage.
 
 **WEB-13.7** The web client shall remember each worktree's arrangement in that browser, drop sessions that have closed from it, and keep it while the worktree is not running.
 
@@ -2713,6 +2717,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WEB-16.5** While several agents run in a worktree, the web client shall show their providers' marks on its row and ring those that work or wait for the person.
 
 **WEB-16.6** While the web client lists one project, it shall show the project's pinned worktrees above Needs you; while it lists several, it shall show Needs you first.
+
+**WEB-16.7** While the web client shows the agents column, it shall put the worktree's purpose, next step, diff and pull request above the agents' cards, leave out the current status while the lead agent's card carries it, and fold why it matters, the decisions and earlier purposes behind one row that names what it holds.
+
+**WEB-16.8** When a person returns to a worktree in which agents changed or added facts since the person last left it in that browser, the web client shall list those changes under its purpose, changed facts first, showing two and folding the rest behind a count.
+
+**WEB-16.9** While the web client shows the agents column, it shall list each agent's card under the agent that started it, with its provider, name, current step and Chat and Terminal switch, the earlier steps of an agent on the stage, and its question with the choices; finished agents shall be folded after the tile that starts a new one unless they wait for the person.
 
 ## OWN — Display Ownership
 

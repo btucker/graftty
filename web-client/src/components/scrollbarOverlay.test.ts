@@ -19,7 +19,7 @@ function fakeTerminal() {
 }
 
 // @spec WEB-5.17: While a web terminal's scrollbar shows or fades, the application shall draw it over the text and shall leave every column readable once it is gone.
-it('@spec WEB-5.17 repaints the text under the scrollbar', () => {
+it('repaints the text under the scrollbar', () => {
   const { frame, renderer, term } = fakeTerminal();
   overlayScrollbar(term);
   expect(frame(0)).toEqual([]);

@@ -42,7 +42,7 @@ const drawn = (canvas: HTMLCanvasElement) => Object.getOwnPropertyDescriptor(HTM
 afterEach(() => vi.unstubAllGlobals());
 
 // @spec WEB-5.16: While a web terminal is open, the application shall draw its text at the screen's current pixel density with cells a whole number of screen pixels in size, including after the window moves to another display or the page zooms.
-describe('@spec WEB-5.16', () => {
+describe('sharp terminal text', () => {
   it('follows the window to a denser display', () => {
     const move = screenOf(1);
     const { renderer, term } = fakeTerminal(80, 24);
