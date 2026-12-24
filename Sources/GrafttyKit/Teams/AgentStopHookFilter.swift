@@ -1,3 +1,8 @@
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 
 /// @spec TEAM-9.1
@@ -5,14 +10,14 @@ import Foundation
 /// *and* every subagent (Task tool) completion. The two are
 /// distinguishable only by the presence of `agent_id` in the JSON the
 /// runtime writes to the hook's stdin — present means subagent context,
-/// absent means top-level agent. `SubagentStop` is a separate event,
-/// but graftty only registers `Stop`, so the same handler receives both
-/// and needs to disambiguate from the payload. The Stop-event CLI command
-/// (`team hook`) calls this to skip per-Stop lifecycle work that should
-/// only run for a top-level agent.
+/// absent means top-level agent. Graftty registers `SubagentStop` with the
+/// same command, so the same handler receives both and needs to disambiguate
+/// from the payload. The Stop-event CLI command (`team hook`) calls this to
+/// skip per-Stop lifecycle work that should only run for a top-level agent;
+/// a subagent's end only clears its own prompts (AGENT-3.61).
 public enum AgentStopHookFilter {
     public static func isSubagentStop(stdinJSON: [String: Any]) -> Bool {
-        stdinJSON["agent_id"] is String
+        stdinJSON["agent_id"] is String || stdinJSON["hook_event_name"] as? String == "SubagentStop"
     }
 
     /// The subagent whose own attention this hook raises or clears, or nil when
@@ -23,10 +28,26 @@ public enum AgentStopHookFilter {
     ) -> String? {
         guard runtime == .claude, let subagentID = stdinJSON["agent_id"] as? String, !subagentID.isEmpty else { return nil }
         switch event {
-        case .postToolUse, .postToolUseFailure: return subagentID
+        case .postToolUse, .postToolUseFailure, .stop: return subagentID
         case .permissionRequest, .preToolUse: return reason == nil ? nil : subagentID
-        case .sessionStart, .userPromptSubmit, .stop: return nil
+        case .sessionStart, .userPromptSubmit: return nil
         }
+    }
+
+    /// Pairs a PermissionRequest with the PostToolUse of the same call. Claude
+    /// sends `tool_use_id` with PostToolUse but not with PermissionRequest; the
+    /// tool name and input are the same in both, including after the user
+    /// approves in the terminal. Answers are added to a question's input, so a
+    /// question matches by name.
+    /// https://code.claude.com/docs/en/hooks#permissionrequest-input
+    public static func toolCallKey(stdinJSON: [String: Any]) -> String? {
+        guard let toolName = stdinJSON["tool_name"] as? String else { return nil }
+        let isQuestion = AgentHookAttentionClassifier.reason(
+            runtime: .claude, event: .preToolUse, stdinJSON: stdinJSON) != nil
+        let input = isQuestion ? [:] : stdinJSON["tool_input"] as? [String: Any] ?? [:]
+        guard let call = try? JSONSerialization.data(
+            withJSONObject: ["tool_name": toolName, "tool_input": input], options: .sortedKeys) else { return nil }
+        return SHA256.hash(data: call).prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
     /// A top-level Claude Stop can end the main thread's turn while Agent-tool
@@ -35,8 +56,19 @@ public enum AgentStopHookFilter {
     /// and monitors can outlive the work indefinitely (a dev server).
     /// https://code.claude.com/docs/en/hooks#stop-input
     public static func hasRunningSubagent(stdinJSON: [String: Any]) -> Bool {
+        hasBackgroundTask(ofType: ["subagent"], stdinJSON: stdinJSON)
+    }
+
+    /// Whether a prompt raised under this session can still be open after its
+    /// Stop (AGENT-3.61). In-process teammates and workflow agents also prompt
+    /// under the parent's session, though only subagents keep a pane busy.
+    public static func hasAgentInFlight(stdinJSON: [String: Any]) -> Bool {
+        hasBackgroundTask(ofType: ["subagent", "teammate", "workflow"], stdinJSON: stdinJSON)
+    }
+
+    private static func hasBackgroundTask(ofType types: Set<String>, stdinJSON: [String: Any]) -> Bool {
         (stdinJSON["background_tasks"] as? [Any] ?? [])
-            .contains { ($0 as? [String: Any])?["type"] as? String == "subagent" }
+            .contains { (($0 as? [String: Any])?["type"] as? String).map(types.contains) == true }
     }
 
     /// Codex supplies a turn ID. Claude supplies a transcript path instead;

@@ -741,19 +741,23 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         return changed
     }
 
-    /// Clears prompts raised by one subagent of a session, or by all of them
-    /// when `subagentID` is nil. Subagents never own a stopped turn, so this
-    /// leaves the stop card and progress times alone.
+    /// Clears the prompt a subagent raised for one tool call, all of its prompts
+    /// when `toolCall` is nil, or every subagent prompt of the session when
+    /// `subagentID` is nil. Subagents never own a stopped turn, so this leaves
+    /// the stop card and progress times alone.
     @discardableResult
     public mutating func clearSubagentAttention(
-        parentSessionKey: String?, subagentID: String?, progressedAt: Date = Date()
+        parentSessionKey: String?, subagentID: String?, toolCall: String? = nil, progressedAt: Date = Date()
     ) -> Bool {
         guard let parentSessionKey else { return false }
-        let owner = AgentHookAttentionIdentity.subagentKey(parent: parentSessionKey, subagentID: subagentID)
         func isCleared(_ attention: Attention) -> Bool {
             guard attention.source == .agentStop, attention.timestamp <= progressedAt,
                   let key = attention.providerSessionKey else { return false }
-            return subagentID == nil ? key.hasPrefix(owner) : key == owner
+            guard let subagentID, let toolCall else {
+                return key.hasPrefix(AgentHookAttentionIdentity.subagentPrefix(parent: parentSessionKey, subagentID: subagentID))
+            }
+            return key == AgentHookAttentionIdentity.subagentKey(
+                parent: parentSessionKey, subagentID: subagentID, toolCall: toolCall)
         }
         var changed = false
         if let attention, isCleared(attention) {
@@ -765,6 +769,17 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
             changed = true
         }
         return changed
+    }
+
+    /// A different session in the pane means the old one's Stop, which would
+    /// have cleared its subagents' prompts, can no longer arrive (as in AGENT-2.12).
+    @discardableResult
+    public mutating func clearSupersededSubagentAttention(pane: PaneSlotID, currentSessionKey: String) -> Bool {
+        guard let attention = paneAttention[pane], attention.isSubagentPrompt,
+              attention.providerSessionKey?
+                .hasPrefix(AgentHookAttentionIdentity.subagentPrefix(parent: currentSessionKey)) == false else { return false }
+        paneAttention[pane] = nil
+        return true
     }
 
     /// Clears the worktree-scoped attention overlay iff it still has the

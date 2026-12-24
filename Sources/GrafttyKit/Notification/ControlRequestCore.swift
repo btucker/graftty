@@ -134,7 +134,8 @@ public enum ControlRequestCore {
                                   runtime: request.runtime, event: request.event, sessionID: request.sessionID,
                                   paneSessionName: request.paneSessionName, attentionReason: request.attentionReason,
                                   stopHookActive: request.stopHookActive, turnID: request.turnID, fallbackReport: request.fallbackReport,
-                                  subagentsRunning: request.subagentsRunning, contextRequired: request.contextRequired == true, platform: platform)
+                                  subagentsRunning: request.subagentsRunning, agentsInFlight: request.agentsInFlight == true,
+                                  contextRequired: request.contextRequired == true, platform: platform)
         case .capabilities:
             // ATTN-2.27
             let supported = platform.controlCapabilities
@@ -490,14 +491,14 @@ public enum ControlRequestCore {
             if let notification = platform.state.recordAgentAttention(
                 callerPath: request.callerWorktree, callerAgentID: request.callerAgentID, runtime: request.runtime,
                 reason: reason, sessionID: request.sessionID, paneSessionName: request.paneSessionName,
-                subagentID: request.subagentID
+                subagentID: request.subagentID, toolCall: request.subagentToolCall
             ) {
                 platform.postAgentNotification(notification, worktreePath: request.callerWorktree)
             }
         case .clear:
             platform.state.clearSubagentAttention(
                 callerPath: request.callerWorktree, callerAgentID: request.callerAgentID, runtime: request.runtime,
-                sessionID: request.sessionID, subagentID: request.subagentID)
+                sessionID: request.sessionID, subagentID: request.subagentID, toolCall: request.subagentToolCall)
         case .recordStoppedTurn, .none:
             break
         }
@@ -510,7 +511,8 @@ public enum ControlRequestCore {
     private static func teamHook(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
                                  event: TeamHookEvent, sessionID: String?, paneSessionName: String?,
                                  attentionReason: AgentHookAttentionReason?, stopHookActive: Bool, turnID: String?,
-                                 fallbackReport: AttentionFileRecapEvent?, subagentsRunning: Bool, contextRequired: Bool,
+                                 fallbackReport: AttentionFileRecapEvent?, subagentsRunning: Bool, agentsInFlight: Bool,
+                                 contextRequired: Bool,
                                  platform: any ControlPlatform) async -> ResponseMessage {
         if event != .sessionStart {
             // Identity enrichment must not block activity, attention, or inbox delivery.
@@ -543,9 +545,11 @@ public enum ControlRequestCore {
         let action = AgentHookAttentionTransition.action(event: event, reason: attentionReason)
         switch action {
         case .recordStoppedTurn:
-            if !subagentsRunning {
-                platform.state.clearSubagentAttention(callerPath: callerPath, callerAgentID: callerAgentID,
-                                                      runtime: runtime, sessionID: sessionID)
+            // Saved here because a Stop that asks for a recap returns before the save below.
+            if !subagentsRunning, !agentsInFlight,
+               platform.state.clearSubagentAttention(callerPath: callerPath, callerAgentID: callerAgentID,
+                                                     runtime: runtime, sessionID: sessionID) {
+                do { try platform.stateDidChange() } catch { return .error(String(describing: error)) }
             }
             var consumedFallbackReportedAt: Date?
             if let report = fallbackReport, report.worktree == callerPath,
@@ -588,6 +592,10 @@ public enum ControlRequestCore {
         case .clear:
             if event == .sessionStart || event == .userPromptSubmit {
                 platform.attentionRecaps.beginTurn(worktree: callerPath, agentID: callerAgentID)
+            }
+            if event == .sessionStart, runtime == .claude {
+                platform.state.clearSupersededSubagentAttention(callerPath: callerPath, callerAgentID: callerAgentID,
+                    runtime: runtime, sessionID: sessionID, paneSessionName: paneSessionName)
             }
             // The hook carries no prompt text, so it cannot tell the user's prompt from a teammate's
             // delivered message: the staged progress event dismisses notices instead (CONTEXT-103).

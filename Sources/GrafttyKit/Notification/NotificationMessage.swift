@@ -206,13 +206,14 @@ public extension NotificationMessage {
                          event: TeamHookEvent, sessionID: String?, paneSessionName: String?,
                          attentionReason: AgentHookAttentionReason? = nil, stopHookActive: Bool = false,
                          providerSleepActivity: ProviderSleepActivity? = nil, turnID: String? = nil, fallbackReport: AttentionFileRecapEvent? = nil,
-                         subagentsRunning: Bool = false, contextRequired: Bool? = nil, subagentID: String? = nil) -> Self {
+                         subagentsRunning: Bool = false, contextRequired: Bool? = nil,
+                         subagentID: String? = nil, subagentToolCall: String? = nil, agentsInFlight: Bool? = nil) -> Self {
         .teamHook(TeamHookRequest(callerWorktree: callerWorktree, callerAgentID: callerAgentID, runtime: runtime,
                                   event: event, sessionID: sessionID, paneSessionName: paneSessionName,
                                   attentionReason: attentionReason, stopHookActive: stopHookActive,
                                   providerSleepActivity: providerSleepActivity, turnID: turnID, fallbackReport: fallbackReport,
                                   subagentsRunning: subagentsRunning, contextRequired: contextRequired,
-                                  subagentID: subagentID))
+                                  subagentID: subagentID, subagentToolCall: subagentToolCall, agentsInFlight: agentsInFlight))
     }
 
     static func addPane(path: String, direction: PaneSplit, command: String?, agentRuntime: TeamHookRuntime? = nil,

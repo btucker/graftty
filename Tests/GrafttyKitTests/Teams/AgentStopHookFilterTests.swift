@@ -8,7 +8,8 @@ import Testing
 hook's stdin contains an `agent_id` string — Claude Code's marker that \
 this Stop fired inside a Task subagent context rather than for a \
 top-level agent turn — the CLI shall short-circuit before doing any \
-per-Stop work: no `teamHook` socket message is sent. Without this \
+per-Stop work: the only `teamHook` socket message it may send is one \
+that clears that subagent's own permission prompts. Without this \
 filter, every Task subagent end can start redundant lifecycle work \
 while the top-level agent is still working.
 """)
@@ -29,6 +30,11 @@ struct AgentStopHookFilterTests {
             "session_id": "abc",
         ]
         #expect(!AgentStopHookFilter.isSubagentStop(stdinJSON: payload))
+    }
+
+    /// Graftty registers SubagentStop with the Stop command, so it must never pass for the parent's Stop.
+    @Test func subagentStopEventIsDetectedWithoutAnAgentID() {
+        #expect(AgentStopHookFilter.isSubagentStop(stdinJSON: ["hook_event_name": "SubagentStop", "session_id": "abc"]))
     }
 
     @Test func nonStringAgentIdDoesNotCountAsSubagent() {
@@ -66,6 +72,38 @@ struct ClaudeRunningSubagentDetectionTests {
         ]
         for payload in payloads {
             #expect(!AgentStopHookFilter.hasRunningSubagent(stdinJSON: payload))
+            #expect(!AgentStopHookFilter.hasAgentInFlight(stdinJSON: payload))
         }
+    }
+
+    @Test func teammatesAndWorkflowsCanStillOwnAPrompt() {
+        for (type, isSubagent) in [("subagent", true), ("teammate", false), ("workflow", false)] {
+            let payload: [String: Any] = ["background_tasks": [["type": type, "status": "running"]]]
+            #expect(AgentStopHookFilter.hasAgentInFlight(stdinJSON: payload))
+            #expect(AgentStopHookFilter.hasRunningSubagent(stdinJSON: payload) == isSubagent)
+        }
+    }
+}
+
+@Suite("A PermissionRequest pairs with the PostToolUse of the same call")
+struct ClaudeToolCallKeyTests {
+    private func key(_ json: String) throws -> String? {
+        AgentStopHookFilter.toolCallKey(stdinJSON: try #require(
+            JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]))
+    }
+
+    /// Payload shapes captured from Claude Code 2.1.357.
+    @Test func sameCallMatchesWithoutAToolUseID() throws {
+        let request = try key(#"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"touch a","description":"Make a"},"permission_suggestions":[]}"#)
+        #expect(request != nil)
+        #expect(try key(#"{"hook_event_name":"PostToolUse","tool_use_id":"toolu_1","tool_name":"Bash","tool_input":{"description":"Make a","command":"touch a"},"tool_response":{},"duration_ms":4}"#) == request)
+        #expect(try key(#"{"tool_name":"Bash","tool_input":{"command":"touch b","description":"Make a"}}"#) != request)
+        #expect(try key(#"{"tool_name":"Monitor","tool_input":{"command":"touch a","description":"Make a"}}"#) != request)
+        #expect(try key(#"{"hook_event_name":"Stop"}"#) == nil)
+    }
+
+    @Test func answeredQuestionMatchesItsPrompt() throws {
+        #expect(try key(#"{"tool_name":"AskUserQuestion","tool_input":{"questions":[]}}"#)
+            == key(#"{"tool_name":"AskUserQuestion","tool_input":{"questions":[],"answers":{"Ship?":"Yes"}}}"#))
     }
 }

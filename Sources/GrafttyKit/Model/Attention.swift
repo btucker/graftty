@@ -27,6 +27,11 @@ public struct Attention: Codable, Sendable, Equatable {
         self.providerSessionKey = providerSessionKey
     }
 
+    /// AGENT-3.61: an open prompt inside a Claude subagent.
+    var isSubagentPrompt: Bool {
+        source == .agentStop && providerSessionKey.map(AgentHookAttentionIdentity.isSubagentKey) == true
+    }
+
     private enum CodingKeys: String, CodingKey {
         case text, timestamp, clearAfter, source, providerSessionKey
     }

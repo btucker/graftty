@@ -1027,7 +1027,7 @@ struct GrafttyApp: App {
                     case .stop(let event):
                         guard state.indices(forWorktreePath: event.worktree) != nil else { continue }
                         state.updateWorktree(atPath: event.worktree) { $0.recordTurnStop(agentID: event.agentID) }
-                        if event.subagentsRunning != true {
+                        if event.subagentsRunning != true, event.agentsInFlight != true {
                             state.clearSubagentAttention(callerPath: event.worktree, callerAgentID: event.agentID,
                                 runtime: event.runtime, sessionID: event.sessionID, progressedAt: event.stoppedAt)
                         }

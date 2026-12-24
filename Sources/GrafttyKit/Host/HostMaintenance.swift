@@ -315,7 +315,7 @@ public extension HeadlessHostRuntime {
             case .stop(let stop):
                 guard let index = state.indices(forWorktreePath: stop.worktree) else { return }
                 state.repos[index.repo].worktrees[index.worktree].recordTurnStop(agentID: stop.agentID)
-                if stop.subagentsRunning != true {
+                if stop.subagentsRunning != true, stop.agentsInFlight != true {
                     state.clearSubagentAttention(callerPath: stop.worktree, callerAgentID: stop.agentID,
                         runtime: stop.runtime, sessionID: stop.sessionID, progressedAt: stop.stoppedAt)
                 }

@@ -3982,7 +3982,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### TEAM-9.x — Stop Hook Filtering
 
-**TEAM-9.1** When a Stop-event hook command (`graftty team hook <runtime> stop`) is invoked and the JSON the runtime wrote to the hook's stdin contains an `agent_id` string — Claude Code's marker that this Stop fired inside a Task subagent context rather than for a top-level agent turn — the CLI shall short-circuit before doing any per-Stop work: no `teamHook` socket message is sent. Without this filter, every Task subagent end can start redundant lifecycle work while the top-level agent is still working.
+**TEAM-9.1** When a Stop-event hook command (`graftty team hook <runtime> stop`) is invoked and the JSON the runtime wrote to the hook's stdin contains an `agent_id` string — Claude Code's marker that this Stop fired inside a Task subagent context rather than for a top-level agent turn — the CLI shall short-circuit before doing any per-Stop work: the only `teamHook` socket message it may send is one that clears that subagent's own permission prompts. Without this filter, every Task subagent end can start redundant lifecycle work while the top-level agent is still working.
 
 ### TEAM-10.x — Codex Wrapper App-Server Routing
 
@@ -6244,7 +6244,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.60** When text that Needs Attention submits to a stopped Claude pane contains a PNG, JPEG, GIF or WebP file extension, the host shall start a new bracketed paste before the extension's last letter, so that Claude submits the file name as text instead of looking for an image.
 
-**AGENT-3.61** When a permission prompt surfaces inside a Claude subagent, the application shall raise needs-input attention on the parent session's pane, keep it while the parent or another subagent makes progress, and clear it when that subagent makes progress or the parent stops with no subagents running.
+**AGENT-3.61** When a permission prompt surfaces inside a Claude subagent, the application shall raise needs-input attention on the parent session's pane and show that pane as waiting, keep the attention while the parent, another subagent, or another of that subagent's tool calls makes progress, and clear it when the prompted tool call or its subagent finishes, the parent stops with no subagent, teammate, or workflow running, or a different Claude session starts in that pane.
 
 ### AGENT-4.x
 

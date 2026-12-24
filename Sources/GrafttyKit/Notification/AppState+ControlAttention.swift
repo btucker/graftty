@@ -249,13 +249,13 @@ public extension AppState {
     /// nil when the session is unidentified or already has attention.
     mutating func recordAgentAttention(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
                                        reason: AgentHookAttentionReason, sessionID: String?,
-                                       paneSessionName: String?, subagentID: String? = nil,
+                                       paneSessionName: String?, subagentID: String? = nil, toolCall: String? = nil,
                                        now: Date = Date()) -> AgentStopNotificationContent? {
         guard let sessionKey = AgentHookAttentionIdentity.key(
             runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID
         ), let index = indices(forWorktreePath: callerPath) else { return nil }
         let providerSessionKey = subagentID.map {
-            AgentHookAttentionIdentity.subagentKey(parent: sessionKey, subagentID: $0)
+            AgentHookAttentionIdentity.subagentKey(parent: sessionKey, subagentID: $0, toolCall: toolCall)
         } ?? sessionKey
         let worktree = repos[index.repo].worktrees[index.worktree]
         let worktreeName = WorktreeNameSanitizer.sanitize(worktree.branch)
@@ -291,13 +291,27 @@ public extension AppState {
         }
     }
 
-    /// Clears prompts owned by one subagent, or by every subagent of the
-    /// session when `subagentID` is nil (AGENT-3.61).
+    /// Clears the prompt for one subagent's tool call, all of its prompts when
+    /// `toolCall` is nil, or every subagent prompt of the session when
+    /// `subagentID` is nil (AGENT-3.61).
+    @discardableResult
     mutating func clearSubagentAttention(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
-                                         sessionID: String?, subagentID: String? = nil, progressedAt: Date = Date()) {
+                                         sessionID: String?, subagentID: String? = nil, toolCall: String? = nil,
+                                         progressedAt: Date = Date()) -> Bool {
         let key = AgentHookAttentionIdentity.key(runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID)
-        updateWorktree(atPath: callerPath) {
-            $0.clearSubagentAttention(parentSessionKey: key, subagentID: subagentID, progressedAt: progressedAt)
+        return updateWorktree(atPath: callerPath) {
+            $0.clearSubagentAttention(parentSessionKey: key, subagentID: subagentID, toolCall: toolCall, progressedAt: progressedAt)
+        }
+    }
+
+    /// Drops a subagent prompt left in the pane by a session that this one replaced (AGENT-3.61).
+    mutating func clearSupersededSubagentAttention(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
+                                                   sessionID: String?, paneSessionName: String?) {
+        guard let paneSessionName, let key = AgentHookAttentionIdentity.key(
+            runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID) else { return }
+        updateWorktree(atPath: callerPath) { worktree in
+            guard let slot = worktree.paneSlot(forSessionName: paneSessionName) else { return false }
+            return worktree.clearSupersededSubagentAttention(pane: slot, currentSessionKey: key)
         }
     }
 

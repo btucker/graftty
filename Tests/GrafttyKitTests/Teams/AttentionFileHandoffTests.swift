@@ -150,6 +150,20 @@ struct AttentionFileHandoffTests {
         #expect(try handoff.consumeStops { _ in } == 1, "A socket-recorded wait does not fence the final file Stop")
     }
 
+    @Test("A Stop that leaves a teammate or workflow running does not fence the one that clears its prompt")
+    func agentsInFlightDoNotFenceTheFinalStop() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let handoff = AttentionFileHandoff(rootDirectory: root)
+        for agentsInFlight in [true, nil] {
+            _ = try handoff.stop(worktree: "/repo", agentID: "agent", runtime: .claude, sessionID: "s",
+                paneSessionName: nil, stopHookActive: true, agentsInFlight: agentsInFlight)
+        }
+        var stops: [AttentionFileStopEvent] = []
+        #expect(try handoff.consumeStops { stops.append($0) } == 2)
+        #expect(stops.compactMap(\.agentsInFlight) == [true])
+    }
+
     @Test("Socket completion retires only its report and fences duplicate file Stops")
     func socketCompletionAcknowledgesMatchingReceipt() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

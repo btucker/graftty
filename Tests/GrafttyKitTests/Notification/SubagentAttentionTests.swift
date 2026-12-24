@@ -9,12 +9,15 @@ import Testing
 @Suite("Subagent permission prompts reach Attention")
 struct SubagentAttentionTests {
     private func hook(_ event: TeamHookEvent, reason: AgentHookAttentionReason? = nil, subagent: String? = nil,
-                      subagentsRunning: Bool = false,
+                      call: String? = nil, subagentsRunning: Bool = false, session: String = "session",
+                      stopHookActive: Bool = true, contextRequired: Bool? = nil, agentsInFlight: Bool? = nil,
+                      runtime: TeamHookRuntime = .claude,
                       on platform: ControlRequestCoreTests.RecordingPlatform) async {
         _ = await ControlRequestCore.handleRequest(.teamHook(
-            callerWorktree: "/repo", callerAgentID: "claude-parent", runtime: .claude, event: event,
-            sessionID: "session", paneSessionName: platform.paneSession, attentionReason: reason,
-            stopHookActive: true, subagentsRunning: subagentsRunning, subagentID: subagent), platform: platform)
+            callerWorktree: "/repo", callerAgentID: "claude-parent", runtime: runtime, event: event,
+            sessionID: session, paneSessionName: platform.paneSession, attentionReason: reason,
+            stopHookActive: stopHookActive, subagentsRunning: subagentsRunning, contextRequired: contextRequired,
+            subagentID: subagent, subagentToolCall: call, agentsInFlight: agentsInFlight), platform: platform)
     }
 
     private func listed(_ platform: ControlRequestCoreTests.RecordingPlatform) async throws -> [AttentionListItem] {
@@ -27,7 +30,7 @@ struct SubagentAttentionTests {
         return items
     }
 
-    @Test("@spec AGENT-3.61: When a permission prompt surfaces inside a Claude subagent, the application shall raise needs-input attention on the parent session's pane, keep it while the parent or another subagent makes progress, and clear it when that subagent makes progress or the parent stops with no subagents running.")
+    @Test("@spec AGENT-3.61: When a permission prompt surfaces inside a Claude subagent, the application shall raise needs-input attention on the parent session's pane and show that pane as waiting, keep the attention while the parent, another subagent, or another of that subagent's tool calls makes progress, and clear it when the prompted tool call or its subagent finishes, the parent stops with no subagent, teammate, or workflow running, or a different Claude session starts in that pane.")
     func subagentPromptOutlivesOtherProgress() async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
         await hook(.permissionRequest, reason: .permission, subagent: "sub-a", on: platform)
@@ -44,12 +47,87 @@ struct SubagentAttentionTests {
         #expect(try await listed(platform).isEmpty)
     }
 
-    /// A denied call runs no PostToolUse, and the subagent may simply finish.
+    /// A denied or cancelled call runs no PostToolUse. SubagentStop is the next hook that proves
+    /// nobody waits, because the parent's Stop clears nothing while another agent runs.
+    @Test func finishedSubagentClearsItsDeniedPrompt() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        await hook(.permissionRequest, reason: .permission, subagent: "sub-a", call: "denied", on: platform)
+        await hook(.stop, subagentsRunning: true, on: platform)
+        await hook(.postToolUseFailure, subagent: "sub-b", on: platform)
+        #expect(try await listed(platform).count == 1)
+        await hook(.postToolUseFailure, subagent: "sub-a", on: platform)
+        #expect(try await listed(platform).isEmpty)
+    }
+
+    /// Claude may exempt a subagent from SubagentStop, as it does for web-fetch.
     @Test func parentStopClearsAFinishedSubagentsPrompt() async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
         await hook(.permissionRequest, reason: .permission, subagent: "sub-a", on: platform)
+        await hook(.stop, agentsInFlight: true, on: platform)
+        #expect(try await listed(platform).count == 1, "A teammate or workflow agent can still own the prompt")
         await hook(.stop, on: platform)
         #expect(platform.state.repos[0].worktrees[0].paneAttention.isEmpty)
+    }
+
+    /// Claude runs reads in parallel, so a sibling can finish while the prompt is still open.
+    @Test func parallelToolCallKeepsTheOpenPrompt() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        await hook(.permissionRequest, reason: .permission, subagent: "sub-a", call: "read-outside", on: platform)
+        await hook(.postToolUse, subagent: "sub-a", call: "read-inside", on: platform)
+        #expect(try await listed(platform).count == 1)
+        await hook(.postToolUse, subagent: "sub-a", call: "read-outside", on: platform)
+        #expect(try await listed(platform).isEmpty)
+    }
+
+    /// Claude shows queued dialogs in order, so the last prompt raised is the last one answered.
+    @Test func secondParallelPromptOutlivesTheFirst() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        await hook(.permissionRequest, reason: .permission, subagent: "sub-a", call: "first", on: platform)
+        await hook(.permissionRequest, reason: .permission, subagent: "sub-a", call: "second", on: platform)
+        await hook(.postToolUse, subagent: "sub-a", call: "first", on: platform)
+        #expect(try await listed(platform).count == 1)
+        await hook(.postToolUseFailure, subagent: "sub-a", call: "second", on: platform)
+        #expect(try await listed(platform).isEmpty)
+    }
+
+    /// The parent's own hooks report busy while its subagent waits, and Needs you skips busy panes.
+    @Test func openPromptShowsThePaneAsWaiting() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        func pane() throws -> SidebarActivityItem {
+            let repo = platform.state.repos[0]
+            let row = WorktreePanes(entry: repo.worktrees[0], repo: repo, inputs: .init(
+                origin: nil, projectID: "p", displayName: "repo", liveness: [platform.paneSession: .busy]))
+            return try #require(SidebarProjection.activity([row]).first { $0.paneID == platform.paneSession })
+        }
+        await hook(.permissionRequest, reason: .permission, subagent: "sub-a", call: "one", on: platform)
+        #expect(try pane().needsAttention)
+        #expect(try pane().isBusy == false)
+        await hook(.postToolUse, subagent: "sub-a", call: "one", on: platform)
+        #expect(try pane().isBusy)
+        await hook(.permissionRequest, reason: .permission, on: platform)
+        #expect(try pane().isBusy, "The parent's own prompt already updates liveness")
+    }
+
+    /// `/clear` ends the session whose Stop would have cleared the prompt.
+    @Test func newSessionInThePaneClearsTheOldSessionsPrompt() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        await hook(.permissionRequest, reason: .permission, subagent: "sub-a", call: "one", on: platform)
+        await hook(.sessionStart, on: platform)
+        #expect(try await listed(platform).count == 1, "Compaction keeps the session and its subagents")
+        await hook(.sessionStart, session: "new", runtime: .codex, on: platform)
+        #expect(try await listed(platform).count == 1, "Another provider does not replace the Claude session")
+        await hook(.sessionStart, session: "new", on: platform)
+        #expect(try await listed(platform).isEmpty)
+    }
+
+    @Test func stopThatRequestsARecapStillSavesTheClearedPrompt() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        await hook(.permissionRequest, reason: .permission, subagent: "sub-a", call: "one", on: platform)
+        let saves = platform.stateChanges
+        await hook(.stop, stopHookActive: false, contextRequired: true, on: platform)
+        #expect(platform.state.repos[0].worktrees[0].lastAgentStop == nil, "The Stop asked for a recap")
+        #expect(platform.state.repos[0].worktrees[0].paneAttention.isEmpty)
+        #expect(platform.stateChanges == saves + 1)
     }
 
     @Test func subagentHooksDoNotReportParentActivity() async throws {
@@ -70,7 +148,8 @@ struct SubagentAttentionTests {
         #expect(forwarded(.permissionRequest, .permission, payload: payload) == "sub-a")
         #expect(forwarded(.postToolUse, payload: payload) == "sub-a")
         #expect(forwarded(.postToolUseFailure, payload: payload) == "sub-a")
-        for event: TeamHookEvent in [.stop, .sessionStart, .userPromptSubmit, .preToolUse] {
+        #expect(forwarded(.stop, payload: payload) == "sub-a")
+        for event: TeamHookEvent in [.sessionStart, .userPromptSubmit, .preToolUse] {
             #expect(forwarded(event, payload: payload) == nil)
         }
         #expect(forwarded(.permissionRequest, .permission, payload: ["session_id": "session"]) == nil)
@@ -79,7 +158,8 @@ struct SubagentAttentionTests {
 
     @Test func subagentIDSurvivesTheWire() throws {
         let request = TeamHookRequest(callerWorktree: "/repo", runtime: .claude, event: .permissionRequest,
-                                      sessionID: "session", paneSessionName: nil, subagentID: "sub-a")
+                                      sessionID: "session", paneSessionName: nil, subagentID: "sub-a",
+                                      subagentToolCall: "call", agentsInFlight: true)
         let data = try JSONEncoder().encode(request)
         #expect(try JSONDecoder().decode(TeamHookRequest.self, from: data) == request)
     }
