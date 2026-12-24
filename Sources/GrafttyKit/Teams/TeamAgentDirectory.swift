@@ -289,15 +289,19 @@ public enum TeamAgentSessionIdentityResolver {
 }
 
 public enum TeamAgentReachability {
-    public static func isReachable(_ record: TeamPresenceRecord) -> Bool {
+    /// Whether the registered process still runs, even if it cannot take
+    /// messages right now.
+    static func isRunning(_ record: TeamPresenceRecord) -> Bool {
         guard record.pid > 0,
               TeamPresenceMonitor.kernelIsAlive(record.pid) else {
             return false
         }
-        if let expectedStart = record.processStartTimeMicroseconds,
-           ProcessIdentityReader.startTimeMicroseconds(ofPID: record.pid) != expectedStart {
-            return false
-        }
+        guard let expectedStart = record.processStartTimeMicroseconds else { return true }
+        return ProcessIdentityReader.startTimeMicroseconds(ofPID: record.pid) == expectedStart
+    }
+
+    public static func isReachable(_ record: TeamPresenceRecord) -> Bool {
+        guard isRunning(record) else { return false }
         guard let transport = record.transport else { return true }
         let socketPath: String
         switch transport {

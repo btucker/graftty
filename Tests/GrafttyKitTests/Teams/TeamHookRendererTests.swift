@@ -147,6 +147,7 @@ struct TeamHookRendererTests {
         #expect(skill.contains("Graftty never picks a new recipient"))
         #expect(!skill.contains("except after a restart"))
         #expect(skill.contains("names one session, for every provider"))
+        #expect(skill.contains("Graftty returns the message to you"))
         #expect(skill.contains("gets its lasting address when its first turn starts"))
         #expect(skill.contains("which can be you"))
     }

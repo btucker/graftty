@@ -163,6 +163,7 @@ final class NativeTeamDelivery {
             pauseWhenInactive: { false }
         )
         services.presenceCleanupTicker = presenceTicker
+        let unreadMessageReturner = UnreadMessageReturner()
         presenceTicker.start { [self] in
             let records = await presenceIndex.refresh {
                 await TeamPresenceMonitor.sweep(storage: presenceStorage)
@@ -170,6 +171,7 @@ final class NativeTeamDelivery {
             refreshDeliveryLiveness(records: records)
             await antigravityAttention.reconcile(records: records)
             await retryDelivery(records: records)
+            await unreadMessageReturner.poll(platform: lifecycleRouter)
         }
 
         // Subscribe Codex app-server and Claude peer delivery to inbox

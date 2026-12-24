@@ -12,8 +12,11 @@ struct ControlRequestCoreTests {
     final class RecordingRouting: ControlRemoteTeamRouting {
         var sends: [(caller: String, agent: String?, recipient: String, text: String, priority: TeamInboxPriority)] = []
         var rosterRequests = 0
-        let remoteMember = TeamListMember(name: "Studio/remote/main", branch: "main", worktreePath: "graftty-mac://studio/remote",
-            isMainWorktree: true, isRunning: true)
+        var remoteAgents: [TeamListAgent] = []
+        var remoteMember: TeamListMember {
+            TeamListMember(name: "Studio/remote/main", branch: "main", worktreePath: "graftty-mac://studio/remote",
+                isMainWorktree: true, isRunning: true, agents: remoteAgents)
+        }
 
         func members() async -> [TeamListMember] {
             rosterRequests += 1

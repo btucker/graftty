@@ -349,6 +349,40 @@ public final class TeamInbox {
         }
     }
 
+    /// Takes an unread message out of its queue and tells its sender. Both
+    /// happen under the queue's lock, so a recipient that resumes now either
+    /// reads the message or has it returned. The return is logged first, under
+    /// the original's ID, so an interruption can neither lose nor repeat it.
+    func returnToSender(
+        _ original: TeamInboxMessage,
+        teamID: String,
+        senderTeamID: String,
+        senderTeamName: String,
+        to sender: TeamInboxEndpoint,
+        body: String
+    ) throws {
+        let kind = "message_returned"
+        var failure: Error?
+        _ = try claimPendingMessages(teamID: teamID, worktree: original.to.worktree) { available in
+            guard let row = available.first(where: { $0.id == original.id }) else { return [] }
+            do {
+                if try !messages(teamID: senderTeamID).contains(where: { $0.kind == kind && $0.batchID == row.id }) {
+                    try append(TeamInboxMessage(
+                        id: idGenerator(), batchID: row.id, createdAt: now(),
+                        team: senderTeamName, repoPath: senderTeamID,
+                        from: .system(repoPath: senderTeamID), to: sender,
+                        priority: .normal, kind: kind, body: body
+                    ), teamID: senderTeamID)
+                }
+                return [row]
+            } catch {
+                failure = error
+                return []
+            }
+        }
+        if let failure { throw failure }
+    }
+
     @discardableResult
     public func appendBroadcast(
         teamID: String,

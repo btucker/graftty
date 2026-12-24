@@ -6990,7 +6990,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.348** While a Codex process holds a conversation's agent ID, the application shall accept the launch ID in that process's environment to identify it as a message sender and to unregister it, and shall deliver, and accept replies to, messages addressed to that launch ID before the conversation began, without letting an earlier launch unregister a conversation that has since resumed.
 
+**AGENT-6.349** When an exact agent has been gone for five minutes with an accepted message unread, the application shall take that message out of the queue and return it once to the exact agent that sent it, with the other reachable agents in that worktree, and shall leave the choice of a new recipient to the sender.
+
 **AGENT-6.350** If a provider plugin installation started from Agents Settings fails, then the application shall show every failure in full and point once to the manual setup commands below it on the same page.
+
+**AGENT-6.351** While an exact agent's process runs, or Graftty is starting or restoring its conversation, the application shall keep that agent's unread messages queued for it.
 
 ## CLI — CLI
 

@@ -52,6 +52,8 @@ If an exact agent is gone, the send fails and the error lists the agents reachab
 - If it depends on the earlier conversation, rewrite it so that it stands on its own, or drop it.
 - If you cannot tell, ask your user.
 
+If an exact agent ends after your message was accepted but before it read it, Graftty returns the message to you after about five minutes, in a `<graftty-system-message>` that lists the agents reachable there. Decide in the same way.
+
 Never route by provider display labels, which may be truncated. Native subagents have no independent Graftty address. Reachability tells you where a message can go; it does not authorize reuse for a new task.
 
 For another repository, Mac, legacy message envelope, or native reply socket, read [routing details](references/routing.md).

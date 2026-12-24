@@ -134,6 +134,7 @@ public extension HeadlessHostRuntime {
         )
         let askPendingTracker = WorktreeAskPendingTracker()
         askPendingTracker.seed(repos: state.repos)
+        let unreadMessageReturner = UnreadMessageReturner()
         deliveryTask = Task { [weak self] in
             defer {
                 Task {
@@ -172,6 +173,7 @@ public extension HeadlessHostRuntime {
                     liveSessions: names,
                     presenceRecords: records
                 )
+                await unreadMessageReturner.poll(platform: self.controlPlatform)
                 let targets = Dictionary(grouping: topLevel, by: \.worktree).compactMap { path, records -> HostTeamDeliveryTarget? in
                     guard let team = records.first?.teamID else { return nil }
                     return HostTeamDeliveryTarget(team: team, worktree: path)

@@ -46,7 +46,7 @@ public enum TeamInboxRequestError: Error, Equatable, CustomStringConvertible {
         }
     }
 
-    private static func choices(
+    static func choices(
         insteadOf id: String,
         others: [String],
         localSender: TeamHookRuntime?
