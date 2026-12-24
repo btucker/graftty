@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Markdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { keepKeyboard } from './keepKeyboard';
@@ -99,7 +99,7 @@ function HTMLFrame({ title, html }: { title: string; html: string }) {
   const sent = useRef(false);
   const frame = useRef<HTMLIFrameElement>(null);
   const [stopped, setStopped] = useState(false);
-  useEffect(() => (frame.current ? keepKeyboard(frame.current, () => setStopped(true)) : undefined), [stopped]);
+  useLayoutEffect(() => (frame.current ? keepKeyboard(frame.current, () => setStopped(true)) : undefined), [stopped]);
   if (stopped) return <p className="preview-note">This file kept taking the keyboard, so its preview was stopped. Download it to open it.</p>;
   return (
     <iframe ref={frame} title={title} src="/preview-frame" sandbox="allow-scripts" referrerPolicy="no-referrer" onLoad={(event) => {

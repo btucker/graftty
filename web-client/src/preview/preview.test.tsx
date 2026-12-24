@@ -142,6 +142,31 @@ describe('untrusted content', () => {
     expect(panel.getByRole('button', { name: 'Download' })).toBeTruthy();
   });
 
+  it('guards the keyboard from the moment the frame appears', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    files = [file('h', 'plan.html')];
+    contents = { h: '<input autofocus>' };
+    render(<Workspace worktree={row('a')} focusedSession={null} onFocus={vi.fn()} />);
+    const button = screen.getByRole('button', { name: 'Files' });
+    button.focus();
+    // Runs right after React inserts the frame, before any effect it left for later.
+    const taken = new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        const frame = document.querySelector('iframe');
+        if (!frame) return;
+        observer.disconnect();
+        frame.focus();
+        fireEvent.blur(window);
+        resolve();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    fireEvent.click(button);
+    await taken;
+    expect(document.activeElement?.tagName).toBe('IFRAME');
+    await waitFor(() => expect(document.activeElement).toBe(button));
+  });
+
   // @spec WEB-11.8: When the web client shows a Markdown file, the application shall ignore its raw HTML, load no image that is not embedded in it, and open only absolute web links, in a new tab.
   it('renders Markdown without raw HTML, host requests or in-app links', async () => {
     files = [file('m', 'notes.md')];
@@ -162,7 +187,7 @@ describe('untrusted content', () => {
     files = [file('b', 'app.zip'), file('t', 'page.xhtml.txt'), file('s', 'chart.svg')];
     contents = { b: new Uint8Array([80, 75, 0, 1]), t: '<i>plain</i>', s: '<svg/>' };
     const panel = await openPanel();
-    const select = panel.getByRole('combobox', { name: 'Shared files' });
+    const select = await panel.findByRole('combobox', { name: 'Shared files' });
     fireEvent.change(select, { target: { value: 's' } });
     expect((await panel.findByRole('img', { name: 'chart.svg' })).getAttribute('src')).toMatch(/^data:image\/svg\+xml;base64,/);
     fireEvent.change(select, { target: { value: 't' } });
