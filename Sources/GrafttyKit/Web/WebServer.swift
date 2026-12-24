@@ -860,14 +860,6 @@ public final class WebServer {
         typealias InboundIn = HTTPServerRequestPart
         typealias OutboundOut = HTTPServerResponsePart
 
-        /// Cap accumulated request body before we give up. `POST /worktrees`
-        /// accepts a tiny JSON object (~150 bytes); 64 KiB is ~400× larger
-        /// than anything legitimate and a hard stop against a malicious
-        /// loopback client streaming an endless body to pin server memory.
-        /// Since every other route is a GET (no body), this cap never
-        /// bites a real request.
-        private static let maxBodyBytes = 64 * 1024
-
         let config: Config
         let auth: AuthPolicy
         let expectedHost: String
@@ -875,7 +867,7 @@ public final class WebServer {
         var currentRequestHead: HTTPRequestHead?
         /// Accumulated request body for the current in-flight request.
         /// Cleared on `.end`. Short-circuited to "body too large" once
-        /// we cross `maxBodyBytes`.
+        /// we cross `WebServer.maxBodyBytes`.
         var currentRequestBody: Data = Data()
         var bodyTooLarge: Bool = false
 
@@ -896,7 +888,7 @@ public final class WebServer {
             case .body(var buf):
                 guard !bodyTooLarge else { return }
                 if let bytes = buf.readBytes(length: buf.readableBytes) {
-                    if currentRequestBody.count + bytes.count > Self.maxBodyBytes {
+                    if currentRequestBody.count + bytes.count > WebServer.maxBodyBytes(path: currentRequestHead?.uri) {
                         bodyTooLarge = true
                         currentRequestBody.removeAll(keepingCapacity: false)
                     } else {
@@ -932,7 +924,7 @@ public final class WebServer {
                     }
                     PreAuthTimeout.remove(from: context.channel)
                     if wasTooLarge {
-                        Self.respond(context: context, .error(.payloadTooLarge, "request body exceeds \(Self.maxBodyBytes) bytes"))
+                        Self.respond(context: context, .error(.payloadTooLarge, "request body exceeds \(WebServer.maxBodyBytes(path: head.uri)) bytes"))
                         return
                     }
                     self.serveRequest(context: context, head: head, body: body)
@@ -1111,9 +1103,11 @@ public final class WebServer {
                 // cryptic error. The name sanitizer runs client-side, but a
                 // hand-crafted request could still arrive with whitespace
                 // that trims to empty.
-                let required = [request.repoPath, request.worktreeName.trimmingCharacters(in: .whitespaces),
-                                request.branchName.trimmingCharacters(in: .whitespaces)]
-                return required.contains(where: \.isEmpty) ? "repoPath, worktreeName, and branchName are required" : nil
+                // The host names a worktree that has no name, and its new branch.
+                let isUnnamed = request.worktreeName.trimmingCharacters(in: .whitespaces).isEmpty
+                let hasBranch = !request.branchName.trimmingCharacters(in: .whitespaces).isEmpty
+                return request.repoPath.isEmpty || !(hasBranch || (isUnnamed && !request.existing))
+                    ? "repoPath and branchName are required" : nil
             }
         }
 

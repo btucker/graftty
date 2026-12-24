@@ -27,13 +27,13 @@ function lastSelectedByProject(): Record<string, string> {
 export function DesktopShell() {
   const { path: rawPath } = useSearch({ strict: false }) as { path?: string };
   const navigate = useNavigate();
-  const { worktreeFocus, backgroundPath } = useLocation().state;
+  const { backgroundPath, openedPath } = useLocation().state;
   const state = useWorktreePanes();
   const groups = state.kind === 'ready' ? state.groups : [];
   const [selectedPath, setSelectedPath] = useState<string | null>(() =>
-    rawPath ? decodeURIComponent(rawPath) : worktreeFocus?.path ?? lastSelected()
+    rawPath ? decodeURIComponent(rawPath) : lastSelected()
   );
-  const [focusedSession, setFocusedSession] = useState<string | null>(worktreeFocus?.session ?? null);
+  const [focusedSession, setFocusedSession] = useState<string | null>(null);
 
   // A Mac that disconnects takes its rows with it. Falling back to another worktree then would
   // send what the person is typing to that one's terminal.
@@ -77,6 +77,13 @@ export function DesktopShell() {
     try { localStorage.setItem(SELECTED_KEY, path); } catch { /* Private browsing: selection lasts for this visit. */ }
   };
 
+  const opened = find(openedPath)?.path;
+  useEffect(() => {
+    if (!opened) return;
+    select(opened, null);
+    void navigate({ to: '/', replace: true });
+  }, [opened]);
+
   const openProject = (next: WebProject) => {
     if (next.id === project?.id) return;
     remember(shown);
@@ -96,7 +103,7 @@ export function DesktopShell() {
       <div className="sidebar-column">
         <button type="button" className="sidebar-add-worktree" onClick={() => void navigate({
           to: '/new',
-          state: { worktreeFocus: shown ? { path: shown.path, session: focusedSession } : undefined, repoPath: addTo },
+          state: { repoPath: addTo },
         })}><Icon name="plus" />Add worktree</button>
         {state.kind === 'error' ? <div className="form-problem" role="alert">{state.message}</div> : null}
         {state.kind === 'ready' ? <Sidebar

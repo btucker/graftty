@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import { paneLeaves, displayTitle, type WorktreePanes } from '../paneTypes';
 import type { RepoGroup } from '../hooks/useWorktreePanes';
 import { NeedsYouCard } from '../worktree/NeedsYouCard';
@@ -47,40 +47,48 @@ export function Sidebar(props: SidebarProps) {
     .map((group) => ({ ...group, worktrees: group.worktrees.filter((wt) => matches(group, wt, query)) }))
     .filter((group) => group.worktrees.length > 0);
   const waiting = needsYou(visible.flatMap((group) => group.worktrees));
+  // As on the Mac, a project's pinned tiles come first. Over several projects, nobody should have to scroll to find who waits.
+  const needsYouCards = waiting.length > 0 ? (
+    <section className="sidebar-waiting">
+      <h2>Needs you</h2>
+      {waiting.map((wt) => (
+        <NeedsYouCard key={`${wt.path}:${questionOf(wt)?.occurrence.timestampExact}`} worktree={wt}
+                      onOpen={(session) => (session ? onSelectPane(wt.path, session) : onSelectWorktree(wt.path))} />
+      ))}
+    </section>
+  ) : null;
   return (
     <nav className="sidebar" aria-label="Worktrees">
       <input type="search" className="sidebar-search" aria-label="Search worktrees" placeholder="Search" value={query}
              onChange={(event) => setQuery(event.target.value)} />
-      {waiting.length > 0 ? (
-        <section className="sidebar-waiting">
-          <h2>Needs you</h2>
-          {waiting.map((wt) => (
-            <NeedsYouCard key={`${wt.path}:${questionOf(wt)?.occurrence.timestampExact}`} worktree={wt}
-                          onOpen={(session) => (session ? onSelectPane(wt.path, session) : onSelectWorktree(wt.path))} />
-          ))}
-        </section>
-      ) : null}
+      {visible.length > 1 ? needsYouCards : null}
       {visible.map((group) => {
         // A waiting worktree is already a card above; a pinned one also keeps its place.
         const sections = sectionsOf(group.worktrees.filter((wt) => !waiting.includes(wt) || wt.isMainCheckout || wt.sidebar?.isPinned));
-        if (Object.values(sections).every((rows) => rows.length === 0)) return null;
+        const cards = visible.length === 1 ? needsYouCards : null;
+        if (!cards && Object.values(sections).every((rows) => rows.length === 0)) return null;
         return (
           <section key={group.key} className="sidebar-repo">
             <h2>{group.repoDisplayName}{group.host ? <> <small>{group.host}</small></> : null}</h2>
             {SECTIONS.map(({ key, title, collapsed }) => {
               const Entry = key === 'pinned' ? PinnedTile : Row;
               const rows = sections[key].map((wt) => <Entry key={wt.path} worktree={wt} host={group.namesHosts ? hostLabel(wt) : null} menu={actions.menu(wt)} {...props} />);
-              if (rows.length === 0) return null;
               if (key === 'pinned') {
                 const open = sections.pinned.find((wt) => wt.path === props.selectedPath);
                 return (
-                  <div key={key} className="sidebar-section">
-                    <h3>{title}</h3>
-                    <div className="shelf">{rows}</div>
-                    {open ? <PaneRows worktree={open} {...props} /> : null}
-                  </div>
+                  <Fragment key={key}>
+                    {rows.length > 0 ? (
+                      <div className="sidebar-section">
+                        <h3>{title}</h3>
+                        <div className="shelf">{rows}</div>
+                        {open ? <PaneRows worktree={open} {...props} /> : null}
+                      </div>
+                    ) : null}
+                    {cards}
+                  </Fragment>
                 );
               }
+              if (rows.length === 0) return null;
               if (!collapsed) return <div key={key} className="sidebar-section"><h3>{title}</h3>{rows}</div>;
               const holdsSelection = sections[key].some((wt) => wt.path === props.selectedPath);
               return (

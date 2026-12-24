@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -11,7 +11,7 @@ vi.mock('@tanstack/react-router', () => ({
     <a href={to} className={className}>{children}</a>
   ),
   useNavigate: () => navigateMock,
-  useLocation: () => ({ state: { worktreeFocus: { path: '/prior', session: 'pane' } } }),
+  useLocation: () => ({ state: {} }),
 }));
 
 interface RepoInfo {
@@ -28,6 +28,8 @@ interface FetchSetup {
   repos: RepoInfo[];
   post?: (init?: RequestInit) => Promise<Response>;
   pull?: (init?: RequestInit) => Promise<Response>;
+  details?: object;
+  models?: string[];
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -38,7 +40,10 @@ function jsonResponse(body: unknown, status = 200): Response {
   } as Response;
 }
 
-function installFetch({ repos, post, pull }: FetchSetup) {
+/** Opens the folded names and branches, once the projects have loaded. */
+const showOptions = async () => { fireEvent.click(await screen.findByRole('button', { name: 'Worktree options' })); };
+
+function installFetch({ repos, post, pull, details, models = [] }: FetchSetup) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string'
       ? input
@@ -48,6 +53,11 @@ function installFetch({ repos, post, pull }: FetchSetup) {
     if (url === '/repos') return jsonResponse(repos);
     if (url === '/repos/default-branch/pull' && pull) return pull(init);
     if (url === '/worktrees' && post) return post(init);
+    if (url === '/host/worktree-management') {
+      return jsonResponse(String(init?.body).includes('list_repositories')
+        ? { type: 'repositories', repositories: repos.map(({ path }) => ({ id: path, branches: [], ...details })) }
+        : { type: 'agent_models', agentModels: models });
+    }
     throw new Error(`unexpected fetch ${url}`);
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -56,6 +66,7 @@ function installFetch({ repos, post, pull }: FetchSetup) {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.unstubAllGlobals();
   navigateMock.mockReset();
 });
@@ -72,6 +83,7 @@ test('worktree creation selects an agent and sends its initial task', async () =
   const agent = await screen.findByLabelText('Agent') as HTMLSelectElement;
   expect(agent.value).toBe('');
   await user.selectOptions(agent, 'claude');
+  await showOptions();
   await user.type(screen.getByLabelText('Worktree name'), 'task');
   await user.type(screen.getByLabelText('What do you want to do?'), 'Fix the tests.{Enter}Keep $(literal syntax).');
   expect(posted).toBeNull();
@@ -81,12 +93,12 @@ test('worktree creation selects an agent and sends its initial task', async () =
   } }));
   await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({
     to: '/',
-    state: { worktreeFocus: { path: '/prior', session: 'pane' }, backgroundPath: '/repo/.worktrees/task' },
+    state: { backgroundPath: '/repo/.worktrees/task' },
   }));
   expect(navigateMock).toHaveBeenCalledTimes(1);
 });
 
-// @spec WEB-7.6: The bundled web client shall expose an "Add worktree" entry point on its root page that routes to `/new`. `/new` shall render a form containing (a) a repository picker populated from `GET /repos` (hidden when only one repo is tracked), (b) a worktree-name field, (c) a branch-name field defaulting to mirror the worktree-name field until the user types a differing branch name. Both name fields shall sanitize input live to the same allowed set as the native sheet (`A-Z a-z 0-9 . _ - /`, consecutive disallowed chars collapsing to a single `-`) and shall trim whitespace plus leading/trailing `-` / `.` at submit time. When creation succeeds with an initial prompt, the client shall return to the list or previous desktop pane. When creation succeeds without a prompt, the client shall navigate to `/session/<sessionName>`. If creation fails, then the client shall display the server error inline.
+// @spec WEB-7.6: The bundled web client shall expose an "Add worktree" entry point on its root page that routes to `/new`. `/new` shall render a form containing (a) a project picker populated from `GET /repos` (hidden when only one repo is tracked), (b) a worktree-name field that may be left blank for the host to fill in, (c) a branch-name field defaulting to mirror the worktree-name field until the user types a differing branch name. Both name fields shall sanitize input live to the same allowed set as the native sheet (`A-Z a-z 0-9 . _ - /`, consecutive disallowed chars collapsing to a single `-`) and shall trim whitespace plus leading/trailing `-` / `.` at submit time. When creation succeeds with an initial prompt, the client shall return to the list or, at desktop width, leave the previous pane open. When creation succeeds without a prompt, the client shall navigate to `/session/<sessionName>`. If creation fails, then the client shall display the server error inline.
 test('new worktree form mirrors, sanitizes, submits, and navigates', async () => {
   const user = userEvent.setup();
   const postedBodies: unknown[] = [];
@@ -106,7 +118,7 @@ test('new worktree form mirrors, sanitizes, submits, and navigates', async () =>
 
   render(<NewWorktreePage />);
 
-  const repo = await screen.findByLabelText('Repository') as HTMLSelectElement;
+  const repo = await screen.findByLabelText('Project') as HTMLSelectElement;
   expect([...repo.options].map((option) => option.textContent)).toEqual(['alpha', 'beta']);
   await user.selectOptions(repo, '/repo/beta');
 
@@ -130,6 +142,7 @@ test('new worktree form mirrors, sanitizes, submits, and navigates', async () =>
     expect(navigateMock).toHaveBeenCalledWith({
       to: '/session/$name',
       params: { name: 'graftty-abcdef12' },
+      state: { openedPath: '/repo/beta/.worktrees/my-feature/foo-x' },
     });
   });
   expect(postedBodies).toEqual([{
@@ -146,7 +159,8 @@ test('a late response after leaving the form does not override newer navigation'
   const response = new Promise<Response>(resolve => { finish = resolve; });
   installFetch({ repos: [{ path: '/repo', displayName: 'repo' }], post: () => response });
   const form = render(<NewWorktreePage />);
-  await user.type(await screen.findByLabelText('Worktree name'), 'task');
+  await showOptions();
+  await user.type(screen.getByLabelText('Worktree name'), 'task');
   await user.type(screen.getByLabelText('What do you want to do?'), 'Fix tests');
   await user.click(screen.getByRole('button', { name: 'Create' }));
   form.unmount();
@@ -162,10 +176,11 @@ test('a whitespace-only task still opens the new session', async () => {
     post: async () => jsonResponse({ sessionName: 'new', worktreePath: '/repo/.worktrees/new' }),
   });
   render(<NewWorktreePage />);
-  await user.type(await screen.findByLabelText('Worktree name'), 'new');
+  await showOptions();
+  await user.type(screen.getByLabelText('Worktree name'), 'new');
   await user.type(screen.getByLabelText('What do you want to do?'), ' {Enter} ');
   await user.click(screen.getByRole('button', { name: 'Create' }));
-  await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: '/session/$name', params: { name: 'new' } }));
+  await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: '/session/$name', params: { name: 'new' }, state: { openedPath: '/repo/.worktrees/new' } }));
 });
 
 test('new worktree form hides repository picker when only one repo exists', async () => {
@@ -176,8 +191,9 @@ test('new worktree form hides repository picker when only one repo exists', asyn
 
   render(<NewWorktreePage />);
 
-  await screen.findByLabelText('Worktree name');
-  expect(screen.queryByLabelText('Repository')).toBeNull();
+  await showOptions();
+  expect(screen.getByLabelText('Worktree name')).toBeTruthy();
+  expect(screen.queryByLabelText('Project')).toBeNull();
 });
 
 test('new worktree form renders server errors inline', async () => {
@@ -189,14 +205,15 @@ test('new worktree form renders server errors inline', async () => {
 
   render(<NewWorktreePage />);
 
-  await user.type(await screen.findByLabelText('Worktree name'), 'feature-x');
+  await showOptions();
+  await user.type(screen.getByLabelText('Worktree name'), 'feature-x');
   await user.click(screen.getByRole('button', { name: 'Create' }));
 
   expect(await screen.findByText('fatal: branch already exists')).toBeTruthy();
   expect(navigateMock).not.toHaveBeenCalled();
 });
 
-// @spec WEB-7.11: When `/new` is creating a new branch and the selected repository's default checkout is behind its origin default branch, the web client shall offer to pull the default checkout before posting `POST /worktrees`; accepting the offer shall call `POST /repos/default-branch/pull` with `{repoPath}` and shall leave worktree creation pending until the user submits again after the pull succeeds.
+// @spec WEB-7.11: While `/new` is creating a new branch and the selected repository's default checkout is behind its origin default branch, the web client shall offer to pull the default checkout and hold back `POST /worktrees`; accepting the offer shall call `POST /repos/default-branch/pull` with `{repoPath}` and shall leave worktree creation pending until the user submits again after the pull succeeds.
 test('new worktree form offers to pull a stale default checkout before creating', async () => {
   const user = userEvent.setup();
   const postedBodies: unknown[] = [];
@@ -229,7 +246,7 @@ test('new worktree form offers to pull a stale default checkout before creating'
   await user.type(await screen.findByLabelText('Worktree name'), 'feature-x');
   await user.selectOptions(screen.getByLabelText('Agent'), 'claude');
   await user.type(screen.getByLabelText('What do you want to do?'), 'Fix tests.{Enter}Keep this context.');
-  await user.click(screen.getByRole('button', { name: 'Create' }));
+  expect((screen.getByRole('button', { name: 'Create' }) as HTMLButtonElement).disabled).toBe(true);
 
   expect(await screen.findByText(/main is 2 commits behind origin\/main/)).toBeTruthy();
   expect(postedBodies).toEqual([]);
@@ -245,7 +262,7 @@ test('new worktree form offers to pull a stale default checkout before creating'
   await waitFor(() => {
     expect(navigateMock).toHaveBeenCalledWith({
       to: '/',
-      state: { worktreeFocus: { path: '/prior', session: 'pane' }, backgroundPath: '/repo/alpha/.worktrees/feature-x' },
+      state: { backgroundPath: '/repo/alpha/.worktrees/feature-x' },
     });
   });
   expect(postedBodies).toEqual([{
@@ -281,7 +298,7 @@ test('new worktree form creates immediately when declining the default-branch pu
   render(<NewWorktreePage />);
 
   await user.type(await screen.findByLabelText('Worktree name'), 'feature-y');
-  await user.click(screen.getByRole('button', { name: 'Create' }));
+  expect((screen.getByRole('button', { name: 'Create' }) as HTMLButtonElement).disabled).toBe(true);
 
   expect(await screen.findByText(/main is 1 commit behind origin\/main/)).toBeTruthy();
   await user.click(screen.getByRole('button', { name: 'Create Anyway' }));
@@ -290,6 +307,7 @@ test('new worktree form creates immediately when declining the default-branch pu
     expect(navigateMock).toHaveBeenCalledWith({
       to: '/session/$name',
       params: { name: 'graftty-create-anyway' },
+      state: { openedPath: '/repo/alpha/.worktrees/feature-y' },
     });
   });
   expect(postedBodies).toEqual([{
@@ -309,4 +327,110 @@ test('new worktree route renders empty state when no repos are tracked', async (
   expect(await screen.findByText('No repositories tracked. Open one in Graftty first.')).toBeTruthy();
   expect(screen.getByRole('link', { name: /Back to sessions/ }).getAttribute('href')).toBe('/');
   expect(screen.queryByLabelText('Worktree name')).toBeNull();
+});
+
+// @spec WEB-7.20: When the web client opens the Add Worktree form, the application shall put the keyboard in the task, fold the project, names and branch under Worktree options with a summary, and create the worktree on Command-Return.
+test('starts on the task and leaves the name to the host', async () => {
+  const posted: Record<string, unknown>[] = [];
+  installFetch({ repos: [{ path: '/repo', displayName: 'orchard' }], post: async (init) => {
+    posted.push(JSON.parse(String(init?.body)));
+    return jsonResponse({ sessionName: 's', worktreePath: '/repo/.worktrees/harvest-map' });
+  } });
+  render(<NewWorktreePage />);
+  expect(await screen.findByRole('heading', { name: 'Add Worktree to orchard' })).toBeTruthy();
+  const task = screen.getByLabelText('What do you want to do?');
+  expect(document.activeElement).toBe(task);
+  expect(screen.queryByLabelText('Worktree name')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Worktree options' }).textContent).toContain('Auto name · New branch');
+  fireEvent.change(task, { target: { value: 'Draw a harvest map' } });
+  fireEvent.keyDown(task, { key: 'Enter', metaKey: true });
+  await waitFor(() => expect(posted).toEqual([{ repoPath: '/repo', worktreeName: '', branchName: '', agent: { taskDescription: 'Draw a harvest map' } }]));
+});
+
+// @spec WEB-7.21: When a person chooses an existing branch in the web client, the application shall list the repository's branches with a filter, refuse those that a worktree already has open, and name the worktree after the branch.
+test('opens an existing branch', async () => {
+  const user = userEvent.setup();
+  const posted: Record<string, unknown>[] = [];
+  const at = Date.now() / 1000 - 978_307_200;
+  installFetch({
+    repos: [{ path: '/repo', displayName: 'orchard' }],
+    details: { branches: [
+      { name: 'main', source: 'local', lastCommitDate: at, mountedWorktreeID: '/code/orchard' },
+      { name: 'fix/pears', source: 'remote_only', lastCommitDate: at - 7200, pullRequest: { number: 7, title: 'Pears' } },
+      { name: 'plums', source: 'local', lastCommitDate: at - 90_000 },
+    ] },
+    post: async (init) => { posted.push(JSON.parse(String(init?.body))); return jsonResponse({ sessionName: 's', worktreePath: '/w' }); },
+  });
+  render(<NewWorktreePage />);
+  await showOptions();
+  await user.click(screen.getByRole('radio', { name: 'Existing branch' }));
+  const main = await screen.findByRole('option', { name: /main/ }) as HTMLButtonElement;
+  expect(main.disabled).toBe(true);
+  expect(main.textContent).toContain('in worktree orchard');
+  expect(screen.getByRole('option', { name: /pears/ }).textContent).toContain('#7 · Pears');
+  expect((screen.getByRole('button', { name: 'Create' }) as HTMLButtonElement).disabled).toBe(true);
+  await user.type(screen.getByLabelText('Filter branches'), 'pea');
+  expect(screen.getAllByRole('option', { name: /pears|main|plums/ })).toHaveLength(1);
+  expect((screen.getByLabelText('Worktree name') as HTMLInputElement).value).toBe('fix/pears');
+  await user.click(screen.getByRole('radio', { name: 'New branch' }));
+  expect((screen.getByLabelText('Branch') as HTMLInputElement).value).toBe('fix/pears');
+  await user.click(screen.getByRole('radio', { name: 'Existing branch' }));
+  await user.click(screen.getByRole('button', { name: 'Create' }));
+  await waitFor(() => expect(posted[0]).toMatchObject({ worktreeName: 'fix/pears', branchName: 'fix/pears', existing: true }));
+});
+
+// @spec WEB-7.22: When a person adds a worktree in the web client, the application shall name the host's default agent, offer the models the host reports for the chosen agent, and offer a shell with no agent.
+test('offers agents, their models and a plain shell', async () => {
+  const user = userEvent.setup();
+  const posted: { agent: object }[] = [];
+  installFetch({
+    repos: [{ path: '/repo', displayName: 'orchard' }], details: { defaultAgentProvider: 'claude' }, models: ['large', 'small'],
+    post: async (init) => { posted.push(JSON.parse(String(init?.body))); return jsonResponse({ error: 'try again' }, 409); },
+  });
+  render(<NewWorktreePage />);
+  expect(await screen.findByRole('option', { name: 'Claude (default)' })).toBeTruthy();
+  await screen.findByRole('option', { name: 'small' });
+  await user.selectOptions(screen.getByLabelText('Model'), 'small');
+  await user.click(screen.getByRole('button', { name: 'Create' }));
+  await screen.findByText('try again');
+  expect(posted[0].agent).toEqual({ provider: 'claude', model: 'small', taskDescription: '' });
+
+  await user.selectOptions(screen.getByLabelText('Agent'), 'shell');
+  expect(screen.queryByLabelText('Model')).toBeNull();
+  expect((screen.getByLabelText('What do you want to do?') as HTMLTextAreaElement).disabled).toBe(true);
+  expect(screen.getByLabelText('Worktree name')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Create' }));
+  await waitFor(() => expect(posted[1]?.agent).toEqual({ launchAgent: false, taskDescription: '' }));
+});
+
+test('starts on an installed agent when the host has no default', async () => {
+  installFetch({ repos: [{ path: '/repo', displayName: 'orchard' }], details: { installedAgents: ['claude'] } });
+  render(<NewWorktreePage />);
+  await waitFor(() => expect((screen.getByLabelText('Agent') as HTMLSelectElement).value).toBe('claude'));
+});
+
+test('sends attached files, and refuses more than the host takes', async () => {
+  const posted: { agent: object }[] = [];
+  installFetch({ repos: [{ path: '/repo', displayName: 'orchard' }], post: async (init) => {
+    posted.push(JSON.parse(String(init?.body)));
+    return jsonResponse({ sessionName: 's', worktreePath: '/w' });
+  } });
+  const { container } = render(<NewWorktreePage />);
+  await screen.findByRole('heading');
+  const field = container.querySelector('input[type="file"]')!;
+  fireEvent.change(field, { target: { files: [new File(['hi'], 'notes.txt')] } });
+  expect(await screen.findByRole('button', { name: 'Remove notes.txt' })).toBeTruthy();
+  fireEvent.change(field, { target: { files: [new File([new Uint8Array(2.6 * 1024 * 1024)], 'big.bin')] } });
+  expect(await screen.findByText('Attachments must total 2.5 MB or less.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+  await waitFor(() => expect(posted[0]?.agent).toEqual({ taskDescription: '', promptFiles: [{ name: 'notes.txt', data: 'aGk=' }] }));
+  await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: '/', state: { backgroundPath: '/w' } }));
+});
+
+test('Escape leaves the form', async () => {
+  installFetch({ repos: [{ path: '/repo', displayName: 'orchard' }] });
+  render(<NewWorktreePage />);
+  await screen.findByRole('heading', { name: 'Add Worktree to orchard' });
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(navigateMock).toHaveBeenCalledWith({ to: '/' });
 });

@@ -71,6 +71,15 @@ describe('Needs you', () => {
     expect(screen.getByRole('button', { name: 'Actions for p' })).toBeTruthy();
   });
 
+  // @spec WEB-16.6: While the web client lists one project, it shall show the project's pinned worktrees above Needs you; while it lists several, it shall show Needs you first.
+  it('puts pinned worktrees above Needs you', () => {
+    const pinned = row('p', { sidebar: { isPinned: true } });
+    showSidebar(asking, pinned);
+    const order = screen.getAllByRole('heading').map((heading) => heading.textContent);
+    expect(order.indexOf('Pinned')).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf('Pinned')).toBeLessThan(order.indexOf('Needs you'));
+  });
+
   it('keeps a typed answer and says why when the host refuses it', async () => {
     reply = () => ({ type: 'error', code: 'stale', message: 'The agent moved on', forceAllowed: false });
     showSidebar(asking);

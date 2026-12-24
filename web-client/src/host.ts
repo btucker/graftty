@@ -13,6 +13,8 @@ export type WorktreeCommand =
   | { type: 'explain_request'; worktreeID: string; paneID: string }
   | { type: 'set_worktree_pinned'; repositoryID: string; worktreeID: string; isPinned: boolean }
   | { type: 'set_worktree_queue'; repositoryID: string; worktreeID: string; entryID: string; queueAction: QueueAction }
+  | { type: 'list_repositories' }
+  | { type: 'agent_models'; provider: TeamProvider; target: string }
   | { type: 'add_agent'; worktreeID: string; provider?: string; operationID: string }
   | { type: 'worktree_icon'; worktreeID: string; revision: string; preferSVG: boolean }
   | { type: 'project_icon'; repositoryID: string; revision: string };
@@ -20,8 +22,17 @@ export type PaneCommand =
   | { type: 'split'; target: string; direction: 'horizontal' | 'vertical' }
   | { type: 'close'; target: string; confirmIfRunning?: boolean };
 
+export type TeamProvider = 'codex' | 'claude' | 'antigravity';
+export interface RepositoryBranch {
+  name: string; lastCommitDate: number; mountedWorktreeID?: string; pullRequest?: { number: number; title: string };
+}
+/** What the Add Worktree form needs from the host's `RemoteRepositoryInfo`. */
+export interface RepositoryDetails { id: string; branches: RepositoryBranch[]; defaultAgentProvider?: string; installedAgents?: string[] }
+
 export interface WorktreeReply {
   type: string;
+  repositories?: RepositoryDetails[];
+  agentModels?: string[];
   worktreeID?: string;
   paneID?: string;
   svg?: string;
