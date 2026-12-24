@@ -131,6 +131,17 @@ describe('DesktopShell', () => {
     }
   });
 
+  it.each([{ kind: 'loading' }, { kind: 'error', message: 'offline' }])('does not call the list empty before it has one: $kind', (pending) => {
+    const ready = { ...state };
+    Object.assign(state, pending);
+    try {
+      render(<DesktopShell />);
+      expect(screen.queryByText('No worktrees')).toBeNull();
+    } finally {
+      Object.assign(state, ready);
+    }
+  });
+
   describe('with several projects', () => {
     const [group] = state.groups;
     const [a, b] = group.worktrees;
@@ -174,6 +185,21 @@ describe('DesktopShell', () => {
       expect(list().getByText('a')).toBeTruthy();
     });
 
+    it('stays in the project when its open worktree is deleted', () => {
+      const [first, , c] = rows;
+      const main = { ...c, path: '/wt/main', displayName: 'main', displayBranch: 'main', state: 'closed', layout: null };
+      const show = (...worktrees: unknown[]) => { state.groups = [{ ...group, worktrees: worktrees as typeof group.worktrees }]; };
+      show(first, c, main);
+      const view = render(<DesktopShell />);
+      choose('two');
+      fireEvent.click(list().getByText('c'));
+      show(first, main);
+      view.rerender(<DesktopShell />);
+      expect(rail().getByRole('button', { name: /^two,/ }).getAttribute('aria-current')).toBe('true');
+      expect(list().getByText('main')).toBeTruthy();
+      expect(screen.queryAllByTestId('tp')).toEqual([]);
+    });
+
     // @spec WEB-14.6: When the person searches worktrees in the web client at desktop width, the application shall search every project, and opening a result shall choose its project.
     it('searches every project', () => {
       render(<DesktopShell />);
@@ -183,6 +209,14 @@ describe('DesktopShell', () => {
       fireEvent.change(search, { target: { value: '' } });
       expect(list().getByText('c')).toBeTruthy();
       expect(list().queryByText('a')).toBeNull();
+    });
+
+    it('finds a project by the name it is shown under', () => {
+      projects.value = [project('one', { name: 'shown-name' }), project('two')];
+      render(<DesktopShell />);
+      fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'shown-n' } });
+      expect(list().getByText('a')).toBeTruthy();
+      expect(list().queryByText('c')).toBeNull();
     });
 
     it('starts a new worktree in the chosen project', () => {

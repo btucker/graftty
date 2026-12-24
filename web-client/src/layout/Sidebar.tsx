@@ -24,8 +24,9 @@ function divergence(wt: WorktreePanes): string | null {
   return `↑${ahead} ↓${behind}`;
 }
 
-const matches = (wt: WorktreePanes, query: string) =>
-  `${wt.repoDisplayName} ${hostLabel(wt) ?? ''} ${wt.displayName} ${wt.displayBranch}`.toLowerCase().includes(query.trim().toLowerCase());
+/** A project is shown under its origin's name, which can differ from its folder's, so both count. */
+const matches = (group: RepoGroup, wt: WorktreePanes, query: string) =>
+  `${group.repoDisplayName} ${wt.repoDisplayName} ${hostLabel(wt) ?? ''} ${wt.displayName} ${wt.displayBranch}`.toLowerCase().includes(query.trim().toLowerCase());
 
 const SECTIONS: { key: keyof WorktreeSections; title: string; collapsed?: boolean }[] = [
   { key: 'pinned', title: 'Pinned' },
@@ -41,7 +42,7 @@ export function Sidebar(props: SidebarProps) {
   // Held here because a poll can move a row to another section while its dialog is open.
   const actions = useWorktreeActions();
   const visible = (query.trim() ? searchGroups : groups)
-    .map((group) => ({ ...group, worktrees: group.worktrees.filter((wt) => matches(wt, query)) }))
+    .map((group) => ({ ...group, worktrees: group.worktrees.filter((wt) => matches(group, wt, query)) }))
     .filter((group) => group.worktrees.length > 0);
   const waiting = needsYou(visible.flatMap((group) => group.worktrees));
   return (

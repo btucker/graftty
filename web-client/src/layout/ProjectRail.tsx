@@ -19,6 +19,8 @@ function savedSize(): RailSize {
   } catch { return { width: RAIL.initial, collapsed: false }; }
 }
 
+const ICON_RETRY_MS = 10_000;
+
 // A revision names its content, so one request per revision is enough.
 const icons = new Map<string, Promise<string | null>>();
 
@@ -40,13 +42,22 @@ function ProjectIcon({ project }: { project: WebProject }) {
   useEffect(() => {
     if (!repositoryID || !revision) return;
     let current = true;
-    void loadIcon(repositoryID, revision).then((url) => { if (current && url) setImage({ revision, url }); });
-    return () => { current = false; };
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const load = () => void loadIcon(repositoryID, revision).then((url) => {
+      if (!current) return;
+      if (url) setImage({ revision, url });
+      else retry = setTimeout(load, ICON_RETRY_MS); // The project's Mac may be away.
+    });
+    load();
+    return () => { current = false; clearTimeout(retry); };
   }, [repositoryID, revision]);
   const accent = /^[0-9a-f]{6}$/i.test(project.accentHex ?? '') ? `#${project.accentHex}` : PALETTE[project.colorIndex];
   return (
     <span className="project-icon" style={{ '--project': accent } as CSSProperties}>
-      {revision && image?.revision === revision ? <img src={image.url} alt="" /> : project.initials}
+      {revision && image?.revision === revision
+        // A headless host sends the original file, which may be a format only macOS reads.
+        ? <img src={image.url} alt="" onError={() => setImage(null)} />
+        : project.initials}
     </span>
   );
 }

@@ -136,8 +136,9 @@ export function busyAgents(wt: WorktreePanes): number {
 /** Whether a worktree has something the person has not dealt with: a question, a notice or an unread finished turn. */
 export function waitsForPerson(wt: WorktreePanes): boolean {
   if (wt.sidebar?.queue || isArchived(wt)) return false;
-  const status = statusOf(wt);
-  return status.kind === 'question' || status.kind === 'notice' || (status.kind === 'summary' && status.unread);
+  const { kind } = statusOf(wt);
+  // While another agent works, the status line says so instead of naming the finished turn.
+  return kind === 'question' || kind === 'notice' || unseenStop(wt) !== null;
 }
 
 /** The one line a row shows under its name, in the Mac sidebar's order of importance. */

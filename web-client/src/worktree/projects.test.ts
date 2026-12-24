@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { WorktreePanes } from '../paneTypes';
-import { countsOf, withUnlisted } from './projects';
+import { countsOf, groupOf, withUnlisted } from './projects';
 
 const leaf = (sessionName: string, isBusy: boolean) => ({ kind: 'leaf', sessionName, title: sessionName, attentionText: null, isBusy, attentionSource: null });
 const row = (path: string, more: object = {}): WorktreePanes => ({
@@ -20,6 +20,24 @@ describe('projects', () => {
       row('/done', { sidebar: { id: 'p:1', projectID: 'p', unseenAgentStop: stop } }),
       row('/set-aside', { ...busy, sidebar: { id: 'p:2', projectID: 'p', queue: { archived: {} }, unseenAgentStop: stop } }),
     ])).toEqual({ waiting: 2, working: 2 });
+  });
+
+  it('count a finished turn as waiting while another agent in the worktree works', () => {
+    const layout = { kind: 'split', direction: 'horizontal', ratio: 0.5, left: leaf('a', false), right: leaf('b', true) };
+    const sidebar = { id: 'p:1', projectID: 'p', paneIDs: { a: 'slot-a', b: 'slot-b' }, unseenAgentStop: { ...stop, paneSlotID: 'slot-a' } };
+    expect(countsOf([row('/mixed', { layout, sidebar })])).toEqual({ waiting: 1, working: 1 });
+  });
+
+  it('name the host of a project that is only on another one', () => {
+    const project = { id: 'm', name: 'app', initials: 'AP', colorIndex: 0, memberIDs: ['here:app', 'there:app'], isOnSeveralHosts: false };
+    const on = (id: string, deviceLabel: string, relayDepth: number) =>
+      row(`/${id}`, { origin: { deviceID: { value: id }, deviceLabel, relayDepth }, sidebar: { id: `${id}:1`, projectID: `${id}:app` } });
+    const [local, remote] = [on('here', 'Studio', 0), on('there', 'Laptop', 1)];
+    expect(groupOf(project, [remote]).host).toBe('Laptop');
+    expect(groupOf(project, [local]).host).toBeNull();
+    expect(groupOf({ ...project, name: 'Laptop' }, [remote]).host).toBeNull();
+    // Here each row names its own host.
+    expect(groupOf({ ...project, isOnSeveralHosts: true }, [remote, local]).host).toBeNull();
   });
 
   it('include a worktree whose project the host has not listed', () => {

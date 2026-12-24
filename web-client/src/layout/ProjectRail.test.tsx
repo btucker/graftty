@@ -3,14 +3,15 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import fixture from '../../../Tests/GrafttyProtocolTests/Fixtures/web-projects.json';
 import type { WebProject } from '../worktree/projects';
 
-const command = vi.hoisted(() => vi.fn(async (_: unknown) => ({ type: 'icon', imageData: 'AAAA' })));
+const command = vi.hoisted(() => vi.fn(async (_: unknown): Promise<{ type: string; imageData?: string }> => ({ type: 'icon', imageData: 'AAAA' })));
 vi.mock('../host', async (original) => ({ ...(await original<typeof import('../host')>()), worktreeCommand: command }));
 import { ProjectRail } from './ProjectRail';
 
 const projects: WebProject[] = fixture;
-const show = async (onSelect = vi.fn()) => {
-  const view = render(<ProjectRail projects={projects} selectedID={projects[0].id} onSelect={onSelect}
-    counts={(p) => (p === projects[0] ? { waiting: 120, working: 2 } : { waiting: 0, working: 0 })} />);
+const show = async (onSelect = vi.fn(), revision = 'r1') => {
+  const [app, ...others] = projects;
+  const view = render(<ProjectRail projects={[{ ...app, icon: { ...app.icon!, revision } }, ...others]} selectedID={app.id} onSelect={onSelect}
+    counts={(p) => (p.id === app.id ? { waiting: 120, working: 2 } : { waiting: 0, working: 0 })} />);
   await act(async () => {});
   return view;
 };
@@ -33,6 +34,26 @@ describe('ProjectRail', () => {
     expect(app.getAttribute('aria-current')).toBe('true');
     fireEvent.click(screen.getByRole('button', { name: /^solo · Offline/ }));
     expect(onSelect).toHaveBeenCalledWith(projects[1]);
+  });
+
+  it('asks again for an icon whose Mac could not be reached', async () => {
+    vi.useFakeTimers();
+    try {
+      command.mockRejectedValueOnce(new Error('not connected'));
+      await show(vi.fn(), 'late');
+      expect(rail().querySelector('img')).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(rail().querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,AAAA');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows the initials for an image the browser cannot read', async () => {
+    await show();
+    fireEvent.error(rail().querySelector('img')!);
+    expect(rail().querySelector('img')).toBeNull();
+    expect(screen.getByText('AP')).toBeTruthy();
   });
 
   // @spec WEB-14.3: When the person collapses the web project column with its button or by dragging it narrower than 112 points, the application shall keep only the icons and counts in a 64-point column, and shall keep the collapse and the expanded width between visits.

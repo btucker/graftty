@@ -1,5 +1,6 @@
 import type { RepoGroup } from '../hooks/useWorktreePanes';
 import type { WorktreePanes } from '../paneTypes';
+import { hostLabel } from './hosts';
 import { busyAgents, waitsForPerson } from './status';
 
 /** `WebProject` on the host (WEB-14.1). */
@@ -38,9 +39,12 @@ export function withUnlisted(projects: WebProject[], worktrees: WorktreePanes[])
 export const worktreesIn = (project: WebProject, worktrees: WorktreePanes[]) =>
   worktrees.filter((wt) => project.memberIDs.includes(projectIDOf(wt)));
 
-export const groupOf = (project: WebProject, worktrees: WorktreePanes[]): RepoGroup => ({
-  key: project.id, repoDisplayName: project.name, host: null, namesHosts: project.isOnSeveralHosts, worktrees: worktreesIn(project, worktrees),
-});
+export function groupOf(project: WebProject, worktrees: WorktreePanes[]): RepoGroup {
+  const rows = worktreesIn(project, worktrees);
+  const host = project.isOnSeveralHosts || rows.length === 0 ? null : hostLabel(rows[0]);
+  return { key: project.id, repoDisplayName: project.name, host: host === project.name ? null : host,
+    namesHosts: project.isOnSeveralHosts, worktrees: rows };
+}
 
 /** The numbers on a project: worktrees waiting for the person, and agents working. */
 export const countsOf = (worktrees: WorktreePanes[]) => ({

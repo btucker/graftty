@@ -40,14 +40,19 @@ export function DesktopShell() {
   const find = (path: string | null | undefined) => all.find((w) => w.path === path);
   const kept = find(selectedPath) ?? find(lastRemote.current?.path);
   const away = kept ? null : lastRemote.current;
-  const selected = kept ?? (away ? null : all.find((w) => w.path !== backgroundPath && w.state === 'running')
-    ?? all.find((w) => w.path !== backgroundPath) ?? null);
+  // When the open worktree is deleted, another one in its project takes its place if there is one.
+  const lastProject = useRef<WebProject | null>(null);
+  const firstOf = (rows: WorktreePanes[]) => rows.find((w) => w.path !== backgroundPath && w.state === 'running')
+    ?? rows.find((w) => w.path !== backgroundPath);
+  const selected = kept ?? (away ? null
+    : firstOf(lastProject.current ? worktreesIn(lastProject.current, all) : []) ?? firstOf(all) ?? null);
   useEffect(() => { if (selected) lastRemote.current = isRemote(selected) ? selected : null; });
   const shown = selected ?? away;
   useLeaveWorktree(selected);
 
   const projects = withUnlisted(useProjects(), all);
   const projectOf = (wt: WorktreePanes | null) => projects.find((p) => wt && p.memberIDs.includes(projectIDOf(wt)));
+  useEffect(() => { if (selected) lastProject.current = projectOf(selected) ?? null; });
   // The column follows the open worktree, except for a project that has none to open.
   const [emptyProjectID, setEmptyProjectID] = useState<string | null>(null);
   const project = projects.find((p) => p.id === emptyProjectID) ?? projectOf(shown) ?? projects[0];
@@ -92,14 +97,14 @@ export function DesktopShell() {
           state: { worktreeFocus: shown ? { path: shown.path, session: focusedSession } : undefined, repoPath: addTo },
         })}>+ Add worktree</button>
         {state.kind === 'error' ? <div className="form-problem" role="alert">{state.message}</div> : null}
-        <Sidebar
+        {state.kind === 'ready' ? <Sidebar
           groups={project ? [groupOf(project, all)] : []}
           searchGroups={projects.map((p) => groupOf(p, all))}
           selectedPath={selected?.path ?? null}
           focusedSessionName={focusedSession}
           onSelectWorktree={(path) => select(path, null)}
           onSelectPane={select}
-        />
+        /> : null}
       </div>
       <main className="desktop-content">
         {selected
