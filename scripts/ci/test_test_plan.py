@@ -371,7 +371,7 @@ class MacPlanTests(unittest.TestCase):
             self.assertEqual(sum(bool(re.search(batch.pattern, test)) for batch in batches), 1, test)
 
     def test_shared_mac_resources_get_exclusive_processes(self):
-        names = ["FilePreviewWindowTests", "DedicatedChromeBackendTests",
+        names = ["FilePreviewWindowTests", "FilePreviewWindowConstraintTests", "DedicatedChromeBackendTests",
                  "ZmxNativeHostManagedIntegrationTests", "WebServerAsyncLifecycleTests"]
         ids = [f"MacTests.{name}/test()" for name in names] + ["MacTests.Ordinary/test()"]
         batches = test_plan.mac_batches(ids)

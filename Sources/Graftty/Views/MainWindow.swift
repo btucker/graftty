@@ -554,7 +554,8 @@ struct MainWindow: View {
     /// in `WindowFrameTracker` is the only reliable way.
     ///
     /// Priority:
-    /// 1. Saved non-default frame, if it overlaps a connected screen → apply as-is.
+    /// 1. Saved non-default frame with enough overlap for the tracker to
+    ///    restore it. The tracker fits it to the visible screens at launch.
     /// 2. Otherwise → center the default size (from `WindowFrame()`) on the
     ///    primary screen's visible frame. This covers both first launch and
     ///    the "user unplugged the external monitor the window was parked on"

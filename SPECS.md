@@ -668,6 +668,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-5.4** When Graftty starts on macOS without Full Disk Access, the application shall check Full Disk Access off the main actor and present a window-attached sheet prompting the user to grant it in System Settings (`x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles`), firing at most once per process, skipping when Full Disk Access is granted or indeterminate, and remaining permanently suppressible via a "Don't Ask Again" choice persisted in UserDefaults.
 
+**LAYOUT-5.5** When restoring a saved main window frame at launch, the application shall require at least 40 points of overlap in both dimensions on one screen, keep a frame fully covered by the screens' visible areas, and otherwise move and if necessary shrink it to fit the visible area with the most overlap.
+
+**LAYOUT-5.6** When displays change after launch, the application shall leave the main window where AppKit places it and track its resulting windowed frame.
+
+**LAYOUT-5.7** If a display change interrupts a main window move or live resize, then the application shall save the final windowed frame.
+
+**LAYOUT-5.8** While the main window is in native full screen, the application shall leave placement to AppKit and preserve its saved windowed frame.
+
 ## STATE — Worktree Entry States
 
 ### STATE-1.x — State Definitions
@@ -751,6 +759,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TERM-4.3** When the user releases a divider drag, the application shall persist the new ratio in the worktree's split tree so that the layout survives app restarts. Intermediate positions during the drag need not be persisted.
 
 **TERM-4.4** When a pane is removed from the split tree, the application shall forward the new layout size to libghostty so remaining panes reflow to fill the vacated space.
+
+**TERM-4.5** When a window changes screens or displays are reconfigured, the application shall resynchronize each local terminal pane's content scale and backing-pixel viewport even if the scale is unchanged. While the window has no screen, the application shall preserve the last scale and size except for follower sizes supplied in pixels.
 
 ### TERM-5.x — Closing a Pane
 
