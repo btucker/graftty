@@ -124,7 +124,7 @@ describe('worktree-panes-web', () => {
       [sidebar!.brief!, ['title', 'context', 'completed', 'next', 'decisions', 'updatedAt', 'history'] satisfies (keyof WorktreeBrief)[]],
       [sidebar!.brief!.history[0], ['id', 'timestamp', 'title', 'completed', 'decisions'] satisfies (keyof Checkpoint)[]],
       [agents![0], ['id', 'name', 'provider', 'status', 'sessionName', 'completionID', 'result', 'chatAvailable', 'chatConversationID', 'role',
-        'suggestedName', 'nowSummary', 'isPrimary'] satisfies (keyof AgentSession)[]],
+        'suggestedName', 'nowSummary', 'isPrimary', 'launched'] satisfies (keyof AgentSession)[]],
       [remote, ['origin'] satisfies (keyof WorktreePanes)[]],
       [remote.origin!, ['deviceID', 'deviceLabel', 'relayDepth'] satisfies (keyof WorktreeOrigin)[]],
       [remote.sidebar!, ['detailRevision'] satisfies (keyof SidebarMetadata)[]],

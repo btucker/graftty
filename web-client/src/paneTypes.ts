@@ -102,6 +102,8 @@ export interface AgentSession {
   suggestedName?: string;
   nowSummary?: string;
   isPrimary?: boolean;
+  /** The host started this agent, rather than finding one started by hand in a shell. */
+  launched?: boolean;
 }
 /** The host a row belongs to. `relayDepth` is 0 on this Mac, and on a cloud agent's own row. */
 export interface WorktreeOrigin { deviceID: { value: string }; deviceLabel: string; relayDepth: number }

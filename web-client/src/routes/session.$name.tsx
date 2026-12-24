@@ -4,7 +4,7 @@ import { ChatPanel } from '../chat/ChatPanel';
 import { TerminalPane } from '../components/TerminalPane';
 import { fitToVisibleViewport } from '../components/visibleViewport';
 import { useWorktreePanes } from '../hooks/useWorktreePanes';
-import { ViewSwitch } from '../worktree/Workspace';
+import { ViewSwitch } from '../worktree/PaneViews';
 import { agentName, workspaceOf } from '../worktree/status';
 import { useLeaveWorktree } from '../worktree/useLeaveWorktree';
 import { useWorkspaceState } from '../worktree/useWorkspaceState';
