@@ -42,7 +42,11 @@ jobs:
           name: graftty-linux-${{ matrix.arch }}
           path: dist
       - name: Build and test the release image
+        env:
+          OWNER: ${{ github.repository_owner }}
+          ARCH: ${{ matrix.arch }}
         run: |
+          export GRAFTTY_RUNNER_CACHE_IMAGE="ghcr.io/${OWNER,,}/graftty-runner:cache-$ARCH"
           (cd dist && sha256sum -c ./*.sha256)
           scripts/linux/runner/build.sh dist/*.tar.gz graftty-runner:release
           scripts/linux/runner/smoke-test.sh graftty-runner:release
@@ -63,6 +67,11 @@ jobs:
           docker push "$image"
           mkdir digests
           docker inspect --format '{{index .RepoDigests 0}}' "$image" > "digests/$ARCH.txt"
+          # The next release reuses this image's unchanged layers. Without them
+          # it only builds and downloads more, so a failure must not stop this one.
+          cache="ghcr.io/${OWNER,,}/graftty-runner:cache-$ARCH"
+          docker tag graftty-runner:release "$cache"
+          docker push "$cache" || echo "::warning::Could not update $cache"
       - uses: actions/upload-artifact@v4
         with:
           name: graftty-runner-digest-${{ matrix.arch }}

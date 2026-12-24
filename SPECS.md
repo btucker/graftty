@@ -1142,6 +1142,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-2.14** When GitRunner launches a host Git command, the application shall override repository hooks, filesystem monitor, external diff, and SSH command configuration and enable system SSH only for an explicit transport operation.
 
+**GIT-2.15** When a linked worktree's index, reflog or lock files change and its repository does not use reftable storage, the Linux worktree monitor shall not report a change to the repository's worktree list; it shall report one when a worktree is added, removed, locked, moved, or switches branch.
+
+**GIT-2.16** While remote-tracking refs are unchanged, the Linux worktree monitor shall inspect only their directories, and it shall detect any created, updated or deleted ref regardless of how many exist.
+
 ### GIT-3.x — Change Handling
 
 **GIT-3.1** When a new worktree is detected, the application shall add a new entry in the closed state and briefly flash its background highlight.
@@ -2305,6 +2309,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **DIST-4.25** When a container runner checks for updates, it shall install only a newer checksum-verified stable Linux bundle while idle and roll back if the replacement fails readiness checks.
 
 **DIST-4.26** When an idle container runner checks for updates manually or on its automatic schedule, it shall update an existing native Claude Code installation on its configured channel even when Graftty is current, respect update opt-outs, and leave custom installations alone.
+
+**DIST-4.27** When publishing graftty-runner, the image shall keep system packages, bundled libraries and Graftty's executables in separate layers and reuse unchanged layers from the previous release, refreshing system packages at least once per calendar week in which a release is published.
 
 ## WEB — Web Access
 
@@ -7711,6 +7717,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERF-1.99** While remote terminal input is arriving, the Mac host shall hold one latency-critical user-initiated activity that allows idle system sleep and release it after five seconds without input.
 
 **PERF-1.100** When rows change height, rows are removed, or the Mac sidebar resizes with legacy scrollers, the application shall settle layout for both short and overflowing worktree lists.
+
+**PERF-1.101** When one worktree's index changes, the headless host shall recompute only that worktree's status instead of rescanning every worktree and ref in its repository.
+
+**PERF-1.102** While no repository change is reported or found, the headless host shall sweep refs and running worktrees about every fifteen seconds and closed worktrees about every two minutes, and it shall refresh a worktree once when it closes.
 
 ## PORTS — PORTS
 
