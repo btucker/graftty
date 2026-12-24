@@ -787,24 +787,25 @@ final class RemoteMacsModel: ObservableObject {
     }
 
     func sendRelayedPaneControl(
-        _ request: PaneControlRequest
+        _ request: PaneControlRequest, includeRelayed: Bool = false
     ) async -> PaneControlResponse? {
+        let router = includeRelayed ? relayRouter : pairedClientRouter
         let translated: PaneControlRequest
         let identity: RemoteMacIdentity
-        var splitWorktreePath: String?
+        var splitRoute: RelayedPaneTarget?
         switch request {
         case .split(let target, let direction):
-            guard let route = pairedClientRouter.resolvePane(target) else { return nil }
+            guard let route = router.resolvePane(target) else { return nil }
             identity = route.identity
-            splitWorktreePath = route.worktreePath
+            splitRoute = route
             translated = .split(target: route.sessionName, direction: direction)
         case let .close(target, confirmIfRunning):
-            guard let route = pairedClientRouter.resolvePane(target) else { return nil }
+            guard let route = router.resolvePane(target) else { return nil }
             identity = route.identity
             translated = .close(target: route.sessionName, confirmIfRunning: confirmIfRunning)
         case .swap(let source, let target):
-            guard let sourceRoute = pairedClientRouter.resolvePane(source),
-                  let targetRoute = pairedClientRouter.resolvePane(target),
+            guard let sourceRoute = router.resolvePane(source),
+                  let targetRoute = router.resolvePane(target),
                   sourceRoute.identity == targetRoute.identity,
                   sourceRoute.worktreePath == targetRoute.worktreePath else {
                 return nil
@@ -815,11 +816,11 @@ final class RemoteMacsModel: ObservableObject {
                 target: targetRoute.sessionName
             )
         case .equalize(let target):
-            guard let route = pairedClientRouter.resolvePane(target) else { return nil }
+            guard let route = router.resolvePane(target) else { return nil }
             identity = route.identity
             translated = .equalize(target: route.sessionName)
         case .resize(let target, let direction, let amount, let viewportExtent):
-            guard let route = pairedClientRouter.resolvePane(target) else { return nil }
+            guard let route = router.resolvePane(target) else { return nil }
             identity = route.identity
             translated = .resize(
                 target: route.sessionName,
@@ -834,13 +835,14 @@ final class RemoteMacsModel: ObservableObject {
             connecting: nil
         ).value
         guard case .splitCreated(let sessionName) = response,
-              let splitWorktreePath else {
+              let splitRoute else {
             return response
         }
-        return .splitCreated(sessionName: pairedClientRouter.registerCreatedPane(
+        return .splitCreated(sessionName: router.registerCreatedPane(
             identity: identity,
-            worktreePath: splitWorktreePath,
-            sessionName: sessionName
+            worktreePath: splitRoute.worktreePath,
+            sessionName: sessionName,
+            downstreamOwner: splitRoute.downstreamOwnerID
         ))
     }
 
@@ -1783,8 +1785,8 @@ final class RemoteMacsModel: ObservableObject {
         return worktreePanesByRemote[identity]?.first { $0.path == worktree.path } ?? worktree
     }
 
-    func pairedRelayTerminalTarget(alias: String) throws -> (RelayedPaneTarget, RemoteMac) {
-        guard let target = pairedClientRouter.resolvePane(alias),
+    func relayTerminalTarget(alias: String, includeRelayed: Bool = false) throws -> (RelayedPaneTarget, RemoteMac) {
+        guard let target = (includeRelayed ? relayRouter : pairedClientRouter).resolvePane(alias),
               let remoteMac = savedRemoteMacs.first(where: {
                   RemoteMacIdentity($0) == target.identity
               }) else {
@@ -1800,10 +1802,11 @@ final class RemoteMacsModel: ObservableObject {
         hello: TerminalAttachHello? = nil,
         visibility: TerminalVisibility? = nil,
         resume: TerminalResumeCursor? = nil,
-        passThroughBinaryPaging: Bool = false
+        passThroughBinaryPaging: Bool = false,
+        includeRelayed: Bool
     ) async throws -> any WebSocketClient & Sendable {
-        let (target, remoteMac) = try pairedRelayTerminalTarget(alias: alias)
-        relayOwnershipStore?.register(sessionName: alias, worktreePath: pairedClientRouter.worktreeAlias(for: target))
+        let (target, remoteMac) = try relayTerminalTarget(alias: alias, includeRelayed: includeRelayed)
+        relayOwnershipStore?.register(sessionName: alias, worktreePath: (includeRelayed ? relayRouter : pairedClientRouter).worktreeAlias(for: target))
         _ = try await connect(to: remoteMac)
         return try await openTerminalSession(
             identity: target.identity,
@@ -1823,7 +1826,8 @@ final class RemoteMacsModel: ObservableObject {
         initialGrid: DisplayGrid?,
         visibility: TerminalVisibility?,
         resume: TerminalResumeCursor?,
-        passThroughBinaryPaging: Bool
+        passThroughBinaryPaging: Bool,
+        includeRelayed: Bool = false
     ) async throws -> (
         client: any WebSocketClient & Sendable,
         displayClientID: DisplayClientID,
@@ -1848,7 +1852,8 @@ final class RemoteMacsModel: ObservableObject {
             hello: hello,
             visibility: effectiveVisibility,
             resume: resume,
-            passThroughBinaryPaging: passThroughBinaryPaging
+            passThroughBinaryPaging: passThroughBinaryPaging,
+            includeRelayed: includeRelayed
         )
         return (client, displayClientID, grid, effectiveVisibility)
     }
@@ -1857,7 +1862,8 @@ final class RemoteMacsModel: ObservableObject {
         alias: String,
         initialGrid: DisplayGrid? = nil,
         visibility: TerminalVisibility? = nil,
-        resume: TerminalResumeCursor? = nil
+        resume: TerminalResumeCursor? = nil,
+        includeRelayed: Bool = false
     ) async throws -> RelayedTerminalByteStream {
         let opened = try await openRelayedTerminalClient(
             alias: alias,
@@ -1865,7 +1871,8 @@ final class RemoteMacsModel: ObservableObject {
             initialGrid: initialGrid,
             visibility: visibility,
             resume: resume,
-            passThroughBinaryPaging: false
+            passThroughBinaryPaging: false,
+            includeRelayed: includeRelayed
         )
         return RelayedTerminalByteStream(
             client: opened.client,

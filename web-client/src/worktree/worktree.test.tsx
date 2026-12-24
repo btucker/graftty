@@ -28,7 +28,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
 
 function showSidebar(...worktrees: WorktreePanes[]) {
   const onSelectPane = vi.fn();
-  const props = (list: WorktreePanes[]): SidebarProps => ({ groups: [{ repoDisplayName: 'repo', worktrees: list }],
+  const props = (list: WorktreePanes[]): SidebarProps => ({ groups: [{ key: 'repo', repoDisplayName: 'repo', host: null, worktrees: list }],
     selectedPath: null, focusedSessionName: null, onSelectWorktree: vi.fn(), onSelectPane });
   const view = render(<Sidebar {...props(worktrees)} />);
   return { onSelectPane, poll: (...next: WorktreePanes[]) => view.rerender(<Sidebar {...props(next)} />) };

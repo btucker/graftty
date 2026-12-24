@@ -8,7 +8,6 @@ import GrafttyProtocol
 import GrafttyRemoteClient
 
  extension PaneControlRequest {
-    fileprivate
     var primaryTarget: String? {
         switch self {
         case .split(let target, _), .close(let target, _),
@@ -1003,7 +1002,7 @@ extension GrafttyApp {
 
         let validateWarmTarget: WarmSessionTargetValidator = { [terminalManager, remoteMacsModel = services.remoteMacsModel] sessionName in
             if sessionName.hasPrefix("relay-pane-") {
-                _ = try await remoteMacsModel.pairedRelayTerminalTarget(alias: sessionName)
+                _ = try await remoteMacsModel.relayTerminalTarget(alias: sessionName)
             } else if await terminalManager.worktreePath(forSessionName: sessionName) == nil {
                 throw HostRuntimeError.notFound(sessionName)
             }

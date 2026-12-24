@@ -12,7 +12,8 @@
     {"type": "set_worktree_queue", "repositoryID": "/r", "worktreeID": "/w", "entryID": "11111111-2222-3333-4444-555555555555", "queueAction": {"block": {}}},
     {"type": "set_worktree_queue", "repositoryID": "/r", "worktreeID": "/w", "entryID": "11111111-2222-3333-4444-555555555555", "queueAction": {"unblock": {"id": "11111111-2222-3333-4444-555555555555"}}},
     {"type": "add_agent", "worktreeID": "/w", "provider": "codex", "operationID": "11111111-2222-3333-4444-555555555555"},
-    {"type": "worktree_icon", "worktreeID": "/w", "revision": "abc:1", "preferSVG": true}
+    {"type": "worktree_icon", "worktreeID": "/w", "revision": "abc:1", "preferSVG": true},
+    {"type": "worktree_detail", "worktreeID": "/w"}
   ],
   "pane": [
     {"type": "split", "target": "s", "direction": "vertical"},

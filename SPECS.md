@@ -2572,6 +2572,36 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-10.13** While the software keyboard covers part of a phone's screen, the web client shall keep an agent's page, with its terminal or its Chat composer, inside the part that remains visible.
 
+### WEB-12.x
+
+**WEB-12.1** When a browser opens a terminal that belongs to another Mac, the application shall carry its output, input and window size over the web connection in order, holding input until the other Mac has opened the terminal.
+
+**WEB-12.2** When the web client asks for worktrees, the application shall append the worktrees on connected Macs and the cloud agents to its own, and shall send older clients only the rows they can open.
+
+**WEB-12.3** If a request for a remote terminal lacks the page's credential or origin, comes from another user, or names a terminal that no connected Mac offers, then the application shall refuse it without contacting the other Mac.
+
+**WEB-12.4** While worktrees from several hosts are listed, the web client shall group them by project and host, name the host beside each project that is not on this Mac, and find them by host name in a search.
+
+**WEB-12.5** While a worktree is on another Mac, the web client shall show its ports without a link and say that they open from that Mac, because this Mac does not serve them.
+
+**WEB-12.6** When a person opens the context of a worktree whose history its host keeps back, the web client shall ask that host for the history and show it.
+
+**WEB-12.7** While cloud agents are listed, the web client shall show each one's state in the Mac sidebar's words, list those that wait for the person under Needs you, and show an agent whose connection failed as not connected.
+
+**WEB-12.8** When a person opens a cloud agent in the web client, the application shall show its conversation and explain that it has no terminal, and its menu shall offer to rename, pin and hide it.
+
+**WEB-12.9** While Macs are connected, the web client's worktrees shall match those the Mac sidebar lists from other Macs, and shall offer Chat for each agent whose Mac this Mac can reach directly.
+
+**WEB-12.10** When a browser sends a worktree or pane command for a worktree on another Mac, the application shall run it on that Mac, including one reached through a second Mac.
+
+**WEB-12.11** When a browser renames, pins or hides a cloud agent, the application shall make the same change as the Mac sidebar's menu, and shall refuse a command for a cloud agent it does not list.
+
+**WEB-12.12** When the updates of an open agent chat stop although its conversation has not ended, the application shall close the viewer's chat channel, so that the viewer attaches again instead of showing a conversation that no longer changes.
+
+**WEB-12.13** When the open worktree is on another Mac and leaves the list, the web client shall keep it open as unavailable until it returns or the person chooses another, rather than move the keyboard to another worktree's terminal.
+
+**WEB-12.14** When a browser splits one terminal message into several WebSocket frames, as Chromium does for a large paste, the application shall deliver the whole message as one input, and if the frames do not form a message, then it shall close the connection.
+
 ### WEB-13.x — Arranging agents in the web client
 
 **WEB-13.1** While arranging a worktree's agents and shells, the web client shall follow the same stage, tab, gallery and drawer rules as the Mac workspace, keeping every session in exactly one position.
