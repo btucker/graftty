@@ -219,6 +219,19 @@ struct WorktreePanesTests {
         )
     }
 
+    @Test("Merge state is optional on the wire, so old and new hosts and clients keep decoding each other")
+    func mergeInProgressIsOptionalOnTheWire() throws {
+        let merging = WorktreeWireStats(ahead: 0, behind: 0, hasUncommittedChanges: false, baseRef: nil, mergeInProgress: true)
+        #expect(!merging.isEmpty)
+        #expect(try JSONDecoder().decode(WorktreeWireStats.self, from: JSONEncoder().encode(merging)) == merging)
+
+        let oldHost = Data(#"{"ahead":0,"behind":0,"hasUncommittedChanges":false}"#.utf8)
+        let decoded = try JSONDecoder().decode(WorktreeWireStats.self, from: oldHost)
+        #expect(decoded.mergeInProgress == nil)
+        #expect(decoded.isEmpty)
+        #expect(!String(decoding: try JSONEncoder().encode(decoded), as: UTF8.self).contains("mergeInProgress"))
+    }
+
     @Test
     func withReplacesOnlyNamedFieldsAndKeepsTheRest() throws {
         let row = WorktreePanes(
