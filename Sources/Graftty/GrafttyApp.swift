@@ -412,9 +412,8 @@ struct GrafttyApp: App {
         // the title bar area; MainWindow leaves ~72pt of leading space
         // on the breadcrumb for the traffic lights.
         .windowStyle(.hiddenTitleBar)
-        // Default size only. Restoration of the exact saved frame is handled
-        // by WindowFrameTracker (see MainWindow), which applies the saved
-        // NSWindow.frame directly after the window is created. We cannot use
+        // Default size only. WindowFrameTracker (see MainWindow) fits the
+        // saved frame to the available screens after creation. We cannot use
         // SwiftUI's `.defaultPosition(_:)` for this because on macOS 14 it
         // takes a UnitPoint (normalized 0..1), not pixel coordinates — passing
         // pixel values is silently a no-op.
