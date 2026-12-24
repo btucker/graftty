@@ -1,10 +1,17 @@
 import { useCallback, useState } from 'react';
-import type { DraftImage } from './images';
+import type { DraftDocument, DraftImage } from './attachments';
 
 /** What the composer holds, and why its last action did not go through. */
-export interface Draft { text: string; images: DraftImage[]; problem: string | null }
+export interface Draft {
+  text: string;
+  images: DraftImage[];
+  documents: DraftDocument[];
+  problem: string | null;
+  /** The terminal's unsent text that this draft started from. A send replaces only that text. */
+  terminalBase?: string;
+}
 
-const EMPTY: Draft = { text: '', images: [], problem: null };
+const EMPTY: Draft = { text: '', images: [], documents: [], problem: null };
 
 /** Unsent drafts for this visit, so switching to Terminal or another worktree does not lose one. */
 export const drafts = new Map<string, Draft>();
@@ -19,4 +26,17 @@ export function useDraft(key: string): [Draft, (change: (now: Draft) => Partial<
     setDraft(next);
   }, [key]);
   return [draft, update];
+}
+
+/** An untouched composer takes the terminal's unsent text. An edited one keeps the person's. */
+export function followTerminal(now: Draft, terminal: string): Partial<Draft> {
+  if (now.text === (now.terminalBase ?? '') && now.images.length + now.documents.length === 0) return { text: terminal, terminalBase: terminal };
+  // Nothing is left there that a send could replace.
+  return terminal === '' ? { terminalBase: '' } : {};
+}
+
+/** Moves the terminal's unsent text into the composer, ahead of anything the person typed here. */
+export function takeTerminal(now: Draft, terminal: string): Partial<Draft> {
+  const typed = [now.terminalBase ?? '', terminal].includes(now.text) ? '' : now.text;
+  return { text: [terminal, typed].filter(Boolean).join('\n\n'), terminalBase: terminal, problem: null };
 }

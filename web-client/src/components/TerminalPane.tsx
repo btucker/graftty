@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { init, Terminal } from 'ghostty-web';
 import { webSocketProtocols, webSocketURL } from '../host';
+import { installLinks, linkAtPoint, openLink } from './terminalLinks';
 import { fitToVisibleViewport } from './visibleViewport';
 
 type Status = 'connecting' | 'reconnecting' | 'disconnected' | 'error' | string;
@@ -510,6 +511,7 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
           },
         });
         term.open(host);
+        installLinks(term);
         fitTerminal(term, host);
         const resizeObserver = new ResizeObserver(() => fitTerminal(term, host));
         resizeObserver.observe(host);
@@ -539,7 +541,9 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
         // happen mid-drag; caching at touchstart avoids a WASM call
         // (and optional-chain allocation) on every touchmove frame.
         let touchCharHeight = 0;
+        let tapStart: { x: number; y: number } | null = null;
         const onTouchStart = (ev: TouchEvent) => {
+          tapStart = ev.touches.length === 1 ? { x: ev.touches[0].clientX, y: ev.touches[0].clientY } : null;
           if (ev.touches.length !== 1) { touchStartY = null; touchLastY = null; return; }
           touchStartY = ev.touches[0].clientY;
           touchLastY = touchStartY;
@@ -556,7 +560,23 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
           touchLastY = y;
         };
         const onTouchEnd = () => { touchStartY = null; touchLastY = null; };
+        // WEB-14.8. Runs before the terminal's own handler, which would open the keyboard.
+        const onTap = (ev: TouchEvent) => {
+          const start = tapStart;
+          tapStart = null;
+          const end = ev.changedTouches?.[0];
+          const canvas = host.querySelector('canvas');
+          if (!start || touchStartY === null || !end || !canvas || touchCharHeight === 0) return;
+          if (Math.hypot(end.clientX - start.x, end.clientY - start.y) >= touchCharHeight) return;
+          const url = linkAtPoint(term, canvas.getBoundingClientRect(), end.clientX, end.clientY);
+          if (!url) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          onTouchEnd();
+          openLink(url);
+        };
         const signal = abort.signal;
+        host.addEventListener('touchend', onTap, { capture: true, signal });
         host.addEventListener('touchstart', onTouchStart, { passive: true, signal });
         host.addEventListener('touchmove', onTouchMove, { passive: false, signal });
         host.addEventListener('touchend', onTouchEnd, { signal });

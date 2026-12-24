@@ -9,6 +9,10 @@ export interface WorktreeQuestion {
   text: string;
   background?: string;
   options: AttentionOption[];
+  /** Paths the question names, as the agent wrote them. */
+  files: string[];
+  /** The shared files the host linked to the question. */
+  previewID?: string;
   /** The pane that asked, when it is still open. */
   session: string | null;
   /** The pane that holds the marker to dismiss, or undefined when the worktree does. */
@@ -77,7 +81,8 @@ export function questionOf(wt: WorktreePanes): WorktreeQuestion | null {
   const need = stop?.recap?.need?.trim();
   if (stop && need) {
     const session = stopSession(stop, wt);
-    return { text: need, background: stop.recap?.catchUp, options: stop.recap?.options ?? [], session, scope: undefined,
+    return { text: need, background: stop.recap?.catchUp, options: stop.recap?.options ?? [], files: stop.recap?.files ?? [],
+      previewID: stop.questionPreviewID, session, scope: undefined,
       occurrence: stopOccurrence(stop), canAnswer: session !== null && stop.paneSlotID !== undefined, askedAt: stop.timestamp };
   }
   const prompt = paneLeaves(wt.layout).find((leaf) => leaf.attentionText && leaf.attentionSource === 'agentStop' && !leaf.isBusy);
@@ -85,7 +90,7 @@ export function questionOf(wt: WorktreePanes): WorktreeQuestion | null {
   const own = wt.attentionSource === 'agentStop' ? wt.attentionText : null;
   if (!prompt && !own) return null;
   const occurrence = prompt ? paneOccurrence(prompt, wt) : ownOccurrence(wt, own!);
-  return { text: occurrence.text, options: [], session: prompt?.sessionName ?? null, scope: prompt?.sessionName, occurrence,
+  return { text: occurrence.text, options: [], files: [], session: prompt?.sessionName ?? null, scope: prompt?.sessionName, occurrence,
     canAnswer: false, askedAt: occurrence.timestampExact ?? -Infinity };
 }
 
@@ -120,6 +125,27 @@ export function routineStop(wt: WorktreePanes): AgentStop | null {
   return stop && !stop.recap?.need?.trim() && !stop.recap?.notice ? stop : null;
 }
 
+function busyPanes(wt: WorktreePanes): PaneLeaf[] {
+  const stop = unseenStop(wt);
+  // Pane activity lags a stop, so the pane that stopped does not count as working.
+  const stopped = stop ? stopSession(stop, wt) : null;
+  return paneLeaves(wt.layout).filter((leaf) => leaf.isBusy && (!stop || (stopped !== null && leaf.sessionName !== stopped)));
+}
+
+/** Agents working in a worktree. One set aside in Blocked or Archive counts none. */
+export function busyAgents(wt: WorktreePanes): number {
+  if (wt.sidebar?.queue) return 0;
+  return wt.cloud ? Number(cloudStatus(wt.cloud).kind === 'working') : busyPanes(wt).length;
+}
+
+/** Whether a worktree has something the person has not dealt with: a question, a notice or an unread finished turn. */
+export function waitsForPerson(wt: WorktreePanes): boolean {
+  if (wt.sidebar?.queue || isArchived(wt)) return false;
+  const { kind } = statusOf(wt);
+  // While another agent works, the status line says so instead of naming the finished turn.
+  return kind === 'question' || kind === 'notice' || unseenStop(wt) !== null;
+}
+
 /** The one line a row shows under its name, in the Mac sidebar's order of importance. */
 export function statusOf(wt: WorktreePanes): WorktreeStatus {
   if (wt.cloud) {
@@ -131,9 +157,7 @@ export function statusOf(wt: WorktreePanes): WorktreeStatus {
   const notice = noticesOf(wt)[0];
   if (notice) return { kind: 'notice', text: notice.text };
   const stop = unseenStop(wt);
-  // Pane activity lags a stop, so the pane that stopped does not count as working.
-  const stopped = stop ? stopSession(stop, wt) : null;
-  const working = paneLeaves(wt.layout).filter((leaf) => leaf.isBusy && (!stop || (stopped !== null && leaf.sessionName !== stopped)));
+  const working = busyPanes(wt);
   if (working.length === 1) return { kind: 'working', text: displayTitle(working[0]) };
   if (working.length > 1) return { kind: 'working', text: `${working.length} agents working` };
   const text = wt.sidebar?.brief?.completed.trim() || (stop ? `${stop.agentName} stopped` : '');

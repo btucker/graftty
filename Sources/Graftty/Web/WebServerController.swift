@@ -62,6 +62,7 @@ final class WebServerController: ObservableObject {
         (@Sendable () async -> [WorktreePanes])?
     /// Worktrees on other Macs and cloud agents (WEB-12.1 to WEB-12.11).
     private var remoteWorktrees = WebRemoteWorktrees()
+    private var projectsProvider: (@Sendable () async -> [WebProject])?
     /// Supplies `GET /repos` (`WEB-7.1`). Same injection timing as
     /// `sessionsProvider` — both read from `AppState`.
     private var reposProvider: (@Sendable () async -> [WebServer.RepoInfo])?
@@ -288,6 +289,12 @@ final class WebServerController: ObservableObject {
 
     func setRemoteWorktrees(_ remoteWorktrees: WebRemoteWorktrees) {
         self.remoteWorktrees = remoteWorktrees
+        rebuildIfRunning()
+    }
+
+    /// Install the source of `GET /projects` (WEB-14.1).
+    func setProjectsProvider(_ provider: @escaping @Sendable () async -> [WebProject]) {
+        projectsProvider = provider
         rebuildIfRunning()
     }
 
@@ -567,12 +574,14 @@ final class WebServerController: ObservableObject {
                 worktreeManager: worktreeManager,
                 paneController: paneController,
                 agentChatOpener: agentChatOpener,
+                previewStore: .shared,
                 ghosttyConfigProvider: { GhosttyConfigReader.resolvedConfig() },
                 ghosttyKeybindingsProvider: ghosttyKeybindingsProvider,
                 worktreePanesProvider: worktreePanesProvider ?? { [] },
                 relayedWorktreePanesProvider:
                     relayedWorktreePanesProvider ?? { [] },
                 remoteWorktrees: remoteWorktrees,
+                projectsProvider: projectsProvider ?? { [] },
                 remoteAttachmentRegistry: remoteAttachmentRegistry,
                 displayOwnershipStore: displayOwnershipStore
             ),

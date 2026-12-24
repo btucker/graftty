@@ -14,7 +14,8 @@ export type WorktreeCommand =
   | { type: 'set_worktree_pinned'; repositoryID: string; worktreeID: string; isPinned: boolean }
   | { type: 'set_worktree_queue'; repositoryID: string; worktreeID: string; entryID: string; queueAction: QueueAction }
   | { type: 'add_agent'; worktreeID: string; provider?: string; operationID: string }
-  | { type: 'worktree_icon'; worktreeID: string; revision: string; preferSVG: boolean };
+  | { type: 'worktree_icon'; worktreeID: string; revision: string; preferSVG: boolean }
+  | { type: 'project_icon'; repositoryID: string; revision: string };
 export type PaneCommand =
   | { type: 'split'; target: string; direction: 'horizontal' | 'vertical' }
   | { type: 'close'; target: string; confirmIfRunning?: boolean };
@@ -35,7 +36,8 @@ export class HostError extends Error {
   }
 }
 
-async function post<T>(path: string, body: unknown): Promise<T> {
+/** Sends a request with the headers every host POST needs. A refusal becomes a `HostError`. */
+export async function postToHost(path: string, body: unknown): Promise<Response> {
   const response = await fetch(path, {
     method: 'POST',
     credentials: 'same-origin',
@@ -46,7 +48,11 @@ async function post<T>(path: string, body: unknown): Promise<T> {
     const failure = (await response.json().catch(() => ({}))) as { error?: string };
     throw new HostError(failure.error ?? `Request failed (${response.status})`, String(response.status));
   }
-  return (await response.json()) as T;
+  return response;
+}
+
+async function post<T>(path: string, body: unknown): Promise<T> {
+  return (await (await postToHost(path, body)).json()) as T;
 }
 
 /** Runs a worktree command; the host's own refusal becomes a `HostError`. */

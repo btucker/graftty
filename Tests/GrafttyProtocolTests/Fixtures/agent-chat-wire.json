@@ -1,7 +1,7 @@
 {
   "client": [
-    {"open": {"worktreePath": "/repo/wt", "agentID": "claude-1", "features": ["midTurnSteering", "images"]}},
-    {"submit": {"_0": {"binding": {"agentID": "claude-1", "assignmentID": "A", "conversationID": "C"}, "submissionID": "S1", "text": "Hi", "mode": "queue", "images": ["AQID"]}}},
+    {"open": {"worktreePath": "/repo/wt", "agentID": "claude-1", "features": ["terminalDraft", "midTurnSteering", "images", "documents"]}},
+    {"submit": {"_0": {"binding": {"agentID": "claude-1", "assignmentID": "A", "conversationID": "C"}, "submissionID": "S1", "text": "Hi", "mode": "queue", "images": ["AQID"], "documents": [{"name": "notes.txt", "data": "AQID"}], "expectedDraft": "Hal"}}},
     {"answer": {"binding": {"agentID": "claude-1", "assignmentID": "A", "conversationID": "C"}, "requestID": "r1", "decision": "accept"}},
     {"answer": {"binding": {"agentID": "claude-1", "assignmentID": "A", "conversationID": "C"}, "requestID": "r2", "decision": {"q1": ["Yes"]}}},
     {"cancelQueued": {"binding": {"agentID": "claude-1", "assignmentID": "A", "conversationID": "C"}, "submissionID": "S1"}},
@@ -9,7 +9,7 @@
     {"interrupt": {"binding": {"agentID": "claude-1", "assignmentID": "A", "conversationID": "C"}}}
   ],
   "server": [
-    {"snapshot": {"_0": {"binding": {"agentID": "claude-1", "assignmentID": "A", "conversationID": "C"}, "turnState": "idle", "requests": [], "commands": [], "sequence": 4, "supportsImages": true,
+    {"snapshot": {"_0": {"binding": {"agentID": "claude-1", "assignmentID": "A", "conversationID": "C"}, "turnState": "idle", "requests": [], "commands": [], "sequence": 4, "supportsImages": true, "supportsDocuments": true, "terminalDraft": "",
       "items": [{"id": "i1", "turnID": "t1", "kind": "user", "text": "Hello", "submissionID": "S0", "isComplete": true}]}}},
     {"update": {"_0": {"sequence": 5, "event": {"turnState": {"_0": "active"}}}}},
     {"update": {"_0": {"sequence": 6, "event": {"textDelta": {"itemID": "i2", "turnID": "t1", "kind": "agent", "delta": "Hel"}}}}},
@@ -27,7 +27,8 @@
     {"answered": {"requestID": "r1", "accepted": true}},
     {"queueUpdated": {"submissionID": "S1", "accepted": false}},
     {"interrupted": {"accepted": true}},
-    {"update": {"_0": {"sequence": 14, "event": {"ended": {"reason": "Closed"}}}}},
+    {"update": {"_0": {"sequence": 14, "event": {"terminalDraft": {"_0": "Hal"}}}}},
+    {"update": {"_0": {"sequence": 15, "event": {"ended": {"reason": "Closed"}}}}},
     {"unavailable": {"reason": "Chat ended"}}
   ]
 }
