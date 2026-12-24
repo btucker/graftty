@@ -301,6 +301,22 @@ struct ClaudeChatPermissionHookTests {
         #expect(socket.sent.count < 20)
     }
 
+    /// The search for a lost host starts when it is lost, not when the hook did.
+    @Test func aHostLostLongAfterThePromptOpenedIsStillLookedFor() {
+        struct Down: Error {}
+        let start = Date()
+        var ticks = 0.0
+        var calls = 0
+        let socket = FakeSocket { message in
+            calls += 1
+            if (20...21).contains(calls) { throw Down() }
+            guard case .chatPermissionPoll = message else { return .chatPermission(.pending) }
+            return .chatPermission(calls < 20 ? .pending : .allow)
+        }
+        #expect(run(socket, clock: { ticks += 1; return start.addingTimeInterval(ticks) }) != nil)
+        #expect(calls == 23)
+    }
+
     @Test func timeoutsAndOrphansWithdrawSilently() {
         let start = Date()
         var ticks = 0.0

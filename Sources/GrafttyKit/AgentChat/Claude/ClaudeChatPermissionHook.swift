@@ -114,8 +114,8 @@ public struct ClaudeChatPermissionHook {
 
     public func run(_ request: ChatPermissionRequest, toolInput: [String: Any]? = nil) -> String? {
         let parent = parentPID()
-        let started = now()
-        let deadline = started.addingTimeInterval(Self.timeout)
+        var unreachableSince = now()
+        let deadline = unreachableSince.addingTimeInterval(Self.timeout)
         var registered = false
         var dialogShown = false
         while true {
@@ -136,13 +136,14 @@ public struct ClaudeChatPermissionHook {
             if status == .waiting { dialogShown = true }
             guard registered else {
                 // With no dialog to answer, Claude may be waiting for this hook to end.
-                if !dialogShown, now() >= started.addingTimeInterval(Self.unreachableLimit) { return nil }
+                if !dialogShown, now() >= unreachableSince.addingTimeInterval(Self.unreachableLimit) { return nil }
                 continue
             }
             guard case .chatPermission(let state)? = try? send(
                 .chatPermissionPoll(requestID: request.requestID, secret: request.secret)
             ), state != .gone else {
                 registered = false
+                unreachableSince = now()
                 continue
             }
             if state == .pending { continue }
