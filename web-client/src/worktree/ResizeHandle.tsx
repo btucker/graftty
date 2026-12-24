@@ -42,6 +42,8 @@ export function ResizeHandle({ label, direction, value, min, max, step, inverted
          aria-valuenow={Math.round(value)} aria-valuemin={Math.round(min)} aria-valuemax={Math.round(max)}
          style={{ ...style, transform: offset ? `translate${direction === 'horizontal' ? 'X' : 'Y'}(${offset}px)` : undefined }}
          onKeyDown={onKeyDown}
+         // A press would take the keyboard from the terminal, whose arrow keys would then resize.
+         onMouseDown={(event) => event.preventDefault()}
          onPointerDown={(event) => {
            if (event.button !== 0) return;
            // Captured, so a terminal under the pointer does not take the drag.

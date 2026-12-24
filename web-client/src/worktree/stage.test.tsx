@@ -96,6 +96,18 @@ describe('side by side', () => {
     expect(screen.queryByTestId('stage-drop')).toBeNull();
   });
 
+  it('ends a drag whose tile was redrawn before it could report the end', () => {
+    const { update } = show();
+    const source = tile('two');
+    fireEvent.dragStart(source, { dataTransfer: { setData: vi.fn() } });
+    update(row('a', { layout: panes(['s-one', 's-two', 'zsh']), agents: [agent('one'), agent('two', { completionID: 'c' })] }));
+    expect(source.isConnected).toBe(false);
+    fireEvent.mouseMove(document.body, { buttons: 1 });
+    expect(screen.getByTestId('stage-drop')).toBeTruthy();
+    fireEvent.mouseMove(document.body, { buttons: 0 });
+    expect(screen.queryByTestId('stage-drop')).toBeNull();
+  });
+
   it('keeps a terminal mounted when another pane joins it', () => {
     show();
     const [first] = screen.getAllByTestId('terminal');
@@ -160,6 +172,12 @@ describe('stage divider', () => {
     expect(frame('one').width).toBe('70%');
     fireEvent.pointerMove(divider(), { clientX: 100 });
     expect(frame('one').width).toBe('70%');
+  });
+
+  it('leaves the keyboard with the terminal when pressed', () => {
+    show();
+    choose('two', 'Show beside the stage');
+    expect(fireEvent.mouseDown(divider())).toBe(false);
   });
 
   it('answers to the arrow keys and stops at a tenth', () => {
@@ -229,6 +247,16 @@ describe('gallery', () => {
     expect(terminals()).toEqual(['s-one']);
   });
 
+  it('marks every agent that is asking, not only the first', () => {
+    const asks = (name: string, attentionText: string) => leaf(name, { attentionText, attentionSource: 'agentStop' });
+    show(worktree(['one', 'two'], {
+      layout: { kind: 'split', direction: 'horizontal', ratio: 0.5, left: asks('s-one', 'Allow ls?'), right: asks('s-two', 'Allow rm?') },
+    }));
+    expect(tile('one').textContent).toBe('oneAllow ls?');
+    expect(tile('two').textContent).toBe('twoAllow rm?');
+    expect(tile('two').querySelector('.dot')?.getAttribute('data-kind')).toBe('asking');
+  });
+
   it('puts a finished agent on stage while its pane is open', () => {
     show(row('a', { layout: panes(['s-one', 's-done']), agents: [agent('one'), agent('done', { completionID: 'c', result: 'Shipped' }), agent('gone', { completionID: 'd', sessionName: undefined })] }));
     fireEvent.click(gallery().getByRole('button', { name: /^done/ }));
@@ -275,6 +303,18 @@ describe('memory', () => {
     expect(terminals()).toEqual(['s-one']);
   });
 
+  it('is not changed on screen by another window', () => {
+    show();
+    choose('two', 'Show beside the stage');
+    const split = localStorage.getItem('graftty.workspace./r/a')!;
+    choose('two', 'Remove from stage');
+    cleanup();
+    const { update } = show();
+    localStorage.setItem('graftty.workspace./r/a', split);
+    update(worktree(['one', 'two', 'three'], { displayName: 'renamed' }));
+    expect(terminals()).toEqual(['s-one']);
+  });
+
   it('shows a session chosen elsewhere once it appears', () => {
     const { update } = show(worktree(['one']), 's-new');
     expect(terminals()).toEqual(['s-one']);
@@ -301,6 +341,32 @@ describe('without dragging', () => {
     choose('three', 'Move to…');
     move('two', 'inside');
     expect(terminals()).toEqual(['s-one', 's-three']);
+  });
+
+  it('keeps its dialog out of the tile, which a drag would move', () => {
+    show();
+    choose('two', 'Move to…');
+    expect(screen.getByRole('dialog', { name: 'Move two' }).closest('[draggable]')).toBeNull();
+  });
+
+  it('closes its dialog with the agent it would move, or the last pane it could move to', () => {
+    const { update } = show();
+    fireEvent.click(within(stagePane('one')).getByRole('button', { name: 'Arrange one' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to…' }));
+    update(worktree(['two', 'three']));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    cleanup();
+    localStorage.clear();
+    const shell = show(worktree(['one']));
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal', pressed: false }));
+    for (const item of ['Show beside the stage', 'Move to…']) {
+      fireEvent.click(screen.getByRole('button', { name: 'Arrange zsh' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: item }));
+    }
+    expect(screen.getByRole('dialog', { name: 'Move zsh' })).toBeTruthy();
+    shell.update(worktree([], { layout: leaf('zsh') }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(terminals()).toEqual(['zsh']);
   });
 
   it('reorders tabs', () => {

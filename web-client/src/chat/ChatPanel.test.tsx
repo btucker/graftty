@@ -118,6 +118,19 @@ describe('ChatPanel', () => {
     await waitFor(() => expect(FakeSocket.all).toHaveLength(2), { timeout: 2000 });
   });
 
+  it('keeps an unsent message while another tab or view is shown', async () => {
+    const field = () => screen.getByRole('textbox', { name: 'Message Builder' }) as HTMLTextAreaElement;
+    const reopen = async () => { cleanup(); FakeSocket.all = []; return open(); };
+    await open();
+    fireEvent.change(field(), { target: { value: 'half a thought' } });
+    await reopen();
+    expect(field().value).toBe('half a thought');
+    // One that is on its way must not come back as if it were unsent.
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await reopen();
+    expect(field().value).toBe('');
+  });
+
   it('stays at the end when the space for the conversation shrinks', async () => {
     await open(snapshot({ items: [{ id: 'i', kind: 'agent', text: 'Done', isComplete: true }] }));
     const scroller = screen.getByText('Done').closest('.chat-scroll')!;

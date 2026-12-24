@@ -39,6 +39,15 @@ export function useArrangement(worktree: WorktreePanes, focusedSession: string |
     if (request === null || holds(layout, request)) setAnswered(focusedSession);
   }, [running, layout, saved, setView, request, focusedSession]);
 
+  // A source that is redrawn during its drag gets no `dragend`. Browsers send no
+  // mouse moves during a drag, so one with no button held means the drag is over.
+  useEffect(() => {
+    if (dragged === null) return;
+    const onMove = (event: MouseEvent) => { if (event.buttons === 0) setDragged(null); };
+    window.addEventListener('mousemove', onMove, true);
+    return () => window.removeEventListener('mousemove', onMove, true);
+  }, [dragged]);
+
   const agents = new Map((worktree.agents ?? []).flatMap((agent) => (agent.sessionName ? [[agent.sessionName, agent] as const] : [])));
   const leaves = new Map(paneLeaves(worktree.layout).map((leaf) => [leaf.sessionName, leaf]));
   const focused = focusTarget(layout);

@@ -61,7 +61,7 @@ function StagePane({ worktree, arrangement, group, rect, chats, onChat, onClose 
         {agent?.role ? <span className="pane-role">{agent.role}</span> : null}
         <span className="spacer" />
         {agent?.chatAvailable ? <ViewSwitch chat={showsChat} onChat={(on) => onChat(session, on)} /> : null}
-        <ArrangeMenu arrangement={arrangement} session={session} />
+        <ArrangeMenu key={session} arrangement={arrangement} session={session} />
         <button type="button" className="icon-button" aria-label={`Close ${title}`} onClick={() => onClose(session)}>×</button>
       </div>
       <div className="pane-content">

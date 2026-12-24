@@ -19,8 +19,12 @@ export function galleryAgents(worktree: WorktreePanes, { layout, agentOf }: Arra
 /** A card for every agent, on stage or off. */
 export function Gallery({ worktree, arrangement }: { worktree: WorktreePanes; arrangement: Arrangement }) {
   const { working, finished } = galleryAgents(worktree, arrangement);
-  const busy = new Set(paneLeaves(worktree.layout).filter((leaf) => leaf.isBusy).map((leaf) => leaf.sessionName));
+  const leaves = paneLeaves(worktree.layout);
+  const busy = new Set(leaves.filter((leaf) => leaf.isBusy).map((leaf) => leaf.sessionName));
   const asking = questionOf(worktree);
+  // `questionOf` names one request for the sidebar, but several agents can be waiting at once.
+  const prompts = new Map(leaves.filter((leaf) => leaf.attentionSource === 'agentStop' && !leaf.isBusy)
+    .map((leaf) => [leaf.sessionName, leaf.attentionText]));
   const beside = (session: string, index: number, after: boolean, title: string): MenuItem[] => (working[index] === undefined ? [] : [
     { title, run: () => arrangement.change((draft) => moveTile(draft, session, working[index], after)) },
   ]);
@@ -28,7 +32,7 @@ export function Gallery({ worktree, arrangement }: { worktree: WorktreePanes; ar
     <aside className="gallery" aria-label="Agents">
       {working.map((session, index) => {
         const agent = arrangement.agentOf(session)!;
-        const question = asking?.session === session ? asking.text : null;
+        const question = asking?.session === session ? asking.text : prompts.get(session);
         return (
           <Tile key={session} arrangement={arrangement} session={session}
                 items={[...beside(session, index - 1, false, 'Move up'), ...beside(session, index + 1, true, 'Move down')]}>

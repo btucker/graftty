@@ -1,4 +1,5 @@
 import { paneLeaves, type WorktreePanes } from '../paneTypes';
+import { isCompleted } from './status';
 
 /**
  * How this browser arranges a worktree: agents in stage panes and tabs, shells
@@ -336,21 +337,59 @@ const agentSessions = (worktree: WorktreePanes) => new Set((worktree.agents ?? [
 /** Changes a layout as the person asked, then puts any shell that hid back in the drawer. */
 export function rearrange(layout: WorkspaceLayout, worktree: WorktreePanes, change: (draft: WorkspaceLayout) => void): WorkspaceLayout {
   const agents = agentSessions(worktree);
-  return edit(layout, (draft) => { change(draft); returnHiddenShellsToDrawer(draft, (session) => agents.has(session)); });
+  return edit(layout, (draft) => {
+    change(draft);
+    returnHiddenShellsToDrawer(draft, (session) => agents.has(session));
+    // A shell that joins the open drawer must not cover the one being typed in.
+    const focused = draft.focusedSession;
+    if (focused && draft.drawerVisible && draft.terminals.includes(focused)) select(draft, focused);
+  });
+}
+
+/** With nothing on stage the workspace shows the host's split, which has no agent
+ *  controls, so an agent started by hand in a shell then takes the empty stage. */
+function fillEmptyStage(draft: WorkspaceLayout, isAgent: (session: string) => boolean): void {
+  const started = draft.terminals.filter(isAgent);
+  if (draft.root || started.length === 0) return;
+  const { focusedSession } = draft;
+  for (const session of started) {
+    remove(draft, session);
+    addAgent(draft, session, isAgent);
+  }
+  select(draft, focusedSession ?? started[0]);
+  if (draft.terminals.length === 0) draft.drawerVisible = false;
+}
+
+/** An agent can exit to its shell behind another tab. That shell joins the drawer
+ *  without opening it or replacing the terminal it shows. */
+function fileHiddenShells(draft: WorkspaceLayout, isAgent: (session: string) => boolean): void {
+  if (!draft.root) return;
+  const { drawerVisible, selectedTerminal } = draft;
+  returnHiddenShellsToDrawer(draft, isAgent);
+  draft.drawerVisible = drawerVisible;
+  draft.selectedTerminal = selectedTerminal ?? draft.selectedTerminal;
+  // A new agent can take the place of the shell that had the keyboard.
+  const shown = draft.drawerVisible ? draft.selectedTerminal : null;
+  if (draft.focusedSession !== shown && draft.focusedSession && draft.terminals.includes(draft.focusedSession)) draft.focusedSession = null;
 }
 
 /** The saved layout brought up to date with the host, showing `focus` when it is given and open. */
 export function arrange(saved: WorkspaceLayout | undefined, worktree: WorktreePanes, focus: string | null): WorkspaceLayout {
   const agents = worktree.agents ?? [];
   const live = paneLeaves(worktree.layout).map((leaf) => leaf.sessionName);
+  const bound = agentSessions(worktree);
+  const isAgent = (session: string) => bound.has(session);
   return rearrange(saved ?? emptyLayout(), worktree, (draft) => {
     reconcile(draft, {
-      live, agents: agentSessions(worktree),
+      live, agents: bound,
       launched: new Set(agents.flatMap((agent) => (agent.launched && agent.sessionName ? [agent.sessionName] : []))),
     });
+    fillEmptyStage(draft, isAgent);
+    fileHiddenShells(draft, isAgent);
     if (!saved) {
       const open = agents.filter((agent) => agent.sessionName && live.includes(agent.sessionName));
-      const lead = open.find((agent) => agent.isPrimary) ?? open[0];
+      const unfinished = open.filter((agent) => !isCompleted(agent));
+      const lead = unfinished.find((agent) => agent.isPrimary) ?? unfinished[0] ?? open[0];
       if (lead) select(draft, lead.sessionName!);
       draft.drawerVisible = !lead;
     }

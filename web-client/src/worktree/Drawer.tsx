@@ -30,7 +30,7 @@ export function Drawer({ arrangement, available, onNew, onClose }: {
         </div>
         <button type="button" className="icon-button" aria-label="New terminal" onClick={onNew}>+</button>
         <span className="spacer" />
-        {selected ? <ArrangeMenu arrangement={arrangement} session={selected} /> : null}
+        {selected ? <ArrangeMenu key={selected} arrangement={arrangement} session={selected} /> : null}
         {selected ? <button type="button" className="icon-button" aria-label="Close terminal" onClick={() => onClose(selected)}>×</button> : null}
       </div>
       <div className="pane-content">

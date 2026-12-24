@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { keptDraft, useKeepDraft, type Draft } from './keptDrafts';
 import {
   slashMatches,
   type Approval, type ChatItem, type ChatQuestion, type ChatRequest, type ChatSnapshot, type Decision,
@@ -155,10 +156,12 @@ function Questions({ questions, disabled, onAnswer }: {
 }
 
 function Composer({ chat, name, live, actions }: { chat: ChatSnapshot; name: string; live: boolean; actions: AgentChat }) {
-  const [draft, setDraft] = useState('');
-  const [images, setImages] = useState<{ url: string; data: string; size: number }[]>([]);
+  const { agentID } = chat.binding;
+  const [draft, setDraft] = useState(() => keptDraft(agentID).text);
+  const [images, setImages] = useState<Draft['images']>(() => keptDraft(agentID).images);
   const [problem, setProblem] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  useKeepDraft(agentID, { text: draft, images }, sending);
   const field = useRef<HTMLTextAreaElement>(null);
   const active = chat.turnState !== 'idle';
   const matches = slashMatches(draft, chat.commands).slice(0, 8);

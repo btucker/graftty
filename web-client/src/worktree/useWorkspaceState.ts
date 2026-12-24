@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { parseLayout, type WorkspaceLayout } from './workspaceLayout';
 
 /** How this browser last arranged a worktree. The Mac keeps its own arrangement. */
@@ -21,15 +21,16 @@ function read(path: string): WorkspaceState {
 export function useWorkspaceState(path: string): [WorkspaceState, (change: Partial<WorkspaceState>) => void] {
   // Keyed by path so switching worktrees reads the new one in the same render.
   const [states, setStates] = useState<Record<string, WorkspaceState>>({});
-  // Two updates in one event build on each other, and storage is read once, so
-  // another window's arrangement does not replace the one on screen.
+  // Read once, so another window's arrangement does not replace the one on screen.
+  const stored = useMemo(() => read(path), [path]);
+  // Two updates in one event build on each other.
   const latest = useRef(states);
-  const state = states[path] ?? read(path);
+  const state = states[path] ?? stored;
   const update = useCallback((change: Partial<WorkspaceState>) => {
-    const next = { ...(latest.current[path] ?? read(path)), ...change };
+    const next = { ...(latest.current[path] ?? stored), ...change };
     latest.current = { ...latest.current, [path]: next };
     try { localStorage.setItem(KEY + path, JSON.stringify(next)); } catch { /* Private browsing: keep it for this visit. */ }
     setStates(latest.current);
-  }, [path]);
+  }, [path, stored]);
   return [state, update];
 }

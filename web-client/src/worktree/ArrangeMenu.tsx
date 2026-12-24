@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Dialog } from '../components/Dialog';
 import { Menu, type MenuItem } from '../components/Menu';
 import type { Arrangement } from './useArrangement';
@@ -24,12 +25,16 @@ export function ArrangeMenu({ arrangement, session, items = [] }: { arrangement:
     group && !agentOf(session) && { title: 'Move to terminal drawer', run: () => change((draft) => moveToDrawer(draft, session)) },
     group && onStage && layout.groups.length > 1 && { title: 'Remove from stage', run: () => change((draft) => removePane(draft, group.id)) },
   ];
+  // The other panes can close while the dialog is open.
+  if (moving && places.length === 0) setMoving(false);
   const available = commands.filter((command): command is MenuItem => !!command);
   if (available.length === 0) return null;
   return (
     <>
       <Menu label={`Arrange ${titleOf(session)}`} className="icon-button" items={available}>⋯</Menu>
-      {moving ? <MoveDialog arrangement={arrangement} session={session} panes={places} onClose={() => setMoving(false)} /> : null}
+      {/* Outside the tile, so that a drag inside the dialog does not drag the agent. */}
+      {moving && places.length > 0 ? createPortal(
+        <MoveDialog arrangement={arrangement} session={session} panes={places} onClose={() => setMoving(false)} />, document.body) : null}
     </>
   );
 }

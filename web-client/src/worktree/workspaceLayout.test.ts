@@ -3,7 +3,7 @@ import rules from '../../../Tests/GrafttyProtocolTests/Fixtures/workspace-layout
 import { agent, leaf, row } from '../testRows';
 import {
   addAgent, addTerminal, arrange, dropEdge, edit, emptyLayout, focusTarget, gallerySessions, groupOf, hideDrawer, move, moveTab, moveTile,
-  moveToDrawer, openDrawer, parseLayout, reconcile, remove, removePane, resizedDrawerHeight, returnHiddenShellsToDrawer, select, setRatio, split,
+  moveToDrawer, openDrawer, parseLayout, rearrange, reconcile, remove, removePane, resizedDrawerHeight, returnHiddenShellsToDrawer, select, setRatio, split,
   stage, stageGeometry, toggleGallery, type Edge, type StageNode, type WorkspaceLayout,
 } from './workspaceLayout';
 
@@ -155,5 +155,39 @@ describe('arrange', () => {
     const wt = worktree(['s-one', 's-two'], [agent('one'), agent('two')]);
     const layout = arrange(arrange(undefined, wt, 's-one'), worktree(['s-two'], [agent('two')]), 's-one');
     expect(focusTarget(layout)).toBe('s-two');
+  });
+
+  it('first shows a running agent rather than a finished lead', () => {
+    const layout = arrange(undefined, worktree(['s-done', 's-run'], [agent('done', { completionID: 'c', isPrimary: true }), agent('run')]), null);
+    expect(focusTarget(layout)).toBe('s-run');
+  });
+
+  it('puts an agent started by hand on an empty stage', () => {
+    const shells = arrange(undefined, worktree(['zsh', 'bash'], []), 'bash');
+    const layout = arrange(shells, worktree(['zsh', 'bash'], [agent('one', { sessionName: 'zsh', launched: false })]), null);
+    expect(resultOf(layout)).toMatchObject({ stage: { tabs: ['zsh'], selected: 'zsh' }, terminals: ['bash'], focused: 'bash', drawerVisible: true });
+  });
+
+  it('files the shell of an agent that exited behind a tab without touching the drawer', () => {
+    const before = worktree(['s-one', 's-two', 'zsh'], [agent('one'), agent('two')]);
+    const after = worktree(['s-one', 's-two', 'zsh'], [agent('one')]);
+    const closed = arrange(arrange(undefined, before, null), after, null);
+    expect(resultOf(closed)).toMatchObject({ terminals: ['zsh', 's-two'], selectedTerminal: 'zsh', drawerVisible: false, focused: 's-one' });
+    const typing = arrange(arrange(undefined, before, 'zsh'), after, null);
+    expect(resultOf(typing)).toMatchObject({ terminals: ['zsh', 's-two'], selectedTerminal: 'zsh', drawerVisible: true, focused: 'zsh' });
+  });
+
+  it('gives the keyboard to a new agent that takes the place of a lone shell', () => {
+    const exited = arrange(arrange(undefined, worktree(['s-one'], [agent('one')]), null), worktree(['s-one'], []), null);
+    const layout = arrange(exited, worktree(['s-one', 's-two'], [agent('two', { launched: true })]), null);
+    expect(resultOf(layout)).toMatchObject({ stage: { selected: 's-two' }, terminals: ['s-one'], drawerVisible: false });
+    expect(focusTarget(layout)).toBe('s-two');
+  });
+
+  it('keeps the drawer on the shell being typed in when another shell leaves the stage', () => {
+    const wt = worktree(['s-one', 'zsh', 'bash'], [agent('one')]);
+    const beside = edit(arrange(undefined, wt, null), (draft) => { split(draft, 'bash', groupOf(draft, 's-one')!.id, 'right'); select(draft, 'zsh'); });
+    const layout = rearrange(beside, wt, (draft) => removePane(draft, groupOf(draft, 'bash')!.id));
+    expect(resultOf(layout)).toMatchObject({ terminals: ['zsh', 'bash'], selectedTerminal: 'zsh', focused: 'zsh' });
   });
 });

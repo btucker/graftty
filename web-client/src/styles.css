@@ -493,7 +493,8 @@ button:disabled { opacity: 0.45; cursor: default !important; }
 [data-insert="after"] { box-shadow: -2px 0 var(--accent) inset; }
 .agent-tile[data-insert="before"] { box-shadow: 0 -3px var(--accent); }
 .agent-tile[data-insert="after"] { box-shadow: 0 3px var(--accent); }
-.agent-tile[data-finished] { opacity: 0.65; }
+/* Not the whole tile: that would draw its menu under the next tile. */
+.agent-tile[data-finished] > button, .agent-tile[data-finished]:not(:has(> button)) { opacity: 0.65; }
 .agent-tile small { display: -webkit-box; overflow: hidden; color: var(--muted); -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .agent-name { display: flex; align-items: center; gap: 6px; font-weight: 600; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
