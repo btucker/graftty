@@ -10,7 +10,8 @@ import Foundation
 /// `index.lock`. The second would fail, and because a target is marked
 /// attempted before the command runs, that upstream commit would never be
 /// retried. Each operation is bounded by its own 20-second deadline instead;
-/// locating and restoring a main checkout's stashed changes get fresh budgets.
+/// retrying a refused pull, and locating and restoring a main checkout's
+/// stashed changes, get fresh budgets.
 @MainActor
 public final class GitAutoTracking {
     public struct Snapshot: Sendable {
@@ -440,13 +441,9 @@ public final class GitAutoTracking {
         switch operation {
         case .pull(let path, let branch):
             let git = budgeted(at: path, deadline: makeDeadline())
-            // Never pull a feature branch in the main checkout.
-            guard !branch.isEmpty, branch.utf8.first != 0x2D, try await git(["branch", "--show-current"])
-                .trimmingCharacters(in: .whitespacesAndNewlines) == branch else { return false }
-            // Stashing would discard a merge, cherry-pick, or revert that is
-            // waiting to be committed.
-            if try await hasPendingOperation(git) { return false }
-            return try await pullPreservingChanges(branch: branch, tag: stashTag, git: git, restoring: {
+            guard !branch.isEmpty, branch.utf8.first != 0x2D,
+                  try await canPull(branch, git: git) else { return false }
+            return try await pullPreservingChanges(branch: branch, tag: stashTag, git: git, freshBudget: {
                 budgeted(at: path, deadline: makeDeadline())
             })
         case .merge(let path, let branch):
@@ -473,6 +470,19 @@ public final class GitAutoTracking {
         return true
     }
 
+    /// Never pull a feature branch in the main checkout. Stashing would
+    /// discard a merge, cherry-pick, or revert waiting to be committed.
+    private static func canPull(_ branch: String, git: GitCommand) async throws -> Bool {
+        guard try await git(["branch", "--show-current"])
+            .trimmingCharacters(in: .whitespacesAndNewlines) == branch else { return false }
+        return try await !hasPendingOperation(git)
+    }
+
+    /// Git's refusals to replace an untracked file, or a directory holding one.
+    private nonisolated static let untrackedCollisions = [
+        "untracked working tree files would be", "would lose untracked files in them",
+    ]
+
     /// Sets uncommitted and untracked work aside so Git cannot refuse the
     /// pull, then puts it back. The stash stack is shared by every worktree,
     /// so the entry is found by its unique message and handled by commit ID.
@@ -481,9 +491,10 @@ public final class GitAutoTracking {
     private static func pullPreservingChanges(
         branch: String,
         tag: String,
-        git: GitCommand,
-        restoring: () -> GitCommand
+        git: @escaping GitCommand,
+        freshBudget: () -> GitCommand
     ) async throws -> Bool {
+        var git = git
         // An explicit merge keeps unpushed main-checkout commits from
         // stopping the pull when no pull.rebase preference is set.
         let pull = ["pull", "--no-edit", "--no-rebase", "--", "origin", "refs/heads/\(branch)"]
@@ -497,9 +508,14 @@ public final class GitAutoTracking {
                 return false
             } catch {
                 // CLIRunner forces LC_ALL=C for Git diagnostics.
-                guard (error as? GitFailure)?.output.contains("untracked working tree files would be") == true else {
+                guard let output = (error as? GitFailure)?.output,
+                      untrackedCollisions.contains(where: { output.contains($0) }) else {
                     throw PullHandoffError(stash: nil, detail: describe(error))
                 }
+                // The refused pull may have spent most of its budget fetching,
+                // long enough for the user to switch branches or start a merge.
+                git = freshBudget()
+                guard try await canPull(branch, git: git) else { return false }
             }
         }
         do {
@@ -512,22 +528,20 @@ public final class GitAutoTracking {
             // in the stash. Put them back rather than leave that to the user
             // (GIT-6.21). Apply never overwrites a file the push left behind.
             let pushFailure = describe(error)
-            guard let stored = try? await stashEntries(restoring()).first(where: { $0.subject.hasSuffix(": \(tag)") })?.commit else {
+            guard let stored = try? await stashEntries(freshBudget()).first(where: { $0.subject.hasSuffix(": \(tag)") })?.commit else {
                 throw PullHandoffError(stash: nil, detail: pushFailure)
             }
-            let restore = restoring()
-            do {
-                try await apply(stored, git: restore)
-            } catch {
-                let detail = (error as? IneligibleCheckout)?.detail ?? describe(error)
-                throw PullHandoffError(stash: .conflicted(commit: stored), detail: "\(pushFailure)\n\(detail)")
+            // Stopping a timed-out push leaves its `git clean` or `git reset`
+            // child running. Restoring now would race it.
+            guard (error as? GitFailure)?.exitCode != nil else {
+                throw PullHandoffError(stash: .conflicted(commit: stored), detail: pushFailure)
             }
-            try? await drop(stored, git: restore)
+            try await putBack(stored, after: pushFailure, pushFailed: true, git: freshBudget())
             throw PullHandoffError(stash: nil, detail: pushFailure)
         }
         let stash: String?
         do {
-            stash = try await stashEntries(restoring()).first(where: { $0.subject.hasSuffix(": \(tag)") })?.commit
+            stash = try await stashEntries(freshBudget()).first(where: { $0.subject.hasSuffix(": \(tag)") })?.commit
         } catch {
             throw PullHandoffError(stash: nil, detail: """
                 Your uncommitted changes may be in the stash entry named \(tag), but the stash list could not be read. \
@@ -544,26 +558,42 @@ public final class GitAutoTracking {
         } catch {
             pullFailure = describe(error)
         }
-        if let stash {
-            let restore = restoring()
-            do {
-                if let pullFailure, try await hasPendingOperation(restore) {
-                    throw PullHandoffError(stash: .unapplied(commit: stash), detail: pullFailure)
-                }
-                try await apply(stash, git: restore)
-            } catch let handoff as PullHandoffError {
-                throw handoff
-            } catch {
-                let change = error as? IneligibleCheckout
-                let detail = [pullFailure, change?.detail ?? describe(error)].compactMap { $0 }.joined(separator: "\n")
-                let partial = (error as? GitFailure)?.mayHaveAppliedStash == true
-                let saved: Handoff.Stash = partial ? .conflicted(commit: stash) : .unapplied(commit: stash)
-                throw PullHandoffError(stash: saved, detail: detail)
-            }
-            try? await drop(stash, git: restore)
-        }
+        if let stash { try await putBack(stash, after: pullFailure, git: freshBudget()) }
         if let pullFailure { throw PullHandoffError(stash: nil, detail: pullFailure) }
         return true
+    }
+
+    /// Reapplies the entry and drops it, or hands off the entry with `failure`
+    /// and whatever kept it from being restored.
+    private static func putBack(
+        _ stash: String, after failure: String?, pushFailed: Bool = false, git: GitCommand
+    ) async throws {
+        do {
+            if let failure, try await hasPendingOperation(git) {
+                throw PullHandoffError(stash: .unapplied(commit: stash), detail: failure)
+            }
+            try await apply(stash, git: git)
+        } catch let handoff as PullHandoffError {
+            throw handoff
+        } catch {
+            let change = error as? IneligibleCheckout
+            let detail = [failure, change?.detail ?? describe(error)].compactMap { $0 }.joined(separator: "\n")
+            let partial = (error as? GitFailure)?.mayHaveAppliedStash == true
+            let saved: Handoff.Stash = partial ? .conflicted(commit: stash) : .unapplied(commit: stash)
+            throw PullHandoffError(stash: saved, detail: detail)
+        }
+        if pushFailed {
+            // A reset that failed midway leaves the old index in place. When
+            // it already matches the stash, apply succeeds without restoring
+            // the files that reset had reverted, so check before dropping.
+            let unrestored = try? await git(["diff", "--name-only", "--ignore-submodules", stash])
+            guard unrestored == "" else {
+                let detail = [failure, "The working tree still differs from the stash entry.", unrestored]
+                    .compactMap { $0 }.joined(separator: "\n")
+                throw PullHandoffError(stash: .conflicted(commit: stash), detail: detail)
+            }
+        }
+        try? await drop(stash, git: git)
     }
 
     /// Keeps staged changes staged when the stashed index still applies.

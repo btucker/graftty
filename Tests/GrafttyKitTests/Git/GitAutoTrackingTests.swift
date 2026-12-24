@@ -715,21 +715,23 @@ struct GitAutoTrackingTests {
         #expect(!fake.invocations.contains { $0.args.first == "merge" })
     }
 
-    /// Simulate another Git command taking the lock between two steps.
-    private struct LockingExecutor: CLIExecutor {
+    /// Simulate another Git command acting between two steps.
+    private struct InterferingExecutor: CLIExecutor {
         let fake: FakeCLIExecutor
-        let lock: URL
         let after: [String]
+        let interfere: @Sendable () throws -> Void
 
         func run(command: String, args: [String], at directory: String) async throws -> CLIOutput {
             try await fake.run(command: command, args: args, at: directory)
         }
 
         func capture(command: String, args: [String], at directory: String) async throws -> CLIOutput {
-            let output = try await fake.capture(command: command, args: args, at: directory)
-            if gitCommandArguments(args).starts(with: after) {
-                try Data().write(to: lock)
-            }
+            try await capture(command: command, args: args, at: directory, timeout: nil)
+        }
+
+        func capture(command: String, args: [String], at directory: String, timeout: Duration?) async throws -> CLIOutput {
+            let output = try await fake.capture(command: command, args: args, at: directory, timeout: timeout)
+            if gitCommandArguments(args).starts(with: after) { try interfere() }
             return output
         }
     }
@@ -785,7 +787,7 @@ struct GitAutoTrackingTests {
             .init(branch: "main", localCommit: "local", remoteCommit: "remote")
         }, perform: { operation in
             let executor: CLIExecutor = first && stage != .beforeStash
-                ? LockingExecutor(fake: fake, lock: lock, after: stage == .restore ? ["pull"] : ["stash", "list"])
+                ? InterferingExecutor(fake: fake, after: stage == .restore ? ["pull"] : ["stash", "list"]) { try Data().write(to: lock) }
                 : fake
             return try await GitAutoTracking.perform(operation, using: executor, stashTag: "test", sleepForIndex: { duration in
                 switch outcome {
@@ -905,6 +907,7 @@ struct GitAutoTrackingTests {
                   output: .init(stdout: "", stderr: "fatal: failed to read object: Operation not permitted", exitCode: 1))
         fake.stub(command: "git", args: ["stash", "list", "--format=%H %gs"], output: .init(stdout: "\(commit) On main: \(tag)\n", stderr: "", exitCode: 0))
         fake.stub(command: "git", args: ["stash", "apply", "--index", commit], output: .init(stdout: "", stderr: "", exitCode: 0))
+        fake.stub(command: "git", args: ["diff", "--name-only", "--ignore-submodules", commit], output: .init(stdout: "", stderr: "", exitCode: 0))
         fake.stub(command: "git", args: ["stash", "drop", "stash@{0}"], output: .init(stdout: "Dropped stash@{0} (\(commit))\n", stderr: "", exitCode: 0))
         let failure = await #expect(throws: GitAutoTracking.PullHandoffError.self) {
             try await GitAutoTracking.perform(.pull(path: "/repo", branch: "main"), using: fake, stashTag: tag)
@@ -941,6 +944,108 @@ struct GitAutoTrackingTests {
         #expect(try await stashCommits(at: clone) == [stash])
     }
 
+    /// A reset that fails midway leaves the staged entries in the index, so
+    /// Git finds nothing to apply and succeeds without restoring the files.
+    @Test(.enabled(if: geteuid() != 0, "Root bypasses directory write permissions"))
+    func partlyResetCheckoutKeepsItsStash() async throws {
+        let (root, clone) = try await #require(GitFixtureScope.template).checkout()
+        let locked = clone.appendingPathComponent("locked").path
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try #require(try await shellInRepoOffMain("""
+            git -C ../seed commit --allow-empty -qm remote && git -C ../seed push -q && git fetch -q origin && \
+            mkdir locked && echo base > locked/kept.txt && git add . && git commit -qm local && \
+            echo staged >> file.txt && echo staged >> locked/kept.txt && echo new > added.txt && git add . && chmod 555 locked
+            """, at: clone) == 0)
+        let run = try await runRealTracker(at: clone)
+        let handoff = try #require(run.handoffs.first)
+        let stash = try #require(handoff.stashCommit)
+        #expect(handoff.stash == .conflicted(commit: stash))
+        #expect(handoff.detail.contains("added.txt"))
+        #expect(try await stashCommits(at: clone) == [stash])
+    }
+
+    @Test(arguments: [false, true])
+    func failedStashPushDoesNotRestoreIntoABusyCheckout(merging: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let metadata = root.appendingPathComponent(".git")
+        try FileManager.default.createDirectory(at: metadata, withIntermediateDirectories: true)
+        let commit = String(repeating: "c", count: 40)
+        let fake = FakeCLIExecutor()
+        stubNoPendingOperation(fake)
+        let tag = "graftty-auto-track-test"
+        fake.stub(command: "git", args: ["branch", "--show-current"], output: .init(stdout: "main\n", stderr: "", exitCode: 0))
+        fake.stub(command: "git", args: ["stash", "push", "--include-untracked", "-m", tag], output: .init(stdout: "", stderr: "fatal: late failure", exitCode: 1))
+        fake.stub(command: "git", args: ["stash", "list", "--format=%H %gs"], output: .init(stdout: "\(commit) On main: \(tag)\n", stderr: "", exitCode: 0))
+        fake.stub(command: "git", args: ["status", "--porcelain"], output: .init(stdout: "", stderr: "", exitCode: 0))
+        let executor = InterferingExecutor(fake: fake, after: ["stash", "push"]) {
+            if merging {
+                fake.stub(command: "git", args: ["rev-parse", "-q", "--verify", "MERGE_HEAD"], output: .init(stdout: commit, stderr: "", exitCode: 0))
+            } else {
+                try Data().write(to: metadata.appendingPathComponent("index.lock"))
+            }
+        }
+        let failure = await #expect(throws: GitAutoTracking.PullHandoffError.self) {
+            try await GitAutoTracking.perform(.pull(path: root.path, branch: "main"), using: executor, stashTag: tag)
+        }
+        #expect(failure?.stash == .unapplied(commit: commit))
+        #expect(failure?.detail.contains("late failure") == true)
+        #expect(merging || failure?.detail.contains("index.lock") == true)
+        #expect(!fake.invocations.contains { $0.args.starts(with: ["stash", "apply"]) || $0.args.starts(with: ["stash", "drop"]) })
+    }
+
+    /// Stopping a timed-out push leaves its `git clean` or `git reset` child
+    /// running, so a restore would race it.
+    @Test func timedOutStashPushKeepsItsEntryWithoutRestoring() async throws {
+        let commit = String(repeating: "c", count: 40)
+        let fake = FakeCLIExecutor()
+        stubNoPendingOperation(fake)
+        let tag = "graftty-auto-track-test"
+        fake.stub(command: "git", args: ["branch", "--show-current"], output: .init(stdout: "main\n", stderr: "", exitCode: 0))
+        fake.stub(command: "git", args: ["stash", "push", "--include-untracked", "-m", tag], error: .timedOut(command: "git", seconds: 20))
+        fake.stub(command: "git", args: ["stash", "list", "--format=%H %gs"], output: .init(stdout: "\(commit) On main: \(tag)\n", stderr: "", exitCode: 0))
+        fake.stub(command: "git", args: ["stash", "apply", "--index", commit], output: .init(stdout: "", stderr: "", exitCode: 0))
+        let failure = await #expect(throws: GitAutoTracking.PullHandoffError.self) {
+            try await GitAutoTracking.perform(.pull(path: "/repo", branch: "main"), using: fake, stashTag: tag)
+        }
+        #expect(failure?.stash == .conflicted(commit: commit))
+        #expect(failure?.detail.contains("timed out") == true)
+        #expect(!fake.invocations.contains { $0.args.starts(with: ["stash", "apply"]) || $0.args.starts(with: ["stash", "drop"]) })
+    }
+
+    @Test(arguments: [false, true])
+    func refusedPullRechecksTheCheckoutUnderAFreshBudget(switchBranch: Bool) async throws {
+        let fake = FakeCLIExecutor()
+        stubNoPendingOperation(fake)
+        let tag = "graftty-auto-track-test"
+        fake.stub(command: "git", args: ["branch", "--show-current"], output: .init(stdout: "main\n", stderr: "", exitCode: 0))
+        fake.stub(command: "git", args: ["status", "--porcelain", "--untracked-files=no"], output: .init(stdout: "", stderr: "", exitCode: 0))
+        fake.stub(command: "git", args: ["pull", "--no-edit", "--no-rebase", "--", "origin", "refs/heads/main"],
+                  output: .init(stdout: "", stderr: "error: The following untracked working tree files would be overwritten by merge:\n\tnotes.txt", exitCode: 1))
+        fake.stub(command: "git", args: ["stash", "push", "--include-untracked", "-m", tag], output: .init(stdout: "", stderr: "", exitCode: 1))
+        fake.stub(command: "git", args: ["stash", "list", "--format=%H %gs"], output: .init(stdout: "", stderr: "", exitCode: 0))
+        let executor = InterferingExecutor(fake: fake, after: ["pull"]) {
+            if switchBranch {
+                fake.stub(command: "git", args: ["branch", "--show-current"], output: .init(stdout: "feature\n", stderr: "", exitCode: 0))
+            }
+        }
+        var budget = 0
+        let attempted = try? await GitAutoTracking.perform(.pull(path: "/repo", branch: "main"), using: executor, stashTag: tag, makeDeadline: {
+            budget += 60
+            return GitCommandDeadline(timeout: .seconds(budget))
+        })
+        let push = fake.invocations.first { $0.args.starts(with: ["stash", "push"]) }
+        if switchBranch {
+            #expect(attempted == false)
+            #expect(push == nil)
+        } else {
+            #expect(try #require(push?.timeout) > .seconds(60))
+        }
+    }
+
     @Test("@spec GIT-6.22: While a main checkout's only local changes are untracked files, Auto-Track Remote shall pull without stashing them, and shall stash and reapply them only if Git refuses the pull because it would overwrite one.", arguments: [false, true])
     func untrackedFilesStayInPlace(collides: Bool) async throws {
         let commit = String(repeating: "a", count: 40)
@@ -962,24 +1067,25 @@ struct GitAutoTrackingTests {
         #expect(steps == (collides ? ["pull", "stash", "pull"] : ["pull"]))
     }
 
-    @Test(arguments: [false, true])
-    func realPullKeepsUntrackedFiles(collides: Bool) async throws {
+    /// The last case pulls a file over a directory of untracked files, which
+    /// Git refuses with a different message.
+    @Test(arguments: ["other.txt", "notes/mine.txt", "notes"])
+    func realPullKeepsUntrackedFiles(incoming: String) async throws {
         let (root, clone) = try await #require(GitFixtureScope.template).checkout()
         defer { try? FileManager.default.removeItem(at: root) }
-        let incoming = collides ? "notes.txt" : "other.txt"
         try #require(try await shellInRepoOffMain("""
-            echo theirs > ../seed/\(incoming) && git -C ../seed add . && git -C ../seed commit -qm remote && \
-            git -C ../seed push -q && git fetch -q origin && echo mine > notes.txt
+            mkdir -p "$(dirname ../seed/\(incoming))" && echo theirs > ../seed/\(incoming) && git -C ../seed add . && git -C ../seed commit -qm remote && \
+            git -C ../seed push -q && git fetch -q origin && mkdir notes && echo mine > notes/mine.txt
             """, at: clone) == 0)
         let run = try await runRealTracker(at: clone)
         #expect(run.after.localCommit == run.before.remoteCommit)
-        if collides {
+        if incoming != "other.txt" {
             // Both versions survive: the pulled file and the stash entry.
             let stash = try #require(run.handoffs.first?.stashCommit)
             #expect(try await stashCommits(at: clone) == [stash])
         } else {
             #expect(run.handoffs.isEmpty)
-            #expect(try String(contentsOf: clone.appendingPathComponent("notes.txt"), encoding: .utf8) == "mine\n")
+            #expect(try String(contentsOf: clone.appendingPathComponent("notes/mine.txt"), encoding: .utf8) == "mine\n")
             #expect(try await stashCommits(at: clone).isEmpty)
         }
     }
