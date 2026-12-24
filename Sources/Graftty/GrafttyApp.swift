@@ -1436,6 +1436,22 @@ struct GrafttyApp: App {
             await .init(worktreeManagement.delete(worktreePath: req.worktreePath, force: req.force))
         }
 
+        // WEB-10.2 to WEB-10.4: browsers use the paired-device handlers.
+        let chatService = services.agentChatService
+        let commandServices = services
+        webController.setHostCommands(
+            worktreeManager: Self.makeWorktreeManagementMutator(
+                appState: appStateBinding, workspaceWindows: workspaceWindows, terminalManager: terminalManager,
+                services: { commandServices }, worktreeManagement: worktreeManagement, portScanner: portScanner,
+                localWorktreeOrigin: localWorktreeOrigin),
+            paneController: Self.makePaneControlMutator(
+                appState: appStateBinding, terminalManager: terminalManager, services: services),
+            agentChatOpener: { _, worktreePath, agentID, features in
+                await MainActor.run {
+                    chatService.connection(worktreePath: worktreePath, agentID: agentID, features: features)
+                }
+            })
+
         let makeTailcatStreamServer: (@Sendable () async -> DirectSSHHostServer)?
         if let hostKey = services.hostKey() {
             let watchPlatform = SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services)

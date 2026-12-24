@@ -2464,7 +2464,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-6.1** The web server shall bind HTTPS only, using a cert+key pair fetched from Tailscale LocalAPI for the machine's MagicDNS name (WEB-8.2). The application shall not bind any HTTP listener; clients with old `http://` bookmarks will fail to connect until they update the URL.
 
-**WEB-6.2** Phase 2 shall not implement multi-pane layout, mouse events, OSC 52 clipboard sync, or reboot survival. (A minimal session-list picker is provided by `WEB-5.4`; worktree creation is provided by `WEB-7`.)
+**WEB-6.2** The web client shall not forward terminal mouse events or OSC 52 clipboard sync.
 
 **WEB-6.3** When the bundled web client requests a WebSocket credential, the application shall issue it only to a Tailscale-authorized peer using the configured host and the Graftty request header, and shall send the credential with Cache-Control: no-store.
 
@@ -2532,7 +2532,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-9.6** When listing worktrees, the application shall group panes under their worktree rather than listing each pane separately.
 
-**WEB-9.7** While at desktop width, the application shall render the selected worktree panes as fully interactive terminals with click-to-focus keyboard routing.
+**WEB-9.7** While at desktop width, the application shall render the selected worktree panes as fully interactive terminals with click-to-focus keyboard routing, showing one agent on the stage with shells in a terminal drawer when the worktree has agents, and the host split layout otherwise.
 
 **WEB-9.8** While at compact width, the application shall navigate worktree list to overview to fullscreen as a push flow.
 
@@ -2543,6 +2543,34 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WEB-9.11** When a pane slot changes sessions, the web client shall mount fresh tile state for the new session.
 
 **WEB-9.12** When a client sends Accept-Encoding: gzip, writeHTTPResponse shall compress eligible text and JSON responses with Content-Encoding: gzip and preserve ETag and 304 Not Modified semantics.
+
+### WEB-10.x
+
+**WEB-10.1** When a browser sends a host command that manages devices, transfers files between hosts, or administers the host, the application shall refuse it with 403 without running it.
+
+**WEB-10.2** When a browser posts a worktree command to /host/worktree-management, the application shall run it through the paired-device worktree handler and return that handler's response.
+
+**WEB-10.3** When a browser posts a pane command to /host/pane-control, the application shall run it through the paired-device pane handler and return that handler's response.
+
+**WEB-10.4** When a browser opens agent chat, the application shall carry chat messages as WebSocket text frames using the same messages, limits and ordering as a paired device.
+
+**WEB-10.5** While an agent has an unanswered question, the web client shall list its worktree first under Needs you with the question, its background and its choices, and shall send a chosen or typed answer to the pane that asked.
+
+**WEB-10.6** While an agent waits for an approval or an answer in web chat, the application shall offer only the decisions the host accepts, and shall direct requests it cannot answer to the terminal.
+
+**WEB-10.7** While an agent is working, the web chat composer shall queue a sent message by default, offer to send it into the current turn, and offer to stop the turn.
+
+**WEB-10.8** When a person opens a worktree's menu in the web client, the application shall offer to rename it and, for a linked worktree, to pin, block, archive and delete it, using the same host commands as a paired device.
+
+**WEB-10.9** While listing a repository's worktrees, the web client shall group them as Pinned, Working, Recent, Blocked and Archive with the Mac sidebar's rules, omit empty groups, and collapse Blocked and Archive until opened or searched.
+
+**WEB-10.10** While a worktree has agents, the web client shall show one agent on the stage, list the others beside it, keep shells in a terminal drawer, and remember per agent whether it is shown as Chat or as its terminal.
+
+**WEB-10.11** When a person closes a pane in the web client while something runs in it, the application shall ask before stopping it.
+
+**WEB-10.12** When a chat message holds text that the person did not write, the web client shall leave out Graftty's own instructions and Why requests, and shall fold another agent's note under that agent's name.
+
+**WEB-10.13** While the software keyboard covers part of a phone's screen, the web client shall keep an agent's page, with its terminal or its Chat composer, inside the part that remains visible.
 
 ## OWN — Display Ownership
 
