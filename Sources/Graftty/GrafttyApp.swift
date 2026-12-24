@@ -1226,6 +1226,9 @@ struct GrafttyApp: App {
         // The registry retains this ticker for AppServices' lifetime.
         let claudeAgentsTicker = PollingTicker.agentLiveness()
         services.claudeSessionRegistry.start(ticker: claudeAgentsTicker)
+        SidebarHostController.shared.followCloudAgents(.shared)
+        CloudAgentStore.shared.start(ticker: PollingTicker.cloudAgents(),
+                                     connections: CloudLibrary.shared.$connections.eraseToAnyPublisher())
 
         reconcileOnLaunch {
             staleWorktreeAutoDismissTicker.start {

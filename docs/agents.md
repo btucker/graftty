@@ -88,6 +88,25 @@ Cloud sessions use billable tokens and runtime. Closing Chat, forgetting a link,
 or removing a connection leaves the provider session intact. **Interrupt** asks
 Claude to stop the current work. Manage the session lifecycle in Claude Console.
 
+### Find Claude agents in the sidebar
+
+Graftty checks each Claude connection for sessions and schedules in its
+workspace and lists them with your worktrees, including ones started outside
+Graftty. Finding them only reads from Claude Platform. Select a row to open its
+chat. You can pin, rename or hide it like any other worktree.
+
+A schedule is one row and starts out pinned. Each run is a separate session, but
+the chat shows the runs as one conversation, oldest first. Messages go to the
+newest run and never start another. Before the first run, the chat says when it
+is due. An approval goes to the run that asked for it.
+
+An agent waiting for approval appears in **Needs you**. **Session** in the chat
+has the newest run’s output files and session ID, and can interrupt it.
+
+To choose which agents appear, or to bring back a hidden one, edit the
+connection in **Settings → Agents → Cloud connections**. Codex Cloud threads
+don’t appear in the sidebar yet.
+
 ### Preview a file in Cloud Chat
 
 Ask the agent to show a file, then choose **Preview** below its reply on
