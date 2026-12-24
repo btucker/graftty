@@ -302,6 +302,8 @@ struct TeamEventDispatcherTests {
         #expect(message.to.worktree == "/repo")
         #expect(message.body.contains("confirm that `main` is checked out"))
         #expect(message.body.contains("git stash apply \(commit)"))
+        // After a failed push, an apply can succeed without restoring everything.
+        #expect(message.body.contains("git stash show --include-untracked -p \(commit)"))
         #expect(message.body.contains("git stash drop stash@{<index>}"))
         #expect(message.body.contains("CONFLICT (content): Merge conflict in file.txt"))
         #expect(message.body.contains("Do not use `git stash pop`"))

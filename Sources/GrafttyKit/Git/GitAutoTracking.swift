@@ -518,6 +518,8 @@ public final class GitAutoTracking {
                 guard try await canPull(branch, git: git) else { return false }
             }
         }
+        // Only a push that fails late needs this, to confirm its restore.
+        let before = try? await git(["status", "--porcelain"])
         do {
             _ = try await git(["stash", "push", "--include-untracked", "-m", tag])
         } catch is IneligibleCheckout {
@@ -536,7 +538,7 @@ public final class GitAutoTracking {
             guard (error as? GitFailure)?.exitCode != nil else {
                 throw PullHandoffError(stash: .conflicted(commit: stored), detail: pushFailure)
             }
-            try await putBack(stored, after: pushFailure, pushFailed: true, git: freshBudget())
+            try await putBack(stored, after: pushFailure, pushFailed: true, statusBefore: before, git: freshBudget())
             throw PullHandoffError(stash: nil, detail: pushFailure)
         }
         let stash: String?
@@ -566,7 +568,7 @@ public final class GitAutoTracking {
     /// Reapplies the entry and drops it, or hands off the entry with `failure`
     /// and whatever kept it from being restored.
     private static func putBack(
-        _ stash: String, after failure: String?, pushFailed: Bool = false, git: GitCommand
+        _ stash: String, after failure: String?, pushFailed: Bool = false, statusBefore: String? = nil, git: GitCommand
     ) async throws {
         do {
             if let failure, try await hasPendingOperation(git) {
@@ -586,10 +588,16 @@ public final class GitAutoTracking {
             // A reset that failed midway leaves the old index in place. When
             // it already matches the stash, apply succeeds without restoring
             // the files that reset had reverted, so check before dropping.
+            // A staged deletion that reset undid comes back as an untracked
+            // file, which the diff cannot see but the status can.
             let unrestored = try? await git(["diff", "--name-only", "--ignore-submodules", stash])
-            guard unrestored == "" else {
-                let detail = [failure, "The working tree still differs from the stash entry.", unrestored]
-                    .compactMap { $0 }.joined(separator: "\n")
+            let after = try? await git(["status", "--porcelain"])
+            guard let expected = statusBefore, unrestored == "", after == expected else {
+                let known = Set((statusBefore ?? "").split(separator: "\n"))
+                let changed = (after ?? "").split(separator: "\n").filter { !known.contains($0) }.joined(separator: "\n")
+                let detail = [failure, "The working tree does not match the stash entry, or could not be checked against it.",
+                              unrestored?.trimmingCharacters(in: .newlines), changed]
+                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
                 throw PullHandoffError(stash: .conflicted(commit: stash), detail: detail)
             }
         }

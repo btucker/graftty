@@ -908,6 +908,7 @@ struct GitAutoTrackingTests {
         fake.stub(command: "git", args: ["stash", "list", "--format=%H %gs"], output: .init(stdout: "\(commit) On main: \(tag)\n", stderr: "", exitCode: 0))
         fake.stub(command: "git", args: ["stash", "apply", "--index", commit], output: .init(stdout: "", stderr: "", exitCode: 0))
         fake.stub(command: "git", args: ["diff", "--name-only", "--ignore-submodules", commit], output: .init(stdout: "", stderr: "", exitCode: 0))
+        fake.stub(command: "git", args: ["status", "--porcelain"], output: .init(stdout: " M file.txt\n", stderr: "", exitCode: 0))
         fake.stub(command: "git", args: ["stash", "drop", "stash@{0}"], output: .init(stdout: "Dropped stash@{0} (\(commit))\n", stderr: "", exitCode: 0))
         let failure = await #expect(throws: GitAutoTracking.PullHandoffError.self) {
             try await GitAutoTracking.perform(.pull(path: "/repo", branch: "main"), using: fake, stashTag: tag)
@@ -946,8 +947,11 @@ struct GitAutoTrackingTests {
 
     /// A reset that fails midway leaves the staged entries in the index, so
     /// Git finds nothing to apply and succeeds without restoring the files.
-    @Test(.enabled(if: geteuid() != 0, "Root bypasses directory write permissions"))
-    func partlyResetCheckoutKeepsItsStash() async throws {
+    /// In the second case reset undoes a staged deletion, so the file comes
+    /// back untracked.
+    @Test(.enabled(if: geteuid() != 0, "Root bypasses directory write permissions"), arguments: ["added.txt", "file.txt"])
+    func partlyResetCheckoutKeepsItsStash(affected: String) async throws {
+        let edit = affected == "added.txt" ? "echo staged >> file.txt && echo new > added.txt" : "git rm -q file.txt"
         let (root, clone) = try await #require(GitFixtureScope.template).checkout()
         let locked = clone.appendingPathComponent("locked").path
         defer {
@@ -957,13 +961,13 @@ struct GitAutoTrackingTests {
         try #require(try await shellInRepoOffMain("""
             git -C ../seed commit --allow-empty -qm remote && git -C ../seed push -q && git fetch -q origin && \
             mkdir locked && echo base > locked/kept.txt && git add . && git commit -qm local && \
-            echo staged >> file.txt && echo staged >> locked/kept.txt && echo new > added.txt && git add . && chmod 555 locked
+            \(edit) && echo staged >> locked/kept.txt && git add . && chmod 555 locked
             """, at: clone) == 0)
         let run = try await runRealTracker(at: clone)
         let handoff = try #require(run.handoffs.first)
         let stash = try #require(handoff.stashCommit)
         #expect(handoff.stash == .conflicted(commit: stash))
-        #expect(handoff.detail.contains("added.txt"))
+        #expect(handoff.detail.contains(affected))
         #expect(try await stashCommits(at: clone) == [stash])
     }
 

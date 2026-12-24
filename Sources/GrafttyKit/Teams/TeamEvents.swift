@@ -140,14 +140,17 @@ public enum TeamChannelEvents {
         }
 
         let drop = "then drop only that entry: find its index with `git stash list --format='%H %gs'` and run `git stash drop stash@{<index>}`. Do not use `git stash pop`; the stash stack is shared with other worktrees."
+        // The tree may hold only part of the entry, and an apply can succeed
+        // without restoring the rest, so the agent checks before dropping.
+        func compare(_ commit: String) -> String {
+            "compare the working tree with `git stash show --include-untracked -p \(commit)` and restore anything missing"
+        }
         let steps: String
         switch handoff.stash {
         case .unapplied(let commit):
-            steps = "Your uncommitted changes are saved in stash commit \(commit). If the pull stopped mid-merge, finish or abort that merge first. Then run `git stash apply \(commit)`, resolve any conflicts, \(drop)"
+            steps = "Your uncommitted changes are saved in stash commit \(commit). If the pull stopped mid-merge, finish or abort that merge first. Then run `git stash apply \(commit)`, resolve any conflicts, \(compare(commit)), \(drop)"
         case .conflicted(let commit):
-            // A failed apply may have restored only part of the entry, so the
-            // agent checks it before dropping.
-            steps = "Your uncommitted changes from stash commit \(commit) did not reapply cleanly, so that entry still holds them. Resolve any conflict markers, compare the working tree with `git stash show --include-untracked -p \(commit)` and restore anything missing, \(drop)"
+            steps = "Your uncommitted changes from stash commit \(commit) did not reapply cleanly, so that entry still holds them. Resolve any conflict markers, \(compare(commit)), \(drop)"
         case nil:
             steps = "Resolve what Git reported below. If it left a merge in progress, finish or abort it. Otherwise, verify that the pull is still needed before retrying on `\(handoff.branch)`."
         }
