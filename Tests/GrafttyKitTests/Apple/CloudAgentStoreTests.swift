@@ -13,8 +13,10 @@ private let start = Date(timeIntervalSince1970: 1_760_000_000)
 private final class StubSource: CloudAgentSource {
     struct State {
         var sessions: [CloudAgentSession] = []
+        var deployments: [CloudAgentDeployment] = []
         var phases: [String: CloudAgentPhase] = [:]
         var failure: String?
+        var isRateLimited = false
         var isGated = false
         var gate: CheckedContinuation<Void, Never>?
         var snapshots: [(full: Bool, ids: Set<String>)] = []
@@ -37,13 +39,14 @@ private final class StubSource: CloudAgentSource {
         }
         return try state.withLockUnchecked {
             if let failure = $0.failure { throw ProviderError(failure) }
-            return CloudAgentSnapshot(sessions: $0.sessions, deployments: [], failedRuns: [])
+            return CloudAgentSnapshot(sessions: $0.sessions, deployments: $0.deployments, failedRuns: [])
         }
     }
 
     func phase(of session: CloudAgentSession) async throws -> CloudAgentPhase {
         try state.withLockUnchecked {
             $0.phaseReads.append(session.id)
+            if $0.isRateLimited { throw ProviderError("Try again later", isRateLimit: true) }
             guard let phase = $0.phases[session.id] else { throw ProviderError("No events") }
             return phase
         }
@@ -120,6 +123,67 @@ struct CloudAgentStoreTests {
         #expect(listed().count == 2)
     }
 
+    @Test("@spec CLOUD-1.50: When the user unchecks an agent that several connections reach, the sidebar shall omit its cloud agents from all of them.")
+    func uncheckedOnEveryConnection() async {
+        let first = connection(), second = connection()
+        let source = StubSource([.fixture("sesn_a", agentID: "agent_1"), .fixture("sesn_b", agentID: "agent_2")])
+        let store = store([first.id: source, second.id: source])
+        func listed() -> Int { store.sidebarInputs(knownOrigins: []).rows.count }
+        store.update(connections: [first, second])
+        await store.settle()
+        store.setAgent("agent_1", shown: false, connectionID: first.id)
+        #expect(listed() == 1)
+        #expect(!store.isAgentShown("agent_1"))
+        // The choice outlives the connection it was made on.
+        store.update(connections: [second])
+        await store.settle()
+        #expect(listed() == 1)
+        #expect(!store.isAgentShown("agent_1"))
+        store.update(connections: [first, second])
+        await store.settle()
+        store.setAgent("agent_1", shown: true, connectionID: first.id)
+        #expect(listed() == 2)
+    }
+
+    @Test("@spec CLOUD-1.51: The Mac shall read the activity of at most 200 cloud agents per check of a connection.")
+    func boundedPhaseReads() async {
+        let config = connection()
+        let source = StubSource((0..<250).map { .fixture("sesn_\($0)", created: start + Double($0)) })
+        source.set { state in for index in 0..<250 { state.phases["sesn_\(index)"] = .needsApproval } }
+        let store = await started(config, source)
+        #expect(source.phaseReads.count == 200 && source.phaseReads.contains("sesn_249"))
+        await store.refresh(config.id)
+        #expect(Set(source.phaseReads).count == 250 && source.phaseReads.count == 250)
+        #expect(store.records.allSatisfy { $0.phase == .needsApproval })
+    }
+
+    @Test("@spec CLOUD-1.52: If the provider limits requests while the Mac reads cloud agents, then the Mac shall stop reading and wait longer before the next check.")
+    func rateLimited() async {
+        let config = connection()
+        let source = StubSource((0..<40).map { .fixture("sesn_\($0)") })
+        source.set { state in
+            state.isRateLimited = true
+            for index in 0..<40 { state.phases["sesn_\(index)"] = .finished }
+        }
+        let store = await started(config, source)
+        #expect(source.phaseReads.count <= 4)
+        // The list itself was read, so the connection still works.
+        #expect(store.failures.isEmpty && store.records.count == 40)
+        clock.now += 59
+        store.tick()
+        await store.settle()
+        #expect(source.snapshots.count == 1)
+        source.set { $0.isRateLimited = false; $0.phaseReads = [] }
+        clock.now += 1
+        store.tick()
+        await store.settle()
+        #expect(source.snapshots.count == 2 && source.phaseReads.count == 40)
+        // Checks return to their normal pace.
+        store.tick()
+        await store.settle()
+        #expect(source.snapshots.count == 3)
+    }
+
     @Test func detailsComeFromTheRow() async throws {
         let config = connection()
         let store = await started(config, StubSource([.fixture("sesn_a")]))
@@ -183,7 +247,7 @@ struct CloudAgentStoreTests {
         #expect(restored.displayName == "Fix login" && restored.isPinned && restored.preferences.isAdopted)
         #expect(restored.phase == .needsApproval)
         #expect(second.hiddenRows(connectionID: config.id).map(\.id) == ["sesn_b"])
-        #expect(!second.isAgentShown("agent_3", connectionID: config.id))
+        #expect(!second.isAgentShown("agent_3"))
         second.rename(" ", id: "sesn_a")
         #expect(second.records.first { $0.id == "sesn_a" }?.displayName == "Demo")
 
@@ -307,6 +371,100 @@ struct CloudAgentStoreTests {
         #expect(store.records.first?.phase == .needsApproval)
         await store.refresh(config.id)
         #expect(source.phaseReads.count == 8)
+    }
+
+    @Test("@spec CLOUD-1.43: When another connection reaches a known cloud agent, the Mac shall keep the user's name, pin and hidden choice for it.")
+    func choicesFollowTheAgent() async {
+        let first = connection(), second = connection()
+        let sessions = StubSource([.fixture("sesn_a"), .fixture("sesn_b")])
+        let store = store([first.id: sessions, second.id: sessions])
+        store.update(connections: [first])
+        await store.settle()
+        store.rename("Fix login", id: "sesn_a")
+        store.setPinned(true, id: "sesn_a")
+        store.setHidden(true, id: "sesn_b")
+        // Changing credentials means adding a connection and removing the old one.
+        store.update(connections: [first, second])
+        await store.settle()
+        #expect(store.sidebarInputs(knownOrigins: []).rows.count == 1)
+        store.update(connections: [second])
+        await store.settle()
+        #expect(store.record("sesn_a")?.displayName == "Fix login" && store.record("sesn_a")?.isPinned == true)
+        #expect(store.hiddenRows(connectionID: second.id).map(\.id) == ["sesn_b"])
+        // A later read keeps this connection's own choices.
+        store.setHidden(false, id: "sesn_b")
+        await store.refresh(second.id)
+        #expect(store.hiddenRows(connectionID: second.id).isEmpty)
+    }
+
+    @Test("@spec CLOUD-1.44: When two connections reach the same cloud agent and one is unavailable, the Mac shall open it through the other.")
+    func opensThroughAWorkingConnection() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let library = CloudLibrary(defaults: defaults)
+        let first = connection(), second = connection()
+        try library.save(first, key: "", replacing: nil)
+        try library.save(second, key: "", replacing: nil)
+        let expiring = StubSource(), working = StubSource()
+        for source in [expiring, working] { source.set { $0.deployments = [.fixture()] } }
+        let store = store([first.id: expiring, second.id: working])
+        store.update(connections: [first, second])
+        await store.settle()
+        let row = MergedWorktreeList.identity(try #require(store.sidebarInputs(knownOrigins: []).rows.first))
+        func opened() async -> String? {
+            guard case .attached(let snapshot, _) = await library.chat(rowID: row, agents: store).open() else { return nil }
+            return snapshot.binding.assignmentID
+        }
+        var viewer: AgentChatFeed? = await library.chat(rowID: row, agents: store).open()
+        guard case .attached = viewer else { throw ProviderError("Not attached") }
+        expiring.set { $0.failure = "Signed out" }
+        await store.refresh(first.id)
+        #expect(store.connectionID(forRow: row) == second.id)
+        // One failed read doesn't move a chat that someone is reading.
+        #expect(await opened() == first.id.uuidString)
+        withExtendedLifetime(viewer) {}
+        viewer = nil
+        while await opened() == first.id.uuidString { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(await opened() == second.id.uuidString)
+        // The chat that is open stays on its connection once both work.
+        expiring.set { $0.failure = nil }
+        await store.refresh(first.id)
+        #expect(await opened() == second.id.uuidString)
+    }
+
+    @Test func aPausedScheduleDoesNotPromiseAFirstRun() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let library = CloudLibrary(defaults: defaults), config = connection(), source = StubSource()
+        try library.save(config, key: "", replacing: nil)
+        // The provider still lists the runs a paused schedule would have had.
+        source.set { $0.deployments = [.fixture(isPaused: true, nextRun: start)] }
+        let store = await started(config, source)
+        let row = MergedWorktreeList.identity(try #require(store.sidebarInputs(knownOrigins: []).rows.first))
+        guard case .attached(let snapshot, _) = await library.chat(rowID: row, agents: store).open() else {
+            Issue.record("Not attached")
+            return
+        }
+        #expect(snapshot.items.map(\.text) == ["This schedule hasn’t run yet."])
+    }
+
+    @Test("@spec CLOUD-1.49: If a schedule has run but none of its runs are listed, then its chat shall point to Claude Console instead of a first run.")
+    func aScheduleWithOnlyArchivedRuns() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let library = CloudLibrary(defaults: defaults), config = connection(), source = StubSource()
+        try library.save(config, key: "", replacing: nil)
+        source.set { $0.deployments = [.fixture(nextRun: start + 86_400, lastRun: start)] }
+        let store = await started(config, source)
+        let row = MergedWorktreeList.identity(try #require(store.sidebarInputs(knownOrigins: []).rows.first))
+        guard case .attached(let snapshot, _) = await library.chat(rowID: row, agents: store).open() else {
+            Issue.record("Not attached")
+            return
+        }
+        #expect(snapshot.items.map(\.text) == ["There are no runs to show. Look for earlier runs in Claude Console."])
     }
 
     @Test("@spec CLOUD-1.18: While one cloud connection is unresponsive, the Mac shall keep refreshing the others.")

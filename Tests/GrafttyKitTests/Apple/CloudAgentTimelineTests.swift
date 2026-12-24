@@ -32,6 +32,7 @@ private final class FakeRuns: @unchecked Sendable {
             $0.events[id] = events
         }
     }
+    func remove(_ id: String) { state.withLockUnchecked { $0.runs.removeAll { $0.id == id } } }
     func append(_ events: [[String: Any]], to run: String) { state.withLockUnchecked { $0.events[run, default: []] += events } }
 
     var timeline: CloudAgentTimeline {
@@ -51,6 +52,7 @@ private final class FakeRuns: @unchecked Sendable {
     }
 }
 
+@Suite(.timeLimit(.minutes(1)))
 struct CloudAgentTimelineTests {
     private let item = CloudSession(connectionID: UUID(), sessionID: "depl_1", path: "/demo", name: "Nightly")
 
@@ -147,6 +149,88 @@ struct CloudAgentTimelineTests {
         runs.add("sesn_b", [said("b1", "Second")])
         runs.fail("sesn_a")
         #expect(ids(try await runs.timeline.events()) == ["run-sesn_a", "unread-sesn_a", "run-sesn_b", "b1"])
+    }
+
+    @Test("@spec CLOUD-1.45: If an older run of a schedule cannot be loaded, then its chat shall show the other runs and try that run again.")
+    func anUnreadableOldRunIsTriedAgain() async throws {
+        let runs = FakeRuns()
+        runs.add("sesn_a", [ask("a1")])
+        runs.add("sesn_b", [said("b1", "Second")])
+        runs.fail("sesn_a")
+        let timeline = runs.timeline
+        _ = try await timeline.events()
+        #expect(try await timeline.events().isEmpty)
+        runs.fail("sesn_a", false)
+        // Its approval would otherwise never reach the chat.
+        #expect(ids(try await timeline.events()) == ["a1"])
+        try await timeline.send(["type": "user.tool_confirmation", "tool_use_id": "a1"])
+        #expect(runs.sent.map(\.run) == ["sesn_a"])
+        // A deleted run is not tried forever.
+        runs.fail("sesn_a")
+        runs.add("sesn_c", [])
+        runs.remove("sesn_a")
+        #expect(ids(try await timeline.events()) == ["gone-sesn_a", "run-sesn_c"])
+        runs.clearReads()
+        #expect(try await timeline.events().isEmpty)
+        #expect(runs.reads == ["sesn_c"])
+    }
+
+    @Test("@spec CLOUD-1.46: If the newest run of a schedule is deleted, then its chat shall stay open and message the newest remaining run.")
+    func deletingTheNewestRunKeepsTheChat() async throws {
+        let runs = FakeRuns(), timeline = runs.timeline
+        runs.add("sesn_a", [idle("a1")])
+        runs.add("sesn_b", [ask("b1"), ["id": "b2", "type": "session.status_idle",
+                                        "stop_reason": ["type": "requires_action", "event_ids": ["b1"]]]])
+        var log = CloudHistory()
+        for event in try await timeline.events() { _ = log.apply(event) }
+        #expect(log.pending == ["b1"])
+        runs.fail("sesn_b")
+        runs.remove("sesn_b")
+        runs.append([["id": "a2", "type": "session.status_running"]], to: "sesn_a")
+        for event in try await timeline.events() { _ = log.apply(event) }
+        // Nobody can answer the deleted run, and the remaining one's status is the conversation's again.
+        #expect(log.pending.isEmpty && log.running)
+        try await timeline.send(["type": "user.message"])
+        #expect(runs.sent.map(\.run) == ["sesn_a"])
+        // Without any run left there is nothing to read or message.
+        runs.fail("sesn_a")
+        runs.remove("sesn_a")
+        #expect(ids(try await timeline.events()) == ["gone-sesn_a"])
+        #expect(try await timeline.events().isEmpty)
+        await #expect(throws: (any Error).self) { try await timeline.send(["type": "user.message"]) }
+    }
+
+    @Test func eventsReadAsTheViewerLeavesAreNotLost() async throws {
+        // A timeline hands over each event once, so a poll that was cancelled meanwhile must keep them.
+        let reads = OSAllocatedUnfairLock(initialState: 0), handedOver = OSAllocatedUnfairLock(initialState: false)
+        let chat = CloudChat(session: item, aws: false, read: { _ in
+            switch reads.withLock({ $0 += 1; return $0 }) {
+            case 1: return [["id": "a1", "type": "session.status_running"]]
+            case 2:
+                while !Task.isCancelled { await Task.yield() }
+                handedOver.withLock { $0 = true }
+                return [["id": "a2", "type": "agent.message", "content": [["type": "text", "text": "Done"]]]]
+            default: return []
+            }
+        }, send: { _ in })
+        var feed: AgentChatFeed? = await chat.connection.open()
+        guard case .attached = feed else { throw ProviderError("Not attached") }
+        while reads.withLock({ $0 }) < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        feed = nil
+        while !handedOver.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(try await snapshot(chat).items.map(\.text) == ["Done"])
+        await chat.stop()
+    }
+
+    @Test func aNewRunRestartsTheReplyDeadline() {
+        var log = CloudHistory()
+        let key = CloudAgentTimeline.runKey
+        _ = log.apply(["id": "run-a", "type": CloudAgentTimeline.runStarted, key: "a", "created_at": "2026-01-01T00:00:00Z"])
+        _ = log.apply(["id": "a1", "type": "user.message", key: "a", "processed_at": "2026-01-01T01:00:00Z"])
+        _ = log.apply(["id": "run-b", "type": CloudAgentTimeline.runStarted, key: "b", "created_at": "2026-01-02T00:00:00Z"])
+        // A message the provider hasn't processed yet carries no time.
+        _ = log.apply(["id": "b1", "type": "user.message", key: "b", "processed_at": NSNull()])
+        #expect(log.lastInput == CloudHistory.date("2026-01-02T00:00:00Z"))
     }
 
     @Test func aFailedReadIsRetriedFromTheSamePlace() async throws {

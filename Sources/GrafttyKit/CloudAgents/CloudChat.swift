@@ -15,6 +15,15 @@ struct CloudHistory {
     private(set) var ended = false
     /// Why the session last went idle. Nil once it runs again.
     private(set) var stopReason: String?
+    /// The calls an idle session waits for.
+    private var awaited: [String] = []
+    /// Custom tool calls that the user's own program answers.
+    private var externalCalls = Set<String>()
+
+    /// The asking event may be older than what was read, but the stop reason isn't.
+    var needsApproval: Bool {
+        !requests.isEmpty || (stopReason == "requires_action" && (awaited.isEmpty || !awaited.allSatisfy(externalCalls.contains)))
+    }
 
     static func date(_ timestamp: String) -> Date? {
         let format = ISO8601DateFormatter()
@@ -54,7 +63,16 @@ struct CloudHistory {
             running = false
             stopReason = nil
             let started = (event["created_at"] as? String).flatMap(Self.date)
+            lastInput = started
             return [item(.notice, started.map { "Run started " + $0.formatted(date: .abbreviated, time: .shortened) } ?? "Run started")]
+        case CloudAgentTimeline.runGone:
+            if isCurrent {
+                currentRun = event[CloudAgentTimeline.nextKey] as? String ?? ""
+                running = false
+                stopReason = nil
+                lastInput = nil
+            }
+            return resolveAll(in: run)
         case CloudAgentTimeline.notice:
             return [item(.notice, event["text"] as? String ?? "")]
         case "user.message", "agent.message":
@@ -86,6 +104,7 @@ struct CloudHistory {
         case "user.tool_confirmation", "agent.tool_result", "agent.mcp_tool_result":
             return resolve(event["tool_use_id"] as? String ?? event["mcp_tool_use_id"] as? String ?? "")
         case "agent.custom_tool_use":
+            if event["evaluated_permission"] as? String != "ask" { externalCalls.insert(id) }
             return [item(.notice, "This custom tool needs an external handler. Open Claude Console to review it.")]
         case "session.status_running", "session.status_rescheduled":
             guard isCurrent else { return [] }
@@ -99,6 +118,7 @@ struct CloudHistory {
             if isCurrent {
                 running = false
                 stopReason = stop
+                awaited = reason?["event_ids"] as? [String] ?? []
                 events.append(.turnState(.idle))
             }
             if stop == "budget_reached" {
@@ -154,6 +174,8 @@ actor CloudChat {
         broadcaster = AgentChatBroadcaster(binding: session.binding)
     }
 
+    var hasViewers: Bool { broadcaster.hasSubscribers }
+
     func previews(for id: String) -> [CloudPreviewReference]? {
         guard !stopped else { return nil }
         return broadcaster.snapshot.items.first { $0.id == id }?.cloudPreviews
@@ -203,7 +225,8 @@ actor CloudChat {
 
     private func refresh() async throws {
         let events = try await read(log.cursor)
-        try Task.checkCancellation()
+        // A timeline hands over each event once, so keep them even if the last viewer just left.
+        guard !stopped else { throw CancellationError() }
         for event in events {
             for update in log.apply(event) { broadcaster.emit(update) }
             if log.ended {

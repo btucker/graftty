@@ -32,9 +32,9 @@ struct ClaudeCloudAgentSource: CloudAgentSource {
         var history = CloudHistory()
         for event in newest.reversed() { _ = history.apply(event) }
         if history.ended { return .ended }
-        // The asking event may be older than this page, but the stop reason isn't.
-        if !history.pending.isEmpty || history.stopReason == "requires_action" { return .needsApproval }
-        guard session.status == .idle else { return .working }
+        if history.needsApproval { return .needsApproval }
+        // An idle session that only waits for the user's own program is in the middle of a tool call.
+        guard session.status == .idle, history.stopReason != "requires_action" else { return .working }
         return history.stopReason == "budget_reached" ? .budgetReached : .finished
     }
 
@@ -79,6 +79,7 @@ struct ClaudeCloudAgentSource: CloudAgentSource {
                                     pausedByError: paused?["type"] as? String == "error",
                                     isScheduled: schedule != nil,
                                     nextRun: (schedule?["upcoming_runs_at"] as? [Any])?.first.flatMap(date),
+                                    lastRun: date(schedule?["last_run_at"]),
                                     repositories: repositories(row))
     }
 

@@ -18,9 +18,9 @@ extension CloudAgentSession {
 
 extension CloudAgentDeployment {
     static func fixture(_ id: String = "depl_1", name: String = "Nightly", isPaused: Bool = false, pausedByError: Bool = false,
-                        isScheduled: Bool = true, nextRun: Date? = nil) -> Self {
+                        isScheduled: Bool = true, nextRun: Date? = nil, lastRun: Date? = nil) -> Self {
         .init(id: id, name: name, agentID: "agent_1", isPaused: isPaused, pausedByError: pausedByError,
-              isScheduled: isScheduled, nextRun: nextRun, repositories: ["https://github.com/example/app"])
+              isScheduled: isScheduled, nextRun: nextRun, lastRun: lastRun, repositories: ["https://github.com/example/app"])
     }
 }
 
@@ -84,6 +84,29 @@ struct CloudAgentRecordTests {
         #expect(fold(runs(2), [.fixture()], phases: ["sesn_0": .finished, "sesn_1": .working]).first?.phase == .working)
     }
 
+    @Test func anEndedRunNoLongerNeedsApproval() throws {
+        // The phase was read before the run ended, and an ended run's events are never read again.
+        let ended = (0..<12).map { index in
+            CloudAgentSession.fixture("sesn_\(index)", status: .terminated, created: start + Double(index) * hour, deployment: "depl_1")
+        }
+        let record = try #require(fold(ended, [.fixture()], phases: ["sesn_0": .needsApproval, "sesn_11": .needsApproval]).first)
+        #expect(record.phase == .ended)
+        #expect(record.runs.count == 10)
+    }
+
+    @Test("@spec CLOUD-1.42: When a schedule is archived, the Mac shall stop reporting its pause, next run and problem.")
+    func archivedSchedulesHaveNoProblem() throws {
+        let failure = CloudAgentFailedRun(deploymentID: "depl_1", createdAt: start + 9 * hour, message: "No environment")
+        let previous = fold(runs(1), [.fixture(isPaused: true, pausedByError: true, nextRun: start + 9 * hour)])
+        #expect(previous.first?.problem != nil && previous.first?.isPaused == true)
+        // Whether or not its runs are still listed, and even though its failed run still is.
+        for sessions in [runs(1), []] {
+            let record = try #require(fold(sessions, [], failed: [failure], previous: previous).first)
+            #expect(record.problem == nil && !record.isPaused && record.nextRun == nil)
+            #expect(record.displayName == "Nightly" && record.isPinned)
+        }
+    }
+
     @Test("@spec CLOUD-1.9: If a scheduled run fails to start or the provider pauses the schedule, then the schedule shall report the problem.")
     func reportsProblems() {
         func failure(_ offset: TimeInterval) -> [CloudAgentFailedRun] {
@@ -97,6 +120,17 @@ struct CloudAgentRecordTests {
         // An unreadable answer keeps what was known. A good one clears it.
         #expect(fold(runs(1), nil, failed: nil, previous: paused).first?.problem == "Schedule paused after an error")
         #expect(fold(runs(1), [.fixture()], previous: paused).first?.problem == nil)
+    }
+
+    @Test("@spec CLOUD-1.48: When a schedule has run since a run failed to start, the Mac shall not report that failure, even if the later run is no longer listed.")
+    func aLaterRunClearsAFailedStart() throws {
+        let failed = [CloudAgentFailedRun(deploymentID: "depl_1", createdAt: start, message: "No environment")]
+        // The later run's session was archived, so only the schedule remembers it.
+        let recovered = fold([], [.fixture(lastRun: start + hour)], failed: failed)
+        #expect(recovered.first?.problem == nil)
+        #expect(fold([], nil, failed: failed, previous: recovered).first?.problem == nil)
+        #expect(fold([], [.fixture(lastRun: start - hour)], failed: failed).first?.problem == "A run couldn’t start")
+        #expect(fold([], [.fixture()], failed: failed).first?.problem == "A run couldn’t start")
     }
 
     @Test("@spec CLOUD-1.10: The Mac shall show cloud agents active within 14 days, plus pinned or adopted ones, except those hidden or belonging to an unchecked agent.")

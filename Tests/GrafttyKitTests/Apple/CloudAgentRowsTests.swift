@@ -73,6 +73,22 @@ struct CloudAgentRowsTests {
         #expect(result.projects.first?.statusLabel == "Not connected")
     }
 
+    @Test func aFailedConnectionIsMarkedEvenInASharedProject() throws {
+        // API keys don't say which workspace they reach, so two of them share a host.
+        var works = connection("One"), failed = connection("Two")
+        works.auth = .direct
+        failed.auth = .direct
+        let url = "https://github.com/example/app"
+        let key = try #require(GitRepositoryOrigin.parse(url)?.identityKey)
+        let result = inputs([record("sesn_a", works, repositories: [url]), record("sesn_b", failed, repositories: [url], phase: .working)],
+                            [works, failed], known: [key], failed: [failed.id])
+        let unavailable = result.rows.filter { result.unavailableProjects.contains(SidebarProjection.projectID($0)) }
+        #expect(unavailable.compactMap { $0.sidebar?.id.split(separator: ":").last } == ["sesn_b"])
+        let merged = SidebarMergedRows.make(projects: result.projects, localRows: [], remoteRows: result.rows,
+                                            localDeviceID: nil, availability: { _ in .reachable })
+        #expect(merged.projects.count == 1 && merged.projects.first?.isOnSeveralHosts == false)
+    }
+
     @Test func rowFieldsCarryNoLocalFolderOrPrivateNames() throws {
         let config = connection()
         let row = try #require(inputs([record("sesn_a", config, phase: .needsApproval)], [config]).rows.first)

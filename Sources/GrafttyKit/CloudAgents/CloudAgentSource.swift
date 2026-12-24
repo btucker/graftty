@@ -26,6 +26,8 @@ struct CloudAgentDeployment: Codable, Sendable, Equatable {
     let pausedByError: Bool
     let isScheduled: Bool
     let nextRun: Date?
+    /// When the schedule last started a session, even if that session has since been archived.
+    let lastRun: Date?
     let repositories: [String]
 }
 

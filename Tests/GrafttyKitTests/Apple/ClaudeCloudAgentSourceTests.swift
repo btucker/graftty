@@ -55,7 +55,7 @@ struct ClaudeCloudAgentSourceTests {
                                     Fixture.session("bad/id"), Fixture.session("sesn_new", status: "unheard_of")])
                     : Fixture.list([Fixture.session("sesn_a", status: "running")], next: "two")
             case "/v1/deployments":
-                return Fixture.list([#"{"id":"depl_1","name":"Nightly","agent":{"id":"agent_1"},"status":"paused","paused_reason":{"type":"error"},"schedule":{"upcoming_runs_at":["2026-12-24T02:00:00Z"]},"resources":[]}"#])
+                return Fixture.list([#"{"id":"depl_1","name":"Nightly","agent":{"id":"agent_1"},"status":"paused","paused_reason":{"type":"error"},"schedule":{"last_run_at":"2026-12-22T02:00:09Z","upcoming_runs_at":["2026-12-24T02:00:00Z"]},"resources":[]}"#])
             case "/v1/deployment_runs":
                 #expect(url.query?.contains("has_error=true") == true)
                 return Fixture.list([#"{"id":"drun_1","deployment_id":"depl_1","created_at":"2026-12-23T02:00:00Z","session_id":null,"error":{"type":"unknown_error","message":"No environment"}}"#])
@@ -71,6 +71,7 @@ struct ClaudeCloudAgentSourceTests {
         let deployment = try #require(snapshot.deployments?.first)
         #expect(deployment.name == "Nightly" && deployment.isPaused && deployment.pausedByError && deployment.isScheduled)
         #expect(deployment.nextRun == ISO8601DateFormatter().date(from: "2026-12-24T02:00:00Z"))
+        #expect(deployment.lastRun == ISO8601DateFormatter().date(from: "2026-12-22T02:00:09Z"))
         #expect(snapshot.failedRuns?.map(\.deploymentID) == ["depl_1"])
         #expect(transport.recorded.allSatisfy { ($0.httpMethod ?? "GET") == "GET" && $0.httpBody == nil })
     }
@@ -140,6 +141,38 @@ struct ClaudeCloudAgentSourceTests {
         let session = try #require(try await discovery.snapshot(full: false, refreshing: []).sessions.first)
         #expect(try await discovery.phase(of: session) == expected)
         #expect(transport.count("sessions/sesn_a/events") == (status == "terminated" ? 0 : 1))
+    }
+
+    private static func customCall(_ permission: String) -> String {
+        #"{"id":"call","type":"agent.custom_tool_use","name":"lookup","evaluated_permission":"\#(permission)"}"#
+    }
+    private static func waiting(for ids: String) -> String {
+        #"{"id":"idle","type":"session.status_idle","stop_reason":{"type":"requires_action","event_ids":[\#(ids)]}}"#
+    }
+
+    @Test("@spec CLOUD-1.47: While a cloud agent waits only for custom tools that another program answers, the Mac shall show it as working.", arguments: [
+        ([waiting(for: #""call""#), customCall("allow")], CloudAgentPhase.working),
+        ([waiting(for: #""call""#), customCall("ask")], .needsApproval),
+        ([waiting(for: #""req","call""#), customCall("allow"), ask], .needsApproval),
+        // An asking call can be older than this page.
+        ([waiting(for: #""older","call""#), customCall("allow")], .needsApproval),
+        ([idle("end_turn"), customCall("allow")], .finished),
+    ])
+    func customTools(newestFirst: [String], expected: CloudAgentPhase) async throws {
+        let transport = Fixture { url in
+            Fixture.list(url.path.hasSuffix("/events") ? newestFirst : [Fixture.session("sesn_a")])
+        }
+        let source = ClaudeCloudAgentSource(client: transport.client())
+        let session = try #require(try await source.snapshot(full: false, refreshing: []).sessions.first)
+        #expect(try await source.phase(of: session) == expected)
+    }
+
+    @Test func reportsARateLimit() async throws {
+        let transport = Fixture { url in url.path.hasSuffix("/events") ? (429, "{}") : Fixture.list([Fixture.session("sesn_a")]) }
+        let source = ClaudeCloudAgentSource(client: transport.client())
+        let session = try #require(try await source.snapshot(full: false, refreshing: []).sessions.first)
+        let error = await #expect(throws: ProviderError.self) { try await source.phase(of: session) }
+        #expect(error?.isRateLimit == true)
     }
 }
 #endif

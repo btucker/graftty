@@ -2,6 +2,7 @@
 import Combine
 import Foundation
 import GrafttyProtocol
+import os
 
 /// Cloud agents from every connection, with the user's names, pins and hidden
 /// choices. It knows no provider: each connection supplies a `CloudAgentSource`.
@@ -13,6 +14,8 @@ public final class CloudAgentStore: ObservableObject {
 
     private static let fullScanInterval: TimeInterval = 10 * 60
     private static let concurrentReads = 4
+    /// Providers limit requests per organization, and the user's own programs share that limit.
+    private static let readsPerPoll = 200
 
     @Published private(set) var records: [CloudAgentRecord] = []
     /// Why a connection's last read failed, by connection ID.
@@ -104,7 +107,15 @@ public final class CloudAgentStore: ObservableObject {
         }
         if records.contains(where: { !kept.contains($0.connectionID) }) { records.removeAll { !kept.contains($0.connectionID) } }
         if failures.keys.contains(where: { !kept.contains($0) }) { failures = failures.filter { kept.contains($0.key) } }
-        if hiddenAgents.keys.contains(where: { !kept.contains($0) }) { hiddenAgents = hiddenAgents.filter { kept.contains($0.key) } }
+        if hiddenAgents.keys.contains(where: { !kept.contains($0) }) {
+            let removed = Set(hiddenAgents.filter { !kept.contains($0.key) }.values.joined())
+            var updated = hiddenAgents.filter { kept.contains($0.key) }
+            // An unchecked agent stays unchecked if another connection reaches it.
+            for record in records {
+                if let agent = record.agentID, removed.contains(agent) { updated[record.connectionID, default: []].insert(agent) }
+            }
+            hiddenAgents = updated
+        }
         save()
         tick()
     }
@@ -148,13 +159,14 @@ public final class CloudAgentStore: ObservableObject {
             guard isCurrent(poll, id) else { return }
             // Show rows first. Reading each one's events can take a while.
             fold(snapshot, isFull: isFull, into: id)
-            let changed = await readPhases(sessionsToRead(id), from: poll.source)
+            let (changed, isLimited) = await readPhases(sessionsToRead(id), from: poll.source)
             guard isCurrent(poll, id) else { return }
             if !changed.isEmpty {
                 phases.merge(changed) { $1 }
                 fold(snapshot, isFull: isFull, into: id)
             }
-            polls[id]?.failureCount = 0
+            // The list was read, so the connection works. A limit only slows the next checks.
+            if isLimited { polls[id]?.failureCount += 1 } else { polls[id]?.failureCount = 0 }
             if isFull { polls[id]?.lastFullScan = started }
             if failures[id] != nil { failures[id] = nil }
             save()
@@ -169,8 +181,15 @@ public final class CloudAgentStore: ObservableObject {
     private func isCurrent(_ poll: Poll, _ id: UUID) -> Bool { polls[id]?.generation == poll.generation }
 
     private func fold(_ snapshot: CloudAgentSnapshot, isFull: Bool, into id: UUID) {
-        let folded = CloudAgentFolding.records(from: snapshot, isFull: isFull, previous: records.filter { $0.connectionID == id },
+        let previous = records.filter { $0.connectionID == id }
+        var folded = CloudAgentFolding.records(from: snapshot, isFull: isFull, previous: previous,
                                                phases: phases.mapValues(\.phase), connectionID: id)
+        // An agent that is new here may already have the user's choices from another connection.
+        let known = Set(previous.map(\.id))
+        let choices = Dictionary(records.filter { $0.connectionID != id }.map { ($0.id, $0.preferences) }, uniquingKeysWith: { first, _ in first })
+        for index in folded.indices where !known.contains(folded[index].id) {
+            folded[index].preferences = choices[folded[index].id] ?? folded[index].preferences
+        }
         let updated = connections.flatMap { other in other.id == id ? folded : records.filter { $0.connectionID == other.id } }
         if updated != records { records = updated }
     }
@@ -187,26 +206,35 @@ public final class CloudAgentStore: ObservableObject {
         })
     }
 
+    /// The most recently active agents come first. The rest wait for the next read.
     private func sessionsToRead(_ id: UUID) -> [CloudAgentSession] {
-        visibleRecords(id).flatMap { record in
+        Array(visibleRecords(id).flatMap { record in
             record.runs.filter { $0.status != .terminated && phases[$0.id]?.isCurrent(for: $0) != true }
-        }
+        }.prefix(Self.readsPerPoll))
     }
 
     /// A session whose events can't be read is left out, so the next read tries it again.
-    private func readPhases(_ sessions: [CloudAgentSession], from source: any CloudAgentSource) async -> [String: ReadPhase] {
-        let read = try? await sessions.concurrentCompactMap(limit: Self.concurrentReads) { session in
-            (try? await source.phase(of: session)).map {
-                (session.id, ReadPhase(phase: $0, updatedAt: session.updatedAt, status: session.status))
+    /// Reading stops once the provider limits requests.
+    private func readPhases(_ sessions: [CloudAgentSession],
+                            from source: any CloudAgentSource) async -> (phases: [String: ReadPhase], isLimited: Bool) {
+        let limited = OSAllocatedUnfairLock(initialState: false)
+        let read = try? await sessions.concurrentCompactMap(limit: Self.concurrentReads) { session -> (String, ReadPhase)? in
+            guard !limited.withLock({ $0 }) else { return nil }
+            do {
+                let phase = try await source.phase(of: session)
+                return (session.id, ReadPhase(phase: phase, updatedAt: session.updatedAt, status: session.status))
+            } catch {
+                if (error as? ProviderError)?.isRateLimit == true { limited.withLock { $0 = true } }
+                return nil
             }
         }
-        return Dictionary(read ?? [], uniquingKeysWith: { $1 })
+        return (Dictionary(read ?? [], uniquingKeysWith: { $1 }), limited.withLock { $0 })
     }
 
     func record(_ id: String) -> CloudAgentRecord? { records.first { $0.id == id } }
 
     func visibleRecords(_ connectionID: UUID) -> [CloudAgentRecord] {
-        let hidden = hiddenAgents[connectionID] ?? []
+        let hidden = uncheckedAgents
         return records.filter { $0.connectionID == connectionID && $0.isVisible(now: now(), hiddenAgents: hidden) }
     }
 
@@ -230,14 +258,16 @@ public final class CloudAgentStore: ObservableObject {
 
     public func adopt(_ id: String) { edit(id) { $0.isAdopted = true } }
 
+    /// Unchecking an agent on one connection omits it from every connection that reaches it.
     public func setAgent(_ agentID: String, shown: Bool, connectionID: UUID) {
-        if shown { hiddenAgents[connectionID]?.remove(agentID) } else { hiddenAgents[connectionID, default: []].insert(agentID) }
+        if shown { hiddenAgents = hiddenAgents.mapValues { $0.subtracting([agentID]) } }
+        else { hiddenAgents[connectionID, default: []].insert(agentID) }
         save()
     }
 
-    public func isAgentShown(_ agentID: String, connectionID: UUID) -> Bool {
-        hiddenAgents[connectionID]?.contains(agentID) != true
-    }
+    public func isAgentShown(_ agentID: String) -> Bool { !uncheckedAgents.contains(agentID) }
+
+    private var uncheckedAgents: Set<String> { Set(hiddenAgents.values.joined()) }
 
     /// Every agent seen on a connection, including unchecked ones, by name.
     public func agents(connectionID: UUID) -> [(id: String, name: String)] {

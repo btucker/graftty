@@ -7098,6 +7098,28 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CLOUD-1.41** When any kept run of a schedule waits for approval, the Mac shall show the schedule as waiting.
 
+**CLOUD-1.42** When a schedule is archived, the Mac shall stop reporting its pause, next run and problem.
+
+**CLOUD-1.43** When another connection reaches a known cloud agent, the Mac shall keep the user's name, pin and hidden choice for it.
+
+**CLOUD-1.44** When two connections reach the same cloud agent and one is unavailable, the Mac shall open it through the other.
+
+**CLOUD-1.45** If an older run of a schedule cannot be loaded, then its chat shall show the other runs and try that run again.
+
+**CLOUD-1.46** If the newest run of a schedule is deleted, then its chat shall stay open and message the newest remaining run.
+
+**CLOUD-1.47** While a cloud agent waits only for custom tools that another program answers, the Mac shall show it as working.
+
+**CLOUD-1.48** When a schedule has run since a run failed to start, the Mac shall not report that failure, even if the later run is no longer listed.
+
+**CLOUD-1.49** If a schedule has run but none of its runs are listed, then its chat shall point to Claude Console instead of a first run.
+
+**CLOUD-1.50** When the user unchecks an agent that several connections reach, the sidebar shall omit its cloud agents from all of them.
+
+**CLOUD-1.51** The Mac shall read the activity of at most 200 cloud agents per check of a connection.
+
+**CLOUD-1.52** If the provider limits requests while the Mac reads cloud agents, then the Mac shall stop reading and wait longer before the next check.
+
 ## CONTEXT — CONTEXT
 
 ### CONTEXT-1.x

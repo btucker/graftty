@@ -7,7 +7,7 @@ import GrafttyProtocol
 public struct CloudAgentSidebarInputs: Sendable, Equatable {
     public var rows: [WorktreePanes] = []
     public var projects: [SidebarProject] = []
-    /// Projects whose connections all failed their last read.
+    /// Projects whose connection failed its last read.
     public var unavailableProjects: Set<String> = []
 
     public init() {}
@@ -76,7 +76,8 @@ enum CloudAgentRows {
     private static func project(for record: CloudAgentRecord, connection: CloudConnection, host: WorktreeOrigin,
                                 isAvailable: Bool, knownOrigins: Set<String>) -> SidebarProject {
         let origin = record.repositories.lazy.compactMap(GitRepositoryOrigin.parse).first { knownOrigins.contains($0.identityKey) }
-        let id = host.deviceID.value + ":" + (origin?.identityKey ?? connection.id.uuidString)
+        // Two connections can share a host, but each one can fail alone. The sidebar joins projects with the same origin.
+        let id = [host.deviceID.value, connection.id.uuidString, origin?.identityKey].compactMap { $0 }.joined(separator: ":")
         let name = origin.map { ($0.path as NSString).lastPathComponent } ?? label(connection)
         var project = SidebarProject(id: id, repositoryID: id, name: name, owner: host, isAvailable: isAvailable, originKey: origin?.identityKey)
         if !isAvailable { project.statusLabel = "Not connected" }
@@ -109,8 +110,12 @@ extension CloudAgentStore {
 
     public func connectionID(forRow identity: String) -> UUID? { record(forRow: identity)?.connectionID }
 
-    func record(forRow identity: String) -> CloudAgentRecord? {
-        CloudAgentRows.recordID(forRow: identity).flatMap { id in records.first { $0.id == id } }
+    /// Two connections can reach the same agent. Prefers one that works, then the one in use.
+    func record(forRow identity: String, using connectionID: UUID? = nil) -> CloudAgentRecord? {
+        guard let id = CloudAgentRows.recordID(forRow: identity) else { return nil }
+        let found = records.filter { $0.id == id }, working = found.filter { failures[$0.connectionID] == nil }
+        let candidates = working.isEmpty ? found : working
+        return candidates.first { $0.connectionID == connectionID } ?? candidates.first
     }
 }
 #endif

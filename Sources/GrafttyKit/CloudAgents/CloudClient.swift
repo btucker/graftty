@@ -92,7 +92,7 @@ public struct CloudClient: Sendable {
         case 403 where path == CloudConnection.workspacesPath:
             throw ProviderError("AWS denied workspace listing. Check aws-external-anthropic:ListWorkspaces access or enter the workspace ID manually.")
         case 401, 403: throw ProviderError("Access denied. Check credentials, workspace and permissions for \(path.components(separatedBy: "/")[0]).")
-        case 429: throw ProviderError("Claude rate limit reached. Try again later.")
+        case 429: throw ProviderError("Claude rate limit reached. Try again later.", isRateLimit: true)
         default: throw ProviderError("Claude returned HTTP \(http.statusCode). Check your workspace, agent, environment and resource choices.")
         }
     }

@@ -325,7 +325,7 @@ struct CloudAgentSheet: View {
                 if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
                 ForEach(choices, id: \.id) { agent in
                     Toggle(agent.name, isOn: Binding(
-                        get: { cloudAgents.isAgentShown(agent.id, connectionID: config.id) },
+                        get: { cloudAgents.isAgentShown(agent.id) },
                         set: { cloudAgents.setAgent(agent.id, shown: $0, connectionID: config.id) }))
                 }
             }

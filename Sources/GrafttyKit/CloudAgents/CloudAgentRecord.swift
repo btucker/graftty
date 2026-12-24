@@ -24,6 +24,8 @@ struct CloudAgentRecord: Codable, Sendable, Equatable, Identifiable {
     var runs: [CloudAgentSession]
     var phase: CloudAgentPhase
     var nextRun: Date?
+    /// When a schedule last started a run. `runs` lacks that run once it is archived.
+    var lastRun: Date?
     var problem: String?
     var isPaused: Bool
     var repositories: [String]
@@ -71,6 +73,13 @@ enum CloudAgentFolding {
             guard !found.contains(record.id) else { return false }
             return !isFull || record.isPinned || record.preferences.isAdopted
                 || (snapshot.deployments == nil && record.kind != .session)
+        }.map { record in
+            guard snapshot.deployments != nil, record.kind != .session else { return record }
+            var archived = record
+            archived.nextRun = nil
+            archived.problem = nil
+            archived.isPaused = false
+            return archived
         }
         return records.sorted { ($1.lastActivity, $0.id) < ($0.lastActivity, $1.id) }
     }
@@ -89,18 +98,22 @@ enum CloudAgentFolding {
         let foundIDs = Set(found.map(\.id))
         let earlier = isFull ? [] : (previous?.runs ?? []).filter { !foundIDs.contains($0.id) }
         let all = (found + earlier).sorted { ($0.createdAt, $0.id) > ($1.createdAt, $1.id) }
-        let runs = all.enumerated().filter { $0.offset < keptRuns || phases[$0.element.id] == .needsApproval }.map(\.element)
-        let nextRun = deployment.map(\.nextRun) ?? (snapshot.deployments == nil ? previous?.nextRun : nil)
+        let runs = all.enumerated().filter { $0.offset < keptRuns || Self.phase(of: $0.element, in: phases) == .needsApproval }.map(\.element)
+        // The provider lists every deployment that isn't archived. A list that couldn't be read says nothing.
+        let isArchived = deployment == nil && snapshot.deployments != nil
+        let nextRun = deployment.map(\.nextRun) ?? (isArchived ? nil : previous?.nextRun)
+        let lastRun = deployment.map(\.lastRun) ?? previous?.lastRun
 
-        let phase: CloudAgentPhase = if runs.contains(where: { phases[$0.id] == .needsApproval }) { .needsApproval }
+        let phase: CloudAgentPhase = if runs.contains(where: { Self.phase(of: $0, in: phases) == .needsApproval }) { .needsApproval }
             else { runs.first.map { Self.phase(of: $0, in: phases) } ?? .finished }
         return CloudAgentRecord(
             id: id, connectionID: connectionID,
             kind: deployment.map { .deployment(isScheduled: $0.isScheduled) } ?? previous?.kind ?? .deployment(isScheduled: false),
             title: deployment.flatMap { cleaned($0.name) } ?? previous?.title ?? runs.first.map(title) ?? fallbackName,
-            runs: runs, phase: phase, nextRun: nextRun,
-            problem: problem(id, deployment, newestRun: runs.first?.createdAt, failedRuns: snapshot.failedRuns, previous: previous?.problem),
-            isPaused: deployment?.isPaused ?? previous?.isPaused ?? false,
+            runs: runs, phase: phase, nextRun: nextRun, lastRun: lastRun,
+            problem: isArchived ? nil : problem(id, deployment, newestRun: [runs.first?.createdAt, lastRun].compactMap { $0 }.max(), failedRuns: snapshot.failedRuns,
+                                                previous: previous?.problem),
+            isPaused: deployment?.isPaused ?? (isArchived ? false : previous?.isPaused ?? false),
             repositories: deployment?.repositories ?? previous?.repositories ?? runs.first?.repositories ?? [],
             agentID: deployment?.agentID ?? previous?.agentID ?? runs.first?.agentID,
             lastActivity: runs.map(\.updatedAt).max() ?? nextRun ?? .distantPast,
