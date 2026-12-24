@@ -9,11 +9,13 @@ import GrafttyCommandUI
 /// person selects another worktree there.
 @MainActor
 struct PreviewQuestion {
-    let context: SidebarWorktreeContext
+    var context: SidebarWorktreeContext
     let actions: WorktreeContextActions?
     let store: WorktreeDecisionStore
     /// Files the question names that its document lacks.
     var missingFiles: [String] = []
+    /// The stand-in entry shown because the question's document has not arrived.
+    var placeholderID: UUID?
     /// Called when the person closes the window with the question still showing.
     let onClose: () -> Void
 }
@@ -109,6 +111,44 @@ final class FilePreviewWindows: ObservableObject {
     func question(for path: String) -> PreviewQuestion? { questions[path] }
     /// Clearing a question keeps its document open.
     func setQuestion(_ question: PreviewQuestion?, for path: String) { questions[path] = question }
+    var questionPaths: [String] { Array(questions.keys) }
+
+    /// Follows every open question, whichever worktree is selected. One that was answered,
+    /// superseded or dismissed goes away and leaves its document open.
+    func refreshQuestions(_ current: (String) -> SidebarWorktreeContext?) {
+        for (path, question) in questions {
+            if let context = current(path), context.questionIsStoppedTurn,
+               context.questionOccurrence == question.context.questionOccurrence {
+                if context != question.context { questions[path]?.context = context }
+            } else {
+                questions[path] = nil
+            }
+        }
+    }
+
+    /// A collection as a history entry, downloaded unless the history already has this revision.
+    func entry(for collection: WorktreePreviewCollection, worktreePath: String, pane: PaneSlotID, initialIndex: Int,
+               request: (RemoteOpenRequest) async throws -> RemoteOpenResponse) async throws -> FilePreviewHistory.Entry {
+        let held = history.entries.first {
+            $0.id == collection.id && $0.worktreePath == worktreePath && $0.preview.contentRevision >= collection.contentRevision
+        }
+        let entry: FilePreviewHistory.Entry
+        if let held { entry = held } else {
+            let files = try await FilePreviewCollectionLoader.load(collection, request: request)
+            try Task.checkCancellation()
+            entry = history.record(files: files, pane: pane, worktreePath: worktreePath, id: collection.id,
+                                   createdAt: collection.createdAt, contentRevision: collection.contentRevision)
+        }
+        var preview = entry.preview
+        preview.initialIndex = initialIndex
+        return .init(preview: preview, pane: entry.pane, worktreePath: worktreePath)
+    }
+
+    /// Changes an open window's document without moving the window.
+    func select(_ entry: FilePreviewHistory.Entry) {
+        inline.dismiss(previewID: entry.id)
+        controllers[entry.worktreePath]?.model.entry = entry
+    }
 
     init(history: FilePreviewHistory, inline: ImagePreviewStore,
          windowAnimationBehavior: NSWindow.AnimationBehavior = .default) {
@@ -428,11 +468,6 @@ private struct FilePreviewWindowContent: View {
     }
 
     private func request(_ request: RemoteOpenRequest) async throws -> RemoteOpenResponse {
-        if let catalogRequest = model.catalogRequest { return try await catalogRequest(request) }
-        switch request {
-        case .list: return .offers(await RemoteOpenStore.shared.list(worktree: model.entry.worktreePath))
-        case let .read(id, offset): return .chunk(try await RemoteOpenStore.shared.read(id: id, worktree: model.entry.worktreePath, offset: offset))
-        default: throw RemoteOpenStore.Failure.invalidFile
-        }
+        try await (model.catalogRequest ?? RemoteOpenStore.previewRequest(worktree: model.entry.worktreePath))(request)
     }
 }

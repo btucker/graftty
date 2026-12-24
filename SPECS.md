@@ -7474,7 +7474,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-121.x
 
-**CONTEXT-121** When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision or its linked mobile preview by default unless closed for that question in this window, allow reopening from the sidebar question or terminal banner, and leave new arrivals in the banner during the same visit.
+**CONTEXT-121** When a worktree opens with a pending agent question, the application shall show the question with its document, in the preview window on Mac without taking keyboard focus and in the decision view on mobile, unless closed for that question in this window, allow reopening from the sidebar question or terminal banner, and leave new arrivals in the banner during the same visit.
 
 ### CONTEXT-122.x
 
@@ -7511,6 +7511,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### CONTEXT-130.x
 
 **CONTEXT-130** When an agent stops with a question and no named file is readable, the host shall link the preview opened during that turn, or else publish the agent's last message from that turn as the question's document.
+
+### CONTEXT-131.x
+
+**CONTEXT-131** When a question is answered, superseded or dismissed while its Mac preview window is open, the application shall remove the answer panel and keep the document open, whichever worktree is selected.
 
 ## MEM — MEM
 

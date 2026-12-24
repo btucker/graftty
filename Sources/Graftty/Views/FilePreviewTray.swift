@@ -93,6 +93,7 @@ final class NativeFilePreviewTray: NSView {
          isWindowed: Bool = false, onPopOut: (() -> Void)? = nil,
          theme: GhosttyTheme = .fallback, navigation: FilePreviewNavigation? = nil) {
         self.preview = preview
+        selectedIndex = Self.initialIndex(of: preview)
         self.theme = theme
         self.navigation = navigation
         self.openFile = openFile
@@ -207,6 +208,10 @@ final class NativeFilePreviewTray: NSView {
         configure(theme: theme, navigation: navigation, preview: preview)
     }
 
+    private static func initialIndex(of preview: ImagePreviewStore.Preview) -> Int {
+        preview.files.indices.contains(preview.initialIndex) ? preview.initialIndex : 0
+    }
+
     private func replacePreview(_ preview: ImagePreviewStore.Preview) -> Bool {
         let isRevision = preview.id == self.preview.id
         guard !isRevision || !preview.files.elementsEqual(self.preview.files, by: { $0 === $1 }) else { return false }
@@ -214,7 +219,7 @@ final class NativeFilePreviewTray: NSView {
         withExtendedLifetime(self.preview) {
             self.preview = preview
             if !isRevision || !preview.files.indices.contains(selectedIndex) {
-                selectedIndex = 0
+                selectedIndex = Self.initialIndex(of: preview)
                 showOpenError(nil)
             }
             loadSelection()

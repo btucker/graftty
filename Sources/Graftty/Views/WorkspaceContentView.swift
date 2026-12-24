@@ -90,7 +90,9 @@ struct WorkspaceContentView: View {
         }
         .background(theme.background)
         .sheet(item: $cloud) { CloudAgentSheet($0) }
-        .worktreeDecision(attentionContext)
+        .worktreeQuestionPreview(attentionContext, previewPath: worktree.path, actions: contextActions, request: nil,
+                                 inlinePane: worktree.presentationPane,
+                                 resolveInlineWorktree: { [weak terminalManager] in terminalManager?.worktreePath(for: $0) })
         .environment(\.worktreeContextActions, contextActions)
         .focusedSceneValue(\.terminalDrawerToggle, .init(isShown: layout.drawerVisible, toggle: toggleDrawer))
         .onAppear { synchronize(initial: true) }
