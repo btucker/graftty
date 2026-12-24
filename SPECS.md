@@ -6028,6 +6028,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-1.38** When the user clicks Go to worktree in a Mac preview window, the application shall bring Graftty forward on that preview's worktree, local or remote, and leave the preview open.
 
+**PREVIEW-1.39** If a document loads in a visible Mac preview but WebKit does not draw it, then the application shall load it again in a new web view, and after two replacements also fail it shall report that the document could not be previewed.
+
 ### PREVIEW-2.x
 
 **PREVIEW-2.1** When file preview offers arrive on mobile, the application shall select the latest preview for its owning pane and device, recognize legacy image intent, and exclude both from Browser resources.

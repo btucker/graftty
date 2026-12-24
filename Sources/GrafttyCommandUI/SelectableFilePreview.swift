@@ -13,6 +13,7 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
     public nonisolated static let htmlContentSecurityPolicy = "sandbox allow-scripts; script-src 'unsafe-inline'; " + staticContentPolicy
     var openLink: @MainActor (URL) async throws -> Void = PreviewBrowserHandoff.openBrowser
     package var onLinkOpened: ((_ success: Bool) -> Void)?
+    package var onLoaded: (() -> Void)?
     private var loadedDocumentURL: URL?
     private var installedSyntaxHighlighting = false
 
@@ -130,6 +131,39 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
         let step = (pageZoom * 10).rounded() + (increase ? 1 : -1)
         pageZoom = min(30, max(5, step)) / 10
     }
+
+    #if os(macOS)
+    private var isOnScreen: Bool {
+        window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor && !bounds.isEmpty
+    }
+
+    /// Reports whether WebKit is drawing the document, or nil when the view is covered and draws no frames.
+    ///
+    /// macOS sometimes fails to register a new web process with RunningBoard. WebKit then treats
+    /// the process as suspended and hides its page, although the document loaded and still runs scripts.
+    package func drawsFrame() async -> Bool? {
+        guard isOnScreen else { return nil }
+        // The async overload ignores cancellation, so a page that never yields would keep its closed view alive.
+        let (answers, continuation) = AsyncStream.makeStream(of: Bool?.self)
+        // Count time on the page's own timers, so a script that keeps the page busy delays both answers.
+        // Ask for two frames, because a hidden page still gets a single one every few seconds.
+        callAsyncJavaScript("""
+            let frames = 0;
+            const count = () => { if (++frames < 2) requestAnimationFrame(count) };
+            requestAnimationFrame(count);
+            for (let i = 0; i < 20 && frames < 2; i++) await new Promise(resolve => setTimeout(resolve, 100));
+            return frames === 2;
+            """, arguments: [:], in: nil, in: .defaultClient) { result in
+            continuation.yield((try? result.get()) as? Bool)
+            continuation.finish()
+        }
+        let drew = await answers.first { _ in true } ?? nil
+        // A sleeping display draws no frames either, although its windows can still count as visible.
+        return drew == false && (!isOnScreen || CGDisplayIsAsleep(CGMainDisplayID()) != 0) ? nil : drew
+    }
+    #endif
+
+    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { onLoaded?() }
 
     func shouldOpenExternally(_ url: URL, type: WKNavigationType) -> Bool {
         loadedDocumentURL == Self.markdownURL && type == .linkActivated
