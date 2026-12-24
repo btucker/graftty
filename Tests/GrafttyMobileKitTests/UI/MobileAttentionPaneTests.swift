@@ -143,6 +143,8 @@ struct MobileAttentionPaneTests {
         #expect(bounds.width >= 60)
     }
 
+    private static var hasDrawnACard = false
+
     // A saturated marker distinguishes the drawing from its translucent wash.
     private func drawingBounds(attention: Bool, sidebar: Bool, width: CGFloat = 320, merged: Bool = false) throws -> CGRect {
         let marker = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 64)).pngData { ctx in
@@ -156,12 +158,22 @@ struct MobileAttentionPaneTests {
             displayBranch: "demo", state: .running, isMainCheckout: false,
             prBadge: merged ? waitingRow(failed: false, merged: true).prBadge : nil, stats: nil,
             attentionText: nil, layout: nil, sidebar: metadata)
-        let renderer = ImageRenderer(content: WorktreeBlock(worktree: row, projectIconData: marker,
-            theme: nil, isActive: false, isOpening: false, isSidebar: sidebar,
-            context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {}, onRemove: {})
-            .frame(width: width).background(.black).environment(\.colorScheme, .dark).dynamicTypeSize(.large))
-        renderer.scale = 1
-        let image = try #require(renderer.cgImage)
+        func render() -> CGImage? {
+            let renderer = ImageRenderer(content: WorktreeBlock(worktree: row, projectIconData: marker,
+                theme: nil, isActive: false, isOpening: false, isSidebar: sidebar,
+                context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {}, onRemove: {})
+                .frame(width: width).background(.black).environment(\.colorScheme, .dark).dynamicTypeSize(.large))
+            renderer.scale = 1
+            return renderer.cgImage
+        }
+        // The first card a process draws also builds the graphics pipeline. On a
+        // slow machine its picture then times out and is left blank, so draw
+        // one card before measuring.
+        if !Self.hasDrawnACard {
+            _ = render()
+            Self.hasDrawnACard = true
+        }
+        let image = try #require(render())
         if merged { #expect(image.height <= 100) }
         let pixels = try #require(CGContext(data: nil, width: image.width, height: image.height,
             bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),

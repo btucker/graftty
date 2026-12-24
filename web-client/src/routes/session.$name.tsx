@@ -3,6 +3,7 @@ import { Link, useParams } from '@tanstack/react-router';
 import { ChatPanel } from '../chat/ChatPanel';
 import { TerminalPane } from '../components/TerminalPane';
 import { fitToVisibleViewport } from '../components/visibleViewport';
+import { Icon } from '../theme/Icon';
 import { useWorktreePanes } from '../hooks/useWorktreePanes';
 import { isRemote } from '../worktree/hosts';
 import { ViewSwitch } from '../worktree/PaneViews';
@@ -40,7 +41,7 @@ function AgentSessionPage({ worktree, agent, session }: { worktree: WorktreePane
   return (
     <div className="compact-session" ref={page}>
       <div className="pane-bar">
-        <Link to="/" className="icon-button" aria-label="Back to worktrees">‹</Link>
+        <Link to="/" className="icon-button" aria-label="Back to worktrees"><Icon name="left" /></Link>
         <strong>{agentName(agent)}</strong>
         <span className="spacer" />
         <ViewSwitch chat={chat} onChat={(on) => setView({ chat: on ? [...others, session] : others })} />

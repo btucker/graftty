@@ -4,7 +4,6 @@ import { groupByRepo } from '../hooks/useWorktreePanes';
 import { Sidebar } from '../layout/Sidebar';
 import type { CloudAgent, WorktreePanes } from '../paneTypes';
 import { agent, leaf, row } from '../testRows';
-import { ContextPanel } from './ContextPanel';
 import { Workspace } from './Workspace';
 
 vi.mock('../components/TerminalPane', () => ({ TerminalPane: (p: { sessionName: string }) => <div data-testid="terminal">{p.sessionName}</div> }));
@@ -56,6 +55,11 @@ describe('hosts in the sidebar', () => {
   });
 });
 
+it('names a worktree on another Mac where an agent can be added', () => {
+  open(on('studio', 'Studio', 'pears', { path: 'relay-worktree-Zm9v', layout: leaf('s1'), installedAgents: ['claude'] }));
+  expect(screen.getByRole('button', { name: 'New agent' }).textContent).toBe('Add agent to pears');
+});
+
 // @spec WEB-12.5: While a worktree is on another Mac, the web client shall show its ports without a link and say that they open from that Mac, because this Mac does not serve them.
 it('does not link the ports of a worktree on another Mac', () => {
   const ports = [{ host: '0.0.0.0', port: 3000, processName: 'node', scope: 'lan' as const }];
@@ -74,12 +78,12 @@ it('offers Chat for an agent on another Mac', () => {
   expect(screen.getByTestId('chat').textContent).toBe('/r/studio-b');
 });
 
-// @spec WEB-12.6: When a person opens the context of a worktree whose history its host keeps back, the web client shall ask that host for the history and show it.
+// @spec WEB-12.6: While the agents column shows a worktree whose history its host keeps back, the web client shall ask that host for the history and show it.
 it('asks the other Mac for the history it left out', async () => {
   const brief = { title: 'Fix', completed: 'Done', next: '', decisions: [], updatedAt: 1, history: [] };
   reply = { type: 'worktree_detail', detailResult: { kind: 'detail', detail: { revision: 'r1',
     briefHistory: [{ id: '1', timestamp: 5, title: 'Found the cause', completed: '', decisions: [] }] } } };
-  render(<ContextPanel worktree={on('studio', 'Studio', 'b', { sidebar: { id: 'i', projectID: 'p', brief, detailRevision: 'r1' } })} />);
+  open(on('studio', 'Studio', 'b', { sidebar: { id: 'i', projectID: 'p', brief, detailRevision: 'r1' } }));
   await waitFor(() => expect(screen.getByText('Found the cause')).toBeTruthy());
   expect(sent).toEqual([{ type: 'worktree_detail', worktreeID: '/r/studio-b' }]);
 });
@@ -91,7 +95,7 @@ it('asks for the history again when the other Mac could not be reached', async (
       briefHistory: [{ id: '1', timestamp: 5, title: 'Found the cause', completed: '', decisions: [] }] } } };
     reply = { type: 'error', code: 'not-found', message: 'This worktree’s Mac is not connected.', forceAllowed: false };
     const brief = { title: 'Fix', completed: 'Done', next: '', decisions: [], updatedAt: 1, history: [] };
-    render(<ContextPanel worktree={on('studio', 'Studio', 'b', { sidebar: { id: 'i', projectID: 'p', brief, detailRevision: 'r1' } })} />);
+    open(on('studio', 'Studio', 'b', { sidebar: { id: 'i', projectID: 'p', brief, detailRevision: 'r1' } }));
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(sent).toHaveLength(1);
     reply = answer;
@@ -114,7 +118,7 @@ describe('cloud agents', () => {
     show(cloud('w', { phase: 'working' }), cloud('f'), cloud('e', { phase: 'ended' }), cloud('p', { isPaused: true }),
       cloud('n', { nextRun: later }), cloud('u', { phase: 'working', isUnavailable: true }));
     expect(screen.queryByText('Needs you')).toBeNull();
-    const text = (name: string) => screen.getByText(name).nextElementSibling?.textContent;
+    const text = (name: string) => screen.getByText(name).closest('.wt-body')?.querySelector('.wt-status')?.textContent;
     expect(text('w')).toBe('Working');
     expect(text('f')).toBe('Finished');
     expect(text('e')).toBe('Ended');

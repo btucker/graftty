@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useSearch, useNavigate } from '@tanstack/react-router';
+import { Icon } from '../theme/Icon';
+import { ProjectsContext } from './ProjectIcon';
 import { ProjectRail } from './ProjectRail';
 import { Sidebar } from './Sidebar';
 import type { WorktreePanes } from '../paneTypes';
@@ -25,13 +27,13 @@ function lastSelectedByProject(): Record<string, string> {
 export function DesktopShell() {
   const { path: rawPath } = useSearch({ strict: false }) as { path?: string };
   const navigate = useNavigate();
-  const { worktreeFocus, backgroundPath } = useLocation().state;
+  const { backgroundPath, openedPath } = useLocation().state;
   const state = useWorktreePanes();
   const groups = state.kind === 'ready' ? state.groups : [];
   const [selectedPath, setSelectedPath] = useState<string | null>(() =>
-    rawPath ? decodeURIComponent(rawPath) : worktreeFocus?.path ?? lastSelected()
+    rawPath ? decodeURIComponent(rawPath) : lastSelected()
   );
-  const [focusedSession, setFocusedSession] = useState<string | null>(worktreeFocus?.session ?? null);
+  const [focusedSession, setFocusedSession] = useState<string | null>(null);
 
   // A Mac that disconnects takes its rows with it. Falling back to another worktree then would
   // send what the person is typing to that one's terminal.
@@ -73,7 +75,14 @@ export function DesktopShell() {
     setSelectedPath(path);
     setFocusedSession(session);
     try { localStorage.setItem(SELECTED_KEY, path); } catch { /* Private browsing: selection lasts for this visit. */ }
+    // This choice is newer than a worktree that still waits to be listed, which must not replace it.
+    if (openedPath) void navigate({ to: '/', replace: true });
   };
+
+  const opened = find(openedPath)?.path;
+  useEffect(() => {
+    if (opened) select(opened, null);
+  }, [opened]);
 
   const openProject = (next: WebProject) => {
     if (next.id === project?.id) return;
@@ -88,14 +97,14 @@ export function DesktopShell() {
   const addTo = project && worktreesIn(project, all).find((wt) => !isRemote(wt) && !wt.cloud)?.repositoryID;
 
   return (
-    <div className="desktop-shell">
+    <ProjectsContext.Provider value={projects}><div className="desktop-shell">
       <ProjectRail projects={projects} selectedID={project?.id ?? null} onSelect={openProject}
                    counts={(p) => countsOf(worktreesIn(p, all))} />
       <div className="sidebar-column">
         <button type="button" className="sidebar-add-worktree" onClick={() => void navigate({
           to: '/new',
-          state: { worktreeFocus: shown ? { path: shown.path, session: focusedSession } : undefined, repoPath: addTo },
-        })}>+ Add worktree</button>
+          state: { repoPath: addTo },
+        })}><Icon name="plus" />Add worktree</button>
         {state.kind === 'error' ? <div className="form-problem" role="alert">{state.message}</div> : null}
         {state.kind === 'ready' ? <Sidebar
           groups={project ? [groupOf(project, all)] : []}
@@ -115,6 +124,6 @@ export function DesktopShell() {
             </div>
           : <div className="desktop-empty">{state.kind === 'loading' ? 'Loading…' : 'Select a worktree'}</div>}
       </main>
-    </div>
+    </div></ProjectsContext.Provider>
   );
 }

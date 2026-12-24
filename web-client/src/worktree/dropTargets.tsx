@@ -24,14 +24,14 @@ export function StageDrop({ arrangement, pane, dragging }: { arrangement: Arrang
   );
 }
 
-/** Makes a tab or tile accept a session before or after itself. */
-export function useInsertTarget(arrangement: Arrangement, axis: 'x' | 'y', onInsert: (session: string, after: boolean) => void) {
+/** Makes a card accept a session before or after itself. */
+export function useInsertTarget(arrangement: Arrangement, onInsert: (session: string, after: boolean) => void) {
   const [side, setSide] = useState<'before' | 'after' | null>(null);
   const { dragging } = arrangement;
   if (dragging === null) return {};
   const sideAt = (event: DragEvent) => {
-    const { left, top, width, height } = event.currentTarget.getBoundingClientRect();
-    return (axis === 'x' ? event.clientX - left >= width / 2 : event.clientY - top >= height / 2) ? 'after' : 'before';
+    const { top, height } = event.currentTarget.getBoundingClientRect();
+    return event.clientY - top >= height / 2 ? 'after' : 'before';
   };
   return {
     'data-insert': side ?? undefined,

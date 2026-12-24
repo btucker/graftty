@@ -1,14 +1,12 @@
-import { useEffect, useState, type CSSProperties } from 'react';
-import { worktreeCommand } from '../host';
+import { useState } from 'react';
+import { Icon } from '../theme/Icon';
 import { ResizeHandle } from '../worktree/ResizeHandle';
 import type { WebProject } from '../worktree/projects';
+import { ProjectIcon } from './ProjectIcon';
 
 /** `SidebarLayoutPolicy` on the host. */
 const RAIL = { min: 128, max: 280, initial: 196, collapsed: 64, collapseBelow: 112, step: 20 };
 const RAIL_KEY = 'graftty.projectRail';
-/** `ProjectAccentColor.palette` on the host. */
-const PALETTE = ['#bf5af2', '#ff9f0a', '#ff375f', '#30d158', '#98989d', '#40c8e0', '#0a84ff', '#5e5ce6'];
-
 interface RailSize { width: number; collapsed: boolean }
 
 function savedSize(): RailSize {
@@ -17,49 +15,6 @@ function savedSize(): RailSize {
     const width = typeof saved?.width === 'number' ? Math.min(RAIL.max, Math.max(RAIL.min, saved.width)) : RAIL.initial;
     return { width, collapsed: saved?.collapsed === true };
   } catch { return { width: RAIL.initial, collapsed: false }; }
-}
-
-const ICON_RETRY_MS = 10_000;
-
-// A revision names its content, so one request per revision is enough.
-const icons = new Map<string, Promise<string | null>>();
-
-function loadIcon(repositoryID: string, revision: string): Promise<string | null> {
-  const cached = icons.get(revision);
-  if (cached) return cached;
-  const load = worktreeCommand({ type: 'project_icon', repositoryID, revision })
-    // Browsers read the real image format from the bytes.
-    .then((reply) => (reply.imageData ? `data:image/png;base64,${reply.imageData}` : null))
-    .catch(() => null)
-    .then((url) => { if (!url) icons.delete(revision); return url; });
-  icons.set(revision, load);
-  return load;
-}
-
-function ProjectIcon({ project }: { project: WebProject }) {
-  const { repositoryID, revision } = project.icon ?? {};
-  const [image, setImage] = useState<{ revision: string; url: string } | null>(null);
-  useEffect(() => {
-    if (!repositoryID || !revision) return;
-    let current = true;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    const load = () => void loadIcon(repositoryID, revision).then((url) => {
-      if (!current) return;
-      if (url) setImage({ revision, url });
-      else retry = setTimeout(load, ICON_RETRY_MS); // The project's Mac may be away.
-    });
-    load();
-    return () => { current = false; clearTimeout(retry); };
-  }, [repositoryID, revision]);
-  const accent = /^[0-9a-f]{6}$/i.test(project.accentHex ?? '') ? `#${project.accentHex}` : PALETTE[project.colorIndex];
-  return (
-    <span className="project-icon" style={{ '--project': accent } as CSSProperties}>
-      {revision && image?.revision === revision
-        // A headless host sends the original file, which may be a format only macOS reads.
-        ? <img src={image.url} alt="" onError={() => setImage(null)} />
-        : project.initials}
-    </span>
-  );
 }
 
 function Badge({ count, kind }: { count: number; kind: 'waiting' | 'working' }) {
@@ -105,7 +60,7 @@ export function ProjectRail({ projects, counts, selectedID, onSelect }: {
         })}
       </div>
       <button type="button" className="icon-button project-toggle" aria-label={toggle} title={toggle} aria-expanded={!collapsed}
-              onClick={() => resize({ width, collapsed: !collapsed })}>{collapsed ? '›' : '‹'}</button>
+              onClick={() => resize({ width, collapsed: !collapsed })}><Icon name={collapsed ? 'right' : 'left'} /></button>
       <ResizeHandle label="Project column width" direction="horizontal" value={shownWidth} min={RAIL.collapsed} max={RAIL.max}
                     // One key press opens a collapsed column at its narrowest width.
                     step={collapsed ? RAIL.min - RAIL.collapsed : RAIL.step} pixels={() => 1} style={{ top: 0, bottom: 0, left: '100%' }}

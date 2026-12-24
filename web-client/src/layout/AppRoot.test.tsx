@@ -1,7 +1,11 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, cleanup, screen } from '@testing-library/react';
 
-vi.mock('./DesktopShell', () => ({ DesktopShell: () => <div data-testid="desktop-shell" /> }));
+vi.mock('../components/TerminalPane', () => ({ TerminalPane: (p: { autoFocus?: boolean }) => <div data-testid="terminal" data-focus={p.autoFocus} /> }));
+vi.mock('./DesktopShell', async () => {
+  const { PaneTile } = await import('../worktree/PaneViews');
+  return { DesktopShell: () => <div data-testid="desktop-shell"><PaneTile session="s1" focused onFocus={() => {}} /></div> };
+});
 const isDesktop = { value: false };
 vi.mock('../hooks/useIsDesktop', () => ({ useIsDesktop: () => isDesktop.value, DESKTOP_MIN_WIDTH: 900 }));
 const location = { pathname: '/' };
@@ -27,11 +31,21 @@ describe('AppRoot width branch', () => {
     expect(screen.getByTestId('desktop-shell')).toBeTruthy();
     expect(screen.queryByTestId('compact-child')).toBeNull();
   });
-  it('renders children at desktop width when pathname is /new', () => {
+  // @spec WEB-7.23: While the Add Worktree form is open at desktop width, the web client shall show it as a sheet over the workspace, which stays open and takes no input, and shall give the keyboard back to its terminal when the form closes.
+  it('shows /new as a sheet over the shell, without remounting it', () => {
     isDesktop.value = true;
+    location.pathname = '/';
+    const view = render(<AppRoot><div data-testid="compact-child" /></AppRoot>);
+    const shell = screen.getByTestId('desktop-shell');
     location.pathname = '/new';
-    render(<AppRoot><div data-testid="compact-child" /></AppRoot>);
-    expect(screen.getByTestId('compact-child')).toBeTruthy();
-    expect(screen.queryByTestId('desktop-shell')).toBeNull();
+    view.rerender(<AppRoot><div data-testid="compact-child" /></AppRoot>);
+    expect(screen.getByTestId('desktop-shell')).toBe(shell);
+    expect(shell.closest('[inert]')).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: 'Add worktree' }).contains(screen.getByTestId('compact-child'))).toBe(true);
+    // A terminal takes the keyboard when it is told to, so it must be told again after the sheet.
+    expect(screen.getByTestId('terminal').dataset.focus).toBe('false');
+    location.pathname = '/';
+    view.rerender(<AppRoot><div data-testid="compact-child" /></AppRoot>);
+    expect(screen.getByTestId('terminal').dataset.focus).toBe('true');
   });
 });

@@ -3,7 +3,7 @@ import { worktreeCommand, type WorktreeCommand } from '../host';
 import type { WorktreePanes } from '../paneTypes';
 import { QuestionFiles } from '../preview/QuestionFiles';
 import { hostLabel, isRemote } from './hosts';
-import { questionOf, type WorktreeQuestion } from './status';
+import { questionOf, type WorktreeNotice, type WorktreeQuestion } from './status';
 
 /** Runs one worktree command at a time and keeps why the last one failed. */
 export function useCommand() {
@@ -26,15 +26,19 @@ export function useCommand() {
 }
 
 /** What an agent asked when it stopped, with its choices. `onOpen` is left out where the agent is already on screen. */
-export function QuestionBody({ worktree, question, onOpen }: {
+export function QuestionBody({ worktree, question, drafts, onOpen }: {
   worktree: WorktreePanes; question: WorktreeQuestion; onOpen?: (session: string | null) => void;
+  /** Typed answers by question, for a caller that can take this off screen and bring it back. */
+  drafts?: Map<string, string>;
 }) {
-  const [draft, setDraft] = useState('');
+  const draftKey = `${worktree.path}:${question.askedAt}`;
+  const [draft, setDraft] = useState(() => drafts?.get(draftKey) ?? '');
+  const write = (text: string) => { setDraft(text); drafts?.set(draftKey, text); };
   const { busy, problem, run } = useCommand();
   const worktreeID = worktree.path;
   const { session } = question;
   const answer = async (text: string) => {
-    if (session && await run({ type: 'answer_request', worktreeID, paneID: session, occurrence: question.occurrence, text })) setDraft('');
+    if (session && await run({ type: 'answer_request', worktreeID, paneID: session, occurrence: question.occurrence, text })) write('');
   };
   return (
     <>
@@ -54,7 +58,7 @@ export function QuestionBody({ worktree, question, onOpen }: {
           ))}
           <form className="card-answer" onSubmit={(event) => { event.preventDefault(); if (draft.trim()) void answer(draft.trim()); }}>
             <input aria-label="Your answer" placeholder="Type an answer" value={draft} disabled={busy}
-                   onChange={(event) => setDraft(event.target.value)} />
+                   onChange={(event) => write(event.target.value)} />
             <button type="submit" disabled={busy || !draft.trim()}>Send</button>
           </form>
         </>
@@ -69,6 +73,24 @@ export function QuestionBody({ worktree, question, onOpen }: {
           ...(question.scope ? { paneID: question.scope } : {}),
         })}>Dismiss</button>
       </div>
+      {problem ? <div className="form-problem" role="alert">{problem}</div> : null}
+    </>
+  );
+}
+
+/** Results to read, each with a way to clear it. */
+export function NoticeList({ worktreeID, notices }: { worktreeID: string; notices: WorktreeNotice[] }) {
+  const { busy, problem, run } = useCommand();
+  return (
+    <>
+      {notices.map((notice) => (
+        <div key={`${notice.scope}:${notice.occurrence.timestampExact}:${notice.text}`} className="card-notice">
+          <p>{notice.text}</p>
+          <button type="button" disabled={busy} onClick={() => void run({
+            type: 'acknowledge_occurrence', worktreeID, occurrence: notice.occurrence, ...(notice.scope ? { paneID: notice.scope } : {}),
+          })}>Dismiss</button>
+        </div>
+      ))}
       {problem ? <div className="form-problem" role="alert">{problem}</div> : null}
     </>
   );

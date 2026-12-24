@@ -26,6 +26,14 @@ extension WorktreeManagementRequest {
 }
 
 extension WebServer {
+    /// The largest request body a route takes, so that a client cannot pin
+    /// server memory. Only a new worktree's first message carries attachments,
+    /// which arrive as Base64.
+    static func maxBodyBytes(path: String?) -> Int {
+        let base = 64 * 1024
+        return path == "/worktrees" ? base + (WorktreeAgentConfiguration.maximumPromptImageBytes + 2) / 3 * 4 : base
+    }
+
     enum WebSocketTarget: Equatable, Sendable {
         case terminal(String)
         case chat

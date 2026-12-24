@@ -225,7 +225,26 @@ export function queueActions(wt: WorktreePanes): { title: string; action: QueueA
 }
 
 export const isCompleted = (agent: AgentSession) => agent.completionID !== undefined || agent.status === 'closed';
-export const agentName = (agent: AgentSession) => agent.name || agent.suggestedName || agent.provider;
+export const PROVIDERS: Record<string, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
+
+const SHELLS = ['zsh', 'bash', 'fish', 'sh'];
+/** A name or title that says nothing about what the agent does, as the Mac judges it. */
+function isGeneric(text: string, provider: string): boolean {
+  const lower = text.trim().toLowerCase();
+  return lower === '' || lower === 'terminal' || lower === 'shell' || lower === provider || lower.startsWith(`${provider}-`)
+    || /^agent( \d+)?$/.test(lower) || /^(this )?graftty agent/.test(lower)
+    || SHELLS.includes(lower.replace(/^-/, '')) || SHELLS.some((shell) => [' — ', ' – ', ' - '].some((dash) => lower.endsWith(dash + shell)));
+}
+
+/** What to call an agent: its own name, else one the host made, else what its terminal says it is doing. */
+export function agentName(agent: AgentSession, terminalTitle = ''): string {
+  if (!isGeneric(agent.name, agent.provider)) return agent.name;
+  if (agent.suggestedName) return agent.suggestedName;
+  // Providers put a status mark before the title.
+  const title = terminalTitle.replace(/^[^\p{L}\p{N}]+/u, '').trim();
+  if (!isGeneric(title, agent.provider)) return title;
+  return agent.isPrimary ? 'Lead' : agent.name || PROVIDERS[agent.provider] || agent.provider;
+}
 
 /** The worktree's panes as the Mac arranges them: agents on the stage, shells in the drawer. */
 export function workspaceOf(wt: WorktreePanes) {
