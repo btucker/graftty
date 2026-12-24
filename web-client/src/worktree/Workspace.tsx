@@ -1,20 +1,20 @@
-import { useEffect, useState } from 'react';
-import { ChatPanel } from '../chat/ChatPanel';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Dialog } from '../components/Dialog';
 import { Menu } from '../components/Menu';
-import { TerminalPane } from '../components/TerminalPane';
 import { HostError, newID, paneCommand, worktreeCommand } from '../host';
 import { SplitLayout } from '../panes/SplitLayout';
-import { displayTitle, paneLeaves, type AgentSession, type PaneLeaf, type WorktreePanes } from '../paneTypes';
+import { paneLeaves, type WorktreePanes } from '../paneTypes';
 import { PreviewPanel } from '../preview/PreviewPanel';
 import { ContextPanel } from './ContextPanel';
+import { Drawer } from './Drawer';
+import { Gallery, galleryAgents, PROVIDERS } from './Gallery';
+import { PaneTile } from './PaneViews';
+import { Stage } from './Stage';
 import { StartWorktree } from './StartWorktree';
+import { useArrangement } from './useArrangement';
+import { hideDrawer, openDrawer, select, showsGallery, stagePanes, toggleGallery } from './workspaceLayout';
 import { WorktreeIcon } from './WorktreeIcon';
 import { useWorktreeActions } from './useWorktreeActions';
-import { agentName, questionOf, workspaceOf } from './status';
-import { useWorkspaceState } from './useWorkspaceState';
-
-const PROVIDERS: Record<string, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
 
 export interface WorkspaceProps {
   worktree: WorktreePanes;
@@ -23,44 +23,34 @@ export interface WorkspaceProps {
 }
 
 export function Workspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
-  const [view, setView] = useWorkspaceState(worktree.path);
+  const { arrangement, view, setView, running } = useArrangement(worktree, focusedSession, onFocus);
+  const { layout, change } = arrangement;
   const [problem, setProblem] = useState<string | null>(null);
   const [closing, setClosing] = useState<string | null>(null);
   const actions = useWorktreeActions();
-  const { staged, finished, shells } = workspaceOf(worktree);
-  const running = worktree.state === 'running' && worktree.layout !== null;
-
-  // Focus follows the live panes: a closed session falls back rather than leaving an empty stage.
-  const stage = staged.find((agent) => agent.sessionName === focusedSession)
-    ?? staged.find((agent) => agent.sessionName === view.session) ?? staged[0];
-  const shell = shells.find((leaf) => leaf.sessionName === focusedSession)
-    ?? shells.find((leaf) => leaf.sessionName === view.shell) ?? shells[0];
-  const shellFocused = shell !== undefined && shell.sessionName === focusedSession;
-  const hasStage = stage !== undefined;
-  const stageFocused = hasStage && stage.sessionName === focusedSession;
-  const drawerOpen = hasStage && shell !== undefined && (view.drawer === true || shellFocused);
-  // The sidebar only moves the focus. Remember its choice, so the stage and drawer keep it once the focus moves on.
-  useEffect(() => {
-    if (!focusedSession) return;
-    if (stageFocused) setView({ session: focusedSession });
-    else if (shellFocused) setView({ shell: focusedSession, ...(hasStage ? { drawer: true } : {}) });
-  }, [focusedSession, stageFocused, shellFocused, hasStage, setView]);
+  const main = useRef<HTMLDivElement>(null);
+  const available = useHeight(main);
+  const staged = running && layout.root !== null;
+  const shells = paneLeaves(worktree.layout);
+  const agents = galleryAgents(worktree, arrangement);
+  const agentCount = agents.working.length + agents.finished.length;
+  const galleryShown = showsGallery(layout, agentCount);
+  const chats = view.chat ?? [];
 
   const attempt = async (work: () => Promise<void>) => {
     setProblem(null);
     try { await work(); } catch (error) { setProblem(error instanceof Error ? error.message : String(error)); }
   };
-  const focusShell = (session: string) => { setView({ shell: session, drawer: true }); onFocus(session); };
-  const focusAgent = (session: string) => { setView({ session }); onFocus(session); };
+  // A new pane arrives with a later snapshot; the workspace shows it then.
   const newTerminal = () => attempt(async () => {
-    const target = shell?.sessionName ?? stage?.sessionName;
+    const target = layout.selectedTerminal ?? stagePanes(layout)[0]?.selected;
     if (!target) return;
     const { createdSessionName } = await paneCommand({ type: 'split', target, direction: 'vertical' });
-    if (createdSessionName) focusShell(createdSessionName);
+    if (createdSessionName) onFocus(createdSessionName);
   });
   const newAgent = (provider: string) => attempt(async () => {
     const { paneID } = await worktreeCommand({ type: 'add_agent', worktreeID: worktree.path, provider, operationID: newID() });
-    if (paneID) focusAgent(paneID);
+    if (paneID) onFocus(paneID);
   });
   const closePane = (session: string, confirmed = false) => attempt(async () => {
     try {
@@ -72,11 +62,12 @@ export function Workspace({ worktree, focusedSession, onFocus }: WorkspaceProps)
     }
   });
   const toggleDrawer = () => {
-    if (!shell) { void newTerminal(); return; }
-    if (!drawerOpen) { focusShell(shell.sessionName); return; }
-    setView({ drawer: false });
-    if (shellFocused && stage?.sessionName) onFocus(stage.sessionName);
+    if (layout.drawerVisible) { change(hideDrawer); return; }
+    change((draft) => { openDrawer(draft); if (draft.selectedTerminal) select(draft, draft.selectedTerminal); });
+    if (layout.terminals.length === 0) void newTerminal();
   };
+  const setChat = (session: string, on: boolean) =>
+    setView({ chat: [...chats.filter((name) => name !== session), ...(on ? [session] : [])] });
 
   const installed = worktree.installedAgents ?? [];
   const lanPorts = (worktree.ports ?? []).filter((port) => port.scope === 'lan');
@@ -101,8 +92,10 @@ export function Workspace({ worktree, focusedSession, onFocus }: WorkspaceProps)
           ? <Menu label="New agent" className="button" items={installed.map((provider) => (
               { title: PROVIDERS[provider] ?? provider, run: () => void newAgent(provider) }))}>+ Agent</Menu>
           : null}
-        {running ? <button type="button" className="button" aria-pressed={stage ? drawerOpen : undefined}
-                           onClick={stage ? toggleDrawer : () => void newTerminal()}>{stage ? 'Terminal' : '+ Terminal'}</button> : null}
+        {running ? <button type="button" className="button" aria-pressed={staged ? layout.drawerVisible : undefined}
+                           onClick={staged ? toggleDrawer : () => void newTerminal()}>{staged ? 'Terminal' : '+ Terminal'}</button> : null}
+        {running && agentCount > 0 ? <button type="button" className="button" aria-pressed={galleryShown}
+                                             onClick={() => change((draft) => toggleGallery(draft, agentCount))}>Agents</button> : null}
         <button type="button" className="button" aria-pressed={view.files === true}
                 onClick={() => setView({ files: !view.files })}>Files</button>
         <button type="button" className="button" aria-pressed={view.context === true}
@@ -112,24 +105,19 @@ export function Workspace({ worktree, focusedSession, onFocus }: WorkspaceProps)
       {actions.dialog}
       {problem ? <div className="form-problem" role="alert">{problem}</div> : null}
       <div className="workspace-body">
-        {!running ? <StartWorktree worktree={worktree} /> : stage ? (
-          <div className="workspace-main">
-            <Stage worktree={worktree} agent={stage} focused={!shellFocused} chat={(view.chat ?? []).includes(stage.sessionName!)}
-                   onFocus={focusAgent} onClose={closePane}
-                   onChat={(on) => setView({ chat: [...(view.chat ?? []).filter((name) => name !== stage.sessionName), ...(on ? [stage.sessionName!] : [])] })} />
-            {drawerOpen && shell ? (
-              <Drawer shells={shells} selected={shell.sessionName} focused={shellFocused} onSelect={focusShell}
-                      onNew={() => void newTerminal()} onClose={closePane} />
-            ) : null}
+        {!running ? <StartWorktree worktree={worktree} /> : staged ? (
+          <div className="workspace-main" ref={main}>
+            <Stage worktree={worktree} arrangement={arrangement} chats={chats} onChat={setChat} onClose={closePane} />
+            {layout.drawerVisible
+              ? <Drawer arrangement={arrangement} available={available} onNew={() => void newTerminal()} onClose={closePane} />
+              : null}
           </div>
         ) : (
           <SplitLayout node={worktree.layout!} renderLeaf={(leaf) => (
-            <PaneTile session={leaf.sessionName} focused={shell?.sessionName === leaf.sessionName} onFocus={onFocus} />
+            <PaneTile session={leaf.sessionName} focused={(arrangement.focused ?? shells[0]?.sessionName) === leaf.sessionName} onFocus={arrangement.focus} />
           )} />
         )}
-        {running && (staged.length > 1 || finished.length > 0)
-          ? <Gallery worktree={worktree} staged={staged} finished={finished} selected={stage?.sessionName} onSelect={focusAgent} />
-          : null}
+        {running && agentCount > 0 && galleryShown ? <Gallery worktree={worktree} arrangement={arrangement} /> : null}
         {view.files ? <PreviewPanel worktreeID={worktree.path} /> : null}
         {view.context ? <ContextPanel worktree={worktree} /> : null}
       </div>
@@ -142,101 +130,19 @@ export function Workspace({ worktree, focusedSession, onFocus }: WorkspaceProps)
   );
 }
 
-export function PaneTile({ session, focused, onFocus }: { session: string; focused: boolean; onFocus: (session: string) => void }) {
-  return (
-    <div className="pane-tile" data-focused={focused} onMouseDown={() => onFocus(session)}>
-      <TerminalPane key={session} sessionName={session} role="interactive" fit="container" autoFocus={focused} />
-    </div>
-  );
-}
-
-export function ViewSwitch({ chat, onChat }: { chat: boolean; onChat: (on: boolean) => void }) {
-  return (
-    <div className="switch" role="group" aria-label="View">
-      <button type="button" aria-pressed={!chat} onClick={() => onChat(false)}>Terminal</button>
-      <button type="button" aria-pressed={chat} onClick={() => onChat(true)}>Chat</button>
-    </div>
-  );
-}
-
-function Stage({ worktree, agent, focused, chat, onFocus, onChat, onClose }: {
-  worktree: WorktreePanes; agent: AgentSession; focused: boolean; chat: boolean;
-  onFocus: (session: string) => void; onChat: (on: boolean) => void; onClose: (session: string) => void;
-}) {
-  const session = agent.sessionName!;
-  const showsChat = chat && agent.chatAvailable === true;
-  return (
-    <section className="stage" aria-label={agentName(agent)}>
-      <div className="pane-bar">
-        <strong>{agentName(agent)}</strong>
-        {agent.role ? <span className="pane-role">{agent.role}</span> : null}
-        <span className="spacer" />
-        {agent.chatAvailable ? <ViewSwitch chat={showsChat} onChat={onChat} /> : null}
-        <button type="button" className="icon-button" aria-label={`Close ${agentName(agent)}`} onClick={() => onClose(session)}>×</button>
-      </div>
-      <div className="pane-content">
-        {showsChat
-          ? <ChatPanel key={agent.id} worktreePath={worktree.path} agentID={agent.id} conversationID={agent.chatConversationID}
-                       name={agentName(agent)} />
-          : <PaneTile session={session} focused={focused} onFocus={onFocus} />}
-      </div>
-    </section>
-  );
-}
-
-function Drawer({ shells, selected, focused, onSelect, onNew, onClose }: {
-  shells: PaneLeaf[]; selected: string; focused: boolean;
-  onSelect: (session: string) => void; onNew: () => void; onClose: (session: string) => void;
-}) {
-  return (
-    <section className="drawer" aria-label="Terminals">
-      <div className="pane-bar">
-        <div className="tabs" role="tablist">
-          {shells.map((leaf) => (
-            <button key={leaf.sessionName} type="button" role="tab" aria-selected={leaf.sessionName === selected}
-                    onClick={() => onSelect(leaf.sessionName)}>{displayTitle(leaf)}</button>
-          ))}
-        </div>
-        <button type="button" className="icon-button" aria-label="New terminal" onClick={onNew}>+</button>
-        <span className="spacer" />
-        <button type="button" className="icon-button" aria-label="Close terminal" onClick={() => onClose(selected)}>×</button>
-      </div>
-      <div className="pane-content"><PaneTile session={selected} focused={focused} onFocus={onSelect} /></div>
-    </section>
-  );
-}
-
-function Gallery({ worktree, staged, finished, selected, onSelect }: {
-  worktree: WorktreePanes; staged: AgentSession[]; finished: AgentSession[]; selected?: string; onSelect: (session: string) => void;
-}) {
-  const busy = new Set(paneLeaves(worktree.layout).filter((leaf) => leaf.isBusy).map((leaf) => leaf.sessionName));
-  const asking = questionOf(worktree);
-  return (
-    <aside className="gallery" aria-label="Agents">
-      {staged.map((agent) => {
-        const session = agent.sessionName!;
-        const question = asking?.session === session ? asking.text : null;
-        return (
-          <button key={agent.id} type="button" className="agent-tile" aria-pressed={session === selected} onClick={() => onSelect(session)}>
-            <span className="agent-name">
-              {question || busy.has(session) ? <i className="dot" data-kind={question ? 'asking' : 'working'} /> : null}
-              {agentName(agent)}
-            </span>
-            <small>{question ?? agent.nowSummary ?? agent.role ?? PROVIDERS[agent.provider] ?? agent.provider}</small>
-          </button>
-        );
-      })}
-      {finished.length > 0 ? (
-        <details>
-          <summary>Finished <small>{finished.length}</small></summary>
-          {finished.map((agent) => (
-            <div key={agent.id} className="agent-tile" data-finished>
-              <span className="agent-name">{agentName(agent)}</span>
-              <small>{agent.result ?? agent.nowSummary ?? 'Finished'}</small>
-            </div>
-          ))}
-        </details>
-      ) : null}
-    </aside>
-  );
+/** An element's height, followed as it changes. */
+function useHeight(ref: React.RefObject<HTMLElement | null>): number {
+  const [height, setHeight] = useState(0);
+  // Runs after every render because the element comes and goes with the stage.
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const measure = () => setHeight(element.clientHeight);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  });
+  return height;
 }

@@ -124,7 +124,7 @@ describe('worktree-panes-web', () => {
       [sidebar!.brief!, ['title', 'context', 'completed', 'next', 'decisions', 'updatedAt', 'history'] satisfies (keyof WorktreeBrief)[]],
       [sidebar!.brief!.history[0], ['id', 'timestamp', 'title', 'completed', 'decisions'] satisfies (keyof Checkpoint)[]],
       [agents![0], ['id', 'name', 'provider', 'status', 'sessionName', 'completionID', 'result', 'chatAvailable', 'chatConversationID', 'role',
-        'suggestedName', 'nowSummary', 'isPrimary'] satisfies (keyof AgentSession)[]],
+        'suggestedName', 'nowSummary', 'isPrimary', 'launched'] satisfies (keyof AgentSession)[]],
       [ports![0], ['host', 'port', 'processName', 'scope'] satisfies (keyof WorktreePort)[]],
     ];
     for (const [value, keys] of shapes) expect(Object.keys(value)).toEqual(expect.arrayContaining(keys));

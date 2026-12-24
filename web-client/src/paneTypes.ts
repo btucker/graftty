@@ -102,6 +102,8 @@ export interface AgentSession {
   suggestedName?: string;
   nowSummary?: string;
   isPrimary?: boolean;
+  /** The host started this agent, rather than finding one started by hand in a shell. */
+  launched?: boolean;
 }
 export interface WorktreePort { host: string; port: number; processName: string; scope: 'loopback' | 'lan' }
 
