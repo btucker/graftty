@@ -45,6 +45,7 @@ public enum SidebarRowStatus: Equatable, Sendable {
     /// `isCached` means the row came from the host's last report: nothing is
     /// known to be running, so only the saved where-we-are text is meaningful.
     public static func resolve(context: SidebarWorktreeContext, worktree: WorktreePanes, isCached: Bool) -> SidebarRowStatus {
+        if let agent = worktree.cloud { return cloudAgent(agent, isCached: isCached) }
         let completed = context.brief?.completed.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         // A stop stays unread until viewed, whether or not it asked anything.
         // It outranks pane liveness, which lags behind it, unless the agent resumed.

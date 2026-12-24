@@ -111,8 +111,11 @@ characters), and mark your pick with `"suggested":true`. Labels must not
 start with `!` or `/`. Omit options only for open-ended questions, such as
 asking for a name or an error message.
 
-When the question is about specific files, list them in `files` (up to four
-repository paths of at most 200 characters each).
+When you create a document for the user to review, always run `graftty preview` on it,
+including designs, plans and reports written in Markdown. If you are asking
+about it, also name it in `attention.files`; the user reads it beside the
+question. List any other files the question is about in `files` too (up to
+four repository paths of at most 200 characters each).
 
 ```json
 {"attention":{"kind":"ask","question":"Ship now or wait for CI?","background":"The regression test passed; the suite is running.","options":[{"label":"Wait","cost":"About 15 minutes","suggested":true},{"label":"Ship now","cost":"Full-suite result unknown"}],"files":["Sources/App/Parser.swift"]}}

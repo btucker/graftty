@@ -262,7 +262,7 @@ struct TeamHook: ParsableCommand {
         // Capture commentary at tool boundaries as well as the final Stop. This
         // file handoff works even when the provider cannot reach the app socket.
         var transcriptWrite = false
-        try? AgentResponseCapture().capture(payload: stdinPayload, runtime: runtime,
+        let finalMessage = try? AgentResponseCapture().capture(payload: stdinPayload, runtime: runtime,
             worktree: worktreePath, sessionID: resolvedSessionID, turnCompleted: event == .stop,
             onFileChange: { transcriptWrite = true })
         let antigravityRegistration: AntigravityHook.RegistrationResult
@@ -347,7 +347,8 @@ struct TeamHook: ParsableCommand {
                 paneSessionName: paneSessionName,
                 stopHookActive: stopHookActive,
                 turnID: stopTurnID,
-                subagentsRunning: subagentsRunning
+                subagentsRunning: subagentsRunning,
+                finalMessage: finalMessage
            ) {
             emit(action == .requestRecap ? TeamHookRenderer.requestRecap() : "{}")
             return

@@ -1,0 +1,38 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Answer in the preview: mockup</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:16px;background:#1a1c21;color:#e8e8e8;font:15px/1.5 -apple-system,system-ui,sans-serif}
+button,input,textarea{font:inherit;color:inherit}button{cursor:pointer}:focus-visible{outline:2px solid #4d9bff;outline-offset:1px}
+.ctl{display:flex;gap:8px 20px;flex-wrap:wrap;align-items:center;margin-bottom:12px;font-size:13px;color:#b3b7bf}
+.seg{display:inline-flex;border:1px solid #565c69;border-radius:7px;overflow:hidden;margin-left:8px}.seg button{border:0;background:none;padding:4px 12px}.seg [aria-pressed=true]{background:#3d4452;color:#fff}
+.win{container-type:inline-size;background:#282c34;border:1px solid #4a4f5a;border-radius:12px;overflow:hidden;height:calc(100vh - 80px);min-height:480px;display:flex;flex-direction:column}
+.bar{display:flex;gap:8px;align-items:center;padding:8px 14px;border-bottom:1px solid #424753;font-size:13px;color:#b3b7bf;white-space:nowrap}
+.dots{display:flex;gap:7px;margin-right:6px}.dots i{width:11px;height:11px;border-radius:50%;background:#666c78}.bar b{color:#fff;font-weight:600}.sp{flex:1}
+.go{display:grid;place-items:center;width:26px;height:24px;border:0;border-radius:6px;background:#3a404c;color:#fff}.go:hover{background:#4a5261}
+.body{flex:1;min-height:0;display:flex}.doc{flex:1;min-width:0;overflow:auto;padding:20px 28px}
+.doc h2{margin:0 0 8px;font-size:21px}.doc h3{margin:18px 0 4px;font-size:16px}.doc p{margin:0 0 8px;max-width:64ch}
+.ask{width:300px;flex:none;overflow:auto;background:#22252c;border-left:1px solid #424753;padding:18px}
+.w{color:#ff9d3c;font-size:12px;font-weight:600}.q{font-size:18px;line-height:1.3;font-weight:650;margin:4px 0 8px}.why{color:#b3b7bf;font-size:14px;margin:0 0 14px}
+.opts{display:flex;flex-direction:column;gap:8px}.o{text-align:left;background:none;border:1px solid #565c69;border-radius:8px;padding:9px 12px}
+.o small{display:block;color:#b3b7bf}.o[aria-pressed=true]{border-color:#4d9bff;background:#2a3a50}
+textarea{display:block;width:100%;height:84px;margin:8px 0;resize:none;background:#282c34;border:1px solid #565c69;border-radius:8px;padding:9px 12px}
+.send{display:block;margin-left:auto;font-weight:600;color:#fff;background:#1769d2;border:0;border-radius:8px;padding:8px 20px}.send:disabled{opacity:.45}
+.bottom .body{flex-direction:column}.bottom .ask{width:auto;max-height:60%;border-left:0;border-top:1px solid #424753}.bottom .opts{flex-direction:row}.bottom .o{flex:1}.bottom textarea{height:44px}
+@container(max-width:640px){.body{flex-direction:column}.ask{width:auto;max-height:60%;border-left:0;border-top:1px solid #424753}.opts{flex-direction:row}.o{flex:1}textarea{height:44px}.term{display:none}}
+[hidden]{display:none!important}#toast{color:#fff}
+</style>
+<div class="ctl"><span>Answer area<span class="seg" data-k="pos"><button data-v="side" aria-pressed="true">Side</button><button data-v="bottom" aria-pressed="false">Bottom</button></span></span>
+<span>Showing<span class="seg" data-k="src"><button data-v="file" aria-pressed="true">A file</button><button data-v="msg" aria-pressed="false">Last message</button></span></span><span id="toast" role="status"></span></div>
+<div class="win" id="win"><div class="bar"><span class="dots"><i></i><i></i><i></i></span>
+<button class="go" id="go" title="Go to worktree" aria-label="Go to worktree"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 11V7a2 2 0 0 0-2-2H2.5M5.5 2l-3 3 3 3"/></svg></button>
+<span>cookie-policy ⌄</span><span>/</span><b id="name">design.md ⌄</b><span class="sp"></span><span class="term">Show in Terminal</span></div>
+<div class="body"><div class="doc" tabindex="0"><div id="file"><h2>Cookie policy design</h2><p>Write session cookies with the stricter setting now, ahead of the gateway change.</p><h3>What changes</h3><p>The server and browser code use one shared rule. The old option is removed so nothing can opt out.</p><h3>What stays</h3><p>The existing check remains, with corrected comments.</p><h3>Risk</h3><p>Old extension builds may stay signed in after sign-out. We should confirm none are in use before deleting the cleanup step.</p><h3>Testing</h3><p>One test per cookie, plus a browser test for sign-out.</p><h3>Rollout</h3><p>Ship behind the normal release. Watch sign-in failures for a day, and revert if they rise.</p></div>
+<div id="msg" hidden><p>I compared two ways to handle the old extension builds.</p><p><b>Keep the cleanup step.</b> This is safe, but leaves code nobody may need.</p><p><b>Remove it.</b> This is simpler, but anyone on an old build could stay signed in after signing out.</p><p>I’d approve the design with the cleanup step kept, then remove it once usage reaches zero.</p></div></div>
+<div class="ask"><div class="w">Waiting for you</div><div class="q">Approve this design?</div><p class="why">Nothing is built yet. Approving starts the work.</p>
+<div class="opts"><button class="o" aria-pressed="false">Approve<small>Suggested. Build starts now</small></button><button class="o" aria-pressed="false">Change it<small>Say what to change</small></button></div>
+<textarea aria-label="Reply" placeholder="Or type a reply…"></textarea><button class="send" disabled>Send</button></div></div></div>
+<script>
+const $=s=>document.querySelector(s),press=(l,x)=>l.forEach(b=>b.setAttribute('aria-pressed',b===x));
+document.querySelectorAll('.seg').forEach(g=>{const l=[...g.children];l.forEach(b=>b.onclick=()=>{press(l,b);const v=b.dataset.v;if(g.dataset.k=='pos')$('#win').classList.toggle('bottom',v=='bottom');else{$('#file').hidden=v!='file';$('#msg').hidden=v!='msg';$('#name').textContent=v=='file'?'design.md ⌄':'Agent’s last message ⌄'}})});
+const o=[...document.querySelectorAll('.o')],t=$('textarea'),s=$('.send');o.forEach(b=>b.onclick=()=>{press(o,b);t.value='';s.disabled=false});t.oninput=()=>{press(o,null);s.disabled=!t.value.trim()};
+$('#go').onclick=()=>{$('#toast').textContent='Graftty comes forward on cookie-policy. This window stays open.';setTimeout(()=>$('#toast').textContent='',4000)};
+</script></html>

@@ -16,6 +16,7 @@ public enum PinnedTileState: Sendable, Equatable {
 
     public static func resolve(context: SidebarWorktreeContext, isCached: Bool) -> PinnedTileState {
         if isCached { return .asleep }
+        if let agent = context.worktree.cloud { return cloudAgent(agent) }
         if context.question != nil { return .waiting }
         if !context.workingPanes.isEmpty { return .working }
         if context.hasUnseenStop, context.worktree.sidebar?.unseenAgentStop?.notice == nil { return .finished }

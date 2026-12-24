@@ -435,6 +435,139 @@ struct GitPollingOptimizationTests {
         #expect(shallowCounter.commandCount("rev-list") == revListsFirstShallow * 2, "shallow headless repo must bypass commit stats cache")
     }
 
+    @Test("""
+    @spec PERF-1.101: When one worktree's index changes, the headless host shall recompute only that worktree's status instead of rescanning every worktree and ref in its repository.
+    """)
+    func headlessHostRefreshesOnlyTheChangedWorktree() async throws {
+        let host = try await maintainedHost(worktrees: ["a", "b", "c"], running: [])
+        defer { try? FileManager.default.removeItem(at: host.root) }
+        await host.maintenance.runPass(iteration: 0)
+        #expect(host.counter.worktreeStatusCount == 4)
+        host.counter.reset()
+
+        let changed = host.root.appendingPathComponent("b")
+        try "dirty\n".write(to: changed.appendingPathComponent("new.txt"), atomically: true, encoding: .utf8)
+        await host.maintenance.worktreeContentChanged(changed.path)
+        await host.maintenance.runPass(iteration: 1)
+
+        #expect(host.counter.worktreeStatusCount == 1)
+        #expect(host.counter.commandCount("worktree") == 0)
+        #expect(host.counter.commandCount("for-each-ref") == 0)
+        #expect(await host.runtime.worktreeStats[changed.path]?.hasUncommittedChanges == true)
+
+        // Nothing is pending afterwards, and repository events still rescan everything.
+        host.counter.reset()
+        await host.maintenance.runPass(iteration: 2)
+        #expect(host.counter.worktreeStatusCount == 0)
+        await host.maintenance.repositoryChanged(host.repo)
+        await host.maintenance.runPass(iteration: 3)
+        #expect(host.counter.worktreeStatusCount == 4)
+    }
+
+    @Test("""
+    @spec PERF-1.102: While no repository change is reported or found, the headless host shall sweep refs and running worktrees about every fifteen seconds and closed worktrees about every two minutes, and it shall refresh a worktree once when it closes.
+    """)
+    func headlessHostSweepsClosedWorktreesLessOften() async throws {
+        let host = try await maintainedHost(worktrees: ["a", "b", "c"], running: ["a"])
+        defer { try? FileManager.default.removeItem(at: host.root) }
+        await host.maintenance.runPass(iteration: 0)
+        host.counter.reset()
+        await host.maintenance.runPass(iteration: 15)
+        #expect(host.counter.worktreeStatusCount == 1)
+        #expect(host.counter.commandCount("worktree") == 1)
+        #expect(host.counter.commandCount("for-each-ref") == 1)
+        host.counter.reset()
+        await host.maintenance.runPass(iteration: 120)
+        #expect(host.counter.worktreeStatusCount == 4)
+    }
+
+    /// The monitor cannot see refs in every kind of repository, such as a bare one.
+    @Test func sweepRescansClosedWorktreesWhoseRefsMoved() async throws {
+        let host = try await maintainedHost(worktrees: ["a", "b"], running: ["a"])
+        defer { try? FileManager.default.removeItem(at: host.root) }
+        await host.maintenance.runPass(iteration: 0)
+        host.counter.reset()
+        let closed = host.root.appendingPathComponent("b")
+        try #require(try shellInRepo("git commit --allow-empty -m local", at: closed) == 0)
+        await host.maintenance.runPass(iteration: 15)
+        #expect(host.counter.worktreeStatusCount == 2)
+        #expect(await host.runtime.worktreeStats[closed.path]?.ahead == 1)
+
+        host.counter.reset()
+        try #require(try shellInRepo("git update-ref refs/remotes/origin/main b", at: closed) == 0)
+        await host.maintenance.runPass(iteration: 30)
+        #expect(host.counter.worktreeStatusCount == 3)
+        #expect(await host.runtime.worktreeStats[closed.path]?.ahead == 0)
+        #expect(await host.runtime.worktreeStats[host.repo]?.behind == 1)
+    }
+
+    @Test func closingAWorktreeRefreshesItOnce() async throws {
+        let host = try await maintainedHost(worktrees: ["a"], running: ["a"])
+        defer { try? FileManager.default.removeItem(at: host.root) }
+        await host.maintenance.runPass(iteration: 0)
+        host.counter.reset()
+        let path = host.root.appendingPathComponent("a").path
+        try "dirty\n".write(toFile: path + "/new.txt", atomically: true, encoding: .utf8)
+        try await MainActor.run {
+            let index = try #require(host.runtime.state.indices(forWorktreePath: path))
+            host.runtime.state.repos[index.repo].worktrees[index.worktree].state = .closed
+        }
+        await host.maintenance.runPass(iteration: 1)
+        #expect(host.counter.worktreeStatusCount == 1)
+        #expect(await host.runtime.worktreeStats[path]?.hasUncommittedChanges == true)
+        host.counter.reset()
+        await host.maintenance.runPass(iteration: 2)
+        #expect(host.counter.worktreeStatusCount == 0)
+    }
+
+    @Test func busyWorktreeKeepsItsPendingRefresh() async throws {
+        let host = try await maintainedHost(worktrees: ["a"], running: [])
+        defer { try? FileManager.default.removeItem(at: host.root) }
+        await host.maintenance.runPass(iteration: 0)
+        host.counter.reset()
+        let path = host.root.appendingPathComponent("a").path
+        await MainActor.run { _ = host.runtime.busyPaths.insert(path) }
+        await host.maintenance.worktreeContentChanged(path)
+        await host.maintenance.runPass(iteration: 1)
+        #expect(host.counter.worktreeStatusCount == 0)
+        await MainActor.run { _ = host.runtime.busyPaths.remove(path) }
+        await host.maintenance.runPass(iteration: 2)
+        #expect(host.counter.worktreeStatusCount == 1)
+    }
+
+    private struct MaintainedHost {
+        let root: URL
+        let repo: String
+        let runtime: HeadlessHostRuntime
+        let maintenance: HostMaintenance
+        let counter: OptCountingCLIExecutor
+    }
+
+    @MainActor
+    private func maintainedHost(worktrees: [String], running: Set<String>) async throws -> MaintainedHost {
+        let (cloneRoot, clone, _) = try makeClonedRepo(defaultBranch: "main")
+        let root = URL(fileURLWithPath: CanonicalPath.canonicalize(cloneRoot.path))
+        for name in worktrees {
+            try #require(try shellInRepo("git worktree add -b \(name) \(root.path)/\(name)", at: clone) == 0)
+        }
+        let counter = OptCountingCLIExecutor()
+        let runtime = try HeadlessHostRuntime(
+            configuration: HostConfiguration(stateDirectory: root.appendingPathComponent(".state"),
+                runtimeDirectory: root.appendingPathComponent(".run"), zmxExecutable: URL(fileURLWithPath: "/bin/true")),
+            terminals: OptNoopTerminals(), initialState: AppState(), gitExecutor: counter)
+        let repo = try await runtime.registerRepository(clone.path)
+        for index in runtime.state.repos[0].worktrees.indices
+        where running.contains(URL(fileURLWithPath: runtime.state.repos[0].worktrees[index].path).lastPathComponent) {
+            runtime.state.repos[0].worktrees[index].state = .running
+        }
+        counter.reset()
+        let maintenance = HostMaintenance(runtime: runtime,
+            handoff: AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention")))
+        // The tests report changes themselves. A late file event would add a scan.
+        maintenance.monitor.delegate = nil
+        return MaintainedHost(root: root, repo: repo.path, runtime: runtime, maintenance: maintenance, counter: counter)
+    }
+
     private func makeClonedRepoWithPeer() throws -> (root: URL, clone: URL, other: URL) {
         let (root, clone, upstream) = try makeClonedRepo(defaultBranch: "main")
         let other = root.appendingPathComponent("other")
@@ -470,6 +603,11 @@ private final class OptCountingCLIExecutor: CLIExecutor, @unchecked Sendable {
         lock.withLock {
             invocations.filter { $0.first == "rev-parse" && $0.contains("--is-shallow-repository") }.count
         }
+    }
+
+    /// Status runs start with options, so `commandCount` never matches them.
+    var worktreeStatusCount: Int {
+        lock.withLock { invocations.filter { $0 == expectedWorktreeStatusArguments }.count }
     }
 
     func commandCount(_ name: String) -> Int {

@@ -78,8 +78,9 @@ public final class RemoteBranchStore {
 
     /// Called after every scan finishes, applied or discarded.
     @ObservationIgnored var onScanFinishedForTesting: (@MainActor () -> Void)?
-    @ObservationIgnored public var onChange: (@MainActor (_ repoPath: String, _ old: Set<String>, _ new: Set<String>) -> Void)?
     /// Receives each applied ref transition once, whichever scan observed it first.
+    /// `PRStatusStore` owns `onChange`, which runs before the app's `onSnapshotChange`.
+    @ObservationIgnored public var onChange: (@MainActor (String, RemoteBranchSnapshot?, RemoteBranchSnapshot) -> Void)?
     @ObservationIgnored public var onSnapshotChange: (@MainActor (String, RemoteBranchSnapshot?, RemoteBranchSnapshot) -> Void)?
     struct ScannedSnapshot: Sendable {
         let scanID: UInt64
@@ -492,10 +493,7 @@ public final class RemoteBranchStore {
         let oldSnapshot = branchesByRepo[repoPath]
         guard oldSnapshot != snapshot else { return }
         branchesByRepo[repoPath] = snapshot
-        let oldBranches = oldSnapshot?.branches ?? []
-        if let onChange, oldBranches != snapshot.branches {
-            onChange(repoPath, oldBranches, snapshot.branches)
-        }
+        onChange?(repoPath, oldSnapshot, snapshot)
         onSnapshotChange?(repoPath, oldSnapshot, snapshot)
     }
 

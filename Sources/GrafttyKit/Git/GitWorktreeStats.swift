@@ -45,6 +45,9 @@ public struct WorktreeStats: Equatable, Sendable {
     /// for test fixtures that pre-build stats without going through
     /// compute; production always populates it.
     public let upstreamRefs: UpstreamRefs?
+    /// @spec DIVERGE-3.7
+    /// While MERGE_HEAD exists in a worktree's own Git directory, including a linked worktree's, the application shall report an unfinished merge, ignore the file for one minute after HEAD moves to the commit that completes the merge, spawn Git for this only within a minute of HEAD moving, and carry it to paired clients.
+    public let mergeInProgress: Bool
 
     public init(
         ahead: Int,
@@ -56,7 +59,8 @@ public struct WorktreeStats: Equatable, Sendable {
         uncommittedDeletions: Int = 0,
         branchInsertions: Int? = nil,
         branchDeletions: Int? = nil,
-        upstreamRefs: UpstreamRefs? = nil
+        upstreamRefs: UpstreamRefs? = nil,
+        mergeInProgress: Bool = false
     ) {
         self.ahead = ahead
         self.behind = behind
@@ -68,10 +72,11 @@ public struct WorktreeStats: Equatable, Sendable {
         self.branchInsertions = branchInsertions
         self.branchDeletions = branchDeletions
         self.upstreamRefs = upstreamRefs
+        self.mergeInProgress = mergeInProgress
     }
 
     public var isEmpty: Bool {
-        ahead == 0 && behind == 0 && insertions == 0 && deletions == 0 && !hasUncommittedChanges
+        ahead == 0 && behind == 0 && insertions == 0 && deletions == 0 && !hasUncommittedChanges && !mergeInProgress
     }
 }
 
@@ -487,6 +492,17 @@ public enum GitWorktreeStats {
             return .init(ahead: ahead, behind: behind, diff: diff, branchDiff: branchDiff)
         }
 
+        // A clean merge also logs its new HEAD first, but keeps MERGE_HEAD
+        // through its diffstat and post-merge hook. Allow a minute for those: an
+        // interrupted hook leaves the file, and Git still calls that unfinished.
+        // Look again after Git: the file may be gone by then.
+        func mergeInProgress() async -> Bool {
+            guard hasMergeInProgress(worktreePath: worktreePath) else { return false }
+            if headMovedInLastMinute(worktreePath: worktreePath),
+               (try? await git(["merge-base", "--is-ancestor", "MERGE_HEAD", "HEAD"])) != nil { return false }
+            return hasMergeInProgress(worktreePath: worktreePath)
+        }
+
         // Porcelain v2 quotes filenames containing newlines. Only non-header
         // records describe changes. Skip Git's upstream graph walk: the
         // sidebar compares a different set of refs and already caches it.
@@ -530,8 +546,26 @@ public enum GitWorktreeStats {
             uncommittedDeletions: uncommitted.deletions,
             branchInsertions: counts.branchDiff?.insertions ?? counts.diff.insertions,
             branchDeletions: counts.branchDiff?.deletions ?? counts.diff.deletions,
-            upstreamRefs: upstreamRefs
+            upstreamRefs: upstreamRefs,
+            // Read last: Git logs a commit or abort, which triggers this
+            // refresh, just before it removes MERGE_HEAD.
+            mergeInProgress: await mergeInProgress()
         )
+    }
+
+    /// Looks for MERGE_HEAD (DIVERGE-3.7) in the worktree's own Git directory.
+    static func hasMergeInProgress(worktreePath: String) -> Bool {
+        guard let directory = GitdirResolver.resolveGitDirectory(repoPath: worktreePath) else { return false }
+        return FileManager.default.fileExists(atPath: directory + "/MERGE_HEAD")
+    }
+
+    /// Reads when HEAD's log was last written. The date of HEAD's commit can be much
+    /// older: Git sets it before the merge's message editor and hooks run.
+    private static func headMovedInLastMinute(worktreePath: String) -> Bool {
+        guard let directory = GitdirResolver.resolveGitDirectory(repoPath: worktreePath),
+              let attributes = try? FileManager.default.attributesOfItem(atPath: directory + "/logs/HEAD"),
+              let movedAt = attributes[.modificationDate] as? Date else { return false }
+        return abs(movedAt.timeIntervalSinceNow) < 60
     }
 }
 

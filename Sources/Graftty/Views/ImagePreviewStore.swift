@@ -14,6 +14,8 @@ final class ImagePreviewStore: ObservableObject {
         let createdInstant = ContinuousClock.now
         let files: [FilePreviewFile]
         let contentRevision: Int
+        /// The file to show first.
+        var initialIndex = 0
         var filename: String { files.first?.url.lastPathComponent ?? "Preview" }
         var sourceURL: URL? { files.first?.sourceURL }
 
@@ -26,7 +28,9 @@ final class ImagePreviewStore: ObservableObject {
         }
 
         func revised(files: [FilePreviewFile], contentRevision: Int) -> Preview {
-            Preview(files: files, id: id, createdAt: createdAt, contentRevision: contentRevision)
+            var revised = Preview(files: files, id: id, createdAt: createdAt, contentRevision: contentRevision)
+            revised.initialIndex = initialIndex
+            return revised
         }
     }
 

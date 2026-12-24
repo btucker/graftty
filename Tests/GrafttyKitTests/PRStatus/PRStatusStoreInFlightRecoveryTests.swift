@@ -66,7 +66,11 @@ struct PRStatusStoreInFlightRecoveryTests {
         }
 
         store.refresh(worktreePath: "/wt", repoPath: "/repo", branch: "feat")
-        try await Task.sleep(nanoseconds: 50_000_000)
+        // The first fetch must own the hang before it is superseded.
+        for _ in 0..<1000 where callCount.current == 0 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(callCount.current == 1)
         #expect(store.isInFlightForTesting("/repo"))
 
         // Fast-forward the in-flight timestamp past the abandonment threshold
@@ -124,6 +128,7 @@ private actor HangingFetcher: PRFetcher {
 private final class SyncCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var value = 0
+    var current: Int { lock.withLock { value } }
     func incrementAndGet() -> Int {
         lock.lock()
         defer { lock.unlock() }

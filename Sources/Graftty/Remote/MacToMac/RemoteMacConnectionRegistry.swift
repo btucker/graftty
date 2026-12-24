@@ -17,6 +17,14 @@ struct RemoteMacIdentity: Hashable, Sendable {
     init(_ remoteMac: RemoteMac) {
         self.init(id: remoteMac.id, fingerprint: remoteMac.fingerprint)
     }
+
+    /// Previews of a paired host's worktrees use this key where local ones use their path.
+    func previewKey(_ worktreePath: String) -> String { "remote-preview:\(self):" + worktreePath }
+    /// The worktree path in `key`, when it names one of this host's worktrees.
+    func previewedPath(_ key: String) -> String? {
+        let prefix = previewKey("")
+        return key.hasPrefix(prefix) ? String(key.dropFirst(prefix.count)) : nil
+    }
 }
 
 @MainActor
