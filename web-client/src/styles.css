@@ -573,8 +573,8 @@ button:disabled { opacity: 0.45; cursor: default !important; }
 /* Takes no room between the stage and the columns, so its left edge is always the first column's. */
 .watermark { position: relative; z-index: 1; flex: 0 0 0; pointer-events: none; }
 .watermark > div { position: absolute; top: -44px; left: 18px; width: 136px; height: 112px; font-size: 96px; line-height: 112px; text-align: center; transform: rotate(-10deg); filter: drop-shadow(0 3px 6px rgb(0 0 0 / var(--watermark-shadow))); }
-/* Clear of the pane's own buttons, which the picture would otherwise sit under. */
-.watermark:last-child > div { right: 150px; left: auto; }
+/* Clear of the buttons that end the header and the tab bar. */
+.watermark:last-child > div { right: 290px; left: auto; }
 .watermark img { width: 100%; height: 100%; object-fit: contain; }
 .watermark .project-icon { width: 96px; height: 96px; margin: 8px auto; border-radius: 20px; font-size: 40px; }
 @media (max-width: 700px) { .watermark { display: none; } }
