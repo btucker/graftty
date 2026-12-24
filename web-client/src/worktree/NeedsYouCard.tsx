@@ -41,7 +41,8 @@ export function NeedsYouCard({ worktree, onOpen }: { worktree: WorktreePanes; on
         <>
           <p className="card-question">{question.text}</p>
           {question.background ? <p className="card-background">{question.background}</p> : null}
-          <QuestionFiles worktreeID={worktreeID} document={{ question: question.text, files: question.files, previewID: question.previewID }} />
+          {/* An open document closes when another question takes this one's place. */}
+          <QuestionFiles key={question.askedAt} worktreeID={worktreeID} document={{ question: question.text, files: question.files, previewID: question.previewID }} />
           {question.canAnswer && session ? (
             <>
               {question.options.map((option) => (

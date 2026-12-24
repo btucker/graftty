@@ -2574,7 +2574,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-11.2** When a browser reads a file, the application shall accept only the ID of a file it may list in the named worktree, and shall never interpret request text as a host path.
 
-**WEB-11.3** The application shall render agent-made HTML only in a frame whose Content-Security-Policy gives it an opaque origin, allows inline scripts and embedded data, blocks every network request, and lets only the web client embed it.
+**WEB-11.3** The application shall render agent-made HTML only in a frame whose Content-Security-Policy gives it an opaque origin, allows inline scripts and embedded data, blocks every HTTP and WebSocket request, and lets only the web client embed it.
 
 **WEB-11.4** The web client's Content-Security-Policy shall let its frames load only the empty preview frame, so that a preview cannot navigate its frame to another host route or site.
 
@@ -2589,6 +2589,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WEB-11.9** When the web client shows an image, text or other file, the application shall show an image as an embedded image and text as plain text, and shall offer every file as a download that the browser does not render.
 
 **WEB-11.10** While an agent's question names files or has a linked document, the web client shall offer to open them beside the question, and shall say which named file the host could not share.
+
+**WEB-11.11** If a shown HTML file takes the keyboard while the person has neither pointed at it nor tabbed into it, then the web client shall return the keyboard to where it was, and shall stop a file that keeps taking it.
 
 ## OWN — Display Ownership
 

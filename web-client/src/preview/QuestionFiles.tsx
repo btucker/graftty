@@ -39,6 +39,7 @@ function DocumentDialog({ worktreeID, document: shown, chosen, onClose }: {
   // The host links one collection to a question. It leaves out a file it could not read.
   const linked = collections?.find(({ id }) => id === shown.previewID);
   const { positions, missing } = matchFiles(shown.files, linked?.files ?? []);
+  const unavailable = missing.length > 0 ? `Not available: ${missing.join(', ')}` : linked ? null : 'This document is no longer available.';
   return createPortal(
     <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section className="preview-dialog" role="dialog" aria-modal="true" aria-label={shown.question}>
@@ -47,7 +48,7 @@ function DocumentDialog({ worktreeID, document: shown, chosen, onClose }: {
           <button type="button" className="icon-button" autoFocus aria-label="Close" onClick={onClose}>×</button>
         </header>
         {problem ? <div className="form-problem" role="alert">{problem}</div> : null}
-        {collections && missing.length > 0 ? <p className="preview-note" role="status">Not available: {missing.join(', ')}</p> : null}
+        {collections && unavailable ? <p className="preview-note" role="status">{unavailable}</p> : null}
         {linked ? <PreviewViewer key={linked.id} worktreeID={worktreeID} collection={linked} initial={positions[chosen] ?? 0} />
           : collections ? null : problem ? null : <p className="preview-note">Loading…</p>}
       </section>

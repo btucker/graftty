@@ -92,7 +92,7 @@ struct WebPreviewTests {
 
     private static let origin = WebServer.RequestOrigin(host: "mac.example.test", port: 8799)
 
-    @Test("@spec WEB-11.3: The application shall render agent-made HTML only in a frame whose Content-Security-Policy gives it an opaque origin, allows inline scripts and embedded data, blocks every network request, and lets only the web client embed it.")
+    @Test("@spec WEB-11.3: The application shall render agent-made HTML only in a frame whose Content-Security-Policy gives it an opaque origin, allows inline scripts and embedded data, blocks every HTTP and WebSocket request, and lets only the web client embed it.")
     func previewFrameIsSealed() throws {
         let headers = try Self.headers { WebPreviewFrame.respond(context: $0, origin: Self.origin) }
         #expect(try Self.directives(headers) == [

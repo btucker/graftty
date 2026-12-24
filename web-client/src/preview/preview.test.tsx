@@ -71,6 +71,25 @@ describe('Files panel', () => {
     files = [file('gone', 'gone.txt')];
     expect((await (await openPanel()).findByRole('alert')).textContent).toBe('This file is no longer available.');
   });
+
+  it('reads a file again after a failure', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    files = [file('t', 'notes.txt')];
+    const panel = await openPanel();
+    expect(await panel.findByRole('alert')).toBeTruthy();
+    contents = { t: 'back again' };
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    expect(await panel.findByText('back again')).toBeTruthy();
+    expect(panel.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows Markdown too long to format as plain text', async () => {
+    files = [file('m', 'log.md')];
+    contents = { m: `# Heading\n${'word '.repeat(60_000)}` };
+    const panel = await openPanel();
+    expect((await panel.findByText(/^# Heading/)).tagName).toBe('PRE');
+    expect(panel.queryByRole('heading')).toBeNull();
+  });
 });
 
 describe('untrusted content', () => {
@@ -89,6 +108,38 @@ describe('untrusted content', () => {
     fireEvent.load(frame);
     expect(post.mock.calls).toEqual([[contents.h, '*']]);
     expect(document.querySelector('.preview h1')).toBeNull();
+  });
+
+  // @spec WEB-11.11: If a shown HTML file takes the keyboard while the person has neither pointed at it nor tabbed into it, then the web client shall return the keyboard to where it was, and shall stop a file that keeps taking it.
+  it('returns the keyboard when an HTML file takes it', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    files = [file('h', 'plan.html')];
+    contents = { h: '<input id="q"><script>q.focus()</script>' };
+    const panel = await openPanel();
+    const frame = await panel.findByTitle('plan.html') as HTMLIFrameElement;
+    const typing = panel.getByRole('combobox', { name: 'Shared files' });
+    const matches = vi.spyOn(frame, 'matches').mockReturnValue(false);
+    const take = async () => {
+      typing.focus(); frame.focus(); fireEvent.blur(window);
+      // The browser undoes a focus change made while the frame is still taking focus.
+      expect(document.activeElement).toBe(frame);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 5)));
+      return document.activeElement;
+    };
+    expect(await take()).toBe(typing);
+    matches.mockReturnValue(true);
+    expect(await take()).toBe(frame);
+    fireEvent.keyDown(typing, { key: 'a' });
+    expect(await take()).toBe(typing);
+    matches.mockReturnValue(false);
+    fireEvent.keyDown(typing, { key: 'Tab' });
+    expect(await take()).toBe(frame);
+
+    fireEvent.keyDown(typing, { key: 'a' });
+    for (let count = 0; count < 3; count += 1) expect(await take()).toBe(typing);
+    expect(panel.queryByTitle('plan.html')).toBeNull();
+    expect(panel.getByText(/kept taking the keyboard/)).toBeTruthy();
+    expect(panel.getByRole('button', { name: 'Download' })).toBeTruthy();
   });
 
   // @spec WEB-11.8: When the web client shows a Markdown file, the application shall ignore its raw HTML, load no image that is not embedded in it, and open only absolute web links, in a new tab.
@@ -124,9 +175,9 @@ describe('untrusted content', () => {
 });
 
 describe('a question that names files', () => {
-  const asking = (questionPreviewID?: string, named: string[] = ['src/Parser.swift', 'docs/plan.md']) => row('a', {
+  const asking = (questionPreviewID?: string, named: string[] = ['src/Parser.swift', 'docs/plan.md'], timestamp = 5) => row('a', {
     layout: leaf('s1'),
-    sidebar: { unseenAgentStop: { agentName: 'Claude', timestamp: 5, ...(questionPreviewID ? { questionPreviewID } : {}),
+    sidebar: { unseenAgentStop: { agentName: 'Claude', timestamp, ...(questionPreviewID ? { questionPreviewID } : {}),
       recap: { title: 't', completed: 'c', next: '', need: 'Ship now?', files: named } } },
   });
 
@@ -152,6 +203,23 @@ describe('a question that names files', () => {
     const dialog = within(await screen.findByRole('dialog'));
     expect((await dialog.findByRole('status')).textContent).toBe('Not available: Parser.swift');
     expect(await dialog.findByRole('heading', { name: 'The plan' })).toBeTruthy();
+  });
+
+  it('says when the linked document is no longer shared', async () => {
+    render(<NeedsYouCard worktree={asking('q', [])} onOpen={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Read more' }));
+    expect((await within(await screen.findByRole('dialog')).findByRole('status')).textContent).toBe('This document is no longer available.');
+  });
+
+  it('closes the document when another question replaces this one', async () => {
+    files = [file('2', 'plan.md', { previewGroupID: 'q' })];
+    contents = { 2: '# The plan' };
+    const { rerender } = render(<NeedsYouCard worktree={asking('q')} onOpen={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'plan.md' }));
+    expect(await screen.findByRole('heading', { name: 'The plan' })).toBeTruthy();
+    rerender(<NeedsYouCard worktree={asking('q2', ['other.md'], 6)} onOpen={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'other.md' })).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('offers a linked document when the question names no file, and nothing without either', async () => {
