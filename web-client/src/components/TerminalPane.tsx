@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Ghostty, Terminal } from 'ghostty-web';
 import { webSocketProtocols, webSocketURL } from '../host';
 import { installLinks, linkAtPoint, openLink } from './terminalLinks';
+import { overlayScrollbar } from './scrollbarOverlay';
+import { keepTextSharp } from './sharpText';
 import { fitToVisibleViewport } from './visibleViewport';
 
 type Status = 'connecting' | 'reconnecting' | 'disconnected' | 'error' | string;
@@ -395,7 +397,7 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
       ws.onopen = () => {
         if (!isCurrentSocket()) return;
         attempt = 0;
-        setStatus(sessionName);
+        setStatus('');
         sendHello(ws, clientID);
       };
 
@@ -501,6 +503,8 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
         });
         term.open(host);
         installLinks(term);
+        overlayScrollbar(term);
+        keepTextSharp(term, () => fitTerminal(term, host), abort.signal);
         fitTerminal(term, host);
         const resizeObserver = new ResizeObserver(() => fitTerminal(term, host));
         resizeObserver.observe(host);

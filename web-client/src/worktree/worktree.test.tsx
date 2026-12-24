@@ -179,7 +179,7 @@ describe('Workspace', () => {
   };
   const terminals = () => screen.queryAllByTestId('terminal').map((element) => element.textContent);
 
-  // @spec WEB-10.10: While a worktree has agents, the web client shall first show one agent on the stage, list the others beside it, keep shells in a terminal drawer, and remember per agent whether it is shown as Chat or as its terminal.
+  // @spec WEB-10.10: While a worktree has agents, the web client shall first show one agent on the stage, list every agent in a column beside it, keep shells in a terminal drawer, and remember per agent whether it is shown as Chat or as its terminal.
   it('stages one agent, opens shells in the drawer and remembers Chat', () => {
     const { onFocus, focus } = show();
     expect(terminals()).toEqual(['terminal s-one']);
@@ -188,7 +188,7 @@ describe('Workspace', () => {
     expect(terminals()).toEqual(['terminal s-one', 'terminal zsh']);
     fireEvent.click(within(screen.getByRole('complementary', { name: 'Agents' })).getByRole('button', { name: /^two/ }));
     focus('s-two');
-    fireEvent.click(screen.getByRole('button', { name: 'Chat' }));
+    fireEvent.click(within(screen.getByRole('article', { name: 'two' })).getByRole('button', { name: 'Chat' }));
     expect(screen.getByText('chat two')).toBeTruthy();
     cleanup();
     show(wt, 's-two');
@@ -222,7 +222,8 @@ describe('Workspace', () => {
   it('asks before closing a pane that is running something', async () => {
     reply = (body) => (body.confirmIfRunning ? { ok: false, code: 'running-process', message: 'busy' } : { ok: true });
     show();
-    fireEvent.click(screen.getByRole('button', { name: 'Close one' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Arrange one' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Close agent' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Close pane' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(sent.map((call) => call.body)).toEqual([

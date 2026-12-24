@@ -1,5 +1,5 @@
 import type { WorktreePanes } from '../paneTypes';
-import { QuestionBody, useCommand } from './QuestionBody';
+import { NoticeList, QuestionBody } from './QuestionBody';
 import { hostLabel } from './hosts';
 import { cloudStatus } from './cloud';
 import { noticesOf, questionOf } from './status';
@@ -8,11 +8,8 @@ import { WorktreeIcon } from './WorktreeIcon';
 
 export function NeedsYouCard({ worktree, onOpen }: { worktree: WorktreePanes; onOpen: (session: string | null) => void }) {
   const wash = useWash(worktree);
-  const { busy, problem, run } = useCommand();
   const question = questionOf(worktree);
   const notices = noticesOf(worktree);
-  const worktreeID = worktree.path;
-
   const session = question?.session ?? null;
 
   return (
@@ -31,15 +28,7 @@ export function NeedsYouCard({ worktree, onOpen }: { worktree: WorktreePanes; on
         </>
       ) : null}
       {question ? <QuestionBody key={question.askedAt} worktree={worktree} question={question} onOpen={onOpen} /> : null}
-      {notices.map((notice) => (
-        <div key={`${notice.scope}:${notice.occurrence.timestampExact}:${notice.text}`} className="card-notice">
-          <p>{notice.text}</p>
-          <button type="button" disabled={busy} onClick={() => void run({
-            type: 'acknowledge_occurrence', worktreeID, occurrence: notice.occurrence, ...(notice.scope ? { paneID: notice.scope } : {}),
-          })}>Dismiss</button>
-        </div>
-      ))}
-      {problem ? <div className="form-problem" role="alert">{problem}</div> : null}
+      <NoticeList worktreeID={worktree.path} notices={notices} />
     </article>
   );
 }

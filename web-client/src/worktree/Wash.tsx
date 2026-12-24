@@ -46,11 +46,11 @@ export function useWash(worktree: WorktreePanes): Wash {
   };
 }
 
-/** The band of colour behind a worktree's header and its first row of tabs. */
-export function HeaderWash({ wash, tabs }: { wash: Wash; tabs: boolean }) {
+/** The band of colour behind a worktree's header, and behind the panes' own headers when there are several. */
+export function HeaderWash({ wash, split = false }: { wash: Wash; split?: boolean }) {
   if (!wash.style) return null;
   return (
-    <div className="wash" data-tabs={tabs} aria-hidden="true">
+    <div className="wash" data-split={split} aria-hidden="true">
       {wash.glyph ? <div className="wash-smear"><GlyphView glyph={wash.glyph} /></div> : null}
       <div className="wash-color" />
     </div>

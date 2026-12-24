@@ -3,7 +3,7 @@ import { worktreeCommand, type WorktreeCommand } from '../host';
 import type { WorktreePanes } from '../paneTypes';
 import { QuestionFiles } from '../preview/QuestionFiles';
 import { hostLabel, isRemote } from './hosts';
-import { questionOf, type WorktreeQuestion } from './status';
+import { questionOf, type WorktreeNotice, type WorktreeQuestion } from './status';
 
 /** Runs one worktree command at a time and keeps why the last one failed. */
 export function useCommand() {
@@ -69,6 +69,24 @@ export function QuestionBody({ worktree, question, onOpen }: {
           ...(question.scope ? { paneID: question.scope } : {}),
         })}>Dismiss</button>
       </div>
+      {problem ? <div className="form-problem" role="alert">{problem}</div> : null}
+    </>
+  );
+}
+
+/** Results to read, each with a way to clear it. */
+export function NoticeList({ worktreeID, notices }: { worktreeID: string; notices: WorktreeNotice[] }) {
+  const { busy, problem, run } = useCommand();
+  return (
+    <>
+      {notices.map((notice) => (
+        <div key={`${notice.scope}:${notice.occurrence.timestampExact}:${notice.text}`} className="card-notice">
+          <p>{notice.text}</p>
+          <button type="button" disabled={busy} onClick={() => void run({
+            type: 'acknowledge_occurrence', worktreeID, occurrence: notice.occurrence, ...(notice.scope ? { paneID: notice.scope } : {}),
+          })}>Dismiss</button>
+        </div>
+      ))}
       {problem ? <div className="form-problem" role="alert">{problem}</div> : null}
     </>
   );

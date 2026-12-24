@@ -46,6 +46,7 @@ const keyboard = () => screen.queryAllByTestId('terminal').filter((element) => e
 const stagePane = (name: string) => screen.getByRole('region', { name });
 const gallery = () => within(screen.getByRole('complementary', { name: 'Agents' }));
 const tile = (name: string) => gallery().getByRole('button', { name: new RegExp(`^${name}`) });
+const card = (name: string) => gallery().getByRole('article', { name });
 const choose = (name: string, item: string) => {
   fireEvent.click(gallery().getByRole('button', { name: `Arrange ${name}` }));
   fireEvent.click(screen.getByRole('menuitem', { name: item }));
@@ -129,32 +130,29 @@ describe('side by side', () => {
   it('shows Chat in one pane and a terminal in the other', () => {
     show();
     choose('two', 'Show beside the stage');
-    fireEvent.click(within(stagePane('two')).getByRole('button', { name: 'Chat' }));
+    fireEvent.click(within(card('two')).getByRole('button', { name: 'Chat' }));
     expect(terminals()).toEqual(['s-one']);
     expect(within(stagePane('two')).getByText('chat two')).toBeTruthy();
   });
 });
 
-// @spec WEB-13.3: While a stage pane holds several agents, the web client shall show them as tabs of that pane, and shall let a person select, reorder and move tabs between panes.
-describe('tabs', () => {
-  const tabs = (name: string) => within(stagePane(name)).getAllByRole('tab').map((tab) => tab.textContent);
-
-  it('selects a tab and moves it by drag', () => {
+// @spec WEB-13.3: While one pane is on the stage, the web client shall show it without a header or tabs; while several are, it shall name each in a slim header that removes its pane from the stage without closing its agent. Agents that no pane shows shall be chosen from their cards.
+describe('pane headers', () => {
+  it('has none for a pane on its own', () => {
     show();
-    expect(tabs('one')).toEqual(['one', 'two', 'three']);
-    fireEvent.click(screen.getByRole('tab', { name: 'two' }));
-    expect(terminals()).toEqual(['s-two']);
-    dragOnto(screen.getByRole('tab', { name: 'three' }), () => screen.getByRole('tab', { name: 'one' }), 10, 5);
-    expect(tabs('two')).toEqual(['three', 'one', 'two']);
+    expect(within(stagePane('one')).queryAllByRole('button')).toEqual([]);
+    expect(screen.queryByRole('tab')).toBeNull();
+    fireEvent.click(tile('two'));
     expect(terminals()).toEqual(['s-two']);
   });
 
-  it('moves a tab to another pane and shows it there', () => {
+  it('names each pane of a split stage and takes one away', () => {
     show();
-    choose('three', 'Show beside the stage');
-    expect(within(stagePane('three')).queryByRole('tab')).toBeNull();
-    dragOnto(tile('three'), () => screen.getByRole('tab', { name: 'one' }), 90, 5);
-    expect(tabs('three')).toEqual(['one', 'three', 'two']);
+    choose('two', 'Show beside the stage');
+    fireEvent.click(within(stagePane('two')).getByRole('button', { name: 'Remove two from stage' }));
+    expect(terminals()).toEqual(['s-one']);
+    expect(tile('two')).toBeTruthy();
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 
@@ -219,22 +217,33 @@ describe('drawer', () => {
   });
 });
 
-// @spec WEB-13.6: The web client shall offer a button that shows or hides the agent gallery, shall show it by default from the second agent, and shall let a person reorder its tiles without changing the stage.
-describe('gallery', () => {
-  it('hides and shows', () => {
-    show();
-    const button = screen.getByRole('button', { name: 'Agents' });
-    fireEvent.click(button);
-    expect(screen.queryByRole('complementary', { name: 'Agents' })).toBeNull();
-    fireEvent.click(button);
+// @spec WEB-13.6: The web client shall show the agents column beside every worktree until a person hides it with its button, shall let the person drag its edge between 180 and 600 pixels, shall keep both choices for every worktree in that browser, and shall let the person reorder cards without changing the stage.
+describe('agents column', () => {
+  const column = () => screen.queryByRole('complementary', { name: 'Agents' });
+
+  it('hides and shows for every worktree', () => {
+    show(worktree(['one']));
     expect(tile('one')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Agents' }));
+    expect(column()).toBeNull();
+    cleanup();
+    show({ ...worktree(['one', 'two']), path: '/r/other' });
+    expect(column()).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Agents' }));
+    expect(tile('two')).toBeTruthy();
   });
 
-  it('stays closed for one agent until asked for', () => {
-    show(worktree(['one']));
-    expect(screen.queryByRole('complementary', { name: 'Agents' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Agents' }));
-    expect(tile('one')).toBeTruthy();
+  it('keeps the width it is dragged to, within its limits', () => {
+    show();
+    const edge = () => screen.getByRole('separator', { name: 'Resize agents' });
+    fireEvent.pointerDown(edge(), { clientX: 700, button: 0 });
+    fireEvent.pointerUp(edge(), { clientX: 600 });
+    expect(column()!.style.flexBasis).toBe('320px');
+    fireEvent.pointerDown(edge(), { clientX: 600, button: 0 });
+    fireEvent.pointerUp(edge(), { clientX: 990 });
+    cleanup();
+    show();
+    expect(column()!.style.flexBasis).toBe('180px');
   });
 
   const order = () => gallery().getAllByRole('button', { name: /^Arrange/ }).map((button) => button.getAttribute('aria-label'));
@@ -252,9 +261,10 @@ describe('gallery', () => {
     show(worktree(['one', 'two'], {
       layout: { kind: 'split', direction: 'horizontal', ratio: 0.5, left: asks('s-one', 'Allow ls?'), right: asks('s-two', 'Allow rm?') },
     }));
-    expect(tile('one').textContent).toContain('Allow ls?');
-    expect(tile('two').textContent).toContain('Allow rm?');
-    expect(tile('two').closest('.agent-tile')?.getAttribute('data-status')).toBe('asking');
+    expect(card('one').textContent).toContain('Allow ls?');
+    expect(card('two').textContent).toContain('Allow rm?');
+    expect(card('two').textContent).toContain('asking you');
+    expect(gallery().getByText('2 waiting on you')).toBeTruthy();
   });
 
   it('puts a finished agent on stage while its pane is open', () => {
@@ -351,7 +361,7 @@ describe('without dragging', () => {
 
   it('closes its dialog with the agent it would move, or the last pane it could move to', () => {
     const { update } = show();
-    fireEvent.click(within(stagePane('one')).getByRole('button', { name: 'Arrange one' }));
+    fireEvent.click(gallery().getByRole('button', { name: 'Arrange one' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Move to…' }));
     update(worktree(['two', 'three']));
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -367,14 +377,6 @@ describe('without dragging', () => {
     shell.update(worktree([], { layout: leaf('zsh') }));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(terminals()).toEqual(['zsh']);
-  });
-
-  it('reorders tabs', () => {
-    show();
-    fireEvent.click(within(stagePane('one')).getByRole('button', { name: 'Arrange one' }));
-    expect(screen.queryByRole('menuitem', { name: 'Move tab left' })).toBeNull();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Move tab right' }));
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['two', 'one', 'three']);
   });
 
   it('puts a drawer shell on the stage and takes it back', () => {

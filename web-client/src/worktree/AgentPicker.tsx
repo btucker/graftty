@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { worktreeCommand, type TeamProvider } from '../host';
 import { Icon, ProviderIcon } from '../theme/Icon';
-import { PROVIDERS } from './Gallery';
+import { PROVIDERS } from './status';
 import { AGENTS, type AgentChoice } from './newWorktree';
 
 const lastModelKey = (provider: string) => `graftty.lastModel.${provider}`;

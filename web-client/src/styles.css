@@ -20,13 +20,27 @@
   --asking: light-dark(#a34000, #ff9f0a);
   --asking-dot: #ff940d;
   --working: light-dark(#0073f2, #7aa8ff);
+  --faint: color-mix(in srgb, var(--term-foreground) 50%, transparent);
+  --card-line: color-mix(in srgb, var(--term-foreground) 14%, transparent);
+  --card-line-staged: color-mix(in srgb, var(--term-foreground) 65%, transparent);
+  /* The marks of the Mac's scrollback rail: what an agent did, and what the person said. */
+  --step: light-dark(#05576b, #61e3fc);
+  --said: light-dark(#854000, #ffab4f);
+  --added: light-dark(#248038, #99c278);
+  --removed: light-dark(#bd2933, #e06b75);
   --danger: light-dark(#b3261e, #f08080);
   --open: light-dark(#1a7f37, #40ba4f);
   --merged: light-dark(#7a3fc4, #d1a8ff);
   --closed: #d4544f;
   --ui: 13px/1.4 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
 }
-:root[data-scheme="light"] { color-scheme: light; }
+:root[data-scheme="light"] {
+  color-scheme: light;
+  /* A light theme's text is already a mid tone, so it is dimmed less. */
+  --faint: color-mix(in srgb, var(--term-foreground) 74%, transparent);
+  --card-line: color-mix(in srgb, var(--term-foreground) 28%, transparent);
+  --card-line-staged: color-mix(in srgb, var(--term-foreground) 80%, transparent);
+}
 
 html, body, #root, #app {
   margin: 0;
@@ -543,9 +557,9 @@ button:disabled { opacity: 0.45; cursor: default !important; }
 .workspace-header .project-icon { flex-basis: 18px; width: 18px; height: 18px; border-radius: 4px; font-size: 8px; }
 .workspace-repo { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
 .workspace-repo::after { margin-left: 8px; content: "/"; opacity: 0.6; }
-.workspace-branch, .pane-role { min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.workspace-header a.wt-pr { text-decoration: none; }
-.workspace-header a.wt-pr:hover { text-decoration: underline; }
+.workspace-branch { min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+a.wt-pr { text-decoration: none; }
+a.wt-pr:hover { text-decoration: underline; }
 .workspace-header .button { display: flex; align-items: center; gap: 5px; border: 0; background: none; }
 .workspace-header .button:hover { background: var(--hover); }
 /* Toolbar buttons share one glass capsule, as on the Mac. */
@@ -555,7 +569,7 @@ button:disabled { opacity: 0.45; cursor: default !important; }
 .menu > .icon-button { display: grid; place-items: center; }
 
 .wash { position: absolute; inset: 0 0 auto; z-index: 0; height: 44px; overflow: hidden; container-type: inline-size; pointer-events: none; }
-.wash[data-tabs="true"] { height: 78px; }
+.wash[data-split="true"] { height: 68px; }
 .wash-smear { position: absolute; top: 50%; left: -40px; width: 420px; height: 420px; margin-top: -210px; font-size: 340px; line-height: 420px; opacity: var(--smear); transform: scaleX(2.4); transform-origin: left; filter: saturate(1.7) blur(44px); }
 .wash-smear :is(img, .project-icon) { width: 100%; height: 100%; object-fit: contain; border: 0; font-size: 200px; }
 .wash-color {
@@ -573,13 +587,11 @@ button:disabled { opacity: 0.45; cursor: default !important; }
 /* Takes no room between the stage and the columns, so its left edge is always the first column's. */
 .watermark { position: relative; z-index: 1; flex: 0 0 0; pointer-events: none; }
 .watermark > div { position: absolute; top: -44px; left: 18px; width: 136px; height: 112px; font-size: 96px; line-height: 112px; text-align: center; transform: rotate(-10deg); filter: drop-shadow(0 3px 6px rgb(0 0 0 / var(--watermark-shadow))); }
-/* Clear of the buttons that end the header and the tab bar. */
-.watermark:last-child > div { right: 290px; left: auto; }
+/* Without a column to hang into, it keeps to the header and off the terminal. */
+.watermark:last-child > div { right: 290px; left: auto; clip-path: inset(0 0 68px); }
 .watermark img { width: 100%; height: 100%; object-fit: contain; }
 .watermark .project-icon { width: 96px; height: 96px; margin: 8px auto; border-radius: 20px; font-size: 40px; }
 @media (max-width: 700px) { .watermark { display: none; } }
-/* A menu opens over the picture. */
-.workspace-body:has(.menu-items) { z-index: 4; }
 
 .workspace-note { margin: 0; padding: 6px 12px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 .workspace-body { position: relative; z-index: 1; display: flex; flex: 1; min-height: 0; }
@@ -587,9 +599,13 @@ button:disabled { opacity: 0.45; cursor: default !important; }
 .stage { position: relative; flex: 1; min-height: 0; }
 .stage-pane { position: absolute; display: flex; flex-direction: column; box-sizing: border-box; }
 .workspace .pane-tile { padding: 6px 6px 0 10px; background: var(--term-background); }
-/* The controls stay in front of the picture that hangs over the stage. */
-.stage .pane-bar { position: relative; z-index: 2; }
-.stage-pane:not([data-focused="true"]) > .pane-bar :is(strong, [aria-selected="true"]) { color: var(--muted); }
+/* Only where panes share the stage. In front of the picture that hangs over it. */
+.pane-header { position: relative; z-index: 2; display: flex; flex: none; align-items: center; gap: 6px; box-sizing: border-box; min-height: 24px; padding: 0 4px 0 10px; border-bottom: 1px solid color-mix(in srgb, var(--term-foreground) 8%, transparent); font-size: 11.5px; }
+.pane-header strong { flex: 1; overflow: hidden; font-weight: 400; opacity: 0.85; text-overflow: ellipsis; white-space: nowrap; }
+.stage-pane:not([data-focused="true"]) > .pane-header strong { opacity: 0.55; }
+.pane-header .icon-button { min-height: 20px; padding: 0 5px; }
+/* A pane on its own always has the keyboard, so nothing marks it. */
+.stage-pane:only-child .pane-tile, .workspace-body > .pane-tile { border-color: transparent; }
 .drawer { position: relative; display: flex; flex: 0 0 auto; flex-direction: column; box-sizing: border-box; border-top: 1px solid var(--line); }
 .resize-handle { position: absolute; z-index: 10; touch-action: none; }
 .resize-handle::before { position: absolute; background: var(--line); content: ""; }
@@ -620,50 +636,136 @@ button:disabled { opacity: 0.45; cursor: default !important; }
 .switch button { display: grid; width: 27px; height: 20px; padding: 0; place-items: center; border: 0; border-radius: 999px; background: none; color: var(--muted); }
 .switch [aria-pressed="true"] { background: color-mix(in srgb, var(--term-foreground) 20%, transparent); color: inherit; }
 
-.gallery, .context { position: relative; flex: 0 0 230px; box-sizing: border-box; padding: 8px; overflow-y: auto; border-left: 1px solid var(--line); background: var(--surface); }
-.workspace[style] :is(.gallery, .context) {
+/* ── Agents column ───────────────────────────────────────────────── */
+
+.agents-column { --card: color-mix(in srgb, var(--term-foreground) 3%, var(--term-background)); position: relative; flex: 0 0 220px; box-sizing: border-box; min-width: 0; border-left: 1px solid color-mix(in srgb, var(--term-foreground) 8%, transparent); background: var(--card); }
+.agents-column > .resize-handle { top: 0; bottom: 0; left: 0; }
+.agents-column > .resize-handle:not(:hover, :focus-visible, [data-dragging="true"])::before { background: none; }
+.workspace[style] .agents-column {
   background:
-    linear-gradient(transparent, color-mix(in srgb, var(--surface) 48%, transparent) 36%, color-mix(in srgb, var(--surface) 86%, transparent) 72%, var(--surface)) top / 100% 420px no-repeat,
+    linear-gradient(transparent, color-mix(in srgb, var(--card) 48%, transparent) 36%, color-mix(in srgb, var(--card) 86%, transparent) 72%, var(--card)) top / 100% 420px no-repeat,
     linear-gradient(90deg, color-mix(in srgb, var(--wash) var(--trail), transparent), color-mix(in srgb, var(--wash) var(--middle), transparent)) top / 100% 420px no-repeat,
-    var(--surface);
+    var(--card);
 }
-/* Above the picture that hangs into the column. */
-:is(.gallery, .context) > * { position: relative; z-index: 2; }
-.gallery summary { padding: 8px 4px; color: var(--muted); font-size: 11px; font-weight: 600; cursor: pointer; }
-.agent-tile { position: relative; box-sizing: border-box; margin-bottom: 7px; border-radius: 7px; background: var(--term-background); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-foreground) 16%, transparent); }
-.agent-tile > button, div.agent-tile:not(:has(> button)) { display: flex; flex-wrap: wrap; align-items: center; box-sizing: border-box; width: 100%; padding: 8px 10px 9px; border: 0; border-radius: 7px; background: none; text-align: left; }
-/* The name comes first for screen readers, and below its provider on screen. */
-.agent-runner { display: flex; flex: 1; order: -2; align-items: center; gap: 5px; padding-right: 24px; color: var(--muted); font-size: 10.5px; font-weight: 500; }
-.agent-state { order: -1; margin-right: 24px; padding: 1.5px 6px; border-radius: 999px; background: color-mix(in srgb, var(--asking-dot) 18%, transparent); color: var(--asking); font-size: 10.5px; font-weight: 600; }
-.agent-tile .agent-name { flex: 0 0 100%; margin-top: 2px; overflow-wrap: anywhere; }
-.agent-tile small { flex: 0 0 100%; margin-top: 3px; }
-.agent-tile .menu { position: absolute; top: 4px; right: 4px; }
-.agent-tile[data-staged="true"] { background: color-mix(in srgb, var(--term-foreground) 6%, var(--term-background)); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--term-foreground) 55%, transparent); }
-.agent-tile[data-status]::after { position: absolute; inset: 0; border: 1.5px solid var(--working); border-radius: 7px; content: ""; pointer-events: none; animation: pulse 1.6s ease-in-out infinite; }
-.agent-tile[data-status="asking"]::after { border-color: var(--asking-dot); animation: none; }
-.agent-tile[data-staged="true"][data-status]::after { inset: 3px; border-radius: 4px; }
+.agents-scroll { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 10px; box-sizing: border-box; height: 100%; padding: 10px; overflow-y: auto; }
+.agents-scroll > * { flex: none; }
+.agents-column small { color: var(--muted); font-size: 11px; }
+.agents-heading { display: flex; justify-content: space-between; gap: 6px; margin: 0; padding: 4px 2px 0; color: var(--faint); font-size: 10px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+.agents-waiting { color: var(--asking); }
+
+.purpose { display: flex; flex-direction: column; gap: 7px; padding: 10px 11px; border-radius: 8px; background: color-mix(in srgb, var(--term-foreground) 7%, transparent); overflow-wrap: anywhere; }
+/* Shades the picture under the words, as the Mac does. */
+.purpose > :is(h2, p) { text-shadow: 0 0 2px var(--term-background), 0 0 4px var(--term-background), 0 0 7px var(--term-background), 0 0 10px var(--term-background); }
+.purpose h2 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.25; }
+.purpose p { margin: 0; color: color-mix(in srgb, var(--term-foreground) 78%, transparent); font-size: 11.5px; }
+.purpose .purpose-next { color: var(--step); font-size: 12px; }
+.purpose-next b { font-weight: 600; opacity: 0.82; }
+.purpose h3 { margin: 0; color: var(--faint); font-size: 10.5px; font-weight: 600; }
+.purpose :is(ul, ol) { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0 0 0 13px; color: color-mix(in srgb, var(--term-foreground) 72%, transparent); font-size: 11px; }
+.purpose ol { padding: 0; list-style: none; }
+.purpose time { margin-right: 6px; color: var(--faint); font-size: 10.5px; }
+.purpose-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.purpose-facts > * { padding: 2.5px 7px; border-radius: 999px; background: color-mix(in srgb, var(--term-foreground) 8%, transparent); }
+.purpose-since { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
+.purpose-since p > span { color: var(--faint); }
+.purpose-since small { display: block; }
+.purpose-about[open] { display: flex; flex-direction: column; gap: 6px; }
+:is(.purpose-about, .agents-finished) > summary { display: flex; align-items: center; gap: 5px; color: var(--faint); font-size: 11px; cursor: pointer; list-style: none; }
+:is(.purpose-about, .agents-finished) > summary::-webkit-details-marker { display: none; }
+:is(.purpose-about, .agents-finished) > summary::before { width: 4px; height: 4px; margin: 0 2px; border: solid currentColor; border-width: 1.3px 1.3px 0 0; transform: rotate(45deg); content: ""; }
+:is(.purpose-about, .agents-finished)[open] > summary::before { transform: rotate(135deg); }
+.purpose-about > :not(summary) { margin-top: 6px; }
+.agents-finished > summary { min-height: 24px; font-weight: 600; }
+.agents-finished > .agent-card { margin-top: 8px; }
+.lines { font: 500 10px var(--mono); white-space: nowrap; }
+.lines > :first-child { color: var(--added); }
+.lines > :last-child { color: var(--removed); }
+
+.stray-requests, .agent-request { font-size: 12px; }
+.stray-requests { padding: 9px 10px; border-radius: 7px; background: color-mix(in srgb, var(--asking-dot) 8%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--asking-dot) 30%, transparent); }
+.agent-request { padding: 9px 10px; border-top: 1px solid var(--line); }
+:is(.stray-requests, .agent-request) p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.agent-request .card-answer input { min-width: 0; flex: 1; }
+
+.agent-card { position: relative; border-radius: 7px; background: var(--term-background); }
+/* Drawn over the content, so the outline stays whole around a request. */
+.agent-card::before { position: absolute; inset: 0; z-index: 1; border: 1px solid var(--card-line); border-radius: 7px; content: ""; pointer-events: none; }
+.agent-card[data-staged="true"] { background: color-mix(in srgb, var(--term-foreground) 6%, var(--term-background)); }
+.agent-card[data-staged="true"]::before { border: 1.5px solid var(--card-line-staged); }
+/* Steady: a pulse round a whole card pulls the eye. */
+.agent-card[data-status]::after { position: absolute; inset: 0; z-index: 1; border: 1.5px solid var(--working); border-radius: 7px; opacity: 0.8; content: ""; pointer-events: none; }
+.agent-card[data-status="asking"]::after { border-color: var(--asking-dot); }
+.agent-card[data-staged="true"][data-status]::after { inset: 3px; border-radius: 4px; }
+.agent-main { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; box-sizing: border-box; width: 100%; padding: 8px 10px 9px; border: 0; border-radius: 7px; background: none; color: inherit; font: inherit; text-align: left; }
+.agent-card[data-finished="true"] > .agent-main { opacity: 0.6; }
+.agent-runner { display: flex; flex: 1; order: -2; align-items: center; gap: 5px; min-height: 20px; color: var(--faint); font-size: 10.5px; font-weight: 500; white-space: nowrap; }
+.agent-state { order: -1; padding: 1.5px 6px; border-radius: 999px; background: color-mix(in srgb, var(--term-foreground) 8%, transparent); color: var(--muted); font-size: 10.5px; white-space: nowrap; }
+.agent-state[data-kind="asking"] { background: color-mix(in srgb, var(--asking-dot) 18%, transparent); color: var(--asking); font-weight: 600; }
+.agent-main > :is(.agent-name, .step, small) { flex: 0 0 100%; min-width: 0; }
+.agent-name { display: -webkit-box; margin-top: -3px; overflow: hidden; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.agents-column .agent-summary { display: -webkit-box; overflow: hidden; font-size: 11.5px; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.agent-controls { position: absolute; top: 6px; right: 7px; display: flex; gap: 2px; align-items: center; }
+.agent-controls .menu > .icon-button { min-height: 20px; padding: 0 3px; }
+.agent-card[data-switch="true"] .agent-main { --beside: 54px; }
+.agent-main > .agent-state { margin-right: var(--beside, 0); }
+/* The menu takes the state's place while the card is pointed at. */
+@media (hover: hover) {
+  .agent-controls .menu:not([data-open="true"]) { opacity: 0; }
+  .agent-card:is(:hover, :focus-within) .agent-controls .menu { opacity: 1; }
+  .agent-card:is(:hover, :focus-within) > .agent-main > .agent-state { visibility: hidden; }
+}
+@media (hover: none) { .agent-main > .agent-state { margin-right: calc(var(--beside, 0px) + 24px); } }
+/* As wide as the card, so the column does not cut the menu off. */
+.agent-controls .menu { position: static; }
+.agent-controls .menu-items { right: 0; }
+.agent-controls .switch button { width: 25px; height: 18px; }
+
+.step { display: flex; align-items: flex-start; gap: 7px; min-width: 0; font-size: 11px; line-height: 1.35; }
+.step-text { flex: 1; min-width: 0; }
+.step-title { display: -webkit-box; overflow: hidden; color: color-mix(in srgb, var(--term-foreground) 66%, transparent); overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.step[data-current="true"] .step-title { color: inherit; font-size: 12.5px; font-weight: 500; -webkit-line-clamp: 4; }
+.step-mark { --mark: var(--step); flex: none; box-sizing: border-box; width: 8px; height: 8px; margin-top: 3.5px; border: 1.5px solid var(--mark); border-radius: 50%; }
+.step[data-current="true"] .step-mark { width: 9px; height: 9px; margin-top: 4px; }
+.step[data-kind="code"] .step-mark { --mark: var(--added); }
+.step[data-kind="prompt"] .step-mark { --mark: var(--said); }
+.step[data-kind="landmark"] .step-mark { --mark: var(--faint); }
+.step[data-kind="idle"] .step-mark { --mark: var(--added); background: var(--mark); }
+.step[data-kind="working"] .step-mark { --mark: var(--working); background: var(--mark); animation: halo 1.6s ease-in-out infinite; }
+.step[data-kind="asking"] .step-mark { --mark: var(--said); background: var(--mark); box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--mark) 30%, transparent); }
+.step[data-checks="pending"] .step-mark { --mark: var(--working); }
+.step[data-checks="failure"] .step-mark { --mark: var(--removed); }
+.step[data-checks="failure"] .step-title { color: var(--removed); }
+.step:is([data-kind="code"], [data-kind="prompt"], [data-checks]) .step-mark { background: color-mix(in srgb, var(--mark) 24%, transparent); }
+@keyframes halo { 50% { box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--mark) 32%, transparent); } }
+.step-meta { display: flex; align-items: center; gap: 5px; margin-top: 2px; overflow: hidden; color: var(--faint); font-size: 9.5px; white-space: nowrap; }
+.step-meta b { color: var(--working); font-weight: 600; }
+.step[data-kind="asking"] .step-meta b { color: var(--said); }
+.step[data-checks="failure"] .step-meta b { color: var(--removed); }
+.step-meta .lines { font-size: 9.5px; }
+.step-meter { display: flex; flex: none; gap: 1px; width: 28px; height: 4px; overflow: hidden; border-radius: 2px; background: color-mix(in srgb, var(--term-foreground) 8%, transparent); }
+.step-meter > :first-child { background: var(--added); }
+.step-meter > :last-child { background: var(--removed); }
+.step-age { flex: none; color: var(--faint); font-size: 9.5px; font-variant-numeric: tabular-nums; }
+.steps { display: flex; flex-direction: column; gap: 1px; padding: 0 5px 7px; }
+.steps button { box-sizing: border-box; width: 100%; padding: 2px 5px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; }
+.steps button:hover { background: color-mix(in srgb, var(--term-foreground) 8%, transparent); }
+.steps-more { padding: 0; border: 0; background: none; color: var(--faint) !important; font: 10.5px/1.6 system-ui, sans-serif !important; text-align: left; }
+.steps .steps-more { padding-left: 20px; }
+.step-popout { position: fixed; z-index: 30; box-sizing: border-box; width: 268px; max-height: 50vh; padding: 10px 12px; overflow: hidden; border-radius: 8px; background: var(--raised); box-shadow: 0 0 0 1px var(--line), 0 8px 24px rgb(0 0 0 / 0.3); color: var(--term-foreground); font: var(--ui); pointer-events: none; }
+.step-popout p { margin: 6px 0 0 16px; color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; white-space: pre-line; }
+
+.agent-new > .menu > button { display: flex; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box; width: 100%; height: 44px; padding: 0 8px; border: 1.5px dashed color-mix(in srgb, var(--term-foreground) 30%, transparent); border-radius: 7px; background: none; color: var(--muted); font-size: 12px; }
+.agent-new > .menu > button:hover { background: var(--hover); }
+.agent-new span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 [data-insert] { box-shadow: 2px 0 var(--accent) inset; }
 [data-insert="after"] { box-shadow: -2px 0 var(--accent) inset; }
-.agent-tile[data-insert="before"] { box-shadow: 0 -3px var(--accent); }
-.agent-tile[data-insert="after"] { box-shadow: 0 3px var(--accent); }
-/* Not the whole tile: that would draw its menu under the next tile. */
-.agent-tile[data-finished] > button, .agent-tile[data-finished]:not(:has(> button)) { opacity: 0.65; }
-.agent-tile small { display: -webkit-box; overflow: hidden; color: var(--muted); -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
-.agent-name { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+.agent-card[data-insert="before"] { box-shadow: 0 -3px var(--accent); }
+.agent-card[data-insert="after"] { box-shadow: 0 3px var(--accent); }
 .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--working); }
 .dot[data-kind="asking"] { background: var(--asking-dot); }
 .dot[data-kind="working"] { animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.3; } }
-@media (prefers-reduced-motion: reduce) { .dot, .agent-tile::after, .wt-pr { animation: none !important; } }
-
-.context { flex-basis: 280px; padding: 14px 16px; overflow-wrap: anywhere; }
-.context h2 { margin: 0 0 6px; font-size: 14px; }
-.context h3 { margin: 16px 0 4px; color: var(--muted); font-size: 11px; font-weight: 500; }
-.context p { margin: 0; }
-.context :is(ul, ol) { margin: 0; padding: 0; list-style: none; }
-.context li { margin-bottom: 10px; }
-.context time { display: block; color: var(--muted); font-size: 11px; }
-.context strong { font-weight: 500; }
+@media (prefers-reduced-motion: reduce) { .dot, .step-mark, .wt-pr { animation: none !important; } }
 
 /* ── Chat ────────────────────────────────────────────────────────── */
 

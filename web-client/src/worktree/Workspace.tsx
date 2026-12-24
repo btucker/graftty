@@ -1,21 +1,21 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Dialog } from '../components/Dialog';
-import { Menu } from '../components/Menu';
 import { HostError, newID, paneCommand, worktreeCommand } from '../host';
 import { SplitLayout } from '../panes/SplitLayout';
-import { Icon, ProviderIcon, type IconName } from '../theme/Icon';
+import { Icon, type IconName } from '../theme/Icon';
 import { paneLeaves, type WorktreePanes } from '../paneTypes';
 import { PreviewPanel } from '../preview/PreviewPanel';
 import { CloudWorkspace } from './CloudWorkspace';
-import { ContextPanel } from './ContextPanel';
+import { AgentsColumn } from './AgentsColumn';
 import { Drawer } from './Drawer';
-import { Gallery, galleryAgents, PROVIDERS } from './Gallery';
 import { hostLabel, isRemote } from './hosts';
 import { PaneTile } from './PaneViews';
+import { PullRequestBadge } from './PullRequestBadge';
 import { Stage } from './Stage';
 import { StartWorktree } from './StartWorktree';
 import { useArrangement } from './useArrangement';
-import { hideDrawer, openDrawer, select, showsGallery, stagePanes, toggleGallery } from './workspaceLayout';
+import { useColumn, useLastLeft } from './useColumn';
+import { hideDrawer, openDrawer, select, stagePanes } from './workspaceLayout';
 import { HeaderWash, useWash, Watermark } from './Wash';
 import { WorktreeIcon } from './WorktreeIcon';
 import { useWorktreeActions } from './useWorktreeActions';
@@ -41,9 +41,8 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
   const available = useHeight(main);
   const staged = running && layout.root !== null;
   const shells = paneLeaves(worktree.layout);
-  const agents = galleryAgents(worktree, arrangement);
-  const agentCount = agents.working.length + agents.finished.length;
-  const galleryShown = showsGallery(layout, agentCount);
+  const [column, setColumn] = useColumn();
+  const since = useLastLeft(worktree.path);
   const chats = view.chat ?? [];
 
   const attempt = async (work: () => Promise<void>) => {
@@ -78,11 +77,10 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
   const setChat = (session: string, on: boolean) =>
     setView({ chat: [...chats.filter((name) => name !== session), ...(on ? [session] : [])] });
 
-  const installed = worktree.installedAgents ?? [];
   const lanPorts = (worktree.ports ?? []).filter((port) => port.scope === 'lan');
   return (
     <div className="workspace" style={wash.style}>
-      <HeaderWash wash={wash} tabs={staged} />
+      <HeaderWash wash={wash} split={staged && stagePanes(layout).length > 1} />
       <header className="workspace-header">
         <span className="workspace-repo">{worktree.repoDisplayName}</span>
         <WorktreeIcon glyph={wash.glyph} />
@@ -90,11 +88,8 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
         <span className="workspace-branch">
           {[worktree.displayBranch === worktree.displayName ? null : worktree.displayBranch, hostLabel(worktree)].filter(Boolean).join(' · ')}
         </span>
-        {worktree.prBadge
-          ? <a className="wt-pr" data-state={worktree.prBadge.state} data-checks={worktree.prBadge.checks} href={worktree.prBadge.url} target="_blank" rel="noreferrer">
-              <Icon name="pull" size={13} />#{worktree.prBadge.number} {worktree.prBadge.state}
-            </a>
-          : null}
+        {/* The column shows it with the rest of the worktree's state. */}
+        {worktree.prBadge && !(column.shown && worktree.sidebar?.brief) ? <PullRequestBadge badge={worktree.prBadge} /> : null}
         {lanPorts.map((port) => isRemote(worktree) ? (
           <span key={port.port} className="wt-pr" title={`Open this port from ${hostLabel(worktree)}. This Mac does not serve it.`}>
             {port.processName} :{port.port}
@@ -105,18 +100,12 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
           </a>
         ))}
         <span className="spacer" />
-        {running && installed.length > 0
-          ? <Menu label="New agent" className="button" items={installed.map((provider) => (
-              { title: PROVIDERS[provider] ?? provider, icon: <ProviderIcon provider={provider} />, run: () => void newAgent(provider) }))}><Icon name="plus" size={14} />New agent</Menu>
-          : null}
         <div className="controls">
           {!running ? null : staged
             ? <Toggle label="Terminal" icon="terminal" on={layout.drawerVisible} onClick={toggleDrawer} />
             : <button type="button" className="icon-button" aria-label="New terminal" title="New terminal" onClick={() => void newTerminal()}><Icon name="terminal" /></button>}
-          {running && agentCount > 0
-            ? <Toggle label="Agents" icon="agents" on={galleryShown} onClick={() => change((draft) => toggleGallery(draft, agentCount))} /> : null}
           {isRemote(worktree) ? null : <Toggle label="Files" icon="document" on={view.files === true} onClick={() => setView({ files: !view.files })} />}
-          <Toggle label="Context" icon="sidebar" on={view.context === true} onClick={() => setView({ context: !view.context })} />
+          <Toggle label="Agents" icon="sidebar" on={column.shown} onClick={() => setColumn({ shown: !column.shown })} />
         </div>
         {actions.menu(worktree)}
       </header>
@@ -125,7 +114,7 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
       <div className="workspace-body">
         {!running ? <StartWorktree worktree={worktree} /> : staged ? (
           <div className="workspace-main" ref={main}>
-            <Stage worktree={worktree} arrangement={arrangement} chats={chats} onChat={setChat} onClose={closePane} />
+            <Stage worktree={worktree} arrangement={arrangement} chats={chats} onChat={setChat} />
             {layout.drawerVisible
               ? <Drawer arrangement={arrangement} available={available} onNew={() => void newTerminal()} onClose={closePane} />
               : null}
@@ -135,10 +124,13 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
             <PaneTile session={leaf.sessionName} focused={(arrangement.focused ?? shells[0]?.sessionName) === leaf.sessionName} onFocus={arrangement.focus} />
           )} />
         )}
-        <Watermark glyph={wash.glyph} />
-        {running && agentCount > 0 && galleryShown ? <Gallery worktree={worktree} arrangement={arrangement} /> : null}
         {view.files && !isRemote(worktree) ? <PreviewPanel worktreeID={worktree.path} /> : null}
-        {view.context ? <ContextPanel worktree={worktree} /> : null}
+        <Watermark glyph={wash.glyph} />
+        {column.shown ? (
+          <AgentsColumn worktree={worktree} arrangement={arrangement} chats={chats} onChat={setChat} onClose={closePane} since={since}
+                        onNewAgent={running && worktree.installedAgents?.length ? (provider) => void newAgent(provider) : undefined}
+                        width={column.width} onWidth={(width) => setColumn({ width })} />
+        ) : null}
       </div>
       {closing ? (
         <Dialog title="Close this pane?" action="Close pane" danger onClose={() => setClosing(null)} onSubmit={() => void closePane(closing, true)}>

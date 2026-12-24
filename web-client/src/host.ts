@@ -1,4 +1,13 @@
-import type { AttentionSource, Checkpoint } from './paneTypes';
+import type { AgentSession, AttentionSource, Checkpoint, PurposeChange, WorktreeHistory } from './paneTypes';
+
+/** What a host leaves out of its rows (`WorktreeDetail`). */
+export interface WorktreeDetail {
+  revision: string;
+  history?: WorktreeHistory;
+  briefHistory?: Checkpoint[];
+  briefPurposeChanges?: PurposeChange[];
+  agents?: Pick<AgentSession, 'id' | 'result' | 'milestones' | 'launchSource'>[];
+}
 
 /** Commands a browser may send; the host's allowlist is `isAvailableToBrowsers` (WEB-10.1). */
 export interface Occurrence { timestamp?: number; timestampExact?: number; text: string; source?: AttentionSource }
@@ -38,7 +47,7 @@ export interface WorktreeReply {
   svg?: string;
   hue?: number;
   imageData?: string;
-  detailResult?: { kind: 'detail' | 'unchanged' | 'empty'; detail?: { revision: string; briefHistory?: Checkpoint[] } };
+  detailResult?: { kind: 'detail' | 'unchanged' | 'empty'; detail?: WorktreeDetail };
 }
 
 export class HostError extends Error {

@@ -22,7 +22,7 @@ export function CloudWorkspace({ worktree, back }: { worktree: WorktreePanes; ba
   }, [isPage]);
   return (
     <div ref={page} className={isPage ? 'workspace compact-session' : 'workspace'} style={wash.style}>
-      <HeaderWash wash={wash} tabs={false} />
+      <HeaderWash wash={wash} />
       <header className="workspace-header">
         {back}
         <WorktreeIcon glyph={wash.glyph} />

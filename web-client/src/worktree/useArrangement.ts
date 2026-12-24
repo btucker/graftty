@@ -65,7 +65,7 @@ export function useArrangement(worktree: WorktreePanes, focusedSession: string |
     titleOf: (session) => {
       const agent = agents.get(session);
       const leaf = leaves.get(session);
-      return agent ? agentName(agent) : leaf ? displayTitle(leaf) : 'shell';
+      return agent ? agentName(agent, leaf?.title) : leaf ? displayTitle(leaf) : 'shell';
     },
     dragging: dragged !== null && holds(layout, dragged) ? dragged : null,
     endDrag: () => setDragged(null),

@@ -31,6 +31,14 @@ export interface WorktreeWireStats {
   behind: number;
   hasUncommittedChanges: boolean;
   baseRef: string | null;
+  insertions?: number;
+  deletions?: number;
+  /** Lines not committed yet. */
+  uncommittedInsertions?: number;
+  uncommittedDeletions?: number;
+  /** The whole branch, which stays after a push. */
+  branchInsertions?: number;
+  branchDeletions?: number;
 }
 
 /** A choice an agent offered with its question. */
@@ -57,7 +65,24 @@ export interface AgentStop {
   /** The shared files to read beside the question. */
   questionPreviewID?: string;
 }
-export interface Checkpoint { id: string; timestamp: number; title: string; completed: string; decisions: string[] }
+export interface Checkpoint {
+  id: string; timestamp: number; title: string; completed: string; decisions: string[];
+  agentID?: string;
+  /** Lines changed since the checkpoint before. */
+  insertions?: number;
+  deletions?: number;
+}
+export interface PurposeChange { title: string; timestamp: number }
+/** Something that happened to the worktree's pull request. */
+export interface ForgeEvent {
+  id: string; kind: 'opened' | 'pushed' | 'merged' | 'closed'; timestamp: number; number: number; title: string;
+  commit?: string; checks?: string;
+}
+export interface WorktreeHistory {
+  inputs?: { id: string; timestamp: number; text: string; source?: string; parts?: { source: string; text: string }[] }[];
+  responses?: { id: string; timestamp: number; text: string }[];
+  forgeEvents?: ForgeEvent[];
+}
 export interface WorktreeBrief {
   title: string;
   context?: string;
@@ -66,6 +91,7 @@ export interface WorktreeBrief {
   decisions: string[];
   updatedAt: number;
   history: Checkpoint[];
+  purposeChanges?: PurposeChange[];
 }
 export type WorktreeQueue = { archived: object } | { blocked: { _0: { id: string; reason?: string } } };
 export interface SidebarMetadata {
@@ -78,6 +104,7 @@ export interface SidebarMetadata {
   unreadAgentNotices?: AgentStop[];
   lastAgentStop?: AgentStop;
   brief?: WorktreeBrief;
+  history?: WorktreeHistory;
   agentProgressTimes?: Record<string, number>;
   emoji?: string;
   drawingRevision?: string;
@@ -106,6 +133,16 @@ export interface AgentSession {
   isPrimary?: boolean;
   /** The host started this agent, rather than finding one started by hand in a shell. */
   launched?: boolean;
+  requestedModel?: string;
+  /** The agent in this worktree that started this one. */
+  parentAgentID?: string;
+  startedBy?: string;
+  finishedAt?: number;
+  nowUpdatedAt?: number;
+  milestones?: Checkpoint[];
+  launchSource?: { launcherName: string; launcherWorktreeName: string; viaChain?: { name: string }[] };
+  /** Facts the agent changed or added. */
+  revisions?: { id: string; timestamp: number; kind: 'revise' | 'extend'; subject: string; now: string; was?: string }[];
 }
 /** The host a row belongs to. `relayDepth` is 0 on this Mac, and on a cloud agent's own row. */
 export interface WorktreeOrigin { deviceID: { value: string }; deviceLabel: string; relayDepth: number }
@@ -196,7 +233,9 @@ function parseStats(value: unknown): WorktreeWireStats | null {
   if (!value || typeof value !== 'object') return null;
   const o = value as Record<string, unknown>;
   if (typeof o.ahead !== 'number' || typeof o.behind !== 'number') return null;
-  return { ahead: o.ahead, behind: o.behind, hasUncommittedChanges: o.hasUncommittedChanges === true, baseRef: strOrNull(o.baseRef) };
+  const lines = ['insertions', 'deletions', 'uncommittedInsertions', 'uncommittedDeletions', 'branchInsertions', 'branchDeletions']
+    .flatMap((key) => (typeof o[key] === 'number' ? [[key, o[key]]] : []));
+  return { ahead: o.ahead, behind: o.behind, hasUncommittedChanges: o.hasUncommittedChanges === true, baseRef: strOrNull(o.baseRef), ...Object.fromEntries(lines) };
 }
 
 function parseOne(value: unknown): WorktreePanes | null {

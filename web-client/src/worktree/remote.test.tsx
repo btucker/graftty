@@ -4,7 +4,6 @@ import { groupByRepo } from '../hooks/useWorktreePanes';
 import { Sidebar } from '../layout/Sidebar';
 import type { CloudAgent, WorktreePanes } from '../paneTypes';
 import { agent, leaf, row } from '../testRows';
-import { ContextPanel } from './ContextPanel';
 import { Workspace } from './Workspace';
 
 vi.mock('../components/TerminalPane', () => ({ TerminalPane: (p: { sessionName: string }) => <div data-testid="terminal">{p.sessionName}</div> }));
@@ -74,12 +73,12 @@ it('offers Chat for an agent on another Mac', () => {
   expect(screen.getByTestId('chat').textContent).toBe('/r/studio-b');
 });
 
-// @spec WEB-12.6: When a person opens the context of a worktree whose history its host keeps back, the web client shall ask that host for the history and show it.
+// @spec WEB-12.6: While the agents column shows a worktree whose history its host keeps back, the web client shall ask that host for the history and show it.
 it('asks the other Mac for the history it left out', async () => {
   const brief = { title: 'Fix', completed: 'Done', next: '', decisions: [], updatedAt: 1, history: [] };
   reply = { type: 'worktree_detail', detailResult: { kind: 'detail', detail: { revision: 'r1',
     briefHistory: [{ id: '1', timestamp: 5, title: 'Found the cause', completed: '', decisions: [] }] } } };
-  render(<ContextPanel worktree={on('studio', 'Studio', 'b', { sidebar: { id: 'i', projectID: 'p', brief, detailRevision: 'r1' } })} />);
+  open(on('studio', 'Studio', 'b', { sidebar: { id: 'i', projectID: 'p', brief, detailRevision: 'r1' } }));
   await waitFor(() => expect(screen.getByText('Found the cause')).toBeTruthy());
   expect(sent).toEqual([{ type: 'worktree_detail', worktreeID: '/r/studio-b' }]);
 });
@@ -91,7 +90,7 @@ it('asks for the history again when the other Mac could not be reached', async (
       briefHistory: [{ id: '1', timestamp: 5, title: 'Found the cause', completed: '', decisions: [] }] } } };
     reply = { type: 'error', code: 'not-found', message: 'This worktree’s Mac is not connected.', forceAllowed: false };
     const brief = { title: 'Fix', completed: 'Done', next: '', decisions: [], updatedAt: 1, history: [] };
-    render(<ContextPanel worktree={on('studio', 'Studio', 'b', { sidebar: { id: 'i', projectID: 'p', brief, detailRevision: 'r1' } })} />);
+    open(on('studio', 'Studio', 'b', { sidebar: { id: 'i', projectID: 'p', brief, detailRevision: 'r1' } }));
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(sent).toHaveLength(1);
     reply = answer;
