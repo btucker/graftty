@@ -476,6 +476,15 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         if lastAgentStop.map({ $0.timestamp <= composed.timestamp }) ?? true { lastAgentStop = composed }
     }
 
+    /// Links a question to its document unless another stop has replaced it.
+    @discardableResult
+    public mutating func setQuestionPreview(_ id: UUID, for occurrence: SidebarAttentionOccurrence) -> Bool {
+        guard unseenAgentStop?.occurrence == occurrence else { return false }
+        unseenAgentStop?.questionPreviewID = id
+        if lastAgentStop?.occurrence == occurrence { lastAgentStop?.questionPreviewID = id }
+        return true
+    }
+
     public mutating func expectLaunchPrompt(_ prompt: String, runtime: TeamHookRuntime) {
         updateHistory { $0.expectLaunchPrompt(prompt, runtime: runtime.rawValue) }
     }

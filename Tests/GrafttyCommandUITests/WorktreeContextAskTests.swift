@@ -180,7 +180,7 @@ struct WorktreeContextAskTests {
         #expect(!model.acceptsAnswer)
     }
 
-    @Test("@spec CONTEXT-121: When a worktree opens with a pending agent question on Mac or mobile, the application shall show the decision or its linked mobile preview by default unless closed for that question in this window, allow reopening from the sidebar question or terminal banner, and leave new arrivals in the banner during the same visit.")
+    @Test("@spec CONTEXT-121: When a worktree opens with a pending agent question, the application shall show the question with its document, in the preview window on Mac without taking keyboard focus and in the decision view on mobile, unless closed for that question in this window, allow reopening from the sidebar question or terminal banner, and leave new arrivals in the banner during the same visit.")
     func decisionsOpenOnEntryOnly() throws {
         let pending = context(worktree(stop: stop(options)))
         let empty = context(worktree(stop: nil))
@@ -189,11 +189,16 @@ struct WorktreeContextAskTests {
         let presentation = WorktreeDecisionPresentation()
         presentation.update(pending)
         #expect(presentation.isPresented)
+        #expect(presentation.opening?.byUser == false)
         presentation.hide()
         presentation.update(pending)
         #expect(!presentation.isPresented)
         presentation.show()
         #expect(presentation.isPresented)
+        let first = presentation.opening
+        #expect(first?.byUser == true)
+        presentation.show()
+        #expect(presentation.opening != first, "Asking again brings an open question forward")
         presentation.update(empty)
         #expect(!presentation.isPresented)
         presentation.update(pending)
@@ -212,6 +217,11 @@ struct WorktreeContextAskTests {
         #expect(!switchedPane.isPresented)
         switchedPane.show()
         #expect(switchedPane.isPresented)
+        // A window outlives the visit that opened it. Closing it must not close another question.
+        presentation.update(context(worktree(stop: newer)))
+        presentation.show()
+        presentation.close(pending)
+        #expect(presentation.isPresented)
         presentation.update(provider)
         presentation.show()
         #expect(!presentation.isPresented)
@@ -339,8 +349,8 @@ struct WorktreeContextAskTests {
         let host = NSHostingView(rootView:
             WorkspaceInputRequest(context: pending, selectedSession: "pane-1", onSelect: { _ in })
                 .frame(width: 720, height: 780)
-                .worktreeDecision(nil) // An embedded iPad pane inherits its workspace presenter.
-                .worktreeDecision(pending)
+                .worktreeDecision(nil) { WorktreeDecisionView(context: $0, hide: $1) } // An embedded iPad pane inherits its workspace presenter.
+                .worktreeDecision(pending) { WorktreeDecisionView(context: $0, hide: $1) }
                 .environment(store)
                 .environment(\.worktreeContextActions, actions)
                 .environment(\.accessibilityEnabled, true))

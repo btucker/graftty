@@ -16,6 +16,8 @@ struct RemoteWorkspaceContentView: View {
     var attentionContext: SidebarWorktreeContext?
     /// A card's request answers and dismisses through these.
     var contextActions: WorktreeContextActions? = nil
+    /// Reads this worktree's previews from its host.
+    var previewRequest: ((RemoteOpenRequest) async throws -> RemoteOpenResponse)? = nil
     /// The header's sidebar button shows or hides the whole column (LAYOUT-2.266).
     var showsSidebar = true
     var requestedAgent: String? = nil
@@ -91,7 +93,9 @@ struct RemoteWorkspaceContentView: View {
                 .worktreeHeaderWatermarkOverflow()
             WorkspaceRightColumn(showsGallery: showsGallery) { commands.reportingErrors(gallery) }
         }
-        .worktreeDecision(attentionContext)
+        .worktreeQuestionPreview(attentionContext, previewPath: identity.previewKey(worktree.path), actions: contextActions,
+                                 request: previewRequest,
+                                 resolveInlineWorktree: { [weak terminalManager] in terminalManager?.worktreePath(for: $0) })
         .environment(\.worktreeContextActions, contextActions)
         .focusedSceneValue(\.terminalDrawerToggle, .init(isShown: layout.drawerVisible, toggle: toggleDrawer))
         .onAppear {
