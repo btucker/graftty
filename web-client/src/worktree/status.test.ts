@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { agent, leaf, row } from '../testRows';
 import type { AgentStop, AttentionRecap } from '../paneTypes';
-import { needsYou, noticesOf, queueActions, questionOf, routineStop, sectionsOf, statusOf, workspaceOf } from './status';
+import { markersOf, needsYou, noticesOf, queueActions, questionOf, routineStop, sectionsOf, statusOf, workspaceOf } from './status';
 
 const recap = (extra: Partial<AttentionRecap> = {}): AttentionRecap => ({ title: 't', completed: 'Built it', next: '', ...extra });
 const stop = (extra: Partial<AgentStop> = {}): AgentStop => ({ agentName: 'Claude', timestamp: 100, providerSessionKey: 'k', ...extra });
 const asking = (name: string, timestamp = 100) =>
-  row(name, { sidebar: { unseenAgentStop: stop({ timestamp, recap: recap({ need: 'Ship?' }) }) } });
+  row(name, { sidebar: { paneIDs: { [`s-${name}`]: 'slot' }, unseenAgentStop: stop({ timestamp, paneSlotID: 'slot', recap: recap({ need: 'Ship?' }) }) } });
 
 describe('questionOf', () => {
   it('routes an answer to the pane whose slot stopped, with the exact occurrence the host expects', () => {
@@ -28,7 +28,17 @@ describe('questionOf', () => {
     const wt = asking('a');
     expect(questionOf({ ...wt, layout: null })).toMatchObject({ canAnswer: false, session: null });
     const prompt = row('b', { layout: leaf('s1', { attentionText: 'Allow?', attentionSource: 'agentStop' }) });
-    expect(questionOf(prompt)).toMatchObject({ text: 'Allow?', session: 's1', canAnswer: false });
+    expect(questionOf(prompt)).toMatchObject({ text: 'Allow?', session: 's1', scope: 's1', canAnswer: false });
+  });
+  it('cannot answer an agent that stopped outside a Graftty pane, even when only one pane is open', () => {
+    const wt = row('a', { sidebar: { unseenAgentStop: stop({ recap: recap({ need: 'Ship?' }) }) } });
+    expect(questionOf(wt)).toMatchObject({ session: 's-a', scope: undefined, canAnswer: false });
+  });
+  it('shows a provider prompt that belongs to no pane', () => {
+    const wt = row('a', { attentionText: 'Claude needs permission', attentionSource: 'agentStop', attentionTimestamp: 7 });
+    expect(questionOf(wt)).toEqual({ text: 'Claude needs permission', options: [], files: [], session: null, scope: undefined, canAnswer: false, askedAt: 7,
+      occurrence: { timestamp: 7, timestampExact: 7, text: 'Claude needs permission', source: 'agentStop' } });
+    expect(needsYou([wt])).toEqual([wt]);
   });
 });
 
@@ -77,8 +87,15 @@ it('treats only a stop without a question or notice as routine', () => {
 });
 
 it('scopes pane notices to their pane and worktree notices to the worktree', () => {
-  const wt = row('a', { attentionText: 'Preview', attentionSource: 'userNotify', layout: leaf('s1', { attentionText: 'Done', attentionSource: 'commandFinished' }) });
+  const wt = row('a', { attentionText: 'Preview', attentionSource: 'userNotify', layout: leaf('s1', { attentionText: 'Done', attentionSource: 'userNotify' }) });
   expect(noticesOf(wt).map((notice) => [notice.text, notice.scope])).toEqual([['Preview', undefined], ['Done', 's1']]);
+});
+
+it('does not ask for the person when a shell command finishes, but still has its marker to clear', () => {
+  const wt = row('a', { layout: leaf('s1', { attentionText: '✓', attentionSource: 'commandFinished' }) });
+  expect(noticesOf(wt)).toEqual([]);
+  expect(needsYou([wt])).toEqual([]);
+  expect(markersOf(wt).map((marker) => [marker.text, marker.scope])).toEqual([['✓', 's1']]);
 });
 
 it('separates live agents, finished agents and shells', () => {

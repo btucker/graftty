@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ChatPanel } from '../chat/ChatPanel';
 import { Dialog } from '../components/Dialog';
 import { Menu } from '../components/Menu';
@@ -10,7 +10,7 @@ import { PreviewPanel } from '../preview/PreviewPanel';
 import { ContextPanel } from './ContextPanel';
 import { StartWorktree } from './StartWorktree';
 import { WorktreeIcon } from './WorktreeIcon';
-import { WorktreeMenu } from './WorktreeMenu';
+import { useWorktreeActions } from './useWorktreeActions';
 import { agentName, questionOf, workspaceOf } from './status';
 import { useWorkspaceState } from './useWorkspaceState';
 
@@ -26,6 +26,7 @@ export function Workspace({ worktree, focusedSession, onFocus }: WorkspaceProps)
   const [view, setView] = useWorkspaceState(worktree.path);
   const [problem, setProblem] = useState<string | null>(null);
   const [closing, setClosing] = useState<string | null>(null);
+  const actions = useWorktreeActions();
   const { staged, finished, shells } = workspaceOf(worktree);
   const running = worktree.state === 'running' && worktree.layout !== null;
 
@@ -35,7 +36,15 @@ export function Workspace({ worktree, focusedSession, onFocus }: WorkspaceProps)
   const shell = shells.find((leaf) => leaf.sessionName === focusedSession)
     ?? shells.find((leaf) => leaf.sessionName === view.shell) ?? shells[0];
   const shellFocused = shell !== undefined && shell.sessionName === focusedSession;
-  const drawerOpen = stage !== undefined && shell !== undefined && (view.drawer === true || shellFocused);
+  const hasStage = stage !== undefined;
+  const stageFocused = hasStage && stage.sessionName === focusedSession;
+  const drawerOpen = hasStage && shell !== undefined && (view.drawer === true || shellFocused);
+  // The sidebar only moves the focus. Remember its choice, so the stage and drawer keep it once the focus moves on.
+  useEffect(() => {
+    if (!focusedSession) return;
+    if (stageFocused) setView({ session: focusedSession });
+    else if (shellFocused) setView({ shell: focusedSession, ...(hasStage ? { drawer: true } : {}) });
+  }, [focusedSession, stageFocused, shellFocused, hasStage, setView]);
 
   const attempt = async (work: () => Promise<void>) => {
     setProblem(null);
@@ -98,8 +107,9 @@ export function Workspace({ worktree, focusedSession, onFocus }: WorkspaceProps)
                 onClick={() => setView({ files: !view.files })}>Files</button>
         <button type="button" className="button" aria-pressed={view.context === true}
                 onClick={() => setView({ context: !view.context })}>Context</button>
-        <WorktreeMenu worktree={worktree} />
+        {actions.menu(worktree)}
       </header>
+      {actions.dialog}
       {problem ? <div className="form-problem" role="alert">{problem}</div> : null}
       <div className="workspace-body">
         {!running ? <StartWorktree worktree={worktree} /> : stage ? (
@@ -114,7 +124,7 @@ export function Workspace({ worktree, focusedSession, onFocus }: WorkspaceProps)
           </div>
         ) : (
           <SplitLayout node={worktree.layout!} renderLeaf={(leaf) => (
-            <PaneTile session={leaf.sessionName} focused={(focusedSession ?? shells[0]?.sessionName) === leaf.sessionName} onFocus={onFocus} />
+            <PaneTile session={leaf.sessionName} focused={shell?.sessionName === leaf.sessionName} onFocus={onFocus} />
           )} />
         )}
         {running && (staged.length > 1 || finished.length > 0)
@@ -166,7 +176,8 @@ function Stage({ worktree, agent, focused, chat, onFocus, onChat, onClose }: {
       </div>
       <div className="pane-content">
         {showsChat
-          ? <ChatPanel key={agent.id} worktreePath={worktree.path} agentID={agent.id} name={agentName(agent)} />
+          ? <ChatPanel key={agent.id} worktreePath={worktree.path} agentID={agent.id} conversationID={agent.chatConversationID}
+                       name={agentName(agent)} />
           : <PaneTile session={session} focused={focused} onFocus={onFocus} />}
       </div>
     </section>

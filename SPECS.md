@@ -2568,6 +2568,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-10.11** When a person closes a pane in the web client while something runs in it, the application shall ask before stopping it.
 
+**WEB-10.12** When a chat message holds text that the person did not write, the web client shall leave out Graftty's own instructions and Why requests, and shall fold another agent's note under that agent's name.
+
+**WEB-10.13** While the software keyboard covers part of a phone's screen, the web client shall keep an agent's page, with its terminal or its Chat composer, inside the part that remains visible.
+
 ### WEB-11.x
 
 **WEB-11.1** When a browser lists a worktree's files, the application shall return only the unexpired files offered in that worktree that name no recipient, and shall omit links and files addressed to a paired device.

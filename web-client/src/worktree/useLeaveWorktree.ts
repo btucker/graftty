@@ -1,24 +1,25 @@
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 import { worktreeCommand, type Occurrence } from '../host';
 import type { WorktreePanes } from '../paneTypes';
-import { noticesOf, routineStop, stopOccurrence } from './status';
+import { markersOf, routineStop, stopOccurrence } from './status';
 
-/** Leaving a worktree marks a finished turn that asked nothing as seen (STATE-2.13). */
+/** The worktree on screen, or the last one that was, as the person last saw it. */
+let seen: WorktreePanes | null = null;
+
+/** Leaving a worktree for another one marks a finished turn that asked nothing as seen (STATE-2.13). */
 export function useLeaveWorktree(worktree: WorktreePanes | null) {
-  const latest = useRef(worktree);
-  const path = worktree?.path;
-  useEffect(() => () => {
-    // Cleanups run before the effect below stores the next worktree.
-    const stop = latest.current && routineStop(latest.current);
-    if (path && stop) acknowledge(path, stopOccurrence(stop));
-  }, [path]);
-  useEffect(() => { latest.current = worktree; });
+  useEffect(() => {
+    if (!worktree) return;
+    const stop = seen && seen.path !== worktree.path ? routineStop(seen) : null;
+    if (seen && stop) acknowledge(seen.path, stopOccurrence(stop));
+    seen = worktree;
+  }, [worktree]);
 }
 
 /** Opening a worktree clears its plain notices. Agent questions and reports stay until answered or dismissed. */
 export function acknowledgeOnOpen(worktree: WorktreePanes) {
-  for (const notice of noticesOf(worktree)) {
-    if (notice.occurrence.source !== 'agentStop') acknowledge(worktree.path, notice.occurrence, notice.scope);
+  for (const marker of markersOf(worktree)) {
+    if (marker.occurrence.source !== 'agentStop') acknowledge(worktree.path, marker.occurrence, marker.scope);
   }
 }
 
