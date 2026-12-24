@@ -1,29 +1,36 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { parseLayout, type WorkspaceLayout } from './workspaceLayout';
 
 /** How this browser last arranged a worktree. The Mac keeps its own arrangement. */
 export interface WorkspaceState {
-  session?: string;
-  shell?: string;
+  layout?: WorkspaceLayout;
   /** Sessions shown as Chat; agents otherwise open in their terminal, as on the Mac. */
   chat?: string[];
-  drawer?: boolean;
   context?: boolean;
 }
 
 const KEY = 'graftty.workspace.';
 
 function read(path: string): WorkspaceState {
-  try { return (JSON.parse(localStorage.getItem(KEY + path) ?? '{}') ?? {}) as WorkspaceState; } catch { return {}; }
+  try {
+    const saved = (JSON.parse(localStorage.getItem(KEY + path) ?? '{}') ?? {}) as WorkspaceState;
+    return { ...saved, layout: parseLayout(saved.layout) };
+  } catch { return {}; }
 }
 
 export function useWorkspaceState(path: string): [WorkspaceState, (change: Partial<WorkspaceState>) => void] {
   // Keyed by path so switching worktrees reads the new one in the same render.
   const [states, setStates] = useState<Record<string, WorkspaceState>>({});
-  const state = states[path] ?? read(path);
+  // Read once, so another window's arrangement does not replace the one on screen.
+  const stored = useMemo(() => read(path), [path]);
+  // Two updates in one event build on each other.
+  const latest = useRef(states);
+  const state = states[path] ?? stored;
   const update = useCallback((change: Partial<WorkspaceState>) => {
-    const next = { ...read(path), ...change };
+    const next = { ...(latest.current[path] ?? stored), ...change };
+    latest.current = { ...latest.current, [path]: next };
     try { localStorage.setItem(KEY + path, JSON.stringify(next)); } catch { /* Private browsing: keep it for this visit. */ }
-    setStates((all) => ({ ...all, [path]: { ...all[path], ...next } }));
-  }, [path]);
+    setStates(latest.current);
+  }, [path, stored]);
   return [state, update];
 }

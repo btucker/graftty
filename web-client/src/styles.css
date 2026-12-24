@@ -351,6 +351,8 @@ button:disabled { opacity: 0.45; cursor: default !important; }
 }
 .dialog h2 { margin: 0 0 12px; font-size: 15px; }
 .dialog .button-row { margin-top: 16px; }
+.dialog .field { display: block; margin-bottom: 10px; color: var(--muted); }
+.dialog .field select { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--term-foreground); font: inherit; }
 .dialog pre { max-height: 160px; overflow: auto; font: 11px Menlo, monospace; }
 
 /* ── Desktop shell ───────────────────────────────────────────────── */
@@ -451,10 +453,30 @@ button:disabled { opacity: 0.45; cursor: default !important; }
 .workspace-header a.wt-pr:hover { text-decoration: underline; }
 .workspace-body { display: flex; flex: 1; min-height: 0; }
 .workspace-main { display: flex; flex: 1; flex-direction: column; min-width: 0; }
-.stage, .drawer { display: flex; flex: 2; flex-direction: column; min-height: 0; }
-.drawer { flex: 1; border-top: 1px solid var(--line); }
+.stage { position: relative; flex: 1; min-height: 0; }
+.stage-pane { position: absolute; display: flex; flex-direction: column; box-sizing: border-box; }
+.stage-pane:not([data-focused="true"]) > .pane-bar :is(strong, [aria-selected="true"]) { color: var(--muted); }
+.drawer { position: relative; display: flex; flex: 0 0 auto; flex-direction: column; box-sizing: border-box; border-top: 1px solid var(--line); }
+.resize-handle { position: absolute; z-index: 10; touch-action: none; }
+.resize-handle::before { position: absolute; background: var(--line); content: ""; }
+.resize-handle[data-direction="horizontal"] { width: 9px; margin-left: -4px; cursor: col-resize; }
+.resize-handle[data-direction="horizontal"]::before { inset: 0 4px; }
+.resize-handle[data-direction="vertical"] { height: 9px; margin-top: -4px; cursor: row-resize; }
+.resize-handle[data-direction="vertical"]::before { inset: 4px 0; }
+.drawer .menu-items { top: auto; bottom: 100%; }
+.drawer > .resize-handle { top: 0; right: 0; left: 0; }
+.resize-handle:is(:hover, :focus-visible, [data-dragging="true"])::before { background: var(--accent); }
+.resize-handle:focus-visible { outline: none; }
+.stage-drop { position: absolute; inset: 0; z-index: 5; }
+.stage-drop > div { position: absolute; inset: 3px; display: grid; place-items: center; border: 2px solid var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--accent) 18%, transparent); pointer-events: none; }
+.stage-drop > [data-place="left"] { right: 50%; }
+.stage-drop > [data-place="right"] { left: 50%; }
+.stage-drop > [data-place="top"] { bottom: 50%; }
+.stage-drop > [data-place="bottom"] { top: 50%; }
+.stage-drop span { padding: 4px 10px; border-radius: 999px; background: var(--raised); }
+.pane-chat { height: 100%; }
 .pane-bar { min-height: 28px; padding: 3px 12px; }
-.pane-content { position: relative; flex: 1; min-height: 0; }
+.pane-content { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .tabs { display: flex; gap: 2px; min-width: 0; overflow-x: auto; }
 .tabs button, .switch button { padding: 3px 9px; border: 0; border-radius: 5px; background: none; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .tabs [aria-selected="true"], .switch [aria-pressed="true"] { background: var(--selected); color: inherit; }
@@ -462,9 +484,17 @@ button:disabled { opacity: 0.45; cursor: default !important; }
 
 .gallery, .context { flex: 0 0 210px; box-sizing: border-box; padding: 8px; overflow-y: auto; border-left: 1px solid var(--line); background: var(--surface); }
 .gallery summary { padding: 8px 4px; color: var(--muted); font-size: 11px; cursor: pointer; }
-.agent-tile { display: block; box-sizing: border-box; width: 100%; margin-bottom: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--hover); text-align: left; }
-.agent-tile[aria-pressed="true"] { border-color: var(--accent); }
-.agent-tile[data-finished] { opacity: 0.65; }
+.agent-tile { position: relative; box-sizing: border-box; margin-bottom: 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--hover); }
+.agent-tile > button, div.agent-tile:not(:has(> button)) { display: block; box-sizing: border-box; width: 100%; padding: 8px 10px; border: 0; border-radius: 7px; background: none; text-align: left; }
+.agent-tile .agent-name { padding-right: 22px; }
+.agent-tile .menu { position: absolute; top: 4px; right: 4px; }
+.agent-tile[data-staged="true"] { border-color: var(--accent); }
+[data-insert] { box-shadow: 2px 0 var(--accent) inset; }
+[data-insert="after"] { box-shadow: -2px 0 var(--accent) inset; }
+.agent-tile[data-insert="before"] { box-shadow: 0 -3px var(--accent); }
+.agent-tile[data-insert="after"] { box-shadow: 0 3px var(--accent); }
+/* Not the whole tile: that would draw its menu under the next tile. */
+.agent-tile[data-finished] > button, .agent-tile[data-finished]:not(:has(> button)) { opacity: 0.65; }
 .agent-tile small { display: -webkit-box; overflow: hidden; color: var(--muted); -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .agent-name { display: flex; align-items: center; gap: 6px; font-weight: 600; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }

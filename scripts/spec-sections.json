@@ -140,6 +140,7 @@
     "WEB.6": "Security and non-goals",
     "WEB.7": "Adding worktrees from the web client",
     "WEB.8": "Web TLS (HTTPS)",
+    "WEB.13": "Arranging agents in the web client",
     "OWN.1": "Follower Convergence",
     "OWN.2": "Mac Take-Control Affordance and Reclaim",
     "UPDATE.1": "Install flow",
