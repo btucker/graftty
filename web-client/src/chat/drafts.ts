@@ -34,3 +34,9 @@ export function followTerminal(now: Draft, terminal: string): Partial<Draft> {
   // Nothing is left there that a send could replace.
   return terminal === '' ? { terminalBase: '' } : {};
 }
+
+/** Moves the terminal's unsent text into the composer, ahead of anything the person typed here. */
+export function takeTerminal(now: Draft, terminal: string): Partial<Draft> {
+  const typed = [now.terminalBase ?? '', terminal].includes(now.text) ? '' : now.text;
+  return { text: [terminal, typed].filter(Boolean).join('\n\n'), terminalBase: terminal, problem: null };
+}

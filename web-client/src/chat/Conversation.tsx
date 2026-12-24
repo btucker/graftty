@@ -27,7 +27,7 @@ export function Conversation({ chat, name, worktreePath, canPreview, jump }: {
   };
   useLayoutEffect(() => { if (following.current) toEnd(); }, [chat.items]);
   useLayoutEffect(toEnd, [jump]);
-  // A request card or a longer draft takes space from below, and a loaded picture adds some above.
+  // A request card or a longer draft takes space from below, and the line that names the running step adds some above.
   useEffect(() => {
     const element = scroller.current;
     if (!element || !content.current) return;
@@ -82,7 +82,13 @@ function UserMessage({ message }: { message: string }) {
   const words = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = words.current;
-    if (element && !expanded) setIsLong(element.scrollHeight > element.clientHeight + 1 || text.split('\n').length > SHOWN_LINES);
+    if (!element || expanded) return;
+    const measure = () => setIsLong(element.scrollHeight > element.clientHeight + 1 || text.split('\n').length > SHOWN_LINES);
+    measure();
+    // A narrower pane wraps the same words over more lines.
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
   }, [text, expanded]);
   return (
     <>

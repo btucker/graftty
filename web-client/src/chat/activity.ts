@@ -37,7 +37,7 @@ export function rowsOf(items: ChatItem[], worktreePath?: string, previous: Row[]
     if (group.length > 0 && group.at(-1)!.turnID !== item.turnID) flush();
     const next = items[index + 1];
     // A brief remark joins the work around it once more work shows that it was narration.
-    const narration = item.kind === 'agent' && item.isComplete && group.length > 0 && !item.text.includes('\n')
+    const narration = item.kind === 'agent' && !item.cloudPreviews && item.isComplete && group.length > 0 && !item.text.includes('\n')
       && new TextEncoder().encode(item.text).length <= MAX_NARRATION_BYTES
       && next !== undefined && next.turnID === item.turnID && isWork(next);
     if (isWork(item) || narration) { group.push(item); return; }
