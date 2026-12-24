@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { paneLeaves, displayTitle, type WorktreePanes } from '../paneTypes';
 import type { RepoGroup } from '../hooks/useWorktreePanes';
 import { NeedsYouCard } from '../worktree/NeedsYouCard';
 import { WorktreeIcon } from '../worktree/WorktreeIcon';
-import { WorktreeMenu } from '../worktree/WorktreeMenu';
-import { blockerOf, needsYou, sectionsOf, statusOf, type WorktreeSections, type WorktreeStatus } from '../worktree/status';
+import { useWorktreeActions } from '../worktree/useWorktreeActions';
+import { blockerOf, needsYou, questionOf, sectionsOf, statusOf, type WorktreeSections, type WorktreeStatus } from '../worktree/status';
 
 export interface SidebarProps {
   groups: RepoGroup[];
@@ -35,6 +35,8 @@ const SECTIONS: { key: keyof WorktreeSections; title: string; collapsed?: boolea
 export function Sidebar(props: SidebarProps) {
   const { groups, onSelectWorktree, onSelectPane } = props;
   const [query, setQuery] = useState('');
+  // Held here because a poll can move a row to another section while its dialog is open.
+  const actions = useWorktreeActions();
   const visible = groups
     .map((group) => ({ ...group, worktrees: group.worktrees.filter((wt) => matches(wt, query)) }))
     .filter((group) => group.worktrees.length > 0);
@@ -47,7 +49,7 @@ export function Sidebar(props: SidebarProps) {
         <section className="sidebar-waiting">
           <h2>Needs you</h2>
           {waiting.map((wt) => (
-            <NeedsYouCard key={wt.path} worktree={wt}
+            <NeedsYouCard key={`${wt.path}:${questionOf(wt)?.occurrence.timestampExact}`} worktree={wt}
                           onOpen={(session) => (session ? onSelectPane(wt.path, session) : onSelectWorktree(wt.path))} />
           ))}
         </section>
@@ -60,7 +62,7 @@ export function Sidebar(props: SidebarProps) {
           <section key={group.repoDisplayName} className="sidebar-repo">
             <h2>{group.repoDisplayName}</h2>
             {SECTIONS.map(({ key, title, collapsed }) => {
-              const rows = sections[key].map((wt) => <Row key={wt.path} worktree={wt} {...props} />);
+              const rows = sections[key].map((wt) => <Row key={wt.path} worktree={wt} menu={actions.menu(wt)} {...props} />);
               if (rows.length === 0) return null;
               if (!collapsed) return <div key={key} className="sidebar-section"><h3>{title}</h3>{rows}</div>;
               const holdsSelection = sections[key].some((wt) => wt.path === props.selectedPath);
@@ -74,6 +76,7 @@ export function Sidebar(props: SidebarProps) {
           </section>
         );
       })}
+      {actions.dialog}
     </nav>
   );
 }
@@ -88,7 +91,9 @@ function statusText(status: WorktreeStatus, wt: WorktreePanes): string | null {
   return status.kind === 'working' ? `Working · ${status.text}` : status.text;
 }
 
-function Row({ worktree: wt, selectedPath, focusedSessionName, onSelectWorktree, onSelectPane }: SidebarProps & { worktree: WorktreePanes }) {
+function Row({ worktree: wt, menu, selectedPath, focusedSessionName, onSelectWorktree, onSelectPane }: SidebarProps & {
+  worktree: WorktreePanes; menu: ReactNode;
+}) {
   const active = wt.path === selectedPath;
   const div = divergence(wt);
   const status = statusOf(wt);
@@ -107,7 +112,7 @@ function Row({ worktree: wt, selectedPath, focusedSessionName, onSelectWorktree,
           {div ? <span className="wt-divergence">{div}</span> : null}
           {wt.prBadge ? <span className="wt-pr" data-checks={wt.prBadge.checks}>#{wt.prBadge.number}</span> : null}
         </button>
-        <WorktreeMenu worktree={wt} />
+        {menu}
       </div>
       {active && wt.state === 'running'
         ? paneLeaves(wt.layout).map((leaf) => (

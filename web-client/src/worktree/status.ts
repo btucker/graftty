@@ -10,8 +10,10 @@ export interface WorktreeQuestion {
   options: AttentionOption[];
   /** The pane that asked, when it is still open. */
   session: string | null;
+  /** The pane that holds the marker to dismiss, or undefined when the worktree does. */
+  scope: string | undefined;
   occurrence: Occurrence;
-  /** A live provider prompt has no reported choices and is answered in its terminal or Chat. */
+  /** False for a live provider prompt, and for an agent outside Graftty's panes: the host only types into the pane that asked. */
   canAnswer: boolean;
   askedAt: number;
 }
@@ -59,33 +61,48 @@ function paneOccurrence(leaf: PaneLeaf, wt: WorktreePanes): Occurrence {
   };
 }
 
+/** A marker the worktree itself holds, rather than one of its panes. */
+function ownOccurrence(wt: WorktreePanes, text: string): Occurrence {
+  const timestamp = wt.sidebar?.attentionTimestamps?.worktree ?? wt.attentionTimestamp;
+  return {
+    ...(timestamp === undefined ? {} : { timestamp, timestampExact: timestamp }),
+    text,
+    ...(wt.attentionSource ? { source: wt.attentionSource } : {}),
+  };
+}
+
 export function questionOf(wt: WorktreePanes): WorktreeQuestion | null {
   const stop = unseenStop(wt);
   const need = stop?.recap?.need?.trim();
   if (stop && need) {
     const session = stopSession(stop, wt);
-    return { text: need, background: stop.recap?.catchUp, options: stop.recap?.options ?? [], session,
-      occurrence: stopOccurrence(stop), canAnswer: session !== null, askedAt: stop.timestamp };
+    return { text: need, background: stop.recap?.catchUp, options: stop.recap?.options ?? [], session, scope: undefined,
+      occurrence: stopOccurrence(stop), canAnswer: session !== null && stop.paneSlotID !== undefined, askedAt: stop.timestamp };
   }
   const prompt = paneLeaves(wt.layout).find((leaf) => leaf.attentionText && leaf.attentionSource === 'agentStop' && !leaf.isBusy);
-  if (!prompt) return null;
-  const occurrence = paneOccurrence(prompt, wt);
-  return { text: prompt.attentionText!, options: [], session: prompt.sessionName, occurrence,
+  // A prompt whose pane the host could not tell is kept on the worktree.
+  const own = wt.attentionSource === 'agentStop' ? wt.attentionText : null;
+  if (!prompt && !own) return null;
+  const occurrence = prompt ? paneOccurrence(prompt, wt) : ownOccurrence(wt, own!);
+  return { text: occurrence.text, options: [], session: prompt?.sessionName ?? null, scope: prompt?.sessionName, occurrence,
     canAnswer: false, askedAt: occurrence.timestampExact ?? -Infinity };
 }
 
-export function noticesOf(wt: WorktreePanes): WorktreeNotice[] {
+/** What the worktree tells the person. A finished shell command is only a passing mark, as on the Mac (LAYOUT-2.58). */
+export const noticesOf = (wt: WorktreePanes) => markersOf(wt).filter((marker) => marker.occurrence.source !== 'commandFinished');
+
+/** Every plain marker the worktree and its panes hold. */
+export function markersOf(wt: WorktreePanes): WorktreeNotice[] {
   const stops = wt.sidebar?.unreadAgentNotices ?? [];
   const reported = stops.map((stop): WorktreeNotice => ({
     text: stop.recap?.notice ?? `${stop.agentName} stopped`, session: stopSession(stop, wt), scope: undefined,
     occurrence: stopOccurrence(stop), askedAt: stop.timestamp,
   }));
-  const timestamp = wt.sidebar?.attentionTimestamps?.worktree ?? wt.attentionTimestamp;
-  const own: WorktreeNotice[] = wt.attentionText && wt.attentionSource !== 'agentStop' ? [{
-    text: wt.attentionText, session: null, scope: undefined, askedAt: timestamp ?? -Infinity,
-    occurrence: { ...(timestamp === undefined ? {} : { timestamp, timestampExact: timestamp }), text: wt.attentionText,
-      ...(wt.attentionSource ? { source: wt.attentionSource } : {}) },
-  }] : [];
+  const text = wt.attentionSource === 'agentStop' ? null : wt.attentionText;
+  const occurrence = text ? ownOccurrence(wt, text) : null;
+  const own: WorktreeNotice[] = occurrence
+    ? [{ text: occurrence.text, session: null, scope: undefined, occurrence, askedAt: occurrence.timestampExact ?? -Infinity }]
+    : [];
   const panes = paneLeaves(wt.layout)
     .filter((leaf) => leaf.attentionText && leaf.attentionSource !== 'agentStop' && !leaf.isBusy)
     .map((leaf): WorktreeNotice => {

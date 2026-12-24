@@ -1,14 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import commands from '../../../Tests/GrafttyProtocolTests/Fixtures/web-host-commands.json';
-import { Sidebar } from '../layout/Sidebar';
+import { Sidebar, type SidebarProps } from '../layout/Sidebar';
 import { agent, leaf, row } from '../testRows';
 import type { WorktreePanes } from '../paneTypes';
 import { drawingURL } from './WorktreeIcon';
 import { Workspace } from './Workspace';
 
 vi.mock('../components/TerminalPane', () => ({
-  TerminalPane: (p: { sessionName: string }) => <div data-testid="terminal">{`terminal ${p.sessionName}`}</div>,
+  TerminalPane: (p: { sessionName: string; autoFocus?: boolean }) =>
+    <div data-testid="terminal" data-autofocus={p.autoFocus}>{`terminal ${p.sessionName}`}</div>,
 }));
 vi.mock('../chat/ChatPanel', () => ({ ChatPanel: (p: { agentID: string }) => <div>{`chat ${p.agentID}`}</div> }));
 
@@ -27,9 +28,10 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
 
 function showSidebar(...worktrees: WorktreePanes[]) {
   const onSelectPane = vi.fn();
-  render(<Sidebar groups={[{ repoDisplayName: 'repo', worktrees }]} selectedPath={null} focusedSessionName={null}
-                  onSelectWorktree={vi.fn()} onSelectPane={onSelectPane} />);
-  return { onSelectPane };
+  const props = (list: WorktreePanes[]): SidebarProps => ({ groups: [{ repoDisplayName: 'repo', worktrees: list }],
+    selectedPath: null, focusedSessionName: null, onSelectWorktree: vi.fn(), onSelectPane });
+  const view = render(<Sidebar {...props(worktrees)} />);
+  return { onSelectPane, poll: (...next: WorktreePanes[]) => view.rerender(<Sidebar {...props(next)} />) };
 }
 const chooseAction = (name: string, item: string) => {
   fireEvent.click(screen.getByRole('button', { name: `Actions for ${name}` }));
@@ -41,7 +43,7 @@ const keysOf = (type: string, list: object[] = commands.worktree) =>
 describe('Needs you', () => {
   const asking = row('a', {
     layout: leaf('s1'),
-    sidebar: { unseenAgentStop: { agentName: 'Claude', timestamp: 5, recap: {
+    sidebar: { paneIDs: { s1: 'slot-1' }, unseenAgentStop: { agentName: 'Claude', timestamp: 5, paneSlotID: 'slot-1', recap: {
       title: 't', completed: 'c', next: '', need: 'Ship now?', catchUp: 'Tests pass.', options: [{ label: 'Ship', cost: 'Now', suggested: true }, { label: 'Wait' }] } } },
   });
 
@@ -77,6 +79,15 @@ describe('Needs you', () => {
     fireEvent.submit(field.form!);
     expect((await screen.findByRole('alert')).textContent).toBe('The agent moved on');
     expect(field.value).toBe('Yes');
+  });
+
+  it('does not carry a typed answer over to the next question', () => {
+    const { poll } = showSidebar(asking);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your answer' }), { target: { value: 'Yes, delete it' } });
+    const stop = asking.sidebar!.unseenAgentStop!;
+    poll({ ...asking, sidebar: { ...asking.sidebar!, unseenAgentStop: { ...stop, timestamp: 9, recap: { ...stop.recap!, need: 'Drop the table?' } } } });
+    expect(screen.getByText('Drop the table?')).toBeTruthy();
+    expect((screen.getByRole('textbox', { name: 'Your answer' }) as HTMLInputElement).value).toBe('');
   });
 
   it('opens the terminal for a prompt only the provider can take', () => {
@@ -123,6 +134,15 @@ describe('worktree menu', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
+  it('keeps a dialog open when the worktree moves to another section', () => {
+    const { poll } = showSidebar(row('a'));
+    chooseAction('a', 'Rename…');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'better' } });
+    poll(row('a', { layout: leaf('s-a', { isBusy: true }) }));
+    expect(screen.getByRole('heading', { level: 3 }).textContent).toBe('Working');
+    expect((screen.getByRole('textbox', { name: 'Name' }) as HTMLInputElement).value).toBe('better');
+  });
+
   it('deletes with force only after showing what would be lost', async () => {
     reply = (body) => (body.force
       ? { type: 'deleted', dismissed: false }
@@ -164,6 +184,29 @@ describe('Workspace', () => {
     cleanup();
     show(wt, 's-two');
     expect(screen.getByText('chat two')).toBeTruthy();
+  });
+
+  it('keeps the agent chosen in the sidebar on the stage when a shell is opened', () => {
+    const { focus } = show(wt, 's-two');
+    expect(terminals()).toEqual(['terminal s-two']);
+    focus('zsh');
+    expect(terminals()).toEqual(['terminal s-two', 'terminal zsh']);
+    // The drawer stays open when the stage takes the focus back, until it is closed.
+    focus('s-two');
+    expect(terminals()).toEqual(['terminal s-two', 'terminal zsh']);
+    fireEvent.click(within(screen.getByRole('banner')).getByRole('button', { name: 'Terminal', pressed: true }));
+    expect(terminals()).toEqual(['terminal s-two']);
+  });
+
+  it('gives the keyboard to an open pane once the focused one has closed', () => {
+    const split = row('a', { layout: { kind: 'split', direction: 'horizontal', ratio: 0.5, left: leaf('sh-1'), right: leaf('sh-2') } });
+    show(split, 'sh-2');
+    expect(localStorage.getItem('graftty.workspace./r/a')).toBe('{"shell":"sh-2"}');
+    cleanup();
+    localStorage.clear();
+    show(split, 'closed');
+    const focused = screen.getAllByTestId('terminal').filter((element) => element.dataset.autofocus === 'true');
+    expect(focused.map((element) => element.textContent)).toEqual(['terminal sh-1']);
   });
 
   // @spec WEB-10.11: When a person closes a pane in the web client while something runs in it, the application shall ask before stopping it.
