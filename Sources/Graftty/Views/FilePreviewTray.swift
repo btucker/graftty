@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import QuickLookUI
 import SwiftUI
 import GrafttyCommandUI
@@ -46,6 +47,20 @@ final class NativeFilePreviewTray: NSView {
     }
     let quickLook: QLPreviewView
     private var textPreview: SelectableFilePreview?
+    /// Tests replace this because a covered test window draws no frames.
+    var drawsFrame: @MainActor (SelectableFilePreview) async -> Bool? = { await $0.drawsFrame() }
+    private enum DrawCheck {
+        /// The document is loading, has no room, is in a covered window, or failed in every replacement.
+        case waiting
+        case checking(Task<Void, Never>)
+        case settled
+    }
+    private var drawCheck = DrawCheck.settled {
+        didSet { if case let .checking(task) = oldValue { task.cancel() } }
+    }
+    private var replacements = 0
+    private var loadedURL: URL?
+    private var visibilityObservation: AnyCancellable?
     let picker = NSPopUpButton()
     let worktreePicker = NSPopUpButton()
     let filenameLabel = PreviewDragLabel(labelWithString: "")
@@ -121,6 +136,15 @@ final class NativeFilePreviewTray: NSView {
                 self.textPreview?.appearance = NSApp.effectiveAppearance
             }
         }
+        visibilityObservation = NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)
+            .merge(with: NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidWakeNotification))
+            .sink { [weak self] notification in
+                MainActor.assumeIsolated {
+                    guard let self, let window = self.window else { return }
+                    if let changed = notification.object as? NSWindow, changed !== window { return }
+                    self.checkDrawing()
+                }
+            }
         picker.target = self
         picker.action = #selector(selectFile(_:))
         picker.setAccessibilityLabel("Preview files and history")
@@ -200,6 +224,8 @@ final class NativeFilePreviewTray: NSView {
         guard !isTornDown else { return }
         isTornDown = true
         appearanceObservation = nil
+        visibilityObservation = nil
+        drawCheck = .settled
         textPreview?.removeFromSuperview()
         textPreview = nil
         // Keep the snapshot owners alive until Quick Look releases its item.
@@ -220,11 +246,12 @@ final class NativeFilePreviewTray: NSView {
         // Quick Look may still be reading the old snapshot until it gets the new item.
         withExtendedLifetime(self.preview) {
             self.preview = preview
-            if !isRevision || !preview.files.indices.contains(selectedIndex) {
+            let keepsSelection = isRevision && preview.files.indices.contains(selectedIndex)
+            if !keepsSelection {
                 selectedIndex = Self.initialIndex(of: preview)
                 showOpenError(nil)
             }
-            loadSelection()
+            loadSelection(isRevision: keepsSelection)
         }
         return true
     }
@@ -286,10 +313,15 @@ final class NativeFilePreviewTray: NSView {
         errorLabel.textColor = foreground
     }
 
-    private func loadSelection() {
+    private func loadSelection(isRevision: Bool = false) {
         previous.isEnabled = selectedIndex > 0
         next.isEnabled = selectedIndex + 1 < preview.files.count
-        loadDocument()
+        if isRevision, case .checking = drawCheck {
+            // A file can change faster than a check answers. The check loads the latest revision when it ends.
+        } else {
+            replacements = 0
+            loadDocument()
+        }
         let file = preview.files[selectedIndex]
         browser.isHidden = !SelectableFilePreview.rendersMarkdown(file.url)
         if let app = NSWorkspace.shared.urlForApplication(toOpen: file.url) {
@@ -300,18 +332,23 @@ final class NativeFilePreviewTray: NSView {
 
     private func loadDocument() {
         let url = previewURL
+        loadedURL = url
         if openErrorMessage == nil { errorLabel.isHidden = true }
+        drawCheck = .settled
         if let view = SelectableFilePreview.displaying(url, markdownTheme: theme.core, reusing: textPreview) {
             view.onLinkOpened = { [weak self] success in
                 guard let self, self.previewURL == url else { return }
                 self.showOpenError(success ? nil : "Could not open link.")
             }
+            drawCheck = .waiting
+            view.onLoaded = { [weak self] in self?.checkDrawing() }
             if textPreview == nil {
                 textPreview = view
                 quickLook.previewItem = nil
                 quickLook.isHidden = true
                 view.appearance = NSApp.effectiveAppearance
                 addSubview(view, positioned: .above, relativeTo: quickLook)
+                needsLayout = true
             }
         } else {
             textPreview?.removeFromSuperview()
@@ -319,11 +356,46 @@ final class NativeFilePreviewTray: NSView {
             let richTextFailed = SelectableFilePreview.rendersRichText(url)
             quickLook.isHidden = richTextFailed
             quickLook.previewItem = richTextFailed ? nil : url as NSURL
-            if richTextFailed {
-                errorLabel.stringValue = "This document could not be previewed."
-                errorLabel.isHidden = false
-            }
+            if richTextFailed { showPreviewError() }
         }
+    }
+
+    private func showPreviewError() {
+        errorLabel.stringValue = "This document could not be previewed."
+        errorLabel.isHidden = false
+    }
+
+    private func checkDrawing() {
+        guard case .waiting = drawCheck, let view = textPreview, !view.isLoading else { return }
+        drawCheck = .checking(Task { [weak self, drawsFrame] in
+            let drew = await drawsFrame(view)
+            guard let self, !Task.isCancelled else { return }
+            switch drew {
+            case nil: self.drawCheck = .waiting
+            case true?:
+                self.drawCheck = .settled
+                self.showOpenError(self.openErrorMessage)
+            case false?: self.replaceUndrawnPreview(view)
+            }
+            if self.loadedURL != self.previewURL { self.loadDocument() }
+        })
+    }
+
+    /// Only a new web view gets a new web process. Loading again in the same view would stay hidden.
+    private func replaceUndrawnPreview(_ view: SelectableFilePreview) {
+        guard replacements < 2 else {
+            // The document may still draw later, so check again when its visibility changes.
+            drawCheck = .waiting
+            showPreviewError()
+            return
+        }
+        replacements += 1
+        let hadFocus = (window?.firstResponder as? NSView)?.isDescendant(of: view) == true
+        view.removeFromSuperview()
+        textPreview = nil
+        loadDocument()
+        textPreview?.pageZoom = view.pageZoom
+        if hadFocus { window?.makeFirstResponder(textPreview) }
     }
 
     private func rebuildMenus() {
@@ -536,7 +608,12 @@ final class NativeFilePreviewTray: NSView {
         let bottomInset = (isWindowed ? 0.0 : 10.0) + documentInsets.bottom
         let documentWidth = max(0, width - documentInsets.trailing)
         quickLook.frame = NSRect(x: 0, y: bottomInset, width: documentWidth, height: max(0, bounds.height - headerHeight - bottomInset))
-        textPreview?.frame = quickLook.frame
+        if let textPreview {
+            // A document can load before its first layout, when it has no room to draw.
+            let hadNoRoom = textPreview.frame.isEmpty
+            textPreview.frame = quickLook.frame
+            if hadNoRoom { checkDrawing() }
+        }
         errorLabel.frame = NSRect(x: 8, y: documentInsets.bottom + 12, width: max(0, documentWidth - 40), height: 36)
         bottom.frame = NSRect(x: 0, y: 0, width: max(0, width - 24), height: 10)
         grip.frame = NSRect(x: max(0, width - 24), y: 0, width: 24, height: 24)
@@ -581,6 +658,15 @@ final class NativeFilePreviewTray: NSView {
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { cancelOperation(self) } else { super.keyDown(with: event) }
+    }
+    // Neither change posts an occlusion notification when the window is already visible.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        checkDrawing()
+    }
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        checkDrawing()
     }
     override func viewWillMove(toSuperview newSuperview: NSView?) {
         if newSuperview == nil, ownsFocus { window?.makeFirstResponder(priorResponder) }

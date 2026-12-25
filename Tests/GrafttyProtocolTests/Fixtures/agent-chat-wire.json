@@ -1,0 +1,34 @@
+{
+  "client": [
+    {"open": {"worktreePath": "/repo/wt", "agentID": "claude-1", "features": ["terminalDraft", "midTurnSteering", "images", "documents"]}},
+    {"submit": {"_0": {"binding": {"agentID": "claude-1", "assignmentID": "A", "conversationID": "C"}, "submissionID": "S1", "text": "Hi", "mode": "queue", "images": ["AQID"], "documents": [{"name": "notes.txt", "data": "AQID"}], "expectedDraft": "Hal"}}},
+    {"answer": {"binding": {"agentID": "claude-1", "assignmentID": "A", "conversationID": "C"}, "requestID": "r1", "decision": "accept"}},
+    {"answer": {"binding": {"agentID": "claude-1", "assignmentID": "A", "conversationID": "C"}, "requestID": "r2", "decision": {"q1": ["Yes"]}}},
+    {"cancelQueued": {"binding": {"agentID": "claude-1", "assignmentID": "A", "conversationID": "C"}, "submissionID": "S1"}},
+    {"promoteQueued": {"binding": {"agentID": "claude-1", "assignmentID": "A", "conversationID": "C"}, "submissionID": "S1"}},
+    {"interrupt": {"binding": {"agentID": "claude-1", "assignmentID": "A", "conversationID": "C"}}}
+  ],
+  "server": [
+    {"snapshot": {"_0": {"binding": {"agentID": "claude-1", "assignmentID": "A", "conversationID": "C"}, "turnState": "idle", "requests": [], "commands": [], "sequence": 4, "supportsImages": true, "supportsDocuments": true, "terminalDraft": "",
+      "items": [{"id": "i1", "turnID": "t1", "kind": "user", "text": "Hello", "submissionID": "S0", "isComplete": true}]}}},
+    {"update": {"_0": {"sequence": 5, "event": {"turnState": {"_0": "active"}}}}},
+    {"update": {"_0": {"sequence": 6, "event": {"textDelta": {"itemID": "i2", "turnID": "t1", "kind": "agent", "delta": "Hel"}}}}},
+    {"update": {"_0": {"sequence": 7, "event": {"textDelta": {"itemID": "i2", "turnID": "t1", "kind": "agent", "delta": "lo"}}}}},
+    {"update": {"_0": {"sequence": 8, "event": {"item": {"_0": {"id": "i2", "turnID": "t1", "kind": "agent", "text": "Hello.", "detail": "d", "isComplete": true, "isSteer": false}}}}}},
+    {"update": {"_0": {"sequence": 9, "event": {"requestOpened": {"_0": {"id": "r1", "kind": "commandApproval", "summary": "Run ls", "detail": "ls", "canAnswerInChat": true, "decisions": ["accept", "decline"]}}}}}},
+    {"update": {"_0": {"sequence": 10, "event": {"requestOpened": {"_0": {"id": "r2", "kind": "other", "summary": "Which?", "canAnswerInChat": false, "decisions": [],
+      "questions": [{"id": "q1", "text": "Which?", "header": "Pick", "options": [{"label": "Yes", "description": "Do it"}], "multiSelect": false, "allowsText": true}]}}}}}},
+    {"update": {"_0": {"sequence": 11, "event": {"requestResolved": {"id": "r1"}}}}},
+    {"update": {"_0": {"sequence": 12, "event": {"commands": {"_0": [{"name": "compact", "description": "Compact", "argumentHint": "[x]", "invocation": "/compact"}]}}}}},
+    {"update": {"_0": {"sequence": 13, "event": {"queuedMessages": {"_0": [{"submissionID": "S1", "text": "Next", "createdAt": 700000000}]}}}}},
+    {"submitted": {"submissionID": "S1", "result": {"accepted": {}}}},
+    {"submitted": {"submissionID": "S2", "result": {"rejected": {"_0": "draftChanged"}}}},
+    {"submitted": {"submissionID": "S3", "result": {"uncertain": {}}}},
+    {"answered": {"requestID": "r1", "accepted": true}},
+    {"queueUpdated": {"submissionID": "S1", "accepted": false}},
+    {"interrupted": {"accepted": true}},
+    {"update": {"_0": {"sequence": 14, "event": {"terminalDraft": {"_0": "Hal"}}}}},
+    {"update": {"_0": {"sequence": 15, "event": {"ended": {"reason": "Closed"}}}}},
+    {"unavailable": {"reason": "Chat ended"}}
+  ]
+}

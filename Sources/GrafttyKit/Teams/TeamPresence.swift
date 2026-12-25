@@ -28,6 +28,10 @@ public struct TeamPresenceRecord: Codable, Equatable, Sendable {
     public let runtimeSessionID: String?
     public let nativeDisplayName: String?
     public let agentID: String?
+    /// The `GRAFTTY_AGENT_ID` of a wrapper whose process has since taken its
+    /// conversation's `agentID`. It names the process and accepts no new
+    /// messages; one sent before the conversation began still arrives.
+    public let launchAgentID: String?
     public let transport: TeamAgentTransport?
     /// Native provider children share their parent's worktree but are not
     /// independently addressable through `graftty team`.
@@ -44,6 +48,7 @@ public struct TeamPresenceRecord: Codable, Equatable, Sendable {
         runtimeSessionID: String? = nil,
         nativeDisplayName: String? = nil,
         agentID: String? = nil,
+        launchAgentID: String? = nil,
         transport: TeamAgentTransport? = nil,
         isSubagent: Bool = false
     ) {
@@ -57,8 +62,14 @@ public struct TeamPresenceRecord: Codable, Equatable, Sendable {
         self.runtimeSessionID = runtimeSessionID
         self.nativeDisplayName = nativeDisplayName
         self.agentID = agentID
+        self.launchAgentID = launchAgentID
         self.transport = transport
         self.isSubagent = isSubagent ? true : nil
+    }
+
+    /// Whether `id`, inherited through a process environment, names this record.
+    func isNamed(byInheritedID id: String) -> Bool {
+        agentID == id || launchAgentID == id
     }
 }
 
@@ -168,6 +179,28 @@ public struct TeamPresenceStorage: Sendable {
         try FileManager.default.removeItem(at: url)
     }
 
+    /// Deletes `record` only while its file still holds it. A resumed
+    /// conversation keeps its address, so its new process reuses the file of
+    /// the one that ended.
+    @discardableResult
+    public func deleteIfMatching(_ record: TeamPresenceRecord) throws -> Bool {
+        guard try read(
+            teamID: record.teamID,
+            worktree: record.worktree,
+            runtime: record.runtime,
+            paneSessionName: record.paneSessionName,
+            agentID: record.agentID
+        ) == record else { return false }
+        try delete(
+            teamID: record.teamID,
+            worktree: record.worktree,
+            runtime: record.runtime,
+            paneSessionName: record.paneSessionName,
+            agentID: record.agentID
+        )
+        return true
+    }
+
     public func listAll(strict: Bool = false) throws -> [TeamPresenceRecord] {
         let rootPath = rootDirectory.path
         let teams = try entries(in: rootPath, strict: strict)
@@ -180,6 +213,11 @@ public struct TeamPresenceStorage: Sendable {
             allRecords.append(contentsOf: try records(in: "\(teamPath)/presence", strict: strict, decoder: decoder))
         }
         return allRecords
+    }
+
+    /// One team's records, or an error if any of them cannot be read.
+    func listStrictly(teamID: String) throws -> [TeamPresenceRecord] {
+        try records(in: presenceDirectory(teamID: teamID).path, strict: true, decoder: Self.recordDecoder())
     }
 
     /// Reads only the team directory needed by endpoint-binding hooks instead
@@ -426,13 +464,7 @@ public enum TeamPresenceMonitor {
             }
             guard let reason else { continue }
             do {
-                try storage.delete(
-                    teamID: record.teamID,
-                    worktree: record.worktree,
-                    runtime: record.runtime,
-                    paneSessionName: record.paneSessionName,
-                    agentID: record.agentID
-                )
+                guard try storage.deleteIfMatching(record) else { continue }
                 try? eventLog?.append(
                     .init(teamID: record.teamID, kind: .unregistered, detail: [
                         "worktree": record.worktree,

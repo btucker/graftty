@@ -2386,6 +2386,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-2.8** While the web server is listening, the application shall cap total connections and pending connections per peer IP, and shall close pending connections that exceed the idle timeout or deadline.
 
+**WEB-2.9** When the head of a request arrives, the application shall authorize its peer, shall stop reading a body larger than 64 KiB until the peer is allowed, and shall let an allowed peer that keeps sending finish after the deadline for pending connections.
+
 ### WEB-3.x — Protocol
 
 **WEB-3.1** The application shall serve a single static page at `/` (and `/index.html`) that bootstraps the bundled web client.
@@ -2460,11 +2462,17 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-5.14** When the server reports that a session ended, the web client shall retain the ended status and stop reconnecting to that session.
 
+**WEB-5.15** When the web client opens a terminal, the application shall give it a Ghostty instance of its own, so that text from a terminal that closed earlier cannot appear in its unwritten cells.
+
+**WEB-5.16** While a web terminal is open, the application shall draw its text at the screen's current pixel density with cells a whole number of screen pixels in size, including after the window moves to another display or the page zooms.
+
+**WEB-5.17** While a web terminal's scrollbar shows or fades, the application shall draw it over the text and shall leave every column readable once it is gone.
+
 ### WEB-6.x — Security and non-goals
 
 **WEB-6.1** The web server shall bind HTTPS only, using a cert+key pair fetched from Tailscale LocalAPI for the machine's MagicDNS name (WEB-8.2). The application shall not bind any HTTP listener; clients with old `http://` bookmarks will fail to connect until they update the URL.
 
-**WEB-6.2** Phase 2 shall not implement multi-pane layout, mouse events, OSC 52 clipboard sync, or reboot survival. (A minimal session-list picker is provided by `WEB-5.4`; worktree creation is provided by `WEB-7`.)
+**WEB-6.2** The web client shall not forward terminal mouse events or OSC 52 clipboard sync.
 
 **WEB-6.3** When the bundled web client requests a WebSocket credential, the application shall issue it only to a Tailscale-authorized peer using the configured host and the Graftty request header, and shall send the credential with Cache-Control: no-store.
 
@@ -2474,13 +2482,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-7.2** When a client sends `POST /worktrees` with a JSON body `{repoPath, worktreeName, branchName}`, the application shall create a new worktree under `<repoPath>/.worktrees/<worktreeName>` on a fresh branch named `<branchName>`, starting from the repo's resolved default branch (same `GitOriginDefaultBranch` resolution the native sheet uses); discover the new worktree into `AppState.repos` so it appears in the sidebar immediately; spawn its first ghostty surface via the same `TerminalManager.createSurfaces` path the native sheet uses; and respond with `200` and `{sessionName, worktreePath}`. The `sessionName` is the `ZMX-2.1`-derived name of the first leaf, suitable for use as `/session/<sessionName>`.
 
-**WEB-7.3** The application shall reject `POST /worktrees` requests with invalid JSON, missing fields, or whitespace-only `worktreeName`/`branchName` with `400 Bad Request` and a JSON `{error: "<message>"}` body. `GET /worktrees` and other verbs shall return `405 Method Not Allowed`. Request bodies exceeding 64 KiB shall return `413 Payload Too Large` before any creator is invoked.
+**WEB-7.3** The application shall reject `POST /worktrees` requests with invalid JSON, missing fields, a whitespace-only `branchName` for a named or existing-branch worktree with `400 Bad Request` and a JSON `{error: "<message>"}` body. `GET /worktrees` and other verbs shall return `405 Method Not Allowed`. Request bodies exceeding 64 KiB, or the size of the largest allowed attachments for `POST /worktrees`, shall return `413 Payload Too Large` before any creator is invoked.
 
 **WEB-7.4** When `git worktree add` fails (branch already exists, path already in use, fatal ref-format rejection, etc.), the application shall respond `409 Conflict` with the captured stderr as `{error: "<stderr>"}`. When post-git discovery or surface creation fails, the application shall respond `500 Internal Server Error` with the underlying message. The web-created worktree shall not leave the Mac's `AppState` holding a half-materialized entry: either the entry appears in `.running` state with a surface, or not at all.
 
 **WEB-7.5** The native Mac window's `selectedWorktreePath` shall not change as a side effect of a web-initiated `POST /worktrees`. Rationale: remote-creating a worktree from an iPad should not yank the local user's Mac window focus away from whatever they are currently doing. The new worktree still appears in the sidebar (via `WEB-7.2`'s discovery step) and a running pane is visible there.
 
-**WEB-7.6** The bundled web client shall expose an "Add worktree" entry point on its root page that routes to `/new`. `/new` shall render a form containing (a) a repository picker populated from `GET /repos` (hidden when only one repo is tracked), (b) a worktree-name field, (c) a branch-name field defaulting to mirror the worktree-name field until the user types a differing branch name. Both name fields shall sanitize input live to the same allowed set as the native sheet (`A-Z a-z 0-9 . _ - /`, consecutive disallowed chars collapsing to a single `-`) and shall trim whitespace plus leading/trailing `-` / `.` at submit time. When creation succeeds with an initial prompt, the client shall return to the list or previous desktop pane. When creation succeeds without a prompt, the client shall navigate to `/session/<sessionName>`. If creation fails, then the client shall display the server error inline.
+**WEB-7.6** The bundled web client shall expose an "Add worktree" entry point on its root page that routes to `/new`. `/new` shall render a form containing (a) a project picker populated from `GET /repos` (hidden when only one repo is tracked), (b) a worktree-name field that may be left blank for the host to fill in, (c) a branch-name field defaulting to mirror the worktree-name field until the user types a differing branch name. Both name fields shall sanitize input live to the same allowed set as the native sheet (`A-Z a-z 0-9 . _ - /`, consecutive disallowed chars collapsing to a single `-`) and shall trim whitespace plus leading/trailing `-` / `.` at submit time. When creation succeeds with an initial prompt, the client shall return to the list or, at desktop width, leave the previous pane open. When creation succeeds without a prompt, the client shall navigate to `/session/<sessionName>`. If creation fails, then the client shall display the server error inline.
 
 **WEB-7.7** When `AppState.repos` is empty (no repositories tracked yet), the `/new` route shall render an empty-state message directing the user to open a repository in the native Graftty app first, with a back-link to `/`. The web client shall not implement repository-adding (the Mac-side file dialog + security-scoped bookmark mint has no web equivalent in Phase 2).
 
@@ -2490,7 +2498,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-7.10** If the server's `worktreeRemover` closure is not injected, then `POST /worktrees/delete` shall respond `503 Service Unavailable` with `{ "error": "worktree deletion not available" }`. This matches the create endpoint's pre-injection contract (WEB-7.4 sibling) so a mobile or web client can distinguish "not supported yet" from "wrong URL".
 
-**WEB-7.11** When `/new` is creating a new branch and the selected repository's default checkout is behind its origin default branch, the web client shall offer to pull the default checkout before posting `POST /worktrees`; accepting the offer shall call `POST /repos/default-branch/pull` with `{repoPath}` and shall leave worktree creation pending until the user submits again after the pull succeeds.
+**WEB-7.11** While `/new` is creating a new branch and the selected repository's default checkout is behind its origin default branch, the web client shall offer to pull the default checkout and hold back `POST /worktrees`; accepting the offer shall call `POST /repos/default-branch/pull` with `{repoPath}` and shall leave worktree creation pending until the user submits again after the pull succeeds.
 
 **WEB-7.12** When a client sends `POST /repos/default-branch/pull` with `{repoPath}`, the application shall run the injected default-branch puller for that repository and respond `200` with `{ok: true}` on success, `409` with `{error}` when git rejects the pull, and `503` when the puller is not wired.
 
@@ -2503,6 +2511,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WEB-7.16** If a web or paired-device client asks to delete a worktree whose creation or removal is still in progress, then the application shall refuse it as a failure that a forced retry cannot resolve, without running Git or changing the worktree's row.
 
 **WEB-7.17** When the Add worktree form is displayed, the application shall select the default agent, allow another provider and an optional multiline task description, and submit both without treating Return in the description as creation.
+
+**WEB-7.18** When `POST /worktrees` leaves the worktree name blank, the application shall accept the request, and shall accept a blank branch with it unless the request is for an existing branch.
+
+**WEB-7.19** When a browser asks for a worktree without a name, the application shall name it and its new branch from the task on the host, avoid names the repository already uses, and let the agent replace the name with its first drawing.
+
+**WEB-7.20** When the web client opens the Add Worktree form, the application shall put the keyboard in the task, fold the project, names and branch under Worktree options with a summary, and create the worktree on Command-Return.
+
+**WEB-7.21** When a person chooses an existing branch in the web client, the application shall list the repository's branches with a filter, refuse those that a worktree already has open, and name the worktree after the branch unless the person has typed a name.
+
+**WEB-7.22** When a person adds a worktree in the web client, the application shall name the host's default agent, offer the models the host reports for the chosen agent, and offer a shell with no agent.
+
+**WEB-7.23** While the Add Worktree form is open at desktop width, the web client shall show it as a sheet over the workspace, which stays open and takes no input, and shall give the keyboard back to its terminal when the form closes.
 
 ### WEB-8.x — Web TLS (HTTPS)
 
@@ -2532,7 +2552,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-9.6** When listing worktrees, the application shall group panes under their worktree rather than listing each pane separately.
 
-**WEB-9.7** While at desktop width, the application shall render the selected worktree panes as fully interactive terminals with click-to-focus keyboard routing.
+**WEB-9.7** While at desktop width, the application shall render the selected worktree panes as fully interactive terminals with click-to-focus keyboard routing, showing its agents on the stage with shells in a terminal drawer when the worktree has agents, and the host split layout otherwise.
 
 **WEB-9.8** While at compact width, the application shall navigate worktree list to overview to fullscreen as a push flow.
 
@@ -2543,6 +2563,168 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WEB-9.11** When a pane slot changes sessions, the web client shall mount fresh tile state for the new session.
 
 **WEB-9.12** When a client sends Accept-Encoding: gzip, writeHTTPResponse shall compress eligible text and JSON responses with Content-Encoding: gzip and preserve ETag and 304 Not Modified semantics.
+
+### WEB-10.x
+
+**WEB-10.1** When a browser sends a host command that manages devices, transfers files between hosts, or administers the host, the application shall refuse it with 403 without running it.
+
+**WEB-10.2** When a browser posts a worktree command to /host/worktree-management, the application shall run it through the paired-device worktree handler and return that handler's response.
+
+**WEB-10.3** When a browser posts a pane command to /host/pane-control, the application shall run it through the paired-device pane handler and return that handler's response.
+
+**WEB-10.4** When a browser opens agent chat, the application shall carry chat messages as WebSocket text frames using the same messages, limits and ordering as a paired device.
+
+**WEB-10.5** While an agent has an unanswered question, the web client shall list its worktree first under Needs you with the question, its background and its choices, and shall send a chosen or typed answer to the pane that asked.
+
+**WEB-10.6** While an agent waits for an approval or an answer in web chat, the application shall offer only the decisions the host accepts, and shall offer to open the terminal for a request it cannot answer.
+
+**WEB-10.7** While an agent is working, the web chat composer shall send a message into the current turn by default, offer to queue it with a button or Option-Return, and offer to stop the turn with a button or Escape.
+
+**WEB-10.8** When a person opens a worktree's menu in the web client, the application shall offer to rename it and, for a linked worktree, to pin, block, archive and delete it, using the same host commands as a paired device.
+
+**WEB-10.9** While listing a repository's worktrees, the web client shall group them as Pinned, Working, Recent, Blocked and Archive with the Mac sidebar's rules, omit empty groups, and collapse Blocked and Archive until opened or searched.
+
+**WEB-10.10** While a worktree has agents, the web client shall first show one agent on the stage, list every agent in a column beside it, keep shells in a terminal drawer, and remember per agent whether it is shown as Chat or as its terminal.
+
+**WEB-10.11** When a person closes a pane in the web client while something runs in it, the application shall ask before stopping it.
+
+**WEB-10.12** When a chat message holds text that the person did not write, the web client shall leave out Graftty's own instructions and Why requests, and shall fold another agent's note under that agent's name.
+
+**WEB-10.13** While the software keyboard covers part of a phone's screen, the web client shall keep an agent's page, with its terminal or its Chat composer, inside the part that remains visible.
+
+### WEB-11.x
+
+**WEB-11.1** When a browser lists a worktree's files, the application shall return only the unexpired files offered in that worktree that name no recipient, and shall omit links and files addressed to a paired device.
+
+**WEB-11.2** When a browser reads a file, the application shall accept only the ID of a file it may list in the named worktree, and shall never interpret request text as a host path.
+
+**WEB-11.3** The application shall render agent-made HTML only in a frame whose Content-Security-Policy gives it an opaque origin, allows inline scripts and embedded data, blocks every HTTP and WebSocket request, and lets only the web client embed it.
+
+**WEB-11.4** The web client's Content-Security-Policy shall let its frames load only the empty preview frame, so that a preview cannot navigate its frame to another host route or site.
+
+**WEB-11.5** If a preview request comes from another user, another site or a preview's own opaque origin, then the application shall refuse it with 403.
+
+**WEB-11.6** When a person opens Files in the web client, the application shall list the worktree's shared files, newest first, show the newest, and refresh a shown file when its content changes.
+
+**WEB-11.7** When the web client shows an HTML file, the application shall render it only inside the preview frame, sandboxed without the web client's origin, popups, forms or top navigation, and hand it the file once.
+
+**WEB-11.8** When the web client shows a Markdown file, the application shall ignore its raw HTML, load no image that is not embedded in it, and open only absolute web links, in a new tab.
+
+**WEB-11.9** When the web client shows an image, text or other file, the application shall show an image as an embedded image and text as plain text, and shall offer every file as a download that the browser does not render.
+
+**WEB-11.10** While an agent's question names files or has a linked document, the web client shall offer to open them beside the question, and shall say which named file the host could not share.
+
+**WEB-11.11** If a shown HTML file takes the keyboard while the person has neither pointed at it nor tabbed into it, then the web client shall return the keyboard to where it was, and shall stop a file that keeps taking it.
+
+**WEB-11.12** While a worktree is on another Mac, the web client shall not offer its shared files, and shall name the files of its agent's question and the Mac they are on.
+
+### WEB-12.x
+
+**WEB-12.1** When a browser opens a terminal that belongs to another Mac, the application shall carry its output, input and window size over the web connection in order, holding input until the other Mac has opened the terminal.
+
+**WEB-12.2** When the web client asks for worktrees, the application shall append the worktrees on connected Macs and the cloud agents to its own, and shall send older clients only the rows they can open.
+
+**WEB-12.3** If a request for a remote terminal lacks the page's credential or origin, comes from another user, or names a terminal that no connected Mac offers, then the application shall refuse it without contacting the other Mac.
+
+**WEB-12.4** While worktrees from several hosts are listed, the web client shall group them by project and host, name the host beside each project that is not on this Mac, and find them by host name in a search.
+
+**WEB-12.5** While a worktree is on another Mac, the web client shall show its ports without a link and say that they open from that Mac, because this Mac does not serve them.
+
+**WEB-12.6** While the agents column shows a worktree whose history its host keeps back, the web client shall ask that host for the history and show it.
+
+**WEB-12.7** While cloud agents are listed, the web client shall show each one's state in the Mac sidebar's words, list those that wait for the person under Needs you, and show an agent whose connection failed as not connected.
+
+**WEB-12.8** When a person opens a cloud agent in the web client, the application shall show its conversation and explain that it has no terminal, and its menu shall offer to rename, pin and hide it.
+
+**WEB-12.9** While Macs are connected, the web client's worktrees shall match those the Mac sidebar lists from other Macs, and shall offer Chat for each agent whose Mac this Mac can reach directly.
+
+**WEB-12.10** When a browser sends a worktree or pane command for a worktree on another Mac, the application shall run it on that Mac, including one reached through a second Mac.
+
+**WEB-12.11** When a browser renames, pins or hides a cloud agent, the application shall make the same change as the Mac sidebar's menu, and shall refuse a command for a cloud agent it does not list.
+
+**WEB-12.12** When the updates of an open agent chat stop although its conversation has not ended, the application shall close the viewer's chat channel, so that the viewer attaches again instead of showing a conversation that no longer changes.
+
+**WEB-12.13** When the open worktree is on another Mac and leaves the list, the web client shall keep it open as unavailable until it returns or the person chooses another, rather than move the keyboard to another worktree's terminal.
+
+**WEB-12.14** When a browser splits one terminal message into several WebSocket frames, as Chromium does for a large paste, the application shall deliver the whole message as one input, and if the frames do not form a message, then it shall close the connection.
+
+### WEB-13.x — Arranging agents in the web client
+
+**WEB-13.1** While arranging a worktree's agents and shells, the web client shall follow the same stage, tab, gallery and drawer rules as the Mac workspace, keeping every session in exactly one position.
+
+**WEB-13.2** When a person drops an agent or a shell on a stage pane, or chooses the same place from its menu, the web client shall show it beside that pane on the dropped side, or in that pane when dropped on its centre, with each stage pane as its own live terminal or chat.
+
+**WEB-13.3** While one pane is on the stage, the web client shall show it without a header or tabs; while several are, it shall name each in a slim header that removes its pane from the stage without closing its agent. Agents that no pane shows shall be chosen from their cards. While a shell has no header or drawer tab, the worktree's menu shall offer to close it, and to move it to the terminal drawer if the worktree has agents.
+
+**WEB-13.4** When a person drags a stage divider or presses an arrow key on it, the web client shall resize the panes on its two sides once the drag ends, leaving each at least a tenth of the split.
+
+**WEB-13.5** When a person drags the terminal drawer's edge or presses an arrow key on it, the web client shall resize the drawer from its shown height, between 120 pixels and 70 percent of the workspace.
+
+**WEB-13.6** The web client shall show the agents column beside every worktree until a person hides it with its button, shall let the person drag its edge between 180 and 600 pixels, shall keep both choices for every worktree in that browser, and shall let the person reorder cards without changing the stage.
+
+**WEB-13.7** The web client shall remember each worktree's arrangement in that browser, drop sessions that have closed from it, and keep it while the worktree is not running.
+
+**WEB-13.8** The web client shall offer a menu command or a key for every arrangement that dragging can make.
+
+**WEB-13.9** When a person removes a pane from a split stage in the web client, the application shall keep its agents running behind a neighbouring pane and return its shell to the terminal drawer.
+
+**WEB-13.10** While the browser is at phone width, the web client shall show one agent at a time and shall leave the arrangement saved for wider windows unchanged.
+
+### WEB-14.x
+
+**WEB-14.1** When the web client asks for projects, the application shall list the Mac project column's projects in the same order, with one entry for a project on several hosts, its icon or initials, and a reason when its hosts are not connected.
+
+**WEB-14.2** While at desktop width, the web client shall show a project column left of the worktrees with each project's icon or initials, name, and counts of worktrees waiting for the person and agents working.
+
+**WEB-14.3** When the person collapses the web project column with its button or by dragging it narrower than 112 points, the application shall keep only the icons and counts in a 64-point column, and shall keep the collapse and the expanded width between visits.
+
+**WEB-14.4** When counting a project's activity in the web client, the application shall count each worktree with a question, a notice or an unread finished turn once as waiting and each busy agent as working, and shall leave out worktrees set aside in Blocked or Archive.
+
+**WEB-14.5** When the person chooses a project in the web project column, the application shall list only that project's worktrees and open the one last open there, or its first.
+
+**WEB-14.6** When the person searches worktrees in the web client at desktop width, the application shall search every project, and opening a result shall choose its project.
+
+**WEB-14.7** When a URL in a web terminal wraps over several rows, the application shall treat every row of it as one link to the whole URL, on the screen and in scrollback.
+
+**WEB-14.8** When the person taps a link in a web terminal on a touch screen, the application shall open it in a new tab without opening the keyboard, and any other tap shall still focus the terminal.
+
+### WEB-15.x
+
+**WEB-15.1** While showing an agent's conversation, the web client shall fold consecutive work into one row with the Mac's summary, short paths, file changes with counts, and previewed files.
+
+**WEB-15.2** When an agent asks questions in web chat, the application shall show each one's heading, choices and whether several may be chosen, let the person change or withdraw a choice, and keep unsent answers while the terminal is shown.
+
+**WEB-15.3** When an agent stops with a question, its web chat shall show the question and its choices while the agent is idle and its terminal holds no unsent text.
+
+**WEB-15.4** While an agent's terminal holds unsent text, an untouched web chat composer shall show that text, and when it changes after the person edited the composer, the application shall show it and replace it only when the person chooses to.
+
+**WEB-15.5** When the person edits a queued message in web chat, or presses Up in an empty composer, the application shall take the message out of the queue and put its text in the composer.
+
+**WEB-15.6** While the person types a slash command in web chat, the application shall list matching commands with their arguments, move through them with the arrow keys, choose with Return or Tab, and close the list with Escape.
+
+**WEB-15.7** While the person reads earlier messages in web chat, new text shall not move the page, and the application shall offer to go to the latest message.
+
+**WEB-15.8** When an agent's reply holds a callout, code or a path on its own host, the web client shall style the callout, colour the code, and show the path as text rather than as a link the browser cannot open.
+
+### WEB-16.x
+
+**WEB-16.1** When the web client asks for the theme, the application shall send the colours and fonts resolved from the host's Ghostty configuration, with the contrast rules native Chat uses already applied.
+
+**WEB-16.2** When the web client opens, the application shall paint its chrome, Chat and terminals in the host's theme, light or dark, and if the host has no theme, then it shall keep the client's own colours.
+
+**WEB-16.3** While a worktree is open, the web client shall wash its header and the columns on its right with the predominant hue of its drawing, emoji or project icon, and shall leave them plain when that picture has no hue.
+
+**WEB-16.4** While worktrees are pinned, the web client shall show them as tiles on a shelf with their picture, name and a mark for one that works or waits, and shall list the open one's panes below the shelf.
+
+**WEB-16.5** While several agents run in a worktree, the web client shall show their providers' marks on its row and ring those that work or wait for the person.
+
+**WEB-16.6** While the web client lists one project, it shall show the project's pinned worktrees above Needs you; while it lists several, it shall show Needs you first.
+
+**WEB-16.7** While the web client shows the agents column, it shall put the worktree's purpose, next step, diff and pull request above the agents' cards, leave out the current status while the lead agent's card carries it, and fold why it matters, the decisions and earlier purposes behind one row that names what it holds.
+
+**WEB-16.8** When a person returns to a worktree in which agents changed or added facts since the person last left it in that browser, the web client shall list those changes under its purpose, changed facts first, showing two and folding the rest behind a count.
+
+**WEB-16.9** While the web client shows the agents column, it shall list each agent's card under the agent that started it, with its provider, name, current step and Chat and Terminal switch, the earlier steps of an agent on the stage, and its question with the choices; finished agents shall be folded after the tile that starts a new one unless they wait for the person.
 
 ## OWN — Display Ownership
 
@@ -2835,6 +3017,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PR-8.31** When a runner observes a pull or merge request for a worktree's tracked branch, the application shall publish its status in worktree snapshots and its summary in branch choices.
 
 **PR-8.32** When a cancelled GitHub Actions run for an open pull request's head commit shares its app, workflow, triggering push, and push or pull_request event with a newer run, the application shall exclude the cancelled run's checks from the fetched contexts. A queued replacement shall report pending unless a current check reports failure or GitHub reports failure for a truncated check list.
+
+**PR-8.33** When a remote-tracking branch advances past the head commit of its open PR/MR and that PR/MR has reported CI, the application shall immediately show the PR/MR's CI as running until the forge reports checks for the new head, reports another head commit, or two minutes pass. The application shall not emit Forge events or record Forge observations from this inferred status.
+
+**PR-8.34** When GitLab still reports an earlier commit's pipeline as an open merge request's head pipeline, the application shall report no checks for the merge request. The application shall keep the status of merged-results and merge-train pipelines, whose commit never matches the merge request's head.
 
 ## IOS — iOS App
 
@@ -6028,6 +6214,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-1.38** When the user clicks Go to worktree in a Mac preview window, the application shall bring Graftty forward on that preview's worktree, local or remote, and leave the preview open.
 
+**PREVIEW-1.39** If a document loads in a visible Mac preview but WebKit does not draw it, then the application shall load it again in a new web view, and after two replacements also fail it shall report that the document could not be previewed.
+
 ### PREVIEW-2.x
 
 **PREVIEW-2.1** When file preview offers arrive on mobile, the application shall select the latest preview for its owning pane and device, recognize legacy image intent, and exclude both from Browser resources.
@@ -6360,7 +6548,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.7** When Graftty has a hook-bound Codex thread ID, the application shall read only that exact thread immediately before delivery, inject a provenance-tagged peer message with `turn/start` while it is idle or `turn/steer` with its active turn ID while it is active, and never select another thread that shares the worktree cwd.
 
-**AGENT-6.8** When a wrapped Codex SessionStart hook reports its native `session_id`, the application shall bind that exact thread ID to the wrapper's canonical agent presence and app-server socket while preserving process identity and pane ownership.
+**AGENT-6.8** When a wrapped Codex SessionStart hook reports its native `session_id`, the application shall bind that exact thread ID to the wrapper's agent presence and app-server socket and derive the canonical agent ID from it, while preserving process identity and pane ownership.
 
 **AGENT-6.9** When a SessionStart hook fires, with or without the legacy `--skill-managed` flag, the application shall render no team primer of its own, leaving team guidance to the provider plugin's Graftty skills, while still delivering any queued exact-agent messages as separate transient context.
 
@@ -6376,7 +6564,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.16** While a provider sandbox denies a `graftty team` command access to a live Graftty control socket with `EPERM` or `errno 1`, the installed team skill shall instruct the agent to verify the socket and owner read-only, retry the same command with narrowly scoped elevated permission, and avoid deleting or recreating the socket or restarting Graftty as a first response.
 
-**AGENT-6.17** When an agent sends a team message to `<canonical-worktree-path>#<agent-id>`, the application shall bind the inbox row to that exact reachable recipient, accept an XML-escaped envelope address unchanged as a reply target, persist the caller's canonical agent identity when available, and render every delivered row as one `<graftty-peer-message agent="<canonical-sender-address>" fallback-agent="<canonical-worktree-path>#<runtime>" id="<inbox-message-id>">` element when the sender runtime is known, marked `priority="urgent"` for urgent rows and with any peer-authored open or close of that element neutralized, without a trust preamble.
+**AGENT-6.17** When an agent sends a team message to `<canonical-worktree-path>#<agent-id>`, the application shall bind the inbox row to that exact reachable recipient, accept an XML-escaped envelope address unchanged as a reply target, persist the caller's canonical agent identity when available, and render every delivered row as one `<graftty-peer-message agent="<canonical-sender-address>" fallback-agent="<canonical-worktree-path>#<runtime>" id="<inbox-message-id>">` element when the sender runtime is known, adding `member="<canonical-worktree-path>"` when the sender address names an exact agent, marked `priority="urgent"` for urgent rows and with any peer-authored open or close of that element neutralized, without a trust preamble.
 
 **AGENT-6.18** When the application delivers inbox rows through Claude's native peer socket, it shall identify the sender as `<team>/<worktree-member>#<agent-id>` for agent-authored rows (omitting the `#` suffix when no agent ID was persisted), as the originating SCM's display name for system rows with a persisted source, and as `Graftty team` for other system rows.
 
@@ -6386,7 +6574,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.21** When Graftty materializes a provider team skill, the skill shall explain the durable hierarchical `.graftty/**/GRAFTTY.md` instruction system's repository and worktree scopes, its `## Private` sharing boundary, next-session delivery, and the authorization required before editing an instruction file.
 
-**AGENT-6.23** If a Codex hook reports a thread ID that differs from a stored non-empty thread binding, then the application shall rebind the presence and app-server records only for a session-start invocation; a straggling post-tool-use invocation shall return the stored binding unchanged.
+**AGENT-6.23** If a Codex hook reports a thread ID that differs from a stored non-empty thread binding, then the application shall rebind the presence and app-server records only for a session-start invocation, or for a user-prompt-submit invocation from a conversation that the same process already started; any other invocation shall return the stored binding unchanged.
 
 **AGENT-6.24** When a sender addresses `<canonical-worktree-path>#<runtime>`, the application shall durably queue the row for that provider without requiring a currently reachable agent or binding the row to one exact session, allow other runtimes to consume later deliverable rows without discarding or blocking on it, and permit only an agent of the addressed runtime to consume the targeted row.
 
@@ -6582,7 +6770,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.120** While an agent provider icon is displayed, the application shall render the bundled Claude or Codex mark with visible template tint.
 
-**AGENT-6.121** When an already-running top-level provider sends a hook without a recorded agent identity, the application shall recover its provider identity in the existing session without adopting native subagents.
+**AGENT-6.121** When an already-running top-level provider sends a hook without a recorded agent identity, or from a session that replaced the recorded one while Graftty was closed, the application shall recover its provider identity in the existing session without adopting native subagents.
 
 **AGENT-6.122** If recovering an existing agent identity fails to persist, then the application shall continue processing its activity hook and retry identity recovery on a later hook.
 
@@ -7016,7 +7204,21 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.344** While an agent's command-line tool is missing from the host, the application shall dim that agent in the New agent menu and mark it as not installed, and shall offer every agent when the host does not report what is installed.
 
+**AGENT-6.345** If a sender on this Mac or a paired Mac addresses an exact agent that is not registered or not reachable, then the application shall reject the message without enqueuing it, even when a single other agent works in that worktree, and return an error that says the message was not sent, lists the other reachable top-level agents in that worktree without the sender, and leaves the choice of a new recipient to the sender. If a reachable Codex agent has replaced the addressed launch ID, then the error shall give that agent's current address instead.
+
+**AGENT-6.346** The Graftty Team provider skill shall tell agents to use an exact agent address only to continue a conversation with that session, to use the worktree address that a peer message's member attribute gives for messages that make sense to whoever works there, and to decide for themselves whether to resend a message whose exact agent is gone.
+
+**AGENT-6.347** When a Codex conversation resumes in a new process, the application shall keep its canonical agent ID, and when a Codex process starts another conversation, the application shall give that conversation its own agent ID and stop resolving the earlier one.
+
+**AGENT-6.348** While a Codex process holds a conversation's agent ID, the application shall accept the launch ID in that process's environment to identify it as a message sender and to unregister it, and shall deliver, and accept replies to, messages addressed to that launch ID before the conversation began, without letting an earlier launch unregister a conversation that has since resumed.
+
+**AGENT-6.349** When an exact agent has been gone for five minutes with an accepted message unread, the application shall take that message out of the queue and return it once to the exact agent that sent it, with the other reachable agents in that worktree, and shall leave the choice of a new recipient to the sender.
+
 **AGENT-6.350** If a provider plugin installation started from Agents Settings fails, then the application shall show every failure in full and point once to the manual setup commands below it on the same page.
+
+**AGENT-6.351** While an exact agent's process runs, or Graftty is starting or restoring its conversation, the application shall keep that agent's unread messages queued for it.
+
+**AGENT-6.352** If Graftty is unreachable or has restarted while a Claude prompt is open in the terminal, then the Chat permission hook shall keep trying to register the prompt, so that Chat can answer it once Graftty is back.
 
 ## CLI — CLI
 
@@ -7045,6 +7247,114 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CLI-1.11** When CLIRunner cannot find the requested command, the application shall report a typed command-not-found error on macOS and Linux.
 
 **CLI-1.12** When a command runs and exits 127, the application shall preserve its exit status and stderr.
+
+## CLOUD — CLOUD
+
+### CLOUD-1.x
+
+**CLOUD-1.1** When discovering cloud agents, the Mac shall list sessions, deployments and failed deployment runs using read-only requests.
+
+**CLOUD-1.2** While refreshing between full scans, the Mac shall read the newest page and individually refresh only known sessions missing from it.
+
+**CLOUD-1.3** If a workspace has more than 20 pages of sessions, then the Mac shall stop the scan at 20 pages.
+
+**CLOUD-1.4** If deployments cannot be read, then the Mac shall still report the sessions it read.
+
+**CLOUD-1.5** When a session's activity changes, the Mac shall derive its phase from its newest events.
+
+**CLOUD-1.6** When several sessions come from one deployment, the Mac shall show one cloud agent for that deployment.
+
+**CLOUD-1.7** While a scheduled deployment has no saved pin choice, the Mac shall pin it without adopting it.
+
+**CLOUD-1.8** When any run of a schedule waits for approval, the schedule shall need approval even if a newer run is working.
+
+**CLOUD-1.9** If a scheduled run fails to start or the provider pauses the schedule, then the schedule shall report the problem.
+
+**CLOUD-1.10** The Mac shall show cloud agents active within 14 days, plus pinned or adopted ones, except those hidden or belonging to an unchecked agent.
+
+**CLOUD-1.11** If a response omits a pinned cloud agent, then the Mac shall keep its last known row.
+
+**CLOUD-1.12** When a cloud session has no usable title, the Mac shall name it after its agent.
+
+**CLOUD-1.13** If a cloud connection keeps failing, then the Mac shall double its wait after each failure up to 10 minutes.
+
+**CLOUD-1.14** If a cloud connection cannot be read, then the Mac shall keep its rows and report the reason.
+
+**CLOUD-1.15** When the Mac restarts offline, it shall restore cloud agents with their names, pins and hidden choices.
+
+**CLOUD-1.16** When a cloud connection is removed, the Mac shall drop its rows and ignore answers still in flight.
+
+**CLOUD-1.17** When a cloud session's activity time is unchanged, the Mac shall not read its events again.
+
+**CLOUD-1.18** While one cloud connection is unresponsive, the Mac shall keep refreshing the others.
+
+**CLOUD-1.19** If AWS sign-in has expired during background discovery, then the Mac shall report it without starting a browser sign-in.
+
+**CLOUD-1.20** When a cloud agent uses a repository open in Graftty, the Mac shall list it in that project.
+
+**CLOUD-1.21** If a cloud agent has no repository open in Graftty, then the Mac shall list it in a group named after its connection.
+
+**CLOUD-1.22** When two connections reach the same cloud session, the Mac shall list it once.
+
+**CLOUD-1.23** While a cloud connection is unavailable, the Mac shall keep its rows visible and mark them not connected.
+
+**CLOUD-1.24** The sidebar shall show whether a cloud agent is working, needs the user, has finished or runs next.
+
+**CLOUD-1.25** The sidebar shall list cloud agents with local and paired worktrees, ordered by activity and pin.
+
+**CLOUD-1.26** When a cloud agent needs approval, the sidebar shall list it in Needs you.
+
+**CLOUD-1.27** The menu for a cloud agent shall offer only actions that work without local files.
+
+**CLOUD-1.28** While an agent is unchecked in connection settings, the sidebar shall omit its cloud agents.
+
+**CLOUD-1.29** When opening a schedule's chat, the Mac shall show its runs as one conversation, oldest first, with a divider at each run.
+
+**CLOUD-1.30** When a new run starts while its chat is open, the conversation shall continue with that run.
+
+**CLOUD-1.31** When the user answers an approval, the Mac shall send the answer to the run that asked.
+
+**CLOUD-1.32** When the user messages a schedule, the Mac shall send it to the newest run and never start a run.
+
+**CLOUD-1.33** If a schedule has not run yet, then its chat shall say when it first runs and refuse messages.
+
+**CLOUD-1.34** When the user selects a cloud agent, the Mac shall show its chat and clear any local or paired selection.
+
+**CLOUD-1.35** When the user selects a local or paired worktree, the Mac shall clear the cloud selection.
+
+**CLOUD-1.36** If the selected cloud agent is hidden or its connection is removed, then the Mac shall clear the selection.
+
+**CLOUD-1.37** The Mac shall check cloud connections every 30 seconds while active and every 2 minutes otherwise.
+
+**CLOUD-1.38** When a pinned cloud agent shares its name with another pinned agent, the sidebar shall keep their tiles separate.
+
+**CLOUD-1.39** When a cloud session is deleted or archived, the Mac shall drop it even while it is pinned.
+
+**CLOUD-1.40** If one cloud session cannot be refreshed, then the Mac shall keep its row and keep the connection available.
+
+**CLOUD-1.41** When any kept run of a schedule waits for approval, the Mac shall show the schedule as waiting.
+
+**CLOUD-1.42** When a schedule is archived, the Mac shall stop reporting its pause, next run and problem.
+
+**CLOUD-1.43** When another connection reaches a known cloud agent, the Mac shall keep the user's name, pin and hidden choice for it.
+
+**CLOUD-1.44** When two connections reach the same cloud agent and one is unavailable, the Mac shall open it through the other.
+
+**CLOUD-1.45** If an older run of a schedule cannot be loaded, then its chat shall show the other runs and try that run again.
+
+**CLOUD-1.46** If the newest run of a schedule is deleted, then its chat shall stay open and message the newest remaining run.
+
+**CLOUD-1.47** While a cloud agent waits only for custom tools that another program answers, the Mac shall show it as working.
+
+**CLOUD-1.48** When a schedule has run since a run failed to start, the Mac shall not report that failure, even if the later run is no longer listed.
+
+**CLOUD-1.49** If a schedule has run but none of its runs are listed, then its chat shall point to Claude Console instead of a first run.
+
+**CLOUD-1.50** When the user unchecks an agent that several connections reach, the sidebar shall omit its cloud agents from all of them.
+
+**CLOUD-1.51** The Mac shall read the activity of at most 200 cloud agents per check of a connection.
+
+**CLOUD-1.52** If the provider limits requests while the Mac reads cloud agents, then the Mac shall stop reading and wait longer before the next check.
 
 ## CONTEXT — CONTEXT
 

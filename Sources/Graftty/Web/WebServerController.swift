@@ -60,12 +60,20 @@ final class WebServerController: ObservableObject {
     private var worktreePanesProvider: (@Sendable () async -> [WorktreePanes])?
     private var relayedWorktreePanesProvider:
         (@Sendable () async -> [WorktreePanes])?
+    /// Worktrees on other Macs and cloud agents (WEB-12.1 to WEB-12.11).
+    private var remoteWorktrees = WebRemoteWorktrees()
+    private var projectsProvider: (@Sendable () async -> [WebProject])?
+    private var themeProvider: (@Sendable () async -> WebTheme)?
     /// Supplies `GET /repos` (`WEB-7.1`). Same injection timing as
     /// `sessionsProvider` — both read from `AppState`.
     private var reposProvider: (@Sendable () async -> [WebServer.RepoInfo])?
     private var agentCompletionsProvider: (@Sendable (String?) async -> [AgentCompletionCandidate])?
     private var relayedReposProvider:
         (@Sendable () async -> [WebServer.RepoInfo])?
+    /// The paired-device handlers browsers share (WEB-10.2 to WEB-10.4).
+    private var worktreeManager: (@Sendable (WorktreeManagementRequest) async -> WorktreeManagementResponse)?
+    private var paneController: (@Sendable (PaneControlRequest) async -> PaneControlResponse)?
+    private var agentChatOpener: AgentChatChannelHandler.Opener?
     /// Executes `POST /worktrees` (`WEB-7.2`). Routes into
     /// `AddWorktreeFlow.add` on the main actor. Nil before injection
     /// causes the endpoint to respond `503 service unavailable`.
@@ -277,6 +285,36 @@ final class WebServerController: ObservableObject {
         _ remover: @escaping @Sendable (WebServer.DeleteWorktreeRequest) async -> WebServer.DeleteWorktreeOutcome
     ) {
         worktreeRemover = remover
+        rebuildIfRunning()
+    }
+
+    func setRemoteWorktrees(_ remoteWorktrees: WebRemoteWorktrees) {
+        self.remoteWorktrees = remoteWorktrees
+        rebuildIfRunning()
+    }
+
+    /// Install the source of `GET /projects` (WEB-14.1).
+    func setProjectsProvider(_ provider: @escaping @Sendable () async -> [WebProject]) {
+        projectsProvider = provider
+        rebuildIfRunning()
+    }
+
+    /// Install the source of `GET /theme` (WEB-16.1).
+    func setThemeProvider(_ provider: @escaping @Sendable () async -> WebTheme) {
+        themeProvider = provider
+        rebuildIfRunning()
+    }
+
+    /// Install the paired-device handlers behind the browser's worktree
+    /// commands, pane commands and agent chat (WEB-10.2 to WEB-10.4).
+    func setHostCommands(
+        worktreeManager: @escaping @Sendable (WorktreeManagementRequest) async -> WorktreeManagementResponse,
+        paneController: @escaping @Sendable (PaneControlRequest) async -> PaneControlResponse,
+        agentChatOpener: @escaping AgentChatChannelHandler.Opener
+    ) {
+        self.worktreeManager = worktreeManager
+        self.paneController = paneController
+        self.agentChatOpener = agentChatOpener
         rebuildIfRunning()
     }
 
@@ -540,11 +578,18 @@ final class WebServerController: ObservableObject {
                 worktreeCreator: creator,
                 defaultBranchPuller: puller,
                 worktreeRemover: remover,
+                worktreeManager: worktreeManager,
+                paneController: paneController,
+                agentChatOpener: agentChatOpener,
+                previewStore: .shared,
                 ghosttyConfigProvider: { GhosttyConfigReader.resolvedConfig() },
                 ghosttyKeybindingsProvider: ghosttyKeybindingsProvider,
                 worktreePanesProvider: worktreePanesProvider ?? { [] },
                 relayedWorktreePanesProvider:
                     relayedWorktreePanesProvider ?? { [] },
+                remoteWorktrees: remoteWorktrees,
+                projectsProvider: projectsProvider ?? { [] },
+                themeProvider: themeProvider,
                 remoteAttachmentRegistry: remoteAttachmentRegistry,
                 displayOwnershipStore: displayOwnershipStore
             ),

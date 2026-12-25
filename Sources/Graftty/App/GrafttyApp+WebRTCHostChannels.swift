@@ -8,7 +8,6 @@ import GrafttyProtocol
 import GrafttyRemoteClient
 
  extension PaneControlRequest {
-    fileprivate
     var primaryTarget: String? {
         switch self {
         case .split(let target, _), .close(let target, _),
@@ -72,7 +71,7 @@ extension GrafttyApp {
     /// Builds the paired-device `PaneControlChannelHandler` mutator. Relayed
     /// panes forward to their owning Mac; local targets map session names to
     /// `PaneSlotID`s and drive the same pane-layout statics as the sidebar.
-    private static func makePaneControlMutator(
+    static func makePaneControlMutator(
         appState appStateBinding: Binding<AppState>,
         terminalManager: TerminalManager,
         services: AppServices
@@ -1003,7 +1002,7 @@ extension GrafttyApp {
 
         let validateWarmTarget: WarmSessionTargetValidator = { [terminalManager, remoteMacsModel = services.remoteMacsModel] sessionName in
             if sessionName.hasPrefix("relay-pane-") {
-                _ = try await remoteMacsModel.pairedRelayTerminalTarget(alias: sessionName)
+                _ = try await remoteMacsModel.relayTerminalTarget(alias: sessionName)
             } else if await terminalManager.worktreePath(forSessionName: sessionName) == nil {
                 throw HostRuntimeError.notFound(sessionName)
             }

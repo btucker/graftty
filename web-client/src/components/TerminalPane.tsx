@@ -1,5 +1,11 @@
+import { hostTheme, terminalStyle } from '../theme/theme';
 import { useEffect, useRef, useState } from 'react';
-import { init, Terminal } from 'ghostty-web';
+import { Ghostty, Terminal } from 'ghostty-web';
+import { webSocketProtocols, webSocketURL } from '../host';
+import { installLinks, linkAtPoint, openLink } from './terminalLinks';
+import { overlayScrollbar } from './scrollbarOverlay';
+import { keepTextSharp } from './sharpText';
+import { fitToVisibleViewport } from './visibleViewport';
 
 type Status = 'connecting' | 'reconnecting' | 'disconnected' | 'error' | string;
 type DisplayClientKind = 'web' | 'mac' | 'ios' | 'preview';
@@ -111,17 +117,6 @@ function parseOwnershipSnapshot(value: unknown): OwnershipSnapshot | null {
   };
 }
 
-// ghostty-web's `init()` loads the inlined WASM once into a process-wide
-// Ghostty instance. Memoize the promise so parallel pane mounts don't race.
-// Reset on rejection so a transient failure doesn't poison future mounts.
-let ghosttyReady: Promise<void> | null = null;
-function ensureGhostty() {
-  if (!ghosttyReady) {
-    ghosttyReady = init().catch((err) => { ghosttyReady = null; throw err; });
-  }
-  return ghosttyReady;
-}
-
 // WEB-5.6: reconnect backoff. 500ms → 1s → 2s → 4s → 8s cap. Jitter
 // (±25%) stops multiple tabs re-opened in the same click from dog-
 // piling the server on a shared-failure event. After a successful OPEN
@@ -211,10 +206,7 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
       pendingOutputFull = false;
     };
 
-    const wsUrl = (() => {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      return `${proto}//${window.location.host}/ws?session=${encodeURIComponent(sessionName)}`;
-    })();
+    const wsUrl = webSocketURL(`/ws?session=${encodeURIComponent(sessionName)}`);
 
     const currentGrid = () => {
       const term = termRef.current;
@@ -386,16 +378,9 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
       const request = new AbortController();
       credentialRequest = request;
       try {
-        const response = await fetch('/ws-token', {
-          credentials: 'same-origin',
-          headers: { 'X-Graftty-Request': '1' },
-          cache: 'no-store',
-          signal: request.signal,
-        });
-        if (!response.ok) throw new Error('WebSocket credential unavailable');
-        const credential = await response.text();
+        const protocols = await webSocketProtocols(request.signal);
         if (request.signal.aborted || disposed || ended) return;
-        ws = new WebSocket(wsUrl, ['graftty', `graftty-auth.${credential}`]);
+        ws = new WebSocket(wsUrl, protocols);
       } catch {
         if (!request.signal.aborted) scheduleReconnect();
         return;
@@ -412,7 +397,7 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
       ws.onopen = () => {
         if (!isCurrentSocket()) return;
         attempt = 0;
-        setStatus(sessionName);
+        setStatus('');
         sendHello(ws, clientID);
       };
 
@@ -495,62 +480,31 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
     };
     document.addEventListener('visibilitychange', onVisibilityChange, { signal: abort.signal });
 
-    // WEB-5.7 mobile viewport tracking. When the software keyboard
-    // opens, iOS/Android shrink `visualViewport.height` but leave
-    // `window.innerHeight` alone — so a container sized to `100vh`
-    // extends under the keyboard and the cursor row is hidden. Sizing
-    // `host` to `visualViewport.{width,height}` (fallback
-    // `window.inner{Width,Height}`) lets the existing ResizeObserver
-    // refit the PTY rows so the cursor stays above the keyboard.
-    // Width is tracked too: Android sometimes changes visual width
-    // when the IME opens.
-    // When fit='container', skip this wiring — the host fills its parent
-    // via CSS (width:100%;height:100%) and the ResizeObserver drives sizing.
+    // In a container the ResizeObserver below follows the parent's size instead.
     if (fit === 'viewport') {
-      const vv = window.visualViewport;
-      let lastAppliedW = -1;
-      let lastAppliedH = -1;
-      const applyViewportSize = () => {
-        if (disposed) return;
-        const w = vv ? vv.width : window.innerWidth;
-        const h = vv ? vv.height : window.innerHeight;
-        // iOS fires `visualViewport.scroll` continuously during
-        // momentum/IME animation — gate so we don't write the same px
-        // into inline style dozens of times per second.
-        if (w === lastAppliedW && h === lastAppliedH) return;
-        lastAppliedW = w;
-        lastAppliedH = h;
-        host.style.width = `${w}px`;
-        host.style.height = `${h}px`;
-      };
-      applyViewportSize();
-      if (vv) {
-        // `scroll` on visualViewport fires when iOS pans the viewport
-        // around the keyboard without resizing — cover both.
-        vv.addEventListener('resize', applyViewportSize, { signal: abort.signal });
-        vv.addEventListener('scroll', applyViewportSize, { signal: abort.signal });
-      }
-      window.addEventListener('resize', applyViewportSize, { signal: abort.signal });
+      fitToVisibleViewport(host, abort.signal);
     } else {
       host.style.width = '100%';
       host.style.height = '100%';
     }
 
-    ensureGhostty()
-      .then(() => {
+    // WEB-5.15: an instance reuses the memory of terminals it closed without clearing it,
+    // so sharing one would show their old text here.
+    Promise.all([hostTheme(), Ghostty.load()])
+      .then(([theme, ghostty]) => {
         if (disposed) return;
         const term = new Terminal({
+          ghostty,
           cols: DEFAULT_GRID.cols,
           rows: DEFAULT_GRID.rows,
           scrollback: 10000,
           fontSize: 14,
-          fontFamily: 'Menlo, Consolas, "DejaVu Sans Mono", "Courier New", monospace',
-          theme: {
-            background: '#0d0d0d',
-            foreground: '#e5e5e5',
-          },
+          ...terminalStyle(theme),
         });
         term.open(host);
+        installLinks(term);
+        overlayScrollbar(term);
+        keepTextSharp(term, () => fitTerminal(term, host), abort.signal);
         fitTerminal(term, host);
         const resizeObserver = new ResizeObserver(() => fitTerminal(term, host));
         resizeObserver.observe(host);
@@ -580,7 +534,9 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
         // happen mid-drag; caching at touchstart avoids a WASM call
         // (and optional-chain allocation) on every touchmove frame.
         let touchCharHeight = 0;
+        let tapStart: { x: number; y: number } | null = null;
         const onTouchStart = (ev: TouchEvent) => {
+          tapStart = ev.touches.length === 1 ? { x: ev.touches[0].clientX, y: ev.touches[0].clientY } : null;
           if (ev.touches.length !== 1) { touchStartY = null; touchLastY = null; return; }
           touchStartY = ev.touches[0].clientY;
           touchLastY = touchStartY;
@@ -597,7 +553,23 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
           touchLastY = y;
         };
         const onTouchEnd = () => { touchStartY = null; touchLastY = null; };
+        // WEB-14.8. Runs before the terminal's own handler, which would open the keyboard.
+        const onTap = (ev: TouchEvent) => {
+          const start = tapStart;
+          tapStart = null;
+          const end = ev.changedTouches?.[0];
+          const canvas = host.querySelector('canvas');
+          if (!start || touchStartY === null || !end || !canvas || touchCharHeight === 0) return;
+          if (Math.hypot(end.clientX - start.x, end.clientY - start.y) >= touchCharHeight) return;
+          const url = linkAtPoint(term, canvas.getBoundingClientRect(), end.clientX, end.clientY);
+          if (!url) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          onTouchEnd();
+          openLink(url);
+        };
         const signal = abort.signal;
+        host.addEventListener('touchend', onTap, { capture: true, signal });
         host.addEventListener('touchstart', onTouchStart, { passive: true, signal });
         host.addEventListener('touchmove', onTouchMove, { passive: false, signal });
         host.addEventListener('touchend', onTouchEnd, { signal });
@@ -624,7 +596,7 @@ export function TerminalPane({ sessionName, role = 'interactive', fit = 'viewpor
       });
 
     // Kick off the first connection in parallel with wasm init —
-    // ghostty-web's init can take ~300ms on a cold load, and we
+    // loading ghostty-web can take ~300ms on a cold load, and we
     // shouldn't lose that time off the socket handshake.
     connect();
 

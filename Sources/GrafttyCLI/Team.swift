@@ -314,7 +314,7 @@ struct TeamHook: ParsableCommand {
             )
         }
         if runtime == .codex,
-           effectiveEvent == .sessionStart || effectiveEvent == .postToolUse,
+           effectiveEvent == .sessionStart || effectiveEvent == .userPromptSubmit || effectiveEvent == .postToolUse,
            let resolvedSessionID {
             bindCodexNativeSession(
                 event: effectiveEvent,
@@ -635,8 +635,8 @@ struct TeamHook: ParsableCommand {
             teamID: TeamLookup.id(of: resolved.team),
             worktree: resolved.worktreePath,
             paneSessionName: paneSessionName,
-            agentID: agentID,
-            allowRebind: event == .sessionStart,
+            launchAgentID: agentID,
+            trigger: event == .sessionStart ? .sessionStart : event == .userPromptSubmit ? .userPromptSubmit : .other,
             presenceStorage: TeamPresenceStorage(rootDirectory: root),
             sessionStorage: CodexAppServerSessionStorage(rootDirectory: root)
         )

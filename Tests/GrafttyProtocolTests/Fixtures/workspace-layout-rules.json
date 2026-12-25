@@ -1,0 +1,385 @@
+{
+  "cases": [
+    {"name": "agents share one pane as tabs",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"}
+      ],
+      "result": {"drawerVisible": false, "gallery": ["a", "b"], "lastAgent": "b", "stage": {"selected": "b", "tabs": ["a", "b"]}, "terminals": []}},
+    {"name": "adding an agent twice selects it",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "a"}
+      ],
+      "result": {"drawerVisible": false, "focused": "a", "gallery": ["a", "b"], "lastAgent": "a", "stage": {"selected": "a", "tabs": ["a", "b"]}, "terminals": []}},
+    {"name": "staging replaces the focused pane",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "other"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "other"},
+        {"op": "select", "session": "a"},
+        {"op": "addAgent", "session": "c"},
+        {"op": "select", "session": "a"},
+        {"op": "stage", "session": "c"}
+      ],
+      "result": {"drawerVisible": false, "focused": "c", "gallery": ["a", "b", "other", "c"], "lastAgent": "c", "stage": {"first": {"selected": "c", "tabs": ["a", "b", "c"]}, "ratio": 0.5, "second": {"selected": "other", "tabs": ["other"]}, "vertical": false}, "terminals": []}},
+    {"name": "staging takes an agent from behind another pane",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "other"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "other"},
+        {"op": "select", "session": "a"},
+        {"op": "select", "session": "other"},
+        {"op": "stage", "session": "b"}
+      ],
+      "result": {"drawerVisible": false, "focused": "b", "gallery": ["a", "b", "other"], "lastAgent": "b", "stage": {"first": {"selected": "a", "tabs": ["a"]}, "ratio": 0.5, "second": {"selected": "b", "tabs": ["other", "b"]}, "vertical": false}, "terminals": []}},
+    {"name": "staging an agent already on stage focuses it",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "other"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "other"},
+        {"op": "select", "session": "a"},
+        {"op": "stage", "session": "other"}
+      ],
+      "result": {"drawerVisible": false, "focused": "other", "gallery": ["a", "b", "other"], "lastAgent": "other", "stage": {"first": {"selected": "a", "tabs": ["a", "b"]}, "ratio": 0.5, "second": {"selected": "other", "tabs": ["other"]}, "vertical": false}, "terminals": []}},
+    {"name": "staging an unknown session does nothing",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "other"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "other"},
+        {"op": "select", "session": "a"},
+        {"op": "stage", "session": "absent"}
+      ],
+      "result": {"drawerVisible": false, "focused": "a", "gallery": ["a", "b", "other"], "lastAgent": "a", "stage": {"first": {"selected": "a", "tabs": ["a", "b"]}, "ratio": 0.5, "second": {"selected": "other", "tabs": ["other"]}, "vertical": false}, "terminals": []}},
+    {"name": "split left",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "split", "edge": "left", "pane": "a", "session": "b"}
+      ],
+      "result": {"drawerVisible": false, "gallery": ["a", "b"], "lastAgent": "b", "stage": {"first": {"selected": "b", "tabs": ["b"]}, "ratio": 0.5, "second": {"selected": "a", "tabs": ["a"]}, "vertical": false}, "terminals": []}},
+    {"name": "split above",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "split", "edge": "top", "pane": "a", "session": "b"}
+      ],
+      "result": {"drawerVisible": false, "gallery": ["a", "b"], "lastAgent": "b", "stage": {"first": {"selected": "b", "tabs": ["b"]}, "ratio": 0.5, "second": {"selected": "a", "tabs": ["a"]}, "vertical": true}, "terminals": []}},
+    {"name": "split below an inner pane",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "c"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "b"},
+        {"op": "split", "edge": "bottom", "pane": "b", "session": "c"},
+        {"op": "select", "session": "a"}
+      ],
+      "result": {"drawerVisible": false, "focused": "a", "gallery": ["a", "b", "c"], "lastAgent": "a", "stage": {"first": {"selected": "a", "tabs": ["a"]}, "ratio": 0.5, "second": {"first": {"selected": "b", "tabs": ["b"]}, "ratio": 0.5, "second": {"selected": "c", "tabs": ["c"]}, "vertical": true}, "vertical": false}, "terminals": []}},
+    {"name": "a lone tab cannot split its own pane",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "a"}
+      ],
+      "result": {"drawerVisible": false, "gallery": ["a"], "lastAgent": "a", "stage": {"selected": "a", "tabs": ["a"]}, "terminals": []}},
+    {"name": "a stage pane moves beside another",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "c"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "b"},
+        {"op": "split", "edge": "bottom", "pane": "b", "session": "c"},
+        {"op": "select", "session": "a"},
+        {"op": "split", "edge": "left", "pane": "c", "session": "a"}
+      ],
+      "result": {"drawerVisible": false, "focused": "b", "gallery": ["a", "b", "c"], "lastAgent": "a", "stage": {"first": {"selected": "b", "tabs": ["b"]}, "ratio": 0.5, "second": {"first": {"selected": "a", "tabs": ["a"]}, "ratio": 0.5, "second": {"selected": "c", "tabs": ["c"]}, "vertical": false}, "vertical": true}, "terminals": []}},
+    {"name": "moving the last tab closes its pane",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "c"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "b"},
+        {"op": "split", "edge": "bottom", "pane": "b", "session": "c"},
+        {"op": "select", "session": "a"},
+        {"op": "move", "pane": "a", "session": "b"}
+      ],
+      "result": {"drawerVisible": false, "focused": "a", "gallery": ["a", "b", "c"], "lastAgent": "b", "stage": {"first": {"selected": "b", "tabs": ["a", "b"]}, "ratio": 0.5, "second": {"selected": "c", "tabs": ["c"]}, "vertical": false}, "terminals": []}},
+    {"name": "a tab moves between groups before another",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "other"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "other"},
+        {"op": "select", "session": "a"},
+        {"op": "moveTab", "after": false, "session": "other", "target": "b"}
+      ],
+      "result": {"drawerVisible": false, "focused": "a", "gallery": ["a", "b", "other"], "lastAgent": "other", "stage": {"selected": "other", "tabs": ["a", "other", "b"]}, "terminals": []}},
+    {"name": "a tab moves inside its group without changing selection",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "other"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "other"},
+        {"op": "select", "session": "a"},
+        {"op": "moveTab", "after": false, "session": "b", "target": "a"}
+      ],
+      "result": {"drawerVisible": false, "focused": "a", "gallery": ["a", "b", "other"], "lastAgent": "a", "stage": {"first": {"selected": "a", "tabs": ["b", "a"]}, "ratio": 0.5, "second": {"selected": "other", "tabs": ["other"]}, "vertical": false}, "terminals": []}},
+    {"name": "a tab dropped on itself stays",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "other"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "other"},
+        {"op": "select", "session": "a"},
+        {"op": "moveTab", "after": true, "session": "a", "target": "a"}
+      ],
+      "result": {"drawerVisible": false, "focused": "a", "gallery": ["a", "b", "other"], "lastAgent": "a", "stage": {"first": {"selected": "a", "tabs": ["a", "b"]}, "ratio": 0.5, "second": {"selected": "other", "tabs": ["other"]}, "vertical": false}, "terminals": []}},
+    {"name": "removing a pane keeps its agents",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "other"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "other"},
+        {"op": "select", "session": "a"},
+        {"op": "select", "session": "other"},
+        {"op": "removePane", "pane": "other"}
+      ],
+      "result": {"drawerVisible": false, "focused": "a", "gallery": ["a", "b", "other"], "lastAgent": "a", "stage": {"selected": "a", "tabs": ["a", "b", "other"]}, "terminals": []}},
+    {"name": "removing the first pane hands focus on",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "c"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "b"},
+        {"op": "split", "edge": "bottom", "pane": "b", "session": "c"},
+        {"op": "select", "session": "a"},
+        {"op": "removePane", "pane": "a"}
+      ],
+      "result": {"drawerVisible": false, "focused": "b", "gallery": ["a", "b", "c"], "lastAgent": "b", "stage": {"first": {"selected": "b", "tabs": ["b", "a"]}, "ratio": 0.5, "second": {"selected": "c", "tabs": ["c"]}, "vertical": true}, "terminals": []}},
+    {"name": "the last pane stays",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "removePane", "pane": "a"}
+      ],
+      "result": {"drawerVisible": false, "gallery": ["a", "b"], "lastAgent": "b", "stage": {"selected": "b", "tabs": ["a", "b"]}, "terminals": []}},
+    {"name": "tile order survives stage changes",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "other"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "other"},
+        {"op": "select", "session": "a"},
+        {"op": "addAgent", "session": "c"},
+        {"op": "select", "session": "a"},
+        {"op": "moveTile", "after": false, "session": "c", "target": "a"},
+        {"op": "stage", "session": "b"},
+        {"op": "split", "edge": "bottom", "pane": "b", "session": "c"}
+      ],
+      "result": {"drawerVisible": false, "focused": "b", "gallery": ["c", "a", "b", "other"], "lastAgent": "c", "stage": {"first": {"first": {"selected": "b", "tabs": ["a", "b"]}, "ratio": 0.5, "second": {"selected": "c", "tabs": ["c"]}, "vertical": true}, "ratio": 0.5, "second": {"selected": "other", "tabs": ["other"]}, "vertical": false}, "terminals": []}},
+    {"name": "a tile moves after another",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "other"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "other"},
+        {"op": "select", "session": "a"},
+        {"op": "moveTile", "after": true, "session": "a", "target": "b"}
+      ],
+      "result": {"drawerVisible": false, "focused": "a", "gallery": ["b", "a", "other"], "lastAgent": "a", "stage": {"first": {"selected": "a", "tabs": ["a", "b"]}, "ratio": 0.5, "second": {"selected": "other", "tabs": ["other"]}, "vertical": false}, "terminals": []}},
+    {"name": "a missing tile does not move",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "other"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "other"},
+        {"op": "select", "session": "a"},
+        {"op": "moveTile", "after": true, "session": "absent", "target": "a"}
+      ],
+      "result": {"drawerVisible": false, "focused": "a", "gallery": ["a", "b", "other"], "lastAgent": "a", "stage": {"first": {"selected": "a", "tabs": ["a", "b"]}, "ratio": 0.5, "second": {"selected": "other", "tabs": ["other"]}, "vertical": false}, "terminals": []}},
+    {"name": "the gallery button hides several agents",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "toggleGallery", "count": 2}
+      ],
+      "result": {"drawerVisible": false, "gallery": ["a", "b"], "galleryVisible": false, "lastAgent": "b", "stage": {"selected": "b", "tabs": ["a", "b"]}, "terminals": []}},
+    {"name": "a second agent reopens a hidden gallery",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "toggleGallery", "count": 1},
+        {"op": "toggleGallery", "count": 1},
+        {"op": "addAgent", "session": "b"}
+      ],
+      "result": {"drawerVisible": false, "gallery": ["a", "b"], "lastAgent": "b", "stage": {"selected": "b", "tabs": ["a", "b"]}, "terminals": []}},
+    {"name": "a third agent leaves the gallery hidden",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "toggleGallery", "count": 2},
+        {"op": "addAgent", "session": "c"}
+      ],
+      "result": {"drawerVisible": false, "gallery": ["a", "b", "c"], "galleryVisible": false, "lastAgent": "c", "stage": {"selected": "c", "tabs": ["a", "b", "c"]}, "terminals": []}},
+    {"name": "a shell opens the drawer",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addTerminal", "session": "shell"}
+      ],
+      "result": {"drawerVisible": true, "gallery": ["a"], "lastAgent": "a", "selectedTerminal": "shell", "stage": {"selected": "a", "tabs": ["a"]}, "terminals": ["shell"]}},
+    {"name": "hiding the drawer returns to the last agent",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addTerminal", "session": "shell"},
+        {"op": "hideDrawer"}
+      ],
+      "result": {"drawerVisible": false, "focused": "a", "gallery": ["a"], "lastAgent": "a", "selectedTerminal": "shell", "stage": {"selected": "a", "tabs": ["a"]}, "terminals": ["shell"]}},
+    {"name": "reopening the drawer keeps its shell",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addTerminal", "session": "shell"},
+        {"op": "hideDrawer"},
+        {"op": "openDrawer"}
+      ],
+      "result": {"drawerVisible": true, "focused": "a", "gallery": ["a"], "lastAgent": "a", "selectedTerminal": "shell", "stage": {"selected": "a", "tabs": ["a"]}, "terminals": ["shell"]}},
+    {"name": "a shell shares the stage",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "select", "session": "a"},
+        {"op": "addTerminal", "session": "shell"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "shell"}
+      ],
+      "result": {"drawerVisible": true, "focused": "a", "gallery": ["a", "b", "shell"], "lastAgent": "shell", "stage": {"first": {"selected": "a", "tabs": ["a", "b"]}, "ratio": 0.5, "second": {"selected": "shell", "tabs": ["shell"]}, "vertical": false}, "terminals": []}},
+    {"name": "a removed shell pane returns to the drawer",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "select", "session": "a"},
+        {"op": "addTerminal", "session": "shell"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "shell"},
+        {"op": "removePane", "pane": "shell"},
+        {"op": "returnHiddenShells", "agents": ["a", "b"]}
+      ],
+      "result": {"drawerVisible": true, "focused": "a", "gallery": ["a", "b"], "lastAgent": "a", "selectedTerminal": "shell", "stage": {"selected": "a", "tabs": ["a", "b"]}, "terminals": ["shell"]}},
+    {"name": "a replaced shell returns to the drawer",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "select", "session": "a"},
+        {"op": "addTerminal", "session": "shell"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "shell"},
+        {"op": "select", "session": "shell"},
+        {"op": "stage", "session": "b"},
+        {"op": "returnHiddenShells", "agents": ["a", "b"]}
+      ],
+      "result": {"drawerVisible": true, "focused": "b", "gallery": ["a", "b"], "lastAgent": "b", "selectedTerminal": "shell", "stage": {"first": {"selected": "a", "tabs": ["a"]}, "ratio": 0.5, "second": {"selected": "b", "tabs": ["b"]}, "vertical": false}, "terminals": ["shell"]}},
+    {"name": "a shell moves back to the drawer",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "select", "session": "a"},
+        {"op": "addTerminal", "session": "shell"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "shell"},
+        {"op": "moveToDrawer", "session": "shell"}
+      ],
+      "result": {"drawerVisible": true, "focused": "a", "gallery": ["a", "b"], "lastAgent": "a", "selectedTerminal": "shell", "stage": {"selected": "a", "tabs": ["a", "b"]}, "terminals": ["shell"]}},
+    {"name": "closing the staged agent stages another",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "other"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "other"},
+        {"op": "select", "session": "a"},
+        {"op": "remove", "session": "a"}
+      ],
+      "result": {"drawerVisible": false, "focused": "b", "gallery": ["b", "other"], "lastAgent": "b", "stage": {"first": {"selected": "b", "tabs": ["b"]}, "ratio": 0.5, "second": {"selected": "other", "tabs": ["other"]}, "vertical": false}, "terminals": []}},
+    {"name": "closing a drawer shell selects the next",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addTerminal", "session": "x"},
+        {"op": "addTerminal", "session": "y"},
+        {"op": "remove", "session": "y"}
+      ],
+      "result": {"drawerVisible": true, "gallery": ["a"], "lastAgent": "a", "selectedTerminal": "x", "stage": {"selected": "a", "tabs": ["a"]}, "terminals": ["x"]}},
+    {"name": "discovery keeps the selection",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addTerminal", "session": "shell"},
+        {"op": "hideDrawer"},
+        {"op": "reconcile", "agents": ["a", "b"], "live": ["a", "b", "shell", "new"]}
+      ],
+      "result": {"drawerVisible": false, "focused": "a", "gallery": ["a", "b"], "lastAgent": "a", "selectedTerminal": "shell", "stage": {"selected": "a", "tabs": ["a", "b"]}, "terminals": ["shell", "new"]}},
+    {"name": "closed sessions leave the stage",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "other"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "other"},
+        {"op": "select", "session": "a"},
+        {"op": "reconcile", "agents": ["b", "other"], "live": ["b", "other"]}
+      ],
+      "result": {"drawerVisible": false, "gallery": ["b", "other"], "lastAgent": "other", "stage": {"first": {"selected": "b", "tabs": ["b"]}, "ratio": 0.5, "second": {"selected": "other", "tabs": ["other"]}, "vertical": false}, "terminals": []}},
+    {"name": "everything closed empties the stage",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "addAgent", "session": "other"},
+        {"op": "split", "edge": "right", "pane": "a", "session": "other"},
+        {"op": "select", "session": "a"},
+        {"op": "addTerminal", "session": "shell"},
+        {"op": "reconcile", "agents": [], "live": []}
+      ],
+      "result": {"drawerVisible": true, "gallery": [], "terminals": []}},
+    {"name": "a late launched agent leaves the drawer",
+      "steps": [
+        {"op": "addAgent", "session": "x"},
+        {"op": "addTerminal", "session": "claude"},
+        {"op": "reconcile", "agents": ["x", "claude"], "launched": ["claude"], "live": ["x", "claude"]}
+      ],
+      "result": {"drawerVisible": false, "gallery": ["x", "claude"], "lastAgent": "x", "stage": {"selected": "x", "tabs": ["x", "claude"]}, "terminals": []}},
+    {"name": "an agent started by hand stays in the drawer",
+      "steps": [
+        {"op": "addAgent", "session": "x"},
+        {"op": "addTerminal", "session": "zsh"},
+        {"op": "reconcile", "agents": ["x", "zsh"], "live": ["x", "zsh"]}
+      ],
+      "result": {"drawerVisible": true, "gallery": ["x"], "lastAgent": "x", "selectedTerminal": "zsh", "stage": {"selected": "x", "tabs": ["x"]}, "terminals": ["zsh"]}},
+    {"name": "a new agent never joins a shell's pane",
+      "steps": [
+        {"op": "addAgent", "session": "a"},
+        {"op": "addAgent", "session": "b"},
+        {"op": "select", "session": "a"},
+        {"op": "addTerminal", "session": "shell"},
+        {"op": "split", "edge": "left", "pane": "a", "session": "shell"},
+        {"op": "select", "session": "shell"},
+        {"op": "reconcile", "agents": ["a", "b", "c"], "live": ["a", "b", "shell", "c"]}
+      ],
+      "result": {"drawerVisible": true, "focused": "shell", "gallery": ["a", "b", "shell", "c"], "lastAgent": "shell", "stage": {"first": {"selected": "shell", "tabs": ["shell"]}, "ratio": 0.5, "second": {"selected": "a", "tabs": ["a", "b", "c"]}, "vertical": false}, "terminals": []}}
+  ],
+  "drops": [
+    {"edge": "left", "height": 60, "width": 100, "x": 10, "y": 5},
+    {"edge": "right", "height": 60, "width": 100, "x": 90, "y": 55},
+    {"edge": "top", "height": 60, "width": 100, "x": 50, "y": 5},
+    {"edge": "bottom", "height": 60, "width": 100, "x": 50, "y": 55},
+    {"height": 60, "width": 100, "x": 50, "y": 30},
+    {"height": 60, "width": 100, "x": 30, "y": 30},
+    {"height": 60, "width": 100, "x": 70, "y": 30},
+    {"edge": "left", "height": 60, "width": 100, "x": 29, "y": 30},
+    {"edge": "right", "height": 60, "width": 100, "x": 71, "y": 30},
+    {"height": 60, "width": 100, "x": 50, "y": 18},
+    {"height": 60, "width": 100, "x": 50, "y": 42}
+  ],
+  "drawerHeights": [
+    {"available": 600, "by": 0, "height": 420, "requested": 700},
+    {"available": 600, "by": -40, "height": 380, "requested": 700},
+    {"available": 600, "by": 40, "height": 420, "requested": 700},
+    {"available": 100, "by": 0, "height": 70, "requested": 240},
+    {"available": 600, "by": 0, "height": 240, "requested": 240},
+    {"available": 600, "by": -200, "height": 120, "requested": 240},
+    {"available": 600, "by": 24, "height": 264, "requested": 240}
+  ]
+}

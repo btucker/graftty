@@ -5,11 +5,14 @@ import { SessionPage } from './routes/session.$name';
 import { NewWorktreePage } from './routes/new';
 import { WorktreeDetailPage } from './routes/worktree.$path';
 
-// The desktop shell unmounts while the Add Worktree form is open.
 declare module '@tanstack/react-router' {
   interface HistoryState {
-    worktreeFocus?: { path: string; session: string | null };
+    /** A new worktree whose agent works on its own, so nothing opens it. */
     backgroundPath?: string;
+    /** A new worktree to open once the host lists it. */
+    openedPath?: string;
+    /** The repository the Add Worktree form starts on. */
+    repoPath?: string;
   }
 }
 

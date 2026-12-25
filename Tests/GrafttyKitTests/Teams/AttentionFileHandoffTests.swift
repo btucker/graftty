@@ -409,8 +409,11 @@ struct AttentionFileHandoffTests {
         let observer = AttentionFileHandoffObserver(handoff: handoff, debounceDelay: .milliseconds(30))
         defer { observer.stop() }
 
+        // Drain on the observer's queue. While an event is still pending, a
+        // late directory change may rightly report it again.
         try observer.start {
             triggers.increment()
+            if let files = try? handoff.takeActivities({ _ in }) { try? handoff.remove(files) }
         }
         // Initial start() check runs once (or zero if no files exist); record baseline.
         try await Task.sleep(for: .milliseconds(80))
@@ -429,13 +432,9 @@ struct AttentionFileHandoffTests {
         while triggers.value == baseline, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        let afterEvent = triggers.value
-        #expect(afterEvent == baseline + 1)
-
-        let files = try handoff.takeActivities { _ in }
-        try handoff.remove(files)
         try await Task.sleep(for: .milliseconds(150))
-        #expect(triggers.value == afterEvent, "handoff.remove should not self-trigger another callback when no events remain")
+        #expect(!handoff.hasPendingEventFiles())
+        #expect(triggers.value == baseline + 1, "handoff.remove should not self-trigger another callback when no events remain")
     }
 
     @Test("Duplicate Claude Stop handlers share the current user turn receipt")

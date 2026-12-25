@@ -1230,6 +1230,9 @@ struct GrafttyApp: App {
         // The registry retains this ticker for AppServices' lifetime.
         let claudeAgentsTicker = PollingTicker.agentLiveness()
         services.claudeSessionRegistry.start(ticker: claudeAgentsTicker)
+        SidebarHostController.shared.followCloudAgents(.shared)
+        CloudAgentStore.shared.start(ticker: PollingTicker.cloudAgents(),
+                                     connections: CloudLibrary.shared.$connections.eraseToAnyPublisher())
 
         reconcileOnLaunch {
             staleWorktreeAutoDismissTicker.start {
@@ -1423,11 +1426,18 @@ struct GrafttyApp: App {
         // `@MainActor`: every write to appState and every terminal-surface
         // creation happens on the main actor, as from the sidebar's "+".
         webController.setWorktreeCreator { req in
-            let branch: BranchSelection = req.existing
-                ? .useExisting(name: req.branchName, source: .local)
-                : .createNew(name: req.branchName)
+            let repository = await worktreeManagement.repositories(includingBranches: true, path: req.repoPath).first
+            guard let req = try? await req.named(in: repository) else { return .internalFailure("The request was cancelled.") }
+            let branch: BranchSelection
+            if req.existing {
+                let source = try? await GitExistingBranchSource.resolve(repoPath: req.repoPath, branchName: req.branchName)
+                branch = .useExisting(name: req.branchName, source: source ?? .local)
+            } else {
+                branch = .createNew(name: req.branchName)
+            }
             return await .init(worktreeManagement.create(
-                repoPath: req.repoPath, worktreeName: req.worktreeName, branch: branch, entryPoint: .web, agent: req.agent
+                repoPath: req.repoPath, worktreeName: req.worktreeName, branch: branch, entryPoint: .web,
+                agent: req.agent, launchAgent: req.agent.launchAgent
             ))
         }
 
@@ -1436,6 +1446,36 @@ struct GrafttyApp: App {
         webController.setWorktreeRemover { req in
             await .init(worktreeManagement.delete(worktreePath: req.worktreePath, force: req.force))
         }
+
+        // WEB-10.2 to WEB-10.4: browsers use the paired-device handlers, after
+        // the ones for worktrees elsewhere (WEB-12.1 to WEB-12.11).
+        let browserRemotes = BrowserRemoteWorktrees(model: services.remoteMacsModel, localDeviceID: localWorktreeOrigin.deviceID)
+        webController.setRemoteWorktrees(browserRemotes.webServer)
+        webController.setProjectsProvider { await browserRemotes.projects() }
+        webController.setThemeProvider { [terminalManager] in await MainActor.run { WebTheme(terminalManager.theme.core) } }
+        let chatService = services.agentChatService
+        let commandServices = services
+        let manageLocal = Self.makeWorktreeManagementMutator(
+            appState: appStateBinding, workspaceWindows: workspaceWindows, terminalManager: terminalManager,
+            services: { commandServices }, worktreeManagement: worktreeManagement, portScanner: portScanner,
+            localWorktreeOrigin: localWorktreeOrigin)
+        let controlLocal = Self.makePaneControlMutator(
+            appState: appStateBinding, terminalManager: terminalManager, services: services)
+        webController.setHostCommands(
+            worktreeManager: { request in
+                if let response = await browserRemotes.manage(request) { return response }
+                return await manageLocal(request)
+            },
+            paneController: { request in
+                if let response = await browserRemotes.control(request) { return response }
+                return await controlLocal(request)
+            },
+            agentChatOpener: { _, worktreePath, agentID, features in
+                await MainActor.run {
+                    browserRemotes.chat(worktreePath: worktreePath, agentID: agentID, features: features)
+                        ?? chatService.connection(worktreePath: worktreePath, agentID: agentID, features: features)
+                }
+            })
 
         let makeTailcatStreamServer: (@Sendable () async -> DirectSSHHostServer)?
         if let hostKey = services.hostKey() {

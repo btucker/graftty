@@ -1,329 +1,303 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLocation, useNavigate, Link } from '@tanstack/react-router';
+import { attachmentsProblem, draftDocument, pngImage, type DraftDocument, type DraftImage } from '../chat/attachments';
+import { postToHost, worktreeCommand, type RepositoryBranch, type RepositoryDetails } from '../host';
 import { sanitizeWorktreeName, trimForSubmit } from '../sanitizeWorktreeName';
+import { Icon } from '../theme/Icon';
+import { AgentPicker } from '../worktree/AgentPicker';
+import { BranchPicker } from '../worktree/BranchPicker';
+import { canCreate, optionsSummary, startingAgent, type AgentChoice, type BranchMode } from '../worktree/newWorktree';
 
 interface RepoInfo {
   path: string;
   displayName: string;
-  defaultBranchStatus?: {
-    branchName: string;
-    remoteRef: string;
-    behindCount: number;
-  } | null;
+  defaultBranchStatus?: { branchName: string; remoteRef: string; behindCount: number } | null;
 }
 
-interface CreateResponse {
-  sessionName: string;
-  worktreePath: string;
-}
+type ReposState = { kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'ready'; repos: RepoInfo[] };
 
-type ReposState =
-  | { kind: 'loading' }
-  | { kind: 'error'; message: string }
-  | { kind: 'ready'; repos: RepoInfo[] };
+/** The host refuses more than this with a new worktree: `maximumPromptImageBytes`. */
+const MAX_ATTACHED_BYTES = 2.5 * 1024 * 1024;
 
-/// Web parallel of `Sources/Graftty/Views/AddWorktreeSheet.swift`.
-/// Parity notes:
-/// - Branch field defaults to mirror the worktree name until the user
-///   types something different in the branch field, after which it
-///   stops auto-syncing.
-/// - Input is sanitized live via the shared `sanitizeWorktreeName` port
-///   so pasting `my feature/foo!` immediately becomes `my-feature-foo-`.
-/// - Trim-on-submit strips leading/trailing whitespace, dashes, and
-///   dots (matches the Swift `submitTrimSet`).
+interface Attached { images: DraftImage[]; documents: DraftDocument[] }
+const NOTHING: Attached = { images: [], documents: [] };
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
 export function NewWorktreePage() {
-  const navigate = useNavigate();
-  const { worktreeFocus } = useLocation().state;
-  const [reposState, setReposState] = useState<ReposState>({ kind: 'loading' });
-  const [selectedRepo, setSelectedRepo] = useState<string>('');
-  const [worktreeName, setWorktreeName] = useState<string>('');
-  const [branchName, setBranchName] = useState<string>('');
-  const [branchMirrors, setBranchMirrors] = useState<boolean>(true);
-  const [agentProvider, setAgentProvider] = useState('');
-  const [taskDescription, setTaskDescription] = useState('');
-  const [submitting, setSubmitting] = useState<boolean>(false);
-  const [pullingDefaultBranch, setPullingDefaultBranch] = useState<boolean>(false);
-  const [pullOfferVisible, setPullOfferVisible] = useState<boolean>(false);
-  const [defaultBranchDecisionRepos, setDefaultBranchDecisionRepos] = useState<Set<string>>(() => new Set());
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  const formOpen = useRef(true);
+  const { repoPath } = useLocation().state;
+  const [state, setState] = useState<ReposState>({ kind: 'loading' });
   useEffect(() => {
-    formOpen.current = true;
-    let cancelled = false;
+    let current = true;
     void (async () => {
       try {
-        const res = await fetch('/repos', { credentials: 'same-origin' });
-        if (!res.ok) throw new Error(`/repos → ${res.status}`);
-        const repos = (await res.json()) as RepoInfo[];
-        if (cancelled) return;
-        setReposState({ kind: 'ready', repos });
-        if (repos.length > 0) setSelectedRepo(repos[0].path);
-      } catch (err) {
-        if (!cancelled) {
-          setReposState({
-            kind: 'error',
-            message: err instanceof Error ? err.message : String(err),
-          });
-        }
+        const response = await fetch('/repos', { credentials: 'same-origin' });
+        if (!response.ok) throw new Error(`Could not list projects (${response.status})`);
+        const repos = (await response.json()) as RepoInfo[];
+        if (current) setState({ kind: 'ready', repos });
+      } catch (error) {
+        if (current) setState({ kind: 'error', message: messageOf(error) });
       }
     })();
-    return () => {
-      cancelled = true;
-      formOpen.current = false;
-    };
+    return () => { current = false; };
   }, []);
 
-  const handleWorktreeNameChange = (raw: string) => {
-    const sanitized = sanitizeWorktreeName(raw);
-    setWorktreeName(sanitized);
-    if (branchMirrors) setBranchName(sanitized);
+  if (state.kind === 'ready' && state.repos.length > 0) return <NewWorktreeForm repos={state.repos} asked={repoPath} />;
+  return (
+    <div className="new-worktree">
+      <h1>Add Worktree</h1>
+      {state.kind === 'loading' ? <p className="caption">Loading…</p>
+        : <p className="caption">{state.kind === 'error' ? state.message : 'No repositories tracked. Open one in Graftty first.'}</p>}
+      <div className="button-row"><Link className="button" to="/">← Back to sessions</Link></div>
+    </div>
+  );
+}
+
+/** The Mac's `AddWorktreeSheet`: the task first, with names and branches folded away. */
+function NewWorktreeForm({ repos, asked }: { repos: RepoInfo[]; asked?: string }) {
+  const navigate = useNavigate();
+  const named = repos.find(({ path }) => path === asked);
+  const [repo, setRepo] = useState(named ?? repos[0]);
+  const [details, setDetails] = useState<RepositoryDetails[]>();
+  const [name, setName] = useState('');
+  const [mode, setMode] = useState<BranchMode>('new');
+  const [newBranch, setNewBranch] = useState('');
+  const [picked, setPicked] = useState<RepositoryBranch | null>(null);
+  const [branchFollowsName, setBranchFollowsName] = useState(true);
+  const [nameFollowsBranch, setNameFollowsBranch] = useState(true);
+  const [chosenAgent, setChosenAgent] = useState<AgentChoice | null>(null);
+  const [model, setModel] = useState('');
+  const [task, setTask] = useState('');
+  const [{ images, documents }, setAttached] = useState<Attached>(NOTHING);
+  const [reading, setReading] = useState(0);
+  const [busy, setBusy] = useState<'creating' | 'pulling' | null>(null);
+  const [settledBehind, setSettledBehind] = useState<string[]>([]);
+  const [toggled, setToggled] = useState<boolean | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  /** The newest list, for files that finish reading before the next render. */
+  const attached = useRef(NOTHING);
+  const keep = (next: Attached) => { attached.current = next; setAttached(next); };
+  const formOpen = useRef(true);
+
+  const cancel = useCallback(() => { void navigate({ to: '/' }); }, [navigate]);
+  useEffect(() => {
+    formOpen.current = true;
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.isComposing) cancel(); };
+    window.addEventListener('keydown', onKey);
+    return () => { formOpen.current = false; window.removeEventListener('keydown', onKey); };
+  }, [cancel]);
+  useEffect(() => {
+    let current = true;
+    // The form works without these; only the lists of branches and agents need them.
+    worktreeCommand({ type: 'list_repositories' }).then((reply) => reply.repositories ?? [], () => [])
+      .then((found) => { if (current) setDetails(found); });
+    return () => { current = false; };
+  }, []);
+
+  const detail = details?.find(({ id }) => id === repo.path);
+  const agent = chosenAgent ?? startingAgent(detail?.defaultAgentProvider, detail?.installedAgents);
+  const launches = agent !== 'shell';
+  const branch = mode === 'new' ? newBranch : picked?.name ?? '';
+  const behind = mode === 'new' && !settledBehind.includes(repo.path) && (repo.defaultBranchStatus?.behindCount ?? 0) > 0
+    ? repo.defaultBranchStatus! : null;
+  const optionsOpen = toggled ?? (!launches || behind !== null || (repos.length > 1 && !named));
+  const ready = busy === null && reading === 0 && canCreate({ name, mode, branch });
+
+  const changeName = (raw: string) => {
+    const next = sanitizeWorktreeName(raw);
+    setName(next);
+    if (mode === 'new' && branchFollowsName) setNewBranch(next);
+    // A name the person typed stays; one that a branch gave, or none, takes the next branch's.
+    setNameFollowsBranch(next === '' || (mode === 'existing' && picked !== null && next === sanitizeWorktreeName(picked.name)));
+  };
+  const changeNewBranch = (raw: string) => {
+    const next = sanitizeWorktreeName(raw);
+    setNewBranch(next);
+    if (next !== name) setBranchFollowsName(false);
+  };
+  const pick = (next: RepositoryBranch | null) => {
+    setPicked(next);
+    if (next && nameFollowsBranch) setName(sanitizeWorktreeName(next.name));
+  };
+  const attach = async (files: File[]) => {
+    if (files.length === 0) return;
+    setProblem(null);
+    setReading((count) => count + 1);
+    const pictures = files.filter((file) => file.type.startsWith('image/'));
+    const added = await Promise.all([
+      Promise.all(pictures.map(pngImage)), Promise.all(files.filter((file) => !pictures.includes(file)).map(draftDocument)),
+    ]).catch(() => null);
+    setReading((count) => count - 1);
+    if (!added) { setProblem('That file could not be read.'); return; }
+    // More files can arrive while these are being read.
+    const all = { images: [...attached.current.images, ...added[0]], documents: [...attached.current.documents, ...added[1]] };
+    const size = [...all.images, ...all.documents].reduce((sum, file) => sum + file.size, 0);
+    const tooMuch = attachmentsProblem(all.images, all.documents) ?? (size > MAX_ATTACHED_BYTES ? 'Attachments must total 2.5 MB or less.' : null);
+    if (tooMuch) setProblem(tooMuch);
+    else keep(all);
   };
 
-  const handleBranchNameChange = (raw: string) => {
-    const sanitized = sanitizeWorktreeName(raw);
-    setBranchName(sanitized);
-    if (sanitized !== worktreeName) setBranchMirrors(false);
-  };
-
-  const canSubmit = useMemo(() => {
-    if (submitting || pullingDefaultBranch) return false;
-    if (!selectedRepo) return false;
-    return trimForSubmit(worktreeName).length > 0 &&
-           trimForSubmit(branchName).length > 0;
-  }, [submitting, pullingDefaultBranch, selectedRepo, worktreeName, branchName]);
-
-  const selectedRepoInfo = useMemo(() => {
-    if (reposState.kind !== 'ready') return null;
-    return reposState.repos.find((r) => r.path === selectedRepo) ?? null;
-  }, [reposState, selectedRepo]);
-
-  const shouldOfferDefaultBranchPull = useMemo(() => {
-    const status = selectedRepoInfo?.defaultBranchStatus;
-    return !!status &&
-      status.behindCount > 0 &&
-      !defaultBranchDecisionRepos.has(selectedRepo);
-  }, [defaultBranchDecisionRepos, selectedRepo, selectedRepoInfo]);
-
-  const submitWorktree = async () => {
-    setErrorMessage(null);
-    setSubmitting(true);
+  const create = async () => {
+    setProblem(null);
+    setBusy('creating');
     try {
-      const body = {
-        repoPath: selectedRepo,
-        worktreeName: trimForSubmit(worktreeName),
-        branchName: trimForSubmit(branchName),
-        agent: { ...(agentProvider ? { provider: agentProvider } : {}), taskDescription },
-      };
-      const res = await fetch('/worktrees', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', 'X-Graftty-Request': '1' },
-        body: JSON.stringify(body),
+      const response = await postToHost('/worktrees', {
+        repoPath: repo.path,
+        worktreeName: trimForSubmit(name),
+        branchName: mode === 'new' ? trimForSubmit(branch) : branch,
+        ...(mode === 'existing' ? { existing: true } : {}),
+        agent: {
+          ...(launches ? {} : { launchAgent: false }),
+          ...(launches && agent ? { provider: agent } : {}),
+          ...(launches && model ? { model } : {}),
+          taskDescription: task,
+          ...(images.length > 0 ? { promptImages: images.map(({ data }) => data) } : {}),
+          ...(documents.length > 0 ? { promptFiles: documents.map(({ name: file, data }) => ({ name: file, data })) } : {}),
+        },
       });
-      if (!res.ok) {
-        // The server always returns JSON with {error}. Fall back to a
-        // generic message if the body is unparseable so we never show
-        // "[object Object]" in the red strip.
-        let msg = `request failed (${res.status})`;
-        try {
-          const err = (await res.json()) as { error?: string };
-          if (err.error) msg = err.error;
-        } catch { /* keep fallback */ }
-        setErrorMessage(msg);
-        setSubmitting(false);
-        return;
-      }
-      const payload = (await res.json()) as CreateResponse;
-      // The host can finish after the user has already left the form.
+      const created = (await response.json()) as { sessionName: string; worktreePath: string };
+      // The host can finish after the person has already left the form.
       if (!formOpen.current) return;
-      if (body.agent.taskDescription.trim()) {
-        void navigate({ to: '/', state: { worktreeFocus, backgroundPath: payload.worktreePath } });
-        return;
-      }
-      void navigate({
-        to: '/session/$name',
-        params: { name: payload.sessionName },
-      });
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
-      setSubmitting(false);
+      const hasTask = task.trim() !== '' || images.length + documents.length > 0;
+      void navigate(launches && hasTask
+        ? { to: '/', state: { backgroundPath: created.worktreePath } }
+        : { to: '/session/$name', params: { name: created.sessionName }, state: { openedPath: created.worktreePath } });
+    } catch (error) {
+      setProblem(messageOf(error));
+      setBusy(null);
     }
   };
-
-  const handlePullDefaultBranch = async () => {
-    if (!selectedRepo) return;
-    setErrorMessage(null);
-    setPullingDefaultBranch(true);
+  const settleBehind = () => setSettledBehind([...settledBehind, repo.path]);
+  const pull = async () => {
+    setProblem(null);
+    setBusy('pulling');
     try {
-      const res = await fetch('/repos/default-branch/pull', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', 'X-Graftty-Request': '1' },
-        body: JSON.stringify({ repoPath: selectedRepo }),
-      });
-      if (!res.ok) {
-        let msg = `request failed (${res.status})`;
-        try {
-          const err = (await res.json()) as { error?: string };
-          if (err.error) msg = err.error;
-        } catch { /* keep fallback */ }
-        setErrorMessage(msg);
-        return;
-      }
-      setDefaultBranchDecisionRepos((prev) => new Set(prev).add(selectedRepo));
-      setPullOfferVisible(false);
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
-    } finally {
-      setPullingDefaultBranch(false);
+      await postToHost('/repos/default-branch/pull', { repoPath: repo.path });
+      settleBehind();
+    } catch (error) {
+      setProblem(messageOf(error));
     }
+    setBusy(null);
   };
-
-  const createAnyway = async () => {
-    if (!canSubmit) return;
-    setDefaultBranchDecisionRepos((prev) => new Set(prev).add(selectedRepo));
-    setPullOfferVisible(false);
-    await submitWorktree();
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (ready && !behind) void create();
   };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canSubmit) return;
-    setErrorMessage(null);
-    if (shouldOfferDefaultBranchPull) {
-      setPullOfferVisible(true);
-      return;
-    }
-    await submitWorktree();
-  };
-
-  if (reposState.kind === 'loading') {
-    return <div className="picker-status">loading repositories…</div>;
-  }
-  if (reposState.kind === 'error') {
-    return <div className="picker-status picker-error">error: {reposState.message}</div>;
-  }
-  if (reposState.repos.length === 0) {
-    return (
-      <div className="picker">
-        <h1>Add worktree</h1>
-        <div className="picker-status">
-          No repositories tracked. Open one in Graftty first.
-        </div>
-        <Link className="new-worktree-back" to="/">← Back to sessions</Link>
-      </div>
-    );
-  }
 
   return (
-    <div className="picker">
-      <h1>
-        Add worktree
-        {selectedRepoInfo ? <> to <span className="new-worktree-repo">{selectedRepoInfo.displayName}</span></> : null}
-      </h1>
-      <form className="new-worktree-form" onSubmit={handleSubmit}>
-        {reposState.repos.length > 1 && (
-          <label className="new-worktree-field">
-            <span>Repository</span>
-            <select
-              value={selectedRepo}
-              onChange={(e) => {
-                setSelectedRepo(e.target.value);
-                setPullOfferVisible(false);
-              }}
-              disabled={submitting}
-            >
-              {reposState.repos.map((r) => (
-                <option key={r.path} value={r.path}>{r.displayName}</option>
-              ))}
-            </select>
-          </label>
-        )}
-        <label className="new-worktree-field">
-          <span>Worktree name</span>
-          <input
-            type="text"
-            value={worktreeName}
-            placeholder="feature-xyz"
-            autoFocus
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            disabled={submitting}
-            onChange={(e) => handleWorktreeNameChange(e.target.value)}
-          />
-        </label>
-        <label className="new-worktree-field">
-          <span>Branch</span>
-          <input
-            type="text"
-            value={branchName}
-            placeholder="feature-xyz"
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            disabled={submitting}
-            onChange={(e) => handleBranchNameChange(e.target.value)}
-          />
-        </label>
-        <label className="new-worktree-field">
-          <span>Agent</span>
-          <select value={agentProvider} onChange={(e) => setAgentProvider(e.target.value)} disabled={submitting}>
-            <option value="">Default agent</option>
-            <option value="codex">Codex</option>
-            <option value="claude">Claude</option>
-            <option value="antigravity">Antigravity</option>
-          </select>
-        </label>
-        <label className="new-worktree-field">
-          <span>What do you want to do?</span>
-          <textarea rows={4} value={taskDescription} onChange={(e) => setTaskDescription(e.target.value)} disabled={submitting} />
-        </label>
-        <small>Optional. Sent as the agent's first message.</small>
-        {pullOfferVisible && shouldOfferDefaultBranchPull && selectedRepoInfo?.defaultBranchStatus && (
-          <div className="new-worktree-warning">
+    <form className="new-worktree" onSubmit={submit}
+          onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
+          onDrop={(event) => {
+            const files = [...event.dataTransfer.files];
+            if (files.length === 0) return;
+            event.preventDefault();
+            if (launches && !busy) void attach(files);
+          }}>
+      <h1>Add Worktree to {repo.displayName}</h1>
+      <div className="prompt">
+        {images.length + documents.length > 0 ? (
+          <div className="prompt-files">
+            {images.map((image, index) => (
+              <button key={index} type="button" aria-label={`Remove image ${index + 1}`} disabled={busy !== null}
+                      onClick={() => keep({ images: images.filter((other) => other !== image), documents })}><img src={image.url} alt="" /></button>
+            ))}
+            {documents.map((document, index) => (
+              <button key={index} type="button" aria-label={`Remove ${document.name}`} disabled={busy !== null}
+                      onClick={() => keep({ images, documents: documents.filter((other) => other !== document) })}><span>{document.name}</span><Icon name="close" size={10} /></button>
+            ))}
+          </div>
+        ) : null}
+        <textarea aria-label="What do you want to do?" placeholder={launches ? 'What do you want to do?' : 'No agent message (shell only)'} rows={5}
+                  value={task} autoFocus={!optionsOpen} disabled={busy !== null || !launches} onChange={(event) => setTask(event.target.value)}
+                  onPaste={(event) => {
+                    const files = [...event.clipboardData.files];
+                    if (files.length === 0) return;
+                    event.preventDefault();
+                    void attach(files);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.nativeEvent.isComposing) return;
+                    event.preventDefault();
+                    event.currentTarget.form?.requestSubmit();
+                  }} />
+        <div className="prompt-bar">
+          <button type="button" className="icon-button" aria-label="Attach files" title="Attach files" disabled={busy !== null || !launches}
+                  onClick={() => picker.current?.click()}><Icon name="plus" /></button>
+          <input ref={picker} type="file" multiple hidden onChange={(event) => {
+            const files = [...event.target.files ?? []];
+            event.target.value = '';
+            void attach(files);
+          }} />
+          <span className="spacer" />
+          <AgentPicker choice={agent} model={model} defaultAgent={detail?.defaultAgentProvider} target={repo.path} disabled={busy !== null}
+                       onChange={(next, nextModel) => {
+                         if ((next === 'shell') === launches) setToggled(null);
+                         setChosenAgent(next);
+                         setModel(nextModel);
+                       }} />
+        </div>
+      </div>
+      <p className="caption">{launches ? 'Graftty names the worktree from your task, unless you enter a name under Worktree options.'
+        : 'Opens a plain terminal without launching an agent.'}</p>
+
+      <section className="options">
+        <button type="button" aria-label="Worktree options" aria-expanded={optionsOpen} onClick={() => setToggled(!optionsOpen)}>
+          <Icon name={optionsOpen ? 'down' : 'right'} size={11} />
+          <b>Worktree options</b>
+          <span>{optionsSummary({ project: repos.length > 1 ? repo.displayName : undefined, name, mode, branch })}</span>
+        </button>
+        {optionsOpen ? (
+          <div className="options-grid">
+            {repos.length > 1 ? (
+              <>
+                <label htmlFor="new-project">Project</label>
+                <select id="new-project" value={repo.path} disabled={busy !== null} onChange={(event) => {
+                  setRepo(repos.find(({ path }) => path === event.target.value)!);
+                  setPicked(null);
+                  setModel('');
+                }}>{repos.map(({ path, displayName }) => <option key={path} value={path}>{displayName}</option>)}</select>
+              </>
+            ) : null}
+            <label htmlFor="new-name">Worktree name</label>
+            <input id="new-name" type="text" value={name} placeholder="Automatic if blank" autoComplete="off" autoCorrect="off" autoCapitalize="off"
+                   spellCheck={false} disabled={busy !== null} onChange={(event) => changeName(event.target.value)} />
+            <label htmlFor={mode === 'new' ? 'new-branch' : undefined}>Branch</label>
             <div>
-              {selectedRepoInfo.defaultBranchStatus.branchName} is {selectedRepoInfo.defaultBranchStatus.behindCount}{' '}
-              {selectedRepoInfo.defaultBranchStatus.behindCount === 1 ? 'commit' : 'commits'} behind{' '}
-              {selectedRepoInfo.defaultBranchStatus.remoteRef}.
-            </div>
-            <div className="new-worktree-warning-actions">
-              <button
-                type="button"
-                className="new-worktree-secondary"
-                disabled={pullingDefaultBranch || submitting}
-                onClick={() => void handlePullDefaultBranch()}
-              >
-                {pullingDefaultBranch ? 'Pulling…' : 'Pull First'}
-              </button>
-              <button
-                type="button"
-                className="new-worktree-secondary"
-                disabled={pullingDefaultBranch || submitting}
-                onClick={() => void createAnyway()}
-              >
-                Create Anyway
-              </button>
+              <div className="segments" role="radiogroup" aria-label="Branch type">
+                {([['new', 'New branch'], ['existing', 'Existing branch']] as const).map(([value, title]) => (
+                  <label key={value}><input type="radio" name="branch-mode" checked={mode === value} disabled={busy !== null}
+                                            onChange={() => {
+                                              setMode(value);
+                                              if (value === 'new' && branchFollowsName) setNewBranch(name);
+                                            }} /><span>{title}</span></label>
+                ))}
+              </div>
+              {mode === 'new'
+                ? <input id="new-branch" type="text" value={newBranch} placeholder="feature-xyz" autoComplete="off" autoCorrect="off" autoCapitalize="off"
+                         spellCheck={false} disabled={busy !== null} onChange={(event) => changeNewBranch(event.target.value)} />
+                : <BranchPicker key={repo.path} branches={details && (detail?.branches ?? [])} selected={picked} onSelect={pick} />}
             </div>
           </div>
-        )}
-        {errorMessage && (
-          <div className="new-worktree-error">{errorMessage}</div>
-        )}
-        <div className="new-worktree-actions">
-          <Link to="/" className="new-worktree-cancel">Cancel</Link>
-          <button
-            type="submit"
-            className="new-worktree-submit"
-            disabled={!canSubmit}
-          >
-            {submitting ? 'Creating…' : 'Create'}
-          </button>
+        ) : null}
+      </section>
+
+      {behind ? (
+        <div className="behind">
+          {behind.branchName} is {behind.behindCount} {behind.behindCount === 1 ? 'commit' : 'commits'} behind {behind.remoteRef}.
+          <div className="button-row">
+            <button type="button" disabled={busy !== null} onClick={() => void pull()}>{busy === 'pulling' ? 'Pulling…' : 'Pull First'}</button>
+            <button type="button" disabled={!ready} onClick={() => { settleBehind(); void create(); }}>Create Anyway</button>
+          </div>
         </div>
-      </form>
-    </div>
+      ) : null}
+      {problem ? <div className="form-problem" role="alert">{problem}</div> : null}
+      <div className="button-row">
+        {launches ? <small className="submit-hint">⌘↩ to create</small> : null}
+        <span className="spacer" />
+        <button type="button" onClick={cancel}>Cancel</button>
+        <button type="submit" data-primary disabled={!ready || behind !== null}>{busy === 'creating' ? 'Creating…' : 'Create'}</button>
+      </div>
+    </form>
   );
 }

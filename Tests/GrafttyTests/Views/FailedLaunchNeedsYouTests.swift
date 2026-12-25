@@ -49,7 +49,7 @@ struct FailedLaunchNeedsYouTests {
             let panes = WorktreePanes(entry: worktree, repo: RepoEntry(path: "/repo", displayName: "repo", worktrees: [worktree]),
                                       inputs: .init(origin: nil, projectID: "p", displayName: "demo"))
             let status = SidebarRowStatus.resolve(context: SidebarWorktreeContext(worktree: panes), worktree: panes, isCached: isCached)
-            return [status.creationProgress(for: panes), RemoteMacsSection.sidebarEntry(for: panes, status: status).creationProgress]
+            return [status.creationProgress(for: panes), HostedWorktree.sidebarEntry(for: panes, status: status).creationProgress]
                 .map { $0?.phase }
         }
         #expect(shown() == [phase, phase])
