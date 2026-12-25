@@ -30,7 +30,7 @@ struct ClaudeTranscriptTests {
         return transcript(try lines(), decoder: &decoder)
     }
 
-    @Test("@spec AGENT-6.218: When Chat reads a Claude transcript, the application shall show the user's prompts as user rows and skip meta, subagent, attachment, and bookkeeping rows.")
+    @Test("@spec AGENT-6.218: When Chat reads a Claude transcript, the application shall show the user's prompts as user rows and skip meta, subagent, and bookkeeping rows, and attachments other than messages the user sent mid-turn.")
     func promptsShowAndBookkeepingIsSkipped() throws {
         let items = try decoded().items
         #expect(items.map(\.kind) == [
@@ -47,6 +47,26 @@ struct ClaudeTranscriptTests {
         #expect(!items.contains { $0.text.contains("local-command-stdout") })
         // A compaction summary is Claude's own note, not a prompt.
         #expect(!items.contains { $0.text.hasPrefix("This session is being continued") })
+    }
+
+    @Test("@spec AGENT-6.355: When Claude takes a message that the user sent while it was working, the application shall show the message in Chat as a user row of the turn that is running, and shall not show messages from other agents or task notifications as the user's.")
+    func messagesTakenMidTurnShow() throws {
+        func attachment(_ uuid: String, _ prompt: Any, mode: String = "prompt", origin: String = "human") throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["type": "attachment", "uuid": uuid, "attachment": [
+                "type": "queued_command", "prompt": prompt, "commandMode": mode, "origin": ["kind": origin],
+            ]])
+        }
+        var decoder = ClaudeTranscriptDecoder()
+        let items = transcript([
+            Data(#"{"type":"user","uuid":"u-1","message":{"role":"user","content":"Start"}}"#.utf8),
+            try attachment("q-1", "Also this"),
+            try attachment("q-2", [["type": "text", "text": "And this"], ["type": "image"]]),
+            try attachment("q-3", "From a peer", origin: "peer"),
+            try attachment("q-4", "<task-notification>", mode: "task-notification", origin: "task-notification"),
+        ], decoder: &decoder).items
+        #expect(items.map(\.text) == ["Start", "Also this", "And this"])
+        #expect(items.allSatisfy { $0.kind == .user && $0.turnID == "u-1" })
+        #expect(items.map(\.isSteer) == [nil, true, true])
     }
 
     @Test("@spec AGENT-6.219: When a Claude Bash tool call appears, the application shall show a command row that its tool result completes with the tail of the output.")
