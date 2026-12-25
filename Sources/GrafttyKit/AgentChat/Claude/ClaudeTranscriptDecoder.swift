@@ -49,6 +49,8 @@ struct ClaudeTranscriptDecoder {
         switch row["type"] as? String {
         case "user":
             return decodeUser(row, uuid: uuid, content: message?["content"])
+        case "attachment":
+            return decodeMidTurnPrompt(row["attachment"] as? [String: Any] ?? [:], uuid: uuid)
         case "assistant":
             return decodeAssistant(uuid: uuid, content: message?["content"] as? [[String: Any]] ?? [])
         case "system" where row["subtype"] as? String == "compact_boundary":
@@ -72,7 +74,7 @@ struct ClaudeTranscriptDecoder {
             // A real prompt starts a turn.
             turnID = uuid
             openToolUses = []
-            return [.item(item(uuid, .user, text))]
+            return [.item(item(uuid, .user, ClaudePaste.unwrapped(text)))]
         }
         let blocks = content as? [[String: Any]] ?? []
         var events: [AgentChatEvent] = []
@@ -95,9 +97,24 @@ struct ClaudeTranscriptDecoder {
             if row["rowSource"] as? String == "harness" { return [.item(item(uuid, .notice, text))] }
             turnID = uuid
             openToolUses = []
-            return [.item(item(uuid, .user, text))]
+            return [.item(item(uuid, .user, ClaudePaste.unwrapped(text)))]
         }
         return events
+    }
+
+    /// Claude records a message it takes during a turn as an attachment, not as
+    /// a user row. It joins the running turn. Peer messages and task
+    /// notifications arrive the same way with another origin.
+    private func decodeMidTurnPrompt(_ attachment: [String: Any], uuid: String) -> [AgentChatEvent] {
+        guard attachment["type"] as? String == "queued_command", attachment["commandMode"] as? String == "prompt",
+              (attachment["origin"] as? [String: Any])?["kind"] as? String == "human" else { return [] }
+        let blocks = attachment["prompt"] as? [[String: Any]] ?? []
+        let text = attachment["prompt"] as? String
+            ?? blocks.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined(separator: "\n")
+        guard !text.isEmpty, Self.terminalCommand(text) == nil else { return [] }
+        var prompt = item(uuid, .user, ClaudePaste.unwrapped(text))
+        prompt.isSteer = true
+        return [.item(prompt)]
     }
 
     private mutating func decodeAssistant(uuid: String, content: [[String: Any]]) -> [AgentChatEvent] {

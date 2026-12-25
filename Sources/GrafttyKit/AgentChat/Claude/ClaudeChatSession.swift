@@ -290,11 +290,27 @@ actor ClaudeChatSession: AgentChatBackend {
             scheduleDrain()
         }
         do {
+            // AGENT-6.356: the first Escape only leaves vim's insert mode. An unreadable screen must not block Stop.
+            if let screen = try? await pane.readScreen(), ClaudeInputBoxParser.escapeLeavesVimMode(vt: screen) {
+                try await pane.send("\u{1B}")
+                guard await leftVimMode() else { return false }
+            }
+            // Meanwhile the turn can end or a dialog can open, and Escape does something else there.
+            let current = liveStatus()
+            guard current == .busy else { return current == .idle }
             try await pane.send("\u{1B}")
             return true
         } catch {
             return false
         }
+    }
+
+    private func leftVimMode() async -> Bool {
+        for _ in 0..<Self.pasteAttempts {
+            await sleep(.milliseconds(100))
+            if let screen = try? await pane.readScreen(), !ClaudeInputBoxParser.escapeLeavesVimMode(vt: screen) { return true }
+        }
+        return false
     }
 
     private func scheduleDrain() {
@@ -352,7 +368,7 @@ actor ClaudeChatSession: AgentChatBackend {
 
     // MARK: - Sends
 
-    /// AGENT-6.232: clear the box, paste, then Return as its own write.
+    /// AGENT-6.232, AGENT-6.353: clear the box, paste, then Return as its own write.
     private func type(
         _ submission: AgentChatSubmission, draft: String, inputStatus: ClaudeSessionStatus.Status
     ) async -> AgentChatSubmissionResult {
@@ -377,7 +393,7 @@ actor ClaudeChatSession: AgentChatBackend {
         }
 
         do {
-            try await pane.send("\u{1B}[200~" + text + "\u{1B}[201~")
+            try await pane.send(ClaudePaste.framed(text))
         } catch {
             return .uncertain
         }
@@ -386,7 +402,7 @@ actor ClaudeChatSession: AgentChatBackend {
         guard await pasteLanded(text), liveStatus() == inputStatus else { return .uncertain }
         let id = submission.submissionID
         if inputStatus == .busy { feed.markSteered(id) }
-        awaitingEcho.append((id, Self.ignoringWhitespace(text)))
+        awaitingEcho.append((id, Self.comparable(text)))
         do { try await pane.send("\r") } catch { return .uncertain }
 
         for _ in 0..<Self.confirmAttempts {
@@ -405,29 +421,41 @@ actor ClaudeChatSession: AgentChatBackend {
     }
 
     /// Waits for the box to show `text`, or Claude's token for a long paste.
-    /// Anything else means someone else's keys are in the box too. Claude
-    /// re-wraps lines, breaks long tokens and draws tabs as spaces, so the
-    /// comparison ignores whitespace.
+    /// Anything else means someone else's keys are in the box too.
     private func pasteLanded(_ text: String) async -> Bool {
-        let text = Self.ignoringWhitespace(text)
+        let text = Self.asDrawn(text)
         for attempt in 0..<Self.pasteAttempts {
             if attempt > 0 { await sleep(.milliseconds(100)) }
             guard let vt = try? await pane.readScreen() else { return false }
             switch ClaudeInputBoxParser.parse(vt: vt) {
-            case .opaque(let shown): return ClaudeInputBoxParser.isPastedTextToken(shown)
-            case .draft(let shown):
-                let shown = Self.ignoringWhitespace(shown)
+            case .opaque(let shown) where ClaudeInputBoxParser.isPastedTextToken(shown): return true
+            // The message can quote one of Claude's tokens, which makes its box opaque.
+            case .draft(let shown), .opaque(let shown):
+                let shown = Self.asDrawn(shown)
                 if shown == text { return true }
                 // Still rendering; anything else is someone else's keys.
                 guard text.hasPrefix(shown) else { return false }
+            case .clipped(let shown):
+                // The box was empty before the paste, so its end stands for the rest.
+                let shown = Self.asDrawn(shown.hasPrefix("❯") ? String(shown.dropFirst()) : shown)
+                if !shown.isEmpty, text.hasSuffix(shown) { return true }
             case .empty, .unreadable: continue
             }
         }
         return false
     }
 
-    static func ignoringWhitespace(_ text: String) -> String {
-        String(String.UnicodeScalarView(text.unicodeScalars.filter { !$0.properties.isWhitespace }))
+    /// `text` without what the box shows differently: Claude re-wraps lines, breaks long tokens and
+    /// draws tabs as spaces, and the screen keeps only part of an emoji made of several characters.
+    private static func asDrawn(_ text: String) -> String {
+        String(String.UnicodeScalarView(comparable(text).unicodeScalars.filter { $0.isASCII || !$0.properties.isEmoji }))
+    }
+
+    /// `text` without whitespace, or the invisible characters that Claude drops from a prompt.
+    private static func comparable(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.filter {
+            !$0.properties.isWhitespace && !$0.properties.isDefaultIgnorableCodePoint
+        }))
     }
 
     /// The box's text, "" when empty, or nil when Chat cannot read or
@@ -449,7 +477,7 @@ actor ClaudeChatSession: AgentChatBackend {
         switch box {
         case .empty: ""
         case .draft(let text): text
-        case .unreadable, .opaque: nil
+        case .unreadable, .opaque, .clipped: nil
         }
     }
 
@@ -467,14 +495,14 @@ actor ClaudeChatSession: AgentChatBackend {
 
     private func emit(_ event: AgentChatEvent) {
         if case .item(let item) = event, item.kind == .user,
-           let index = awaitingEcho.firstIndex(where: { $0.text == Self.ignoringWhitespace(item.text) }),
+           let index = awaitingEcho.firstIndex(where: { $0.text == Self.comparable(item.text) }),
            !feed.snapshot.items.contains(where: { $0.id == item.id }) {
             let submissionID = awaitingEcho.remove(at: index).id
             // Return submitted the box with the paste, so it is empty now.
             if feed.snapshot.terminalDraft != "" { feed.emit(.terminalDraft("")) }
             feed.emit(.item(AgentChatItem(
                 id: item.id, turnID: item.turnID, kind: item.kind, text: item.text, detail: item.detail,
-                submissionID: submissionID, isComplete: item.isComplete
+                submissionID: submissionID, isComplete: item.isComplete, isSteer: item.isSteer
             )))
             return
         }

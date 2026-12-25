@@ -26,14 +26,21 @@ private final class FakePane: @unchecked Sendable {
     let screens: Replay<String>
     private let lock = NSLock()
     private var writes: [String] = []
+    private var unreadable = false
 
     init(_ screens: [String]) { self.screens = Replay(screens) }
 
     var sent: [String] { lock.withLock { writes } }
 
+    /// Makes every later screen read fail, as a slow `zmx history` does.
+    func failReads() { lock.withLock { unreadable = true } }
+
     var io: ClaudePaneIO {
         ClaudePaneIO(
-            readScreen: { [screens] in screens.next() },
+            readScreen: { [self] in
+                if lock.withLock({ unreadable }) { throw ClaudeChatError.notRunning }
+                return screens.next()
+            },
             send: { [self] text in lock.withLock { writes.append(text) } }
         )
     }
@@ -312,7 +319,7 @@ struct ClaudeChatSessionTests {
         _ = updates
     }
 
-    @Test("@spec AGENT-6.232: When a Chat message is submitted to an idle Claude tab, the application shall clear the terminal draft with Ctrl-E, Ctrl-U, Backspace passes, paste the text in one bracketed paste, then send Return as a separate write.")
+    @Test("@spec AGENT-6.232: When a Chat message is submitted to an idle Claude tab, the application shall clear the terminal draft with Ctrl-E, Ctrl-U, Backspace passes, paste the text, then send Return as a separate write.")
     func submitClearsPastesAndReturns() async throws {
         let pane = FakePane([try screen("empty-placeholder")])
         let statuses = Replay<ClaudeSessionStatus?>([status(.idle)])
@@ -342,7 +349,7 @@ struct ClaudeChatSessionTests {
         #expect(items.first?.submissionID == nil)
     }
 
-    @Test("@spec AGENT-6.238: If the terminal's input box holds anything but the pasted Chat text, ignoring whitespace, then the application shall not press Return and shall report the send as uncertain.")
+    @Test("@spec AGENT-6.238: If the terminal's input box holds anything but the pasted Chat text, ignoring whitespace, emoji and invisible characters, or its visible rows are not the end of that text when the box is taller than the screen, then the application shall not press Return and shall report the send as uncertain.")
     func returnWaitsForThePasteAlone() async throws {
         let pane = FakePane([try screen("empty-placeholder")])
         let statuses = Replay<ClaudeSessionStatus?>([status(.idle)])
@@ -371,6 +378,45 @@ struct ClaudeChatSessionTests {
         long.screens.set([try screen("empty-placeholder"), try screen("pasted-token"), try screen("empty-placeholder")])
         longStatus.set([status(.idle), status(.idle), status(.idle), status(.busy)])
         #expect(await folded.submit(submission("Run the tests", id: "sub-3"), features: .terminalDraft) == .accepted)
+    }
+
+    /// The pane is shorter than the message, so the box's top rule has scrolled away.
+    @Test(arguments: [("", AgentChatSubmissionResult.accepted), ("xyz", .uncertain)])
+    func aMessageTallerThanTheScreenNeedsItsEndOnScreen(_ otherKeys: String, _ expected: AgentChatSubmissionResult) async throws {
+        let rows = TerminalScreenRows(vt: try screen("paste-long-line"))
+        let texts = rows.rows.indices.map(rows.text)
+        let prompt = try #require(texts.lastIndex { $0.hasPrefix("❯") })
+        let bottom = try #require(texts.lastIndex { $0.hasPrefix("───") })
+        func clipped(_ change: (String) -> String) -> String {
+            var rows = Array(texts[(prompt + 1)...])
+            rows[bottom - prompt - 2] = change(rows[bottom - prompt - 2])
+            return rows.joined(separator: "\r\n")
+        }
+        let pane = FakePane([try screen("empty-placeholder")])
+        let statuses = Replay<ClaudeSessionStatus?>([status(.idle)])
+        let session = try await started(pane: pane, statuses: statuses)
+        let halfDrawn = clipped { String($0.dropLast(4)) }
+        let drawn = clipped { $0 + otherKeys }
+        pane.screens.set([try screen("empty-placeholder"), halfDrawn] + Array(repeating: drawn, count: expected == .accepted ? 1 : 9)
+            + [try screen("empty-placeholder")])
+        statuses.set([status(.idle), status(.idle), status(.idle), status(.busy)])
+
+        let text = "Start of the message. " + Array(repeating: "lorem ipsum dolor sit amet", count: 9).joined(separator: " ")
+        #expect(await session.submit(submission(text), features: .terminalDraft) == expected)
+        #expect(pane.sent.contains("\r") == (expected == .accepted))
+    }
+
+    @Test("@spec AGENT-6.353: When Chat types a message into a Claude tab, the application shall split it into consecutive bracketed pastes of at most 500 UTF-16 units and two line breaks each, and shall break a paste inside each image file extension, so that Claude takes the message as the user's own typed text.", arguments: [
+        ("one\ntwo\nthree", ["one\ntwo\nthree"]),
+        ("one\ntwo\nthree\nfour", ["one\ntwo\nthree", "\nfour"]),
+        (String(repeating: "a", count: 501), [String(repeating: "a", count: 500), "a"]),
+        ("Look\n\nRead the attached images:\n/tmp/image-1.png", ["Look\n\nRead the attached images:", "\n/tmp/image-1.pn", "g"]),
+    ])
+    func aMessageIsTypedAsTheUsersOwnWords(_ text: String, _ pastes: [String]) async throws {
+        let pane = FakePane([try screen("empty-placeholder")])
+        let session = try await started(pane: pane, statuses: Replay([status(.idle)]))
+        _ = await session.submit(submission(text), features: .terminalDraft)
+        #expect(pane.sent.first == pastes.map { "\u{1B}[200~\($0)\u{1B}[201~" }.joined())
     }
 
     @Test func aFoldedPasteBesideOtherKeysIsNotSubmitted() async throws {
@@ -418,6 +464,27 @@ struct ClaudeChatSessionTests {
         #expect(pane.sent.last == "\r")
     }
 
+    /// Recorded from Claude 2.1.358 in zmx. The screen keeps only part of an emoji made of several
+    /// characters, and Claude drops invisible characters. A message can also quote one of Claude's tokens.
+    @Test(arguments: [
+        ("Ship it 👨‍👩‍👧 now ❤️ and 🇯🇵 done 👍🏽 ok", "Ship it 👨\u{200D} now ❤️  and 🇯 done 👍 ok", "Ship it 👨‍👩‍👧 now ❤️ and 🇯🇵 done 👍🏽 ok"),
+        ("zero\u{200B}width \u{FEFF}soft\u{AD}hyphen", "zerowidth softhyphen", "zerowidth softhyphen"),
+        ("See [Image #1] above", "See [Image #1] above", "See [Image #1] above"),
+    ])
+    func textTheScreenCannotRepeatExactlyStillLands(_ text: String, _ shown: String, _ recorded: String) async throws {
+        let pane = FakePane([try screen("empty-placeholder")])
+        let statuses = Replay<ClaudeSessionStatus?>([status(.idle)])
+        let session = try await started(pane: pane, statuses: statuses)
+        pane.screens.set([try screen("empty-placeholder"), try boxed(shown), try screen("empty-placeholder")])
+        statuses.set([status(.idle), status(.idle), status(.idle), status(.busy)])
+        #expect(await session.submit(submission(text), features: .terminalDraft) == .accepted)
+        #expect(pane.sent.last == "\r")
+
+        try append(userRow.replacingOccurrences(of: "First prompt", with: recorded).replacingOccurrences(of: "u-1", with: "u-2"))
+        await session.tick()
+        #expect(await session.snapshot.items.last?.submissionID == "sub-1")
+    }
+
     @Test("@spec AGENT-6.286: When a viewer sends a mid-turn steer to a busy Claude Chat tab, the application shall paste and submit only if the session is busy and the terminal input box is readable and matches the expected draft, otherwise enqueueing safely until idle when the box is unreadable or a dialog is waiting. Stop shall send Escape only while busy.")
     func busySteerUsesTheInputBoxAndWaitingNeverTypes() async throws {
         let pane = FakePane([try screen("empty-placeholder")])
@@ -427,6 +494,7 @@ struct ClaudeChatSessionTests {
         let steer = AgentChatSubmission(binding: binding, submissionID: "s", text: "Redirect", mode: .steer)
         #expect(await session.submit(steer, features: [.midTurnSteering, .terminalDraft]) == .accepted)
         #expect(pane.sent == ["\u{1B}[200~Redirect\u{1B}[201~", "\r"])
+        pane.screens.set([try screen("vim-normal")])
         #expect(await session.interrupt())
         #expect(pane.sent.last == "\u{1B}")
 
@@ -436,6 +504,53 @@ struct ClaudeChatSessionTests {
         #expect(await session.snapshot.queuedMessages?.map(\.id) == ["w"])
         #expect(await session.interrupt() == false)
         #expect(pane.sent.count == 3)
+    }
+
+    @Test("@spec AGENT-6.356: When a viewer stops a Claude turn while Claude's vim input is inserting text, the application shall send one Escape to leave that mode and, once the screen shows that it has left and the turn is still running, a second Escape to interrupt the turn.")
+    func stopLeavesVimInsertModeFirst() async throws {
+        let inserting = try screen("empty-placeholder"), normal = try screen("vim-normal")
+        let pane = FakePane([inserting])
+        let statuses = Replay<ClaudeSessionStatus?>([status(.busy)])
+        let session = try await started(pane: pane, statuses: statuses)
+        pane.screens.set([inserting, inserting, normal])
+        #expect(await session.interrupt())
+        #expect(pane.sent == ["\u{1B}", "\u{1B}"])
+
+        // Two Escapes at an idle prompt would open Claude's rewind menu.
+        pane.screens.set([inserting, normal])
+        statuses.set([status(.busy), status(.idle)])
+        #expect(await session.interrupt())
+        #expect(pane.sent.count == 3)
+
+        // The mode never changed, so the turn was not stopped.
+        pane.screens.set([inserting])
+        statuses.set([status(.busy)])
+        #expect(await session.interrupt() == false)
+        #expect(pane.sent.count == 4)
+    }
+
+    @Test func stopStillInterruptsWhenTheScreenCannotBeRead() async throws {
+        let pane = FakePane([try screen("vim-normal")])
+        let session = try await started(pane: pane, statuses: Replay([status(.busy)]))
+        pane.failReads()
+        #expect(await session.interrupt())
+        #expect(pane.sent == ["\u{1B}"])
+    }
+
+    /// Escape would decline a permission dialog that opened while Stop read the screen.
+    @Test(arguments: ["vim-normal", "empty-placeholder"])
+    func stopLeavesADialogThatOpenedMeanwhileAlone(_ first: String) async throws {
+        let pane = FakePane([try screen("vim-normal")])
+        let statuses = Replay<ClaudeSessionStatus?>([status(.busy)])
+        let session = try await started(pane: pane, statuses: statuses)
+        for meanwhile in [status(.waiting), nil] {
+            let before = pane.sent.count
+            pane.screens.set([try screen(first), try screen("vim-normal")])
+            statuses.set([status(.busy), meanwhile])
+            #expect(await session.interrupt() == false)
+            // Vim's insert mode takes one Escape before the status is read again.
+            #expect(pane.sent.count - before == (first == "empty-placeholder" ? 1 : 0))
+        }
     }
 
     @Test func queuedClaudeMessageStaysAtTheHeadWhenTheDraftChanges() async throws {
@@ -467,6 +582,29 @@ struct ClaudeChatSessionTests {
         }
         #expect(await session.snapshot.queuedMessages?.isEmpty == true)
         #expect(pane.sent == ["\u{1B}[200~Revised\u{1B}[201~", "\r"])
+    }
+
+    /// Claude writes `shell` when its turn is over and a background command is still running.
+    @Test func aFinishedTurnWithABackgroundCommandTakesMessages() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data(#"{"pid":501,"sessionId":"session-1","status":"shell"}"#.utf8).write(to: directory.appendingPathComponent("501.json"))
+        let pane = FakePane([try screen("empty-placeholder"), try boxed("Next task"), try screen("empty-placeholder")])
+        let target = ClaudeChatTarget(sessionID: "session-1", transcriptURL: transcript,
+            sessionsDirectory: directory, paneSessionName: "pane", pid: 501)
+        let session = ClaudeChatSession(binding: binding, target: target, pane: pane.io, registry: registry,
+            tickInterval: nil, sleep: { [transcript] _ in
+                guard pane.sent.last == "\r", let handle = try? FileHandle(forWritingTo: transcript) else { return }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: Data((userRow.replacingOccurrences(of: "First prompt", with: "Next task")
+                    .replacingOccurrences(of: "u-1", with: "u-2") + "\n").utf8))
+            }, isAlive: { _ in true })
+        try await session.start()
+
+        let steer = AgentChatSubmission(binding: binding, submissionID: "sub-1", text: "Next task", mode: .steer)
+        #expect(await session.submit(steer, features: [.midTurnSteering]) == .accepted)
+        #expect(pane.sent == ["\u{1B}[200~Next task\u{1B}[201~", "\r"])
     }
 
     @Test func queueRequiresAMatchingLiveClaudeSession() async throws {

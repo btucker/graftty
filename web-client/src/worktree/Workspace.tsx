@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Dialog } from '../components/Dialog';
 import type { MenuItem } from '../components/Menu';
 import { HostError, newID, paneCommand, worktreeCommand } from '../host';
@@ -120,7 +120,7 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
       </header>
       {actions.dialog}
       {problem ? <div className="form-problem" role="alert">{problem}</div> : null}
-      <div className="workspace-body">
+      <div className="workspace-body" style={{ '--column': `${column.shown ? column.width : 0}px` } as CSSProperties}>
         {!running ? <StartWorktree worktree={worktree} /> : staged ? (
           <div className="workspace-main" ref={main}>
             <Stage worktree={worktree} arrangement={arrangement} chats={chats} onChat={setChat} />
