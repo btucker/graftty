@@ -5,7 +5,7 @@ import Testing
 /// Screens captured with `zmx history <session> --vt --screen` from Claude
 /// Code 2.1.337 in a sandbox zmx session at 120 columns. Rows above the
 /// input region are blanked so cursor positions stay valid.
-@Suite("@spec AGENT-6.224: When reading the Claude input box, the application shall treat faint placeholder text as empty, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque and missing boxes as unreadable.")
+@Suite("@spec AGENT-6.224: When reading the Claude input box, the application shall treat faint placeholder text as empty, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque, a box taller than the screen as clipped, and missing boxes as unreadable.")
 struct ClaudeInputBoxParserTests {
     private func box(_ name: String) throws -> ClaudeInputBox {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -42,6 +42,13 @@ struct ClaudeInputBoxParserTests {
         #expect(ClaudeInputBoxParser.isPastedTextToken("[Pasted text #1 +29 lines]"))
         #expect(!ClaudeInputBoxParser.isPastedTextToken("xyz[Pasted text #1 +29 lines]"))
         #expect(!ClaudeInputBoxParser.isPastedTextToken("[Image #1]"))
+    }
+
+    @Test func aBoxTallerThanTheScreenShowsItsEnd() {
+        let rule = String(repeating: "─", count: 40)
+        #expect(ClaudeInputBoxParser.parse(vt: "  second line\r\n\r\n  last line\r\n\(rule)\r\n  status") == .clipped("  second line\n\n  last line"))
+        #expect(ClaudeInputBoxParser.parse(vt: "❯ first line\r\n  last line\r\n\(rule)") == .clipped("❯ first line\n  last line"))
+        #expect(ClaudeInputBoxParser.parse(vt: "⏺ A reply\r\n  more\r\n\(rule)") == .unreadable)
     }
 
     @Test func aPermissionDialogIsUnreadable() throws {
