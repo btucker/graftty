@@ -50,12 +50,28 @@ public struct Attention: Codable, Sendable, Equatable {
         Self.showing(openItems.filter { !isRemoved($0) })
     }
 
+    /// What shows once the user dismisses this item. Sidebars hide everything at
+    /// a target that is older than its last dismissal, so the prompt that shows
+    /// next needs a later timestamp than the dismissed one.
+    func dismissingShown() -> Attention? {
+        let behind = openItems.dropFirst()
+        guard let next = behind.first else { return nil }
+        let shown = Attention(text: next.text, timestamp: max(next.timestamp, timestamp.addingTimeInterval(0.001)),
+                              clearAfter: next.clearAfter, source: next.source, providerSessionKey: next.providerSessionKey)
+        return Self.showing([shown] + behind.dropFirst())
+    }
+
     /// Shows this item over `existing`, keeping the prompts it does not answer:
-    /// any subagent's, and the parent's own when one of its subagents asks too.
+    /// all of them behind a notification (AGENT-3.62), otherwise any subagent's,
+    /// and the parent's own when one of its subagents asks too.
     func covering(_ existing: Attention?) -> Attention {
+        // The shell reports a finished command once the agent itself has exited,
+        // so nobody can answer its prompts anymore.
+        guard source != .commandFinished else { return self }
         let kept = existing?.openItems.filter { item in
-            guard item.source == .agentStop, let owner = item.providerSessionKey,
-                  owner != providerSessionKey else { return false }
+            guard item.source == .agentStop else { return false }
+            if source == .userNotify { return true }
+            guard let owner = item.providerSessionKey, owner != providerSessionKey else { return false }
             return item.isSubagentPrompt || (isSubagentPrompt
                 && providerSessionKey.map { AgentHookAttentionIdentity.isOwned($0, bySession: owner) } == true)
         }

@@ -2045,6 +2045,30 @@ struct HeadlessHostRuntimeTests {
         #expect(prompts() == 0)
     }
 
+    /// The socket hook is lost while the host restarts, and the replaced session sends no Stop.
+    @Test func fileSessionStartClearsTheReplacedSessionsSubagentPrompt() async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let pane = try await runtime.openWorktree(root.path)
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        let beforePrompt = Date()
+        _ = runtime.state.recordAgentAttention(callerPath: root.path, callerAgentID: nil, runtime: .claude,
+            reason: .permission, sessionID: "session", paneSessionName: pane, subagentID: "sub-a", toolCall: "call")
+        func prompts() -> Int? { runtime.state.worktree(forPath: root.path)?.paneAttention.count }
+        func start(_ sessionID: String, at date: Date = Date()) throws {
+            try handoff.progress(worktree: root.path, agentID: "agent", runtime: .claude, sessionID: sessionID,
+                progressedAt: date, startsTurn: true, paneSessionName: pane, hookEvent: .sessionStart)
+            try runtime.consumeAttentionActivities(handoff: handoff)
+        }
+        try start("session")
+        #expect(prompts() == 1, "Compaction keeps the session and its subagents")
+        try start("older", at: beforePrompt)
+        #expect(prompts() == 1, "A start drained late does not replace the session that asked")
+        try start("new")
+        #expect(prompts() == 0)
+    }
+
     @Test("Waiting hook files remove agents from Running without clearing existing attention", arguments: [AgentHookAttentionReason.question, .planReview, .permission])
     func fileWaitingUpdatesRunningActivity(reason: AgentHookAttentionReason) async throws {
         let (root, config, state) = try fixture()

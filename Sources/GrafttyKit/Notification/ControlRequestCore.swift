@@ -545,9 +545,10 @@ public enum ControlRequestCore {
         switch action {
         case .recordStoppedTurn:
             // Saved here because a Stop that asks for a recap returns before the save below.
+            // The turn is finished even if this save fails, so record it; the next save includes the clear.
             if !subagentsRunning, !agentsInFlight,
                platform.state.clearSubagentAttention(callerAgentID: callerAgentID, runtime: runtime, sessionID: sessionID) {
-                do { try platform.stateDidChange() } catch { return .error(String(describing: error)) }
+                try? platform.stateDidChange()
             }
             var consumedFallbackReportedAt: Date?
             if let report = fallbackReport, report.worktree == callerPath,

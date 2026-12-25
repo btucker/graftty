@@ -333,6 +333,12 @@ public extension HeadlessHostRuntime {
                         runtime: progress.runtime, sessionID: progress.sessionID,
                         userPrompted: userPrompted, progressedAt: progress.progressedAt)
                 }
+                // The socket hook does the same, but it is lost while the host restarts or is busy.
+                if progress.hookEvent == .sessionStart, progress.runtime == .claude {
+                    state.clearSupersededSubagentAttention(callerAgentID: progress.agentID, runtime: progress.runtime,
+                        sessionID: progress.sessionID, paneSessionName: progress.paneSessionName,
+                        progressedAt: progress.progressedAt)
+                }
             }
             try save()
             if event.publishesContextSnapshot {

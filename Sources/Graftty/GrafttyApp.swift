@@ -1024,6 +1024,12 @@ struct GrafttyApp: App {
                             }
                             return worktreeMutated
                         }
+                        // The socket hook does the same, but it is lost while the app restarts or is busy.
+                        if event.hookEvent == .sessionStart, event.runtime == .claude {
+                            state.clearSupersededSubagentAttention(callerAgentID: event.agentID, runtime: event.runtime,
+                                sessionID: event.sessionID, paneSessionName: event.paneSessionName,
+                                progressedAt: event.progressedAt)
+                        }
                     case .stop(let event):
                         guard state.indices(forWorktreePath: event.worktree) != nil else { continue }
                         state.updateWorktree(atPath: event.worktree) { $0.recordTurnStop(agentID: event.agentID) }

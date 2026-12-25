@@ -6432,7 +6432,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.60** When text that Needs Attention submits to a stopped Claude pane contains a PNG, JPEG, GIF or WebP file extension, the host shall start a new bracketed paste before the extension's last letter, so that Claude submits the file name as text instead of looking for an image.
 
-**AGENT-3.61** When a permission prompt surfaces inside a Claude subagent, the application shall raise needs-input attention on the parent session's pane and show that pane as waiting, keep the attention while the parent, another subagent, or another of that subagent's tool calls makes progress or raises and clears attention of its own, and clear it when the prompted tool call, its batch of tool calls, or its subagent finishes, the parent stops with no subagent, teammate, or workflow running, or a different Claude session starts in that pane.
+**AGENT-3.61** When a permission prompt surfaces inside a Claude subagent, the application shall raise needs-input attention on the parent session's pane and show that pane as waiting, keep the attention while the parent, another subagent, or another of that subagent's tool calls makes progress or raises and clears attention of its own, and clear it when the prompted tool call, its batch of tool calls, or its subagent finishes, the parent stops with no subagent, teammate, or workflow running, a different Claude session starts in that pane, or the pane's shell reports a finished command.
+
+**AGENT-3.62** When a notification arrives at a pane or worktree where an agent's prompt is unanswered, the application shall show the notification, keep treating the pane as waiting at a prompt, and show the prompt again once the notification clears.
 
 ### AGENT-4.x
 

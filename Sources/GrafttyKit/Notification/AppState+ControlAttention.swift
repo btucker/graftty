@@ -304,12 +304,13 @@ public extension AppState {
 
     /// Drops a subagent prompt left in the pane by a session that this one replaced (AGENT-3.61).
     mutating func clearSupersededSubagentAttention(callerAgentID: String?, runtime: TeamHookRuntime,
-                                                   sessionID: String?, paneSessionName: String?) {
+                                                   sessionID: String?, paneSessionName: String?,
+                                                   progressedAt: Date = Date()) {
         guard let paneSessionName, let key = AgentHookAttentionIdentity.key(
             runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID) else { return }
         updateEveryWorktree { worktree in
             guard let slot = worktree.paneSlot(forSessionName: paneSessionName) else { return false }
-            return worktree.clearSupersededSubagentAttention(pane: slot, currentSessionKey: key)
+            return worktree.clearSupersededSubagentAttention(pane: slot, currentSessionKey: key, progressedAt: progressedAt)
         }
     }
 

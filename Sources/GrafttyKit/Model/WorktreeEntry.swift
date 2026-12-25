@@ -763,11 +763,12 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     /// A different session in the pane means the old one's Stop, which would
     /// have cleared its subagents' prompts, can no longer arrive (as in AGENT-2.12).
     @discardableResult
-    public mutating func clearSupersededSubagentAttention(pane: PaneSlotID, currentSessionKey: String) -> Bool {
+    public mutating func clearSupersededSubagentAttention(pane: PaneSlotID, currentSessionKey: String,
+                                                          progressedAt: Date = Date()) -> Bool {
         guard let existing = paneAttention[pane] else { return false }
         let current = AgentHookAttentionIdentity.subagentPrefix(parent: currentSessionKey)
         paneAttention[pane] = existing.removing {
-            $0.isSubagentPrompt && $0.providerSessionKey?.hasPrefix(current) == false
+            $0.isSubagentPrompt && $0.timestamp <= progressedAt && $0.providerSessionKey?.hasPrefix(current) == false
         }
         return paneAttention[pane] != existing
     }
@@ -777,11 +778,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     @discardableResult
     mutating func dismissShownAttention(pane: PaneSlotID?) -> Bool {
         guard let shown = pane.map({ paneAttention[$0] }) ?? attention else { return false }
-        var isShown = true
-        let rest = shown.removing { _ in
-            defer { isShown = false }
-            return isShown
-        }
+        let rest = shown.dismissingShown()
         if let pane { paneAttention[pane] = rest } else { attention = rest }
         return true
     }
