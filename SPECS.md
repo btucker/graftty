@@ -1408,7 +1408,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-6.8** When auto-tracking resolves an existing local default branch and its origin tracking ref, the application shall read both commit IDs with one Git command.
 
-**GIT-6.9** When Auto-Track Remote pulls a main checkout that has uncommitted or untracked changes, the application shall stash them under a unique message, pull with merge reconciliation, reapply that stash by commit ID, and drop it once it reapplies cleanly, leaving nested linked worktrees untouched.
+**GIT-6.9** When Auto-Track Remote pulls a main checkout that has uncommitted changes to tracked files, the application shall stash them and any untracked files under a unique message, pull with merge reconciliation, reapply that stash by commit ID, and drop it once it reapplies cleanly, leaving nested linked worktrees untouched.
 
 **GIT-6.10** If an automatic main-checkout pull fails or its stash does not reapply cleanly, then the application shall keep any unapplied stash, restore the changes itself under a fresh time budget when no merge is in progress, and hand off the stash commit ID and everything Git printed about the failure for the main checkout's agent and the user to resolve.
 
@@ -1431,6 +1431,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **GIT-6.19** If an index lock prevents stash restoration from starting, then Auto-Track Remote shall report the stash as unapplied and include the lock diagnostic and the command to apply that commit.
 
 **GIT-6.20** If a linked worktree’s index is locked before an Auto-Track Default Branch merge, then the application shall wait briefly within the command deadline, report a persistent lock without removing it or starting a merge, skip the attempt if the branch changed during the wait, and defer merging while a merge, cherry-pick, or revert remains pending.
+
+**GIT-6.21** If Git reports a failure after storing the Auto-Track Remote stash, then the application shall reapply that stash without pulling, drop it only once it reapplies cleanly, and hand off the original error.
+
+**GIT-6.22** While a main checkout's only local changes are untracked files, Auto-Track Remote shall pull without stashing them, and shall stash and reapply them only if Git refuses the pull because it would overwrite one.
 
 ## ATTN — Attention Notification System
 
