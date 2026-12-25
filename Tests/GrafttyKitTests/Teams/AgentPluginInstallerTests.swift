@@ -858,11 +858,13 @@ struct AgentPluginInstallerTests {
                 #expect(hooks["PermissionRequest"] != nil)
                 #expect(hooks["PostToolUseFailure"] != nil)
                 #expect(hooks["SubagentStop"] != nil)
-                boundedEvents += ["PermissionRequest", "PostToolUseFailure", "SubagentStop"]
+                #expect(hooks["PostToolBatch"] != nil)
+                boundedEvents += ["PermissionRequest", "PostToolUseFailure", "PostToolBatch", "SubagentStop"]
             } else {
                 #expect(hooks["PermissionRequest"] == nil)
                 #expect(hooks["PostToolUseFailure"] == nil)
                 #expect(hooks["SubagentStop"] == nil)
+                #expect(hooks["PostToolBatch"] == nil)
             }
             for event in boundedEvents {
                 let groups = try #require(hooks[event] as? [[String: Any]])
@@ -962,7 +964,7 @@ struct AgentPluginInstallerTests {
             let hooks = try String(contentsOf: destination
                 .appendingPathComponent(provider)
                 .appendingPathComponent("plugins/graftty/hooks/hooks.json"))
-            let expectedHookCount = provider == "claude" ? 9 : 5
+            let expectedHookCount = provider == "claude" ? 10 : 5
             #expect(hooks.components(separatedBy: "GRAFTTY_DISABLE_AGENT_HOOKS").count - 1 == expectedHookCount)
             #expect(hooks.contains("/Applications/Graftty.app/Contents/Helpers/graftty team hook"))
         }

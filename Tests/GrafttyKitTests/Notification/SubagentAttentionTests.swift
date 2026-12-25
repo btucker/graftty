@@ -31,7 +31,7 @@ struct SubagentAttentionTests {
         return items
     }
 
-    @Test("@spec AGENT-3.61: When a permission prompt surfaces inside a Claude subagent, the application shall raise needs-input attention on the parent session's pane and show that pane as waiting, keep the attention while the parent, another subagent, or another of that subagent's tool calls makes progress, and clear it when the prompted tool call or its subagent finishes, the parent stops with no subagent, teammate, or workflow running, or a different Claude session starts in that pane.")
+    @Test("@spec AGENT-3.61: When a permission prompt surfaces inside a Claude subagent, the application shall raise needs-input attention on the parent session's pane and show that pane as waiting, keep the attention while the parent, another subagent, or another of that subagent's tool calls makes progress or raises and clears attention of its own, and clear it when the prompted tool call, its batch of tool calls, or its subagent finishes, the parent stops with no subagent, teammate, or workflow running, or a different Claude session starts in that pane.")
     func subagentPromptOutlivesOtherProgress() async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
         await hook(.permissionRequest, reason: .permission, subagent: "sub-a", on: platform)
@@ -89,6 +89,94 @@ struct SubagentAttentionTests {
         #expect(try await listed(platform).count == 1)
         await hook(.postToolUseFailure, subagent: "sub-a", call: "second", on: platform)
         #expect(try await listed(platform).isEmpty)
+    }
+
+    /// A pane shows one prompt at a time. Whichever is answered first, the other must still show.
+    @Test(arguments: [true, false], [true, false])
+    func parentAndSubagentPromptsBothStayUntilAnswered(parentFirst: Bool, answerParentFirst: Bool) async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        func ask(parent: Bool) async {
+            await hook(.permissionRequest, reason: parent ? .question : .permission, subagent: parent ? nil : "sub-a",
+                       call: parent ? nil : "one", on: platform)
+        }
+        func answer(parent: Bool) async {
+            await hook(.postToolUse, subagent: parent ? nil : "sub-a", call: parent ? nil : "one", on: platform)
+        }
+        await ask(parent: parentFirst)
+        await ask(parent: !parentFirst)
+        await ask(parent: parentFirst)
+        #expect(platform.notifications.count == 2, "A repeated signal is not a new prompt")
+        await answer(parent: answerParentFirst)
+        let left = try #require(platform.state.repos[0].worktrees[0].paneAttention.values.first)
+        #expect(left.isSubagentPrompt == answerParentFirst)
+        #expect(left.openItems.count == 1)
+        #expect(try await listed(platform).count == 1)
+        await answer(parent: !answerParentFirst)
+        #expect(try await listed(platform).isEmpty)
+    }
+
+    @Test func everySubagentPromptStaysUntilItsOwnAnswer() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let calls = [("sub-a", "one"), ("sub-b", "one"), ("sub-a", "two")]
+        for (subagent, call) in calls {
+            await hook(.permissionRequest, reason: .permission, subagent: subagent, call: call, on: platform)
+        }
+        for (index, (subagent, call)) in calls.enumerated() {
+            let open = platform.state.repos[0].worktrees[0].paneAttention.values.first?.openItems.count
+            #expect(open == calls.count - index)
+            await hook(.postToolUse, subagent: subagent, call: call, on: platform)
+        }
+        #expect(platform.state.repos[0].worktrees[0].paneAttention.isEmpty)
+    }
+
+    /// `graftty notify` from the parent, or a finished command, lands on the same pane.
+    @Test func promptReturnsAfterANotificationOnItsPane() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
+        await hook(.permissionRequest, reason: .permission, subagent: "sub-a", call: "one", on: platform)
+        let prompt = try #require(platform.state.repos[0].worktrees[0].paneAttention[slot])
+        let notice = Attention(text: "Build done", timestamp: Date())
+        let clears: [(inout WorktreeEntry) -> Void] = [
+            { $0.viewAttention() }, { $0.viewPaneAttention(slot) },
+            { $0.clearPaneAttentionIfTimestamp(notice.timestamp, for: slot) },
+        ]
+        for clear in clears {
+            var worktree = platform.state.repos[0].worktrees[0]
+            worktree.setAttention(notice, pane: slot)
+            worktree.setAttention(notice, pane: slot)
+            #expect(worktree.paneAttention[slot]?.text == "Build done")
+            #expect(worktree.paneAttention[slot]?.awaitsAnswer == true, "Typing into the pane would answer the prompt")
+            clear(&worktree)
+            #expect(worktree.paneAttention[slot] == prompt)
+        }
+        platform.state.repos[0].worktrees[0].setAttention(notice, pane: slot)
+        platform.state.applyUserClear(path: "/repo", paneSessionName: platform.paneSession)
+        #expect(platform.state.repos[0].worktrees[0].paneAttention[slot] == prompt)
+        platform.state.applyUserClear(path: "/repo", paneSessionName: platform.paneSession)
+        #expect(platform.state.repos[0].worktrees[0].paneAttention.isEmpty)
+    }
+
+    @Test func dismissingOnePromptShowsTheNext() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        await hook(.permissionRequest, reason: .permission, subagent: "sub-a", call: "one", on: platform)
+        await hook(.permissionRequest, reason: .permission, subagent: "sub-b", call: "one", on: platform)
+        for left in [1, 0] {
+            let shown = try #require(platform.state.repos[0].worktrees[0].paneAttention.values.first)
+            #expect(SidebarHostNavigation.acknowledge(
+                in: &platform.state, worktreeID: "/repo", paneID: platform.paneSession,
+                occurrence: SidebarAttentionOccurrence(timestamp: shown.timestamp, text: shown.text, source: shown.source)))
+            #expect(try await listed(platform).count == left)
+        }
+    }
+
+    @Test func waitingPromptsSurviveARelaunch() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        await hook(.permissionRequest, reason: .permission, subagent: "sub-a", call: "one", on: platform)
+        await hook(.permissionRequest, reason: .question, on: platform)
+        let saved = platform.state.repos[0].worktrees[0]
+        let restored = try JSONDecoder().decode(WorktreeEntry.self, from: JSONEncoder().encode(saved))
+        #expect(restored.paneAttention == saved.paneAttention)
+        #expect(restored.paneAttention.values.first?.openItems.count == 2)
     }
 
     /// The parent's own hooks report busy while its subagent waits, and Needs you skips busy panes.

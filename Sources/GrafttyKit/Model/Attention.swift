@@ -12,6 +12,9 @@ public struct Attention: Codable, Sendable, Equatable {
     public let clearAfter: TimeInterval?
     public let source: AttentionSource
     public let providerSessionKey: String?
+    /// Prompts still open behind this one, newest first. A pane shows one item,
+    /// but a subagent's prompt stays open while others come and go (AGENT-3.61).
+    private var covered: [Attention]?
 
     public init(
         text: String,
@@ -32,8 +35,41 @@ public struct Attention: Codable, Sendable, Equatable {
         source == .agentStop && providerSessionKey.map(AgentHookAttentionIdentity.isSubagentKey) == true
     }
 
+    /// This item and every prompt open behind it, each on its own.
+    public var openItems: [Attention] {
+        var front = self
+        front.covered = nil
+        return [front] + (covered ?? [])
+    }
+
+    /// Whether an agent's prompt owns the pane's input, even behind a notification.
+    var awaitsAnswer: Bool { openItems.contains { $0.source == .agentStop } }
+
+    /// What is left once the matching items are gone, or nil when nothing is.
+    func removing(where isRemoved: (Attention) -> Bool) -> Attention? {
+        Self.showing(openItems.filter { !isRemoved($0) })
+    }
+
+    /// Shows this item over `existing`, keeping the prompts it does not answer:
+    /// any subagent's, and the parent's own when one of its subagents asks too.
+    func covering(_ existing: Attention?) -> Attention {
+        let kept = existing?.openItems.filter { item in
+            guard item.source == .agentStop, let owner = item.providerSessionKey,
+                  owner != providerSessionKey else { return false }
+            return item.isSubagentPrompt || (isSubagentPrompt
+                && providerSessionKey.map { AgentHookAttentionIdentity.isOwned($0, bySession: owner) } == true)
+        }
+        return Self.showing(openItems + (kept ?? [])) ?? self
+    }
+
+    private static func showing(_ items: [Attention]) -> Attention? {
+        guard var front = items.first else { return nil }
+        front.covered = items.count > 1 ? Array(items.dropFirst()) : nil
+        return front
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case text, timestamp, clearAfter, source, providerSessionKey
+        case text, timestamp, clearAfter, source, providerSessionKey, covered
     }
 
     // Custom decode so a persisted payload from before `source` existed
@@ -46,6 +82,7 @@ public struct Attention: Codable, Sendable, Equatable {
         clearAfter = try c.decodeIfPresent(TimeInterval.self, forKey: .clearAfter)
         source = try c.decodeIfPresent(AttentionSource.self, forKey: .source) ?? .userNotify
         providerSessionKey = try c.decodeIfPresent(String.self, forKey: .providerSessionKey)
+        covered = try c.decodeIfPresent([Attention].self, forKey: .covered)
     }
 
     /// Upper bound for attention text, in `Character` (grapheme cluster)

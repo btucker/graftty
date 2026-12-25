@@ -77,11 +77,9 @@ public extension AppState {
         updateWorktree(atPath: path) { worktree in
             if let paneSessionName,
                let slot = worktree.paneSlot(forSessionName: paneSessionName) {
-                return worktree.paneAttention.removeValue(forKey: slot) != nil
+                return worktree.dismissShownAttention(pane: slot)
             }
-            guard worktree.attention != nil else { return false }
-            worktree.attention = nil
-            return true
+            return worktree.dismissShownAttention(pane: nil)
         }
     }
 

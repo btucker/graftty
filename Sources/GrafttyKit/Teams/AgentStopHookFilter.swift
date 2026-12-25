@@ -14,10 +14,13 @@ import Foundation
 /// same command, so the same handler receives both and needs to disambiguate
 /// from the payload. The Stop-event CLI command (`team hook`) calls this to
 /// skip per-Stop lifecycle work that should only run for a top-level agent;
-/// a subagent's end only clears its own prompts (AGENT-3.61).
+/// a subagent's end only clears its own prompts (AGENT-3.61). So does
+/// `PostToolBatch`, registered with the PostToolUse command: the top-level
+/// agent's own batches must not repeat that hook's work.
 public enum AgentStopHookFilter {
     public static func isSubagentStop(stdinJSON: [String: Any]) -> Bool {
-        stdinJSON["agent_id"] is String || stdinJSON["hook_event_name"] as? String == "SubagentStop"
+        stdinJSON["agent_id"] is String
+            || ["SubagentStop", "PostToolBatch"].contains(stdinJSON["hook_event_name"] as? String)
     }
 
     /// The subagent whose own attention this hook raises or clears, or nil when

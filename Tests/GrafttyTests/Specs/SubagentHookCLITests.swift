@@ -57,6 +57,21 @@ struct SubagentHookCLITests {
         #expect(finished.subagentToolCall == prompt.subagentToolCall)
     }
 
+    /// Claude ends a batch once every call in it has finished or been denied, and
+    /// a denied call sends no PostToolUse, so the batch settles all of its prompts.
+    @Test func finishedBatchClearsItsDeniedPrompt() throws {
+        let sent = try #require(try message(.postToolUse, payload: [
+            "hook_event_name": "PostToolBatch", "agent_id": "sub-a",
+            "tool_calls": [["tool_name": "Bash", "tool_input": ["command": "touch a"]]]]))
+        // The parent's own batch stops here, or it would deliver team messages twice.
+        let parentBatch: [String: Any] = ["hook_event_name": "PostToolBatch", "session_id": "session"]
+        #expect(AgentStopHookFilter.isSubagentStop(stdinJSON: parentBatch))
+        #expect(try message(.postToolUse, payload: parentBatch) == nil)
+        #expect(sent.subagentAttentionReason == nil)
+        #expect(sent.subagentID == "sub-a")
+        #expect(sent.subagentToolCall == nil)
+    }
+
     /// Never forwarded as a Stop, which would end the parent's turn.
     @Test func finishedSubagentClearsAllItsPrompts() throws {
         let sent = try #require(try message(.stop, payload: ["hook_event_name": "SubagentStop", "agent_id": "sub-a"]))

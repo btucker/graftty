@@ -98,7 +98,7 @@ public extension ControlPlatform {
         guard let liveWorktree = state.worktree(forPath: worktreeID),
               liveWorktree.unseenAgentStop?.question != nil,
               let liveSlot = liveWorktree.paneSlot(forSessionName: paneID),
-              liveWorktree.paneAttention[liveSlot]?.source != .agentStop else {
+              liveWorktree.paneAttention[liveSlot]?.awaitsAnswer != true else {
             return .unavailable
         }
         let policy = hookDeliveryPolicy(presence: records)
