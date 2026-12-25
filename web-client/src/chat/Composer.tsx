@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { newID } from '../host';
 import { attachmentsProblem, draftDocument, pngImage } from './attachments';
 import { followTerminal, takeTerminal, type useDraft } from './drafts';
-import { slashMatches, type ChatCommand, type ChatSnapshot, type QueuedMessage } from './transcript';
+import { claudeProblem, slashMatches, UNCERTAIN, type ChatCommand, type ChatSnapshot, type QueuedMessage } from './transcript';
 import type { AgentChat } from './useAgentChat';
 
 const MAX_SHOWN = 60;
@@ -10,7 +11,7 @@ export function Composer({ chat, name, live, composer, sendsMidTurn, actions, re
   chat: ChatSnapshot; name: string; live: boolean; composer: ReturnType<typeof useDraft>; sendsMidTurn: boolean;
   actions: AgentChat; report: (outcome: Promise<string | null>) => Promise<boolean>; onSend: () => void;
 }) {
-  const [{ text: draft, images, documents, problem, terminalBase }, change] = composer;
+  const [{ text: draft, images, documents, problem, terminalBase, unconfirmed }, change] = composer;
   const setDraft = (text: string) => change(() => ({ text }));
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -42,13 +43,33 @@ export function Composer({ chat, name, live, composer, sendsMidTurn, actions, re
   const diverged = terminalDraft !== undefined && terminalDraft !== (terminalBase ?? '');
 
   useEffect(() => { if (terminalDraft !== undefined && !sending) change((now) => followTerminal(now, terminalDraft)); }, [terminalDraft, sending, change]);
+  // The transcript can confirm a message after the host gave up waiting for it.
+  const arrived = unconfirmed !== undefined
+    && (chat.items.some((item) => item.submissionID === unconfirmed.submissionID)
+      || queue?.some((message) => message.submissionID === unconfirmed.submissionID) === true);
+  useEffect(() => {
+    if (!arrived) return;
+    change((now) => {
+      const sent = now.unconfirmed;
+      return {
+        // A newer problem, such as a file that could not be read, still stands.
+        problem: now.problem === UNCERTAIN ? null : now.problem, unconfirmed: undefined,
+        ...(sent && now.text === sent.text ? {
+          text: sent.typed,
+          images: now.images.filter((image) => !sent.files.includes(image)),
+          documents: now.documents.filter((document) => !sent.files.includes(document)),
+        } : {}),
+      };
+    });
+  }, [arrived, change]);
   useEffect(() => { setHighlighted(0); }, [draft]);
   useEffect(() => { list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' }); }, [chosen, draft]);
   useEffect(() => {
     const element = field.current;
     if (!element) return;
     element.style.height = 'auto';
-    element.style.height = expanded ? '' : `${Math.min(element.scrollHeight, 200)}px`;
+    // `scrollHeight` is rounded, so the last fraction of a line would show a scrollbar.
+    element.style.height = expanded ? '' : `${Math.min(element.scrollHeight + 1, 200)}px`;
   }, [draft, expanded]);
 
   const send = async (mode: 'steer' | 'queue') => {
@@ -61,8 +82,9 @@ export function Composer({ chat, name, live, composer, sendsMidTurn, actions, re
     setBrowsing(false);
     onSend();
     // Empty the field now: a slow terminal can take seconds, and the next message may already be on its way.
-    change(() => ({ text: '', images: [], documents: [], problem: null }));
-    const failure = await actions.submit(draft, {
+    change(() => ({ text: '', images: [], documents: [], problem: null, unconfirmed: undefined }));
+    const submissionID = newID();
+    const failure = await actions.submit(submissionID, draft, {
       ...(hasQueue ? { mode } : {}),
       ...(terminalBase === undefined ? {} : { expectedDraft: terminalBase }),
       ...(images.length > 0 ? { images: images.map((image) => image.data) } : {}),
@@ -70,9 +92,14 @@ export function Composer({ chat, name, live, composer, sendsMidTurn, actions, re
     });
     setSending(false);
     if (failure === null) return;
-    change((now) => ({
-      text: [draft, now.text].filter(Boolean).join('\n\n'), images: [...images, ...now.images], documents: [...documents, ...now.documents], problem: failure,
-    }));
+    change((now) => {
+      const text = [draft, now.text].filter(Boolean).join('\n\n');
+      return {
+        text, images: [...images, ...now.images], documents: [...documents, ...now.documents],
+        problem: chat.binding.agentID.startsWith('claude') ? claudeProblem(failure, draft) : failure,
+        ...(failure === UNCERTAIN ? { unconfirmed: { submissionID, text, typed: now.text, files: [...images, ...documents] } } : {}),
+      };
+    });
   };
   const attach = async (files: File[]) => {
     const isPicture = (file: File) => file.type.startsWith('image/') && chat.supportsImages === true;

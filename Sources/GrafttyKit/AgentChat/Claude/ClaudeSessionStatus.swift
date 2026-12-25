@@ -55,7 +55,8 @@ struct ClaudeSessionStatus: Equatable, Sendable {
             }
         guard let row else { return nil }
         let status: Status = switch row.status {
-        case "idle": .idle
+        // `shell`: the turn is over, and a command it started in the background is still running.
+        case "idle", "shell": .idle
         case "busy": .busy
         case "waiting": .waiting
         default: .unknown

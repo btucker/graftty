@@ -9,6 +9,8 @@ enum ClaudeInputBox: Equatable, Sendable {
     /// The box holds content Chat cannot reproduce, such as a pasted-text
     /// token. The value is the box's text as drawn.
     case opaque(String)
+    /// The box is taller than the screen, so only its last rows show. The value is those rows as drawn.
+    case clipped(String)
 }
 
 /// Reads the input box from a screen dump. The box is the region between two
@@ -23,6 +25,11 @@ enum ClaudeInputBoxParser {
     static func parse(_ screen: TerminalScreenRows) -> ClaudeInputBox {
         let texts = screen.rows.indices.map(screen.text)
         let rules = texts.indices.filter { isRule(texts[$0]) }
+        if let bottom = rules.first, rules.count == 1, bottom > 0, (0..<bottom).allSatisfy({ row in
+            texts[row].isEmpty || texts[row].hasPrefix("  ") || (row == 0 && texts[row].hasPrefix("❯"))
+        }) {
+            return .clipped(texts[..<bottom].joined(separator: "\n"))
+        }
         guard let bottom = rules.last,
               let top = rules.last(where: { $0 < bottom - 1 }), rules.allSatisfy({ $0 <= top || $0 == bottom }),
               texts[top + 1].hasPrefix("❯") else { return .unreadable }
@@ -47,6 +54,17 @@ enum ClaudeInputBoxParser {
             return .opaque(draft)
         }
         return .draft(draft)
+    }
+
+    /// Whether Escape would leave a vim mode instead of interrupting the turn.
+    /// Claude names the mode under the input box, except in normal mode.
+    static func escapeLeavesVimMode(vt: String) -> Bool {
+        let screen = TerminalScreenRows(vt: vt)
+        let texts = screen.rows.indices.map(screen.text)
+        guard let bottom = texts.lastIndex(where: isRule) else { return false }
+        return texts[(bottom + 1)...].contains {
+            $0.range(of: #"^\s*-- (INSERT|VISUAL)[A-Z ]* --"#, options: .regularExpression) != nil
+        }
     }
 
     /// Whether `text` is nothing but the token Claude draws for one long

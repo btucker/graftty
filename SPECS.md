@@ -2706,6 +2706,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-15.8** When an agent's reply holds a callout, code or a path on its own host, the web client shall style the callout, colour the code, and show the path as text rather than as a link the browser cannot open.
 
+**WEB-15.9** When the conversation shows a message whose delivery the host could not confirm, web chat shall withdraw the warning, and shall clear the message from the composer unless the person has changed it.
+
+**WEB-15.10** If Claude cannot take a message from web chat, then the application shall keep the message in the composer and say whether it is a terminal command or whether the terminal holds text that Chat cannot read.
+
 ### WEB-16.x
 
 **WEB-16.1** When the web client asks for the theme, the application shall send the colours and fonts resolved from the host's Ghostty configuration, with the contrast rules native Chat uses already applied.
@@ -6312,6 +6316,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-2.12** When a Claude Stop hook reports a background subagent still in flight, the application shall keep the pane in Running until a later Stop reports no running subagents or a different Claude session starts in that pane.
 
+**AGENT-2.13** While a Claude session's turn is over and only a background shell command is still running, the application shall report its pane as idle.
+
+**AGENT-2.14** When Claude reports that its session is idle after the last activity its hooks reported, the application shall report the pane as idle, unless the session waits for a background subagent.
+
 ### AGENT-3.x
 
 **AGENT-3.1** When an explicit provider attention event carries a `paneSessionName` resolving to a live pane, the application shall attach the needs-input attention to that pane rather than the worktree.
@@ -6428,7 +6436,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.58** When Needs Attention submits an answer or explanation request to a stopped Claude or Codex pane through the terminal, the host shall send the text as bracketed paste followed by one Return.
 
-**AGENT-3.59** When Needs Attention submits text longer than 500 UTF-16 units to a stopped Claude pane, the host shall split it between characters into consecutive bracketed pastes of at most 500 units each before the one Return, so that Claude does not mark the answer as pasted content.
+**AGENT-3.59** When Needs Attention submits text longer than 500 UTF-16 units or with more than two line breaks to a stopped Claude pane, the host shall split it between characters into consecutive bracketed pastes of at most 500 units and two line breaks each before the one Return, so that Claude does not mark the answer as pasted content.
 
 **AGENT-3.60** When text that Needs Attention submits to a stopped Claude pane contains a PNG, JPEG, GIF or WebP file extension, the host shall start a new bracketed paste before the extension's last letter, so that Claude submits the file name as text instead of looking for an image.
 
@@ -6962,7 +6970,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.217** While a Chat viewer has not said it understands terminal drafts, the application shall send it no terminal draft and report a changed draft as busy.
 
-**AGENT-6.218** When Chat reads a Claude transcript, the application shall show the user's prompts as user rows and skip meta, subagent, attachment, and bookkeeping rows.
+**AGENT-6.218** When Chat reads a Claude transcript, the application shall show the user's prompts as user rows and skip meta, subagent, and bookkeeping rows, and attachments other than messages the user sent mid-turn.
 
 **AGENT-6.219** When a Claude Bash tool call appears, the application shall show a command row that its tool result completes with the tail of the output.
 
@@ -6972,9 +6980,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.222** When a Claude transcript line is written in two pieces, the application shall decode it once, after it is complete.
 
-**AGENT-6.223** While Chat follows a Claude tab, the application shall show the session file's idle, busy, and waiting status as an idle, active, and waiting-on-request turn.
+**AGENT-6.223** While Chat follows a Claude tab, the application shall show the session file's idle, busy, and waiting status as an idle, active, and waiting-on-request turn, and the shell status of a finished turn with background commands still running as idle.
 
-**AGENT-6.224** When reading the Claude input box, the application shall treat faint placeholder text as empty, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque and missing boxes as unreadable.
+**AGENT-6.224** When reading the Claude input box, the application shall treat faint placeholder text as empty, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque, a box taller than the screen as clipped, and missing boxes as unreadable.
 
 **AGENT-6.225** When a Claude permission request is registered, the host shall release a Chat decision only to a poll carrying the same secret.
 
@@ -6990,7 +6998,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.231** While a Claude tab is idle and a viewer that mirrors drafts is open, Chat shall mirror the terminal's draft, and an unreadable or pasted-content box shall mirror as no draft.
 
-**AGENT-6.232** When a Chat message is submitted to an idle Claude tab, the application shall clear the terminal draft with Ctrl-E, Ctrl-U, Backspace passes, paste the text in one bracketed paste, then send Return as a separate write.
+**AGENT-6.232** When a Chat message is submitted to an idle Claude tab, the application shall clear the terminal draft with Ctrl-E, Ctrl-U, Backspace passes, paste the text, then send Return as a separate write.
 
 **AGENT-6.233** While a Chat composer is untouched, the application shall follow the mirrored terminal draft; once the user edits it, the application shall keep the user's text and show that the terminal draft changed.
 
@@ -7002,7 +7010,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.237** When the user runs a slash command or shell-mode command in a Claude terminal, Chat shall show it as a notice and skip its output rows.
 
-**AGENT-6.238** If the terminal's input box holds anything but the pasted Chat text, ignoring whitespace, then the application shall not press Return and shall report the send as uncertain.
+**AGENT-6.238** If the terminal's input box holds anything but the pasted Chat text, ignoring whitespace, emoji and invisible characters, or its visible rows are not the end of that text when the box is taller than the screen, then the application shall not press Return and shall report the send as uncertain.
 
 **AGENT-6.239** When a pending request names the decisions it accepts, Chat shall offer only those approval buttons.
 
@@ -7217,6 +7225,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.351** While an exact agent's process runs, or Graftty is starting or restoring its conversation, the application shall keep that agent's unread messages queued for it.
 
 **AGENT-6.352** If Graftty is unreachable or has restarted while a Claude prompt is open in the terminal, then the Chat permission hook shall keep trying to register the prompt, so that Chat can answer it once Graftty is back.
+
+**AGENT-6.353** When Chat types a message into a Claude tab, the application shall split it into consecutive bracketed pastes of at most 500 UTF-16 units and two line breaks each, and shall break a paste inside each image file extension, so that Claude takes the message as the user's own typed text.
+
+**AGENT-6.354** When Claude records a prompt with a long paste inside pasted_content tags, the application shall show the prompt in Chat and in the agent's history without the tags.
+
+**AGENT-6.355** When Claude takes a message that the user sent while it was working, the application shall show the message in Chat as a user row of the turn that is running, and shall not show messages from other agents or task notifications as the user's.
+
+**AGENT-6.356** When a viewer stops a Claude turn while Claude's vim input is inserting text, the application shall send one Escape to leave that mode and, once the screen shows that it has left and the turn is still running, a second Escape to interrupt the turn.
 
 ## CLI — CLI
 

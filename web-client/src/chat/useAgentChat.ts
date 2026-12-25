@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { newID, webSocketProtocols, webSocketURL } from '../host';
+import { webSocketProtocols, webSocketURL } from '../host';
 import {
-  applyUpdate, submissionProblem,
+  applyUpdate, submissionProblem, UNCERTAIN,
   type ChatSnapshot, type ClientMessage, type Decision, type ServerMessage, type Submission,
 } from './transcript';
 
@@ -15,7 +15,7 @@ export type ChatState =
 type Outcome = Promise<string | null>;
 export interface AgentChat {
   state: ChatState;
-  submit: (text: string, options?: Omit<Submission, 'binding' | 'submissionID' | 'text'>) => Outcome;
+  submit: (submissionID: string, text: string, options?: Omit<Submission, 'binding' | 'submissionID' | 'text'>) => Outcome;
   answer: (requestID: string, decision: Decision) => Outcome;
   cancelQueued: (submissionID: string) => Outcome;
   promoteQueued: (submissionID: string) => Outcome;
@@ -141,11 +141,8 @@ export function useAgentChat(worktreePath: string, agentID: string, conversation
 
   return {
     state,
-    submit: (text, options = {}) => {
-      const submissionID = newID();
-      return ask(`submit:${submissionID}`, '', (binding) => ({ submit: { _0: { binding, submissionID, text, ...options } } }),
-        submissionProblem({ uncertain: {} })!);
-    },
+    submit: (submissionID, text, options = {}) => ask(`submit:${submissionID}`, '',
+      (binding) => ({ submit: { _0: { binding, submissionID, text, ...options } } }), UNCERTAIN),
     answer: (requestID, decision) => ask(`answer:${requestID}`, 'That request was already answered, or the agent did not take it.',
       (binding) => ({ answer: { binding, requestID, decision } })),
     cancelQueued: (submissionID) => ask(`queue:${submissionID}`, 'This message could not be removed from the queue.',

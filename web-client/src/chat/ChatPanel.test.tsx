@@ -143,6 +143,95 @@ describe('ChatPanel', () => {
     await waitFor(() => expect(FakeSocket.all).toHaveLength(2), { timeout: 2000 });
   });
 
+  // @spec WEB-15.9: When the conversation shows a message whose delivery the host could not confirm, web chat shall withdraw the warning, and shall clear the message from the composer unless the person has changed it.
+  it('takes an uncertain message back out of the composer once the conversation shows that it arrived', async () => {
+    const socket = await open(snapshot({ queuedMessages: [], terminalDraft: '' }));
+    const field = screen.getByRole('textbox', { name: 'Message Builder' }) as HTMLTextAreaElement;
+    const uncertain = async (text: string) => {
+      fireEvent.change(field, { target: { value: text } });
+      fireEvent.keyDown(field, { key: 'Enter' });
+      const { submissionID } = (socket.sent.at(-1) as { submit: { _0: { submissionID: string } } }).submit._0;
+      socket.receive({ submitted: { submissionID, result: { uncertain: {} } } });
+      await screen.findByRole('alert');
+      expect(field.value).toBe(text);
+      return submissionID;
+    };
+    const arrived = (sequence: number, submissionID: string, text: string) => socket.receive(update(sequence,
+      { item: { _0: { id: `row-${sequence}`, kind: 'user', text, submissionID, isComplete: true } } }));
+
+    arrived(2, await uncertain('Run it'), 'Run it');
+    await waitFor(() => expect(field.value).toBe(''));
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // What the person has changed since is theirs to keep.
+    const id = await uncertain('Run it');
+    fireEvent.change(field, { target: { value: 'Run it twice' } });
+    arrived(3, id, 'Run it');
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(field.value).toBe('Run it twice');
+  });
+
+  it('keeps what the person added around an uncertain message once it arrives', async () => {
+    const socket = await open(snapshot({ queuedMessages: [], terminalDraft: '', supportsDocuments: true }));
+    const field = screen.getByRole('textbox', { name: 'Message Builder' }) as HTMLTextAreaElement;
+    const sendIt = () => {
+      fireEvent.change(field, { target: { value: 'Run it' } });
+      fireEvent.keyDown(field, { key: 'Enter' });
+      return (socket.sent.at(-1) as { submit: { _0: { submissionID: string } } }).submit._0.submissionID;
+    };
+    const uncertain = async (submissionID: string) => {
+      socket.receive({ submitted: { submissionID, result: { uncertain: {} } } });
+      await screen.findByRole('alert');
+    };
+    const arrived = async (sequence: number, submissionID: string) => {
+      socket.receive(update(sequence, { item: { _0: { id: `row-${sequence}`, kind: 'user', text: 'Run it', submissionID, isComplete: true } } }));
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    };
+
+    // Typed while the send was still on its way.
+    const first = sendIt();
+    fireEvent.change(field, { target: { value: 'Then this' } });
+    await uncertain(first);
+    expect(field.value).toBe('Run it\n\nThen this');
+    await arrived(2, first);
+    expect(field.value).toBe('Then this');
+
+    // Attached after the warning.
+    const second = sendIt();
+    await uncertain(second);
+    fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [new File(['log'], 'build.log')] } });
+    await screen.findByRole('button', { name: 'Remove build.log' });
+    await arrived(3, second);
+    expect(field.value).toBe('');
+    expect(screen.getByRole('button', { name: 'Remove build.log' })).toBeTruthy();
+
+    // A newer problem is not the warning that the message settles.
+    const third = sendIt();
+    await uncertain(third);
+    fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [new File([], 'empty.log')] } });
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('That file is empty.'));
+    socket.receive(update(4, { item: { _0: { id: 'row-4', kind: 'user', text: 'Run it', submissionID: third, isComplete: true } } }));
+    await waitFor(() => expect(field.value).toBe(''));
+    expect(screen.getByRole('alert').textContent).toBe('That file is empty.');
+  });
+
+  // @spec WEB-15.10: If Claude cannot take a message from web chat, then the application shall keep the message in the composer and say whether it is a terminal command or whether the terminal holds text that Chat cannot read.
+  it('says why Claude cannot take a command or a message while its terminal holds unreadable text', async () => {
+    const socket = await open();
+    const field = screen.getByRole('textbox', { name: 'Message Builder' }) as HTMLTextAreaElement;
+    const refuse = (text: string) => {
+      fireEvent.change(field, { target: { value: text } });
+      fireEvent.keyDown(field, { key: 'Enter' });
+      const { submissionID } = (socket.sent.at(-1) as { submit: { _0: { submissionID: string } } }).submit._0;
+      socket.receive({ submitted: { submissionID, result: { rejected: { _0: 'unavailable' } } } });
+    };
+    refuse('/cost');
+    expect((await screen.findByRole('alert')).textContent).toBe('Slash commands and shell mode work only in the terminal.');
+    refuse('Hello');
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('The terminal holds text that Chat cannot read. Clear it there, then send again.'));
+    expect(field.value).toBe('Hello');
+  });
+
   it('stays at the end when the space for the conversation shrinks', async () => {
     await open(snapshot({ items: [{ id: 'i', kind: 'agent', text: 'Done', isComplete: true }] }));
     const scroller = screen.getByText('Done').closest('.chat-scroll')!;

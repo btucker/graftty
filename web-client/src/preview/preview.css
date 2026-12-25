@@ -1,4 +1,8 @@
-.preview-panel { display: flex; flex: 0 0 min(560px, 50%); box-sizing: border-box; flex-direction: column; gap: 8px; min-width: 0; padding: 8px; border-left: 1px solid var(--line); background: var(--surface); }
+.preview-panel { display: flex; flex: 0 1 min(560px, 50%); box-sizing: border-box; flex-direction: column; gap: 8px; min-width: 0; padding: 8px; border-left: 1px solid var(--line); background: var(--surface); }
+/* Every change of the stage's width reaches its running programs, so it keeps room for them. */
+.workspace-body > :first-child:has(+ .preview-panel) { min-width: min(320px, 100% - var(--column)); }
+/* Without room for both, Files covers the stage. In front of the dividers, whose z-index is 10. */
+@container (max-width: 780px) { .preview-panel { position: absolute; z-index: 11; inset: 0 var(--column) 0 0; border-left: 0; } }
 .preview-panel > select { width: 100%; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: inherit; font: inherit; }
 .preview { display: flex; flex: 1; flex-direction: column; gap: 8px; min-height: 0; }
 .preview .tabs { flex: none; }

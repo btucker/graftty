@@ -9,12 +9,12 @@ public enum AgentLivenessParsing {
         let status: String
     }
 
-    public static func liveness(agentsJSON: String, psOutput: String) -> [String: AgentLiveness] {
+    public static func liveness(agentsJSON: String, psOutput: String, finishedPIDs: Set<Int> = []) -> [String: AgentLiveness] {
         let sessionByPID = sessionNameByPID(psOutput)
         var result: [String: AgentLiveness] = [:]
         for s in decodeSessions(agentsJSON) {
             guard let name = sessionByPID[s.pid] else { continue }   // AGENT-1.2 / 1.3
-            let live: AgentLiveness = (s.status == "busy") ? .busy : .idle
+            let live: AgentLiveness = s.status == "busy" && !finishedPIDs.contains(s.pid) ? .busy : .idle
             // AGENT-1.4: busy wins when multiple sessions share a pane.
             if result[name] == .busy { continue }
             result[name] = live

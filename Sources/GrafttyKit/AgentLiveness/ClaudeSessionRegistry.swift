@@ -22,6 +22,7 @@ public final class ClaudeSessionRegistry {
 
     @ObservationIgnored private let executor: CLIExecutor
     @ObservationIgnored private let claudePath: String
+    @ObservationIgnored let sessionsDirectory: URL
     @ObservationIgnored private let additionalLiveness: @Sendable () async -> [String: [String: AgentLiveness]]
     @ObservationIgnored private var ticker: PollingTickerLike?
     @ObservationIgnored internal var generation = 0
@@ -29,9 +30,11 @@ public final class ClaudeSessionRegistry {
         Logger(subsystem: "com.btucker.graftty", category: "ClaudeSessionRegistry")
 
     public init(executor: CLIExecutor = CLIRunner(), claudePath: String = "claude",
+                sessionsDirectory: URL = ClaudePeerSessionRegistry.defaultDirectory(),
                 additionalLiveness: @escaping @Sendable () async -> [String: [String: AgentLiveness]] = { [:] }) {
         self.executor = executor
         self.claudePath = claudePath
+        self.sessionsDirectory = sessionsDirectory
         self.additionalLiveness = additionalLiveness
     }
 
@@ -52,11 +55,19 @@ public final class ClaudeSessionRegistry {
         generation += 1
         let mine = generation
         let startedAt = Date()
-        async let claude = Self.poll(executor: executor, claudePath: claudePath, logger: logger)
+        async let claude = Self.poll(executor: executor, claudePath: claudePath, sessionsDirectory: sessionsDirectory, logger: logger)
         async let additional = additionalLiveness()
         let (map, providerMap) = await (claude, additional)
         guard mine == generation else { return }
         polledLiveness = map
+        // AGENT-2.14: Claude runs no Stop hook for an interrupted turn, so its own idle report ends the turn.
+        for (pane, state) in map where state == .idle {
+            for key in (hookLiveness[pane] ?? [:]).keys
+            where key.hasPrefix(TeamHookRuntime.claude.rawValue + ":") && subagentWaits[pane]?.contains(key) != true
+                && (hookTimes[pane]?[key] ?? .distantPast) <= startedAt {
+                hookLiveness[pane]?[key] = nil
+            }
+        }
         additionalStates = providerMap
         for (pane, states) in providerMap {
             additionalStates[pane] = states.filter { key, _ in
@@ -168,7 +179,7 @@ public final class ClaudeSessionRegistry {
     static let pollTimeout: Duration = .seconds(5)
 
     private static func poll(
-        executor: CLIExecutor, claudePath: String, logger: Logger
+        executor: CLIExecutor, claudePath: String, sessionsDirectory: URL, logger: Logger
     ) async -> [String: AgentLiveness] {
         do {
             let agents = try await executor.capture(
@@ -180,7 +191,14 @@ public final class ClaudeSessionRegistry {
                 command: "ps",
                 args: ["eww", "-o", "pid=,command=", "-p", pids.map(String.init).joined(separator: ",")],
                 at: ".", timeout: pollTimeout)
-            return AgentLivenessParsing.liveness(agentsJSON: agents.stdout, psOutput: ps.stdout)
+            // AGENT-2.13: `claude agents` reports a finished turn as busy while a background
+            // shell command runs. The session files tell the two apart.
+            let finished = await OffMainIO.run {
+                Set(pids.filter { pid in
+                    Int32(exactly: pid).flatMap { ClaudeSessionStatus.read(pid: $0, in: sessionsDirectory) }?.status == .idle
+                })
+            }
+            return AgentLivenessParsing.liveness(agentsJSON: agents.stdout, psOutput: ps.stdout, finishedPIDs: finished)
         } catch {
             logger.debug("claude agents poll failed: \(String(describing: error))")
             return [:]
