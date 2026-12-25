@@ -119,6 +119,10 @@ extension ComputeExpansionTests {
             sessionID: "session", paneSessionName: nil, attentionReason: nil, stopHookActive: false)
         let inbox = #"{"hookSpecificOutput":{"additionalContext":"existing"}}"#
         #expect(hints.update(request, available: false, output: inbox) == inbox)
+        // A subagent's hook shares the session but discards its reply, so it must not use up the parent's hint.
+        var subagent = request
+        subagent.subagentID = "sub-a"
+        #expect(hints.update(subagent, available: true, output: "{}") == "{}")
         let first = hints.update(request, available: true, output: inbox)
         #expect(first.contains("GRAFTTY.md") && first.contains("existing"))
         #expect(hints.update(request, available: true, output: inbox) == inbox)

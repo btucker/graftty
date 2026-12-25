@@ -129,7 +129,7 @@ public enum AttentionAnswerDelivery {
         guard let slot = worktree?.paneSlot(forSessionName: paneID), slot.id.uuidString == asker else {
             return .error(code: "not-found", message: "This agent's pane is no longer open.", forceAllowed: false, shortStatus: nil)
         }
-        guard worktree?.paneAttention[slot]?.source != .agentStop else {
+        guard worktree?.paneAttention[slot]?.awaitsAnswer != true else {
             return .error(code: "agent-prompting", message: "This agent is waiting at a prompt. Open it to answer.", forceAllowed: false, shortStatus: nil)
         }
         guard let payload = formatAnswer(text, sender: sender) else {
@@ -291,7 +291,7 @@ enum AttentionPaneInput {
             return .error(code: "not-found", message: "This agent's pane is no longer open.", forceAllowed: false, shortStatus: nil)
         }
         // A permission or question prompt owns the input: Enter would answer it.
-        guard worktree.paneAttention[slot]?.source != .agentStop else {
+        guard worktree.paneAttention[slot]?.awaitsAnswer != true else {
             return .error(code: "agent-prompting", message: "This agent is waiting at a prompt. Open it to answer.", forceAllowed: false, shortStatus: nil)
         }
         // Claude and Codex classify a fast text + Return as a multiline paste, which

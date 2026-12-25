@@ -315,6 +315,10 @@ public extension HeadlessHostRuntime {
             case .stop(let stop):
                 guard let index = state.indices(forWorktreePath: stop.worktree) else { return }
                 state.repos[index.repo].worktrees[index.worktree].recordTurnStop(agentID: stop.agentID)
+                if stop.subagentsRunning != true, stop.agentsInFlight != true {
+                    state.clearSubagentAttention(callerAgentID: stop.agentID, runtime: stop.runtime,
+                        sessionID: stop.sessionID, progressedAt: stop.stoppedAt)
+                }
                 ControlRequestCore.recordStoppedTurn(callerPath: stop.worktree, runtime: stop.runtime,
                     callerAgentID: stop.agentID, sessionID: stop.sessionID, paneSessionName: stop.paneSessionName,
                     recap: stop.recap, stoppedAt: stop.stoppedAt, recapReportedAt: stop.recapReportedAt, turnID: stop.turnID,
@@ -328,6 +332,12 @@ public extension HeadlessHostRuntime {
                     state.clearAgentAttention(callerPath: progress.worktree, callerAgentID: progress.agentID,
                         runtime: progress.runtime, sessionID: progress.sessionID,
                         userPrompted: userPrompted, progressedAt: progress.progressedAt)
+                }
+                // The socket hook does the same, but it is lost while the host restarts or is busy.
+                if progress.hookEvent == .sessionStart, progress.runtime == .claude {
+                    state.clearSupersededSubagentAttention(callerAgentID: progress.agentID, runtime: progress.runtime,
+                        sessionID: progress.sessionID, paneSessionName: progress.paneSessionName,
+                        progressedAt: progress.progressedAt)
                 }
             }
             try save()

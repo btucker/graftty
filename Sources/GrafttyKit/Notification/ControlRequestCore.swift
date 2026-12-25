@@ -124,6 +124,8 @@ public enum ControlRequestCore {
             return await teamMembers(callerPath: callerPath, worktree: worktree, repo: repo, platform: platform)
         case .teamList(let callerPath):
             return await teamMembers(callerPath: callerPath, worktree: nil, repo: nil, platform: platform)
+        case .teamHook(let request) where request.subagentID != nil:
+            return subagentHook(request, platform: platform)
         case .teamHook(let request):
             platform.providerActivity(path: request.callerWorktree, paneSessionName: request.paneSessionName,
                                       sessionID: request.sessionID, activity: request.providerSleepActivity ?? .unknown,
@@ -132,7 +134,8 @@ public enum ControlRequestCore {
                                   runtime: request.runtime, event: request.event, sessionID: request.sessionID,
                                   paneSessionName: request.paneSessionName, attentionReason: request.attentionReason,
                                   stopHookActive: request.stopHookActive, turnID: request.turnID, fallbackReport: request.fallbackReport,
-                                  subagentsRunning: request.subagentsRunning, contextRequired: request.contextRequired == true, platform: platform)
+                                  subagentsRunning: request.subagentsRunning, agentsInFlight: request.agentsInFlight == true,
+                                  contextRequired: request.contextRequired == true, platform: platform)
         case .capabilities:
             // ATTN-2.27
             let supported = platform.controlCapabilities
@@ -480,10 +483,35 @@ public enum ControlRequestCore {
 
     // MARK: - Team hooks
 
+    /// AGENT-3.61: a subagent's hook only raises or clears its own prompt. It
+    /// carries the parent's session ID, so the full path would report parent
+    /// activity and could register the subagent as the pane's agent.
+    private static func subagentHook(_ request: TeamHookRequest, platform: any ControlPlatform) -> ResponseMessage {
+        let revisionBefore = platform.state.persistenceRevision
+        if let reason = request.subagentAttentionReason {
+            if let notification = platform.state.recordAgentAttention(
+                callerPath: request.callerWorktree, callerAgentID: request.callerAgentID, runtime: request.runtime,
+                reason: reason, sessionID: request.sessionID, paneSessionName: request.paneSessionName,
+                subagentID: request.subagentID, toolCall: request.subagentToolCall
+            ) {
+                platform.postAgentNotification(notification, worktreePath: request.callerWorktree)
+            }
+        } else {
+            platform.state.clearSubagentAttention(
+                callerAgentID: request.callerAgentID, runtime: request.runtime,
+                sessionID: request.sessionID, subagentID: request.subagentID, toolCall: request.subagentToolCall)
+        }
+        if platform.state.persistenceRevision != revisionBefore {
+            do { try platform.stateDidChange() } catch { return .error(String(describing: error)) }
+        }
+        return .teamHookOutput("{}")
+    }
+
     private static func teamHook(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
                                  event: TeamHookEvent, sessionID: String?, paneSessionName: String?,
                                  attentionReason: AgentHookAttentionReason?, stopHookActive: Bool, turnID: String?,
-                                 fallbackReport: AttentionFileRecapEvent?, subagentsRunning: Bool, contextRequired: Bool,
+                                 fallbackReport: AttentionFileRecapEvent?, subagentsRunning: Bool, agentsInFlight: Bool,
+                                 contextRequired: Bool,
                                  platform: any ControlPlatform) async -> ResponseMessage {
         if event != .sessionStart {
             // Identity enrichment must not block activity, attention, or inbox delivery.
@@ -516,6 +544,12 @@ public enum ControlRequestCore {
         let action = AgentHookAttentionTransition.action(event: event, reason: attentionReason)
         switch action {
         case .recordStoppedTurn:
+            // Saved here because a Stop that asks for a recap returns before the save below.
+            // The turn is finished even if this save fails, so record it; the next save includes the clear.
+            if !subagentsRunning, !agentsInFlight,
+               platform.state.clearSubagentAttention(callerAgentID: callerAgentID, runtime: runtime, sessionID: sessionID) {
+                try? platform.stateDidChange()
+            }
             var consumedFallbackReportedAt: Date?
             if let report = fallbackReport, report.worktree == callerPath,
                report.agentID == callerAgentID, report.recap.isValid {
@@ -557,6 +591,10 @@ public enum ControlRequestCore {
         case .clear:
             if event == .sessionStart || event == .userPromptSubmit {
                 platform.attentionRecaps.beginTurn(worktree: callerPath, agentID: callerAgentID)
+            }
+            if event == .sessionStart, runtime == .claude {
+                platform.state.clearSupersededSubagentAttention(callerAgentID: callerAgentID, runtime: runtime,
+                    sessionID: sessionID, paneSessionName: paneSessionName)
             }
             // The hook carries no prompt text, so it cannot tell the user's prompt from a teammate's
             // delivered message: the staged progress event dismisses notices instead (CONTEXT-103).

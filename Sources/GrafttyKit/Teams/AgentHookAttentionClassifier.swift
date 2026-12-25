@@ -95,6 +95,27 @@ public enum AgentHookAttentionIdentity {
         return nil
     }
 
+    /// A subagent shares its parent's session ID and can run tools in parallel,
+    /// so each of its prompts needs an owner that neither the parent's progress
+    /// nor another of its own tool calls clears (AGENT-3.61).
+    static func subagentKey(parent: String, subagentID: String, toolCall: String?) -> String {
+        subagentPrefix(parent: parent, subagentID: subagentID) + (toolCall ?? "")
+    }
+
+    /// Starts the key of every prompt of one subagent, or of every subagent in the session.
+    static func subagentPrefix(parent: String, subagentID: String? = nil) -> String {
+        parent + subagentMarker + (subagentID.map { $0 + ":" } ?? "")
+    }
+
+    static func isSubagentKey(_ key: String) -> Bool { key.contains(subagentMarker) }
+
+    /// Whether a prompt belongs to the session itself or to one of its subagents.
+    static func isOwned(_ key: String, bySession sessionKey: String) -> Bool {
+        key == sessionKey || key.hasPrefix(subagentPrefix(parent: sessionKey))
+    }
+
+    private static let subagentMarker = ":subagent:"
+
     private static func normalized(_ value: String?) -> String? {
         guard let value else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)

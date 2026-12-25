@@ -244,6 +244,14 @@ struct TeamHook: ParsableCommand {
 
         // TEAM-9.1
         if AgentStopHookFilter.isSubagentStop(stdinJSON: stdinPayload) {
+            if let message = Self.subagentAttentionMessage(
+                runtime: runtime, event: event, attentionReason: attentionReason, payload: stdinPayload,
+                sessionID: sessionID ?? stdinSessionID ?? environment["GRAFTTY_AGENT_SESSION_ID"],
+                paneSessionName: paneSessionName, projectDirectory: environment["CLAUDE_PROJECT_DIR"],
+                resolveWorktree: { try? WorktreeResolver.resolve(at: $0) }
+            ) {
+                _ = try? SocketClient.sendExpectingResponse(message)
+            }
             emit("{}")
             return
         }
@@ -326,6 +334,8 @@ struct TeamHook: ParsableCommand {
         // AGENT-2.12: background subagents keep the worktree running past this Stop.
         let subagentsRunning = effectiveEvent == .stop && (antigravity?.fullyIdle == false
             || (runtime == .claude && AgentStopHookFilter.hasRunningSubagent(stdinJSON: stdinPayload)))
+        let agentsInFlight: Bool? = effectiveEvent == .stop && runtime == .claude
+            && AgentStopHookFilter.hasAgentInFlight(stdinJSON: stdinPayload) ? true : nil
         let providerSleepActivity: ProviderSleepActivity = runtime == .claude
             ? .claudeHook(payload: stdinPayload, event: effectiveEvent.camelCaseKey)
             : .unknown
@@ -348,6 +358,7 @@ struct TeamHook: ParsableCommand {
                 stopHookActive: stopHookActive,
                 turnID: stopTurnID,
                 subagentsRunning: subagentsRunning,
+                agentsInFlight: agentsInFlight,
                 finalMessage: finalMessage
            ) {
             emit(action == .requestRecap ? TeamHookRenderer.requestRecap() : "{}")
@@ -377,7 +388,8 @@ struct TeamHook: ParsableCommand {
                     turnID: stopTurnID,
                     fallbackReport: fallbackReport,
                     subagentsRunning: subagentsRunning,
-                    contextRequired: requirementID != nil || (effectiveEvent == .stop && changedFiles) ? true : nil
+                    contextRequired: requirementID != nil || (effectiveEvent == .stop && changedFiles) ? true : nil,
+                    agentsInFlight: agentsInFlight
                 )
             )
             switch response {
@@ -387,7 +399,8 @@ struct TeamHook: ParsableCommand {
                     // cannot turn that success into another correction request.
                     try? AttentionFileHandoff().acknowledgeSocketStop(
                         worktree: worktreePath, agentID: fallbackAgentID, sessionID: resolvedSessionID,
-                        turnID: stopTurnID, reportedAt: fallbackReport?.reportedAt, subagentsRunning: subagentsRunning,
+                        turnID: stopTurnID, reportedAt: fallbackReport?.reportedAt,
+                        subagentsRunning: subagentsRunning || agentsInFlight == true,
                         requirementID: requirementID)
                 }
                 emit(output)
@@ -407,6 +420,28 @@ struct TeamHook: ParsableCommand {
             }
             emit(Self.unrenderedHookOutput(runtime: runtime, event: effectiveEvent))
         }
+    }
+
+    /// AGENT-3.61: the user still has to answer a subagent's prompt, so its
+    /// hooks raise and clear that prompt and nothing else.
+    static func subagentAttentionMessage(
+        runtime: TeamHookRuntime, event: TeamHookEvent, attentionReason: AgentHookAttentionReason?,
+        payload: [String: Any], sessionID: String?, paneSessionName: String?, projectDirectory: String?,
+        currentDirectory: String = FileManager.default.currentDirectoryPath, resolveWorktree: (String) -> String?
+    ) -> NotificationMessage? {
+        // A subagent with `isolation: worktree` runs its hooks in its own
+        // checkout. The prompt belongs to the session's worktree and pane.
+        guard let subagentID = AgentStopHookFilter.attentionSubagentID(
+            runtime: runtime, event: event, reason: attentionReason, stdinJSON: payload
+        ), let worktreePath = projectDirectory.flatMap(resolveWorktree) ?? resolveWorktree(currentDirectory) else { return nil }
+        // A host older than this message takes it for the parent's hook. Any other
+        // event would end the parent's turn, clear its question, or mark queued team
+        // messages read. A permission request without a reason does nothing there.
+        return .teamHook(
+            callerWorktree: worktreePath, runtime: runtime, event: .permissionRequest,
+            sessionID: sessionID, paneSessionName: paneSessionName,
+            subagentID: subagentID, subagentToolCall: AgentStopHookFilter.toolCallKey(stdinJSON: payload),
+            subagentAttentionReason: attentionReason)
     }
 
     /// A second Claude `PermissionRequest` hook that offers the tool call to

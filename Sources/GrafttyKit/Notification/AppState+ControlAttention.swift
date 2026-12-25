@@ -77,11 +77,9 @@ public extension AppState {
         updateWorktree(atPath: path) { worktree in
             if let paneSessionName,
                let slot = worktree.paneSlot(forSessionName: paneSessionName) {
-                return worktree.paneAttention.removeValue(forKey: slot) != nil
+                return worktree.dismissShownAttention(pane: slot)
             }
-            guard worktree.attention != nil else { return false }
-            worktree.attention = nil
-            return true
+            return worktree.dismissShownAttention(pane: nil)
         }
     }
 
@@ -249,10 +247,14 @@ public extension AppState {
     /// nil when the session is unidentified or already has attention.
     mutating func recordAgentAttention(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
                                        reason: AgentHookAttentionReason, sessionID: String?,
-                                       paneSessionName: String?, now: Date = Date()) -> AgentStopNotificationContent? {
-        guard let providerSessionKey = AgentHookAttentionIdentity.key(
+                                       paneSessionName: String?, subagentID: String? = nil, toolCall: String? = nil,
+                                       now: Date = Date()) -> AgentStopNotificationContent? {
+        guard let sessionKey = AgentHookAttentionIdentity.key(
             runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID
         ), let index = indices(forWorktreePath: callerPath) else { return nil }
+        let providerSessionKey = subagentID.map {
+            AgentHookAttentionIdentity.subagentKey(parent: sessionKey, subagentID: $0, toolCall: toolCall)
+        } ?? sessionKey
         let worktree = repos[index.repo].worktrees[index.worktree]
         let worktreeName = WorktreeNameSanitizer.sanitize(worktree.branch)
         let attention = Attention(
@@ -285,6 +287,48 @@ public extension AppState {
         if userPrompted {
             updateWorktree(atPath: callerPath) { $0.dismissNotices(promptedSessionKey: key, at: progressedAt) }
         }
+    }
+
+    /// Clears the prompt for one subagent's tool call, all of its prompts when
+    /// `toolCall` is nil, or every subagent prompt of the session when
+    /// `subagentID` is nil (AGENT-3.61).
+    @discardableResult
+    mutating func clearSubagentAttention(callerAgentID: String?, runtime: TeamHookRuntime,
+                                         sessionID: String?, subagentID: String? = nil, toolCall: String? = nil,
+                                         progressedAt: Date = Date()) -> Bool {
+        let key = AgentHookAttentionIdentity.key(runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID)
+        return updateEveryWorktree {
+            $0.clearSubagentAttention(parentSessionKey: key, subagentID: subagentID, toolCall: toolCall, progressedAt: progressedAt)
+        }
+    }
+
+    /// Drops a subagent prompt left in the pane by a session that this one replaced (AGENT-3.61).
+    mutating func clearSupersededSubagentAttention(callerAgentID: String?, runtime: TeamHookRuntime,
+                                                   sessionID: String?, paneSessionName: String?,
+                                                   progressedAt: Date = Date()) {
+        guard let paneSessionName, let key = AgentHookAttentionIdentity.key(
+            runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID) else { return }
+        updateEveryWorktree { worktree in
+            guard let slot = worktree.paneSlot(forSessionName: paneSessionName) else { return false }
+            return worktree.clearSupersededSubagentAttention(pane: slot, currentSessionKey: key, progressedAt: progressedAt)
+        }
+    }
+
+    /// The parent's hooks report the directory Claude works in, which `cd` and
+    /// EnterWorktree change. Its subagents' prompts stay in the worktree where
+    /// the session started, so only the session or pane finds them.
+    @discardableResult
+    private mutating func updateEveryWorktree(_ body: (inout WorktreeEntry) -> Bool) -> Bool {
+        var changed = false
+        for repo in repos.indices {
+            for index in repos[repo].worktrees.indices {
+                var worktree = repos[repo].worktrees[index]
+                guard body(&worktree) else { continue }
+                repos[repo].worktrees[index] = worktree
+                changed = true
+            }
+        }
+        return changed
     }
 
     private func indices(forPaneSlot slot: PaneSlotID) -> (repo: Int, worktree: Int)? {

@@ -395,11 +395,11 @@ public enum SidebarHostNavigation {
                 guard let slot = state.repos[ri].worktrees[wi].paneSlot(forSessionName: paneID),
                       let attention = state.repos[ri].worktrees[wi].paneAttention[slot],
                       occurrence.matches(timestamp: attention.timestamp, text: attention.text, source: attention.source) else { return false }
-                state.repos[ri].worktrees[wi].paneAttention[slot] = nil
+                state.repos[ri].worktrees[wi].dismissShownAttention(pane: slot)
             } else {
                 guard let attention = state.repos[ri].worktrees[wi].attention,
                       occurrence.matches(timestamp: attention.timestamp, text: attention.text, source: attention.source) else { return false }
-                state.repos[ri].worktrees[wi].attention = nil
+                state.repos[ri].worktrees[wi].dismissShownAttention(pane: nil)
             }
             return true
         }

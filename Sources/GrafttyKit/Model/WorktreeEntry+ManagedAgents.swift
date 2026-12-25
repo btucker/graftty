@@ -60,8 +60,10 @@ public extension WorktreeEntry {
            stop.providerSessionKey.map(keys.contains) ?? (stop.paneSlotID == agent.paneSlotID?.id.uuidString) {
             unseenAgentStop = nil
         }
-        if attention?.source == .agentStop, let owner = attention?.providerSessionKey, keys.contains(owner) {
-            attention = nil
+        attention = attention?.removing { item in
+            item.source == .agentStop && item.providerSessionKey.map { owner in
+                keys.contains { AgentHookAttentionIdentity.isOwned(owner, bySession: $0) }
+            } == true
         }
     }
 
@@ -133,13 +135,13 @@ public extension WorktreeEntry {
     mutating func updateLaunchFailureNotice(previous: ManagedAgent, current: ManagedAgent) {
         let text = WorktreeCreationProgress.launchFailureNotice(provider: current.provider.displayName)
         if current.status == .failed, previous.status != .failed {
-            guard exitRecovery(for: current) == .retryTask, attention?.source != .agentStop else { return }
+            guard exitRecovery(for: current) == .retryTask, attention?.awaitsAnswer != true else { return }
             setAttention(Attention(text: text, timestamp: Date()), pane: nil)
         } else if previous.status == .failed, current.status != .failed, attention?.text == text,
                   !agents.contains(where: {
                       $0.id != current.id && $0.provider == current.provider && exitRecovery(for: $0) == .retryTask
                   }) {
-            attention = nil
+            dismissShownAttention(pane: nil)
         }
     }
 }
