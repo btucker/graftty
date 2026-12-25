@@ -596,7 +596,7 @@ a.wt-pr:hover { text-decoration: underline; }
 @media (max-width: 700px) { .watermark { display: none; } }
 
 .workspace-note { margin: 0; padding: 6px 12px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
-.workspace-body { position: relative; z-index: 1; display: flex; flex: 1; min-height: 0; }
+.workspace-body { position: relative; z-index: 1; display: flex; flex: 1; min-height: 0; container-type: inline-size; }
 .workspace-main { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .stage { position: relative; flex: 1; min-height: 0; }
 .stage-pane { position: absolute; display: flex; flex-direction: column; box-sizing: border-box; }
