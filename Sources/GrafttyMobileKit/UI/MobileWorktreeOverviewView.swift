@@ -132,7 +132,7 @@ struct MobileWorktreeOverviewView: View {
             ForEach(overview.agents) { agent in
                 MobileAgentCard(host: host, agent: agent, theme: theme) { onSelect(agent.session) }
                     .modifier(MobileAgentMenu(host: host, path: path, agentID: agent.info.id,
-                                              action: agent.info.sidebarAction, commands: commands, onRelaunch: onSelect))
+                                              actions: agent.info.sidebarActions, commands: commands, onRelaunch: onSelect))
             }
             if !overview.terminals.isEmpty {
                 sectionLabel("Terminals").padding(.top, 8)

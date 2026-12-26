@@ -44,6 +44,8 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
     public var parent: TeamInboxEndpoint?
     /// Nil identifies a saved record from before primary-session lifetime was explicit.
     public var isPrimary: Bool?
+    /// A former lead keeps its ongoing lifetime and cannot replay a superseded launch.
+    var wasPrimary: Bool?
     /// Unknown provenance never grants bounded-assignment cleanup eligibility.
     public var launchOrigin: LaunchOrigin?
     public private(set) var assignmentID: UUID
@@ -318,7 +320,9 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
         }
     }
 
-    public var isBoundedAssignment: Bool { launchOrigin == .cliAgentAdd && isPrimary == false }
+    public var isBoundedAssignment: Bool {
+        launchOrigin == .cliAgentAdd && isPrimary == false && wasPrimary != true
+    }
 
     public var requiresAcknowledgment: Bool { isBoundedAssignment && completion != nil && status != .closed }
 

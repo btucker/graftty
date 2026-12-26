@@ -7234,6 +7234,28 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.356** When a viewer stops a Claude turn while Claude's vim input is inserting text, the application shall send one Escape to leave that mode and, once the screen shows that it has left and the turn is still running, a second Escape to interrupt the turn.
 
+**AGENT-6.357** When the user runs graftty agent lead <id>, the CLI shall require one managed agent ID and request that agent as the worktree lead.
+
+**AGENT-6.358** When the user makes a starting, running or waiting agent lead, the host shall persist that agent as the sole lead, including in legacy worktrees, without changing other worktrees’ reservations.
+
+**AGENT-6.359** When a CLI-launched lead is replaced, the host shall keep it ongoing even after reload and reject bounded completion.
+
+**AGENT-6.360** When a CLI-added helper becomes lead, the host shall release its parent from cleanup and keep the helper ongoing through subsequent lead changes.
+
+**AGENT-6.361** If a Make lead request targets an ended, replaced, foreign or already leading agent, then the host shall reject it and ask the viewer to refresh.
+
+**AGENT-6.362** If saving a new lead fails, then the host shall restore all previous agent roles and cleanup obligations.
+
+**AGENT-6.363** When the user replaces a failed lead, the host shall continue to refuse retries of that lead’s failed launch.
+
+**AGENT-6.364** When the lead changes, the host shall transfer context ownership, next-turn guidance and new unassigned blocker checks while retaining existing context and check ownership.
+
+**AGENT-6.365** When a host offers Make lead, Mac and mobile viewers shall use the offered assignment ID and omit the action for older hosts.
+
+**AGENT-6.366** When explaining agent lead changes, the team skill shall tell agents to run the command only at the user’s request and explain that worktree message routing stays the same.
+
+**AGENT-6.367** When the host offers Make lead alongside Terminate, the mobile gallery shall preserve both actions on the eligible card after reordering.
+
 ## CLI — CLI
 
 ### CLI-1.x

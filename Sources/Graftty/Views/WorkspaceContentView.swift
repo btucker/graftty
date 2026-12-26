@@ -354,8 +354,9 @@ struct WorkspaceContentView: View {
         } else if let group = layout.group(containing: slot), layout.groups.count > 1 {
             Button("Remove from stage") { removeStagePane(group.id) }
         }
-        if let agent = agent(slot), let conversation, let action = worktree.sidebarAction(for: agent) {
-            commands.button(for: action, agentID: agent.id, request: { [path = worktree.path] in
+        if let agent = agent(slot), let conversation {
+            let actions = [worktree.makeLeadAction(for: agent), worktree.sidebarAction(for: agent)].compactMap { $0 }
+            commands.buttons(for: actions, agentID: agent.id, request: { [path = worktree.path] action in
                 await conversation(path, agent.id, action)
             }, onRelaunch: { _ in
                 if let next = worktree.agents.first(where: { $0.id == agent.id })?.paneSlotID { stageAgent(next) }

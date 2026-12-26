@@ -159,6 +159,23 @@ struct MultiPaneDetailViewTests {
         #expect(after.isOnStage("a") && after.terminals == ["shell"])
     }
 
+    @Test("@spec AGENT-6.367: When the host offers Make lead alongside Terminate, the mobile gallery shall preserve both actions on the eligible card after reordering.")
+    func makeLeadInGallery() {
+        let id = UUID()
+        var helper = AgentSessionInfo(id: "helper", name: "Helper", provider: "claude", status: "running",
+            sessionName: "s-helper", assignmentID: id.uuidString)
+        helper.makeLeadAction = .makeLead(assignmentID: id)
+        helper.sidebarAction = .terminate(assignmentID: id, conversation: "claude-123456789abc")
+        let lead = AgentSessionInfo(id: "lead", name: "Lead", provider: "codex", status: "running", sessionName: "s-lead")
+        let row = WorktreePanes(path: "/repo", displayName: "main", repoDisplayName: "repo", displayBranch: "main",
+            state: .running, isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil,
+            layout: nil, agents: [lead, helper])
+        let agents = MobileGalleryAgent.agents(in: row, context: SidebarWorktreeContext(worktree: row),
+            order: ["s-helper", "s-lead"])
+        #expect(agents.first?.actions == [.makeLead(assignmentID: id), .terminate(assignmentID: id, conversation: "claude-123456789abc")])
+        #expect(agents.last?.actions == [])
+    }
+
     @Test func galleryAgentsFollowTheSavedOrderAndCarryTheirStarter() {
         func agent(_ id: String, parent: String? = nil, done: Bool = false) -> AgentSessionInfo {
             var info = AgentSessionInfo(id: id, name: id.capitalized, provider: "codex", status: done ? "closed" : "running",
