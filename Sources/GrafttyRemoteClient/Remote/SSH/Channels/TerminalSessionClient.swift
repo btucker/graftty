@@ -100,6 +100,7 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
     var bufferedByteCountForTesting: Int { lock.withLock { receiveBuffer.byteCount } }
     var pendingReceiverCountForTesting: Int { lock.withLock { pendingReceivers.count } }
     var outputWindowForTesting: Int? { lock.withLock { outputPacing?.windowBytes } }
+    var isAdaptiveOutputWindowEnabledForTesting: Bool { lock.withLock { outputPacing?.adaptive == true } }
     private var didFailReceive: (any Error)?
     private var closed = false
     private var closedByCaller = false
@@ -110,9 +111,11 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
     public private(set) var didBundleHello = false
     public var supportsPagedHistory: Bool { usesPagedHistory }
 
-    /// Adaptive output credit is an opt-in experiment for a serial receiver.
-    /// Its timing ends at the next receive call, which may precede parsing if
-    /// the caller queues work. Both apps retain fixed credit by default.
+    /// Adaptive output credit adjusts the effective window for a serial
+    /// receiver using the measured SSH round trip and consumer processing
+    /// cadence (`REMOTE-9.23`, `REMOTE-36.27`). Callers that queue parsing
+    /// asynchronously (Mobile) or forward pass-through relay bytes retain
+    /// fixed credit by default.
     public init(parentChannel: Channel, parentHandler: NIOSSHHandler, sessionName: String,
                 outputWindowBytes: Int? = TerminalOutputCredit.clientWindowBytes,
                 useBinaryPaging: Bool = true, adaptiveOutputWindow: Bool = false,

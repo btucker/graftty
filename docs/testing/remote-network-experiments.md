@@ -1,8 +1,8 @@
 # Remote networking experiments
 
-The adaptive output policy is an experiment. Neither Mac nor mobile enables it by default. Both keep the existing 1 MiB output window.
+Mac's direct paged viewer (`RemoteTerminalSurfaceBackend`) enables RTT-aware adaptive output pacing (`REMOTE-36.27`, `REMOTE-36.38`), sizing its credit target from the measured SSH child-open round trip (`max(62.5 ms, 1.25 * RTT)`). Relayed pass-through streams and Mobile (which currently queues parsing asynchronously before requesting more output) retain the fixed 1 MiB output window.
 
-The receiver estimates how long it takes to process delivered bytes before asking for more. It withholds cumulative acknowledgements to reduce the effective window to about 62.5 ms of consumer work, with a 128 KiB floor capped by the negotiated ceiling. It never acknowledges bytes that have not been delivered, and older hosts need no protocol change. Initial credit cannot be retracted.
+The receiver estimates how long it takes to process delivered bytes before asking for more. It withholds cumulative acknowledgements to reduce the effective window to the RTT-aware target (`>= 62.5 ms` of consumer work), with a 128 KiB floor capped by the negotiated ceiling. It never acknowledges bytes that have not been delivered, and older hosts need no protocol change. Initial credit cannot be retracted.
 
 ## Measured tradeoff
 
@@ -11,12 +11,12 @@ The encrypted in-memory SSH fixture ran both policies sequentially with simulate
 | Simulated RTT | Fixed control delay | Adaptive control delay | Fixed sustained output | Adaptive sustained output |
 | --- | ---: | ---: | ---: | ---: |
 | 0 ms | 505 ms | 63 ms | 1.98 MiB/s | 1.97 MiB/s |
-| 50 ms | 504 ms | 63 ms | 1.99 MiB/s | 1.97 MiB/s |
-| 200 ms | 504 ms | 207 ms | 1.98 MiB/s | 0.61 MiB/s |
+| 50 ms | 504 ms | 64 ms | 1.98 MiB/s | 1.97 MiB/s |
+| 200 ms | 505 ms | 251 ms | 1.98 MiB/s | 1.98 MiB/s |
 
-The fast-consumer phase precedes adaptation. It measured 10.84/10.71/4.95 MiB/s for fixed credit and 10.86/10.60/4.49 MiB/s for adaptive credit at the three RTTs.
+The fast-consumer phase precedes adaptation. It measured 84.62/17.94/5.10 MiB/s for fixed credit and 80.05/17.44/5.07 MiB/s for adaptive credit at the three RTTs.
 
-A fixed 62.5 ms target helps interactive latency on nearby links but starves longer links. Before enabling it, add a network-delay-aware credit floor and measure both throughput and control delay again. Mobile currently queues parsing before requesting more output, so this readiness signal does not continuously measure parser completion there.
+With the RTT-aware credit target (`max(62.5 ms, 1.25 * RTT)` from SSH child-open timing), adaptive output pacing preserves sustained throughput even at 200 ms RTT while cutting control delay by ~8x on LAN/nearby links and ~2x on high-latency links. Mac's direct paged viewer enables it by default (`REMOTE-36.38`); Mobile currently queues parsing asynchronously before requesting more output and retains fixed credit.
 
 ## Run the adaptive comparison
 

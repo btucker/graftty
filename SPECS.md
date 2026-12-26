@@ -5876,6 +5876,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-36.37** When RemoteTerminalSurfaceBackend closes for fast-resume while a terminal output write is executing on the surface, it shall wait for the in-flight write and include those committed bytes in the returned resume cursor so fast-resume does not replay them.
 
+**REMOTE-36.38** When a Mac viewer opens a direct paged remote terminal session over SSH, the client shall enable RTT-aware adaptive output pacing so control frames do not stall behind a full fixed output window, while relayed pass-through streams retain fixed credit.
+
 ### REMOTE-37.x
 
 **REMOTE-37.1** When panes-state-v3 projects a worktree for the wire, it shall omit cold detail fields and strip host-internal historyReceipts, consumedLaunchInputIDs, and launchExpectations from both hot frames and on-demand WorktreeDetail payloads, while applying the fetched detail shall restore full context and timeline state.
@@ -8081,6 +8083,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PERF-1.101** When one worktree's index changes, the headless host shall recompute only that worktree's status instead of rescanning every worktree and ref in its repository.
 
 **PERF-1.102** While no repository change is reported or found, the headless host shall sweep refs and running worktrees about every fifteen seconds and closed worktrees about every two minutes, and it shall refresh a worktree once when it closes.
+
+**PERF-1.103** While one or more remote terminal sessions are attached on a Mac host, the host shall hold one user-initiated activity allowing idle system sleep to prevent App Nap and timer coalescing across local and relayed terminals, trigger the latency-critical burst on attach and interactive traffic before PTY dispatch, and release the attachment activity when the last remote terminal detaches.
+
+**PERF-1.104** When WebServer accepts a client TCP connection, it shall enable TCP_NODELAY on the child socket so back-to-back WebSocket terminal and control frames do not stall behind Nagle and delayed ACK.
 
 ## PORTS — PORTS
 

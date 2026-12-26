@@ -731,7 +731,8 @@ final class RemoteMacsModel: ObservableObject {
         hello: TerminalAttachHello? = nil,
         visibility: TerminalVisibility? = nil,
         resume: TerminalResumeCursor? = nil,
-        passThroughBinaryPaging: Bool = false
+        passThroughBinaryPaging: Bool = false,
+        adaptiveOutputWindow: Bool = false
     ) async throws -> any WebSocketClient & Sendable {
         try await connectionRegistry.openTerminalSession(
             identity: identity,
@@ -741,7 +742,8 @@ final class RemoteMacsModel: ObservableObject {
             hello: hello,
             visibility: visibility,
             resume: resume,
-            passThroughBinaryPaging: passThroughBinaryPaging
+            passThroughBinaryPaging: passThroughBinaryPaging,
+            adaptiveOutputWindow: adaptiveOutputWindow
         )
     }
 
