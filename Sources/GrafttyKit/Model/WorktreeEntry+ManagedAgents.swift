@@ -12,17 +12,17 @@ public extension WorktreeEntry {
         return successorToEndedPrimary?.id == agent.id
     }
 
-    func makeLeadAction(for agent: ManagedAgent) -> AgentConversationAction? {
+    func leadStatus(for agent: ManagedAgent) -> (isLead: Bool, action: AgentConversationAction?) {
+        if isLeadAgent(agent) { return (true, nil) }
         guard agent.launchTargetWorktree == nil || agent.launchTargetWorktree == path,
               [.starting, .running, .waiting].contains(agent.status), agent.completion == nil,
-              agent.processObservation != .exited, agent.processObservation != .disconnected,
-              !isLeadAgent(agent) else { return nil }
-        return .makeLead(assignmentID: agent.assignmentID)
+              agent.processObservation != .exited, agent.processObservation != .disconnected else { return (false, nil) }
+        return (false, .makeLead(assignmentID: agent.assignmentID))
     }
 
     mutating func makeLead(agentID: String, assignmentID: UUID) throws {
         guard let target = agents.first(where: { $0.id == agentID }),
-              makeLeadAction(for: target) == .makeLead(assignmentID: assignmentID) else {
+              leadStatus(for: target).action == .makeLead(assignmentID: assignmentID) else {
             throw ManagedAgent.LifecycleError.staleAssignment
         }
         // Resolve legacy roles against the original ordering and publish the array once.

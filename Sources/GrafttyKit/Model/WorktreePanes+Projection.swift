@@ -100,7 +100,6 @@ extension WorktreePanes {
             if info.chatAvailable == true { info.chatConversationID = agent.providerSessionID }
             info.exitRecovery = entry.exitRecovery(for: agent)
             info.sidebarAction = entry.sidebarAction(for: agent)
-            info.makeLeadAction = entry.makeLeadAction(for: agent)
             info.parentAgentID = parent?.id
             info.role = agent.role ?? agent.launchRole
             info.previousRoles = agent.previousRoles
@@ -108,7 +107,9 @@ extension WorktreePanes {
             info.nowSummary = agent.nowSummary
             info.nowUpdatedAt = agent.nowUpdatedAt?.timeIntervalSinceReferenceDate
             info.milestones = agent.milestones
-            info.isPrimary = entry.isLeadAgent(agent)
+            let lead = entry.leadStatus(for: agent)
+            info.isPrimary = lead.isLead
+            info.makeLeadAction = lead.action
             info.suggestedName = agent.suggestedName
             info.requestedModel = agent.launchModel
             info.launchSource = agent.launchSource

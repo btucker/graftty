@@ -355,7 +355,7 @@ struct WorkspaceContentView: View {
             Button("Remove from stage") { removeStagePane(group.id) }
         }
         if let agent = agent(slot), let conversation {
-            let actions = [worktree.makeLeadAction(for: agent), worktree.sidebarAction(for: agent)].compactMap { $0 }
+            let actions = [worktree.leadStatus(for: agent).action, worktree.sidebarAction(for: agent)].compactMap { $0 }
             commands.buttons(for: actions, agentID: agent.id, request: { [path = worktree.path] action in
                 await conversation(path, agent.id, action)
             }, onRelaunch: { _ in

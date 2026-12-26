@@ -612,6 +612,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.362** When a terminal-drawer tab becomes active, the application shall scroll the tab row so that tab is fully visible.
 
+**LAYOUT-2.363** When the lead changes, the application shall show live uncommitted line counts only on the new lead’s card and preserve the former lead’s historical counts.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Project", the application shall present a standard macOS open panel for selecting a directory.
@@ -7255,6 +7257,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.366** When explaining agent lead changes, the team skill shall tell agents to run the command only at the user’s request and explain that worktree message routing stays the same.
 
 **AGENT-6.367** When the host offers Make lead alongside Terminate, the mobile gallery shall preserve both actions on the eligible card after reordering.
+
+**AGENT-6.368** If restarting the old lead fails while the user chooses another lead, then the host shall retain the new lead and restore only the previous conversation.
+
+**AGENT-6.369** If the chosen lead fails, then the host shall give the lead to the earliest active user-launched agent and keep CLI-added helpers out of automatic succession.
 
 ## CLI — CLI
 

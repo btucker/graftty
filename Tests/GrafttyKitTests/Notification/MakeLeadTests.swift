@@ -78,7 +78,9 @@ struct MakeLeadTests {
             ManagedAgent(name: "Ended", provider: .codex, parent: nil, status: $0)
         }
         let live = ManagedAgent(name: "Live", provider: .claude, parent: nil, isPrimary: false)
-        let agents = [old, foreign] + ended + [live]
+        var disconnected = ManagedAgent(name: "Disconnected", provider: .claude, parent: nil, isPrimary: false)
+        disconnected.processObservation = .disconnected
+        let agents = [old, foreign, disconnected] + ended + [live]
         platform.state.repos[0].worktrees[0].agents = agents
         #expect(cards(platform).compactMap(\.makeLeadAction) == [.makeLead(assignmentID: live.assignmentID)])
         for agent in agents {
@@ -137,6 +139,7 @@ struct MakeLeadTests {
         tree.recordAgentRecap(.init(title: "Original", completed: "Saved", next: "Review"), at: .distantPast)
         let brief = tree.brief
         try tree.makeLead(agentID: next.id, assignmentID: next.assignmentID)
+        #expect(brief?.completed == "Saved")
         #expect(tree.brief == brief)
         #expect(tree.queueDelivery?.managedID == old.id)
         #expect(tree.queueLead?.id == next.id)
@@ -146,10 +149,48 @@ struct MakeLeadTests {
             let guidance = AgentControl.currentSessionInstructions(path: "/repo", agentID: nil,
                 paneSessionName: session, provider: agent.provider, platform: platform)
             #expect(guidance.contains(agent.id == next.id ? "primary agent" : "ongoing agent"))
-            platform.state.recordAgentRecap(.init(title: agent.name, completed: "Updated", next: "Review"),
+            platform.state.recordAgentRecap(.init(title: "Original", completed: agent.name, next: "Review"),
                 callerPath: "/repo", reportedAt: Date(), callerAgentID: agent.id)
-            #expect(platform.state.repos[0].worktrees[0].brief?.title == (agent.id == next.id ? next.name : "Original"))
+            #expect(platform.state.repos[0].worktrees[0].brief?.completed == (agent.id == next.id ? next.name : "Saved"))
         }
+    }
+
+    @Test("@spec AGENT-6.369: If the chosen lead fails, then the host shall give the lead to the earliest active user-launched agent and keep CLI-added helpers out of automatic succession.")
+    func takeoverAfterChoice() throws {
+        var tree = WorktreeEntry(path: "/repo", branch: "main")
+        let previous = ManagedAgent(name: "Old", provider: .codex, parent: nil, launchOrigin: .cliAgentAdd, isPrimary: true)
+        let helper = ManagedAgent(name: "Helper", provider: .codex, parent: nil, launchOrigin: .cliAgentAdd, isPrimary: false)
+        let successor = ManagedAgent(name: "User", provider: .claude, parent: nil, launchOrigin: .userInterface, isPrimary: false)
+        let chosen = ManagedAgent(name: "Chosen", provider: .claude, parent: nil, status: .starting, isPrimary: false)
+        tree.agents = [previous, helper, successor, chosen]
+        try tree.makeLead(agentID: chosen.id, assignmentID: chosen.assignmentID)
+        tree.agents[3].launchFailed(reason: "Could not start")
+        #expect(tree.queueLead?.id == successor.id)
+        #expect(tree.agents[1].isBoundedAssignment)
+        #expect(tree.exitRecovery(for: tree.agents[3]) == .closeOnly)
+    }
+
+    @Test("@spec AGENT-6.368: If restarting the old lead fails while the user chooses another lead, then the host shall retain the new lead and restore only the previous conversation.")
+    func leadChangeDuringFailedRestart() async throws {
+        let platform = try Platform()
+        platform.controlCapabilities.insert(.paneAgent)
+        var old = ManagedAgent(name: "Old", provider: .codex, parent: nil, status: .closed,
+                               launchOrigin: .cliAgentAdd, isPrimary: true)
+        old.providerSessionID = "previous"
+        let next = ManagedAgent(name: "New", provider: .claude, parent: nil, isPrimary: false)
+        platform.state.repos[0].worktrees[0].agents = [old, next]
+        platform.beforePlatformRequest = { [unowned platform] _ in
+            let response = await AgentControl.conversation(path: "/repo", agentID: next.id,
+                action: .makeLead(assignmentID: next.assignmentID), platform: platform)
+            guard case .agentConversation = response else { Issue.record("Could not change lead"); return }
+        }
+        platform.platformResponse = .error("Launch refused")
+        let response = await AgentControl.handle(.init(action: .resume, callerWorktree: "/repo", agentID: old.id), platform: platform)
+        #expect(response == .error("Launch refused"))
+        let agents = platform.state.repos[0].worktrees[0].agents
+        #expect(agents.map(\.isPrimary) == [false, true])
+        #expect(agents[0].assignmentID == old.assignmentID)
+        #expect(!agents[0].isBoundedAssignment)
     }
 
     @Test("@spec AGENT-6.365: When a host offers Make lead, Mac and mobile viewers shall use the offered assignment ID and omit the action for older hosts.")

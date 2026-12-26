@@ -14,7 +14,7 @@ public final class AgentSidebarCommands {
                         request: @escaping @MainActor (AgentConversationAction) async throws -> WorktreeManagementResponse,
                         onRelaunch: @escaping @MainActor (String) -> Void) -> some View {
         ForEach(actions, id: \.self) { action in
-            button(for: action, agentID: agentID, request: { try await request(action) }, onRelaunch: onRelaunch)
+            self.button(for: action, agentID: agentID, request: { try await request(action) }, onRelaunch: onRelaunch)
         }
     }
 

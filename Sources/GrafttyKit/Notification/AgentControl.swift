@@ -783,10 +783,16 @@ public enum AgentControl {
         let reason: String
         if case .error(let message) = response { reason = message } else { reason = "Could not resume the provider conversation." }
         var restored = completed
-        if let current = platform.state.worktree(forPath: path)?.agents.first(where: { $0.id == agent.id }),
-           let slot = current.paneSlotID, platform.state.worktree(forPath: path)?.paneSessions[slot] != nil {
-            restored = current
-            restored.launchFailed(reason: reason)
+        if let tree = platform.state.worktree(forPath: path),
+           let current = tree.agents.first(where: { $0.id == agent.id }) {
+            if let slot = current.paneSlotID, tree.paneSessions[slot] != nil {
+                restored = current
+                restored.launchFailed(reason: reason)
+            } else {
+                // Roll back the assignment, preserving a lead change made while the pane started.
+                restored.isPrimary = current.isPrimary
+                restored.wasPrimary = current.wasPrimary
+            }
         }
         restored.recordFailure(reason)
         try save(restored, path: path, platform: platform)
