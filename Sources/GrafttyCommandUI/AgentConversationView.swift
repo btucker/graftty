@@ -10,11 +10,19 @@ public final class AgentSidebarCommands {
 
     public init() {}
 
-    @ViewBuilder public func button(for action: AgentConversationAction, agentID: String,
-                                    request: @escaping @MainActor () async throws -> WorktreeManagementResponse,
-                                    onRelaunch: @escaping @MainActor (String) -> Void) -> some View {
+    public func buttons(for actions: [AgentConversationAction], agentID: String,
+                        request: @escaping @MainActor (AgentConversationAction) async throws -> WorktreeManagementResponse,
+                        onRelaunch: @escaping @MainActor (String) -> Void) -> some View {
+        ForEach(actions, id: \.self) { action in
+            self.button(for: action, agentID: agentID, request: { try await request(action) }, onRelaunch: onRelaunch)
+        }
+    }
+
+    private func button(for action: AgentConversationAction, agentID: String,
+                        request: @escaping @MainActor () async throws -> WorktreeManagementResponse,
+                        onRelaunch: @escaping @MainActor (String) -> Void) -> some View {
         let terminate = { if case .terminate = action { return true }; return false }()
-        Button(role: terminate ? .destructive : nil) {
+        return Button(role: terminate ? .destructive : nil) {
             guard !self.pending else { return }
             self.pending = true
             Task { @MainActor in
@@ -29,7 +37,8 @@ public final class AgentSidebarCommands {
                 } catch { self.failure = error.localizedDescription }
             }
         } label: {
-            if terminate { Label("Terminate", systemImage: "stop.circle") }
+            if case .makeLead = action { Label("Make lead", systemImage: "crown") }
+            else if terminate { Label("Terminate", systemImage: "stop.circle") }
             else { Label("Relaunch", systemImage: "arrow.clockwise") }
         }
         .disabled(pending)

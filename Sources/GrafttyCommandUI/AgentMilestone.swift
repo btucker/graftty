@@ -201,8 +201,7 @@ public enum AgentMilestoneBuilder {
 
         // 4. Append the live bottom step for working, asking, or idle agents.
         let liveText = trimmed(nowSummary) ?? (isPrimary ? trimmed(briefCompleted) : nil)
-        let isEditingAgent = isPrimary || steps.contains { $0.hasDiff }
-        let liveChurn = isEditingAgent ? uncommittedChurn : nil
+        let liveChurn = isPrimary ? uncommittedChurn : nil
 
         switch status.dot {
         case .asking:

@@ -142,8 +142,7 @@ function withPresent(steps: Step[], agent: AgentSession, status: CardStatus, bri
   if (status === 'idle' && !summary) return last ? [...steps.slice(0, -1), last.kind === 'landmark' || last.kind === 'prompt' ? last : { ...last, kind: 'idle' }] : [];
   const kind = status as 'asking' | 'working' | 'idle';
   const title = summary ?? (kind === 'asking' ? question ?? 'Waiting for your answer' : 'Working…');
-  const editing = agent.isPrimary || steps.some((step) => linesOf(step) > 0);
-  const lines = kind !== 'asking' && editing && uncommitted ? { ...uncommitted, live: true } : {};
+  const lines = kind !== 'asking' && agent.isPrimary && uncommitted ? { ...uncommitted, live: true } : {};
   // The last step often already says what the agent does now.
   if (last?.title === title) return [...steps.slice(0, -1), { ...last, ...lines, kind, at: agent.nowUpdatedAt ?? last.at }];
   return [...steps, { id: 'now', kind, title, at: agent.nowUpdatedAt, detail: kind === 'asking' && question !== title ? question : undefined, ...lines }];

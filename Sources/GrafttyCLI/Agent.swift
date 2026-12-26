@@ -4,7 +4,7 @@ import GrafttyKit
 
 struct Agent: ParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Create agents and manage assignment completion",
-        subcommands: [AgentAdd.self, AgentList.self, AgentShow.self, AgentLog.self, AgentFinish.self, AgentClose.self, AgentResume.self, AgentInstallAntigravity.self, AgentObserveExit.self])
+        subcommands: [AgentAdd.self, AgentList.self, AgentShow.self, AgentLog.self, AgentLead.self, AgentFinish.self, AgentClose.self, AgentResume.self, AgentInstallAntigravity.self, AgentObserveExit.self])
 }
 
 struct AgentInstallAntigravity: AsyncParsableCommand {
@@ -236,6 +236,20 @@ struct AgentClose: ParsableCommand {
         var request = try AgentCLI.request(.close)
         request.agentID = id
         request.completionID = UUID(uuidString: completion)
+        try AgentCLI.printRecords(AgentCLI.exchange(request), json: json)
+    }
+}
+
+struct AgentLead: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "lead",
+        abstract: "Make an active agent the lead of its worktree",
+        discussion: "The lead owns worktree context. Both agents stay open. Worktree message routing stays the same.")
+    @Argument(help: "Exact managed agent ID from graftty agent list --json") var id: String
+    @Flag(name: .long) var json = false
+
+    func run() throws {
+        var request = try AgentCLI.request(.lead)
+        request.agentID = id
         try AgentCLI.printRecords(AgentCLI.exchange(request), json: json)
     }
 }

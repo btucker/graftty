@@ -40,10 +40,18 @@ public enum AgentControl {
     public static func conversation(path: String, agentID: String, action: AgentConversationAction,
                                     platform: any ControlPlatform, codexHome: URL = CodexHomeMirror.defaultSourceDirectory()) async -> WorktreeManagementResponse {
         guard let tree = platform.state.worktree(forPath: path), let current = tree.agents.first(where: { $0.id == agentID }) else {
-            return .error(code: "agent-unavailable", message: "This agent is no longer available in this worktree.", forceAllowed: false, shortStatus: nil)
+            return .error(code: "agent-unavailable", message: "This agent is no longer available in this worktree. Refresh before trying again.", forceAllowed: false, shortStatus: nil)
         }
         let mutation: AgentControlRequest?
         switch action {
+        case .makeLead(let assignmentID):
+            do {
+                try makeLead(path: path, agentID: agentID, assignmentID: assignmentID, platform: platform)
+                return .agentConversation(.init(agentID: agentID, assignmentID: assignmentID.uuidString,
+                    result: nil, transcript: nil, failure: nil, canResume: false))
+            } catch {
+                return .error(code: "make-lead-failed", message: error.localizedDescription, forceAllowed: false, shortStatus: nil)
+            }
         case .terminate(let assignmentID, _):
             guard current.assignmentID == assignmentID, tree.sidebarAction(for: current) == action,
                   let slot = current.paneSlotID, closingAgents.insert(agentID).inserted else {
@@ -345,6 +353,9 @@ public enum AgentControl {
                 if end == snapshot.byteCount { removeDetailSnapshot(token) }
                 return .agents([.init(worktree: path, agent: agent.summary(), operationID: agent.launchOperationID,
                     detail: chunk, nextOffset: end < snapshot.byteCount ? end : nil, detailToken: token)])
+            case .lead:
+                try makeLead(path: path, agentID: agent.id, assignmentID: request.assignmentID ?? agent.assignmentID,
+                             platform: platform)
             case .finish:
                 guard path == request.callerWorktree, let session = request.paneSessionName,
                       let slot = repo.worktrees[worktreeIndex].paneSlot(forSessionName: session),
@@ -772,10 +783,16 @@ public enum AgentControl {
         let reason: String
         if case .error(let message) = response { reason = message } else { reason = "Could not resume the provider conversation." }
         var restored = completed
-        if let current = platform.state.worktree(forPath: path)?.agents.first(where: { $0.id == agent.id }),
-           let slot = current.paneSlotID, platform.state.worktree(forPath: path)?.paneSessions[slot] != nil {
-            restored = current
-            restored.launchFailed(reason: reason)
+        if let tree = platform.state.worktree(forPath: path),
+           let current = tree.agents.first(where: { $0.id == agent.id }) {
+            if let slot = current.paneSlotID, tree.paneSessions[slot] != nil {
+                restored = current
+                restored.launchFailed(reason: reason)
+            } else {
+                // Roll back the assignment, preserving a lead change made while the pane started.
+                restored.isPrimary = current.isPrimary
+                restored.wasPrimary = current.wasPrimary
+            }
         }
         restored.recordFailure(reason)
         try save(restored, path: path, platform: platform)
@@ -1028,6 +1045,22 @@ public enum AgentControl {
             expired = true
         }
         return expired
+    }
+
+    private static func makeLead(path: String, agentID: String, assignmentID: UUID,
+                                 platform: any ControlPlatform) throws {
+        guard let index = platform.state.indices(forWorktreePath: path), !closingAgents.contains(agentID) else {
+            throw ManagedAgent.LifecycleError.staleAssignment
+        }
+        let previous = platform.state.repos[index.repo].worktrees[index.worktree]
+        var updated = previous
+        try updated.makeLead(agentID: agentID, assignmentID: assignmentID)
+        platform.state.repos[index.repo].worktrees[index.worktree] = updated
+        do { try platform.worktreeCreation.saveStateNow() }
+        catch {
+            platform.state.repos[index.repo].worktrees[index.worktree] = previous
+            throw error
+        }
     }
 
     private static func save(_ agent: ManagedAgent, path: String, platform: any ControlPlatform) throws {
