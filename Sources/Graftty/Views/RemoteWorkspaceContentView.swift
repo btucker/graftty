@@ -233,8 +233,8 @@ struct RemoteWorkspaceContentView: View {
         } else if let group = layout.group(containing: session), layout.groups.count > 1 {
             Button("Remove from stage") { removePane(group.id) }
         }
-        if let agent = agent(session), let action = agent.sidebarAction {
-            commands.button(for: action, agentID: agent.id, request: {
+        if let agent = agent(session) {
+            commands.buttons(for: agent.sidebarActions, agentID: agent.id, request: { action in
                 try await conversationRequest(agent.id, action)
             }, onRelaunch: { session in
                 pendingAgentSession = session

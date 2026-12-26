@@ -173,6 +173,13 @@ describe('steps', () => {
     expect(quoted({})).toEqual(['prompt: You: Saved text', 'working: Working…']);
   });
 
+  it('keeps historical counts but drops the live diff after a lead change', () => {
+    const former = agent('old', { isPrimary: false, milestones: [point('Built', 1000, { insertions: 12 })] });
+    const steps = stepsOf(former, 'working', { checkpoints: [], uncommitted: { insertions: 80, deletions: 20 } });
+    expect(steps[0].insertions).toBe(12);
+    expect(steps.at(-1)?.live).toBeFalsy();
+  });
+
   it('ends with what the agent does now, once', () => {
     const uncommitted = { insertions: 3, deletions: 1 };
     const steps = stepsOf({ ...lead, nowSummary: 'Built' }, 'working', { checkpoints: [point('Built', 1000)], uncommitted });

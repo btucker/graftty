@@ -12,6 +12,30 @@ public extension WorktreeEntry {
         return successorToEndedPrimary?.id == agent.id
     }
 
+    func leadStatus(for agent: ManagedAgent) -> (isLead: Bool, action: AgentConversationAction?) {
+        if isLeadAgent(agent) { return (true, nil) }
+        guard agent.launchTargetWorktree == nil || agent.launchTargetWorktree == path,
+              [.starting, .running, .waiting].contains(agent.status), agent.completion == nil,
+              agent.processObservation != .exited, agent.processObservation != .disconnected else { return (false, nil) }
+        return (false, .makeLead(assignmentID: agent.assignmentID))
+    }
+
+    mutating func makeLead(agentID: String, assignmentID: UUID) throws {
+        guard let target = agents.first(where: { $0.id == agentID }),
+              leadStatus(for: target).action == .makeLead(assignmentID: assignmentID) else {
+            throw ManagedAgent.LifecycleError.staleAssignment
+        }
+        // Resolve legacy roles against the original ordering and publish the array once.
+        var updated = agents
+        for index in updated.indices {
+            let agent = updated[index]
+            guard agent.launchTargetWorktree == nil || agent.launchTargetWorktree == path else { continue }
+            if isRecordedPrimaryAgent(agent) { updated[index].wasPrimary = true }
+            updated[index].isPrimary = agent.id == agentID
+        }
+        agents = updated
+    }
+
     func exitRecovery(for agent: ManagedAgent) -> AgentSessionInfo.ExitRecovery? {
         guard let recovery = agent.exitRecovery else { return nil }
         if recovery == .retryTask, let target = agent.launchTargetWorktree, target != path { return .closeOnly }
@@ -73,7 +97,7 @@ public extension WorktreeEntry {
 
     /// A manual replacement may already be doing the failed primary's task.
     func hasReplacement(for agent: ManagedAgent) -> Bool {
-        agent.canRetryLaunch && isRecordedPrimaryAgent(agent) && !isLeadAgent(agent)
+        agent.canRetryLaunch && (agent.wasPrimary == true || isRecordedPrimaryAgent(agent)) && !isLeadAgent(agent)
     }
 
     /// The one agent a card marks as the worktree's lead: the successor once the recorded

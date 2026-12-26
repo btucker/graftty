@@ -148,6 +148,13 @@ struct TeamHookRendererTests {
         #expect(!skill.contains("graftty team register"))
     }
 
+    @Test("@spec AGENT-6.366: When explaining agent lead changes, the team skill shall tell agents to run the command only at the user’s request and explain that worktree message routing stays the same.")
+    func makeLeadGuidance() throws {
+        let skill = try GrafttyTeamSkillText.load()
+        #expect(skill.contains("Run `graftty agent lead <id>` only when the user asks"))
+        #expect(skill.contains("Messages to the worktree still go to the first registered agent"))
+    }
+
     @Test("@spec AGENT-6.346: The Graftty Team provider skill shall tell agents to use an exact agent address only to continue a conversation with that session, to use the worktree address that a peer message's member attribute gives for messages that make sense to whoever works there, and to decide for themselves whether to resend a message whose exact agent is gone.")
     func teamSkillExplainsSessionAndWorktreeAddresses() throws {
         let skill = try GrafttyTeamSkillText.load()

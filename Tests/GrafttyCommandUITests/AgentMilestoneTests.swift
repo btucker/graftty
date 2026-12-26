@@ -76,6 +76,17 @@ struct AgentMilestoneBuilderTests {
         #expect(steps.last?.kind == .liveAsking)
     }
 
+    @Test("@spec LAYOUT-2.363: When the lead changes, the application shall show live uncommitted line counts only on the new lead’s card and preserve the former lead’s historical counts.")
+    func formerLeadKeepsOnlyHistoricalCounts() {
+        let edited = WorktreeBrief.Checkpoint(id: UUID(), timestamp: 100, title: "Built", completed: "",
+            decisions: [], agentID: "old", insertions: 12, deletions: 5)
+        let steps = AgentMilestoneBuilder.build(agentID: "old", isPrimary: false, status: status(busy: true),
+            nowSummary: "Reviewing", agentMilestones: [edited], uncommittedChurn: .init(insertions: 80, deletions: 20))
+        #expect(steps.first?.insertions == 12)
+        #expect(steps.last?.kind == .liveWorking)
+        #expect(steps.last?.hasDiff == false)
+    }
+
     @Test func readOnlyHelperDoesNotShowImplementersUncommittedDiff() {
         let cp = WorktreeBrief.Checkpoint(id: UUID(), timestamp: 100, title: "Audited PR diff",
                                           completed: "No edits.", decisions: [], isExplicitEntry: true,

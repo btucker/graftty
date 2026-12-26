@@ -6,6 +6,13 @@ import GrafttyKit
 import GrafttyProtocol
 
 struct AgentCLITests {
+    @Test("@spec AGENT-6.357: When the user runs graftty agent lead <id>, the CLI shall require one managed agent ID and request that agent as the worktree lead.")
+    func makeLeadCommand() throws {
+        #expect(throws: (any Error).self) { _ = try Agent.parseAsRoot(["lead"]) }
+        #expect(Agent.helpMessage().contains("lead"))
+        _ = try Agent.parseAsRoot(["lead", "claude-123456789abc", "--json"])
+    }
+
     @Test("@spec AGENT-6.190: When invoking agent log, the CLI shall require a managed agent ID and expose the command in agent help.")
     func agentLogArguments() throws {
         #expect(throws: (any Error).self) { _ = try Agent.parseAsRoot(["log"]) }
