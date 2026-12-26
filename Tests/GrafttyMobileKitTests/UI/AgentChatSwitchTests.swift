@@ -24,7 +24,7 @@ struct AgentChatSwitchTests {
         #expect(defaults.object(forKey: MobileChatViewChoice.key(hostID: host, worktreePath: "/repo/wt", sessionName: "s1")) == nil)
     }
 
-    @Test("@spec AGENT-6.360: While GrafttyMobile shows Agent Chat for an agent pane, the application shall hide the underlying terminal scrollback rail and present the chat scroll rail flush with the trailing edge using the terminal theme appearance, preserving normal chat scrolling and follow-latest behavior.")
+    @Test("@spec AGENT-6.373: While GrafttyMobile shows Agent Chat for an agent pane, the application shall hide the underlying terminal scrollback rail and present the chat scroll rail flush with the trailing edge using the terminal theme appearance, preserving normal chat scrolling and follow-latest behavior.")
     func showingChatHidesTheTerminalScrollbackRailAndComputesTopInset() {
         #if canImport(UIKit)
         #expect(SingleSessionView.showsTerminalScrollbackRail(showsChat: false))
