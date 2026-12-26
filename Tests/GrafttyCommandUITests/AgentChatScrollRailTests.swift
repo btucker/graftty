@@ -296,6 +296,7 @@ struct AgentChatMacScrollRailTests {
             styleMask: .borderless, backing: .buffered, defer: false
         )
         window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = host
         window.orderFront(nil)
         defer { continuation.finish(); window.contentView = nil; window.close() }
@@ -330,6 +331,17 @@ struct AgentChatMacScrollRailTests {
         pointer.mouseMoved(with: moveEvent)
         await waitUntil(host) { pointer.previewArea != nil }
         #expect(pointer.previewArea != nil)
+
+        if let dir = ProcessInfo.processInfo.environment["GRAFTTY_CHAT_RAIL_SCREENSHOT_DIR"] {
+            try await Task.sleep(for: .milliseconds(250))
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let url = URL(fileURLWithPath: dir, isDirectory: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try #require(bitmap.representation(using: .png, properties: [:]))
+                .write(to: url.appendingPathComponent("mac-chat-scroll-rail.png"))
+        }
 
         // Clicking near the top of the rail jumps up into history and unpins from bottom.
         let initialOffset = transcript.documentVisibleRect.minY
@@ -651,6 +663,15 @@ struct AgentChatMobileScrollRailUITests {
         for _ in 0..<40 where scrollView.contentOffset.y < scrollView.contentSize.height - scrollView.bounds.height - 80 {
             host.view.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(25))
+        }
+        if let dir = ProcessInfo.processInfo.environment["GRAFTTY_CHAT_RAIL_SCREENSHOT_DIR"] {
+            host.view.layoutIfNeeded()
+            let image = UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
+                host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            }
+            let url = URL(fileURLWithPath: dir, isDirectory: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try #require(image.pngData()).write(to: url.appendingPathComponent("ios-chat-scroll-rail.png"))
         }
         let initialOffset = scrollView.contentOffset.y
         #expect(initialOffset > 400)
