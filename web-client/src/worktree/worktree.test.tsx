@@ -71,6 +71,15 @@ describe('Needs you', () => {
     expect(screen.getByRole('button', { name: 'Actions for p' })).toBeTruthy();
   });
 
+  // @spec WEB-16.6: While the web client lists one project, it shall show the project's pinned worktrees above Needs you; while it lists several, it shall show Needs you first.
+  it('puts pinned worktrees above Needs you', () => {
+    const pinned = row('p', { sidebar: { isPinned: true } });
+    showSidebar(asking, pinned);
+    const order = screen.getAllByRole('heading').map((heading) => heading.textContent);
+    expect(order.indexOf('Pinned')).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf('Pinned')).toBeLessThan(order.indexOf('Needs you'));
+  });
+
   it('keeps a typed answer and says why when the host refuses it', async () => {
     reply = () => ({ type: 'error', code: 'stale', message: 'The agent moved on', forceAllowed: false });
     showSidebar(asking);
@@ -79,6 +88,20 @@ describe('Needs you', () => {
     fireEvent.submit(field.form!);
     expect((await screen.findByRole('alert')).textContent).toBe('The agent moved on');
     expect(field.value).toBe('Yes');
+  });
+
+  it('keeps a typed answer while a search brings in other projects', () => {
+    const own = { key: 'repo', repoDisplayName: 'repo', host: null, worktrees: [asking] };
+    const other = { key: 'other', repoDisplayName: 'other repo', host: null, worktrees: [row('z', { repoDisplayName: 'other repo' })] };
+    render(<Sidebar groups={[own]} searchGroups={[own, other]} selectedPath={null} focusedSessionName={null} onSelectWorktree={vi.fn()} onSelectPane={vi.fn()} />);
+    const field = () => screen.getByRole('textbox', { name: 'Your answer' }) as HTMLInputElement;
+    const search = (value: string) => fireEvent.change(screen.getByRole('searchbox'), { target: { value } });
+    fireEvent.change(field(), { target: { value: 'After lunch' } });
+    search('repo');
+    expect(screen.getByRole('heading', { name: 'other repo' })).toBeTruthy();
+    expect(field().value).toBe('After lunch');
+    search('');
+    expect(field().value).toBe('After lunch');
   });
 
   it('does not carry a typed answer over to the next question', () => {
@@ -170,7 +193,7 @@ describe('Workspace', () => {
   };
   const terminals = () => screen.queryAllByTestId('terminal').map((element) => element.textContent);
 
-  // @spec WEB-10.10: While a worktree has agents, the web client shall first show one agent on the stage, list the others beside it, keep shells in a terminal drawer, and remember per agent whether it is shown as Chat or as its terminal.
+  // @spec WEB-10.10: While a worktree has agents, the web client shall first show one agent on the stage, list every agent in a column beside it, keep shells in a terminal drawer, and remember per agent whether it is shown as Chat or as its terminal.
   it('stages one agent, opens shells in the drawer and remembers Chat', () => {
     const { onFocus, focus } = show();
     expect(terminals()).toEqual(['terminal s-one']);
@@ -179,7 +202,7 @@ describe('Workspace', () => {
     expect(terminals()).toEqual(['terminal s-one', 'terminal zsh']);
     fireEvent.click(within(screen.getByRole('complementary', { name: 'Agents' })).getByRole('button', { name: /^two/ }));
     focus('s-two');
-    fireEvent.click(screen.getByRole('button', { name: 'Chat' }));
+    fireEvent.click(within(screen.getByRole('article', { name: 'two' })).getByRole('button', { name: 'Chat' }));
     expect(screen.getByText('chat two')).toBeTruthy();
     cleanup();
     show(wt, 's-two');
@@ -213,7 +236,8 @@ describe('Workspace', () => {
   it('asks before closing a pane that is running something', async () => {
     reply = (body) => (body.confirmIfRunning ? { ok: false, code: 'running-process', message: 'busy' } : { ok: true });
     show();
-    fireEvent.click(screen.getByRole('button', { name: 'Close one' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Arrange one' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Close agent' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Close pane' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(sent.map((call) => call.body)).toEqual([

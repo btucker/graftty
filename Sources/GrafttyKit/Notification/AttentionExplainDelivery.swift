@@ -301,7 +301,7 @@ enum AttentionPaneInput {
         let stop = worktree.unseenAgentStop
         let input: String
         switch stop?.paneSlotID == slot.id.uuidString ? stop?.agentName : nil {
-        case TeamHookRuntime.claude.displayName: input = claudePastes(text).map(bracketedPaste).joined()
+        case TeamHookRuntime.claude.displayName: input = ClaudePaste.framed(text)
         case TeamHookRuntime.codex.displayName: input = bracketedPaste(text)
         default: input = text
         }
@@ -316,27 +316,4 @@ enum AttentionPaneInput {
     }
 
     private static func bracketedPaste(_ text: String) -> String { "\u{1B}[200~\(text)\u{1B}[201~" }
-
-    private static let claudeImageExtensions = [".png", ".jpg", ".jpeg", ".gif", ".webp"]
-
-    /// Claude 2.1.357 wraps one paste over 800 UTF-16 units in `<pasted_content>`, so it
-    /// would not read the answer as the user's words, and history would record the wrapper
-    /// around an agent's envelope as user input. Shorter consecutive pastes arrive as typed text.
-    /// It also looks for an image when a paste, or a path inside it, ends in an image extension,
-    /// and ignores the Return that arrives meanwhile. A break inside the extension keeps it text.
-    private static func claudePastes(_ text: String, limit: Int = 500) -> [String] {
-        var pastes = [""]
-        var used = 0
-        for character in text {
-            let units = character.utf16.count
-            let tail = (pastes[pastes.count - 1].suffix(4) + String(character)).lowercased()
-            if used > 0, used + units > limit || claudeImageExtensions.contains(where: tail.hasSuffix) {
-                pastes.append("")
-                used = 0
-            }
-            pastes[pastes.count - 1].append(character)
-            used += units
-        }
-        return pastes
-    }
 }

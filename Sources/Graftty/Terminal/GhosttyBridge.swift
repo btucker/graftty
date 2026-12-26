@@ -111,11 +111,8 @@ struct GhosttyTheme: Equatable {
 
     /// Share one opaque highlight between selected worktrees and their reports.
     var highlightedWorktreeBackgroundNSColor: NSColor {
-        let base = core.sidebarBackgroundRGB
-        let foreground = core.foregroundRGB
-        return NSColor(srgbRed: base.r * 0.84 + foreground.r * 0.16,
-                       green: base.g * 0.84 + foreground.g * 0.16,
-                       blue: base.b * 0.84 + foreground.b * 0.16, alpha: 1)
+        let color = core.highlightedWorktreeBackgroundRGB
+        return NSColor(srgbRed: color.r, green: color.g, blue: color.b, alpha: 1)
     }
     var highlightedWorktreeBackground: Color { Color(nsColor: highlightedWorktreeBackgroundNSColor) }
 

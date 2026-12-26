@@ -2386,6 +2386,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-2.8** While the web server is listening, the application shall cap total connections and pending connections per peer IP, and shall close pending connections that exceed the idle timeout or deadline.
 
+**WEB-2.9** When the head of a request arrives, the application shall authorize its peer, shall stop reading a body larger than 64 KiB until the peer is allowed, and shall let an allowed peer that keeps sending finish after the deadline for pending connections.
+
 ### WEB-3.x — Protocol
 
 **WEB-3.1** The application shall serve a single static page at `/` (and `/index.html`) that bootstraps the bundled web client.
@@ -2460,6 +2462,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-5.14** When the server reports that a session ended, the web client shall retain the ended status and stop reconnecting to that session.
 
+**WEB-5.15** When the web client opens a terminal, the application shall give it a Ghostty instance of its own, so that text from a terminal that closed earlier cannot appear in its unwritten cells.
+
+**WEB-5.16** While a web terminal is open, the application shall draw its text at the screen's current pixel density with cells a whole number of screen pixels in size, including after the window moves to another display or the page zooms.
+
+**WEB-5.17** While a web terminal's scrollbar shows or fades, the application shall draw it over the text and shall leave every column readable once it is gone.
+
 ### WEB-6.x — Security and non-goals
 
 **WEB-6.1** The web server shall bind HTTPS only, using a cert+key pair fetched from Tailscale LocalAPI for the machine's MagicDNS name (WEB-8.2). The application shall not bind any HTTP listener; clients with old `http://` bookmarks will fail to connect until they update the URL.
@@ -2474,13 +2482,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-7.2** When a client sends `POST /worktrees` with a JSON body `{repoPath, worktreeName, branchName}`, the application shall create a new worktree under `<repoPath>/.worktrees/<worktreeName>` on a fresh branch named `<branchName>`, starting from the repo's resolved default branch (same `GitOriginDefaultBranch` resolution the native sheet uses); discover the new worktree into `AppState.repos` so it appears in the sidebar immediately; spawn its first ghostty surface via the same `TerminalManager.createSurfaces` path the native sheet uses; and respond with `200` and `{sessionName, worktreePath}`. The `sessionName` is the `ZMX-2.1`-derived name of the first leaf, suitable for use as `/session/<sessionName>`.
 
-**WEB-7.3** The application shall reject `POST /worktrees` requests with invalid JSON, missing fields, or whitespace-only `worktreeName`/`branchName` with `400 Bad Request` and a JSON `{error: "<message>"}` body. `GET /worktrees` and other verbs shall return `405 Method Not Allowed`. Request bodies exceeding 64 KiB shall return `413 Payload Too Large` before any creator is invoked.
+**WEB-7.3** The application shall reject `POST /worktrees` requests with invalid JSON, missing fields, a whitespace-only `branchName` for a named or existing-branch worktree with `400 Bad Request` and a JSON `{error: "<message>"}` body. `GET /worktrees` and other verbs shall return `405 Method Not Allowed`. Request bodies exceeding 64 KiB, or the size of the largest allowed attachments for `POST /worktrees`, shall return `413 Payload Too Large` before any creator is invoked.
 
 **WEB-7.4** When `git worktree add` fails (branch already exists, path already in use, fatal ref-format rejection, etc.), the application shall respond `409 Conflict` with the captured stderr as `{error: "<stderr>"}`. When post-git discovery or surface creation fails, the application shall respond `500 Internal Server Error` with the underlying message. The web-created worktree shall not leave the Mac's `AppState` holding a half-materialized entry: either the entry appears in `.running` state with a surface, or not at all.
 
 **WEB-7.5** The native Mac window's `selectedWorktreePath` shall not change as a side effect of a web-initiated `POST /worktrees`. Rationale: remote-creating a worktree from an iPad should not yank the local user's Mac window focus away from whatever they are currently doing. The new worktree still appears in the sidebar (via `WEB-7.2`'s discovery step) and a running pane is visible there.
 
-**WEB-7.6** The bundled web client shall expose an "Add worktree" entry point on its root page that routes to `/new`. `/new` shall render a form containing (a) a repository picker populated from `GET /repos` (hidden when only one repo is tracked), (b) a worktree-name field, (c) a branch-name field defaulting to mirror the worktree-name field until the user types a differing branch name. Both name fields shall sanitize input live to the same allowed set as the native sheet (`A-Z a-z 0-9 . _ - /`, consecutive disallowed chars collapsing to a single `-`) and shall trim whitespace plus leading/trailing `-` / `.` at submit time. When creation succeeds with an initial prompt, the client shall return to the list or previous desktop pane. When creation succeeds without a prompt, the client shall navigate to `/session/<sessionName>`. If creation fails, then the client shall display the server error inline.
+**WEB-7.6** The bundled web client shall expose an "Add worktree" entry point on its root page that routes to `/new`. `/new` shall render a form containing (a) a project picker populated from `GET /repos` (hidden when only one repo is tracked), (b) a worktree-name field that may be left blank for the host to fill in, (c) a branch-name field defaulting to mirror the worktree-name field until the user types a differing branch name. Both name fields shall sanitize input live to the same allowed set as the native sheet (`A-Z a-z 0-9 . _ - /`, consecutive disallowed chars collapsing to a single `-`) and shall trim whitespace plus leading/trailing `-` / `.` at submit time. When creation succeeds with an initial prompt, the client shall return to the list or, at desktop width, leave the previous pane open. When creation succeeds without a prompt, the client shall navigate to `/session/<sessionName>`. If creation fails, then the client shall display the server error inline.
 
 **WEB-7.7** When `AppState.repos` is empty (no repositories tracked yet), the `/new` route shall render an empty-state message directing the user to open a repository in the native Graftty app first, with a back-link to `/`. The web client shall not implement repository-adding (the Mac-side file dialog + security-scoped bookmark mint has no web equivalent in Phase 2).
 
@@ -2490,7 +2498,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-7.10** If the server's `worktreeRemover` closure is not injected, then `POST /worktrees/delete` shall respond `503 Service Unavailable` with `{ "error": "worktree deletion not available" }`. This matches the create endpoint's pre-injection contract (WEB-7.4 sibling) so a mobile or web client can distinguish "not supported yet" from "wrong URL".
 
-**WEB-7.11** When `/new` is creating a new branch and the selected repository's default checkout is behind its origin default branch, the web client shall offer to pull the default checkout before posting `POST /worktrees`; accepting the offer shall call `POST /repos/default-branch/pull` with `{repoPath}` and shall leave worktree creation pending until the user submits again after the pull succeeds.
+**WEB-7.11** While `/new` is creating a new branch and the selected repository's default checkout is behind its origin default branch, the web client shall offer to pull the default checkout and hold back `POST /worktrees`; accepting the offer shall call `POST /repos/default-branch/pull` with `{repoPath}` and shall leave worktree creation pending until the user submits again after the pull succeeds.
 
 **WEB-7.12** When a client sends `POST /repos/default-branch/pull` with `{repoPath}`, the application shall run the injected default-branch puller for that repository and respond `200` with `{ok: true}` on success, `409` with `{error}` when git rejects the pull, and `503` when the puller is not wired.
 
@@ -2503,6 +2511,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WEB-7.16** If a web or paired-device client asks to delete a worktree whose creation or removal is still in progress, then the application shall refuse it as a failure that a forced retry cannot resolve, without running Git or changing the worktree's row.
 
 **WEB-7.17** When the Add worktree form is displayed, the application shall select the default agent, allow another provider and an optional multiline task description, and submit both without treating Return in the description as creation.
+
+**WEB-7.18** When `POST /worktrees` leaves the worktree name blank, the application shall accept the request, and shall accept a blank branch with it unless the request is for an existing branch.
+
+**WEB-7.19** When a browser asks for a worktree without a name, the application shall name it and its new branch from the task on the host, avoid names the repository already uses, and let the agent replace the name with its first drawing.
+
+**WEB-7.20** When the web client opens the Add Worktree form, the application shall put the keyboard in the task, fold the project, names and branch under Worktree options with a summary, and create the worktree on Command-Return.
+
+**WEB-7.21** When a person chooses an existing branch in the web client, the application shall list the repository's branches with a filter, refuse those that a worktree already has open, and name the worktree after the branch unless the person has typed a name.
+
+**WEB-7.22** When a person adds a worktree in the web client, the application shall name the host's default agent, offer the models the host reports for the chosen agent, and offer a shell with no agent.
+
+**WEB-7.23** While the Add Worktree form is open at desktop width, the web client shall show it as a sheet over the workspace, which stays open and takes no input, and shall give the keyboard back to its terminal when the form closes.
 
 ### WEB-8.x — Web TLS (HTTPS)
 
@@ -2556,15 +2576,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-10.5** While an agent has an unanswered question, the web client shall list its worktree first under Needs you with the question, its background and its choices, and shall send a chosen or typed answer to the pane that asked.
 
-**WEB-10.6** While an agent waits for an approval or an answer in web chat, the application shall offer only the decisions the host accepts, and shall direct requests it cannot answer to the terminal.
+**WEB-10.6** While an agent waits for an approval or an answer in web chat, the application shall offer only the decisions the host accepts, and shall offer to open the terminal for a request it cannot answer.
 
-**WEB-10.7** While an agent is working, the web chat composer shall queue a sent message by default, offer to send it into the current turn, and offer to stop the turn.
+**WEB-10.7** While an agent is working, the web chat composer shall send a message into the current turn by default, offer to queue it with a button or Option-Return, and offer to stop the turn with a button or Escape.
 
 **WEB-10.8** When a person opens a worktree's menu in the web client, the application shall offer to rename it and, for a linked worktree, to pin, block, archive and delete it, using the same host commands as a paired device.
 
 **WEB-10.9** While listing a repository's worktrees, the web client shall group them as Pinned, Working, Recent, Blocked and Archive with the Mac sidebar's rules, omit empty groups, and collapse Blocked and Archive until opened or searched.
 
-**WEB-10.10** While a worktree has agents, the web client shall first show one agent on the stage, list the others beside it, keep shells in a terminal drawer, and remember per agent whether it is shown as Chat or as its terminal.
+**WEB-10.10** While a worktree has agents, the web client shall first show one agent on the stage, list every agent in a column beside it, keep shells in a terminal drawer, and remember per agent whether it is shown as Chat or as its terminal.
 
 **WEB-10.11** When a person closes a pane in the web client while something runs in it, the application shall ask before stopping it.
 
@@ -2610,7 +2630,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-12.5** While a worktree is on another Mac, the web client shall show its ports without a link and say that they open from that Mac, because this Mac does not serve them.
 
-**WEB-12.6** When a person opens the context of a worktree whose history its host keeps back, the web client shall ask that host for the history and show it.
+**WEB-12.6** While the agents column shows a worktree whose history its host keeps back, the web client shall ask that host for the history and show it.
 
 **WEB-12.7** While cloud agents are listed, the web client shall show each one's state in the Mac sidebar's words, list those that wait for the person under Needs you, and show an agent whose connection failed as not connected.
 
@@ -2634,13 +2654,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-13.2** When a person drops an agent or a shell on a stage pane, or chooses the same place from its menu, the web client shall show it beside that pane on the dropped side, or in that pane when dropped on its centre, with each stage pane as its own live terminal or chat.
 
-**WEB-13.3** While a stage pane holds several agents, the web client shall show them as tabs of that pane, and shall let a person select, reorder and move tabs between panes.
+**WEB-13.3** While one pane is on the stage, the web client shall show it without a header or tabs; while several are, it shall name each in a slim header that removes its pane from the stage without closing its agent. Agents that no pane shows shall be chosen from their cards. While a shell has no header or drawer tab, the worktree's menu shall offer to close it, and to move it to the terminal drawer if the worktree has agents.
 
 **WEB-13.4** When a person drags a stage divider or presses an arrow key on it, the web client shall resize the panes on its two sides once the drag ends, leaving each at least a tenth of the split.
 
 **WEB-13.5** When a person drags the terminal drawer's edge or presses an arrow key on it, the web client shall resize the drawer from its shown height, between 120 pixels and 70 percent of the workspace.
 
-**WEB-13.6** The web client shall offer a button that shows or hides the agent gallery, shall show it by default from the second agent, and shall let a person reorder its tiles without changing the stage.
+**WEB-13.6** The web client shall show the agents column beside every worktree until a person hides it with its button, shall let the person drag its edge between 180 and 600 pixels, shall keep both choices for every worktree in that browser, and shall let the person reorder cards without changing the stage.
 
 **WEB-13.7** The web client shall remember each worktree's arrangement in that browser, drop sessions that have closed from it, and keep it while the worktree is not running.
 
@@ -2649,6 +2669,66 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WEB-13.9** When a person removes a pane from a split stage in the web client, the application shall keep its agents running behind a neighbouring pane and return its shell to the terminal drawer.
 
 **WEB-13.10** While the browser is at phone width, the web client shall show one agent at a time and shall leave the arrangement saved for wider windows unchanged.
+
+### WEB-14.x
+
+**WEB-14.1** When the web client asks for projects, the application shall list the Mac project column's projects in the same order, with one entry for a project on several hosts, its icon or initials, and a reason when its hosts are not connected.
+
+**WEB-14.2** While at desktop width, the web client shall show a project column left of the worktrees with each project's icon or initials, name, and counts of worktrees waiting for the person and agents working.
+
+**WEB-14.3** When the person collapses the web project column with its button or by dragging it narrower than 112 points, the application shall keep only the icons and counts in a 64-point column, and shall keep the collapse and the expanded width between visits.
+
+**WEB-14.4** When counting a project's activity in the web client, the application shall count each worktree with a question, a notice or an unread finished turn once as waiting and each busy agent as working, and shall leave out worktrees set aside in Blocked or Archive.
+
+**WEB-14.5** When the person chooses a project in the web project column, the application shall list only that project's worktrees and open the one last open there, or its first.
+
+**WEB-14.6** When the person searches worktrees in the web client at desktop width, the application shall search every project, and opening a result shall choose its project.
+
+**WEB-14.7** When a URL in a web terminal wraps over several rows, the application shall treat every row of it as one link to the whole URL, on the screen and in scrollback.
+
+**WEB-14.8** When the person taps a link in a web terminal on a touch screen, the application shall open it in a new tab without opening the keyboard, and any other tap shall still focus the terminal.
+
+### WEB-15.x
+
+**WEB-15.1** While showing an agent's conversation, the web client shall fold consecutive work into one row with the Mac's summary, short paths, file changes with counts, and previewed files.
+
+**WEB-15.2** When an agent asks questions in web chat, the application shall show each one's heading, choices and whether several may be chosen, let the person change or withdraw a choice, and keep unsent answers while the terminal is shown.
+
+**WEB-15.3** When an agent stops with a question, its web chat shall show the question and its choices while the agent is idle and its terminal holds no unsent text.
+
+**WEB-15.4** While an agent's terminal holds unsent text, an untouched web chat composer shall show that text, and when it changes after the person edited the composer, the application shall show it and replace it only when the person chooses to.
+
+**WEB-15.5** When the person edits a queued message in web chat, or presses Up in an empty composer, the application shall take the message out of the queue and put its text in the composer.
+
+**WEB-15.6** While the person types a slash command in web chat, the application shall list matching commands with their arguments, move through them with the arrow keys, choose with Return or Tab, and close the list with Escape.
+
+**WEB-15.7** While the person reads earlier messages in web chat, new text shall not move the page, and the application shall offer to go to the latest message.
+
+**WEB-15.8** When an agent's reply holds a callout, code or a path on its own host, the web client shall style the callout, colour the code, and show the path as text rather than as a link the browser cannot open.
+
+**WEB-15.9** When the conversation shows a message whose delivery the host could not confirm, web chat shall withdraw the warning, and shall clear the message from the composer unless the person has changed it.
+
+**WEB-15.10** If Claude cannot take a message from web chat, then the application shall keep the message in the composer and say whether it is a terminal command or whether the terminal holds text that Chat cannot read.
+
+### WEB-16.x
+
+**WEB-16.1** When the web client asks for the theme, the application shall send the colours and fonts resolved from the host's Ghostty configuration, with the contrast rules native Chat uses already applied.
+
+**WEB-16.2** When the web client opens, the application shall paint its chrome, Chat and terminals in the host's theme, light or dark, and if the host has no theme, then it shall keep the client's own colours.
+
+**WEB-16.3** While a worktree is open, the web client shall wash its header and the columns on its right with the predominant hue of its drawing, emoji or project icon, and shall leave them plain when that picture has no hue.
+
+**WEB-16.4** While worktrees are pinned, the web client shall show them as tiles on a shelf with their picture, name and a mark for one that works or waits, and shall list the open one's panes below the shelf.
+
+**WEB-16.5** While several agents run in a worktree, the web client shall show their providers' marks on its row and ring those that work or wait for the person.
+
+**WEB-16.6** While the web client lists one project, it shall show the project's pinned worktrees above Needs you; while it lists several, it shall show Needs you first.
+
+**WEB-16.7** While the web client shows the agents column, it shall put the worktree's purpose, next step, diff and pull request above the agents' cards, leave out the current status while the lead agent's card carries it, and fold why it matters, the decisions and earlier purposes behind one row that names what it holds.
+
+**WEB-16.8** When a person returns to a worktree in which agents changed or added facts since the person last left it in that browser, the web client shall list those changes under its purpose, changed facts first, showing two and folding the rest behind a count.
+
+**WEB-16.9** While the web client shows the agents column, it shall list each agent's card under the agent that started it, with its provider, name, current step and Chat and Terminal switch, the earlier steps of an agent on the stage, and its question with the choices; finished agents shall be folded after the tile that starts a new one unless they wait for the person.
 
 ## OWN — Display Ownership
 
@@ -6236,6 +6316,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-2.12** When a Claude Stop hook reports a background subagent still in flight, the application shall keep the pane in Running until a later Stop reports no running subagents or a different Claude session starts in that pane.
 
+**AGENT-2.13** While a Claude session's turn is over and only a background shell command is still running, the application shall report its pane as idle.
+
+**AGENT-2.14** When Claude reports that its session is idle after the last activity its hooks reported, the application shall report the pane as idle, unless the session waits for a background subagent.
+
 ### AGENT-3.x
 
 **AGENT-3.1** When an explicit provider attention event carries a `paneSessionName` resolving to a live pane, the application shall attach the needs-input attention to that pane rather than the worktree.
@@ -6352,7 +6436,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.58** When Needs Attention submits an answer or explanation request to a stopped Claude or Codex pane through the terminal, the host shall send the text as bracketed paste followed by one Return.
 
-**AGENT-3.59** When Needs Attention submits text longer than 500 UTF-16 units to a stopped Claude pane, the host shall split it between characters into consecutive bracketed pastes of at most 500 units each before the one Return, so that Claude does not mark the answer as pasted content.
+**AGENT-3.59** When Needs Attention submits text longer than 500 UTF-16 units or with more than two line breaks to a stopped Claude pane, the host shall split it between characters into consecutive bracketed pastes of at most 500 units and two line breaks each before the one Return, so that Claude does not mark the answer as pasted content.
 
 **AGENT-3.60** When text that Needs Attention submits to a stopped Claude pane contains a PNG, JPEG, GIF or WebP file extension, the host shall start a new bracketed paste before the extension's last letter, so that Claude submits the file name as text instead of looking for an image.
 
@@ -6886,7 +6970,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.217** While a Chat viewer has not said it understands terminal drafts, the application shall send it no terminal draft and report a changed draft as busy.
 
-**AGENT-6.218** When Chat reads a Claude transcript, the application shall show the user's prompts as user rows and skip meta, subagent, attachment, and bookkeeping rows.
+**AGENT-6.218** When Chat reads a Claude transcript, the application shall show the user's prompts as user rows and skip meta, subagent, and bookkeeping rows, and attachments other than messages the user sent mid-turn.
 
 **AGENT-6.219** When a Claude Bash tool call appears, the application shall show a command row that its tool result completes with the tail of the output.
 
@@ -6896,9 +6980,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.222** When a Claude transcript line is written in two pieces, the application shall decode it once, after it is complete.
 
-**AGENT-6.223** While Chat follows a Claude tab, the application shall show the session file's idle, busy, and waiting status as an idle, active, and waiting-on-request turn.
+**AGENT-6.223** While Chat follows a Claude tab, the application shall show the session file's idle, busy, and waiting status as an idle, active, and waiting-on-request turn, and the shell status of a finished turn with background commands still running as idle.
 
-**AGENT-6.224** When reading the Claude input box, the application shall treat faint placeholder text as empty, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque and missing boxes as unreadable.
+**AGENT-6.224** When reading the Claude input box, the application shall treat faint placeholder text as empty, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque, a box taller than the screen as clipped, and missing boxes as unreadable.
 
 **AGENT-6.225** When a Claude permission request is registered, the host shall release a Chat decision only to a poll carrying the same secret.
 
@@ -6914,7 +6998,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.231** While a Claude tab is idle and a viewer that mirrors drafts is open, Chat shall mirror the terminal's draft, and an unreadable or pasted-content box shall mirror as no draft.
 
-**AGENT-6.232** When a Chat message is submitted to an idle Claude tab, the application shall clear the terminal draft with Ctrl-E, Ctrl-U, Backspace passes, paste the text in one bracketed paste, then send Return as a separate write.
+**AGENT-6.232** When a Chat message is submitted to an idle Claude tab, the application shall clear the terminal draft with Ctrl-E, Ctrl-U, Backspace passes, paste the text, then send Return as a separate write.
 
 **AGENT-6.233** While a Chat composer is untouched, the application shall follow the mirrored terminal draft; once the user edits it, the application shall keep the user's text and show that the terminal draft changed.
 
@@ -6926,7 +7010,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.237** When the user runs a slash command or shell-mode command in a Claude terminal, Chat shall show it as a notice and skip its output rows.
 
-**AGENT-6.238** If the terminal's input box holds anything but the pasted Chat text, ignoring whitespace, then the application shall not press Return and shall report the send as uncertain.
+**AGENT-6.238** If the terminal's input box holds anything but the pasted Chat text, ignoring whitespace, emoji and invisible characters, or its visible rows are not the end of that text when the box is taller than the screen, then the application shall not press Return and shall report the send as uncertain.
 
 **AGENT-6.239** When a pending request names the decisions it accepts, Chat shall offer only those approval buttons.
 
@@ -7139,6 +7223,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.350** If a provider plugin installation started from Agents Settings fails, then the application shall show every failure in full and point once to the manual setup commands below it on the same page.
 
 **AGENT-6.351** While an exact agent's process runs, or Graftty is starting or restoring its conversation, the application shall keep that agent's unread messages queued for it.
+
+**AGENT-6.352** If Graftty is unreachable or has restarted while a Claude prompt is open in the terminal, then the Chat permission hook shall keep trying to register the prompt, so that Chat can answer it once Graftty is back.
+
+**AGENT-6.353** When Chat types a message into a Claude tab, the application shall split it into consecutive bracketed pastes of at most 500 UTF-16 units and two line breaks each, and shall break a paste inside each image file extension, so that Claude takes the message as the user's own typed text.
+
+**AGENT-6.354** When Claude records a prompt with a long paste inside pasted_content tags, the application shall show the prompt in Chat and in the agent's history without the tags.
+
+**AGENT-6.355** When Claude takes a message that the user sent while it was working, the application shall show the message in Chat as a user row of the turn that is running, and shall not show messages from other agents or task notifications as the user's.
+
+**AGENT-6.356** When a viewer stops a Claude turn while Claude's vim input is inserting text, the application shall send one Escape to leave that mode and, once the screen shows that it has left and the turn is still running, a second Escape to interrupt the turn.
 
 ## CLI — CLI
 

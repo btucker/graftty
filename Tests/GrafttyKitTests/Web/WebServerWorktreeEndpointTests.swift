@@ -20,7 +20,7 @@ import GrafttyProtocol
 /// runs the full suite; CI keeps the build + compilation-level
 /// coverage.
 ///
-/// @spec WEB-7.3: The application shall reject `POST /worktrees` requests with invalid JSON, missing fields, or whitespace-only `worktreeName`/`branchName` with `400 Bad Request` and a JSON `{error: "<message>"}` body. `GET /worktrees` and other verbs shall return `405 Method Not Allowed`. Request bodies exceeding 64 KiB shall return `413 Payload Too Large` before any creator is invoked.
+/// @spec WEB-7.3: The application shall reject `POST /worktrees` requests with invalid JSON, missing fields, a whitespace-only `branchName` for a named or existing-branch worktree with `400 Bad Request` and a JSON `{error: "<message>"}` body. `GET /worktrees` and other verbs shall return `405 Method Not Allowed`. Request bodies exceeding 64 KiB, or the size of the largest allowed attachments for `POST /worktrees`, shall return `413 Payload Too Large` before any creator is invoked.
 @Suite("WebServer — /repos + /worktrees endpoints", .serialized)
 struct WebServerWorktreeEndpointTests {
 
@@ -412,25 +412,41 @@ struct WebServerWorktreeEndpointTests {
         #expect(http.statusCode == 400)
     }
 
-    @Test func worktreesPostEmptyFieldReturns400WithoutInvokingCreator() async throws {
+    @Test("@spec WEB-7.18: When `POST /worktrees` leaves the worktree name blank, the application shall accept the request, and shall accept a blank branch with it unless the request is for an existing branch.",
+          arguments: [("  ", false, 200), ("feature-x", true, 200), ("", true, 400)])
+    func worktreesPostBlankName(branch: String, existing: Bool, status: Int) async throws {
         if skipInCI() { return }
 
-        let creator: @Sendable (WebServer.CreateWorktreeRequest) async -> WebServer.CreateWorktreeOutcome = { _ in
-            Issue.record("creator should not run when trimmed input is empty")
-            return .internalFailure("should not reach")
-        }
-        let (server, port) = try Self.startServer(config: Self.makeConfig(creator: creator))
+        let (server, port) = try Self.startServer(config: Self.makeConfig(creator: { _ in
+            .success(.init(sessionName: "s", worktreePath: "/tmp/wt"))
+        }))
         defer { server.stop() }
 
-        let body = try JSONEncoder().encode(WebServer.CreateWorktreeRequest(
-            repoPath: "/tmp/repo", worktreeName: "   ", branchName: "feature-x"
-        ))
         var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/worktrees")!)
-        req.httpBody = body
-
+        req.httpBody = try JSONEncoder().encode(WebServer.CreateWorktreeRequest(
+            repoPath: "/tmp/repo", worktreeName: "   ", branchName: branch, existing: existing
+        ))
         let (_, response) = try await trustAllData(for: req)
-        let http = response as! HTTPURLResponse
-        #expect(http.statusCode == 400)
+        #expect((response as! HTTPURLResponse).statusCode == status)
+    }
+
+    @Test func worktreesPostTakesTheLargestAttachments() async throws {
+        if skipInCI() { return }
+
+        let (server, port) = try Self.startServer(config: Self.makeConfig(creator: { request in
+            .success(.init(sessionName: "\(request.agent.promptImages.first?.count ?? 0)", worktreePath: "/tmp/wt"))
+        }))
+        defer { server.stop() }
+
+        let limit = WorktreeAgentConfiguration.maximumPromptImageBytes
+        var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/worktrees")!)
+        req.httpBody = try JSONSerialization.data(withJSONObject: [
+            "repoPath": "/tmp/repo", "worktreeName": "", "branchName": "",
+            "agent": ["taskDescription": "Match this.", "promptImages": [Data(count: limit).base64EncodedString()]],
+        ] as [String: Any], options: .withoutEscapingSlashes)
+        let (data, response) = try await trustAllData(for: req)
+        #expect((response as! HTTPURLResponse).statusCode == 200)
+        #expect(try JSONDecoder().decode(WebServer.CreateWorktreeResponse.self, from: data).sessionName == "\(limit)")
     }
 
     @Test func worktreesPostEmptyBranchReturns400WithoutInvokingCreator() async throws {
@@ -496,7 +512,7 @@ struct WebServerWorktreeEndpointTests {
         defer { server.stop() }
 
         var req = fixtureJSONPost(to: URL(string: "https://localhost:\(port)/worktrees")!)
-        req.httpBody = Data(repeating: UInt8(ascii: "x"), count: 64 * 1024 + 1)
+        req.httpBody = Data(repeating: UInt8(ascii: "x"), count: WebServer.maxBodyBytes(path: "/worktrees") + 1)
 
         let (data, response) = try await trustAllData(for: req)
         let http = response as! HTTPURLResponse
@@ -504,7 +520,8 @@ struct WebServerWorktreeEndpointTests {
         struct ErrEnv: Codable { let error: String }
         let decoded = try JSONDecoder().decode(ErrEnv.self, from: data)
         #expect(decoded.error.contains("exceeds"))
-        #expect(decoded.error.contains("65536"))
+        #expect(decoded.error.contains("\(WebServer.maxBodyBytes(path: "/worktrees"))"))
+        #expect(WebServer.maxBodyBytes(path: "/worktrees/delete") == 65536)
     }
 
     @Test func worktreesPostWithoutCreatorReturns503() async throws {

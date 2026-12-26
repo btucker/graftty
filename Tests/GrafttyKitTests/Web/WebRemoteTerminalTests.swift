@@ -141,13 +141,21 @@ struct WebRemoteWorktreeEndpointTests {
                       isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
     }
 
+    private static let project = ProjectMerge.merge(
+        [SidebarProject(id: "p", repositoryID: "/r", name: "app")], availability: { _ in .reachable }, localDeviceID: nil
+    ).map(WebProject.init)[0]
+
+    private static let theme = WebTheme(isDark: true, background: "#282c34", foreground: "#ffffff", sidebar: "#373b43", selected: "#575a62",
+                                        raised: "#3c4047", code: "#1c2028", accent: "#81a2be", userBubble: "#81a2be",
+                                        userBubbleText: "#14171f", palette: [], fontFamilies: ["Menlo"])
+
     private static func withServer(
         remote: WebRemoteWorktrees, allowed: Bool = true, _ body: (Int) async throws -> Void
     ) async throws {
         let config = WebServer.Config(
             port: 0, zmxExecutable: URL(fileURLWithPath: "/dev/null"), zmxDir: URL(fileURLWithPath: "/tmp"),
             worktreePanesProvider: { [row("/local")] }, relayedWorktreePanesProvider: { [row("relay-worktree-1")] },
-            remoteWorktrees: remote)
+            remoteWorktrees: remote, projectsProvider: { [project] }, themeProvider: { theme })
         let server = WebServer(config: config, auth: .init(isAllowed: { _ in allowed }),
                                bindAddresses: ["127.0.0.1"], tlsProvider: try makeTestTLSProvider())
         try await server.startAsync()
@@ -172,6 +180,18 @@ struct WebRemoteWorktreeEndpointTests {
                 let (data, _) = try await trustAllData(for: request)
                 #expect(try JSONDecoder().decode([WorktreePanes].self, from: data).map(\.path) == paths)
             }
+        }
+    }
+
+    @Test(arguments: [true, false]) func projectsAndThemeAreForTheOwnerOnly(allowed: Bool) async throws {
+        if skipInCI() { return }
+        try await Self.withServer(remote: WebRemoteWorktrees(), allowed: allowed) { port in
+            let (data, response) = try await trustAllData(for: URLRequest(url: URL(string: "https://localhost:\(port)/projects")!))
+            #expect((response as? HTTPURLResponse)?.statusCode == (allowed ? 200 : 403))
+            if allowed { #expect(try JSONDecoder().decode([WebProject].self, from: data) == [Self.project]) }
+            let (colors, answer) = try await trustAllData(for: URLRequest(url: URL(string: "https://localhost:\(port)/theme")!))
+            #expect((answer as? HTTPURLResponse)?.statusCode == (allowed ? 200 : 403))
+            if allowed { #expect(try JSONDecoder().decode(WebTheme.self, from: colors) == Self.theme) }
         }
     }
 

@@ -11,6 +11,8 @@ export interface ChatItem {
   submissionID?: string;
   isComplete: boolean;
   isSteer?: boolean;
+  /** Files a cloud agent shared with this message. */
+  cloudPreviews?: object[];
 }
 export interface ChatQuestion {
   id: string;
@@ -43,6 +45,9 @@ export interface ChatSnapshot {
   endedReason?: string;
   queuedMessages?: QueuedMessage[];
   supportsImages?: boolean;
+  supportsDocuments?: boolean;
+  /** The terminal's unsent text: empty when there is none, missing when the host cannot tell. */
+  terminalDraft?: string;
 }
 export type ChatEvent =
   | { item: { _0: ChatItem } }
@@ -53,7 +58,7 @@ export type ChatEvent =
   | { commands: { _0: ChatCommand[] } }
   | { ended: { reason: string } }
   | { queuedMessages: { _0: QueuedMessage[] } }
-  | { terminalDraft: object };
+  | { terminalDraft: { _0?: string } };
 export interface ChatUpdate { sequence: number; event: ChatEvent }
 
 export interface Submission {
@@ -62,6 +67,9 @@ export interface Submission {
   text: string;
   mode?: 'steer' | 'queue';
   images?: string[];
+  documents?: { name: string; data: string }[];
+  /** The terminal text this message may replace. The host refuses the send if the terminal holds something else. */
+  expectedDraft?: string;
 }
 export type SubmissionResult = { accepted: object } | { rejected: { _0: string } } | { uncertain: object };
 export type ClientMessage =
@@ -110,6 +118,8 @@ export function applyUpdate(chat: ChatSnapshot, { sequence, event }: ChatUpdate)
     next.commands = event.commands._0;
   } else if ('queuedMessages' in event) {
     next.queuedMessages = event.queuedMessages._0;
+  } else if ('terminalDraft' in event) {
+    next.terminalDraft = event.terminalDraft._0;
   } else if ('ended' in event) {
     Object.assign(next, { endedReason: event.ended.reason, requests: [], turnState: 'idle', queuedMessages: undefined });
   }
@@ -117,18 +127,28 @@ export function applyUpdate(chat: ChatSnapshot, { sequence, event }: ChatUpdate)
 }
 
 const REJECTIONS: Record<string, string> = {
-  busy: 'The agent is busy, or its terminal has unsent text. Check the terminal, then try again.',
+  busy: 'The agent is busy. Try again when the turn finishes.',
   ended: 'This conversation has ended.',
   staleBinding: 'This tab now holds a different conversation. Reopen Chat.',
   notController: 'Another device is controlling this agent.',
-  draftChanged: 'There is unsent text in the terminal. Send or clear it there first.',
+  draftChanged: 'The terminal draft changed. Review and send again.',
 };
+
+export const UNCERTAIN = 'The Mac could not confirm that the message arrived. Check the conversation before sending it again.';
+export const UNAVAILABLE = 'The agent cannot take messages right now.';
 
 /** Why a message was not sent, or null when it was. */
 export function submissionProblem(result: SubmissionResult): string | null {
   if ('accepted' in result) return null;
-  if ('rejected' in result) return REJECTIONS[result.rejected._0] ?? 'The agent cannot take messages right now.';
-  return 'The Mac could not confirm that the message arrived. Check the conversation before sending it again.';
+  if ('rejected' in result) return REJECTIONS[result.rejected._0] ?? UNAVAILABLE;
+  return UNCERTAIN;
+}
+
+/** Claude reads Chat through its terminal's input box, which explains most messages it cannot take. */
+export function claudeProblem(problem: string, text: string): string {
+  if (problem !== UNAVAILABLE) return problem;
+  return /^\s*[/!]/.test(text) ? 'Slash commands and shell mode work only in the terminal.'
+    : 'The terminal holds text that Chat cannot read. Clear it there, then send again.';
 }
 
 /** Commands matching a draft that is still just `/name`, prefix matches first. */

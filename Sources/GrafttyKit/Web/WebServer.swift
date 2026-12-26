@@ -233,6 +233,10 @@ public final class WebServer {
             @Sendable () async -> [WorktreePanes]
         /// Worktrees on other Macs and cloud agents, for the web client (WEB-12).
         public let remoteWorktrees: WebRemoteWorktrees
+        /// Source for `GET /projects`, the web client's project column (WEB-14.1).
+        public let projectsProvider: @Sendable () async -> [WebProject]
+        /// Source for `GET /theme`, the web client's colours (WEB-16.1). Nil on a host without Ghostty.
+        public let themeProvider: (@Sendable () async -> WebTheme)?
         /// TERM-11.5: when set, each WebSocket bridge's WebSession
         /// registers its zmx attach so Mac panes know a remote client
         /// is present. Nil (tests, early boot) disables tracking.
@@ -269,6 +273,8 @@ public final class WebServer {
             relayedWorktreePanesProvider:
                 @escaping @Sendable () async -> [WorktreePanes] = { [] },
             remoteWorktrees: WebRemoteWorktrees = WebRemoteWorktrees(),
+            projectsProvider: @escaping @Sendable () async -> [WebProject] = { [] },
+            themeProvider: (@Sendable () async -> WebTheme)? = nil,
             remoteAttachmentRegistry: RemoteAttachmentRegistry? = nil,
             displayOwnershipStore: SessionDisplayOwnershipStore = SessionDisplayOwnershipStore()
         ) {
@@ -294,6 +300,8 @@ public final class WebServer {
             self.worktreePanesProvider = worktreePanesProvider
             self.relayedWorktreePanesProvider = relayedWorktreePanesProvider
             self.remoteWorktrees = remoteWorktrees
+            self.projectsProvider = projectsProvider
+            self.themeProvider = themeProvider
             self.remoteAttachmentRegistry = remoteAttachmentRegistry
             self.displayOwnershipStore = displayOwnershipStore
             self.ownershipBroadcaster = DisplayOwnershipBroadcaster(store: displayOwnershipStore)
@@ -821,6 +829,10 @@ public final class WebServer {
         }
 
         func handlerRemoved(context: ChannelHandlerContext) {
+            endDeadline()
+        }
+
+        private func endDeadline() {
             task?.cancel()
             onRemove()
         }
@@ -831,6 +843,12 @@ public final class WebServer {
             } else {
                 context.fireUserInboundEventTriggered(event)
             }
+        }
+
+        /// For an allowed peer whose request is still arriving: it may take longer
+        /// than the deadline, but the idle timeout still ends one that stops sending.
+        static func endDeadline(on channel: Channel) {
+            (try? channel.pipeline.syncOperations.handler(type: PreAuthTimeout.self))?.endDeadline()
         }
 
         static func removeReadIdle(from channel: Channel) {
@@ -848,17 +866,9 @@ public final class WebServer {
     // @unchecked Sendable: NIO serializes handler callbacks onto a single
     // event loop, so `currentRequestHead` is thread-confined in practice.
     // The upgrade completionHandler closure requires Sendable capture.
-    private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
+    final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
         typealias InboundIn = HTTPServerRequestPart
         typealias OutboundOut = HTTPServerResponsePart
-
-        /// Cap accumulated request body before we give up. `POST /worktrees`
-        /// accepts a tiny JSON object (~150 bytes); 64 KiB is ~400× larger
-        /// than anything legitimate and a hard stop against a malicious
-        /// loopback client streaming an endless body to pin server memory.
-        /// Since every other route is a GET (no body), this cap never
-        /// bites a real request.
-        private static let maxBodyBytes = 64 * 1024
 
         let config: Config
         let auth: AuthPolicy
@@ -867,9 +877,12 @@ public final class WebServer {
         var currentRequestHead: HTTPRequestHead?
         /// Accumulated request body for the current in-flight request.
         /// Cleared on `.end`. Short-circuited to "body too large" once
-        /// we cross `maxBodyBytes`.
+        /// we cross `WebServer.maxBodyBytes`.
         var currentRequestBody: Data = Data()
         var bodyTooLarge: Bool = false
+        /// Whether the peer of the current request may be served, asked when its head arrives.
+        private var authorization: EventLoopFuture<Bool>?
+        private var isAuthorized = false
 
         init(config: Config, auth: AuthPolicy, expectedHost: String, credential: WebSocketCredential) {
             self.config = config
@@ -885,37 +898,30 @@ public final class WebServer {
                 currentRequestHead = head
                 currentRequestBody.removeAll(keepingCapacity: true)
                 bodyTooLarge = false
+                authorize(context: context)
             case .body(var buf):
                 guard !bodyTooLarge else { return }
                 if let bytes = buf.readBytes(length: buf.readableBytes) {
-                    if currentRequestBody.count + bytes.count > Self.maxBodyBytes {
+                    if currentRequestBody.count + bytes.count > WebServer.maxBodyBytes(path: currentRequestHead?.uri) {
                         bodyTooLarge = true
                         currentRequestBody.removeAll(keepingCapacity: false)
                     } else {
                         currentRequestBody.append(contentsOf: bytes)
                     }
                 }
+                // Only a route that takes attachments gets this far. An unknown peer's wait in its socket.
+                if !isAuthorized, currentRequestBody.count > WebServer.maxBodyBytes(path: nil) {
+                    _ = context.channel.setOption(ChannelOptions.autoRead, value: false)
+                }
             case .end:
-                guard let head = currentRequestHead else { return }
+                guard let head = currentRequestHead, let authorization else { return }
                 currentRequestHead = nil
                 let body = currentRequestBody
                 let wasTooLarge = bodyTooLarge
                 currentRequestBody = Data()
                 bodyTooLarge = false
 
-                let peer = context.channel.remoteAddress?.ipAddress ?? "unknown"
-                let loop = context.eventLoop
-                let promise = loop.makePromise(of: Bool.self)
-                let auth = self.auth
-                // Register `whenComplete` *before* launching the Task so
-                // a very-fast auth check can't succeed the promise before
-                // the completion handler is hooked. Launch the Task
-                // directly — `promise.succeed` hops to the event loop
-                // internally, so wrapping the Task in
-                // `eventLoop.execute` is redundant and turned out to
-                // wedge on CI (macos-26) when nested bridges ran
-                // back-to-back (auth → endpoint handler → respond).
-                promise.futureResult.whenComplete { [weak self] result in
+                authorization.whenComplete { [weak self] result in
                     guard let self, context.channel.isActive else { return }
                     let allowed = (try? result.get()) ?? false
                     if !allowed {
@@ -924,17 +930,45 @@ public final class WebServer {
                     }
                     PreAuthTimeout.remove(from: context.channel)
                     if wasTooLarge {
-                        Self.respond(context: context, .error(.payloadTooLarge, "request body exceeds \(Self.maxBodyBytes) bytes"))
+                        Self.respond(context: context, .error(.payloadTooLarge, "request body exceeds \(WebServer.maxBodyBytes(path: head.uri)) bytes"))
                         return
                     }
                     self.serveRequest(context: context, head: head, body: body)
                 }
-                let authTask = Task {
-                    let allowed = await auth.isAllowed(peer)
-                    promise.succeed(allowed && !Task.isCancelled)
-                }
-                context.channel.closeFuture.whenComplete { _ in authTask.cancel() }
             }
+        }
+
+        private func authorize(context: ChannelHandlerContext) {
+            let peer = context.channel.remoteAddress?.ipAddress ?? "unknown"
+            let promise = context.eventLoop.makePromise(of: Bool.self)
+            let auth = self.auth
+            isAuthorized = false
+            authorization = promise.futureResult
+            // Register `whenComplete` *before* launching the Task so
+            // a very-fast auth check can't succeed the promise before
+            // the completion handler is hooked. Launch the Task
+            // directly — `promise.succeed` hops to the event loop
+            // internally, so wrapping the Task in
+            // `eventLoop.execute` is redundant and turned out to
+            // wedge on CI (macos-26) when nested bridges ran
+            // back-to-back (auth → endpoint handler → respond).
+            promise.futureResult.whenComplete { [weak self] result in
+                guard let self, context.channel.isActive else { return }
+                if (try? result.get()) == true {
+                    isAuthorized = true
+                    PreAuthTimeout.endDeadline(on: context.channel)
+                } else {
+                    // The rest of the body is read and dropped, so that the refusal can follow it.
+                    bodyTooLarge = true
+                    currentRequestBody = Data()
+                }
+                _ = context.channel.setOption(ChannelOptions.autoRead, value: true)
+            }
+            let authTask = Task {
+                let allowed = await auth.isAllowed(peer)
+                promise.succeed(allowed && !Task.isCancelled)
+            }
+            context.channel.closeFuture.whenComplete { _ in authTask.cancel() }
         }
 
         /// Exact-path REST routes; any other path is a bundled asset or the
@@ -945,6 +979,8 @@ public final class WebServer {
             "/agent-completions": { $0.serveAgentCompletions },
             "/repos": { $0.serveRepos },
             "/worktrees/panes": { $0.serveWorktreePanes },
+            "/projects": { $0.serveProjects },
+            "/theme": { $0.serveTheme },
             "/ghostty-config": { $0.serveGhosttyConfig },
             "/ghostty-keybindings": { $0.serveGhosttyKeybindings },
             "/worktrees": { $0.serveCreateWorktree },
@@ -1042,6 +1078,19 @@ public final class WebServer {
                                    relayed: isWebClient ? config.remoteWorktrees.rows : config.relayedWorktreePanesProvider)
         }
 
+        private func serveTheme(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data) {
+            guard let provider = config.themeProvider else {
+                Self.respond(context: context, .error(.notFound, "this host has no terminal theme"))
+                return
+            }
+            answer(context, head: head) { .json(await provider()) }
+        }
+
+        private func serveProjects(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data) {
+            let provider = config.projectsProvider
+            answer(context, head: head) { .json(await provider()) }
+        }
+
         /// The local rows followed by the one-hop relayed rows, which only
         /// reach clients that advertise relay support. The local provider
         /// runs first; the relayed one then asks each connected remote Mac.
@@ -1088,9 +1137,11 @@ public final class WebServer {
                 // cryptic error. The name sanitizer runs client-side, but a
                 // hand-crafted request could still arrive with whitespace
                 // that trims to empty.
-                let required = [request.repoPath, request.worktreeName.trimmingCharacters(in: .whitespaces),
-                                request.branchName.trimmingCharacters(in: .whitespaces)]
-                return required.contains(where: \.isEmpty) ? "repoPath, worktreeName, and branchName are required" : nil
+                // The host names a worktree that has no name, and its new branch.
+                let isUnnamed = request.worktreeName.trimmingCharacters(in: .whitespaces).isEmpty
+                let hasBranch = !request.branchName.trimmingCharacters(in: .whitespaces).isEmpty
+                return request.repoPath.isEmpty || !(hasBranch || (isUnnamed && !request.existing))
+                    ? "repoPath and branchName are required" : nil
             }
         }
 

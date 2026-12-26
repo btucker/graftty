@@ -11,7 +11,7 @@ ghostty-config 200 text/plain; charset=utf-8 font-size = 13
 keybindings 200 application/json; charset=utf-8 {"bindings":{}}
 create-get 405 application/json; charset=utf-8 {"error":"only POST is supported"}
 create-bad-json 400 application/json; charset=utf-8 {"error":"invalid JSON body: DecodingError.dataCorrupted: Data was corrupted. Debug description: The given data was not valid JSON.. Underlying error: Error Domain=NSCocoaErrorDomain Code=3840 \"Unexpected end of file\" UserInfo={NSDebugDescription=Unexpected end of file}"}
-create-empty 400 application/json; charset=utf-8 {"error":"repoPath, worktreeName, and branchName are required"}
+create-empty 400 application/json; charset=utf-8 {"error":"repoPath and branchName are required"}
 create-ok 200 application/json; charset=utf-8 {"sessionName":"graftty-1","worktreePath":"\/r\/.worktrees\/a"}
 create-invalid 400 application/json; charset=utf-8 {"error":"bad name"}
 create-git 409 application/json; charset=utf-8 {"error":"fatal: branch exists"}

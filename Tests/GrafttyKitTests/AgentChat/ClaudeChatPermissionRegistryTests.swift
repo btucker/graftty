@@ -243,14 +243,81 @@ struct ClaudeChatPermissionHookTests {
             ],
         ])
 
-        let gone = FakeSocket { message in
-            if case .chatPermissionPoll = message { return .chatPermission(.gone) }
-            return .chatPermission(.pending)
-        }
-        #expect(run(gone) == nil)
+        let taken = FakeSocket { _ in .chatPermission(.gone) }
+        #expect(run(taken) == nil)
+        #expect(taken.sent.count == 1)
     }
 
-    @Test func timeoutsOrphansAndSocketFailuresWithdrawSilently() {
+    /// Graftty restarting while Claude's dialog is open: calls fail, then the
+    /// new process answers without knowing the request.
+    @Test("@spec AGENT-6.352: If Graftty is unreachable or has restarted while a Claude prompt is open in the terminal, then the Chat permission hook shall keep trying to register the prompt, so that Chat can answer it once Graftty is back.", arguments: [true, false])
+    func aPromptSurvivesAHostRestart(registersFirst: Bool) async throws {
+        struct Down: Error {}
+        let input: [String: Any] = ["questions": [["question": "Which?", "options": [["label": "A"], ["label": "B"]]]]]
+        let payload: [String: Any] = ["session_id": "session-1", "tool_name": "AskUserQuestion", "tool_input": input]
+        var calls = 0
+        var ids = Set<String>()
+        var registered = false
+        let socket = FakeSocket { message in
+            calls += 1
+            switch message {
+            case .chatPermissionRegister(let request):
+                ids.insert(request.requestID)
+                if calls == 1, registersFirst { return .chatPermission(.pending) }
+                if calls < 20 { throw Down() }
+                registered = true
+                return .chatPermission(.pending)
+            case .chatPermissionPoll:
+                if calls < 20 { throw Down() }
+                return .chatPermission(registered ? .answers(["Which?": "A"]) : .gone)
+            default: return .chatPermission(.gone)
+            }
+        }
+        let output = hook(socket, status: { .waiting }).run(
+            payload: payload, environment: environment, paneSessionName: nil, hookPID: 9)
+        let decision = try #require((object(output)?["hookSpecificOutput"] as? NSDictionary)?["decision"] as? NSDictionary)
+        #expect((decision["updatedInput"] as? NSDictionary)?["answers"] as? [String: String] == ["Which?": "A"])
+        #expect(ids.count == 1)
+        #expect(!socket.withdrew)
+    }
+
+    @Test func aRestartedHostThatForgotTheRequestGetsItAgain() {
+        var registrations = 0
+        let socket = FakeSocket { message in
+            if case .chatPermissionRegister = message { registrations += 1; return .chatPermission(.pending) }
+            return .chatPermission(registrations < 2 ? .gone : .allow)
+        }
+        #expect(run(socket) != nil)
+        #expect(registrations == 2)
+    }
+
+    /// Without a dialog (a headless run, say) Claude waits on the hook alone.
+    @Test func anUnreachableHostDoesNotHoldUpAPromptWithNoDialog() {
+        struct Down: Error {}
+        let start = Date()
+        var ticks = 0.0
+        let socket = FakeSocket { _ in throw Down() }
+        #expect(run(socket, clock: { ticks += 1; return start.addingTimeInterval(ticks) }) == nil)
+        #expect(socket.sent.count < 20)
+    }
+
+    /// The search for a lost host starts when it is lost, not when the hook did.
+    @Test func aHostLostLongAfterThePromptOpenedIsStillLookedFor() {
+        struct Down: Error {}
+        let start = Date()
+        var ticks = 0.0
+        var calls = 0
+        let socket = FakeSocket { message in
+            calls += 1
+            if (20...21).contains(calls) { throw Down() }
+            guard case .chatPermissionPoll = message else { return .chatPermission(.pending) }
+            return .chatPermission(calls < 20 ? .pending : .allow)
+        }
+        #expect(run(socket, clock: { ticks += 1; return start.addingTimeInterval(ticks) }) != nil)
+        #expect(calls == 23)
+    }
+
+    @Test func timeoutsAndOrphansWithdrawSilently() {
         let start = Date()
         var ticks = 0.0
         let slow = FakeSocket { _ in .chatPermission(.pending) }
@@ -264,13 +331,6 @@ struct ClaudeChatPermissionHookTests {
         #expect(orphan.withdrew)
         #expect(orphan.polls == 1)
 
-        struct Down: Error {}
-        let failing = FakeSocket { message in
-            if case .chatPermissionPoll = message { throw Down() }
-            return .chatPermission(.pending)
-        }
-        #expect(run(failing) == nil)
-        #expect(failing.withdrew)
     }
 
     @Test("@spec AGENT-6.235: When Claude's session leaves its permission dialog, or goes idle, before Chat decides, the Chat permission hook shall withdraw the request and exit with no output.")

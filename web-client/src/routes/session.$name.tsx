@@ -3,8 +3,11 @@ import { Link, useParams } from '@tanstack/react-router';
 import { ChatPanel } from '../chat/ChatPanel';
 import { TerminalPane } from '../components/TerminalPane';
 import { fitToVisibleViewport } from '../components/visibleViewport';
+import { Icon } from '../theme/Icon';
 import { useWorktreePanes } from '../hooks/useWorktreePanes';
+import { isRemote } from '../worktree/hosts';
 import { ViewSwitch } from '../worktree/PaneViews';
+import { chatQuestion } from '../worktree/QuestionBody';
 import { agentName, workspaceOf } from '../worktree/status';
 import { useLeaveWorktree } from '../worktree/useLeaveWorktree';
 import { useWorkspaceState } from '../worktree/useWorkspaceState';
@@ -38,7 +41,7 @@ function AgentSessionPage({ worktree, agent, session }: { worktree: WorktreePane
   return (
     <div className="compact-session" ref={page}>
       <div className="pane-bar">
-        <Link to="/" className="icon-button" aria-label="Back to worktrees">‹</Link>
+        <Link to="/" className="icon-button" aria-label="Back to worktrees"><Icon name="left" /></Link>
         <strong>{agentName(agent)}</strong>
         <span className="spacer" />
         <ViewSwitch chat={chat} onChat={(on) => setView({ chat: on ? [...others, session] : others })} />
@@ -46,7 +49,8 @@ function AgentSessionPage({ worktree, agent, session }: { worktree: WorktreePane
       <div className="pane-content">
         {chat
           ? <ChatPanel key={agent.id} worktreePath={worktree.path} agentID={agent.id} conversationID={agent.chatConversationID}
-                       name={agentName(agent)} />
+                       name={agentName(agent)} canPreview={!isRemote(worktree)} question={chatQuestion(worktree, session)}
+                       onTerminal={() => setView({ chat: others })} />
           : <TerminalPane sessionName={session} fit="container" />}
       </div>
     </div>

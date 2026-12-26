@@ -198,6 +198,13 @@ public struct GhosttyThemeColors: Sendable, Equatable {
         )
     }
 
+    /// One opaque highlight for selected worktrees and their reports.
+    public var highlightedWorktreeBackgroundRGB: RGB {
+        let base = sidebarBackgroundRGB
+        return RGB(r: base.r * 0.84 + foregroundRGB.r * 0.16, g: base.g * 0.84 + foregroundRGB.g * 0.16,
+                   b: base.b * 0.84 + foregroundRGB.b * 0.16)
+    }
+
     public var isDark: Bool {
         let bg = backgroundRGB
         let luminance = 0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b

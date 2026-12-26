@@ -125,6 +125,27 @@ export function routineStop(wt: WorktreePanes): AgentStop | null {
   return stop && !stop.recap?.need?.trim() && !stop.recap?.notice ? stop : null;
 }
 
+function busyPanes(wt: WorktreePanes): PaneLeaf[] {
+  const stop = unseenStop(wt);
+  // Pane activity lags a stop, so the pane that stopped does not count as working.
+  const stopped = stop ? stopSession(stop, wt) : null;
+  return paneLeaves(wt.layout).filter((leaf) => leaf.isBusy && (!stop || (stopped !== null && leaf.sessionName !== stopped)));
+}
+
+/** Agents working in a worktree. One set aside in Blocked or Archive counts none. */
+export function busyAgents(wt: WorktreePanes): number {
+  if (wt.sidebar?.queue) return 0;
+  return wt.cloud ? Number(cloudStatus(wt.cloud).kind === 'working') : busyPanes(wt).length;
+}
+
+/** Whether a worktree has something the person has not dealt with: a question, a notice or an unread finished turn. */
+export function waitsForPerson(wt: WorktreePanes): boolean {
+  if (wt.sidebar?.queue || isArchived(wt)) return false;
+  const { kind } = statusOf(wt);
+  // While another agent works, the status line says so instead of naming the finished turn.
+  return kind === 'question' || kind === 'notice' || unseenStop(wt) !== null;
+}
+
 /** The one line a row shows under its name, in the Mac sidebar's order of importance. */
 export function statusOf(wt: WorktreePanes): WorktreeStatus {
   if (wt.cloud) {
@@ -136,9 +157,7 @@ export function statusOf(wt: WorktreePanes): WorktreeStatus {
   const notice = noticesOf(wt)[0];
   if (notice) return { kind: 'notice', text: notice.text };
   const stop = unseenStop(wt);
-  // Pane activity lags a stop, so the pane that stopped does not count as working.
-  const stopped = stop ? stopSession(stop, wt) : null;
-  const working = paneLeaves(wt.layout).filter((leaf) => leaf.isBusy && (!stop || (stopped !== null && leaf.sessionName !== stopped)));
+  const working = busyPanes(wt);
   if (working.length === 1) return { kind: 'working', text: displayTitle(working[0]) };
   if (working.length > 1) return { kind: 'working', text: `${working.length} agents working` };
   const text = wt.sidebar?.brief?.completed.trim() || (stop ? `${stop.agentName} stopped` : '');
@@ -206,7 +225,26 @@ export function queueActions(wt: WorktreePanes): { title: string; action: QueueA
 }
 
 export const isCompleted = (agent: AgentSession) => agent.completionID !== undefined || agent.status === 'closed';
-export const agentName = (agent: AgentSession) => agent.name || agent.suggestedName || agent.provider;
+export const PROVIDERS: Record<string, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
+
+const SHELLS = ['zsh', 'bash', 'fish', 'sh'];
+/** A name or title that says nothing about what the agent does, as the Mac judges it. */
+function isGeneric(text: string, provider: string): boolean {
+  const lower = text.trim().toLowerCase();
+  return lower === '' || lower === 'terminal' || lower === 'shell' || lower === provider || lower.startsWith(`${provider}-`)
+    || /^agent( \d+)?$/.test(lower) || /^(this )?graftty agent/.test(lower)
+    || SHELLS.includes(lower.replace(/^-/, '')) || SHELLS.some((shell) => [' — ', ' – ', ' - '].some((dash) => lower.endsWith(dash + shell)));
+}
+
+/** What to call an agent: its own name, else one the host made, else what its terminal says it is doing. */
+export function agentName(agent: AgentSession, terminalTitle = ''): string {
+  if (!isGeneric(agent.name, agent.provider)) return agent.name;
+  if (agent.suggestedName) return agent.suggestedName;
+  // Providers put a status mark before the title.
+  const title = terminalTitle.replace(/^[^\p{L}\p{N}]+/u, '').trim();
+  if (!isGeneric(title, agent.provider)) return title;
+  return agent.isPrimary ? 'Lead' : agent.name || PROVIDERS[agent.provider] || agent.provider;
+}
 
 /** The worktree's panes as the Mac arranges them: agents on the stage, shells in the drawer. */
 export function workspaceOf(wt: WorktreePanes) {

@@ -16,9 +16,9 @@ struct ClaudeSessionStatusTests {
         try Data(json.utf8).write(to: directory.appendingPathComponent("\(pid).json"))
     }
 
-    @Test("@spec AGENT-6.223: While Chat follows a Claude tab, the application shall show the session file's idle, busy, and waiting status as an idle, active, and waiting-on-request turn.")
+    @Test("@spec AGENT-6.223: While Chat follows a Claude tab, the application shall show the session file's idle, busy, and waiting status as an idle, active, and waiting-on-request turn, and the shell status of a finished turn with background commands still running as idle.")
     func statusMapsToTurnState() throws {
-        for (raw, state) in [("idle", AgentChatTurnState.idle), ("busy", .active), ("waiting", .waitingOnRequest)] {
+        for (raw, state) in [("idle", AgentChatTurnState.idle), ("busy", .active), ("waiting", .waitingOnRequest), ("shell", .idle)] {
             try write(pid: 41, #"{"pid":41,"sessionId":"s-1","status":"\#(raw)","messagingSocketPath":"/tmp/x","extra":{"a":[1]}}"#)
             let status = try #require(ClaudeSessionStatus.read(pid: 41, in: directory))
             #expect(status.turnState == state)
