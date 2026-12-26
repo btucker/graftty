@@ -5878,6 +5878,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-36.38** When a Mac viewer opens a direct paged remote terminal session over SSH, the client shall enable RTT-aware adaptive output pacing so control frames do not stall behind a full fixed output window, while relayed pass-through streams retain fixed credit.
 
+**REMOTE-36.39** When GrafttyMobile receives terminal output over SSH, the client shall enable RTT-aware adaptive output pacing with completion-driven credit, acknowledging each output chunk only after Ghostty finishes parsing it (or immediately without distorting parse timing when no surface is attached or a checkpoint supersedes queued output), while keeping control and history-page frames decoupled from parser backpressure.
+
 ### REMOTE-37.x
 
 **REMOTE-37.1** When panes-state-v3 projects a worktree for the wire, it shall omit cold detail fields and strip host-internal historyReceipts, consumedLaunchInputIDs, and launchExpectations from both hot frames and on-demand WorktreeDetail payloads, while applying the fetched detail shall restore full context and timeline state.

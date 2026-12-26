@@ -162,6 +162,17 @@ struct SSHTerminalBackpressureTests {
             oneWayMilliseconds: oneWayMilliseconds, adaptive: adaptive, warmSlowConsumer: true)
     }
 
+    @Test(.enabled(if: probesEnabled), .serialized, .timeLimit(.minutes(3)), arguments: [0, 25, 100])
+    func probeDeferredAdaptiveOutputCredit(oneWayMilliseconds: Int) async throws {
+        try await measureDelayedLink(
+            windowBytes: TerminalOutputCredit.clientWindowBytes,
+            oneWayMilliseconds: oneWayMilliseconds,
+            adaptive: true,
+            deferOutputConsumption: true,
+            warmSlowConsumer: true
+        )
+    }
+
     @Test("@spec REMOTE-9.25: When an adaptive terminal consumer speeds up with no buffered output, the client shall send newly available credit without waiting for another inbound frame.")
     func adaptiveCreditRecoversWhileReceiveWaits() async throws {
         let fixture = try await SSHBackpressureFixture.make(adaptiveOutputWindow: true)
@@ -193,10 +204,12 @@ struct SSHTerminalBackpressureTests {
     }
 
     private func measureDelayedLink(windowBytes: Int?, oneWayMilliseconds: Int,
-                                    adaptive: Bool = false, warmSlowConsumer: Bool = false) async throws {
+                                    adaptive: Bool = false, deferOutputConsumption: Bool = false,
+                                    warmSlowConsumer: Bool = false) async throws {
         let fixture = try await SSHBackpressureFixture.make(
             sibling: true, negotiatesOutputWindow: windowBytes != nil, oneWayDelay: .milliseconds(oneWayMilliseconds),
-            windowBytes: windowBytes ?? TerminalOutputCredit.clientWindowBytes, adaptiveOutputWindow: adaptive
+            windowBytes: windowBytes ?? TerminalOutputCredit.clientWindowBytes,
+            adaptiveOutputWindow: adaptive, deferOutputConsumption: deferOutputConsumption
         )
         do {
             await fixture.client.sendHello(clientID: DisplayClientID("primary"), kind: .ios, role: .interactive, visible: true, cols: 80, rows: 24)
@@ -214,13 +227,24 @@ struct SSHTerminalBackpressureTests {
             let slow = fixture.stream.produce(total: 32 * 1024 * 1024, startingAt: keepingUp)
             defer { slow.cancel() }
             try await fixture.waitForSourceToStop()
+            func parseChunk(_ bytes: Data) async throws {
+                let start = DispatchTime.now().uptimeNanoseconds
+                try await Task.sleep(for: .seconds(Double(bytes.count) / Double(consumerRate)))
+                if deferOutputConsumption {
+                    let now = DispatchTime.now().uptimeNanoseconds
+                    fixture.client.acknowledgeOutputConsumed(
+                        bytes: bytes.count,
+                        processingNanoseconds: now > start ? now - start : 1
+                    )
+                }
+            }
             var settledMegabytesPerSecond: Double?
             if warmSlowConsumer {
                 var warmBytes = 0
                 while warmBytes < 2 * TerminalOutputCredit.clientWindowBytes {
                     if case .binary(let bytes) = try await fixture.client.receive() {
                         warmBytes += bytes.count
-                        try await Task.sleep(for: .seconds(Double(bytes.count) / Double(consumerRate)))
+                        try await parseChunk(bytes)
                     }
                 }
                 let settledStart = ContinuousClock.now
@@ -228,7 +252,7 @@ struct SSHTerminalBackpressureTests {
                 while settledBytes < 2 * TerminalOutputCredit.clientWindowBytes {
                     if case .binary(let bytes) = try await fixture.client.receive() {
                         settledBytes += bytes.count
-                        try await Task.sleep(for: .seconds(Double(bytes.count) / Double(consumerRate)))
+                        try await parseChunk(bytes)
                     }
                 }
                 let duration = settledStart.duration(to: .now).components
@@ -243,7 +267,7 @@ struct SSHTerminalBackpressureTests {
                 switch try await fixture.client.receive() {
                 case .binary(let bytes):
                     ahead += bytes.count
-                    try await Task.sleep(for: .seconds(Double(bytes.count) / Double(consumerRate)))
+                    try await parseChunk(bytes)
                 case .paged, .rawPaged: throw PagedTerminalEnvelope.Error.invalid
                 case .text(let text):
                     if case .ownership(let snapshot)? = try? WebControlEnvelope.parse(Data(text.utf8)),
@@ -251,7 +275,7 @@ struct SSHTerminalBackpressureTests {
                 }
             }
             let lag = takeoverStart.duration(to: .now).components
-            print("[terminal-flow] {\"scenario\":\"delayedLink\",\"adaptive\":\(adaptive),\"warmSlowConsumer\":\(warmSlowConsumer),\"targetWindowBytes\":\(fixture.client.outputWindowForTesting ?? 0),\"windowBytes\":\(windowBytes ?? 0),\"oneWayMilliseconds\":\(oneWayMilliseconds),\"keepingUpMegabytesPerSecond\":\(Double(keepingUp) / 1_048_576 / seconds),\"settledMegabytesPerSecond\":\(settledMegabytesPerSecond.map { String($0) } ?? "null"),\"consumerBytesPerSecond\":\(consumerRate),\"bytesAheadOfTakeover\":\(ahead),\"takeoverSeconds\":\(Double(lag.seconds) + Double(lag.attoseconds) / 1e18)}")
+            print("[terminal-flow] {\"scenario\":\"delayedLink\",\"adaptive\":\(adaptive),\"deferred\":\(deferOutputConsumption),\"warmSlowConsumer\":\(warmSlowConsumer),\"targetWindowBytes\":\(fixture.client.outputWindowForTesting ?? 0),\"windowBytes\":\(windowBytes ?? 0),\"oneWayMilliseconds\":\(oneWayMilliseconds),\"keepingUpMegabytesPerSecond\":\(Double(keepingUp) / 1_048_576 / seconds),\"settledMegabytesPerSecond\":\(settledMegabytesPerSecond.map { String($0) } ?? "null"),\"consumerBytesPerSecond\":\(consumerRate),\"bytesAheadOfTakeover\":\(ahead),\"takeoverSeconds\":\(Double(lag.seconds) + Double(lag.attoseconds) / 1e18)}")
         } catch {
             await fixture.close()
             throw error
@@ -473,19 +497,21 @@ private final class SSHBackpressureFixture: @unchecked Sendable {
     private let negotiatesOutputWindow: Bool
     private let windowBytes: Int
     private let adaptiveOutputWindow: Bool
+    private let deferOutputConsumption: Bool
     private let oneWayDelay: Duration
 
-    private init(stalling phase: SSHTerminalBackpressureTests.AttachmentPhase?, negotiatesOutputWindow: Bool, oneWayDelay: Duration, windowBytes: Int, adaptiveOutputWindow: Bool) {
+    private init(stalling phase: SSHTerminalBackpressureTests.AttachmentPhase?, negotiatesOutputWindow: Bool, oneWayDelay: Duration, windowBytes: Int, adaptiveOutputWindow: Bool, deferOutputConsumption: Bool) {
         self.negotiatesOutputWindow = negotiatesOutputWindow
         self.windowBytes = windowBytes
         self.adaptiveOutputWindow = adaptiveOutputWindow
+        self.deferOutputConsumption = deferOutputConsumption
         self.oneWayDelay = oneWayDelay
         attachGate = phase == .shellFactory ? SSHBackpressureAttachGate() : nil
         childConfirmationGate = phase == .childConfirmation ? SSHBackpressureChildGate() : nil
     }
 
-    static func make(stalling phase: SSHTerminalBackpressureTests.AttachmentPhase? = nil, sibling: Bool = false, negotiatesOutputWindow: Bool = true, oneWayDelay: Duration = .zero, windowBytes: Int = TerminalOutputCredit.clientWindowBytes, adaptiveOutputWindow: Bool = false) async throws -> SSHBackpressureFixture {
-        let fixture = SSHBackpressureFixture(stalling: phase, negotiatesOutputWindow: negotiatesOutputWindow, oneWayDelay: oneWayDelay, windowBytes: windowBytes, adaptiveOutputWindow: adaptiveOutputWindow)
+    static func make(stalling phase: SSHTerminalBackpressureTests.AttachmentPhase? = nil, sibling: Bool = false, negotiatesOutputWindow: Bool = true, oneWayDelay: Duration = .zero, windowBytes: Int = TerminalOutputCredit.clientWindowBytes, adaptiveOutputWindow: Bool = false, deferOutputConsumption: Bool = false) async throws -> SSHBackpressureFixture {
+        let fixture = SSHBackpressureFixture(stalling: phase, negotiatesOutputWindow: negotiatesOutputWindow, oneWayDelay: oneWayDelay, windowBytes: windowBytes, adaptiveOutputWindow: adaptiveOutputWindow, deferOutputConsumption: deferOutputConsumption)
         do {
             try await fixture.start()
             if sibling { try await fixture.openSibling() }
@@ -595,7 +621,8 @@ private final class SSHBackpressureFixture: @unchecked Sendable {
         self.clientHandler = clientHandler
         let client = TerminalSessionClient(parentChannel: clientParent,
             parentHandler: clientHandler.handler, sessionName: "backpressure",
-            outputWindowBytes: negotiatesOutputWindow ? windowBytes : nil, adaptiveOutputWindow: adaptiveOutputWindow)
+            outputWindowBytes: negotiatesOutputWindow ? windowBytes : nil,
+            adaptiveOutputWindow: adaptiveOutputWindow, deferOutputConsumption: deferOutputConsumption)
         self.client = client
         connecting = Task {
             do { try await client.connect(); probe.connection.complete(.success(())) }
@@ -702,6 +729,9 @@ private final class SSHBackpressureFixture: @unchecked Sendable {
             guard case .binary(let bytes) = try await client.receive() else { continue }
             try verify(bytes, at: position)
             position += bytes.count
+            if deferOutputConsumption {
+                client.acknowledgeOutputConsumed(bytes: bytes.count, processingNanoseconds: 1_000)
+            }
         }
         return position == start + expected
     }

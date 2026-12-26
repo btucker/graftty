@@ -497,7 +497,8 @@ public actor DirectSSHHostConnection {
         visibility: TerminalVisibility? = nil,
         resume: TerminalResumeCursor? = nil,
         passThroughBinaryPaging: Bool = false,
-        adaptiveOutputWindow: Bool = false
+        adaptiveOutputWindow: Bool = false,
+        deferOutputConsumption: Bool = false
     ) async throws -> TerminalSessionClient {
         let (channel, handler) = try connectedTransport()
         func makeClient(passThrough: Bool = false) -> TerminalSessionClient {
@@ -506,6 +507,7 @@ public actor DirectSSHHostConnection {
                 parentHandler: handler.handler,
                 sessionName: sessionName,
                 adaptiveOutputWindow: adaptiveOutputWindow,
+                deferOutputConsumption: deferOutputConsumption,
                 passThroughBinaryPaging: passThrough
             )
         }
