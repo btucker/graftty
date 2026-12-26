@@ -603,7 +603,17 @@ struct SingleSessionView: View {
             } else if showsChat, let agent = chatAgent, let path = step.worktreePath {
                 // The terminal session stays attached underneath; only this view changes.
                 MobileAgentChatView(host: step.host, worktreePath: path, agent: agent, model: embeddedChatModel ?? chatModel,
-                    theme: terminalTheme, isPaneFocused: isPaneFocused, attentionContext: paneWorktreeContext,
+                    theme: terminalTheme, isPaneFocused: isPaneFocused,
+                    railTopInset: Self.chatRailTopInset(
+                        isEmbeddedPane: isEmbeddedPane,
+                        hasCompactWorkspace: compactWorkspace != nil,
+                        topSafeAreaInset: topSafeAreaInset,
+                        hasFloatingControls: step.worktreePath != nil && coordinator != nil,
+                        floatingControlsHeight: floatingControlsHeight,
+                        inputRequestHeight: inputRequestHeight,
+                        topOverlayInset: topOverlayInset
+                    ),
+                    attentionContext: paneWorktreeContext,
                     showTerminal: { if isEmbeddedPane { onEmbeddedShowTerminal() } else { setCompactShowsChat(false) } })
                     .padding(.top, compactContentTopInset)
                     // The terminal reports its own touches. Chat selects its pane here.
@@ -731,11 +741,11 @@ struct SingleSessionView: View {
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if let model = scrollbackMapModel, let timeline = agentScrollbackTimeline {
+                if Self.showsTerminalScrollbackRail(showsChat: showsChat),
+                   let model = scrollbackMapModel, let timeline = agentScrollbackTimeline {
                     // CONTEXT-37: below the floating controls, which hold Worktree context.
-                    let controlsHeight = step.worktreePath != nil && coordinator != nil ? floatingControlsHeight : 0
                     ScrollbackMapOverlayHost(model: model, timeline: timeline, terminalTheme: terminalTheme,
-                                             isVisible: scenePhase == .active && connection == .live && !showsChat,
+                                             isVisible: scenePhase == .active && connection == .live,
                                              recovery: .pairedCodex(sessionAgent),
                                              loadEarlier: loadEarlierCodexPage,
                                              showSavedMessages: sessionAgent?.provider == "codex" && coordinator != nil
@@ -749,8 +759,12 @@ struct SingleSessionView: View {
                                     .id(agent.assignmentID ?? agent.id)
                             }
                         }
-                        .padding(.top, max(ScrollbackMapLayout.topInset(belowControlsAt: 12, controlsHeight: controlsHeight),
-                                          inputRequestHeight > 0 ? topOverlayInset : 0))
+                        .padding(.top, Self.floatingRailTopInset(
+                            hasFloatingControls: step.worktreePath != nil && coordinator != nil,
+                            floatingControlsHeight: floatingControlsHeight,
+                            inputRequestHeight: inputRequestHeight,
+                            topOverlayInset: topOverlayInset
+                        ))
                         // CONTEXT-49: the map ends where the terminal does, above the keyboard and its control bar.
                         .padding(.bottom, terminalContentBottom > 0 ? max(0, containedContentBottom - terminalContentBottom) : 0)
                 }
