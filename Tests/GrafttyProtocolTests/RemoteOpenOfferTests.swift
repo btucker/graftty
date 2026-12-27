@@ -29,15 +29,17 @@ struct RemoteOpenOfferTests {
     func paneIdentityRoundTripsWithoutChangingLegacyOffers() throws {
         let url = URL(string: "https://example.com/authorize?state=unchanged")!
         let offer = RemoteOpenOffer(id: UUID(), filename: url.absoluteString, byteCount: 0,
-                                    url: url, paneSessionName: "graftty-pane", browserOwnerDeviceID: RemoteDeviceID(value: "phone"))
+                                    url: url, paneSessionName: "graftty-pane", browserOwnerDeviceID: RemoteDeviceID(value: "phone"), controlEpoch: 7)
         let bytes = try JSONEncoder().encode(offer)
         #expect(try JSONDecoder().decode(RemoteOpenOffer.self, from: bytes) == offer)
         var old = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
         old.removeValue(forKey: "paneSessionName")
         old.removeValue(forKey: "browserOwnerDeviceID")
+        old.removeValue(forKey: "controlEpoch")
         let legacy = try JSONDecoder().decode(RemoteOpenOffer.self, from: JSONSerialization.data(withJSONObject: old))
         #expect(legacy.paneSessionName == nil)
         #expect(legacy.browserOwnerDeviceID == nil)
+        #expect(legacy.controlEpoch == nil)
         #expect(legacy.url == url)
         #expect(legacy.id == offer.id)
         let file = RemoteOpenOffer(id: UUID(), filename: "report.pdf", byteCount: 4, paneSessionName: "graftty-pane",

@@ -128,11 +128,12 @@ struct OpenCLITests {
                                    visible: true, grid: grid, opensLinks: opensLinks)
             _ = store.claimOwner(sessionName: session, clientID: client, kind: kind, grid: grid)
         }
+        var epoch: UInt64 { store.snapshot(sessionName: session).epoch }
         #expect(destination() == .host)
 
         let phone = DisplayClientID("phone")
         lead(phone, .ios)
-        #expect(destination() == .device(phone, fileRecipient: nil))
+        #expect(destination() == .device(phone, fileRecipient: nil, controlEpoch: epoch))
         #expect(destination(belongs: false) == .host)
         #expect(destination(nil, belongs: false) == .host)
         _ = store.releaseOwner(sessionName: session, clientID: phone)
@@ -142,7 +143,7 @@ struct OpenCLITests {
         func macClient() -> DisplayClientID { DisplayClientID("ssh-\(device.value)-\(UUID().uuidString)") }
         let current = macClient()
         lead(current, .mac, opensLinks: true)
-        #expect(destination() == .device(current, fileRecipient: device))
+        #expect(destination() == .device(current, fileRecipient: device, controlEpoch: epoch))
         #expect(destination(belongs: false) == .host)
         #expect(destination(nil, belongs: false) == .host)
 

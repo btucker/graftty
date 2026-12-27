@@ -5,7 +5,8 @@ public enum OpenResourceRouting {
         /// Offered to the device that controls the pane, which fetches and opens it.
         /// `fileRecipient` is the only device that may see an offered file. It is nil
         /// for a phone, whose files stay available to the worktree's other devices.
-        case device(DisplayClientID, fileRecipient: RemoteDeviceID?)
+        /// `controlEpoch` identifies the owner's current turn at the pane.
+        case device(DisplayClientID, fileRecipient: RemoteDeviceID?, controlEpoch: UInt64)
         /// Opened by this host.
         case host
     }
@@ -27,11 +28,11 @@ public enum OpenResourceRouting {
         guard let owner = snapshot.ownerClientID else { return .host }
         switch snapshot.ownerKind {
         case .ios:
-            return .device(owner, fileRecipient: nil)
+            return .device(owner, fileRecipient: nil, controlEpoch: snapshot.epoch)
         case .mac:
             // A Mac on this host, an older one, or one behind a relay never fetches offers.
             guard snapshot.ownerOpensLinks, let device = BrowserTunnelApprovalStore.deviceID(for: owner) else { return .host }
-            return .device(owner, fileRecipient: device)
+            return .device(owner, fileRecipient: device, controlEpoch: snapshot.epoch)
         case .web, .preview, nil:
             return .host
         }

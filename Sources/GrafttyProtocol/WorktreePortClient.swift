@@ -1,19 +1,24 @@
 import Foundation
-import GrafttyProtocol
 
-enum WorktreePortClient {
-    struct AuthenticationPreview: Identifiable {
-        let id = UUID()
-        let url: URL
-        let callbackHost: String
+/// Asks a host to approve this device's use of one of its ports.
+public enum WorktreePortClient {
+    public struct AuthenticationPreview: Identifiable {
+        public let id = UUID()
+        public let url: URL
+        public let callbackHost: String
+        public init(url: URL, callbackHost: String) {
+            self.url = url
+            self.callbackHost = callbackHost
+        }
     }
-    struct Failure: LocalizedError {
-        let message: String
-        var errorDescription: String? { message }
+    public struct Failure: LocalizedError {
+        public let message: String
+        public init(message: String) { self.message = message }
+        public var errorDescription: String? { message }
     }
 
-    static func authenticate(_ url: URL, in worktreeID: String,
-                             send: (WorktreeManagementRequest) async throws -> WorktreeManagementResponse) async throws -> AuthenticationPreview {
+    public static func authenticate(_ url: URL, in worktreeID: String,
+                                    send: (WorktreeManagementRequest) async throws -> WorktreeManagementResponse) async throws -> AuthenticationPreview {
         guard !worktreeID.hasPrefix("relay-worktree-") else {
             throw Failure(message: "Connect directly to this worktree's host to complete sign-in.")
         }
@@ -33,8 +38,8 @@ enum WorktreePortClient {
         }
     }
 
-    static func open(_ port: WorktreePort, in worktree: WorktreePanes,
-                     send: (WorktreeManagementRequest) async throws -> WorktreeManagementResponse) async throws -> URL {
+    public static func open(_ port: WorktreePort, in worktree: WorktreePanes,
+                            send: (WorktreeManagementRequest) async throws -> WorktreeManagementResponse) async throws -> URL {
         guard worktree.route == nil, (worktree.origin?.relayDepth ?? 0) == 0 else {
             throw Failure(message: "Connect directly to this worktree's host to open its ports.")
         }

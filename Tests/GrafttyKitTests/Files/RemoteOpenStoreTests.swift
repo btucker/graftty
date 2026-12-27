@@ -131,6 +131,7 @@ struct RemoteOpenStoreTests {
         defer { approvals.revoke(deviceID: phone) }
         let now = Date()
         let localURL = URL(string: "http://localhost:3000/docs")!
+        #expect(!RemoteOpenStore.Failure.invalidBrowserOwner.localizedDescription.contains("mobile"))
         await #expect(throws: RemoteOpenStore.Failure.self) {
             try await store.offer(file: localURL, worktree: "/project")
         }

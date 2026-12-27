@@ -410,6 +410,30 @@ struct DirectSSHLoopbackTests {
         func cleanup() { try? FileManager.default.removeItem(at: directory) }
     }
 
+    /// REMOTE-9.34 over a real connection, with the permission taken from the paired device.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func linkOpeningDeclarationNeedsManagementPermission(allowed: Bool) async throws {
+        let f = Fixture(); defer { f.cleanup() }
+        try f.store.add(f.peer(key: f.clientKey, managementAllowed: allowed))
+        let ownership = SessionDisplayOwnershipStore()
+        let server = DirectSSHHostServer(hostKey: f.hostKey, trustedPeerStore: f.store,
+            streamFactory: { _, _ in DirectEchoTerminalStream() }, panesStateSubscribe: { _ in .init {} },
+            paneControlMutator: { _ in .ok }, displayOwnershipStore: ownership)
+        let client = try f.client()
+        do {
+            try await client.connect(host: "127.0.0.1", port: await server.start(host: "127.0.0.1", port: 0))
+            let terminal = try await client.openTerminalSession(sessionName: "links", preferPaged: false, initialGrid: nil)
+            await terminal.sendHello(clientID: .init("viewer"), kind: .mac, role: .interactive, visible: true,
+                                     cols: 80, rows: 24, opensLinks: true)
+            for _ in 0..<400 where ownership.snapshot(sessionName: "links").isOwnerless { try await Task.sleep(for: .milliseconds(5)) }
+            let owner = ownership.snapshot(sessionName: "links")
+            #expect(!owner.isOwnerless)
+            #expect(owner.ownerOpensLinks == allowed)
+            terminal.close()
+        } catch { await client.close(); await server.close(); throw error }
+        await client.close(); await server.close()
+    }
+
     @Test("@spec REMOTE-31.16: When a peer submits a placement request, the host shall bind the request to the SSH-authenticated device and key fingerprint and recheck current pairing and worktree-management permission before each request.", .timeLimit(.minutes(1)), arguments: [true, false])
     func placementUsesAuthenticatedIdentity(allowed: Bool) async throws {
         let f = Fixture(); defer { f.cleanup() }

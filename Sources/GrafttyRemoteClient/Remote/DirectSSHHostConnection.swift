@@ -395,7 +395,7 @@ public actor DirectSSHHostConnection {
         case .openResource(_, let resource):
             switch resource {
             case .list, .read: return true
-            case .port, .authenticate: return false
+            case .port, .authenticate, .openOnHost: return false
             }
         default:
             return false

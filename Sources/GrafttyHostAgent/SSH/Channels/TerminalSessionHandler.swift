@@ -78,6 +78,8 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
     private let coalesceWindow: Duration
     private let previewRefreshInterval: Duration
     private let canPark: @Sendable () -> Bool
+    /// See `TerminalAttachCoordinator.canListOffers`.
+    private let canListOffers: @Sendable () -> Bool
     private let warmSessionStore: TerminalWarmSessionStore?
     private let onTerminalActivity: (@Sendable (TerminalSessionActivity) -> Void)?
     private var didReportAttached = false
@@ -212,6 +214,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         previewRefreshInterval: Duration = .milliseconds(600),
         warmSessionStore: TerminalWarmSessionStore? = .shared,
         canPark: @escaping @Sendable () -> Bool = { true },
+        canListOffers: @escaping @Sendable () -> Bool = { true },
         onTerminalActivity: (@Sendable (TerminalSessionActivity) -> Void)? = nil
     ) {
         self.streamFactory = streamFactory
@@ -227,6 +230,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         self.previewRefreshInterval = previewRefreshInterval
         self.warmSessionStore = warmSessionStore
         self.canPark = canPark
+        self.canListOffers = canListOffers
         self.onTerminalActivity = onTerminalActivity
     }
 
@@ -585,6 +589,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
             },
             supportsImagePaste: stream.usesHostClipboard,
             fileStaging: stream.sharesHostFileSystem ? HostFileStaging() : nil,
+            canListOffers: canListOffers,
             dispatchImageCommit: { action in loop.execute(action) }
         )
         self.coordinator = coordinator

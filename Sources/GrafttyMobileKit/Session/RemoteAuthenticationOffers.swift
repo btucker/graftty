@@ -18,13 +18,12 @@ enum RemoteOpenPresentation {
     }
 
     static func belongsToPane(_ offer: RemoteOpenOffer, sessionName: String, ownerDeviceID: RemoteDeviceID?) -> Bool {
-        guard let url = offer.url, ChromeTabAction.launchOffer(id: offer.id, url: url.absoluteString).isValid else { return false }
+        guard let url = offer.browserLink else { return false }
         // Only explicit ordinary browsing may use an older offer without scope.
         if offer.paneSessionName == nil && offer.browserOwnerDeviceID == nil {
             return WorktreeAuthenticationURL(url: url) == nil
         }
-        return ownerDeviceID != nil && offer.paneSessionName == sessionName
-            && offer.browserOwnerDeviceID == ownerDeviceID
+        return ownerDeviceID.map { offer.isAddressed(to: $0, from: sessionName) } ?? false
     }
 
     static func directBrowserOffer(in offers: [RemoteOpenOffer]) -> RemoteOpenOffer? {
@@ -59,9 +58,7 @@ struct RemoteAuthenticationOffers {
         seen = seen.filter { $0.value.expires > now }
         guard canPresent, let ownerDeviceID else { return nil }
         guard let offer = offers.last(where: {
-            guard $0.paneSessionName == sessionName, seen[$0.id] == nil,
-                  $0.browserOwnerDeviceID == ownerDeviceID, let url = $0.url else { return false }
-            return ChromeTabAction.launchOffer(id: $0.id, url: url.absoluteString).isValid
+            seen[$0.id] == nil && $0.isAddressed(to: ownerDeviceID, from: sessionName) && $0.browserLink != nil
         }) else { return nil }
         seen[offer.id] = Entry(expires: now.addingTimeInterval(900), completed: false)
         return offer

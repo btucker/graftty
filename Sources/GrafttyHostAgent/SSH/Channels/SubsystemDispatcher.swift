@@ -199,6 +199,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
                         deviceID: deviceID,
                         defaultKind: displayKindProvider(),
                         canPark: terminalControlAllowed,
+                        canListOffers: worktreeManagementAllowed,
                         onTerminalActivity: onTerminalActivity
                     ),
                     position: .after(self)
@@ -275,6 +276,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
                     deviceID: deviceIDProvider() ?? RemoteDeviceID.generate(), defaultKind: displayKindProvider(),
                     compressedOutput: compressedOutput,
                     singleRTTAttach: singleRTTAttach, canPark: terminalControlAllowed,
+                    canListOffers: worktreeManagementAllowed,
                     onTerminalActivity: onTerminalActivity
                 ), position: .after(self))
                 if request.wantReply { context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil) }

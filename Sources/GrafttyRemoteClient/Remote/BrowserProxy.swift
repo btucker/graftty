@@ -48,6 +48,11 @@ public final class BrowserProxy: @unchecked Sendable {
         self.forwardDestination = forwardDestination
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(localHost), port: localPort)
+        #if os(macOS)
+        // A localhost page needs its port at both 127.0.0.1 and ::1. Without this, macOS refuses the second
+        // listener because of the first. A port that anything else is using is still refused.
+        parameters.allowLocalEndpointReuse = forwardDestination != nil
+        #endif
         listener = try NWListener(using: parameters)
     }
 

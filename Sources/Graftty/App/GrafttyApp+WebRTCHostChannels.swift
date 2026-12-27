@@ -359,6 +359,11 @@ extension GrafttyApp {
                             }
                             return .openResource(.url(url))
                         }
+                    case .openOnHost(let id):
+                        guard let deviceID = PairedHostRequest.identity?.deviceID else { throw RemoteOpenStore.Failure.expired }
+                        let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
+                        try await router.openOfferedLink(id: id, worktree: worktreeID, for: deviceID)
+                        return .ok
                     case let .read(id, offset):
                         guard let deviceID = PairedHostRequest.identity?.deviceID else { throw RemoteOpenStore.Failure.expired }
                         return .openResource(.chunk(try await RemoteOpenStore.shared.read(id: id, worktree: worktreeID, offset: offset, deviceID: deviceID)))

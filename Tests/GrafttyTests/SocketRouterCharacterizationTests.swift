@@ -1021,4 +1021,118 @@ struct SocketRouterCharacterizationTests {
         #expect(await router.route(.worktreeRemoveStatus(operationID: "missing"), box)
             == .error("unknown or expired worktree removal operation"))
     }
+
+    // MARK: - graftty open
+
+    /// Records what the host would open instead of opening it.
+    @MainActor
+    private final class OpenRecorder {
+        private(set) var urls: [URL] = []
+        private(set) var documents: [String] = []
+        var opener: LocalResourceOpener {
+            LocalResourceOpener { [self] target in
+                switch target {
+                case .web(let url): urls.append(url)
+                case .document(let document): documents.append(try document.snapshot().filename)
+                }
+            }
+        }
+    }
+
+    /// Makes one client lead a pane and returns the client ID and its ownership epoch.
+    private static func lead(_ session: String, in store: SessionDisplayOwnershipStore,
+                             as device: RemoteDeviceID?) throws -> UInt64 {
+        let client = DisplayClientID(device.map { "ssh-\($0.value)-\(UUID().uuidString)" } ?? "local")
+        let grid = try DisplayGrid(cols: 80, rows: 24)
+        _ = store.attachClient(sessionName: session, clientID: client, kind: .mac, role: .interactive, visible: true,
+                               grid: grid, opensLinks: device != nil)
+        return store.claimOwner(sessionName: session, clientID: client, kind: .mac, grid: grid).snapshot.epoch
+    }
+
+    @Test("@spec PORTS-5.74: When graftty open runs in a pane, the host shall either open the resource itself or store it for the device that controls the pane, never both, and shall mark a stored offer with that device's current turn at the pane.")
+    func openEitherOpensHereOrStoresTheOffer() async throws {
+        let fixture = try RequestRouter()
+        let (box, _, sessions) = Self.fixture()
+        let router = fixture.router(for: box)
+        let ownership = SessionDisplayOwnershipStore(), offers = RemoteOpenStore(), recorder = OpenRecorder()
+        fixture.terminalManager.displayOwnershipStore = ownership
+        router.openStore = offers
+        router.resourceOpener = recorder.opener
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data("report".utf8).write(to: file)
+        let url = try #require(URL(string: "https://example.com/report"))
+        func open(_ target: String) async -> ResponseMessage? {
+            await router.handlePaneRequest(.offerResource(path: "", target: target, paneSessionName: sessions[0]))
+        }
+
+        _ = try Self.lead(sessions[0], in: ownership, as: nil)
+        #expect(await open(url.absoluteString) == .ok)
+        #expect(await open(file.path) == .ok)
+        #expect(recorder.urls == [url])
+        #expect(recorder.documents == [file.lastPathComponent])
+        #expect(await offers.list(worktree: Self.worktreePath).isEmpty)
+
+        let laptop = RemoteDeviceID(value: "laptop-\(UUID().uuidString)")
+        let epoch = try Self.lead(sessions[0], in: ownership, as: laptop)
+        #expect(await open(url.absoluteString) == .ok)
+        #expect(await open(file.path) == .ok)
+        #expect(recorder.urls.count == 1)
+        #expect(recorder.documents.count == 1)
+        let stored = await offers.list(worktree: Self.worktreePath, deviceID: laptop)
+        #expect(stored.map(\.url) == [url, nil])
+        #expect(stored.allSatisfy { $0.browserOwnerDeviceID == laptop && $0.controlEpoch == epoch && $0.paneSessionName == sessions[0] })
+    }
+
+    @Test("@spec PORTS-5.75: If graftty open names an address that the device controlling the pane can't open, then the host shall refuse it without opening it and explain the address, asking for localhost in place of 0.0.0.0 or [::].", arguments: [
+        ("http://0.0.0.0:3000/docs", "http://localhost:3000/docs"), ("http://[::]:3000", "http://localhost:3000"), ("http://169.254.10.1/", nil)
+    ] as [(String, String?)])
+    func openExplainsABlockedAddress(target: String, replacement: String?) async throws {
+        let fixture = try RequestRouter()
+        let (box, _, sessions) = Self.fixture()
+        let router = fixture.router(for: box)
+        let ownership = SessionDisplayOwnershipStore(), offers = RemoteOpenStore(), recorder = OpenRecorder()
+        fixture.terminalManager.displayOwnershipStore = ownership
+        router.openStore = offers
+        router.resourceOpener = recorder.opener
+        _ = try Self.lead(sessions[0], in: ownership, as: RemoteDeviceID(value: "laptop"))
+        guard case .error(let message)? = await router.handlePaneRequest(
+            .offerResource(path: "", target: target, paneSessionName: sessions[0])) else {
+            Issue.record("The address was accepted")
+            return
+        }
+        #expect(!message.contains("file"))
+        if let replacement { #expect(message.contains(replacement)) } else { #expect(!message.contains("localhost")) }
+        #expect(recorder.urls.isEmpty)
+        #expect(await offers.list(worktree: Self.worktreePath).isEmpty)
+    }
+
+    @Test("@spec PORTS-5.76: When a paired Mac asks its host to open a link instead, the host shall open only an unexpired link that was offered to that Mac from a pane it still controls.")
+    func hostOpensALinkTheMacCouldNot() async throws {
+        let fixture = try RequestRouter()
+        let (box, _, sessions) = Self.fixture()
+        let router = fixture.router(for: box)
+        let ownership = SessionDisplayOwnershipStore(), offers = RemoteOpenStore(), recorder = OpenRecorder()
+        fixture.terminalManager.displayOwnershipStore = ownership
+        router.openStore = offers
+        router.resourceOpener = recorder.opener
+        let laptop = RemoteDeviceID(value: "laptop"), other = RemoteDeviceID(value: "other")
+        let url = try #require(URL(string: "https://example.com/report"))
+        _ = try Self.lead(sessions[0], in: ownership, as: laptop)
+        #expect(await router.handlePaneRequest(.offerResource(path: "", target: url.absoluteString, paneSessionName: sessions[0])) == .ok)
+        let id = try #require(await offers.list(worktree: Self.worktreePath).first).id
+
+        for (id, path, device) in [(UUID(), Self.worktreePath, laptop), (id, "/other", laptop), (id, Self.worktreePath, other)] {
+            await #expect(throws: RemoteOpenStore.Failure.self) { try await router.openOfferedLink(id: id, worktree: path, for: device) }
+        }
+        #expect(recorder.urls.isEmpty)
+        try await router.openOfferedLink(id: id, worktree: Self.worktreePath, for: laptop)
+        #expect(recorder.urls == [url])
+
+        _ = try Self.lead(sessions[0], in: ownership, as: other)
+        await #expect(throws: RemoteOpenStore.Failure.self) {
+            try await router.openOfferedLink(id: id, worktree: Self.worktreePath, for: laptop)
+        }
+        #expect(recorder.urls == [url])
+    }
 }
