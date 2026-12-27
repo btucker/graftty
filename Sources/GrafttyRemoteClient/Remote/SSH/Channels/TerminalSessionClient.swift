@@ -90,6 +90,8 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
     private var outputPacing: TerminalOutputPacing?
     private let useBinaryPaging: Bool
     private let passThroughBinaryPaging: Bool
+    private let deferOutputConsumption: Bool
+    private var deliveredOutputBytes: UInt64 = 0
     private var consumedOutputBytes: UInt64 = 0
     private var acknowledgedOutputBytes: UInt64 = 0
     /// NIOSSH delivers channel requests ahead of data it still holds, so an
@@ -100,6 +102,8 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
     var bufferedByteCountForTesting: Int { lock.withLock { receiveBuffer.byteCount } }
     var pendingReceiverCountForTesting: Int { lock.withLock { pendingReceivers.count } }
     var outputWindowForTesting: Int? { lock.withLock { outputPacing?.windowBytes } }
+    var isAdaptiveOutputWindowEnabledForTesting: Bool { lock.withLock { outputPacing?.adaptive == true } }
+    var isDeferredOutputConsumptionEnabledForTesting: Bool { deferOutputConsumption }
     private var didFailReceive: (any Error)?
     private var closed = false
     private var closedByCaller = false
@@ -110,12 +114,17 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
     public private(set) var didBundleHello = false
     public var supportsPagedHistory: Bool { usesPagedHistory }
 
-    /// Adaptive output credit is an opt-in experiment for a serial receiver.
-    /// Its timing ends at the next receive call, which may precede parsing if
-    /// the caller queues work. Both apps retain fixed credit by default.
+    /// Adaptive output credit adjusts the effective window using the measured
+    /// SSH round trip and consumer processing cadence (`REMOTE-9.23`,
+    /// `REMOTE-36.27`). Serial receivers (Mac) measure completion at the next
+    /// `receive()` call; decoupled receivers (Mobile) pass
+    /// `deferOutputConsumption: true` and report parser completion via
+    /// `acknowledgeOutputConsumed(bytes:processingNanoseconds:)` (`REMOTE-36.39`).
+    /// Relayed pass-through streams retain fixed credit by default.
     public init(parentChannel: Channel, parentHandler: NIOSSHHandler, sessionName: String,
                 outputWindowBytes: Int? = TerminalOutputCredit.clientWindowBytes,
                 useBinaryPaging: Bool = true, adaptiveOutputWindow: Bool = false,
+                deferOutputConsumption: Bool = false,
                 passThroughBinaryPaging: Bool = false) {
         self.parentChannel = parentChannel
         self.parentHandler = parentHandler
@@ -123,6 +132,7 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
         self.outputWindowBytes = outputWindowBytes.flatMap { TerminalOutputCredit.parseWindow(String($0)) }
         outputPacing = self.outputWindowBytes.map { TerminalOutputPacing(windowBytes: $0, adaptive: adaptiveOutputWindow) }
         self.useBinaryPaging = useBinaryPaging
+        self.deferOutputConsumption = deferOutputConsumption
         self.passThroughBinaryPaging = passThroughBinaryPaging
     }
 
@@ -422,7 +432,7 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { cont in
                 let flow = lock.withLock { () -> OutputFlow? in
-                    if !Task.isCancelled, outputPacing?.adaptive == true {
+                    if !Task.isCancelled, !deferOutputConsumption, outputPacing?.adaptive == true {
                         outputPacing?.consumerReady(atNanoseconds: DispatchTime.now().uptimeNanoseconds)
                     }
                     if Task.isCancelled { cont.resume(throwing: CancellationError()) }
@@ -449,6 +459,25 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
             }
             waiter?.resume(throwing: CancellationError())
         }
+    }
+
+    public func acknowledgeOutputConsumed(bytes: Int, processingNanoseconds: UInt64?) {
+        guard deferOutputConsumption, bytes > 0 else { return }
+        let flow = lock.withLock { () -> OutputFlow? in
+            guard !closed else { return nil }
+            let unacknowledged = deliveredOutputBytes &- consumedOutputBytes
+            let credited = min(UInt64(bytes), unacknowledged)
+            guard credited > 0 else { return nil }
+            consumedOutputBytes &+= credited
+            if let processingNanoseconds, processingNanoseconds > 0 {
+                outputPacing?.recordProcessing(
+                    bytes: Int(min(credited, UInt64(Int.max))),
+                    elapsedNanoseconds: processingNanoseconds
+                )
+            }
+            return takeOutputFlowLocked()
+        }
+        flow?.perform()
     }
 
     public func close() {
@@ -739,11 +768,19 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
     }
 
     private func popOutputLocked() -> WebSocketFrame? {
-        let frame = receiveBuffer.popFirst()
+        // When consumption is reported after parsing completes (Mobile), cap
+        // each popped binary slice to the pacing ACK quantum so credit ACKs
+        // stream continuously while remaining slices parse instead of stalling
+        // the host for a full RTT per coalesced lump.
+        let maxBinaryBytes: Int? = deferOutputConsumption ? outputPacing?.acknowledgementQuantum : nil
+        let frame = receiveBuffer.popFirst(maxBinaryBytes: maxBinaryBytes)
         if case .binary(let bytes)? = frame {
-            consumedOutputBytes &+= UInt64(bytes.count)
-            if outputPacing?.adaptive == true {
-                outputPacing?.didDeliver(bytes: bytes.count, atNanoseconds: DispatchTime.now().uptimeNanoseconds)
+            deliveredOutputBytes &+= UInt64(bytes.count)
+            if !deferOutputConsumption {
+                consumedOutputBytes &+= UInt64(bytes.count)
+                if outputPacing?.adaptive == true {
+                    outputPacing?.didDeliver(bytes: bytes.count, atNanoseconds: DispatchTime.now().uptimeNanoseconds)
+                }
             }
         }
         return frame

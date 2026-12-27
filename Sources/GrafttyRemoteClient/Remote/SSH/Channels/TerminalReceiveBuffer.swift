@@ -7,6 +7,9 @@ import NIOCore
 struct TerminalReceiveBuffer {
     private static let batchByteLimit = 256 * 1024
     private var frames = CircularBuffer<WebSocketFrame>()
+    /// Read cursor into the head `.binary` frame when partially popped by
+    /// `popFirst(maxBinaryBytes:)`, avoiding O(N^2) suffix copies.
+    private var headBinaryOffset = 0
     private(set) var byteCount = 0
     private let byteLimit: Int
     private let frameLimit: Int
@@ -39,12 +42,14 @@ struct TerminalReceiveBuffer {
     }
 
     private func canExtendBinaryTail(by count: Int) -> Bool {
+        guard frames.count > 1 || headBinaryOffset == 0 else { return false }
         guard case .binary(let tail)? = frames.last, !tail.isEmpty else { return false }
         return tail.count <= Self.batchByteLimit - count
     }
 
     mutating func removeAll() {
         frames = CircularBuffer()
+        headBinaryOffset = 0
         byteCount = 0
     }
 
@@ -65,27 +70,40 @@ struct TerminalReceiveBuffer {
         }
     }
 
-    mutating func popFirst() -> WebSocketFrame? {
+    mutating func popFirst(maxBinaryBytes: Int? = nil) -> WebSocketFrame? {
         guard let first = frames.first else { return nil }
         guard case .binary(let bytes) = first else {
+            headBinaryOffset = 0
             byteCount -= Self.size(of: first)
             return frames.removeFirst()
         }
-        if frames.count == 1, bytes.count <= Self.batchByteLimit {
-            byteCount -= bytes.count
-            return frames.removeFirst()
+        let limit = max(1, min(Self.batchByteLimit, maxBinaryBytes ?? Self.batchByteLimit))
+        if headBinaryOffset == 0, bytes.count <= limit {
+            let nextIsBinary: Bool
+            if frames.count > 1 {
+                let second = frames[frames.index(after: frames.startIndex)]
+                if case .binary = second { nextIsBinary = true } else { nextIsBinary = false }
+            } else {
+                nextIsBinary = false
+            }
+            if !nextIsBinary || bytes.count == limit {
+                byteCount -= bytes.count
+                return frames.removeFirst()
+            }
         }
 
         var batch = Data()
-        while batch.count < Self.batchByteLimit,
+        while batch.count < limit,
               case .binary(let next)? = frames.first {
-            let count = min(next.count, Self.batchByteLimit - batch.count)
-            batch.append(next.prefix(count))
-            if count == next.count {
+            let available = next.count - headBinaryOffset
+            let count = min(available, limit - batch.count)
+            let start = next.index(next.startIndex, offsetBy: headBinaryOffset)
+            let end = next.index(start, offsetBy: count)
+            batch.append(next[start..<end])
+            headBinaryOffset += count
+            if headBinaryOffset >= next.count {
                 frames.removeFirst()
-            } else {
-                // Copy the suffix so a small remainder cannot retain an entire large frame.
-                frames[frames.startIndex] = .binary(Data(next.dropFirst(count)))
+                headBinaryOffset = 0
             }
         }
         byteCount -= batch.count

@@ -67,6 +67,10 @@ final class AppServices {
     /// web (/ws) and SSH-over-WebRTC attach paths; consulted by Mac pane
     /// backends to scope the IOS-12.1 silent gate to multi-device sessions.
     let remoteAttachmentRegistry: RemoteAttachmentRegistry
+    /// PERF-1.99 / PERF-1.103: shared process activity suppressing App Nap
+    /// while remote terminals are attached and lifting hidden-host CPU
+    /// throttling across interactive bursts (local and relayed).
+    let remoteTerminalActivity = RemoteTerminalActivity()
     /// Tracks active remote/paired observers (SSH feeds, authenticated peers,
     /// attached remote terminals, and Web Access `/worktrees/panes` pollers)
     /// so inactive background pollers (ports and divergence stats) can pause or

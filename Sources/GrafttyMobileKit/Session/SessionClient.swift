@@ -449,16 +449,18 @@ public final class SessionClient {
                 await self?.waitForParserBacklog()
             },
             applyOutput: { [weak self] data, countsTowardStreamSeq in
-                guard let self else { return }
-                self.session.receive(data)
-                if countsTowardStreamSeq {
-                    self.streamCursor.advance(bytes: data.count)
+                guard let self else { return nil }
+                return await self.measureOutputFlush {
+                    self.session.receive(data)
+                    if countsTowardStreamSeq {
+                        self.streamCursor.advance(bytes: data.count)
+                    }
                 }
             },
             afterApply: { [weak self] in
                 guard self?.paging?.status == .requiresRecovery else { return }
-                let renderer = self?.terminalRenderer
-                try? await renderer?.flushOutput()
+                // `applyOutput` already flushed `session`; only flush an injected test renderer.
+                try? await self?.rendererOverride?.flushOutput()
                 let paging = self?.paging
                 await paging?.viewportDidChange(requestHistory: false)
             }
@@ -730,7 +732,7 @@ public final class SessionClient {
                                     initialReplay.append(data)
                                     continue
                                 }
-                                guard try await self.receiveNonPagedOutput(data, generation: generation) else { return }
+                                guard try await self.receiveNonPagedOutput(data, generation: generation, transport: ws) else { return }
                                 self.streamCursor.advance(bytes: data.count)
                             } else {
                                 #if DEBUG && GRAFTTY_PAGED_HISTORY
@@ -743,18 +745,27 @@ public final class SessionClient {
                                     guard self.isCurrentTransport(generation) else { return }
                                     await self.waitForParserBacklog()
                                     guard self.isCurrentTransport(generation) else { return }
-                                    self.session.receive(data)
-                                    self.streamCursor.advance(bytes: data.count)
+                                    let elapsed = await self.measureOutputFlush {
+                                        self.session.receive(data)
+                                        self.streamCursor.advance(bytes: data.count)
+                                    }
+                                    ws.acknowledgeOutputConsumed(bytes: data.count, processingNanoseconds: elapsed)
                                     // Screen switches can preserve scrollbar values.
-                                    // Query the active boundary after native parsing.
-                                    try await self.terminalRenderer?.flushOutput()
+                                    // `measureOutputFlush` already flushed `session`; flush any test override too.
+                                    try await self.rendererOverride?.flushOutput()
+                                    try Task.checkCancellation()
                                     guard self.isCurrentTransport(generation) else { return }
                                     await self.paging?.viewportDidChange(requestHistory: false)
                                 } else {
                                     // Decouple paged PTY parsing backpressure from the receive loop so
                                     // .page, .unavailable, and control frames never stall behind
                                     // up to 1s waitForParserBacklog() pauses.
-                                    await self.binaryOutputPump.enqueue(data)
+                                    await self.binaryOutputPump.enqueue(data) { [weak ws] processingNanoseconds in
+                                        ws?.acknowledgeOutputConsumed(
+                                            bytes: data.count,
+                                            processingNanoseconds: processingNanoseconds
+                                        )
+                                    }
                                 }
                             }
                         case .paged(let event):
@@ -771,7 +782,7 @@ public final class SessionClient {
                                 guard let self,
                                       try await self.receiveTextFrame(text, generation: generation) else { return }
                                 if !initialReplay.isEmpty, self.authoritativeGrid != nil {
-                                    guard try await self.receiveNonPagedOutput(initialReplay, generation: generation) else { return }
+                                    guard try await self.receiveNonPagedOutput(initialReplay, generation: generation, transport: ws) else { return }
                                     self.streamCursor.advance(bytes: initialReplay.count)
                                     initialReplay.removeAll()
                                 }
@@ -861,7 +872,7 @@ public final class SessionClient {
         }
     }
 
-    private func receiveNonPagedOutput(_ data: Data, generation: UInt64) async throws -> Bool {
+    private func receiveNonPagedOutput(_ data: Data, generation: UInt64, transport ws: WebSocketClient) async throws -> Bool {
         // Wait before the grid steps below, so the parser takes this output at
         // the grid they confirmed rather than one a later resize replaced.
         await waitForParserBacklog()
@@ -882,8 +893,20 @@ public final class SessionClient {
             guard isCurrentTransport(generation) else { return false }
             installingCheckpointGrid = nil
         }
-        session.receive(terminalReplay.prepare(data))
-        return true
+        let elapsed = await measureOutputFlush {
+            session.receive(terminalReplay.prepare(data))
+        }
+        ws.acknowledgeOutputConsumed(bytes: data.count, processingNanoseconds: elapsed)
+        return isCurrentTransport(generation)
+    }
+
+    private func measureOutputFlush(after receiving: () -> Void) async -> UInt64? {
+        let start = DispatchTime.now().uptimeNanoseconds
+        receiving()
+        let parsed = await session.flushOutput()
+        guard parsed else { return nil }
+        let now = DispatchTime.now().uptimeNanoseconds
+        return now > start ? now - start : 1
     }
 
     private func receiveTextFrame(_ text: String, generation: UInt64) async throws -> Bool {

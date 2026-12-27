@@ -57,6 +57,11 @@ public protocol WebSocketClient: AnyObject {
     func closeAfterPause()
     /// Resumes live PTY streaming from a previously observed stream cursor.
     func sendResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async
+    /// Reports that a decoupled consumer finished parsing `bytes` of previously
+    /// delivered binary output. `processingNanoseconds` is nil when bytes were
+    /// buffered or superseded without running the parser, so credit advances
+    /// without distorting the adaptive parse-rate estimate.
+    func acknowledgeOutputConsumed(bytes: Int, processingNanoseconds: UInt64?)
 }
 
 public extension WebSocketClient {
@@ -88,4 +93,5 @@ public extension WebSocketClient {
     func sendPause() async {}
     func closeAfterPause() { close() }
     func sendResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async {}
+    func acknowledgeOutputConsumed(bytes: Int, processingNanoseconds: UInt64?) {}
 }

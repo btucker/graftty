@@ -1,4 +1,3 @@
-#if os(iOS)
 import Foundation
 
 /// Decoupled PTY binary consumer for paged mobile terminals so control and
@@ -7,14 +6,17 @@ import Foundation
 /// parser backlog gate pauses live output feeding.
 @MainActor
 final class PagedBinaryOutputPump {
+    typealias OnComplete = @MainActor (_ processingNanoseconds: UInt64?) -> Void
+
     private struct Entry {
         let data: Data
         let syncGeneration: UInt64
+        let onComplete: OnComplete
     }
 
     private let maxQueuedBytes: Int
     private let waitForParserBacklog: @MainActor () async -> Void
-    private let applyOutput: @MainActor (_ data: Data, _ countsTowardStreamSeq: Bool) -> Void
+    private let applyOutput: @MainActor (_ data: Data, _ countsTowardStreamSeq: Bool) async -> UInt64?
     private let afterApply: @MainActor () async -> Void
 
     private var queue: [Entry] = []
@@ -29,7 +31,7 @@ final class PagedBinaryOutputPump {
     init(
         maxQueuedBytes: Int = 2 * 1024 * 1024,
         waitForParserBacklog: @escaping @MainActor () async -> Void,
-        applyOutput: @escaping @MainActor (_ data: Data, _ countsTowardStreamSeq: Bool) -> Void,
+        applyOutput: @escaping @MainActor (_ data: Data, _ countsTowardStreamSeq: Bool) async -> UInt64?,
         afterApply: @escaping @MainActor () async -> Void
     ) {
         self.maxQueuedBytes = maxQueuedBytes
@@ -55,8 +57,10 @@ final class PagedBinaryOutputPump {
     }
 
     /// Enqueues live paged PTY bytes, exerting backpressure once the bounded
-    /// queue reaches `maxQueuedBytes`.
-    func enqueue(_ data: Data) async {
+    /// queue reaches `maxQueuedBytes`. `onComplete` fires exactly once per
+    /// non-empty chunk with its measured parse duration (or `nil` when
+    /// superseded, discarded on reset, or buffered while no surface is attached).
+    func enqueue(_ data: Data, onComplete: @escaping OnComplete = { _ in }) async {
         guard !data.isEmpty else { return }
         let startGeneration = pumpGeneration
         while queuedBytes >= maxQueuedBytes, pumpGeneration == startGeneration, !Task.isCancelled {
@@ -64,8 +68,11 @@ final class PagedBinaryOutputPump {
                 capacityWaiter = continuation
             }
         }
-        guard pumpGeneration == startGeneration, !Task.isCancelled else { return }
-        queue.append(Entry(data: data, syncGeneration: syncGeneration))
+        guard pumpGeneration == startGeneration, !Task.isCancelled else {
+            onComplete(nil)
+            return
+        }
+        queue.append(Entry(data: data, syncGeneration: syncGeneration, onComplete: onComplete))
         queuedBytes += data.count
         guard pumpTask == nil else { return }
         pumpGeneration &+= 1
@@ -74,10 +81,15 @@ final class PagedBinaryOutputPump {
             defer { self?.finish(pumpGeneration: activeGeneration) }
             while let next = self?.dequeue(pumpGeneration: activeGeneration) {
                 await self?.waitForParserBacklog()
-                guard self?.pumpGeneration == activeGeneration, !Task.isCancelled else { return }
-                self?.apply(next)
-                await self?.afterApply()
-                guard self?.pumpGeneration == activeGeneration, !Task.isCancelled else { return }
+                guard let self, self.pumpGeneration == activeGeneration, !Task.isCancelled else {
+                    next.onComplete(nil)
+                    return
+                }
+                let elapsed = await self.apply(next, pumpGeneration: activeGeneration)
+                next.onComplete(elapsed)
+                guard self.pumpGeneration == activeGeneration, !Task.isCancelled else { return }
+                await self.afterApply()
+                guard self.pumpGeneration == activeGeneration, !Task.isCancelled else { return }
             }
         }
     }
@@ -96,10 +108,14 @@ final class PagedBinaryOutputPump {
         pumpTask?.cancel()
         pumpTask = nil
         inFlightSyncGeneration = nil
+        let discarded = queue
         queue.removeAll()
         queuedBytes = 0
         resumeCapacityWaiter()
         resumeDrainWaiters()
+        for entry in discarded {
+            entry.onComplete(nil)
+        }
     }
 
     private func dequeue(pumpGeneration: UInt64) -> Entry? {
@@ -115,9 +131,13 @@ final class PagedBinaryOutputPump {
         return next
     }
 
-    private func apply(_ entry: Entry) {
-        inFlightSyncGeneration = nil
-        applyOutput(entry.data, entry.syncGeneration == syncGeneration)
+    private func apply(_ entry: Entry, pumpGeneration: UInt64) async -> UInt64? {
+        defer {
+            if self.pumpGeneration == pumpGeneration {
+                inFlightSyncGeneration = nil
+            }
+        }
+        return await applyOutput(entry.data, entry.syncGeneration == syncGeneration)
     }
 
     private func finish(pumpGeneration: UInt64) {
@@ -140,4 +160,3 @@ final class PagedBinaryOutputPump {
         for waiter in waiters { waiter.resume() }
     }
 }
-#endif

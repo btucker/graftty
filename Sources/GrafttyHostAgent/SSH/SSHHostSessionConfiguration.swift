@@ -38,6 +38,7 @@ struct SSHHostSessionConfiguration: Sendable {
     var teamHandler: TeamChannelHandler.Handler?
     var teamOnConnect: TeamChannelHandler.OnConnect
     var teamOnDisconnect: TeamChannelHandler.OnDisconnect
+    var onTerminalActivity: (@Sendable (TerminalSessionActivity) -> Void)? = nil
 
     func makeHandler(
         channel: Channel,
@@ -264,7 +265,8 @@ struct SSHHostSessionConfiguration: Sendable {
                             await teamOnConnect(deviceID, session)
                         },
                         teamOnDisconnect: teamOnDisconnect,
-                        teamAllowed: { peerBox.teamAllowed }
+                        teamAllowed: { peerBox.teamAllowed },
+                        onTerminalActivity: onTerminalActivity
                     ))
                 }
             }

@@ -1032,7 +1032,10 @@ extension GrafttyApp {
                 chromeTabRegisterFrameSink: chromeTabRegisterFrameSink,
                 agentChatOpener: agentChatOpener,
                 displayOwnershipStore: displayOwnershipStore,
-                sshConnectionRegistry: sshConnectionRegistry
+                sshConnectionRegistry: sshConnectionRegistry,
+                onTerminalActivity: { [remoteActivity = services.remoteTerminalActivity] event in
+                    remoteActivity.record(event)
+                }
             )
             await server.setTeamMessaging(
                 handler: teamHandler,

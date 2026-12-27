@@ -3,6 +3,16 @@ import Foundation
 import os
 #endif
 
+/// Lightweight lifecycle and interactive-burst notifications emitted by
+/// remote terminal handlers (SSH and browser-relayed WebSocket) so hosts
+/// (such as macOS App Nap suppression) stay responsive across local and
+/// relayed terminals.
+public enum RemoteTerminalSessionActivity: Sendable, Equatable {
+    case attached
+    case detached
+    case interactive
+}
+
 /// @spec TERM-11.5
 /// The application shall track the number of remote clients attached to each
 /// zmx session; a session is remote-attached while its count is positive, and
