@@ -646,7 +646,29 @@ struct TerminalPaneViewTests {
         }
     }
 
-    @Test("@spec IOS-11.13: When the user presses and holds a displayed HTTP or HTTPS URL on mobile, the application shall offer Open Link, which opens the complete URL on the device, then an action naming the host, which routes it through the originating pane browser, then Copy Link, ahead of its text-selection actions. Pressing ordinary text shall not offer link actions.")
+    @Test("@spec PORTS-5.50: When a mobile user chooses Open Link for a loopback terminal URL, the application shall send the unchanged URL through the originating pane and never open it on the device.")
+    func loopbackOpenLink() throws {
+        let container = TerminalInputContainerView(frame: .zero)
+        container.terminalView.contentScaleFactor = 1
+        container.terminalDidResize(TerminalGridMetrics(
+            columns: 100, rows: 1, widthPixels: 1000, heightPixels: 20,
+            cellWidthPixels: 10, cellHeightPixels: 20
+        ))
+        var routed: [URL] = []
+        container.openURL = { routed.append($0) }
+        container.openURLLocally = { _ in Issue.record("Opened viewer loopback") }
+        for link in ["http://localhost:49172/a%20b?q=1#tab", "https://127.0.0.1:49172/path"] {
+            container.prepareLongPressMenu(at: CGPoint(x: 35, y: 10), text: link)
+            let action = try #require(container.longPressMenuForTesting(hasPasteContent: false)
+                .children.compactMap { $0 as? UIAction }.first { $0.title == "Open Link" })
+            let button = UIButton()
+            button.addAction(action, for: .touchUpInside)
+            button.sendActions(for: .touchUpInside)
+            #expect(routed.last?.absoluteString == link)
+        }
+    }
+
+    @Test("@spec IOS-11.13: When the user presses and holds a displayed HTTP or HTTPS URL on mobile, the application shall offer Open Link, which opens external URLs on the device and loopback URLs through the originating pane, then an action naming the host, which routes it through the originating pane browser, then Copy Link, ahead of its text-selection actions. Pressing ordinary text shall not offer link actions.")
     func longPressOffersTheLinkOnTheDeviceThenOnTheHost() throws {
         let container = TerminalInputContainerView(frame: .zero)
         let text = "See https://example.com/first and https://example.org/path?q=hello#part."

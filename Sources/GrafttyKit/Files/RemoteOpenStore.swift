@@ -387,7 +387,7 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
         for stream in streams { stream.yield(deviceID) }
     }
 
-    func revocations() -> AsyncStream<RemoteDeviceID> {
+    public func revocations() -> AsyncStream<RemoteDeviceID> {
         let id = UUID()
         let (stream, continuation) = AsyncStream<RemoteDeviceID>.makeStream()
         continuation.onTermination = { [weak self] _ in

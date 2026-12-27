@@ -167,7 +167,7 @@ struct WorktreeHistoryContent: View {
             }
         } below: {
             if let detail = shown.detail {
-                Text(detail).font(.callout).foregroundStyle(secondary).lineSpacing(2)
+                Text(agentText: detail).font(.callout).foregroundStyle(secondary).lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(Array(shown.decisions.enumerated()), id: \.offset) { _, decision in
@@ -194,7 +194,7 @@ struct WorktreeHistoryContent: View {
             if let presentation = event.presentation {
                 HarnessTimelineContent(presentation: presentation, secondary: secondary, wasTruncated: event.wasTruncated)
             } else if !event.completed.isEmpty {
-                Text(event.completed).font(.callout).lineSpacing(2)
+                Text(agentText: event.completed).font(.callout).lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
         } below: {
@@ -215,7 +215,7 @@ struct WorktreeHistoryContent: View {
                             .font(.caption).buttonStyle(.plain).foregroundStyle(secondary)
                     }
                 } else {
-                    let line = Text(entry.event.completed).font(.callout).lineSpacing(2)
+                    let line = Text(agentText: entry.event.completed).font(.callout).lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if revealInTerminal != nil {
@@ -421,7 +421,7 @@ struct TimelineMessageLine: View {
                 if let reveal { Button("Show in Terminal", systemImage: "terminal", action: reveal) }
             }
             if expanded {
-                Text(text).font(.callout).lineSpacing(2)
+                Text(agentText: text).font(.callout).lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
                 if let reveal {
                     Button("Show in terminal", action: reveal)

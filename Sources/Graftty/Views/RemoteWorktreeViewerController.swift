@@ -8,6 +8,7 @@ import GrafttyRemoteClient
 /// Remote-host operations needed by the viewer.
 @MainActor
 protocol RemoteWorktreeViewerModel: AnyObject {
+    func openAgentLink(_ url: URL, from identity: RemoteMacIdentity, worktreePath: String, session: String?)
     func pairedKind(for remote: RemoteMac) -> RemoteDeviceKind?
     var savedRemoteMacs: [RemoteMac] { get }
     /// Emits the current list on subscription and the new list on every change.
@@ -76,6 +77,10 @@ protocol RemoteWorktreeViewerSurfaces: AnyObject {
 }
 
 extension RemoteWorktreeViewerModel {
+    func openAgentLink(_ url: URL, from identity: RemoteMacIdentity, worktreePath: String, session: String?) {
+        AgentLinkAlert.show(AgentLink.Failure.unavailable)
+    }
+
     func openViewerTerminalSession(identity: RemoteMacIdentity, sessionName: String, initialGrid: DisplayGrid?) async throws
         -> any WebSocketClient & Sendable {
         try await openViewerTerminalSession(identity: identity, sessionName: sessionName)
@@ -930,6 +935,22 @@ final class RemoteWorktreeViewerController: ObservableObject {
                         initialVisibility: initialVisibility,
                         onBackendCreated: { [weak controller = self] backend in
                             backend.hostDeviceID = identity.id
+                            let relayed = (worktree.origin?.relayDepth ?? 0) > 0
+                            let route = AgentLinkRoute(source: worktree, session: key.sessionName)
+                            backend.openAgentLink = { [weak controller] url in
+                                guard let controller, controller.remoteTerminalSlots[key] == terminalID else {
+                                    AgentLinkAlert.show(AgentLink.Failure.unavailable)
+                                    return
+                                }
+                                if relayed {
+                                    guard let row = Self.receivedWorktree(worktreePath, in: controller.model.worktreePanesByRemote[identity]),
+                                          AgentLinkRoute(source: row, session: key.sessionName) == route else {
+                                        AgentLinkAlert.show(AgentLink.Failure.unavailable)
+                                        return
+                                    }
+                                }
+                                controller.model.openAgentLink(url, from: identity, worktreePath: worktreePath, session: key.sessionName)
+                            }
                             backend.isLinuxHost = controller?.model.pairedKind(for: remoteMac) == .linux
                             controller?.remoteBackends[terminalID] = WeakRemoteBackend(backend)
                         },
@@ -1614,6 +1635,7 @@ extension TerminalManager: RemoteWorktreeViewerSurfaces {
             return false
         }
         onBackendCreated(backend)
+        handle(for: terminalID)?.openRemoteAgentLink = backend.openAgentLink
         if let view = handle(for: terminalID)?.view as? SurfaceNSView {
             view.terminalHostID = backend.hostDeviceID
             view.remoteImagePaste = { [weak backend, weak view] in

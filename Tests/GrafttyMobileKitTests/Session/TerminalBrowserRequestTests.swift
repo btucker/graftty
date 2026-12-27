@@ -4,6 +4,15 @@ import GrafttyProtocol
 @testable import GrafttyMobileKit
 
 struct TerminalBrowserRequestTests {
+    @Test func agentReconnectRestoresTheSameLaunchReceiptAndListener() {
+        let url = "http://localhost:3000/board?filter=all#card"
+        let launch = ChromeTabInitialLaunch(id: UUID(), url: url, agentListener: "::1")
+        let receipt = launch.action
+        #expect(launch.accept(.init(state: .init(tabs: [.init(id: "board", title: "Page", url: url)], selectedTabID: "board"))))
+        #expect(launch.action == receipt)
+        #expect(launch.agentListener == "::1")
+    }
+
     @Test("@spec CHROME-2.15: When a terminal link is activated, the application shall retain its exact URL and user-request identity, present through the existing browser only in its active originating owned pane, and reject stale host, worktree, session or owner scope.")
     func retainsOriginAndRejectsReplacementScope() throws {
         let scope = TerminalBrowserRequest.Scope(hostID: UUID(), worktree: "/project", sessionName: "pane", ownerDeviceID: .init(value: "phone"))

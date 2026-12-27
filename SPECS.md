@@ -3500,7 +3500,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-11.12** When the user taps Paste from the terminal long-press edit menu, the application shall forward the clipboard paste request and re-focus the eligible `UITerminalView` after UIKit's edit-menu dismissal completes, so the dismissal cannot subsequently resign the terminal and leave the user without keyboard control.
 
-**IOS-11.13** When the user presses and holds a displayed HTTP or HTTPS URL on mobile, the application shall offer Open Link, which opens the complete URL on the device, then an action naming the host, which routes it through the originating pane browser, then Copy Link, ahead of its text-selection actions. Pressing ordinary text shall not offer link actions.
+**IOS-11.13** When the user presses and holds a displayed HTTP or HTTPS URL on mobile, the application shall offer Open Link, which opens external URLs on the device and loopback URLs through the originating pane, then an action naming the host, which routes it through the originating pane browser, then Copy Link, ahead of its text-selection actions. Pressing ordinary text shall not offer link actions.
 
 **IOS-11.15** When a clipboard image is transferred, the application shall carry bounded image chunks separately from PTY bytes and require a complete, ordered upload before committing the paste.
 
@@ -8289,6 +8289,36 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-5.48** When the mobile host browser configures its proxy, the application shall route loopback domains and the selected private origin through the authenticated host tunnel.
 
 **PORTS-5.49** When a direct TCP tunnel uses a localhost name, the application shall connect only to numeric loopback addresses and shall support listeners on either IP family.
+
+**PORTS-5.50** When a mobile user chooses Open Link for a loopback terminal URL, the application shall send the unchanged URL through the originating pane and never open it on the device.
+
+**PORTS-5.51** When chat renders Markdown or plain HTTP(S) loopback links, the application shall retain the complete URL for activation and avoid fetching local resources during rendering.
+
+**PORTS-5.52** When a user activates a loopback link, the application shall classify only HTTP(S) localhost and 127.0.0.1 authorities and preserve the original URL separately from its authorized listener.
+
+**PORTS-5.53** When a direct route is available for a relayed link, the application shall prefer a unique match for the origin device and stable worktree identity.
+
+**PORTS-5.54** If the source is unavailable or its port is denied or mismatched, then the application shall stop without opening a browser on another host.
+
+**PORTS-5.55** When the mobile agent browser opens localhost, the application shall serve the original page and relative requests through the exact approved listener with isolated browser storage.
+
+**PORTS-5.56** When a Mac opens a remote localhost page with a conflicting viewer port, the application shall route both the page and relative requests through the approved SSH listener without contacting the viewer.
+
+**PORTS-5.57** If a device port is busy and host Chrome opens an agent link, then the application shall preserve the original authority and recheck authorization for only its pinned listener.
+
+**PORTS-5.58** When an agent link specifies 127.0.0.1, the host shall filter listeners before deduplication and reject mismatched or protected ports before granting approval.
+
+**PORTS-5.59** When a mobile link comes from a relayed pane, the application shall use the paired origin and its corresponding session even if the delivering host advertises the same project and port.
+
+**PORTS-5.60** If a relayed agent pane has changed assignments or stopped, then the application shall refuse the link even when the pane ID still matches.
+
+**PORTS-5.61** When only the relay is reachable, the application shall authenticate the paired viewer at the pinned origin and load the page and relative requests there without contacting either conflicting listener.
+
+**PORTS-5.62** When a relayed agent link needs an occupied device port, the mobile application shall fail before navigation, and when the port is free it shall load only the origin in isolated storage.
+
+**PORTS-5.63** If only a relay has a live mobile feed, then the application shall require a single saved origin and a current agent alias and prefer the direct feed when it returns.
+
+**PORTS-5.64** When validating a one-hop agent route, the application shall reject missing, ambiguous, mismatched or stale pane and worktree identities.
 
 ## PROJECT — PROJECT
 

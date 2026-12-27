@@ -88,7 +88,7 @@ public struct AgentCardRequest: View {
                     case .ask:
                         WorktreeContextAsk(context: context, secondary: secondary, files: context.questionFiles)
                     case .question(let text):
-                        Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        Text(agentText: text).font(.callout).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 evidence(files: [], secondary: secondary)

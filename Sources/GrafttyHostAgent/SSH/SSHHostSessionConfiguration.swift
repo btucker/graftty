@@ -32,6 +32,8 @@ struct SSHHostSessionConfiguration: Sendable {
     var chromeTabOnDisconnect: ChromeTabChannelHandler.OnDisconnect = { _ in }
     var chromeTabRegisterFrameSink: ChromeTabChannelHandler.RegisterFrameSink? = nil
     var agentChatOpener: AgentChatChannelHandler.Opener? = nil
+    var agentLinkRows: AgentLinkRows? = nil
+    var agentLinkRelay: AgentLinkRelay? = nil
     var inviteEnrollment: InviteEnrollment? = nil
     let ownershipStore: SessionDisplayOwnershipStore
     let ownershipBroadcaster: DisplayOwnershipBroadcaster
@@ -45,6 +47,8 @@ struct SSHHostSessionConfiguration: Sendable {
         hostKey: Curve25519.Signing.PrivateKey,
         trustedPeerStore: TrustedPeerStore,
         expectedDeviceID: RemoteDeviceID? = nil,
+        scope: AgentLinkScope? = nil,
+        connections: DirectSSHConnections? = nil,
         activeRemotePeers: ActiveRemotePeerRegistry,
         peerBox: AuthenticatedPeerBox,
         closeTransport: @escaping @Sendable () async -> Void,
@@ -62,7 +66,7 @@ struct SSHHostSessionConfiguration: Sendable {
             hostKey: hostKey,
             trustedPeerStore: trustedPeerStore,
             expectedDeviceID: expectedDeviceID,
-            allowReplicationOnly: gitControl != nil,
+            allowReplicationOnly: scope == nil && gitControl != nil,
             activePeerRegistry: activeRemotePeers,
             admitAuthenticated: admitAuthenticated,
             closeActiveTransport: closeTransport,
@@ -76,7 +80,7 @@ struct SSHHostSessionConfiguration: Sendable {
                 peerBox.peer = peer
                 onAuthenticatedPeer(peer)
             },
-            enroll: inviteEnrollment,
+            enroll: scope == nil ? inviteEnrollment : nil,
             onEnrollmentPending: onEnrollmentPending,
             inboundChildChannelInitializer: { child, type in
                 if case .directTCPIP(let destination) = type {
@@ -84,6 +88,17 @@ struct SSHHostSessionConfiguration: Sendable {
                           peerBox.browserTunnelAllowed(host: destination.targetHost, port: destination.targetPort),
                           SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: trustedPeerStore) else {
                         return child.eventLoop.makeFailedFuture(SSHHostSessionError.unsupportedChannelType)
+                    }
+                    if let scope {
+                        let host = destination.targetHost
+                        let port = destination.targetPort
+                        return child.eventLoop.makeFutureWithTask {
+                            guard await scope.permits(host: host, port: port, peer: peer, mutator: worktreeManagementMutator),
+                                  managementAllowed(),
+                                  peerBox.browserTunnelAllowed(host: host, port: port) else {
+                                throw SSHHostSessionError.unsupportedChannelType
+                            }
+                        }.flatMap { SSHTCPBridge.connect(host: host, port: port, channel: child) }
                     }
                     return SSHTCPBridge.connect(host: destination.targetHost, port: destination.targetPort, channel: child)
                 }
@@ -94,7 +109,7 @@ struct SSHHostSessionConfiguration: Sendable {
                 return child.eventLoop.makeCompletedFuture {
                     let files = HostFileSessions()
                     let projectSessions = ProjectSetupSessions(peer: peerBox.peer.map { .init(deviceID: $0.id, fingerprint: $0.fingerprint) }, signingKey: hostKey)
-                    try child.pipeline.syncOperations.addHandler(SubsystemDispatcher(
+                    let dispatcher = SubsystemDispatcher(
                         streamFactory: streamFactory,
                         pagedFactory: pagedFactory,
                         validateWarmTarget: validateWarmTarget,
@@ -107,6 +122,13 @@ struct SSHHostSessionConfiguration: Sendable {
                             return await paneControlMutator(request)
                         },
                         worktreeManagementMutator: { request in
+                            if let scope {
+                                guard let peer = currentPeer(), peer.capabilities.worktreeManagement == .allowed else {
+                                    return .error(code: "forbidden", message: AgentLink.Failure.unavailable.message, forceAllowed: false, shortStatus: nil)
+                                }
+                                return await scope.manage(request, peer: peer, box: peerBox, store: trustedPeerStore,
+                                                          mutator: worktreeManagementMutator)
+                            }
                             if case .hostFile(let action) = request {
                                 guard !Task.isCancelled, let peer = currentPeer(), peer.kind == .mac || peer.kind == .linux,
                                       peer.capabilities.worktreeManagement == .allowed,
@@ -267,10 +289,77 @@ struct SSHHostSessionConfiguration: Sendable {
                         teamOnDisconnect: teamOnDisconnect,
                         teamAllowed: { peerBox.teamAllowed },
                         onTerminalActivity: onTerminalActivity
-                    ))
+                    )
+                    dispatcher.agentLinkOnly = scope != nil
+                    if scope == nil {
+                        dispatcher.openAgentStream = { name, stream in
+                            guard let connections, let peer = currentPeer(), managementAllowed() else { throw AgentLink.Failure.unavailable }
+                            try openAgentStream(name, channel: stream, peer: peer, hostKey: hostKey, store: trustedPeerStore,
+                                                active: activeRemotePeers, connections: connections, current: managementAllowed)
+                        }
+                    }
+                    try child.pipeline.syncOperations.addHandler(dispatcher)
                 }
             }
         )
+    }
+
+    private func openAgentStream(_ name: String, channel: Channel, peer: TrustedPeer,
+                                 hostKey: Curve25519.Signing.PrivateKey, store: TrustedPeerStore,
+                                 active: ActiveRemotePeerRegistry, connections: DirectSSHConnections,
+                                 current: @escaping @Sendable () -> Bool) throws {
+        // Nested transports count against the same server limits. Registration
+        // for the direct terminal remains independent of this browser stream.
+        guard connections.insert(channel) else { throw AgentLink.Failure.unavailable }
+        channel.closeFuture.whenComplete { _ in connections.remove(channel) }
+        if let agentLinkRelay, let request = AgentLinkRoute.decode(AgentLinkRoute.self, from: name, prefix: AgentLinkRoute.relayPrefix) {
+            let task = Task {
+                do {
+                    let downstream = try await agentLinkRelay(request, peer.fingerprint)
+                    guard current(), channel.isActive, !Task.isCancelled, connections.authenticate(channel) else {
+                        downstream.close(promise: nil)
+                        throw AgentLink.Failure.unavailable
+                    }
+                    try await AgentLinkPump.bridge(channel, to: downstream)
+                } catch { channel.close(promise: nil) }
+            }
+            channel.closeFuture.whenComplete { _ in task.cancel() }
+            return
+        }
+        guard peer.kind == .mac, let agentLinkRows,
+              let origin = AgentLinkRoute.decode(AgentLinkRoute.Origin.self, from: name, prefix: AgentLinkRoute.originPrefix),
+              origin.viewer != peer.fingerprint,
+              let viewer = try store.get(fingerprint: origin.viewer), viewer.id != peer.id,
+              viewer.capabilities.worktreeManagement == .allowed, viewer.capabilities.portTunnel != .disabled,
+              SSHUserAuthDelegate.hasCurrentAuthorization(viewer, in: store) else { throw AgentLink.Failure.unavailable }
+
+        let approvals = BrowserTunnelApprovalStore.shared
+        let revocations = approvals.revocations()
+        let revision = approvals.revision(for: viewer.id)
+        let scope = AgentLinkScope(origin: origin, rows: agentLinkRows) {
+            channel.isActive && current() && approvals.revision(for: viewer.id) == revision
+        }
+        let watcher = Task {
+            for await id in revocations where id == viewer.id || id == peer.id {
+                channel.close(promise: nil)
+                break
+            }
+        }
+        let timeout = channel.eventLoop.scheduleTask(in: .seconds(15)) { channel.close(promise: nil) }
+        channel.closeFuture.whenComplete { _ in timeout.cancel(); watcher.cancel() }
+        let handler = makeHandler(channel: channel, hostKey: hostKey, trustedPeerStore: store,
+            expectedDeviceID: viewer.id, scope: scope, activeRemotePeers: active, peerBox: AuthenticatedPeerBox(),
+            closeTransport: { channel.close(promise: nil) },
+            admitAuthenticated: {
+                channel.isActive && current() && SSHUserAuthDelegate.hasCurrentAuthorization(viewer, in: store)
+                    && connections.authenticate(channel)
+            },
+            onAuthenticatedPeer: { _ in timeout.cancel() })
+        channel.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil)
+        let pipeline = channel.pipeline.syncOperations
+        try pipeline.addHandler(SSHChannelDataCodec())
+        try pipeline.addHandler(handler)
+        try pipeline.addHandler(DirectSSHErrorHandler())
     }
 }
 
@@ -360,7 +449,7 @@ final class AuthenticatedPeerBox: @unchecked Sendable {
             }
             return response
         }
-        guard case .port(let port) = resource else { return await mutator(request) }
+        guard case .port(let port, let requestedHost, _) = resource else { return await mutator(request) }
         guard let peer, peer.capabilities.portTunnel != .disabled, isCurrent(peer) else {
             return .error(code: "port-tunnel-disabled", message: "Port tunnels are disabled for this paired device.", forceAllowed: false, shortStatus: nil)
         }
@@ -372,17 +461,19 @@ final class AuthenticatedPeerBox: @unchecked Sendable {
             return .error(code: "port-tunnel-disabled", message: "Browser tunnel permission changed while resolving this port.", forceAllowed: false, shortStatus: nil)
         }
         if case .openResource(.url(let url)) = response {
-            guard let destination = BrowserDestination(url: url), destination.port == port, !destination.isBlocked else {
+            guard let destination = BrowserDestination(url: url), destination.port == port, !destination.isBlocked,
+                  requestedHost.map({ AgentLink.accepts(destination, for: $0) }) ?? true,
+                  !ChromeDebugPortRegistry.shared.contains(port: Int(port)) else {
                 return .error(code: "invalid-port-destination", message: "The listener returned an invalid address.", forceAllowed: false, shortStatus: nil)
             }
             let confirmed = approvals.isApproved(deviceID: peer.id, host: destination.host, port: Int(port),
                                                    requiresHostConfirmation: true)
             if destination.isLoopback {
-                if confirmed { return response }
-                guard approvals.approve(deviceID: peer.id, host: destination.host, port: port,
+                guard confirmed || approvals.approve(deviceID: peer.id, host: destination.host, port: port,
                     until: Date().addingTimeInterval(900), requiredRevision: revision) else {
                     return .error(code: "port-tunnel-disabled", message: "Browser tunnel permission changed while resolving this port.", forceAllowed: false, shortStatus: nil)
                 }
+                if requestedHost != nil { return .openResource(.agentPort(url)) }
             } else if peer.capabilities.portTunnel != .askEachTime || !confirmed {
                 return .error(code: "port-tunnel-loopback-only", message: "This network listener requires approval on the host.", forceAllowed: false, shortStatus: nil)
             }

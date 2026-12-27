@@ -250,7 +250,7 @@ package struct WorktreeDecisionView: View {
                     if showsContext, let brief = context.brief {
                         Text(brief.title).font(.title3.bold())
                         if let purpose = brief.context { Text(purpose) }
-                        Text(brief.completed)
+                        Text(agentText: brief.completed)
                         ForEach(brief.decisions.indices, id: \.self) { index in
                             Label(brief.decisions[index], systemImage: "checkmark")
                         }

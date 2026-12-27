@@ -156,6 +156,7 @@ struct MobileAgentGalleryGrid: View {
             chatSwitch: finished || !agent.offersChat ? nil : chatSwitch(agent.id),
             request: AgentCardRequest(context: context, session: agent.id, foreground: theme.foreground).map { AnyView($0) },
             onSelect: { onSelect(agent.id) })
+        .mobileAgentLinks(host: host, worktree: worktree, session: agent.id)
         .frame(width: tileSize.width)
         .modifier(MobileAgentMenu(host: host, path: worktree.path, agentID: agent.agentID,
                                   actions: agent.actions, commands: commands, onRelaunch: onNewAgent))
@@ -325,6 +326,7 @@ struct MobileAgentSidebar: View {
             }
         }
         .foregroundStyle(theme.foreground)
+        .mobileAgentLinks(host: host, worktree: worktree)
         .background(theme.background.ignoresSafeArea())
     }
 }

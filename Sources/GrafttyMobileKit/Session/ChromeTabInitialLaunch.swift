@@ -4,6 +4,7 @@ import GrafttyProtocol
 /// Retained by the presentation, independently of scene-driven viewer connections.
 final class ChromeTabInitialLaunch {
     let offerID: UUID
+    let agentListener: String?
     private let originalURL: String
     private var tabID: String?
 
@@ -11,13 +12,16 @@ final class ChromeTabInitialLaunch {
         self.init(id: offer.id, url: offer.url?.absoluteString ?? "")
     }
 
-    init(id: UUID, url: String) {
+    init(id: UUID, url: String, agentListener: String? = nil) {
+        self.agentListener = agentListener
         offerID = id
         originalURL = url
     }
 
     var action: ChromeTabAction {
-        if let tabID { return .select(tabID: tabID) }
+        // A new viewer lease needs the exact endpoint again. The host's
+        // launch receipt selects the original tab without a second navigation.
+        if agentListener == nil, let tabID { return .select(tabID: tabID) }
         return .launchOffer(id: offerID, url: originalURL)
     }
 
