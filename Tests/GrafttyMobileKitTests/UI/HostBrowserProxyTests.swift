@@ -860,8 +860,11 @@ struct HostBrowserProxyTests {
         if relayed {
             try await waitForBrowserState("Suspension must close the isolated page") { fixture.sheet == nil }
         } else {
-            try await Task.sleep(for: .milliseconds(400))
-            #expect(fixture.sheet?.presentedViewController is SFSafariViewController)
+            // A dismissal under Safari finishes later than an uncovered sheet's.
+            for _ in 0..<20 {
+                try await Task.sleep(for: .milliseconds(100))
+                try #require(fixture.sheet?.presentedViewController is SFSafariViewController)
+            }
         }
         #expect(chrome.count == 0)
     }
