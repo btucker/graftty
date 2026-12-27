@@ -16,8 +16,10 @@ struct AddWorktreeFixture: View {
     @State private var finishFile: (() -> Void)?
     @State private var lateStudioFailures = 0
     @State private var pendingStudioLoad: CheckedContinuation<Void, Never>?
+    @State private var pendingDeskLoad: CheckedContinuation<Void, Never>?
     @State private var receipts: [Receipt] = []
     @State private var openedMigration: String?
+    @State private var refreshTick = 0
 
     static let project = "Fieldnotes"
     static let lastHostKey = "addWorktree.lastHost.\(project)"
@@ -55,6 +57,7 @@ struct AddWorktreeFixture: View {
                 Text("Setups: \(setupCount)")
                 Text("Requests: \(receipts.count)")
                 if let openedMigration { Text(openedMigration) }
+                if arguments.contains("--live-refresh") { Text("Tick: \(refreshTick)") }
                 ForEach(receipts.indices, id: \.self) { index in
                     Text(receipts[index].summary)
                 }
@@ -107,13 +110,14 @@ struct AddWorktreeFixture: View {
                 UIPasteboard.general.setItemProviders(items, localOnly: true, expirationDate: nil)
             }
         }
-        .sheet(isPresented: $showingSheet, onDismiss: finishPendingStudioLoad) {
+        .sheet(isPresented: $showingSheet, onDismiss: finishPendingLoads) {
             AddWorktreeSheetView(
                 targets: [.init(id: Self.project, name: Self.project, routes: routes, originKey: originKey)],
                 initialProjectID: Self.project,
                 send: { route, request in
                     switch request {
                     case .listRepositories: return .repositories(try await repositories(route))
+                    case .agentModels(let provider, _): return .agentModels(["sample-\(provider)"])
                     case .projectSetup where arguments.contains("--old-runner"), .setupProject where arguments.contains("--old-runner"):
                         return .error(code: "malformed-request", message: "Unknown request type", forceAllowed: false, shortStatus: nil)
                     case .projectSetup(.clone) where route.host == Self.runner:
@@ -182,46 +186,54 @@ struct AddWorktreeFixture: View {
                 receipts.append(Receipt(submission, lateStudioFailures: lateFailures))
             }
             .safeAreaInset(edge: .bottom) {
-                if studioMissing {
-                    Button("Restore Studio Mac") { studioMissing = false }
-                }
-                if arguments.contains("--prompt-drop") {
-                    HStack {
-                        Text("Drag PDF").padding().contentShape(Rectangle()).onDrag {
+                HStack(spacing: 12) {
+                    if arguments.contains("--live-refresh") {
+                        Button("Refresh parent") { refreshTick += 1 }
+                    }
+                    if pendingDeskLoad != nil {
+                        Button("Finish repo load", action: finishPendingDeskLoad)
+                    }
+                    if studioMissing {
+                        Button("Restore Studio Mac") { studioMissing = false }
+                    }
+                    if arguments.contains("--prompt-drop") {
+                        HStack {
+                            Text("Drag PDF").padding().contentShape(Rectangle()).onDrag {
+                                let file = NSItemProvider()
+                                file.suggestedName = "Sketch.pdf"
+                                file.registerDataRepresentation(for: .pdf, visibility: .all) { done in
+                                    done(Data("sample".utf8), nil)
+                                    return nil
+                                }
+                                return file
+                            }
+                            Text("Drag image").padding().contentShape(Rectangle()).onDrag {
+                                let image = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 8)).image { context in
+                                    UIColor.systemBlue.setFill()
+                                    context.fill(CGRect(x: 0, y: 0, width: 16, height: 8))
+                                }
+                                return NSItemProvider(object: image)
+                            }
+                        }
+                    }
+                    if let finishFile {
+                        Button("Finish file transfer") {
+                            finishFile()
+                            self.finishFile = nil
+                        }
+                    } else if arguments.contains("--delayed-file") {
+                        // UIPasteboard eagerly loads representations on write. Deliver
+                        // this slow provider directly to the focused editor instead.
+                        Button("Start file transfer") {
                             let file = NSItemProvider()
                             file.suggestedName = "Sketch.pdf"
                             file.registerDataRepresentation(for: .pdf, visibility: .all) { done in
-                                done(Data("sample".utf8), nil)
+                                DispatchQueue.main.async { finishFile = { done(Data("sample".utf8), nil) } }
                                 return nil
                             }
-                            return file
+                            UIApplication.shared.sendAction(#selector(UIPasteConfigurationSupporting.paste(itemProviders:)),
+                                                            to: nil, from: [file], for: nil)
                         }
-                        Text("Drag image").padding().contentShape(Rectangle()).onDrag {
-                            let image = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 8)).image { context in
-                                UIColor.systemBlue.setFill()
-                                context.fill(CGRect(x: 0, y: 0, width: 16, height: 8))
-                            }
-                            return NSItemProvider(object: image)
-                        }
-                    }
-                }
-                if let finishFile {
-                    Button("Finish file transfer") {
-                        finishFile()
-                        self.finishFile = nil
-                    }
-                } else if arguments.contains("--delayed-file") {
-                    // UIPasteboard eagerly loads representations on write. Deliver
-                    // this slow provider directly to the focused editor instead.
-                    Button("Start file transfer") {
-                        let file = NSItemProvider()
-                        file.suggestedName = "Sketch.pdf"
-                        file.registerDataRepresentation(for: .pdf, visibility: .all) { done in
-                            DispatchQueue.main.async { finishFile = { done(Data("sample".utf8), nil) } }
-                            return nil
-                        }
-                        UIApplication.shared.sendAction(#selector(UIPasteConfigurationSupporting.paste(itemProviders:)),
-                                                        to: nil, from: [file], for: nil)
                     }
                 }
             }
@@ -230,6 +242,14 @@ struct AddWorktreeFixture: View {
 
     private func repositories(_ route: AddWorktreeSheetView.Route) async throws -> [RemoteRepositoryInfo] {
         let studio = route.host.id == Self.studio.id
+        if studio {
+            finishPendingDeskLoad()
+        } else if arguments.contains("--slow-repos") {
+            finishPendingDeskLoad()
+            await withCheckedContinuation { continuation in
+                pendingDeskLoad = continuation
+            }
+        }
         if studio {
             studioLoads += 1
             if arguments.contains("--offline-studio"), studioLoads == 1 { studioMissing = true }
@@ -258,13 +278,32 @@ struct AddWorktreeFixture: View {
             )
         }
         guard let repositoryID = route.repositoryID else { return [] }
-        return [.init(id: repositoryID, displayName: Self.project, origin: nil, defaultBranchStatus: nil, branches: branches)]
+        var info = RemoteRepositoryInfo(id: repositoryID, displayName: Self.project, origin: nil, defaultBranchStatus: nil, branches: branches)
+        if arguments.contains("--default-codex") {
+            info.defaultAgentProvider = .codex
+            info.installedAgents = ["codex", "claude", "antigravity"]
+        } else if arguments.contains("--no-default-installed") {
+            info.defaultAgentProvider = studio ? .claude : nil
+            info.installedAgents = ["codex", "claude", "antigravity"]
+        }
+        return [info]
+    }
+
+    private func finishPendingDeskLoad() {
+        let continuation = pendingDeskLoad
+        pendingDeskLoad = nil
+        continuation?.resume()
     }
 
     private func finishPendingStudioLoad() {
         let continuation = pendingStudioLoad
         pendingStudioLoad = nil
         continuation?.resume()
+    }
+
+    private func finishPendingLoads() {
+        finishPendingDeskLoad()
+        finishPendingStudioLoad()
     }
 
     private struct Receipt {

@@ -3452,6 +3452,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-9.28** When the mobile Add Worktree prompt contains images and files, the application shall show them in one horizontal row with a separate removal control for each attachment.
 
+**IOS-9.29** When the user selects a non-default agent in mobile Add Worktree, the application shall keep that explicit provider across repository loads, parent refreshes, form edits, and submission without changing the host's default preference, and shall submit the default path when no override is chosen.
+
 ### IOS-10.x
 
 **IOS-10.1** While `scenePhase` is transiently `.inactive`, the application shall preserve active terminal channels so Control Center, app-switcher transitions, and system interruptions do not cause visible reconnect churn. When the scene enters `.background`, the application shall close terminal channels and suspend every paired host connection while keeping live `TerminalPaneView` instances mounted; when the scene becomes active and unlocked, it shall resume transport through the same `SessionClient` and `InMemoryTerminalSession` so foregrounding does not free and remount Ghostty renderers during a QuartzCore transaction.
@@ -4939,6 +4941,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-13.97** When the agent Mac restarts with pending work, the application shall recover the original host, job, snapshot and assignment without replaying source or arguments.
 
 **REMOTE-13.98** When Graftty first offers compute for a project and destination, the Mac shall explain automatic reuse, identify the project and computer, and allow deferring the offer.
+
+**REMOTE-13.99** When a relaying Mac promotes a downstream repository for Add Worktree, the application shall preserve its default agent provider and installed agent list without exposing direct-only runner setup capabilities.
 
 ### REMOTE-14.x — Shared project navigation
 

@@ -51,6 +51,29 @@ struct AgentModelPickerTests {
         #expect(agent.provider == "codex")
     }
 
+    @Test("Confirming a host-preselected agent or picking a model on it keeps that provider across host changes")
+    func explicitChoicePreservedAfterHostPreselection() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var confirmed = WorktreeAgentConfiguration()
+        confirmed.applyHostDefault(nil, installed: [.codex, .claude])
+        #expect(confirmed.provider == "codex" && confirmed.choseForHost)
+        WorktreeAgentPicker.choose(.provider(.codex), agent: &confirmed)
+        #expect(!confirmed.choseForHost)
+        confirmed.applyHostDefault(.claude, installed: [.codex, .claude])
+        #expect(confirmed.provider == "codex")
+
+        var viaModel = WorktreeAgentConfiguration()
+        viaModel.applyHostDefault(nil, installed: [.codex, .claude])
+        #expect(viaModel.provider == "codex" && viaModel.choseForHost)
+        AgentModelPicker.select("gpt-5", for: .codex, agent: &viaModel, defaults: defaults)
+        AgentModelPicker.select(nil, for: .codex, agent: &viaModel, defaults: defaults)
+        viaModel.applyHostDefault(.claude, installed: [.codex, .claude])
+        #expect(viaModel.provider == "codex")
+    }
+
     @Test("@spec AGENT-6.344: While an agent's command-line tool is missing from the host, the application shall dim that agent in the New agent menu and mark it as not installed, and shall offer every agent when the host does not report what is installed.")
     func missingAgentsAreDimmed() {
         let missing = NewAgentMenu.title(for: .codex, installed: ["claude"])

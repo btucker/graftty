@@ -703,6 +703,31 @@ struct RemoteWorktreeRelayRouterTests {
         #expect(router.resolveWorktree(mountedAlias) == nil)
     }
 
+    @Test("@spec REMOTE-13.99: When a relaying Mac promotes a downstream repository for Add Worktree, the application shall preserve its default agent provider and installed agent list without exposing direct-only runner setup capabilities.")
+    func promotedRepositoryPreservesAgentMetadataWithoutDirectRunnerFlags() throws {
+        let remote = try makeRemoteMac()
+        let router = RemoteWorktreeRelayRouter()
+        var repository = RemoteRepositoryInfo(
+            id: "/repos/one",
+            displayName: "one",
+            origin: nil,
+            defaultBranchStatus: nil,
+            branches: []
+        )
+        repository.defaultAgentProvider = .codex
+        repository.installedAgents = ["codex", "claude", "antigravity"]
+        repository.supportsRunnerEnvironment = true
+        repository.supportsRunnerClaudeProfile = true
+
+        let promoted = try #require(
+            router.promotedRepositories([repository], from: remote).first
+        )
+        #expect(promoted.defaultAgentProvider == .codex)
+        #expect(promoted.installedAgents == ["codex", "claude", "antigravity"])
+        #expect(promoted.supportsRunnerEnvironment == nil)
+        #expect(promoted.supportsRunnerClaudeProfile == false)
+    }
+
     @Test("""
     @spec REMOTE-13.19: While GrafttyMobile views a relayed terminal, opening \
     or resizing the follower shall not steal downstream display ownership; \
