@@ -612,6 +612,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.362** When a terminal-drawer tab becomes active, the application shall scroll the tab row so that tab is fully visible.
 
+**LAYOUT-2.363** When the lead changes, the application shall show live uncommitted line counts only on the new lead’s card and preserve the former lead’s historical counts.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Project", the application shall present a standard macOS open panel for selecting a directory.
@@ -3500,7 +3502,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-11.12** When the user taps Paste from the terminal long-press edit menu, the application shall forward the clipboard paste request and re-focus the eligible `UITerminalView` after UIKit's edit-menu dismissal completes, so the dismissal cannot subsequently resign the terminal and leave the user without keyboard control.
 
-**IOS-11.13** When the user presses and holds a displayed HTTP or HTTPS URL on mobile, the application shall offer Open Link, which opens the complete URL on the device, then an action naming the host, which routes it through the originating pane browser, then Copy Link, ahead of its text-selection actions. Pressing ordinary text shall not offer link actions.
+**IOS-11.13** When the user presses and holds a displayed HTTP or HTTPS URL on mobile, the application shall offer Open Link, which opens external URLs on the device and loopback URLs through the originating pane, then an action naming the host, which routes it through the originating pane browser, then Copy Link, ahead of its text-selection actions. Pressing ordinary text shall not offer link actions.
 
 **IOS-11.15** When a clipboard image is transferred, the application shall carry bounded image chunks separately from PTY bytes and require a complete, ordered upload before committing the paste.
 
@@ -5880,6 +5882,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-36.37** When RemoteTerminalSurfaceBackend closes for fast-resume while a terminal output write is executing on the surface, it shall wait for the in-flight write and include those committed bytes in the returned resume cursor so fast-resume does not replay them.
 
+**REMOTE-36.38** When a Mac viewer opens a direct paged remote terminal session over SSH, the client shall enable RTT-aware adaptive output pacing so control frames do not stall behind a full fixed output window, while relayed pass-through streams retain fixed credit.
+
+**REMOTE-36.39** When GrafttyMobile receives terminal output over SSH, the client shall enable RTT-aware adaptive output pacing with completion-driven credit, acknowledging each output chunk only after Ghostty finishes parsing it (or immediately without distorting parse timing when no surface is attached or a checkpoint supersedes queued output), while keeping control and history-page frames decoupled from parser backpressure.
+
 ### REMOTE-37.x
 
 **REMOTE-37.1** When panes-state-v3 projects a worktree for the wire, it shall omit cold detail fields and strip host-internal historyReceipts, consumedLaunchInputIDs, and launchExpectations from both hot frames and on-demand WorktreeDetail payloads, while applying the fetched detail shall restore full context and timeline state.
@@ -7238,6 +7244,40 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.356** When a viewer stops a Claude turn while Claude's vim input is inserting text, the application shall send one Escape to leave that mode and, once the screen shows that it has left and the turn is still running, a second Escape to interrupt the turn.
 
+**AGENT-6.357** When the user runs graftty agent lead <id>, the CLI shall require one managed agent ID and request that agent as the worktree lead.
+
+**AGENT-6.358** When the user makes a starting, running or waiting agent lead, the host shall persist that agent as the sole lead, including in legacy worktrees, without changing other worktrees’ reservations.
+
+**AGENT-6.359** When a CLI-launched lead is replaced, the host shall keep it ongoing even after reload and reject bounded completion.
+
+**AGENT-6.360** When a CLI-added helper becomes lead, the host shall release its parent from cleanup and keep the helper ongoing through subsequent lead changes.
+
+**AGENT-6.361** If a Make lead request targets an ended, replaced, foreign or already leading agent, then the host shall reject it and ask the viewer to refresh.
+
+**AGENT-6.362** If saving a new lead fails, then the host shall restore all previous agent roles and cleanup obligations.
+
+**AGENT-6.363** When the user replaces a failed lead, the host shall continue to refuse retries of that lead’s failed launch.
+
+**AGENT-6.364** When the lead changes, the host shall transfer context ownership, next-turn guidance and new unassigned blocker checks while retaining existing context and check ownership.
+
+**AGENT-6.365** When a host offers Make lead, Mac and mobile viewers shall use the offered assignment ID and omit the action for older hosts.
+
+**AGENT-6.366** When explaining agent lead changes, the team skill shall tell agents to run the command only at the user’s request and explain that worktree message routing stays the same.
+
+**AGENT-6.367** When the host offers Make lead alongside Terminate, the mobile gallery shall preserve both actions on the eligible card after reordering.
+
+**AGENT-6.368** If restarting the old lead fails while the user chooses another lead, then the host shall retain the new lead and restore only the previous conversation.
+
+**AGENT-6.369** If the chosen lead fails, then the host shall give the lead to the earliest active user-launched agent and keep CLI-added helpers out of automatic succession.
+
+**AGENT-6.370** While Agent Chat contains human prompts, incoming peer notes, or agent responses, the application shall project them onto the shared scroll rail at their vertical transcript positions with orange rounded marks for human input, purple square-ended marks for incoming peer notes, and cyan square-ended marks for agent responses, outline the visible transcript region, omit collapsed work activity and hidden explanation rows, and hide the rail when no navigable messages are present.
+
+**AGENT-6.371** When the user clicks, taps, scrubs, or steps with the scroll wheel on the Agent Chat scroll rail, the application shall jump to clicked marks, center scrubbed positions, clamp non-scrollable short conversations without unpinning, unpin follow-latest when moving away from the bottom even during streaming, and re-pin follow-latest when returning to the bottom.
+
+**AGENT-6.372** While Agent Chat shows the scroll rail on Mac, the application shall place it in a fixed trailing gutter beside the transcript so clicks, drags, wheel events, and text selection outside the rail and preview cards continue to reach the transcript, while rail hover, wheel stepping, preview card clicks, and scrubbing navigate chat history.
+
+**AGENT-6.373** While GrafttyMobile shows Agent Chat for an agent pane, the application shall hide the underlying terminal scrollback rail and present the chat scroll rail flush with the trailing edge using the terminal theme appearance, preserving normal chat scrolling and follow-latest behavior.
+
 ## CLI — CLI
 
 ### CLI-1.x
@@ -8086,6 +8126,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.102** While no repository change is reported or found, the headless host shall sweep refs and running worktrees about every fifteen seconds and closed worktrees about every two minutes, and it shall refresh a worktree once when it closes.
 
+**PERF-1.103** While one or more remote terminal sessions are attached on a Mac host, the host shall hold one user-initiated activity allowing idle system sleep to prevent App Nap and timer coalescing across local and relayed terminals, trigger the latency-critical burst on attach and interactive traffic before PTY dispatch, and release the attachment activity when the last remote terminal detaches.
+
+**PERF-1.104** When WebServer accepts a client TCP connection, it shall enable TCP_NODELAY on the child socket so back-to-back WebSocket terminal and control frames do not stall behind Nagle and delayed ACK.
+
 ## PORTS — PORTS
 
 ### PORTS-1.x
@@ -8249,6 +8293,36 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-5.48** When the mobile host browser configures its proxy, the application shall route loopback domains and the selected private origin through the authenticated host tunnel.
 
 **PORTS-5.49** When a direct TCP tunnel uses a localhost name, the application shall connect only to numeric loopback addresses and shall support listeners on either IP family.
+
+**PORTS-5.50** When a mobile user chooses Open Link for a loopback terminal URL, the application shall send the unchanged URL through the originating pane and never open it on the device.
+
+**PORTS-5.51** When chat renders Markdown or plain HTTP(S) loopback links, the application shall retain the complete URL for activation and avoid fetching local resources during rendering.
+
+**PORTS-5.52** When a user activates a loopback link, the application shall classify only HTTP(S) localhost and 127.0.0.1 authorities and preserve the original URL separately from its authorized listener.
+
+**PORTS-5.53** When a direct route is available for a relayed link, the application shall prefer a unique match for the origin device and stable worktree identity.
+
+**PORTS-5.54** If the source is unavailable or its port is denied or mismatched, then the application shall stop without opening a browser on another host.
+
+**PORTS-5.55** When the mobile agent browser opens localhost, the application shall serve the original page and relative requests through the exact approved listener with isolated browser storage.
+
+**PORTS-5.56** When a Mac opens a remote localhost page with a conflicting viewer port, the application shall route both the page and relative requests through the approved SSH listener without contacting the viewer.
+
+**PORTS-5.57** If a device port is busy and host Chrome opens an agent link, then the application shall preserve the original authority and recheck authorization for only its pinned listener.
+
+**PORTS-5.58** When an agent link specifies 127.0.0.1, the host shall filter listeners before deduplication and reject mismatched or protected ports before granting approval.
+
+**PORTS-5.59** When a mobile link comes from a relayed pane, the application shall use the paired origin and its corresponding session even if the delivering host advertises the same project and port.
+
+**PORTS-5.60** If a relayed agent pane has changed assignments or stopped, then the application shall refuse the link even when the pane ID still matches.
+
+**PORTS-5.61** When only the relay is reachable, the application shall authenticate the paired viewer at the pinned origin and load the page and relative requests there without contacting either conflicting listener.
+
+**PORTS-5.62** When a relayed agent link needs an occupied device port, the mobile application shall fail before navigation, and when the port is free it shall load only the origin in isolated storage.
+
+**PORTS-5.63** If only a relay has a live mobile feed, then the application shall require a single saved origin and a current agent alias and prefer the direct feed when it returns.
+
+**PORTS-5.64** When validating a one-hop agent route, the application shall reject missing, ambiguous, mismatched or stale pane and worktree identities.
 
 ## PROJECT — PROJECT
 

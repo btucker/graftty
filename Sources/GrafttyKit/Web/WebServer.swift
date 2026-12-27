@@ -347,6 +347,7 @@ public final class WebServer {
     var preAuthDeadlineForTests: TimeAmount?
     var beforeBindForTests: (() -> EventLoopFuture<Void>)?
     var shutdownForTests: ((EventLoopGroup, @escaping @Sendable (Error?) -> Void) -> Void)?
+    var onChildChannelAcceptedForTests: (@Sendable (Channel) -> Void)?
     private var shutdownFuture: EventLoopFuture<Void>?
     private var shutdownPending = false
     private var group: EventLoopGroup?
@@ -405,9 +406,11 @@ public final class WebServer {
         let connections = connectionLimitForTests ?? ConnectionLimit(maximum: 128, pendingPerPeer: 16)
         let preAuthDeadline = preAuthDeadlineForTests ?? .seconds(20)
 
+        let onChildChannelAccepted = onChildChannelAcceptedForTests
         var bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.backlog, value: 16)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .childChannelOption(ChannelOptions.tcpOption(.tcp_nodelay), value: 1)
         if let sndBuf = Self.testingChildSndBuf {
             bootstrap = bootstrap.childChannelOption(
                 ChannelOptions.socketOption(.so_sndbuf), value: .init(sndBuf)
@@ -415,6 +418,7 @@ public final class WebServer {
         }
         bootstrap = bootstrap
             .childChannelInitializer { channel in
+                onChildChannelAccepted?(channel)
                 let id = ObjectIdentifier(channel)
                 let peer = channel.remoteAddress?.ipAddress ?? "unknown"
                 guard connections.acquire(id, peer: peer) else {
@@ -630,7 +634,8 @@ public final class WebServer {
                     PreAuthTimeout.remove(from: channel)
                     return channel.pipeline.addHandler(WebRemoteTerminalHandler(
                         sessionName: session, open: config.remoteWorktrees.openTerminal,
-                        ownershipStore: config.displayOwnershipStore, ownershipBroadcaster: config.ownershipBroadcaster))
+                        ownershipStore: config.displayOwnershipStore, ownershipBroadcaster: config.ownershipBroadcaster,
+                        onTerminalActivity: config.remoteWorktrees.onTerminalActivity))
                 }
                 guard case let .terminal(session, spawn) = authorized else {
                     guard case .chat(let opener) = authorized else { return channel.close() }

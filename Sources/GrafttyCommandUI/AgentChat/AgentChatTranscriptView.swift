@@ -11,6 +11,7 @@ import UIKit
 /// callouts, and inline preview/media cards) themed from the viewer's Ghostty palette.
 struct AgentChatTranscriptView: View {
     static let bottomAnchorID = "agent.chat.transcript.bottom"
+    static let contentCoordinateSpace = "agent.chat.transcript.content"
 
     let snapshot: AgentChatSnapshot
     let presentation: AgentChatPresentation.Transcript
@@ -80,6 +81,7 @@ struct AgentChatTranscriptView: View {
         .frame(maxWidth: 760, alignment: .leading)
         .padding(.horizontal, Self.horizontalPadding).padding(.top, 16).padding(.bottom, 12)
         .frame(maxWidth: .infinity, alignment: .center)
+        .coordinateSpace(name: Self.contentCoordinateSpace)
         .contentShape(Rectangle())
         #if os(iOS)
         .simultaneousGesture(
@@ -141,15 +143,20 @@ private struct AgentChatMessageRow: View, Equatable {
         case .user:
             let parts = AgentChatPresentation.promptParts(item.text)
             ForEach(parts.indices, id: \.self) { index in
+                let markID = AgentChatScrollRail.markID(itemID: item.id, partIndex: index, partCount: parts.count)
                 switch parts[index] {
                 case .user(let prompt):
                     AgentChatUserMessage(id: item.id, text: prompt, theme: theme)
+                        .id(markID)
+                        .reportChatRailRowTop(id: markID)
                 case .notes(let sender, let messages):
                     DisclosureGroup(messages.count == 1 ? "\(sender) sent a note" : "\(sender) sent \(messages.count) notes") {
                         ForEach(messages.indices, id: \.self) { index in
-                            Text(messages[index]).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                            Text(agentText: messages[index]).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }.font(.callout).foregroundStyle(.secondary)
+                        .id(markID)
+                        .reportChatRailRowTop(id: markID)
                 }
             }
         case .agent:
@@ -212,10 +219,12 @@ private struct AgentChatMessageRow: View, Equatable {
                 )
                 Spacer(minLength: Self.agentTrailingMargin)
             }
+            .id(item.id)
+            .reportChatRailRowTop(id: item.id)
         case .notice:
             HStack(spacing: 6) {
                 Image(systemName: "info.circle")
-                Text(item.text)
+                Text(agentText: item.text)
             }
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -257,7 +266,7 @@ struct AgentChatUserMessage: View {
                     VStack(alignment: .leading, spacing: 6) {
                         // Apply lineLimit immediately so the bubble never renders
                         // unclamped and snaps shorter on a second layout pass.
-                        Text(displayText)
+                        Text(agentText: displayText)
                             .lineLimit(expanded ? nil : 9)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
@@ -799,14 +808,14 @@ private struct AgentChatActivityItem: View {
             HStack(spacing: 6) {
                 Image(systemName: symbol).foregroundStyle(.secondary).frame(width: 16)
                 Button { showStep.toggle() } label: {
-                    Text(item.text)
+                    Text(agentText: item.text)
                         .font(item.kind == .command ? .system(.callout, design: .monospaced) : .callout)
                         .lineLimit(1).truncationMode(.middle)
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("Show step details")
                 .popover(isPresented: $showStep) {
-                    ScrollView { Text(original()).textSelection(.enabled).padding() }
+                    ScrollView { Text(agentText: original()).textSelection(.enabled).padding() }
                         .frame(idealWidth: 360, idealHeight: 180)
                 }
                 if item.detail?.isEmpty == false {

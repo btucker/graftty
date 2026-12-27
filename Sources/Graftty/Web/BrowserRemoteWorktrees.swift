@@ -12,6 +12,7 @@ struct BrowserRemoteWorktrees {
     var cloudInputs: @MainActor () -> CloudAgentSidebarInputs = { SidebarHostController.shared.cloudAgents }
     var savedProjects: @MainActor () -> [SidebarProject] = { SidebarHostController.shared.projects }
     var cloudChat: @MainActor (_ rowID: String) -> AgentChatConnection = { CloudLibrary.shared.chat(rowID: $0, agents: .shared) }
+    var onTerminalActivity: (@Sendable (RemoteTerminalSessionActivity) -> Void)? = nil
 
     func rows() -> [WorktreePanes] {
         var chats: [String: [String: Bool]] = [:]
@@ -103,7 +104,8 @@ struct BrowserRemoteWorktrees {
         WebRemoteWorktrees(
             rows: { await self.rows() },
             hasTerminal: { await self.model.relayRouter.resolvePane($0) != nil },
-            openTerminal: { try await self.model.openRelayedTerminal(alias: $0, initialGrid: $1, includeRelayed: true) })
+            openTerminal: { try await self.model.openRelayedTerminal(alias: $0, initialGrid: $1, includeRelayed: true) },
+            onTerminalActivity: onTerminalActivity)
     }
 
     fileprivate nonisolated static let cloudPrefix = "graftty-cloud://"

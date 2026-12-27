@@ -170,6 +170,9 @@ public final class PagedZmxAttachEngine: PagedTerminalStream, TerminalSizeReport
             } catch { }
         }
         reader.name = "PagedZmxAttachEngine.reader(\(name))"
+        #if canImport(Darwin)
+        reader.qualityOfService = .userInitiated
+        #endif
         reader.start()
     }
 

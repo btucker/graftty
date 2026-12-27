@@ -60,8 +60,11 @@ public actor DirectSSHHostServer {
         chromeTabOnDisconnect: @escaping ChromeTabChannelHandler.OnDisconnect = { _ in },
         chromeTabRegisterFrameSink: ChromeTabChannelHandler.RegisterFrameSink? = nil,
         agentChatOpener: AgentChatChannelHandler.Opener? = nil,
+        agentLinkRows: AgentLinkRows? = nil,
+        agentLinkRelay: AgentLinkRelay? = nil,
         displayOwnershipStore: SessionDisplayOwnershipStore,
-        sshConnectionRegistry: SSHConnectionRegistry = SSHConnectionRegistry()
+        sshConnectionRegistry: SSHConnectionRegistry = SSHConnectionRegistry(),
+        onTerminalActivity: (@Sendable (TerminalSessionActivity) -> Void)? = nil
     ) {
         self.hostKey = hostKey
         self.trustedPeerStore = trustedPeerStore
@@ -81,9 +84,11 @@ public actor DirectSSHHostServer {
             chromeTabMutator: chromeTabMutator, chromeTabOnDisconnect: chromeTabOnDisconnect,
             chromeTabRegisterFrameSink: chromeTabRegisterFrameSink,
             agentChatOpener: agentChatOpener,
+            agentLinkRows: agentLinkRows, agentLinkRelay: agentLinkRelay,
             ownershipStore: displayOwnershipStore,
             ownershipBroadcaster: DisplayOwnershipBroadcaster(store: displayOwnershipStore),
-            teamHandler: nil, teamOnConnect: { _, _ in }, teamOnDisconnect: { _, _ in }
+            teamHandler: nil, teamOnConnect: { _, _ in }, teamOnDisconnect: { _, _ in },
+            onTerminalActivity: onTerminalActivity
         )
     }
 
@@ -231,7 +236,7 @@ public actor DirectSSHHostServer {
                 Task { await session.close() }
             }
             let handler = config.makeHandler(
-                channel: channel, hostKey: key, trustedPeerStore: store,
+                channel: channel, hostKey: key, trustedPeerStore: store, connections: connections,
                 activeRemotePeers: active, peerBox: AuthenticatedPeerBox(),
                 closeTransport: { await session.close() },
                 admitAuthenticated: { connections.authenticate(channel) },
@@ -274,7 +279,10 @@ public actor DirectSSHHostServer {
         // Stop admission synchronously before waiting for listener shutdown.
         let channels = connections?.stop() ?? []
         try? await listener?.close().get()
-        for channel in channels { try? await channel.close().get() }
+        // Initiate all closes before waiting. Closing the parent releases any
+        // nested channel waiting for its peer to acknowledge shutdown.
+        let closing = channels.map { $0.close() }
+        for close in closing { try? await close.get() }
         try? await group?.shutdownGracefully()
         await TerminalWarmSessionStore.shared.evictAll()
     }
@@ -371,7 +379,7 @@ final class DirectSSHConnections: @unchecked Sendable {
     }
 }
 
-private final class DirectSSHErrorHandler: ChannelInboundHandler, Sendable {
+final class DirectSSHErrorHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = ByteBuffer
     func errorCaught(context: ChannelHandlerContext, error: Error) { context.close(promise: nil) }
 }

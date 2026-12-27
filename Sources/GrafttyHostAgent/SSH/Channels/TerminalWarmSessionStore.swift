@@ -199,7 +199,7 @@ public final class TerminalStreamHub: @unchecked Sendable {
 
     private func startReader() {
         let stream = self.stream
-        let task = Task { [weak self] in
+        let task = Task(priority: .userInitiated) { [weak self] in
             if let raw = stream as? any PagedTerminalRawForwardingStream {
                 for await item in raw.relayItems {
                     guard let self, !Task.isCancelled else { return }

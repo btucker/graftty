@@ -96,6 +96,7 @@ struct SingleSessionView: View {
     private let isTerminalSheet: Bool
     @State private var decision = WorktreeDecisionPresentation()
     @State private var terminalSheet = CompactTerminalPresentation()
+    @State private var agentLink: MobileAgentLink?
     @State private var terminalSheetWorktree: WorktreePanes?
     @State private var agentLaunchSelection = CompactAgentLaunchSelection()
     /// IPAD-2.26: contained routes keep the home-indicator inset, so their
@@ -388,6 +389,12 @@ struct SingleSessionView: View {
             MobileWorktreeDecision(host: step.host, context: context, hide: hide, theme: terminalTheme,
                                    managementTransport: previewManagementTransport)
         }
+        .mobileAgentLinks(host: step.host, worktree: paneWorktree, session: step.sessionName)
+        .sheet(item: $agentLink) { MobileAgentBrowser(request: $0) }
+        .onChange(of: terminalLinkScope) { _, _ in agentLink = nil }
+        .onChange(of: isPaneFocused && connection == .live && scenePhase == .active && gate?.state == .unlocked) {
+            _, active in if !active { agentLink = nil }
+        }
         .alert("Could not open link", isPresented: Binding(
             get: { terminalBrowserError != nil }, set: { if !$0 { terminalBrowserError = nil } }
         )) { Button("OK") { terminalBrowserError = nil } } message: { Text(terminalBrowserError ?? "") }
@@ -421,6 +428,11 @@ struct SingleSessionView: View {
         retainedPanes?.detach(retainedPaneKey, owner: retainedAttachmentID)
         client = nil
         if connection != .ended { connection = .connecting }
+    }
+
+    private var terminalLinkScope: TerminalBrowserRequest.Scope {
+        .init(hostID: step.host.id, worktree: step.worktreePath ?? "", sessionName: step.sessionName,
+              ownerDeviceID: client?.isOwner == true ? coordinator?.localDeviceID : nil)
     }
 
     private var worktreeContext: SidebarWorktreeContext? {
@@ -603,7 +615,17 @@ struct SingleSessionView: View {
             } else if showsChat, let agent = chatAgent, let path = step.worktreePath {
                 // The terminal session stays attached underneath; only this view changes.
                 MobileAgentChatView(host: step.host, worktreePath: path, agent: agent, model: embeddedChatModel ?? chatModel,
-                    theme: terminalTheme, isPaneFocused: isPaneFocused, attentionContext: paneWorktreeContext,
+                    theme: terminalTheme, isPaneFocused: isPaneFocused,
+                    railTopInset: Self.chatRailTopInset(
+                        isEmbeddedPane: isEmbeddedPane,
+                        hasCompactWorkspace: compactWorkspace != nil,
+                        topSafeAreaInset: topSafeAreaInset,
+                        hasFloatingControls: step.worktreePath != nil && coordinator != nil,
+                        floatingControlsHeight: floatingControlsHeight,
+                        inputRequestHeight: inputRequestHeight,
+                        topOverlayInset: topOverlayInset
+                    ),
+                    attentionContext: paneWorktreeContext,
                     showTerminal: { if isEmbeddedPane { onEmbeddedShowTerminal() } else { setCompactShowsChat(false) } })
                     .padding(.top, compactContentTopInset)
                     // The terminal reports its own touches. Chat selects its pane here.
@@ -731,11 +753,11 @@ struct SingleSessionView: View {
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if let model = scrollbackMapModel, let timeline = agentScrollbackTimeline {
+                if Self.showsTerminalScrollbackRail(showsChat: showsChat),
+                   let model = scrollbackMapModel, let timeline = agentScrollbackTimeline {
                     // CONTEXT-37: below the floating controls, which hold Worktree context.
-                    let controlsHeight = step.worktreePath != nil && coordinator != nil ? floatingControlsHeight : 0
                     ScrollbackMapOverlayHost(model: model, timeline: timeline, terminalTheme: terminalTheme,
-                                             isVisible: scenePhase == .active && connection == .live && !showsChat,
+                                             isVisible: scenePhase == .active && connection == .live,
                                              recovery: .pairedCodex(sessionAgent),
                                              loadEarlier: loadEarlierCodexPage,
                                              showSavedMessages: sessionAgent?.provider == "codex" && coordinator != nil
@@ -746,11 +768,16 @@ struct SingleSessionView: View {
                             if let agent = sessionAgent, let path = paneWorktree?.path {
                                 MobileSavedMessagesView(host: step.host, path: path, agent: agent,
                                                         loadTerminalPage: loadEarlierCodexPage)
+                                    .mobileAgentLinks(host: step.host, worktree: paneWorktree, session: step.sessionName)
                                     .id(agent.assignmentID ?? agent.id)
                             }
                         }
-                        .padding(.top, max(ScrollbackMapLayout.topInset(belowControlsAt: 12, controlsHeight: controlsHeight),
-                                          inputRequestHeight > 0 ? topOverlayInset : 0))
+                        .padding(.top, Self.floatingRailTopInset(
+                            hasFloatingControls: step.worktreePath != nil && coordinator != nil,
+                            floatingControlsHeight: floatingControlsHeight,
+                            inputRequestHeight: inputRequestHeight,
+                            topOverlayInset: topOverlayInset
+                        ))
                         // CONTEXT-49: the map ends where the terminal does, above the keyboard and its control bar.
                         .padding(.bottom, terminalContentBottom > 0 ? max(0, containedContentBottom - terminalContentBottom) : 0)
                 }
@@ -1696,6 +1723,16 @@ struct SingleSessionView: View {
             onOpenURL: { url in
                 guard let coordinator, let worktree = step.worktreePath else {
                     terminalBrowserError = "Browser links require a tracked worktree on the originating host."
+                    return
+                }
+                if AgentLink.handles(url) {
+                    guard isPaneFocused, client.isOwner, connection == .live,
+                          scenePhase == .active, gate?.state == .unlocked,
+                          let row = paneWorktree, row.path == worktree else {
+                        terminalBrowserError = "Reconnect and take control of the originating pane to open this link."
+                        return
+                    }
+                    agentLink = MobileAgentLink(url: url, host: step.host, worktree: row, session: step.sessionName)
                     return
                 }
                 terminalBrowserRequest = TerminalBrowserRequest(url: url, scope: .init(

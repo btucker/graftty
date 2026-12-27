@@ -132,7 +132,7 @@ struct MobileWorktreeOverviewView: View {
             ForEach(overview.agents) { agent in
                 MobileAgentCard(host: host, agent: agent, theme: theme) { onSelect(agent.session) }
                     .modifier(MobileAgentMenu(host: host, path: path, agentID: agent.info.id,
-                                              action: agent.info.sidebarAction, commands: commands, onRelaunch: onSelect))
+                                              actions: agent.info.sidebarActions, commands: commands, onRelaunch: onSelect))
             }
             if !overview.terminals.isEmpty {
                 sectionLabel("Terminals").padding(.top, 8)
@@ -182,6 +182,9 @@ private struct MobileAgentCard: View {
                 HStack(spacing: 9) {
                     AgentProviderIcon(provider: agent.provider)
                     Text(agent.title).font(.body.weight(.semibold)).lineLimit(1)
+                    if agent.info.isPrimary == true && !agent.info.isCompleted {
+                        Text("lead").font(.caption.weight(.medium)).foregroundStyle(theme.foreground.opacity(0.7))
+                    }
                     Spacer(minLength: 4)
                     MobileAgentStatusBadge(agent: agent.info, hostID: host.id, needsInput: isWaiting,
                         isBusy: agent.state == .working ? true : agent.state == .idle ? false : nil,

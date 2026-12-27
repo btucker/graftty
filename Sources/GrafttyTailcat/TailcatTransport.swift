@@ -311,6 +311,9 @@ private final class SocketBridge: @unchecked Sendable {
         let thread = Thread { body() }
         thread.name = name
         thread.stackSize = 256 * 1024
+        #if canImport(Darwin)
+        thread.qualityOfService = .userInitiated
+        #endif
         thread.start()
     }
     func stop() {

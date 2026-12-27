@@ -29,6 +29,7 @@ struct RemoteWorkspaceContentView: View {
     var conversationRequest: @MainActor (String, AgentConversationAction) async throws -> WorktreeManagementResponse = { _, _ in
         .error(code: "unavailable", message: "The host connection is unavailable.", forceAllowed: false, shortStatus: nil)
     }
+    var openAgentLink: (URL, String) -> Void = { _, _ in AgentLinkAlert.show(AgentLink.Failure.unavailable) }
     /// Chat for one of this worktree's agents, through the host connection.
     var chatConnection: @MainActor (String) -> AgentChatConnection? = { _ in nil }
     @State private var chatModels = AgentChatModelStore<String>()
@@ -74,7 +75,8 @@ struct RemoteWorkspaceContentView: View {
                                      connection: connection, theme: terminalManager.theme.core,
                                      worktreePath: worktree.path, isPaneFocused: layout.focusedSession == session,
                                      attentionContext: attentionContext, session: session,
-                                     showTerminal: { setView(session, chat: false) }))
+                                     showTerminal: { setView(session, chat: false) })
+            .agentLinks { openAgentLink($0, session) })
     }
     private func select(_ session: String) {
         guard viewer.isSelected(worktreeKey) else { return }
@@ -210,6 +212,7 @@ struct RemoteWorkspaceContentView: View {
         model.chatSwitch = chatSwitch(session)
         model.request = AgentCardRequest(context: attentionContext, session: session, foreground: terminalManager.theme.foreground).map { AnyView($0) }
         model.session = session
+        model.openAgentLink = { openAgentLink($0, session) }
         model.nameKey = info?.id
         model.hostName = info?.suggestedName
         return model
@@ -233,8 +236,8 @@ struct RemoteWorkspaceContentView: View {
         } else if let group = layout.group(containing: session), layout.groups.count > 1 {
             Button("Remove from stage") { removePane(group.id) }
         }
-        if let agent = agent(session), let action = agent.sidebarAction {
-            commands.button(for: action, agentID: agent.id, request: {
+        if let agent = agent(session) {
+            commands.buttons(for: agent.sidebarActions, agentID: agent.id, request: { action in
                 try await conversationRequest(agent.id, action)
             }, onRelaunch: { session in
                 pendingAgentSession = session

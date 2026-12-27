@@ -7,17 +7,21 @@ import SwiftUI
 enum AgentChatPresentation {
     final class Transcript {
         let rows: [Row]
+        let railMessages: [AgentChatScrollRail.MessageItem]
         let worktreePath: String?
         let sequence: Int
 
         init(_ snapshot: AgentChatSnapshot, worktreePath: String?) {
-            rows = AgentChatPresentation.rows(snapshot.items, worktreePath: worktreePath)
+            let built = AgentChatPresentation.rows(snapshot.items, worktreePath: worktreePath)
+            rows = built
+            railMessages = built.flatMap(\.railMessages)
             self.worktreePath = worktreePath
             sequence = snapshot.sequence
         }
 
-        private init(rows: [Row], sequence: Int, worktreePath: String?) {
+        private init(rows: [Row], railMessages: [AgentChatScrollRail.MessageItem], sequence: Int, worktreePath: String?) {
             self.rows = rows
+            self.railMessages = railMessages
             self.sequence = sequence
             self.worktreePath = worktreePath
         }
@@ -27,22 +31,33 @@ enum AgentChatPresentation {
             switch update.event {
             case .textDelta(let itemID, _, _, _): id = itemID
             case .item(let item): id = item.id
-            default: return Transcript(rows: rows, sequence: snapshot.sequence, worktreePath: worktreePath)
+            default:
+                return Transcript(rows: rows, railMessages: railMessages, sequence: snapshot.sequence, worktreePath: worktreePath)
             }
             guard let last = snapshot.items.last, last.id == id else { return nil }
             var updated = rows
+            var updatedRail = railMessages
             if let previous = rows.last, previous.id == id, !previous.isActivity, last.kind == .agent {
-                updated[updated.count - 1] = Row(items: [last], isActivity: false, turn: previous.turn, isWhy: previous.isWhy)
+                let replacement = Row(items: [last], isActivity: false, turn: previous.turn, isWhy: previous.isWhy)
+                updated[updated.count - 1] = replacement
+                updatedRail.removeLast(previous.railMessages.count)
+                updatedRail.append(contentsOf: replacement.railMessages)
             } else {
                 // Reconsider the preceding work and any short narration now bracketed by work.
                 let suffix = rows.suffix(3)
                 let appended = rows.last?.items.last?.id != id
                 let count = suffix.reduce(appended ? 1 : 0) { $0 + $1.items.count }
+                let removedRailCount = suffix.reduce(0) { $0 + $1.railMessages.count }
                 updated.removeLast(suffix.count)
-                updated += AgentChatPresentation.rows(Array(snapshot.items.suffix(count)),
+                updatedRail.removeLast(removedRailCount)
+                let rebuilt = AgentChatPresentation.rows(Array(snapshot.items.suffix(count)),
                     worktreePath: worktreePath, initialTurn: updated.last?.turn, initialWhy: updated.last?.isWhy == true)
+                updated += rebuilt
+                for row in rebuilt {
+                    updatedRail.append(contentsOf: row.railMessages)
+                }
             }
-            return Transcript(rows: updated, sequence: snapshot.sequence, worktreePath: worktreePath)
+            return Transcript(rows: updated, railMessages: updatedRail, sequence: snapshot.sequence, worktreePath: worktreePath)
         }
     }
 
@@ -64,6 +79,8 @@ enum AgentChatPresentation {
         let fileDiffs: [FileDiffSummary]
         /// Precomputed `graftty preview` / `graftty image` files invoked in this activity group.
         let previewAttachments: [PreviewAttachment]
+        /// Precomputed scroll-rail marks for this row so incremental streaming stays O(1).
+        let railMessages: [AgentChatScrollRail.MessageItem]
 
         init(items: [AgentChatItem], isActivity: Bool, worktreePath: String? = nil, turn: String? = nil, isWhy: Bool = false) {
             self.items = items
@@ -74,6 +91,7 @@ enum AgentChatPresentation {
             summary = isActivity ? Self.makeSummary(for: steps) : ""
             fileDiffs = isActivity ? Self.extractFileDiffs(from: steps) : []
             previewAttachments = isActivity ? Self.extractPreviews(from: items, worktreePath: worktreePath) : []
+            railMessages = AgentChatScrollRail.messages(forItems: items, isHidden: isWhy && items.first?.kind != .notice, isActivity: isActivity)
         }
 
         private static func extractFileDiffs(from steps: [AgentChatItem]) -> [FileDiffSummary] {

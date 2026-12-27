@@ -215,3 +215,70 @@ struct Phase4MobileSessionTests {
         #expect(elapsed < .milliseconds(500))
     }
 }
+
+@MainActor
+@Suite("Mobile adaptive output pump")
+struct MobileAdaptivePacingTests {
+    @Test func pumpReportsParseTimingOnCompletionAndNilOnCheckpointDiscard() async {
+        var gates: [CheckedContinuation<Void, Never>] = []
+        var completions: [(bytes: Int, elapsed: UInt64?)] = []
+        let pump = PagedBinaryOutputPump(
+            waitForParserBacklog: {},
+            applyOutput: { data, _ in
+                await withCheckedContinuation { continuation in
+                    gates.append(continuation)
+                }
+                return UInt64(data.count) * 10
+            },
+            afterApply: {}
+        )
+
+        let first = Data(repeating: 0x41, count: 64)
+        let second = Data(repeating: 0x42, count: 128)
+        await pump.enqueue(first) { elapsed in completions.append((first.count, elapsed)) }
+        await pump.enqueue(second) { elapsed in completions.append((second.count, elapsed)) }
+
+        for _ in 0..<50 where gates.isEmpty {
+            await Task.yield()
+        }
+        #expect(gates.count == 1)
+        #expect(completions.isEmpty)
+
+        pump.noteCursorSync()
+        #expect(pump.hasUnappliedPreSyncOutput)
+
+        // Reset (e.g. replacement checkpoint) discards queued second chunk with nil timing immediately.
+        pump.reset()
+        #expect(completions.count == 1)
+        #expect(completions[0].bytes == second.count)
+        #expect(completions[0].elapsed == nil)
+
+        // Enqueue a new chunk on the fresh generation and sync cursor while it is in flight;
+        // finishing the superseded generation's first chunk must NOT clear the new generation's flag.
+        let third = Data(repeating: 0x43, count: 32)
+        await pump.enqueue(third) { elapsed in completions.append((third.count, elapsed)) }
+        for _ in 0..<50 where gates.count < 2 {
+            await Task.yield()
+        }
+        #expect(gates.count == 2)
+        pump.noteCursorSync()
+        #expect(pump.hasUnappliedPreSyncOutput)
+
+        gates[0].resume()
+        for _ in 0..<50 where completions.count < 2 {
+            await Task.yield()
+        }
+        #expect(completions.count == 2)
+        #expect(completions[1].bytes == first.count)
+        #expect(completions[1].elapsed == 640)
+        // New generation's in-flight chunk is still pre-sync!
+        #expect(pump.hasUnappliedPreSyncOutput)
+
+        gates[1].resume()
+        await pump.drain()
+        #expect(completions.count == 3)
+        #expect(completions[2].bytes == third.count)
+        #expect(completions[2].elapsed == 320)
+        #expect(!pump.hasUnappliedPreSyncOutput)
+    }
+}

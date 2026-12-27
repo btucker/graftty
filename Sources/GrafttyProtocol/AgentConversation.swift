@@ -2,20 +2,23 @@ import Foundation
 
 public enum AgentConversationAction: Codable, Hashable, Sendable {
     case read, resume, messages(from: UInt64)
+    case makeLead(assignmentID: UUID)
     case terminate(assignmentID: UUID, conversation: String)
     public enum RecoveryOperation: String, Codable, Sendable { case restart, close }
     case recover(completionID: UUID, operation: RecoveryOperation)
 
     // Preserve the original scalar wire format for existing viewers and hosts.
     private enum Legacy: String, Codable { case read, resume }
-    private enum Keys: String, CodingKey { case messagesFrom, completionID, operation, terminateAssignment, conversation }
+    private enum Keys: String, CodingKey { case messagesFrom, leadAssignment, completionID, operation, terminateAssignment, conversation }
 
     public init(from decoder: Decoder) throws {
         if let legacy = try? decoder.singleValueContainer().decode(Legacy.self) {
             self = legacy == .read ? .read : .resume
         } else {
             let values = try decoder.container(keyedBy: Keys.self)
-            if values.contains(.terminateAssignment) {
+            if values.contains(.leadAssignment) {
+                self = .makeLead(assignmentID: try values.decode(UUID.self, forKey: .leadAssignment))
+            } else if values.contains(.terminateAssignment) {
                 self = .terminate(assignmentID: try values.decode(UUID.self, forKey: .terminateAssignment),
                                   conversation: try values.decode(String.self, forKey: .conversation))
             } else if values.contains(.operation) {
@@ -32,6 +35,9 @@ public enum AgentConversationAction: Codable, Hashable, Sendable {
         case .read, .resume:
             var value = encoder.singleValueContainer()
             try value.encode(self == .read ? Legacy.read : .resume)
+        case .makeLead(let assignmentID):
+            var values = encoder.container(keyedBy: Keys.self)
+            try values.encode(assignmentID, forKey: .leadAssignment)
         case .terminate(let assignmentID, let conversation):
             var values = encoder.container(keyedBy: Keys.self)
             try values.encode(assignmentID, forKey: .terminateAssignment)

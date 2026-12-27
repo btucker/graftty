@@ -56,6 +56,12 @@ import NIOSSH
 /// `channelInactive` all run on that loop; `loop.execute` callbacks in
 /// `attach` also run there. `_receivedHello` is the one exception — see
 /// `helloLock`.
+/// Lightweight lifecycle and interactive-burst notifications emitted by
+/// `TerminalSessionHandler` so hosts (such as macOS App Nap suppression) can
+/// keep attached and interactive remote terminals responsive across both local
+/// and relayed panes.
+public typealias TerminalSessionActivity = RemoteTerminalSessionActivity
+
 public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sendable {
     public typealias InboundIn = SSHChannelData
     public typealias OutboundOut = SSHChannelData
@@ -73,6 +79,8 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
     private let previewRefreshInterval: Duration
     private let canPark: @Sendable () -> Bool
     private let warmSessionStore: TerminalWarmSessionStore?
+    private let onTerminalActivity: (@Sendable (TerminalSessionActivity) -> Void)?
+    private var didReportAttached = false
     private var initialVisibility: TerminalVisibility = .visible
     private var pendingAttachHello: WebControlEnvelope?
     private var pendingResumeCursor: TerminalResumeCursor?
@@ -203,7 +211,8 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         coalesceWindow: Duration = TerminalOutputCoalescer.defaultWindow,
         previewRefreshInterval: Duration = .milliseconds(600),
         warmSessionStore: TerminalWarmSessionStore? = .shared,
-        canPark: @escaping @Sendable () -> Bool = { true }
+        canPark: @escaping @Sendable () -> Bool = { true },
+        onTerminalActivity: (@Sendable (TerminalSessionActivity) -> Void)? = nil
     ) {
         self.streamFactory = streamFactory
         self.pagedFactory = pagedFactory
@@ -218,6 +227,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         self.previewRefreshInterval = previewRefreshInterval
         self.warmSessionStore = warmSessionStore
         self.canPark = canPark
+        self.onTerminalActivity = onTerminalActivity
     }
 
     public func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -246,6 +256,9 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                 return
             }
             let payload = Data(bytes)
+            if !payload.isEmpty {
+                onTerminalActivity?(.interactive)
+            }
             if receivedHello, let coordinator {
                 // REMOTE-9.2: owner-gated once the client has opted into
                 // the control carrier.
@@ -330,6 +343,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
 
         case let winEvent as SSHChannelRequestEvent.WindowChangeRequest:
             guard let snapshot = stream else { return }
+            onTerminalActivity?(.interactive)
             let cols = winEvent.terminalCharacterWidth
             let rows = winEvent.terminalRowHeight
             if receivedHello, let coordinator {
@@ -362,7 +376,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                 if let syncResizing = snapshot as? TerminalSyncResizing {
                     syncResizing.resize(cols: UInt16(clamping: cols), rows: UInt16(clamping: rows))
                 } else {
-                    Task { [snapshot] in
+                    Task(priority: .userInitiated) { [snapshot] in
                         await snapshot.resize(cols: cols, rows: rows)
                     }
                 }
@@ -381,6 +395,10 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         streamHub = nil
         let sessionName = activeSessionName
         attachment = .closed
+        if didReportAttached {
+            didReportAttached = false
+            onTerminalActivity?(.detached)
+        }
 
         // Transition a paused warm hub into parked mode SYNCHRONOUSLY before
         // tearing down the forwarding queue so zero stream items can drop in
@@ -456,7 +474,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
             bufferingPolicy: .bufferingOldest(Self.maxPendingPTYWriteChunks)
         ) { continuation = $0 }
         ptyWriteContinuation = continuation
-        ptyWriterTask = Task {
+        ptyWriterTask = Task(priority: .userInitiated) {
             for await chunk in pipe {
                 guard !Task.isCancelled else { return }
                 if chunk.ownerAuthorized { try? await stream.sendOwnerInput(chunk.data) }
@@ -548,7 +566,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                     try? syncResizing.resize(windowSize: windowSize)
                 } else {
                     let snapshot = self.stream
-                    Task { [snapshot] in
+                    Task(priority: .userInitiated) { [snapshot] in
                         await snapshot?.resize(cols: Int(windowSize.cols), rows: Int(windowSize.rows))
                     }
                 }
@@ -621,7 +639,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
             continuation = $0
         }
         pagingRequestContinuation = continuation
-        pagingRequestTask = Task {
+        pagingRequestTask = Task(priority: .userInitiated) {
             for await request in queue {
                 guard !Task.isCancelled else { return }
                 do {
@@ -643,7 +661,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
             continuation = $0
         }
         relayControlContinuation = continuation
-        relayControlTask = Task {
+        relayControlTask = Task(priority: .userInitiated) {
             for await command in queue {
                 guard !Task.isCancelled else { return }
                 switch command {
@@ -705,7 +723,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                 deflate: deflate
             )
         } else if let byteStream = stream as? any TerminalByteStream {
-            let readerTask = Task {
+            let readerTask = Task(priority: .userInitiated) {
                 for await chunk in byteStream.inboundBytes {
                     guard !Task.isCancelled else { return }
                     await backpressureGate.acquire(chunk.count)
@@ -727,7 +745,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         let startVisibility = self.initialVisibility
         let relayControl = self.relayControlContinuation
 
-        inboundForwardingTask = Task { [weak self] in
+        inboundForwardingTask = Task(priority: .userInitiated) { [weak self] in
             defer {
                 backpressureGate.cancel()
                 if case .raw(let readerTask) = mode {
@@ -772,7 +790,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                 guard coalesceTimer == nil else { return }
                 coalesceGen &+= 1
                 let gen = coalesceGen
-                coalesceTimer = Task {
+                coalesceTimer = Task(priority: .userInitiated) {
                     try? await Task.sleep(for: effectiveCoalesceWindow)
                     guard !Task.isCancelled else { return }
                     continuation.yield(.coalesceTimeout(gen))
@@ -1338,6 +1356,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
             channel.close(promise: nil)
             return
         }
+        onTerminalActivity?(.interactive)
         let factory = streamFactory
         let pagedFactory = pagedFactory
         let ownership = ownershipStore.snapshot(sessionName: sessionName)
@@ -1349,7 +1368,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         let deviceID = self.deviceID
         activeSessionName = sessionName
 
-        Task { [weak self] in
+        Task(priority: .userInitiated) { [weak self] in
             do {
                 var reclaimed: TerminalWarmSessionStore.ReclaimedSession?
                 var preparedForwardContinuation: AsyncStream<ForwardCommand>.Continuation?
@@ -1402,6 +1421,8 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                     }
                     self.attachment = .attached(stream)
                     self.streamHub = hub
+                    self.didReportAttached = true
+                    self.onTerminalActivity?(.attached)
                     self.startPTYWriter(stream: stream)
                     if let paged = stream as? any PagedTerminalStream {
                         self.startPagingRequestWriter(stream: paged, channel: channel)
@@ -1489,6 +1510,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                PagedTerminalEnvelope.looksLikePagingFrame(payload),
                let paging = try? PagedTerminalEnvelope.parse(payload),
                let request = paging.request {
+                onTerminalActivity?(.interactive)
                 handlePagingRequest(request, channel: channel)
                 continue
             }
@@ -1501,6 +1523,9 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
             }
             switch envelope {
             case .visibility(let mode):
+                if mode == .visible {
+                    onTerminalActivity?(.interactive)
+                }
                 forwardCommandContinuation?.yield(.setVisibility(mode))
                 relayControlContinuation?.yield(.visibility(mode))
             case .pause:
@@ -1510,6 +1535,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                 continue
             case let .resume(incarnation, mutationEpoch, lastSeq):
                 isPausedForPark = false
+                onTerminalActivity?(.interactive)
                 let cursor = TerminalResumeCursor(
                     incarnation: incarnation,
                     mutationEpoch: mutationEpoch,
@@ -1523,6 +1549,12 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                 break
             }
             guard receivedHello else { continue }
+            switch envelope {
+            case .takeControl, .ownerResize, .resize, .imagePaste:
+                onTerminalActivity?(.interactive)
+            default:
+                break
+            }
             coordinator?.handleControl(envelope)
         }
         if oversized {

@@ -35,17 +35,25 @@ struct TerminalOutputPacing {
         guard now > delivery.time else { return }
         // Measure only delivery -> next receive, excluding the network wait.
         // Already granted credit cannot be retracted.
-        let desired = Double(delivery.bytes) * targetNanoseconds / Double(now - delivery.time)
+        recordProcessing(bytes: delivery.bytes, elapsedNanoseconds: now - delivery.time)
+    }
+
+    mutating func recordProcessing(bytes: Int, elapsedNanoseconds: UInt64) {
+        guard adaptive, bytes > 0, elapsedNanoseconds > 0 else { return }
+        let desired = Double(bytes) * targetNanoseconds / Double(elapsedNanoseconds)
         windowBytes = desired >= Double(maximumWindowBytes) ? maximumWindowBytes
             : max(min(maximumWindowBytes, 128 * 1024), Int(desired))
+    }
+
+    var acknowledgementQuantum: Int {
+        adaptive ? max(16 * 1024, windowBytes / 8) : maximumWindowBytes / 8
     }
 
     func acknowledgement(consumed: UInt64, acknowledged: UInt64) -> UInt64? {
         let held = UInt64(maximumWindowBytes - windowBytes)
         let available = consumed > held ? consumed - held : 0
-        let quantum = adaptive ? max(16 * 1024, windowBytes / 8) : maximumWindowBytes / 8
         guard available > acknowledged,
-              available - acknowledged >= UInt64(quantum) else { return nil }
+              available - acknowledged >= UInt64(acknowledgementQuantum) else { return nil }
         return available
     }
 }

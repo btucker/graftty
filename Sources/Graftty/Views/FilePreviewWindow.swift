@@ -35,6 +35,25 @@ enum PreviewQuestionLayout {
 @MainActor
 final class FilePreviewWindows: ObservableObject {
     static let shared = FilePreviewWindows(history: .shared, inline: .shared)
+    weak var remoteHosts: RemoteMacsModel?
+
+    func openAgentLink(_ url: URL, path: String?, session: String? = nil) {
+        if let path, path.hasPrefix("/") {
+            NSWorkspace.shared.open(url)
+            return
+        }
+        if let path, let remoteHosts {
+            for remote in remoteHosts.savedRemoteMacs {
+                let identity = RemoteMacIdentity(remote)
+                if let source = identity.previewedPath(path) {
+                    remoteHosts.openAgentLink(url, from: identity, worktreePath: source, session: session)
+                    return
+                }
+            }
+        }
+        AgentLinkAlert.show(AgentLink.Failure.unavailable)
+    }
+
     /// One listing poll per worktree for the toolbar button and the window.
     let offerPolls = ResourceOfferPolls()
     private let history: FilePreviewHistory
@@ -462,6 +481,7 @@ private struct FilePreviewWindowContent: View {
     private func questionPanel(_ question: PreviewQuestion, insets: NativeFilePreviewTray.DocumentInsets, in size: CGSize) -> some View {
         let beside = insets.trailing > 0
         return WorktreeQuestionPanel(context: question.context, missingFiles: question.missingFiles) { questionHeight = $0 }
+            .agentLinks { [path = model.entry.worktreePath] url in windows.openAgentLink(url, path: path, session: question.context.questionPaneID) }
             .id(question.context.questionOccurrence)
             .environment(\.worktreeContextActions, question.actions)
             .environment(question.store)
