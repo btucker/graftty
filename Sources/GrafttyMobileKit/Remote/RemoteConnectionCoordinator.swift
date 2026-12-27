@@ -94,6 +94,7 @@ public final class RemoteConnectionCoordinator {
         authenticationOffers.consume(offers, sessionName: sessionName, ownerDeviceID: ownerDeviceID,
                                      canPresent: canPresent)
     }
+    private let agentLinkSessions = AgentLinkSessions()
     private let pinnedHostStore: PinnedHostStore
     private let snapshotCache: HostSnapshotCache
     private let presentationDiskStore: PresentationDiskStore
@@ -851,11 +852,23 @@ public final class RemoteConnectionCoordinator {
             // A legacy host row may have no surviving pin. Forget is
             // idempotent from the user's point of view.
         }
+        await agentLinkSessions.close(deviceID)
         // Re-clear after async disk removal and pin deletion so a concurrent
         // dial during the suspension cannot resurrect a stale in-memory seed.
         resumeSeeds[deviceID] = nil
         missingResumeSeedIDs.remove(deviceID)
         resumeSeedGenerations[deviceID, default: 0] &+= 1
+    }
+
+    func relayedAgentPage(_ url: URL, route: AgentLinkRoute, via relay: Host, origin: Host)
+        async throws -> (AgentLink, DirectSSHHostConnection) {
+        guard desiredConnectionsAllowed, connectionsAllowed, relay.id != origin.id,
+              let relayPin = pinnedHost(for: relay), relayPin.id != route.target.device,
+              let pin = pinnedHost(for: origin), pin.id == route.target.device,
+              liveConnections.byHost[origin.id] == nil,
+              let outer = liveConnections.byHost[relay.id] else { throw AgentLink.Failure.unavailable }
+        return try await agentLinkSessions.open(url, route: route, origin: pin.fingerprint,
+                                                relay: outer, pins: pinnedHostStore)
     }
 
     private func pinnedHost(for host: Host) -> PinnedHost? {

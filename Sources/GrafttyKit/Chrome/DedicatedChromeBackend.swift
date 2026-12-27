@@ -6,7 +6,7 @@ import GrafttyProtocol
 import ImageIO
 import Network
 
-/// Launches only Graftty's isolated headless profile. Never attaches to personal Chrome.
+/// Launches isolated Chrome profiles. Never attaches to personal Chrome.
 public actor DedicatedChromeBackend: ChromeTabBackend {
     public enum Failure: Error { case unavailable, launchFailed, disconnected, busy, timeout, invalidTab, tooManyTabs, protocolError(String) }
     private let profile: URL
@@ -366,7 +366,45 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
         return String(decoding: clean.utf8.prefix(bytes), as: UTF8.self)
     }
 
-    private func connect() async throws {
+    /// WebKit bypasses SOCKS for loopback even when failover is disabled.
+    /// Keep a visible, disposable Chrome context pinned to a single SSH tunnel.
+    public typealias AgentTunnel = @Sendable (NWConnection) async throws -> Void
+    private var agentTab: String?
+
+    public static func showAgentPage(_ url: URL, tunnel: @escaping AgentTunnel) async throws {
+        let profile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let browser = DedicatedChromeBackend(testProfile: profile, allowLoopback: false)
+        defer { try? FileManager.default.removeItem(at: profile) }
+        do {
+            try await browser.openAgentPage(url, tunnel: tunnel)
+            await browser.waitForWindow()
+        } catch {
+            await browser.shutdown()
+            throw error
+        }
+    }
+
+    private func waitForWindow() async {
+        let child = pipe
+        await receiver?.value
+        _ = await child?.waitForExit()
+    }
+
+    func openAgentPage(_ url: URL, headless: Bool = false, tunnel: @escaping AgentTunnel) async throws {
+        guard pipe == nil, AgentLink.handles(url), let endpoint = BrowserDestination(url: url) else {
+            throw Failure.invalidTab
+        }
+        authorization = { true }
+        defer { authorization = nil }
+        try await connect(agent: (endpoint, tunnel), headless: headless)
+        let result = try await call("Target.createTarget", params: targetParameters(url: url.absoluteString))
+        guard let id = result["targetId"] as? String else { throw Failure.launchFailed }
+        agentTab = id
+        _ = try await call("Target.setDiscoverTargets", params: ["discover": true])
+        _ = try await call("Target.activateTarget", params: ["targetId": id])
+    }
+
+    private func connect(agent: (BrowserDestination, AgentTunnel)? = nil, headless: Bool = true) async throws {
         if pipe != nil { return }
         if let testPipe {
             startReceiving(testPipe)
@@ -376,7 +414,7 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
         guard FileManager.default.isExecutableFile(atPath: executable.path) else { throw Failure.unavailable }
         try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard !hasLiveProfileLock() else { throw Failure.protocolError("This dedicated Chrome profile is already running.") }
-        let proxy = try ChromeNetworkProxy { [weak self] in await self?.approvedLocalAddress($0) }
+        let proxy = try ChromeNetworkProxy(agent: agent) { [weak self] in await self?.approvedLocalAddress($0) }
         let port = try await proxy.start()
         let proxyServer = "socks5://127.0.0.1:\(port)"
         do {
@@ -384,13 +422,13 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
                 throw Failure.protocolError("Pane ownership changed.")
             }
             let pipe = try ChromeDebugPipe.launch(executable: executable, arguments: [
-                "--headless=new", "--user-data-dir=\(profile.path)", "--remote-debugging-pipe",
+                headless ? "--headless=new" : "--no-startup-window", "--user-data-dir=\(profile.path)", "--remote-debugging-pipe",
                 "--proxy-server=\(proxyServer)", "--proxy-bypass-list=<-loopback>",
                 "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
                 "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                 "--disable-extensions", "--disable-background-networking",
-                "--no-first-run", "--no-default-browser-check", "--window-size=1024,768", "about:blank"
-            ])
+                "--no-first-run", "--no-default-browser-check", "--window-size=1024,768"
+            ] + (headless ? ["about:blank"] : []))
             self.proxy = proxy
             startReceiving(pipe)
             do {
@@ -401,7 +439,7 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
                     params: ["proxyServer": proxyServer, "proxyBypassList": "<-loopback>", "disposeOnDetach": true])
                 guard let contextID = result["browserContextId"] as? String else { throw Failure.launchFailed }
                 browserContextID = contextID
-                _ = try await call("Target.createTarget", params: targetParameters(url: "about:blank"))
+                if agent == nil { _ = try await call("Target.createTarget", params: targetParameters(url: "about:blank")) }
             } catch {
                 lostPipe(pipe)
                 throw error
@@ -547,6 +585,12 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
                 try? offerLaunches.created(offer.id, tabID: tabID)
             }
             entry.timeout.cancel(); entry.send?.cancel(); entry.continuation.resume(returning: data); return
+        }
+        if let agentTab, json["method"] as? String == "Target.targetDestroyed",
+           (json["params"] as? [String: Any])?["targetId"] as? String == agentTab {
+            self.agentTab = nil
+            Task { await shutdown() }
+            return
         }
         guard let method = json["method"] as? String,
               let eventSession = json["sessionId"] as? String, eventSession == sessionID else { return }
@@ -804,7 +848,11 @@ private final class ChromeNetworkProxy: @unchecked Sendable {
     private var localConnections: Set<UUID> = []
     private var stopped = false
 
-    init(authorizeLocal: @escaping ChromeLocalDestinationAuthorization) throws {
+    private let agent: (BrowserDestination, DedicatedChromeBackend.AgentTunnel)?
+
+    init(agent: (BrowserDestination, DedicatedChromeBackend.AgentTunnel)? = nil,
+         authorizeLocal: @escaping ChromeLocalDestinationAuthorization) throws {
+        self.agent = agent
         self.authorizeLocal = authorizeLocal
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
@@ -883,9 +931,17 @@ private final class ChromeNetworkProxy: @unchecked Sendable {
         let handshakeDeadline = DispatchWorkItem { connection.cancel() }
         queue.asyncAfter(deadline: .now() + 15, execute: handshakeDeadline)
         Task {
-            defer { handshakeDeadline.cancel(); connection.cancel() }
+            var handedOff = false
+            defer { handshakeDeadline.cancel(); if !handedOff { connection.cancel() } }
             do {
                 let destination = try await Self.readDestination(connection)
+                if let agent, destination.isLoopback {
+                    guard destination == agent.0 else { throw DedicatedChromeBackend.Failure.invalidTab }
+                    // The SSH bridge sends SOCKS success only after host authorization.
+                    try await agent.1(connection)
+                    handedOff = true
+                    return
+                }
                 if destination.numericHost != nil && !destination.isPublicAddress {
                     // Track an in-flight local connection before checking authorization,
                     // so clearing the viewer also cancels suspended handshakes.

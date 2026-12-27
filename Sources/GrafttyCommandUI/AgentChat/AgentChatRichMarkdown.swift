@@ -1,6 +1,7 @@
 import cmark_gfm
 import cmark_gfm_extensions
 import Foundation
+import GrafttyProtocol
 import SwiftUI
 
 /// Parses GitHub-Flavored Markdown with bundled `cmark-gfm` into structured
@@ -146,7 +147,7 @@ enum AgentChatMarkdown {
             if firstType == "image" || firstType == "link",
                let rawURL = cmark_node_get_url(first).map({ String(cString: $0) }),
                let url = URL(string: rawURL),
-               url.scheme?.lowercased() == "https", url.host != nil {
+               url.scheme?.lowercased() == "https", url.host != nil, !AgentLink.handles(url) {
                 let isImage = firstType == "image"
                 let isDoc = !isImage && documentExtensions.contains(url.pathExtension.lowercased())
                 if isImage || isDoc {
@@ -307,7 +308,9 @@ enum AgentChatMarkdown {
             switch typeName {
             case "text":
                 if let literal = cmark_node_get_literal(sub).map({ String(cString: $0) }) {
-                    out += styled(literal, with: style)
+                    var segment = styled(literal, with: style)
+                    if style.link == nil { AgentLinkText.detect(in: &segment) }
+                    out += segment
                 }
             case "softbreak":
                 out += styled(" ", with: style)
@@ -341,7 +344,12 @@ enum AgentChatMarkdown {
                 out += renderInlines(of: sub, style: next)
             case "image":
                 let alt = plainText(of: sub)
-                if !alt.isEmpty { out += styled(alt, with: style) }
+                var next = style
+                if next.link == nil, let raw = cmark_node_get_url(sub).map({ String(cString: $0) }),
+                   let url = URL(string: raw), AgentLink.handles(url) {
+                    next.link = url
+                    out += styled(alt.isEmpty ? raw : alt, with: next)
+                } else if !alt.isEmpty { out += styled(alt, with: style) }
             case "html_inline":
                 if let literal = cmark_node_get_literal(sub).map({ String(cString: $0) }) {
                     out += styled(literal, with: style)

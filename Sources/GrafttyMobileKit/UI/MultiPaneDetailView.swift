@@ -67,6 +67,7 @@ struct MultiPaneDetailView: View {
                     .zIndex(1)
             }
         }
+        .mobileAgentLinks(host: host, worktree: hydratedWorktree)
         .clipped()
         .worktreeDecision(context) { context, hide in
             MobileWorktreeDecision(host: host, context: context, hide: hide, theme: theme)
