@@ -22,6 +22,8 @@ The labels don't help. "Local" says where the browser runs, but a Local
   Chat all behave the same.
 - Labels name the device whose browser you're using.
 - Phone and Mac ship in one PR.
+- iPhone, iPad and Mac share as much code as possible: how a link is classified,
+  checked, tunneled and labeled. Only showing the page is platform-specific.
 
 ## Names
 
@@ -62,6 +64,8 @@ names.
   Graftty says why and offers "Open on mini" when you control the pane. It never
   switches by itself.
 - Files behave as they do today.
+- iPad behaves the same as iPhone. Today, `localhost` links in an iPad pane are
+  refused because the pane never learns which worktree it belongs to.
 
 ## Mac behavior
 

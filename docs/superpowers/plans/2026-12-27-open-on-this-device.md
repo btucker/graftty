@@ -15,6 +15,7 @@
 - Labels: device name is `iPhone`, `iPad` or `This Mac`; host name falls back to `Host`. Actions are `Open on <name>`; the tab list is `Chrome on <host>`; tunneled pages show `localhost via <host>`.
 - User-facing text never says Local or Remote for a browser.
 - Host Chrome never starts without an explicit choice.
+- iPhone and iPad use one link-opening path. Platform-neutral logic, messages and labels live in `GrafttyProtocol` or `GrafttyCommandUI` and are used by the Mac too.
 - Only HTTP(S) links open. Offers expire after 15 minutes. Files stay limited to 20 MB.
 - Every behavior test carries an `@spec`; no literal quotes in `@spec` titles. Update changed specs in place and run `scripts/generate-specs.py` in each task's commit.
 - Run SwiftPM only through `scripts/swiftpm`, always with `--filter`. Run mobile tests on the simulator with `xcodebuild`, and confirm the named test's own passed line. New mobile test files must be added to the Xcode project.
@@ -94,7 +95,8 @@
 - [ ] **Step 2: Write a failing test** that a fixed `localPort` binds exactly that port, and fails when it's occupied.
 - [ ] **Step 3: Run** `scripts/swiftpm test --filter 'RemoteOpenArrivals|LocalPortForward'`. Expected: FAIL.
 - [ ] **Step 4: Implement.** Poll every 3 seconds, only for worktrees where this Mac controls a pane. Sign-in sends `.authenticate`, forwards the callback port, then opens the URL. Files go through `FilePreviewFile` for quarantine and pass `OpenResourceTarget.prepare` before opening. Errors appear as an alert.
-- [ ] **Step 5: Add specs** PORTS-5.65 onward. Run the filter again. Expected: PASS. Commit.
+- [ ] **Step 5: Share.** Move `BrowserPlace` and link classification to a shared module, and use them for `RemoteOpenArrivals` and the phone. Remove any duplicate rules.
+- [ ] **Step 6: Add specs** PORTS-5.65 onward. Run the filter again. Expected: PASS. Commit.
 
 ### Task 5: Help, skill text and full check
 
