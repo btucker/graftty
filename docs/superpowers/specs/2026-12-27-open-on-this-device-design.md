@@ -8,12 +8,18 @@
   on the phone takes a manual switch to "Local" every time.
 - **Mac driving another Mac:** the link opens on the other Mac's screen.
 
+- **`localhost` links on the phone:** a long-press or a Chat link opens a third
+  browser inside Graftty. If its port is busy, the link silently moves to Chrome
+  on the host. "Open on mini" takes the same route, so it can open on the phone.
+
 The labels don't help. "Local" says where the browser runs, but a Local
 `localhost` page still loads through the host.
 
 ## Goals
 
 - A link or file opens on the device that controls the pane.
+- It doesn't matter where the link came from: `graftty open`, a terminal link or
+  Chat all behave the same.
 - Labels name the device whose browser you're using.
 - Phone and Mac ship in one PR.
 
@@ -34,16 +40,24 @@ names.
 
 - `graftty open <url>` opens Safari inside Graftty. The host's Chrome does not
   start, so a one-time sign-in link loads only once.
-- Tapping a link in the terminal does the same. Agent links keep their
-  current behavior.
+- These do the same: long-pressing a terminal link and choosing **Open Link**,
+  tapping a terminal link, and tapping a `localhost` link in Chat, a question,
+  a report or a preview. Chat needs no menu, just a tap.
+- Public links in Chat and Open Link keep opening in the phone's browser app.
+- The host still checks that the server belongs to the agent's worktree before
+  any `localhost` page opens.
+- **Open on mini** always opens Chrome on the host.
+- **Agents reached through another Mac** keep today's isolated in-app page. It
+  already runs on the phone, and its isolation is deliberate.
 - `localhost` pages and sign-in callbacks keep using the existing tunnel.
 - **Done** closes Safari and returns to the terminal.
 - **Switching to the host:** Safari's share menu and the pane's Browser menu
   both offer "Open on mini". Apple doesn't allow our own button in Safari's
   toolbar, so this takes two taps.
 - **Switching back:** the picker in the host's Chrome view reads "iPhone | mini".
-- **If the phone can't open a link:** Graftty says why and offers "Open on mini".
-  It never switches by itself.
+- **If the phone can't open a link**, for example because its port is busy,
+  Graftty says why and offers "Open on mini" when you control the pane. It never
+  switches by itself.
 - Files behave as they do today.
 
 ## Mac behavior
@@ -51,10 +65,12 @@ names.
 When this Mac controls a pane on another Mac:
 
 - **Public links** open in this Mac's default browser.
-- **`localhost` links** open through a port forward. Use the same port number
-  when it's free here, otherwise another one.
-- **Sign-in links** need their exact callback port. If it's taken here, Graftty
-  says so and offers "Open on mini".
+- **`localhost` links** open in a Chrome window on this Mac that loads the page
+  from the host. Clicking a `localhost` link in a remote terminal or Chat already
+  works this way. The address stays the same even if this Mac uses that port.
+  It needs Google Chrome; without it, Graftty says so.
+- **Sign-in links** open in the default browser and need their exact callback port. If it's taken here, Graftty
+  says so and names the port to free.
 - **Files** download and open in their default app, with the existing 20 MB
   limit, quarantine and block on active content.
 - Each request opens once, including after a reconnect. Requests expire after
@@ -99,4 +115,4 @@ How the phone defaults to itself:
 
 - Exact wording of errors, polling interval and type names.
 - Update the affected specs (IOS-12.8, PORTS-5.37, CHROME-2.10, CHROME-2.15 and
-  the CHROME-4 group), the `graftty-open` skill and `graftty open --help`.
+  the CHROME-4 group, IOS-11.13, PORTS-5.50, PORTS-5.55 and PORTS-5.57), the `graftty-open` skill and `graftty open --help`.
