@@ -90,7 +90,7 @@ struct WorktreeContextAsk: View {
                 } else {
                     reason(ask.catchUp)
                 }
-                Text(question).font(.title3.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                Text(agentText: question).font(.title3.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                 if !files.isEmpty { AgentAskFilesLine(files: files, secondary: secondary) }
                 QuestionChoices(options: ask.options, allowsText: ask.showsReply, secondary: secondary,
                                 identifier: "worktree.context.ask", draft: Binding(get: { model.draft }, set: model.edit),
@@ -120,7 +120,7 @@ struct WorktreeContextAsk: View {
 
     @ViewBuilder private func reason(_ text: String?) -> some View {
         if let text {
-            Text(text).font(.body).fixedSize(horizontal: false, vertical: true)
+            Text(agentText: text).font(.body).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("worktree.context.ask.why")
         }

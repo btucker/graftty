@@ -360,7 +360,7 @@ final class AuthenticatedPeerBox: @unchecked Sendable {
             }
             return response
         }
-        guard case .port(let port) = resource else { return await mutator(request) }
+        guard case .port(let port, let requestedHost, _) = resource else { return await mutator(request) }
         guard let peer, peer.capabilities.portTunnel != .disabled, isCurrent(peer) else {
             return .error(code: "port-tunnel-disabled", message: "Port tunnels are disabled for this paired device.", forceAllowed: false, shortStatus: nil)
         }
@@ -372,17 +372,19 @@ final class AuthenticatedPeerBox: @unchecked Sendable {
             return .error(code: "port-tunnel-disabled", message: "Browser tunnel permission changed while resolving this port.", forceAllowed: false, shortStatus: nil)
         }
         if case .openResource(.url(let url)) = response {
-            guard let destination = BrowserDestination(url: url), destination.port == port, !destination.isBlocked else {
+            guard let destination = BrowserDestination(url: url), destination.port == port, !destination.isBlocked,
+                  requestedHost.map({ AgentLink.accepts(destination, for: $0) }) ?? true,
+                  !ChromeDebugPortRegistry.shared.contains(port: Int(port)) else {
                 return .error(code: "invalid-port-destination", message: "The listener returned an invalid address.", forceAllowed: false, shortStatus: nil)
             }
             let confirmed = approvals.isApproved(deviceID: peer.id, host: destination.host, port: Int(port),
                                                    requiresHostConfirmation: true)
             if destination.isLoopback {
-                if confirmed { return response }
-                guard approvals.approve(deviceID: peer.id, host: destination.host, port: port,
+                guard confirmed || approvals.approve(deviceID: peer.id, host: destination.host, port: port,
                     until: Date().addingTimeInterval(900), requiredRevision: revision) else {
                     return .error(code: "port-tunnel-disabled", message: "Browser tunnel permission changed while resolving this port.", forceAllowed: false, shortStatus: nil)
                 }
+                if requestedHost != nil { return .openResource(.agentPort(url)) }
             } else if peer.capabilities.portTunnel != .askEachTime || !confirmed {
                 return .error(code: "port-tunnel-loopback-only", message: "This network listener requires approval on the host.", forceAllowed: false, shortStatus: nil)
             }

@@ -310,6 +310,10 @@ final class RemoteMacsModel: ObservableObject {
         savedRemoteMacs = store.remoteMacs
     }
 
+    func browserConnection(for identity: RemoteMacIdentity) -> DirectSSHHostConnection? {
+        connectionRegistry.browserConnection(for: identity)
+    }
+
     func mcpConnection(for peer: RemoteMacConnectionSummary.ID) async throws -> (any MCPHostLink)? {
         try await connectionRegistry.mcpConnection(for: .init(id: peer.deviceID, fingerprint: peer.fingerprint))
     }

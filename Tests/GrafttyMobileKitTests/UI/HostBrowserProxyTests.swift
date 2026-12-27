@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import Foundation
 import GrafttyRemoteClient
+import GrafttyProtocol
 import Network
 import Observation
 import SafariServices
@@ -81,6 +82,50 @@ struct HostBrowserProxyTests {
     }
 
     // Ten minutes leaves room for a WebKit launch stall; see MainThreadStallDeadline.
+    @Test("@spec PORTS-5.55: When the mobile agent browser opens localhost, the application shall serve the original page and relative requests through the exact approved listener with isolated browser storage.")
+    func agentPageUsesPinnedListener() async throws {
+        let row = WorktreePanes(path: "/fixture", displayName: "fixture", repoDisplayName: "fixture",
+            displayBranch: "main", state: .running, isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
+        let url = URL(string: "http://localhost:32189/board/open?key=a%2Fb#detail")!
+        let link = try await AgentLink.resolve(url, in: row, deviceID: nil) { _ in
+            .openResource(.url(URL(string: "http://127.0.0.1:32189/")!))
+        }
+        let network = HostBrowserNetwork()
+        defer { network.stop() }
+        let decoy = try BrowserProxy(forwardingTo: "127.0.0.1", port: 32190) { socket, _, _ in
+            try await Self.startHTTPFixture(socket: socket, reply: Data()) { _ in
+                Issue.record("An agent subresource reached viewer loopback")
+                return Self.pageResponse("viewer")
+            }
+        }
+        _ = try await decoy.start()
+        defer { decoy.stop() }
+        let configuration = try await network.startAgentPage(link, hostID: UUID()) { socket, host, port, reply in
+            #expect(host == "127.0.0.1" && port == 32189)
+            try await Self.startHTTPFixture(socket: socket, reply: reply) { data in
+                let request = String(decoding: data, as: UTF8.self)
+                #expect(request.contains("Host: localhost:32189"))
+                let body: String
+                if request.hasPrefix("GET /board/open?key=a%2Fb HTTP/") {
+                    body = "<body>origin<script src='http://127.0.0.1:32190/decoy'></script><script src='relative.js'></script></body>"
+                } else if request.hasPrefix("GET /board/relative.js HTTP/") {
+                    body = "document.body.textContent += location.hash"
+                } else { return Self.pageResponse("unexpected") }
+                let mime = body.hasPrefix("<") ? "text/html" : "application/javascript"
+                return Data("HTTP/1.1 200 OK\r\nContent-Type: \(mime)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)".utf8)
+            }
+        }
+        #expect(!configuration.websiteDataStore.isPersistent)
+        try await expectPage("origin#detail", url: url, configuration: configuration)
+        let second = HostBrowserNetwork()
+        await #expect(throws: (any Error).self) {
+            try await second.startAgentPage(link, hostID: UUID()) { _, _, _, _ in
+                Issue.record("Contacted another host")
+            }
+        }
+        second.stop()
+    }
+
     @Test("@spec PORTS-5.13: When the host browser loads a worktree URL, the application shall send WebKit's HTTP request through the paired host's authenticated tunnel and render the host's response.", .timeLimit(.minutes(10)), arguments: ["127.0.0.1", "localhost", "[::1]"])
     func webKitLoadsLoopbackPageThroughProxy(targetHost: String) async throws {
         let url = URL(string: "http://\(targetHost):32123/")!

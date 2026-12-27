@@ -146,7 +146,11 @@ public actor PortScanner {
         } else {
             await tick(forcePendingIDs: requested)
         }
-        return paneIDs.flatMap { snapshots[$0]?.listeners ?? [] }
+        return listenerBindings(for: paneIDs)
+    }
+
+    func listenerBindings(for paneIDs: [PaneSlotID]) -> [PortBinding] {
+        paneIDs.flatMap { snapshots[$0]?.listeners ?? [] }
     }
 
     public func tick() async {

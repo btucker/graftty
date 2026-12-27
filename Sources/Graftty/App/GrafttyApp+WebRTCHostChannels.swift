@@ -337,16 +337,18 @@ extension GrafttyApp {
                             }
                             return .openResource(.authentication(url: url, callbackHost: callbackHost))
                         }
-                    case .port(let port):
-                        let paneIDs = await MainActor.run { () -> [PaneSlotID] in
+                    case .port(let port, let host, let session):
+                        let livePanes: @MainActor @Sendable () -> [PaneSlotID] = {
                             guard let worktree = appStateBinding.wrappedValue.worktree(forPath: worktreeID),
                                   worktree.state == .running else { return [] }
+                            if let session { return worktree.paneSlot(forSessionName: session).map { [$0] } ?? [] }
                             return worktree.splitTree.allLeaves
                         }
-                        let listeners = await panesPortScanner.refreshedPorts(for: paneIDs)
+                        let paneIDs = await livePanes()
+                        let bindings = await panesPortScanner.refreshedBindings(for: paneIDs)
+                        let listeners = PortBinding.worktreePorts(from: bindings, requestedHost: host)
                         return await MainActor.run {
-                            guard let worktree = appStateBinding.wrappedValue.worktree(forPath: worktreeID),
-                                  worktree.state == .running, worktree.splitTree.allLeaves == paneIDs,
+                            guard !paneIDs.isEmpty, livePanes() == paneIDs,
                                   let listener = listeners.first(where: { $0.port == port }),
                                   let url = listener.url else {
                                 return .error(code: "port-unavailable", message: "This port is no longer listening in this worktree.", forceAllowed: false, shortStatus: nil)

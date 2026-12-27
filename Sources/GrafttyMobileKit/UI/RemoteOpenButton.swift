@@ -8,6 +8,7 @@ import UIKit
 
 /// One browser resource opens directly; multiple resources retain a selection menu.
 struct RemoteOpenButton: View {
+    @Environment(\.multiHostFeed) private var feed
     @Environment(\.openWorktreeContext) private var openWorktreeContext
     @Environment(WorktreeDecisionPresentation.self) private var decision: WorktreeDecisionPresentation?
     let host: Host
@@ -350,8 +351,12 @@ struct RemoteOpenButton: View {
             MobilePreviewCollection(urls: preview.files.isEmpty ? [url] : preview.files, snapshot: preview.retainedFiles,
                                     theme: theme,
                                     dismiss: { if self.preview?.id == preview.id { showingPreview = false } })
+                .mobileAgentLinks(host: host, worktree: feed?.state.rawRows(of: host.id).first { $0.path == worktree },
+                                  session: sessionName)
         } else if let url = preview.url, url.isFileURL {
             NativeFilePreview(url: url, collectionTheme: theme)
+                .mobileAgentLinks(host: host, worktree: feed?.state.rawRows(of: host.id).first { $0.path == worktree },
+                                  session: sessionName)
         } else if let url = preview.url {
             HostBrowserView(url: url, host: preview.originHost ?? host,
                             connectionProvider: { await coordinator.connection(for: preview.originHost ?? host) })
@@ -739,6 +744,7 @@ private final class PreviewWebController: UIViewController {
 
 /// Preview collections use selectable rich text. Other files use the system preview or sharing UI.
 struct NativeFilePreview: UIViewControllerRepresentable {
+    @Environment(\.openPreviewAgentLink) private var openAgentLink
     let url: URL
     var collectionTheme: GhosttyThemeColors? = nil
     var onScroll: ((Bool) -> Void)? = nil
@@ -751,6 +757,13 @@ struct NativeFilePreview: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> UIViewController {
         let controller = Self.makeController(url: url, dataSource: context.coordinator, collectionTheme: collectionTheme)
+        if let web = controller.view as? SelectableFilePreview {
+            web.openLink = { [openAgentLink] target in
+                guard AgentLink.handles(target) else { return try await PreviewBrowserHandoff.openBrowser(target) }
+                guard let openAgentLink else { throw AgentLink.Failure.unavailable }
+                openAgentLink(target)
+            }
+        }
         if let onScroll, let web = controller.view as? SelectableFilePreview {
             context.coordinator.scroll = web.scrollView.publisher(for: \.contentOffset)
                 .map { $0.y > 64 }
@@ -768,7 +781,7 @@ struct NativeFilePreview: UIViewControllerRepresentable {
             if let web = SelectableFilePreview.displaying(url, markdownTheme: collectionTheme ?? .fallback) {
                 web.onLinkOpened = { [weak controller] success in
                     guard !success else { return }
-                    let alert = UIAlertController(title: "Could not open link", message: nil, preferredStyle: .alert)
+                    let alert = UIAlertController(title: "Could not open link", message: "Check the link or reopen the preview from a connected worktree.", preferredStyle: .alert)
                     alert.addAction(UIAlertAction(title: "OK", style: .default))
                     controller?.present(alert, animated: true)
                 }

@@ -153,10 +153,28 @@ public extension HeadlessHostRuntime {
                     return .openResource(.chunk(try await previewStore.read(id: id, worktree: worktree.path, offset: offset, deviceID: deviceID)))
                 }
                 return .openResource(.chunk(try await previewStore.read(id: id, worktree: worktree.path, offset: offset)))
-            case .openResource(let path, .port(let port)):
+            case .openResource(let path, .port(let port, let host, let session)):
                 await refreshPortBindings(waitForCurrent: true)
-                guard !Task.isCancelled, let worktree = state.worktree(forPath: path),
-                      let listener = PortBinding.worktreePorts(from: wirePortBindings(for: worktree).values.flatMap { $0 })
+                let worktree = try requireWorktree(path)
+                let bindings: [PortBinding]
+                if host != nil {
+                    // The compact wire inventory can collapse IPv4 and IPv6
+                    // listeners. Select from this scan's original socket rows.
+                    let sessions = currentPortSessions()
+                    let slots = worktree.splitTree.allLeaves.filter {
+                        guard let name = sessions[$0], portBindingSessions[$0] == name else { return false }
+                        return session == nil || name == session
+                    }
+                    bindings = await portScanner.listenerBindings(for: slots)
+                    let current = currentPortSessions()
+                    let live = try requireWorktree(path)
+                    guard slots.allSatisfy({ live.splitTree.containsLeaf($0) && current[$0] == sessions[$0] }) else {
+                        throw HostRuntimeError.notFound("The originating pane changed. Reopen the link.")
+                    }
+                } else {
+                    bindings = wirePortBindings(for: worktree).values.flatMap { $0 }
+                }
+                guard !Task.isCancelled, let listener = PortBinding.worktreePorts(from: bindings, requestedHost: host)
                         .first(where: { $0.port == port }),
                       let url = listener.url, BrowserTunnelApprovalStore.shared.permits(listener) else {
                     return .error(code: "port-unavailable", message: "No matching loopback listener is running in this worktree.", forceAllowed: false, shortStatus: nil)

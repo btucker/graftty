@@ -27,7 +27,7 @@ public struct WorktreeBriefContent: View {
                     .font(compact ? .headline : .title2).fontWeight(.semibold)
                     .fixedSize(horizontal: false, vertical: true)
                 if let purpose = context.brief?.context {
-                    Text(purpose).font(compact ? .callout : .body).lineSpacing(3)
+                    Text(agentText: purpose).font(compact ? .callout : .body).lineSpacing(3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -39,7 +39,7 @@ public struct WorktreeBriefContent: View {
                         ForEach(Array(brief.decisions.enumerated()), id: \.offset) { _, decision in
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text("•").foregroundStyle(secondary)
-                                Text(decision).fixedSize(horizontal: false, vertical: true)
+                                Text(agentText: decision).fixedSize(horizontal: false, vertical: true)
                             }.font(.callout)
                         }
                     }
@@ -47,7 +47,7 @@ public struct WorktreeBriefContent: View {
                 if let question = context.question {
                     VStack(alignment: .leading, spacing: 7) {
                         Text("Waiting for you").font(.caption).foregroundStyle(.orange)
-                        Text(question).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        Text(agentText: question).font(.callout).fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(.leading, 12)
                     .overlay(alignment: .leading) { Rectangle().fill(.orange).frame(width: 2) }
@@ -89,7 +89,7 @@ public struct WorktreeBriefContent: View {
     private func section(_ label: String, text: String) -> some View {
         VStack(alignment: .leading, spacing: compact ? 5 : 8) {
             sectionLabel(label)
-            Text(text).font(.callout).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+            Text(agentText: text).font(.callout).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

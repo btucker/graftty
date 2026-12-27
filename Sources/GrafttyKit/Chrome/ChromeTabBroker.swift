@@ -61,6 +61,7 @@ public actor ChromeTabBroker {
         let peerID: String
         let peerRevision: UInt64
         let callback: CallbackApproval?
+        var agentRoute: (origin: BrowserDestination, listener: BrowserDestination)?
     }
     private var viewers: [String: Lease] = [:]
     private var frameSinks: [UUID: FrameSink] = [:]
@@ -181,6 +182,16 @@ public actor ChromeTabBroker {
             await disconnect(viewerID: viewerID)
             return .init(error: "Take control of a live local pane before opening Chrome.")
         }
+        var agentRoute: (origin: BrowserDestination, listener: BrowserDestination)?
+        if let host = request.agentListener {
+            guard case .launchOffer(_, let raw) = request.action, let url = URL(string: raw), AgentLink.handles(url),
+                  let origin = BrowserDestination(url: url),
+                  let listener = BrowserDestination(host: host, port: Int(origin.port)),
+                  AgentLink.accepts(listener, for: origin.host) else {
+                return .init(error: "Invalid agent browser destination.")
+            }
+            agentRoute = (origin, listener)
+        }
         guard !closing.contains(scope) else { return .init(error: "Chrome viewer is disconnecting. Try again.") }
         if let previous = viewers[scope], previous.viewerID != viewerID {
             if await authorize(previous.target, previous.peerID) != scope { await disconnect(viewerID: previous.viewerID) }
@@ -206,20 +217,32 @@ public actor ChromeTabBroker {
             return .init(error: "Browser tunnel permission changed. Reconnect to continue.")
         }
         var callback = previous?.peerID == peerID && previous?.target == request.target ? previous?.callback : nil
-        viewers[scope] = Lease(viewerID: viewerID, target: request.target, peerID: peerID, peerRevision: revision, callback: callback)
+        if agentRoute != nil { callback = nil }
+        else if previous?.target == request.target, previous?.peerID == peerID {
+            agentRoute = previous?.agentRoute
+        }
+        viewers[scope] = Lease(viewerID: viewerID, target: request.target, peerID: peerID, peerRevision: revision,
+                               callback: callback, agentRoute: agentRoute)
         idleSince[scope] = nil
-        if case .launchOffer(let offerID, let url) = request.action,
+        if request.agentListener == nil, case .launchOffer(let offerID, let url) = request.action,
            let approvedCallback = await authorizeOfferCallback(scope, request.target, peerID, offerID, url) {
             guard await authorized(request, peerID: peerID, viewerID: viewerID, scope: scope) else {
                 await disconnect(viewerID: viewerID)
                 return .init(error: "Pane ownership changed.")
             }
+            agentRoute = nil
             callback = approvedCallback
             viewers[scope] = Lease(viewerID: viewerID, target: request.target, peerID: peerID, peerRevision: revision, callback: callback)
         }
-        await backend.setLocalDestinationAuthorization { [weak self, callback] destination in
+        await backend.setLocalDestinationAuthorization { [weak self, callback, agentRoute] destination in
             guard let self, await self.authorized(request, peerID: peerID, viewerID: viewerID, scope: scope) else {
                 return nil
+            }
+            if let agentRoute {
+                guard destination == agentRoute.origin,
+                      await self.authorizeLocalDestination(scope, peerID, agentRoute.listener),
+                      await self.authorized(request, peerID: peerID, viewerID: viewerID, scope: scope) else { return nil }
+                return agentRoute.listener.host
             }
             if let callback, callback.expires > .now, callback.destination == destination,
                callback.peerRevision == BrowserTunnelApprovalStore.shared.revision(for: RemoteDeviceID(value: peerID)) {

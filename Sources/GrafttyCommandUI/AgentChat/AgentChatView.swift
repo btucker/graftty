@@ -20,6 +20,8 @@ public struct AgentChatView: View {
     private let showTerminal: (() -> Void)?
     /// Counts the viewer's requests to attach again after a failure.
     @State private var attempt = 0
+    @Environment(\.openURL) private var openURL
+    @State private var unsupportedLink = false
     @State private var composerFocused = false
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
@@ -84,6 +86,13 @@ public struct AgentChatView: View {
         }
         .foregroundStyle(theme.foreground)
         .tint(theme.chatTint)
+        .agentLinks { url in
+            if worktreePath == nil { unsupportedLink = true }
+            else { openURL(url) }
+        }
+        .alert("This agent has no browser tunnel", isPresented: $unsupportedLink) {
+            Button("OK") {}
+        } message: { Text("Open the link from a directly paired worktree where the server is running.") }
         .background(theme.background)
         .environment(\.colorScheme, theme.isDark ? .dark : .light)
         .task(id: "\(tabID)/\(attempt)/\(suspended)") {

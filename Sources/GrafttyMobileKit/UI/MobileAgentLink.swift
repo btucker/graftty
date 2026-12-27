@@ -1,0 +1,117 @@
+#if canImport(UIKit)
+import GrafttyCommandUI
+import GrafttyProtocol
+import GrafttyRemoteClient
+import SwiftUI
+
+/// Capture the tapped row, including its delivering host, before presenting a sheet.
+struct MobileAgentLink: Identifiable {
+    let id = UUID()
+    let url: URL
+    let host: Host?
+    let worktree: WorktreePanes?
+    var session: String?
+
+    @MainActor
+    func route(feed: MultiHostFeed?) throws -> (Host, WorktreePanes, String?) {
+        guard let host, let worktree, worktree.cloud == nil else { throw AgentLink.Failure.unavailable }
+        if AgentLink.isDirect(worktree, deviceID: host.remoteDeviceID) {
+            return (host, worktree, session)
+        }
+        guard let feed else { throw AgentLink.Failure.unavailable }
+        let matches = feed.hosts.compactMap { candidate -> (Host, WorktreePanes)? in
+            guard let row = AgentLink.directRow(for: worktree, deviceID: candidate.remoteDeviceID,
+                                                 rows: feed.state.rawRows(of: candidate.id)) else { return nil }
+            return (candidate, row)
+        }
+        guard matches.count == 1, let (origin, row) = matches.first else { throw AgentLink.Failure.unavailable }
+        // A relayed session name is an alias valid only on the intermediary.
+        let target = worktree.directSession(session, in: row)
+        guard session == nil || target != nil else { throw AgentLink.Failure.unavailable }
+        return (origin, row, target)
+    }
+}
+
+private struct OpenPreviewAgentLinkKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (URL) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var openPreviewAgentLink: (@MainActor (URL) -> Void)? {
+        get { self[OpenPreviewAgentLinkKey.self] }
+        set { self[OpenPreviewAgentLinkKey.self] = newValue }
+    }
+}
+
+extension View {
+    func mobileAgentLinks(host: Host?, worktree: WorktreePanes?, session: String? = nil) -> some View {
+        modifier(MobileAgentLinkPresenter(host: host, worktree: worktree, session: session))
+    }
+}
+
+private struct MobileAgentLinkPresenter: ViewModifier {
+    let host: Host?
+    let worktree: WorktreePanes?
+    let session: String?
+    @State private var request: MobileAgentLink?
+
+    private func open(_ url: URL) {
+        request = MobileAgentLink(url: url, host: host, worktree: worktree, session: session)
+    }
+
+    func body(content: Content) -> some View {
+        content.agentLinks(open)
+        .environment(\.openPreviewAgentLink, open)
+        .sheet(item: $request) { MobileAgentBrowser(request: $0) }
+    }
+}
+
+struct MobileAgentBrowser: View {
+    let request: MobileAgentLink
+    @Environment(\.multiHostFeed) private var feed
+    @Environment(\.remoteConnectionCoordinator) private var coordinator
+    @Environment(\.dismiss) private var dismiss
+    @State private var prepared: Prepared?
+    @State private var failure: String?
+
+    private struct Prepared {
+        let link: AgentLink
+        let host: Host
+        let connection: DirectSSHHostConnection
+        let session: String?
+    }
+
+    var body: some View {
+        Group {
+            if let prepared {
+                HostBrowserView(url: prepared.link.url, host: prepared.host, agentLink: prepared.link,
+                                session: prepared.session, connectionProvider: { prepared.connection })
+            } else {
+                NavigationStack {
+                    Group {
+                        if let failure {
+                            ContentUnavailableView("Could not open agent link", systemImage: "network.slash",
+                                                   description: Text(failure))
+                        } else { ProgressView("Checking the agent’s server…") }
+                    }
+                    .toolbar { Button("Done") { dismiss() } }
+                }
+            }
+        }
+        .task(id: request.id) {
+            do {
+                let (host, row, session) = try request.route(feed: feed)
+                guard let connection = await coordinator?.connection(for: host) else { throw AgentLink.Failure.unavailable }
+                try Task.checkCancellation()
+                let link = try await AgentLink.resolve(request.url, in: row, deviceID: host.remoteDeviceID, session: session) {
+                    try await connection.sendWorktreeManagement($0)
+                }
+                try Task.checkCancellation()
+                prepared = Prepared(link: link, host: host, connection: connection, session: session)
+            } catch {
+                failure = (error as? AgentLink.Failure)?.message ?? AgentLink.Failure.unavailable.message
+            }
+        }
+    }
+}
+#endif

@@ -11,6 +11,37 @@ struct WorktreePortClientTests {
             stats: nil, attentionText: nil, layout: nil, route: route, ports: ports ?? [port])
     }
 
+    #if canImport(UIKit)
+    @MainActor
+    @Test("@spec PORTS-5.59: When a mobile link comes from a relayed pane, the application shall use the paired origin and its corresponding session even if the delivering host advertises the same project and port.")
+    func mobileAgentOrigin() throws {
+        let device = RemoteDeviceID(value: "origin")
+        let origin = Host(label: "Origin", baseURL: URL(string: "tailcat:")!, remoteDeviceID: device)
+        let relay = Host(label: "Relay", baseURL: URL(string: "tailcat:")!, remoteDeviceID: .init(value: "relay"))
+        let feed = MultiHostFeed(coordinator: nil, updates: { _ in nil })
+        feed.setHosts([relay, origin])
+        func snapshot(relayed: Bool) -> WorktreePanes {
+            WorktreePanes(path: relayed ? "relay-worktree-a" : "/project", displayName: "main", repoDisplayName: "repo",
+                displayBranch: "main", state: .running, isMainCheckout: true, prBadge: nil, stats: nil,
+                attentionText: nil, layout: nil,
+                origin: .init(deviceID: device, deviceLabel: "Origin", relayDepth: relayed ? 1 : 0),
+                sidebar: .init(id: "stable", projectID: "repo", paneIDs: [relayed ? "alias" : "origin-pane": "pane"]),
+                ports: [port])
+        }
+        let source = snapshot(relayed: true)
+        feed.receive(.frame(.snapshot([row(), source])), from: relay)
+        let link = MobileAgentLink(url: URL(string: "http://localhost:3000/")!, host: relay, worktree: source, session: "alias")
+        #expect(throws: AgentLink.Failure.self) { try link.route(feed: feed) }
+        feed.receive(.frame(.snapshot([snapshot(relayed: false)])), from: origin)
+        let (host, target, session) = try link.route(feed: feed)
+        #expect(host.id == origin.id)
+        #expect(target.path == "/project")
+        #expect(session == "origin-pane")
+        let direct = MobileAgentLink(url: link.url, host: relay, worktree: row(), session: "direct")
+        #expect(try direct.route(feed: feed).0.id == relay.id)
+    }
+    #endif
+
     @Test("@spec PORTS-5.4: When an iPhone or iPad user taps a worktree port, the application shall request approval for that worktree's listener and open the returned URL in the paired host browser through the authenticated connection.")
     func tapRequestsWorktreeScopedApproval() async throws {
         var requests: [WorktreeManagementRequest] = []

@@ -41,6 +41,7 @@ struct MobileWorktreeReportContent: View {
     var body: some View {
         SidebarWorktreeReport(context: hydratedContext, onOpen: onOpen, onDismiss: onDismiss, onClose: onClose,
             onOpenPort: host != nil && remoteConnectionProvider != nil ? openPort : nil)
+            .mobileAgentLinks(host: host, worktree: hydratedContext.worktree)
             .frame(idealWidth: 380, idealHeight: 440)
             .frame(maxHeight: 600)
             .task(id: "\(host?.id.uuidString ?? "")\u{0}\(context.worktree.path)\u{0}\(context.worktree.sidebar?.detailRevision ?? "")\u{0}\(host.map { feed?.isLive($0.id) == true } ?? false)") {

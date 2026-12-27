@@ -218,6 +218,89 @@ struct RemoteMacConnectionLoopbackTests {
         try? await httpChannel.close().get()
     }
 
+    @Test("@spec PORTS-5.56: When a Mac opens a remote localhost page with a conflicting viewer port, the application shall route both the page and relative requests through the approved SSH listener without contacting the viewer.",
+          .enabled(if: FileManager.default.isExecutableFile(atPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")),
+          .timeLimit(.minutes(1)))
+    func agentBrowserCollision() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let counts = AgentPageCounts()
+        func fixture(_ host: String, _ port: Int, marker: String) async throws -> Channel {
+            try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                .childChannelInitializer { $0.pipeline.addHandler(AgentPageHandler(marker: marker, counts: counts)) }
+                .bind(host: host, port: port).get()
+        }
+        let viewer = try await fixture("127.0.0.1", 0, marker: "viewer")
+        defer { viewer.close(promise: nil) }
+        let port = try #require(viewer.localAddress?.port)
+        let origin = try await fixture("::1", port, marker: "origin")
+        defer { origin.close(promise: nil) }
+        let clientKey = Curve25519.Signing.PrivateKey()
+        let hostKey = Curve25519.Signing.PrivateKey()
+        let peerID = RemoteDeviceID(value: UUID().uuidString)
+        let store = TrustedPeerStore(directory: root.appendingPathComponent("peers"))
+        try store.add(TrustedPeer(id: peerID, kind: .mac,
+            publicKey: try RemoteIdentityPublicKey(rawRepresentation: clientKey.publicKey.rawRepresentation),
+            displayName: "Fixture", capabilities: .defaultsAfterPairing, pairedAt: .now, lastSeenAt: nil))
+        defer { BrowserTunnelApprovalStore.shared.revoke(deviceID: peerID) }
+        let server = DirectSSHHostServer(hostKey: hostKey, trustedPeerStore: store,
+            streamFactory: { _, _ in EchoTerminalStream() },
+            panesStateSubscribe: { _ in PanesStateChannelHandler.Cancellable(cancel: {}) },
+            paneControlMutator: { _ in .ok },
+            worktreeManagementMutator: { request in
+                guard request == .openResource(worktreeID: "/fixture", request: .port(UInt16(port), host: "localhost", session: "fixture")) else {
+                    return .error(code: "denied", message: "Not the fixture", forceAllowed: false, shortStatus: nil)
+                }
+                return .openResource(.url(URL(string: "http://[::1]:\(port)/")!))
+            }, displayOwnershipStore: SessionDisplayOwnershipStore())
+        let sshPort = try await server.start(host: "127.0.0.1", port: 0)
+        let connection = DirectSSHHostConnection(clientKey: clientKey,
+            expectedHostFingerprint: try RemoteIdentityFingerprint(of: RemoteIdentityPublicKey(rawRepresentation: hostKey.publicKey.rawRepresentation)))
+        let browser = DedicatedChromeBackend(testProfile: root.appendingPathComponent("browser"), allowLoopback: false)
+        do {
+            try await connection.connect(host: "127.0.0.1", port: sshPort)
+            let row = WorktreePanes(path: "/fixture", displayName: "fixture", repoDisplayName: "repo",
+                displayBranch: "main", state: .running, isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
+            let url = URL(string: "http://localhost:\(port)/board/open?q=a%2Fb#details")!
+            await #expect(throws: AgentLink.Failure.self) {
+                try await AgentLink.resolve(url, in: row, deviceID: nil, session: "denied") {
+                    try await connection.sendWorktreeManagement($0)
+                }
+            }
+            #expect(counts.values.isEmpty)
+            let link = try await AgentLink.resolve(url, in: row, deviceID: nil, session: "fixture") {
+                try await connection.sendWorktreeManagement($0)
+            }
+            #expect(link.supportsPinnedChrome)
+            try await browser.openAgentPage(link.url, headless: true) { socket in
+                try await connection.openBrowserTunnel(socket, host: link.listener.host, port: Int(link.listener.port))
+                counts.add("ssh")
+            }
+            for _ in 0..<300 where !counts.contains("origin /board/relative?marker=origin-details") {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(counts.contains("origin /board/open?q=a%2Fb"))
+            #expect(counts.contains("origin /board/relative?marker=origin-details"))
+            #expect(counts.values.filter { $0 == "ssh" }.count >= 2)
+            await browser.shutdown()
+            await connection.close()
+            let before = counts.values
+            await #expect(throws: (any Error).self) {
+                try await AgentLink.resolve(url, in: row, deviceID: nil, session: "fixture") {
+                    try await connection.sendWorktreeManagement($0)
+                }
+            }
+            #expect(counts.values == before)
+            #expect(!counts.values.contains { $0.hasPrefix("viewer ") })
+        } catch {
+            await browser.shutdown()
+            await connection.close()
+            await server.close()
+            throw error
+        }
+        await server.close()
+    }
+
     private static func receiveWithTimeout(
         _ terminal: TerminalSessionClient
     ) async throws -> WebSocketFrame {
@@ -228,6 +311,36 @@ struct RemoteMacConnectionLoopbackTests {
         }
         defer { timeout.cancel() }
         return try await terminal.receive()
+    }
+}
+
+private final class AgentPageCounts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var requests: [String] = []
+    func add(_ request: String) { lock.withLock { requests.append(request) } }
+    var values: [String] { lock.withLock { requests } }
+    func contains(_ value: String) -> Bool { values.contains(value) }
+}
+
+private final class AgentPageHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+    let marker: String
+    let counts: AgentPageCounts
+    private var bytes = Data()
+
+    init(marker: String, counts: AgentPageCounts) { self.marker = marker; self.counts = counts }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        bytes.append(contentsOf: unwrapInboundIn(data).readableBytesView)
+        let request = String(decoding: bytes, as: UTF8.self)
+        guard request.contains("\r\n\r\n"), let path = request.split(separator: " ").dropFirst().first else { return }
+        counts.add("\(marker) \(path)")
+        let body = "<body>\(marker)<script>fetch('relative?marker=\(marker)-'+location.hash.slice(1))</script></body>"
+        let reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+        context.writeAndFlush(wrapOutboundOut(context.channel.allocator.buffer(string: reply))).whenComplete { _ in
+            context.close(promise: nil)
+        }
     }
 }
 

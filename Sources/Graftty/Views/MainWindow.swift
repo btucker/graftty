@@ -150,10 +150,15 @@ struct MainWindow: View {
                 }, conversationRequest: { id, action in
                     try await remoteMacsModel.sendWorktreeManagement(identity: RemoteMacIdentity(remote),
                         request: .agentConversation(worktreeID: snapshot.path, agentID: id, action: action))
+                }, openAgentLink: { url, session in
+                    remoteMacsModel.openAgentLink(url, from: RemoteMacIdentity(remote), worktreePath: snapshot.path, session: session)
                 }, chatConnection: { agentID in
                     remoteMacsModel.agentChatConnection(identity: RemoteMacIdentity(remote),
                         worktreePath: snapshot.path, agentID: agentID)
                 })
+                .agentLinks { url in
+                    remoteMacsModel.openAgentLink(url, from: RemoteMacIdentity(remote), worktreePath: snapshot.path)
+                }
                 .id(RemoteWorktreeViewerController.WorktreeKey(identity: RemoteMacIdentity(remote), worktreePath: snapshot.path))
                 .task(id: "\(remote.id.value)\u{0}\(snapshot.path)\u{0}\(snapshot.sidebar?.detailRevision ?? "")") {
                     await remoteMacsModel.ensureDetailLoaded(for: snapshot, identity: RemoteMacIdentity(remote))
@@ -366,6 +371,7 @@ struct MainWindow: View {
         // lights, context menus, alerts) renders with correct contrast.
         .windowBackgroundTint(theme: terminalManager.theme)
         .onChange(of: terminalManager.theme, initial: true) { _, theme in
+            previewWindows.remoteHosts = remoteMacsModel
             previewWindows.updateTheme(theme)
         }
         .installUpdateBadgeAccessory(controller: updaterController)

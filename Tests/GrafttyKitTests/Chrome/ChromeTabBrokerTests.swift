@@ -4,6 +4,9 @@ import Testing
 import GrafttyProtocol
 
 private actor ChromeFixture: ChromeTabBackend {
+    private var local: ChromeLocalDestinationAuthorization?
+    func setLocalDestinationAuthorization(_ authorize: ChromeLocalDestinationAuthorization?) async { local = authorize }
+    func address(_ destination: BrowserDestination) async -> String? { await local?(destination) }
     var calls = 0
     var stops = 0
     var shutdowns = 0
@@ -20,6 +23,28 @@ private actor ChromeFixture: ChromeTabBackend {
 }
 
 struct ChromeTabBrokerTests {
+    @Test("@spec PORTS-5.57: If a device port is busy and host Chrome opens an agent link, then the application shall preserve the original authority and recheck authorization for only its pinned listener.")
+    func pinsAgentLink() async throws {
+        let fixture = ChromeFixture()
+        let listener = try #require(BrowserDestination(host: "::1", port: 3000))
+        let origin = try #require(BrowserDestination(host: "localhost", port: 3000))
+        let broker = ChromeTabBroker(authorize: { _, _ in "/project" },
+            authorizeLocalDestination: { _, _, destination in destination == listener }, makeBackend: { _ in fixture })
+        let viewer = UUID()
+        let action = ChromeTabAction.launchOffer(id: UUID(), url: "http://localhost:3000/board#detail")
+        let result = await broker.handle(.init(target: "pane", action: action, agentListener: "::1"),
+                                         peerID: "phone", viewerID: viewer)
+        #expect(result.error == nil)
+        #expect(await fixture.address(origin) == "::1")
+        #expect(await fixture.address(listener) == nil)
+        _ = await broker.handle(.init(target: "pane", action: .list), peerID: "phone", viewerID: viewer)
+        #expect(await fixture.address(origin) == "::1")
+        _ = await broker.handle(.init(target: "pane", action: action, agentListener: "127.0.0.1"),
+                                peerID: "phone", viewerID: viewer)
+        #expect(await fixture.address(origin) == nil)
+        await broker.disconnect(viewerID: viewer)
+    }
+
     @Test("@spec CHROME-1.6: If an OAuth offer launch reply is lost, then the application shall bind its identity to the original URL and host tab, return that tab on retry, and refuse an ambiguous launch replay.")
     func tracksOfferLaunchAtDispatchAndReply() throws {
         let directory = URL.temporaryDirectory.appendingPathComponent("graftty-offer-ledger-\(UUID())")
