@@ -5,6 +5,7 @@ import Network
 import SwiftUI
 import WebKit
 
+@MainActor
 struct HostBrowserView: View {
     let url: URL
     let host: Host
@@ -30,7 +31,7 @@ struct HostBrowserView: View {
 
     var body: some View {
         if let launch = browser.hostLaunch, let session {
-            ChromeTabViewer(target: session, connectionProvider: { await connectionProvider() }, initialLaunch: launch)
+            ChromeTabViewer(target: session, connectionProvider: connectionProvider, initialLaunch: launch)
         } else {
             page
         }

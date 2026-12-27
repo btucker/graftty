@@ -21,6 +21,7 @@ private struct SessionLayer<Content: View>: View {
 /// both, while `.background` closes transport but keeps the mounted terminal
 /// session alive. Once `.active` and unlocked, the same client re-dials without
 /// freeing and remounting Ghostty's renderer during a QuartzCore transaction.
+@MainActor
 struct SingleSessionView: View {
     static let sessionRole: SessionClient.Role = .fullscreen
     static let autocorrectionDefaultsKey = "GrafttyMobile.terminalAutocorrectionEnabled"
@@ -145,7 +146,7 @@ struct SingleSessionView: View {
         return client.isOwner || client.canTakeControl
     }
     private let retainedPanes: RetainedPaneClientPool<RetainedMobilePane>?
-    private let remoteConnectionProvider: RemoteConnectionProvider?
+    nonisolated private let remoteConnectionProvider: RemoteConnectionProvider?
     private let previewManagementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)?
     @State private var attentionWorktrees: [WorktreePanes] = []
     @State private var hostReportedLive = false
