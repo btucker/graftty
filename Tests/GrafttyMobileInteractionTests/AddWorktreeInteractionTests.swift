@@ -376,7 +376,7 @@ final class AddWorktreeInteractionTests: XCTestCase {
         prompt.tap()
         prompt.typeText("Check agent override")
         enterName("explicit-claude", in: app)
-        finishEditing(in: app)
+        dismissEditing(in: app)
         XCTAssertEqual(provider.value as? String, "Claude", "Explicit Claude choice did not survive form edits:\n\(app.debugDescription)")
         create(in: app)
         expectReceipt("Desk Mac | /desk/fieldnotes | explicit-claude | explicit-claude | new | none | claude | Check agent override", in: app)
@@ -389,7 +389,7 @@ final class AddWorktreeInteractionTests: XCTestCase {
         XCTAssertTrue(createButton.wait(for: \.isEnabled, toEqual: true, timeout: 5), app.debugDescription)
         XCTAssertEqual(provider.value as? String, "Codex (default)", app.debugDescription)
         enterName("default-agent", in: app)
-        finishEditing(in: app)
+        dismissEditing(in: app)
         XCTAssertEqual(provider.value as? String, "Codex (default)", app.debugDescription)
         create(in: app)
         expectReceipt("Desk Mac | /desk/fieldnotes | default-agent | default-agent | new | none | default | none", in: app, count: 2)
@@ -406,7 +406,7 @@ final class AddWorktreeInteractionTests: XCTestCase {
         chooseHost("Studio Mac", in: confirmedApp)
         XCTAssertEqual(confirmedProvider.value as? String, "Codex", "Confirmed Codex choice did not survive host switch:\n\(confirmedApp.debugDescription)")
         enterName("confirmed-codex", in: confirmedApp)
-        finishEditing(in: confirmedApp)
+        dismissEditing(in: confirmedApp)
         create(in: confirmedApp)
         expectReceipt("Studio Mac | /studio/fieldnotes | confirmed-codex | confirmed-codex | new | none | codex | none", in: confirmedApp)
         confirmedApp.terminate()
@@ -487,6 +487,22 @@ final class AddWorktreeInteractionTests: XCTestCase {
         let option = app.buttons[title].firstMatch
         XCTAssertTrue(option.waitForExistence(timeout: 5), "Agent menu did not show \(title):\n\(app.debugDescription)")
         option.tap()
+    }
+
+    private func dismissEditing(in app: XCUIApplication) {
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.exists {
+            let done = keyboard.buttons["Done"]
+            if done.exists && done.isHittable {
+                done.tap()
+                XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+            } else {
+                // On iPad simulators the software keyboard's Done key can sit off-screen;
+                // submit Return on the focused TextField to trigger the same onSubmit handler.
+                app.typeText("\n")
+            }
+        }
+        XCTAssertTrue(app.buttons["Create"].wait(for: \.isHittable, toEqual: true, timeout: 5), "Finishing edits should leave Create reachable")
     }
 
     private func finishEditing(in app: XCUIApplication) {
