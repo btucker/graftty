@@ -460,6 +460,8 @@ struct DirectSSHLoopbackTests {
             await registry.revoke(deviceID: peer.id)
             for _ in 0..<400 where opensLinks() { try await Task.sleep(for: .milliseconds(5)) }
             #expect(!opensLinks())
+            // The host drops the owner before this side notices that the connection closed.
+            for _ in 0..<400 where await client.state == .connected { try await Task.sleep(for: .milliseconds(5)) }
             #expect(await client.state != .connected)
         } catch { await client.close(); await server.close(); throw error }
         await client.close(); await server.close()
