@@ -1275,6 +1275,140 @@ struct RemoteBrowserButtonTests {
         }
     }
 
+    enum LocalhostLinkSource { case tap, openLink, openOnHost, chat }
+
+    /// Receives the action a link inside the pane's Chat uses.
+    private struct OpenURLProbe: View {
+        let found: (OpenURLAction) -> Void
+        @Environment(\.openURL) private var openURL
+        var body: some View { Color.clear.onAppear { found(openURL) } }
+    }
+
+    @Test("@spec PORTS-5.70: When a user opens a localhost link from a terminal tap, Open Link, the action naming the host, or Chat, the application shall find the pane's worktree in its host's latest report at that moment, so the link opens the same way from an iPhone terminal and an iPad pane.", .timeLimit(.minutes(1)), arguments: [
+        (false, LocalhostLinkSource.tap), (false, .openLink), (false, .openOnHost),
+        (true, .tap), (true, .openLink), (true, .openOnHost), (true, .chat),
+    ])
+    func localhostLinksOpenFromEveryPane(iPad: Bool, source: LocalhostLinkSource) async throws {
+        let client = SessionClient(sessionName: "agent", webSocketFactory: { PreviewLifecycleSocket() })
+        client.start()
+        defer { client.stop() }
+        try await waitUntil("live terminal") { client.isOwner }
+        let host = Host(label: "mini", baseURL: URL(string: "https://fixture.invalid")!, remoteDeviceID: .init(value: "mini"))
+        let agent = AgentSessionInfo(id: "agent", name: "Codex", provider: "codex", status: "running", sessionName: "agent", chatAvailable: true)
+        func row(_ name: String) -> WorktreePanes {
+            WorktreePanes(path: "/links", displayName: name, repoDisplayName: "App", displayBranch: "links",
+                state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+                layout: .leaf(sessionName: "agent", title: "Codex", attentionText: nil, isBusy: false, attentionSource: nil), agents: [agent])
+        }
+        let feed = MultiHostFeed(coordinator: nil)
+        feed.setHosts([host])
+        feed.receive(.frame(.snapshot([row("First")], sidebar: SidebarSnapshot(projects: []))), from: host)
+        let gate = BiometricGate()
+        gate.savedHostsChanged(.empty)
+        let suite = "localhost-links-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pool = RetainedPaneClientPool<RetainedMobilePane>()
+        _ = pool.acquire(.init(hostID: host.id, sessionName: "agent")) { RetainedMobilePane(client: client) }
+        defer { pool.stopAll() }
+        let url = URL(string: "http://localhost:3000/a?b=1")!
+        var chatAction: OpenURLAction?
+        let step = SessionStep(host: host, worktreePath: "/links", sessionName: "agent", title: "Codex")
+        let content: AnyView
+        if source == .chat {
+            content = AnyView(SingleSessionView(step: step, navigationPath: .constant(NavigationPath()), isFullScreen: false,
+                isEmbeddedPane: true, embeddedPaneBanner: AnyView(OpenURLProbe { chatAction = $0 }),
+                embeddedChatAgent: agent, embeddedChatModel: AgentChatModel(), retainedPanes: pool, initialClient: client))
+        } else if iPad {
+            content = AnyView(MultiPaneDetailView(host: host, worktree: row("First"), theme: .fallback, focusedPaneId: "agent",
+                pendingFocusRequests: 0, onFocusRequestsConsumed: {},
+                ghosttyCommandContext: .init(keybindingSet: .loading, perform: { _ in }, isEnabled: { _ in false }),
+                onSelectPane: { _ in }, onBackToWorktrees: {}, workspaceStore: MobileWorkspaceStore(defaults: defaults)))
+        } else {
+            content = AnyView(SingleSessionView(step: step, navigationPath: .constant(NavigationPath()), retainedPanes: pool, initialClient: client))
+        }
+        var opened: [MobileAgentLink] = []
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        let controller = UIHostingController(rootView: content
+            .environment(\.multiHostFeed, feed)
+            .environment(\.retainedMobilePanes, pool)
+            .environment(\.remoteConnectionCoordinator, RemoteConnectionCoordinator(connectionsAllowedInitially: false))
+            .environment(\.biometricGate, gate)
+            .environment(\.scenePhase, .active)
+            .environment(\.horizontalSizeClass, iPad ? .regular : .compact)
+            .environment(\.accessibilityEnabled, true)
+            .environment(\.agentPageTransport, .init(load: { opened.append($0); throw AgentLink.Failure("Recorded") })))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            controller.dismiss(animated: false)
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        if source == .chat {
+            try await waitUntil("Chat's link action") { chatAction != nil }
+            feed.receive(.frame(.snapshot([row("Second")], sidebar: SidebarSnapshot(projects: []))), from: host)
+            chatAction?(url)
+        } else {
+            let container = try await terminalContainer(in: controller.view)
+            feed.receive(.frame(.snapshot([row("Second")], sidebar: SidebarSnapshot(projects: []))), from: host)
+            if source == .tap {
+                container.openURL(url)
+            } else {
+                container.longPressURL = url
+                let title = source == .openLink ? "Open Link" : "Open on mini"
+                let action = try #require(container.longPressMenuForTesting(hasPasteContent: false)
+                    .children.compactMap { $0 as? UIAction }.first { $0.title == title })
+                let button = UIButton()
+                button.addAction(action, for: .touchUpInside)
+                button.sendActions(for: .touchUpInside)
+            }
+        }
+        try await waitUntil("the host's check of the link") { !opened.isEmpty }
+        let link = try #require(opened.first)
+        #expect(link.url == url && link.host?.id == host.id && link.session == "agent")
+        #expect(link.worktree?.displayName == "Second")
+        #expect(link.onHost == (source == .openOnHost))
+    }
+
+    @Test("@spec AGENT-6.375: When the user shows Chat for an agent in an iPad pane, the application shall show that agent's conversation in the pane.", .timeLimit(.minutes(1)))
+    func iPadPaneShowsChat() async throws {
+        let agent = AgentSessionInfo(id: "agent", name: "Codex", provider: "codex", status: "running", sessionName: "agent", chatAvailable: true)
+        let row = WorktreePanes(path: "/chat", displayName: "Chat", repoDisplayName: "App", displayBranch: "chat",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+            layout: .leaf(sessionName: "agent", title: "Codex", attentionText: nil, isBusy: false, attentionSource: nil), agents: [agent])
+        let host = Host(label: "mini", baseURL: URL(string: "https://fixture.invalid")!)
+        let suite = "ipad-chat-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = MobileWorkspaceStore(defaults: defaults)
+        store.update(hostID: host.id, worktree: row) { $0.setShowsChat(true, for: "agent") }
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        let controller = UIHostingController(rootView: MultiPaneDetailView(host: host, worktree: row, theme: .fallback, focusedPaneId: "agent",
+                pendingFocusRequests: 0, onFocusRequestsConsumed: {},
+                ghosttyCommandContext: .init(keybindingSet: .loading, perform: { _ in }, isEnabled: { _ in false }),
+                onSelectPane: { _ in }, onBackToWorktrees: {}, workspaceStore: store)
+            .environment(\.scenePhase, .active)
+            .environment(\.accessibilityEnabled, true))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        // Without a host connection, Chat offers its own way back to the terminal.
+        try await waitUntil("Chat in the iPad pane") {
+            controller.view.layoutIfNeeded()
+            return accessibilityObjects(in: controller.view).contains { $0.accessibilityLabel == "Show Terminal" }
+        }
+    }
+
     private func terminalContainer(in root: UIView) async throws -> TerminalInputContainerView {
         var container: TerminalInputContainerView?
         func find(_ view: UIView) -> TerminalInputContainerView? {

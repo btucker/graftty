@@ -893,9 +893,9 @@ struct HostBrowserProxyTests {
         let host = Self.host("mini")
         let request = MobileAgentLink(url: url, host: host, worktree: nil, session: "pane", onHost: onHost)
         return try present {
-            MobileAgentBrowser(request: request, controlsPane: state?.controlsPane ?? controlsPane, belongsToPane: state != nil,
-                               load: { try $0.page(link, on: host, session: "pane") },
-                               makeTunnel: { tunnel }, driverProvider: { chrome.opened() })
+            MobileAgentBrowser(request: request, controlsPane: state?.controlsPane ?? controlsPane, belongsToPane: state != nil)
+                .environment(\.agentPageTransport, .init(load: { try $0.page(link, on: host, session: "pane") },
+                                                         makeTunnel: { tunnel }, driverProvider: { chrome.opened() }))
         }
     }
 

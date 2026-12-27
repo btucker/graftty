@@ -117,8 +117,8 @@ struct SingleSessionView: View {
     private let embeddedPaneHeader: AnyView?
     /// Shown under an embedded pane's tabs, such as an input request.
     private let embeddedPaneBanner: AnyView?
-    /// The iPad workspace's Chat or Terminal choice for this tab.
-    private let embeddedShowsChat: Bool
+    /// The agent whose Chat the iPad workspace shows in this pane, or nil for its terminal.
+    private let embeddedChatAgent: AgentSessionInfo?
     private let onEmbeddedShowTerminal: () -> Void
     /// The iPad workspace's model for this tab, which outlives a tab change.
     private let embeddedChatModel: AgentChatModel?
@@ -265,7 +265,7 @@ struct SingleSessionView: View {
         isEmbeddedPane: Bool = false,
         embeddedPaneHeader: AnyView? = nil,
         embeddedPaneBanner: AnyView? = nil,
-        embeddedShowsChat: Bool = false,
+        embeddedChatAgent: AgentSessionInfo? = nil,
         onEmbeddedShowTerminal: @escaping () -> Void = {},
         embeddedChatModel: AgentChatModel? = nil,
         isTerminalSheet: Bool = false,
@@ -293,7 +293,7 @@ struct SingleSessionView: View {
         self.isEmbeddedPane = isEmbeddedPane
         self.embeddedPaneHeader = embeddedPaneHeader
         self.embeddedPaneBanner = embeddedPaneBanner
-        self.embeddedShowsChat = embeddedShowsChat
+        self.embeddedChatAgent = embeddedChatAgent
         self.onEmbeddedShowTerminal = onEmbeddedShowTerminal
         self.embeddedChatModel = embeddedChatModel
         self._compactShowsChat = State(initialValue: step.worktreePath.map {
@@ -389,7 +389,7 @@ struct SingleSessionView: View {
             MobileWorktreeDecision(host: step.host, context: context, hide: hide, theme: terminalTheme,
                                    managementTransport: previewManagementTransport)
         }
-        .mobileAgentLinks(host: step.host, worktree: paneWorktree, session: step.sessionName, controlsPane: controlsPane)
+        .mobileAgentLinks(host: step.host, worktreePath: step.worktreePath, session: step.sessionName, controlsPane: controlsPane)
         .sheet(item: $agentLink) { MobileAgentBrowser(request: $0, controlsPane: canOpenTerminalLinks, belongsToPane: true) }
         .onChange(of: terminalLinkRoute) { _, _ in agentLink = nil }
         .onChange(of: !isPaneFocused || lostPaneControl) { _, lost in if lost { agentLink = nil } }
@@ -448,10 +448,7 @@ struct SingleSessionView: View {
     }
 
     private var paneWorktree: WorktreePanes? {
-        func matches(_ row: WorktreePanes) -> Bool {
-            if let path = step.worktreePath { return row.path == path }
-            return row.layout?.leaves.contains(where: { $0.sessionName == step.sessionName }) == true
-        }
+        func matches(_ row: WorktreePanes) -> Bool { row.contains(path: step.worktreePath, session: step.sessionName) }
         guard let raw = attentionWorktrees.first(where: matches) ?? terminalSheetWorktree.flatMap({ matches($0) ? $0 : nil }) else {
             return nil
         }
@@ -493,6 +490,8 @@ struct SingleSessionView: View {
     /// The agent whose conversation the host can show in Chat for this tab.
     private var chatAgent: AgentSessionInfo? {
         guard !isTerminalSheet else { return nil }
+        // An iPad pane doesn't follow its host's rows. The worktree view says when it shows Chat.
+        if isEmbeddedPane { return embeddedChatAgent }
         return (attentionWorktrees.first { $0.path == step.worktreePath } ?? terminalSheetWorktree)?
             .chatAgent(session: step.sessionName)
     }
@@ -509,7 +508,7 @@ struct SingleSessionView: View {
         }
     }
 
-    private var showsChat: Bool { chatAgent != nil && (isEmbeddedPane ? embeddedShowsChat : compactShowsChat) }
+    private var showsChat: Bool { chatAgent != nil && (isEmbeddedPane || compactShowsChat) }
     /// AGENT-6.187: only this device's stored choice changes. Nothing is sent to the host.
     private func setCompactShowsChat(_ value: Bool) {
         guard let path = step.worktreePath else { return }
@@ -776,7 +775,7 @@ struct SingleSessionView: View {
                             if let agent = sessionAgent, let path = paneWorktree?.path {
                                 MobileSavedMessagesView(host: step.host, path: path, agent: agent,
                                                         loadTerminalPage: loadEarlierCodexPage)
-                                    .mobileAgentLinks(host: step.host, worktree: paneWorktree, session: step.sessionName,
+                                    .mobileAgentLinks(host: step.host, worktreePath: step.worktreePath, session: step.sessionName,
                                                       controlsPane: controlsPane)
                                     .id(agent.assignmentID ?? agent.id)
                             }
@@ -1622,11 +1621,13 @@ struct SingleSessionView: View {
             return
         }
         if AgentLink.handles(url) {
-            guard canOpenTerminalLinks, let row = paneWorktree, row.path == worktree else {
+            let link = MobileAgentLink(url: url, host: step.host, worktreePath: worktree, session: step.sessionName,
+                                       onHost: onHost, feed: multiHostFeed)
+            guard canOpenTerminalLinks, link.worktree != nil else {
                 terminalBrowserError = "Reconnect and take control of the originating pane to open this link."
                 return
             }
-            agentLink = MobileAgentLink(url: url, host: step.host, worktree: row, session: step.sessionName, onHost: onHost)
+            agentLink = link
             return
         }
         terminalBrowserRequest = TerminalBrowserRequest(url: url, scope: .init(

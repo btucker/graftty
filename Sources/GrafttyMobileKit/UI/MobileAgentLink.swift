@@ -23,6 +23,14 @@ final class MobileAgentLink: Identifiable {
         self.onHost = onHost
     }
 
+    /// A link from a pane or a worktree's page. Its row comes from the host's latest report when the
+    /// link opens, so no view has to follow the feed for it.
+    @MainActor
+    convenience init(url: URL, host: Host, worktreePath: String?, session: String? = nil, onHost: Bool = false, feed: MultiHostFeed?) {
+        let row = feed?.state.snapshot(of: host.id)?.rows.first { $0.contains(path: worktreePath, session: session) }
+        self.init(url: url, host: host, worktree: row.flatMap { feed?.hydrated($0, on: host.id) }, session: session, onHost: onHost)
+    }
+
     /// A link whose server the host has checked, ready to open.
     struct Page {
         let link: AgentLink
@@ -97,11 +105,26 @@ final class MobileAgentLink: Identifiable {
     }
 }
 
+/// Replaces the connections an agent's page uses. The host supplies each one that is nil.
+struct AgentPageTransport {
+    var load: (@MainActor (MobileAgentLink) async throws -> MobileAgentLink.Page)?
+    var makeTunnel: (() async -> LocalBrowserTunnel?)?
+    var driverProvider: (() async throws -> any ChromeTabChannelDriver)?
+}
+
+private struct AgentPageTransportKey: EnvironmentKey {
+    static let defaultValue = AgentPageTransport()
+}
+
 private struct OpenPreviewAgentLinkKey: EnvironmentKey {
     static let defaultValue: (@MainActor (URL) -> Void)? = nil
 }
 
 extension EnvironmentValues {
+    var agentPageTransport: AgentPageTransport {
+        get { self[AgentPageTransportKey.self] }
+        set { self[AgentPageTransportKey.self] = newValue }
+    }
     var openPreviewAgentLink: (@MainActor (URL) -> Void)? {
         get { self[OpenPreviewAgentLinkKey.self] }
         set { self[OpenPreviewAgentLinkKey.self] = newValue }
@@ -110,20 +133,36 @@ extension EnvironmentValues {
 
 extension View {
     /// `controlsPane` lets the user choose the host's Chrome. Links outside a pane still open on this device.
-    func mobileAgentLinks(host: Host?, worktree: WorktreePanes?, session: String? = nil, controlsPane: Bool = false) -> some View {
-        modifier(MobileAgentLinkPresenter(controlsPane: controlsPane) { url in
+    func mobileAgentLinks(host: Host, worktreePath: String?, session: String? = nil, controlsPane: Bool = false) -> some View {
+        modifier(MobileAgentLinkPresenter(controlsPane: controlsPane) { url, feed in
+            MobileAgentLink(url: url, host: host, worktreePath: worktreePath, session: session, feed: feed)
+        })
+    }
+
+    /// For content that already belongs to one worktree row.
+    func mobileAgentLinks(host: Host?, worktree: WorktreePanes?, session: String? = nil) -> some View {
+        modifier(MobileAgentLinkPresenter(controlsPane: false) { url, _ in
             MobileAgentLink(url: url, host: host, worktree: worktree, session: session)
         })
     }
 }
 
+extension WorktreePanes {
+    /// Matches a pane whose worktree path isn't known by its session.
+    func contains(path: String?, session: String?) -> Bool {
+        if let path { return self.path == path }
+        return layout?.leaves.contains { $0.sessionName == session } == true
+    }
+}
+
 private struct MobileAgentLinkPresenter: ViewModifier {
     let controlsPane: Bool
-    let makeRequest: (URL) -> MobileAgentLink
+    let makeRequest: @MainActor (URL, MultiHostFeed?) -> MobileAgentLink
+    @Environment(\.multiHostFeed) private var feed
     @State private var request: MobileAgentLink?
 
     private func open(_ url: URL) {
-        request = makeRequest(url)
+        request = makeRequest(url, feed)
     }
 
     func body(content: Content) -> some View {
@@ -139,9 +178,7 @@ struct MobileAgentBrowser: View {
     let controlsPane: Bool
     /// A terminal link's check, and a page from another Mac, end when its pane is suspended.
     var belongsToPane = false
-    var load: ((MobileAgentLink) async throws -> MobileAgentLink.Page)?
-    var makeTunnel: (() async -> LocalBrowserTunnel?)?
-    var driverProvider: (() async throws -> any ChromeTabChannelDriver)?
+    @Environment(\.agentPageTransport) private var transport
     @Environment(\.multiHostFeed) private var feed
     @Environment(\.remoteConnectionCoordinator) private var coordinator
     @Environment(\.dismiss) private var dismiss
@@ -174,7 +211,7 @@ struct MobileAgentBrowser: View {
         .task(id: request.id) {
             guard page == nil else { return }
             do {
-                if let load { page = try await load(request) }
+                if let load = transport.load { page = try await load(request) }
                 else { page = try await request.prepare(feed: feed, coordinator: coordinator) }
             } catch {
                 failure = (error as? AgentLink.Failure)?.message ?? AgentLink.Failure.unavailable.message
@@ -199,7 +236,7 @@ struct MobileAgentBrowser: View {
                           isPaneOwner: { true }, initialLaunch: page.hostLaunch, startsOnHost: request.onHost,
                           // Wait for the host to reconnect after the app was suspended.
                           paneReady: feed?.isLive(page.host.id) ?? true,
-                          makeTunnel: makeTunnel, driverProvider: driverProvider)
+                          makeTunnel: transport.makeTunnel, driverProvider: transport.driverProvider)
     }
 }
 #endif

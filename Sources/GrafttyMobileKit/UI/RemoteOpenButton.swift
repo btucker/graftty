@@ -8,7 +8,6 @@ import UIKit
 
 /// One browser resource opens directly; multiple resources retain a selection menu.
 struct RemoteOpenButton: View {
-    @Environment(\.multiHostFeed) private var feed
     @Environment(\.openWorktreeContext) private var openWorktreeContext
     @Environment(WorktreeDecisionPresentation.self) private var decision: WorktreeDecisionPresentation?
     let host: Host
@@ -365,11 +364,11 @@ struct RemoteOpenButton: View {
             MobilePreviewCollection(urls: preview.files.isEmpty ? [url] : preview.files, snapshot: preview.retainedFiles,
                                     theme: theme,
                                     dismiss: { if self.preview?.id == preview.id { showingPreview = false } })
-                .mobileAgentLinks(host: host, worktree: feed?.state.rawRows(of: host.id).first { $0.path == worktree },
+                .mobileAgentLinks(host: host, worktreePath: worktree,
                                   session: sessionName, controlsPane: browserConnectionReady && isPaneOwner())
         } else if let url = preview.url, url.isFileURL {
             NativeFilePreview(url: url, collectionTheme: theme)
-                .mobileAgentLinks(host: host, worktree: feed?.state.rawRows(of: host.id).first { $0.path == worktree },
+                .mobileAgentLinks(host: host, worktreePath: worktree,
                                   session: sessionName, controlsPane: browserConnectionReady && isPaneOwner())
         } else if let url = preview.url {
             HostBrowserView(url: url, host: preview.originHost ?? host,
