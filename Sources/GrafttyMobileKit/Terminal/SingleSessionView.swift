@@ -1161,8 +1161,12 @@ struct SingleSessionView: View {
             connection = .live
             return
         }
-        let baseProvider = remoteConnectionProvider ?? makeRemoteConnectionProvider(coordinator: coordinator,
-            host: step.host, sessionName: step.sessionName)
+        let baseProvider: RemoteConnectionProvider
+        if let remoteConnectionProvider {
+            baseProvider = remoteConnectionProvider
+        } else {
+            baseProvider = makeRemoteConnectionProvider(coordinator: coordinator, host: step.host, sessionName: step.sessionName)
+        }
         let makeClient = { () -> SessionClient in
             let sessionClient = SessionClient.live(
                 sessionName: step.sessionName,
@@ -1636,9 +1640,10 @@ struct SingleSessionView: View {
             },
             onBackRequested: terminalBackSwipeAction,
             captureContainer: { [paneContainerBox, client, hostID = step.host.id] view in
-                view.terminalView.localTextDrop = (MobileWorktreeDrag.referenceType.identifier, { data in
+                let decode: @MainActor @Sendable (Data) -> String? = { data in
                     MobileWorktreeDrag.address(data, for: terminalHost)
-                })
+                }
+                view.terminalView.localTextDrop = (MobileWorktreeDrag.referenceType.identifier, decode)
                 if paneContainerBox.view !== view || paneContainerBox.controlAttachmentID != view.controlAttachmentID {
                     paneContainerBox.view = view
                     paneContainerBox.controlAttachmentID = view.controlAttachmentID
