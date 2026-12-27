@@ -75,7 +75,7 @@ struct OfferArrivalsTests {
         #expect(reopen())
     }
 
-    @Test("@spec PORTS-5.81: The application shall remember which offers it dealt with, across launches, for as long as their hosts list them and 16 minutes longer, whatever the system clock says, and shall bound how many it remembers for each host.")
+    @Test("@spec PORTS-5.81: The application shall remember which offers it dealt with, across launches, for as long as their hosts list them and 16 minutes longer, whatever the system clock says, and shall remember no new offers from a host while it has 512 of that host's, where an offer from an earlier launch counts once its host lists it again.")
     func remembersHandledOffers() {
         var first = OfferArrivals<String>(now: Self.start)
         let offer = Self.offer()
@@ -93,21 +93,35 @@ struct OfferArrivalsTests {
         #expect(second.handled.isEmpty)
     }
 
-    @Test("@spec PORTS-5.99: The application shall accept at most 10 new links and files from one listing and 20 from one host in 5 minutes, and at most 512 remembered offers for each host; it shall leave the rest unopened for good and shall show at most one message about them for each host in 5 minutes.")
+    @Test func offersFromAnEarlierLaunchCountTowardTheLimit() {
+        var first = OfferArrivals<String>(now: Self.start)
+        let many = (0..<OfferArrivalLimits.remembered).map { _ in Self.offer() }
+        _ = Self.receive(many, in: &first)
+        var second = OfferArrivals<String>(handled: first.handled, now: Self.start)
+        let receipt = Self.receipt([Self.offer()] + many, in: &second)
+        #expect(receipt.opening.isEmpty)
+        #expect(receipt.refused == .blocked(1))
+        #expect(second.handled == first.handled)
+        // They count only against the host that lists them.
+        let other = Self.offer()
+        #expect(Self.receive([other], in: &second, from: "studio") == [other.id])
+    }
+
+    @Test("@spec PORTS-5.99: The application shall accept at most 10 new links and files from one listing and 20 from one host in 5 minutes, and at most 512 remembered offers for each host; it shall leave the rest unopened for good, and shall show at most one message about offers over the first two limits for each host in 5 minutes.")
     func aHostCannotOpenEverything() {
         var arrivals = OfferArrivals<String>(now: Self.start)
         let many = (0..<600).map { _ in Self.offer() }
-        var opened: [UUID] = [], messages: [Int] = []
-        // Two days of the same listing, every 3 seconds at first.
-        let times = (0..<400).map { Double($0) * 3 } + (1...48).map { Double($0) * 3600 }
+        var opened: [UUID] = [], messages: [OfferRefusal] = []
+        // Two days of the same listing, every 3 seconds at first and then every 10 minutes.
+        let times = (0..<400).map { Double($0) * 3 } + (2...288).map { Double($0) * 600 }
         for time in times {
             let receipt = Self.receipt(many, in: &arrivals, after: time)
             opened += receipt.opening.map(\.offer.id)
-            if receipt.refused > 0 { messages.append(receipt.refused) }
+            if let refused = receipt.refused { messages.append(refused) }
             for (offer, _) in receipt.opening { arrivals.finish(offer.id, as: .opened) }
         }
         #expect(opened == many.prefix(10).map(\.id))
-        #expect(messages.first == 590)
+        #expect(messages == [.blocked(590)])
         #expect(arrivals.handled.count == OfferArrivalLimits.remembered)
         #expect(arrivals.state(of: many[10].id) == .refused)
 
@@ -116,13 +130,53 @@ struct OfferArrivalsTests {
         #expect(Self.receive([other], in: &arrivals, from: "studio", after: times.last!) == [other.id])
     }
 
+    @Test("@spec PORTS-5.107: If a host offers more than this device has room to remember, then the application shall say once that nothing new from it opens until about 16 minutes after that stops, shall meanwhile leave its new offers unopened for good without extending that time while there is room for them, and shall then open its offers again.")
+    func aHostRecoversFromOfferingTooMuch() {
+        var arrivals = OfferArrivals<String>(now: Self.start)
+        let flood = (0...OfferArrivalLimits.remembered).map { _ in Self.offer() }
+        // One link every 20 minutes, each listed for 15 minutes. Polling is every 3 seconds.
+        let links = (0..<12).map { (offer: Self.offer(), time: 600 + Double($0) * 1200) }
+        var opened: [UUID: Double] = [:], messages: [(time: Double, refusal: OfferRefusal)] = []
+        for time in stride(from: 0.0, through: 4.2 * 3600, by: 3) {
+            let listed = (time == 0 ? flood : []) + links.filter { $0.time <= time && time < $0.time + 900 }.map(\.offer)
+            let receipt = Self.receipt(listed, in: &arrivals, after: time)
+            for (offer, _) in receipt.opening {
+                #expect(opened.updateValue(time, forKey: offer.id) == nil)
+                arrivals.finish(offer.id, as: .opened)
+            }
+            if let refusal = receipt.refused { messages.append((time, refusal)) }
+        }
+        #expect(flood.count { opened[$0.id] != nil } == OfferArrivalLimits.perListing)
+        // There was no room for the first link until the flood was forgotten, so the block ends 16 minutes after that.
+        #expect(links.map { opened[$0.offer.id] } == [nil, nil] + links.dropFirst(2).map(\.time))
+        #expect(messages.map(\.refusal) == [.blocked(503), .blocked(1), .blocked(1)])
+        #expect(messages.map(\.time) == [0, 960, 1800])
+    }
+
+    @Test func offersFromAnEarlierTurnNeedNoRoom() {
+        var arrivals = OfferArrivals<String>(now: Self.start)
+        _ = Self.receive((0..<OfferArrivalLimits.remembered).map { _ in Self.offer(epoch: 4) }, in: &arrivals)
+        let receipt = Self.receipt([Self.offer(epoch: 4)], in: &arrivals, after: 959)
+        #expect(receipt.opening.isEmpty && receipt.refused == nil)
+        let next = Self.offer()
+        #expect(Self.receive([next], in: &arrivals, after: 961) == [next.id])
+    }
+
+    @Test func theMessageSaysWhetherRunningItAgainHelps() {
+        let place = BrowserPlace(device: "This Mac", host: "mini")
+        #expect(place.refused(.tooMany(2)).contains("2 of them") && place.refused(.tooMany(2)).contains("Run graftty open again"))
+        let blocked = place.refused(.blocked(1))
+        #expect(blocked.contains("1 of them") && blocked.contains("16 minutes") && blocked.contains("won’t help"))
+        #expect(!blocked.contains("Run graftty open again"))
+    }
+
     @Test func newOffersAreLimitedOverTime() {
         var arrivals = OfferArrivals<String>(now: Self.start)
         var opened = 0, messages = 0
         for poll in 0..<100 {
             let receipt = Self.receipt((0..<4).map { _ in Self.offer() }, in: &arrivals, after: Double(poll) * 3)
             opened += receipt.opening.count
-            messages += receipt.refused > 0 ? 1 : 0
+            messages += receipt.refused == nil ? 0 : 1
         }
         #expect(opened == OfferArrivalLimits.perHost)
         #expect(messages == 1)

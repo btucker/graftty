@@ -163,7 +163,7 @@ public final class OfferArrivalWatcher<Device: OfferArrivalDevice> {
         for (offer, pane) in receipt.late {
             present(OfferFailure(place.arrivedLate, isLink: offer.url != nil), for: offer, from: Pane(host: worktree.host, pane: pane), place: place)
         }
-        if receipt.refused > 0 { alert(OfferFailure(refused: place.tooMany(receipt.refused)), title: place.tooManyTitle, place: place) }
+        if let refusal = receipt.refused { alert(OfferFailure(refused: place.refused(refusal)), title: place.tooManyTitle, place: place) }
         waiting[worktree.host, default: []] += receipt.opening.map { offer, pane in
             Waiting(offer: offer, pane: Pane(host: worktree.host, pane: pane), deadline: now + OfferArrivalLimits.maximumWait - waited(pane))
         }

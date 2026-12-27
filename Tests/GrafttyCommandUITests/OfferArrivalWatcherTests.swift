@@ -297,7 +297,7 @@ struct OfferArrivalWatcherTests {
         for _ in 0..<3 { try await poll() }
         #expect(device.events.count == 10)
         #expect(device.titles == [device.place(for: "mini").tooManyTitle])
-        #expect(device.failures.first?.message == device.place(for: "mini").tooMany(20))
+        #expect(device.failures.first?.message == device.place(for: "mini").refused(.tooMany(20)))
         #expect(device.failures.first?.choices == [.dismiss])
     }
 

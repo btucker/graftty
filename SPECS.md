@@ -8402,7 +8402,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.80** If an offer from this device's current turn at a pane may have waited longer than a minute, such as while its host was slow to list it, then the application shall not open it on arrival, and shall say so once with a way to open it here or, for a link, on the host; the application shall stay silent about offers from an earlier turn.
 
-**PORTS-5.81** The application shall remember which offers it dealt with, across launches, for as long as their hosts list them and 16 minutes longer, whatever the system clock says, and shall bound how many it remembers for each host.
+**PORTS-5.81** The application shall remember which offers it dealt with, across launches, for as long as their hosts list them and 16 minutes longer, whatever the system clock says, and shall remember no new offers from a host while it has 512 of that host's, where an offer from an earlier launch counts once its host lists it again.
 
 **PORTS-5.82** When this device opens an offer, the application shall use the default browser for a public page, the host at the exact offered address for a localhost page, including any name that ends in .localhost, an approved forward of the return address for a sign-in page, and a download for a file, and shall refuse a page whose return address it can't forward.
 
@@ -8438,7 +8438,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.98** If an offered localhost page can't open because Google Chrome is missing or the page doesn't reach its server, then the application shall say which; once the page has reached its server, later failures shall not be reported.
 
-**PORTS-5.99** The application shall accept at most 10 new links and files from one listing and 20 from one host in 5 minutes, and at most 512 remembered offers for each host; it shall leave the rest unopened for good and shall show at most one message about them for each host in 5 minutes.
+**PORTS-5.99** The application shall accept at most 10 new links and files from one listing and 20 from one host in 5 minutes, and at most 512 remembered offers for each host; it shall leave the rest unopened for good, and shall show at most one message about offers over the first two limits for each host in 5 minutes.
 
 **PORTS-5.100** When the application shows what a host said went wrong, it shall show one line of at most 200 characters without control or text-direction characters.
 
@@ -8449,6 +8449,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-5.103** While files from other hosts are open in their default apps, the application shall keep the 20 newest copies and any opened in the last 10 minutes, and shall delete the others; when it launches, it shall delete copies that are more than a day old.
 
 **PORTS-5.104** If this Mac's device identity can't be read when it first controls a pane, then the application shall log it and try again every 10 seconds while it controls a pane.
+
+**PORTS-5.107** If a host offers more than this device has room to remember, then the application shall say once that nothing new from it opens until about 16 minutes after that stops, shall meanwhile leave its new offers unopened for good without extending that time while there is room for them, and shall then open its offers again.
 
 ## PROJECT — PROJECT
 
