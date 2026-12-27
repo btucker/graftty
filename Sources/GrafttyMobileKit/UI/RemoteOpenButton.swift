@@ -68,10 +68,13 @@ struct RemoteOpenButton: View {
         PollScope(hostID: host.id, worktree: worktree, sessionName: sessionName)
     }
 
+    private var place: BrowserPlace { .thisDevice(host: host.label) }
+
     private struct Preview: Identifiable {
         let id = UUID()
         let url: URL?
         var browser = false
+        var startsOnHost = false
         var originSession: String? = nil
         var originWorktree: String? = nil
         var chromeLaunch: ChromeTabInitialLaunch? = nil
@@ -118,8 +121,15 @@ struct RemoteOpenButton: View {
         }
         .onDisappear { exportControls?(nil) }
         .confirmationDialog("Browser resources", isPresented: $choosingResource) {
-            Button("Remote Chrome tabs") { openChromeTabs(actionID: actionID) }.disabled(!isPaneOwner())
-            ForEach(offers) { offer in Button(offer.filename) { open(offer, actionID: actionID) } }
+            // A dialog can't group its buttons, so each host action names its page.
+            Button(place.hostTabs) { openChromeTabs(actionID: actionID) }.disabled(!isPaneOwner())
+            ForEach(offers) { offer in
+                Button(offer.filename) { open(offer, actionID: actionID) }
+                if offer.url != nil {
+                    Button("\(place.openOn(place.host)): \(offer.filename)") { open(offer, onHost: true, actionID: actionID) }
+                        .disabled(!isPaneOwner())
+                }
+            }
         }
         .onChange(of: terminalRequest?.id, initial: true) { _, _ in
             guard let request = terminalRequest else { return }
@@ -235,13 +245,21 @@ struct RemoteOpenButton: View {
         PaneResourceControls(
             actionID: actionID,
             browserAvailable: isActive && (isPaneOwner() || !offers.isEmpty),
-            browserOfferCount: offers.count,
+            menu: browserMenu(actionID: actionID),
             isDownloading: isDownloading,
-            openBrowser: {
-                if let offer = RemoteOpenPresentation.directBrowserOffer(in: offers) { open(offer, actionID: actionID) }
-                else if !offers.isEmpty { choosingResource = true }
-                else { openChromeTabs(actionID: actionID) }
-            })
+            openBrowser: { openBrowser(actionID: actionID) })
+    }
+
+    private func openBrowser(actionID: UUID) {
+        if let offer = RemoteOpenPresentation.directBrowserOffer(in: offers) { open(offer, actionID: actionID) }
+        else if !offers.isEmpty { choosingResource = true }
+        else { openChromeTabs(actionID: actionID) }
+    }
+
+    private func browserMenu(actionID: UUID) -> BrowserMenu {
+        BrowserMenu(place: place, offers: offers, canUseHost: isPaneOwner(),
+                    open: { offer, onHost in open(offer, onHost: onHost, actionID: actionID) },
+                    openHostTabs: { openChromeTabs(actionID: actionID) })
     }
 
     private var showsBrowserControl: Bool {
@@ -308,16 +326,10 @@ struct RemoteOpenButton: View {
         if !showsPreviewLibrary { worktreeContextControl }
         if showsBrowserControl {
             Self.floatingControl(availableCount: offers.count, isBusy: isDownloading && imageDownload == nil) {
-                if let offer = RemoteOpenPresentation.directBrowserOffer(in: offers) { open(offer, actionID: actionID) }
-                else if !offers.isEmpty { choosingResource = true }
-                else { openChromeTabs(actionID: actionID) }
+                openBrowser(actionID: actionID)
             }
-            .accessibilityAction(named: "Remote Chrome tabs") { openChromeTabs(actionID: actionID) }
-            .contextMenu {
-                Button("Remote Chrome tabs", systemImage: "rectangle.on.rectangle") { openChromeTabs(actionID: actionID) }
-                    .disabled(!isPaneOwner())
-                ForEach(offers) { offer in Button(offer.filename) { open(offer, actionID: actionID) } }
-            }
+            .accessibilityAction(named: place.hostTabs) { openChromeTabs(actionID: actionID) }
+            .contextMenu { browserMenu(actionID: actionID) }
             .disabled(isDownloading)
         }
         if showsPreviewLibrary { worktreeContextControl }
@@ -337,16 +349,18 @@ struct RemoteOpenButton: View {
         if preview.browser {
             let originHost = preview.originHost ?? host
             let originWorktree = preview.originWorktree ?? worktree
-            BrowserModeView(target: preview.originSession ?? sessionName, hostID: originHost.id,
-                            connectionProvider: { await coordinator.connection(for: originHost) },
-                            originalURL: preview.url, authenticate: { url in
-                                try await WorktreePortClient.authenticate(url, in: originWorktree) { request in
-                                    try await sendWorktreeManagement(request, to: originHost)
-                                }
-                            }, isPaneOwner: isPaneOwner, initialLaunch: preview.chromeLaunch,
-                            paneReady: browserConnectionReady && isPaneFocused && isPaneOwner(), onLaunch: {
-                                if let launch = preview.chromeLaunch { coordinator.completeAuthenticationOffer(launch.offerID) }
-                            })
+            DeviceBrowserView(target: preview.originSession ?? sessionName, hostID: originHost.id,
+                              place: .thisDevice(host: originHost.label), canUseHost: isPaneOwner(),
+                              connectionProvider: { await coordinator.connection(for: originHost) },
+                              originalURL: preview.url, authenticate: { url in
+                                  try await WorktreePortClient.authenticate(url, in: originWorktree) { request in
+                                      try await sendWorktreeManagement(request, to: originHost)
+                                  }
+                              }, isPaneOwner: isPaneOwner, initialLaunch: preview.chromeLaunch,
+                              startsOnHost: preview.startsOnHost,
+                              paneReady: browserConnectionReady && isPaneFocused && isPaneOwner(), onLaunch: {
+                                  if let launch = preview.chromeLaunch { coordinator.completeAuthenticationOffer(launch.offerID) }
+                              })
         } else if let url = preview.url, preview.imageRequest != nil {
             MobilePreviewCollection(urls: preview.files.isEmpty ? [url] : preview.files, snapshot: preview.retainedFiles,
                                     theme: theme,
@@ -385,7 +399,7 @@ struct RemoteOpenButton: View {
     private func openChromeTabs(actionID: UUID? = nil) {
         guard canBegin(actionID: actionID) else { return }
         guard isPaneOwner() else {
-            error = "Take control of this pane before opening its remote browser."
+            error = "Take control of this pane before opening \(place.hostTabs)."
             return
         }
         present(Preview(url: nil, browser: true, originSession: sessionName, originWorktree: worktree, originHost: host), offerID: nil)
@@ -544,7 +558,7 @@ struct RemoteOpenButton: View {
         cachedFiles = []
     }
 
-    private func open(_ offer: RemoteOpenOffer, automatically: Bool = false, actionID: UUID? = nil) {
+    private func open(_ offer: RemoteOpenOffer, onHost: Bool = false, automatically: Bool = false, actionID: UUID? = nil) {
         let imageRequest = offer.isNativePreview ? RemoteImageOffers.Request(offer: offer, scope: browserScope) : nil
         let resourceName = imageRequest == nil ? "Browser" : "Preview"
         guard canBegin(actionID: actionID, automatically: automatically, offerID: offer.id, resourceName: resourceName) else {
@@ -589,13 +603,12 @@ struct RemoteOpenButton: View {
                     if !automatically { error = "Take control of the originating pane before starting sign-in." }
                     return
                 }
-                present(Preview(url: url, browser: true, originSession: sessionName, originWorktree: worktree,
-                                chromeLaunch: ChromeTabInitialLaunch(offer: offer), originHost: host), offerID: offer.id)
-                return
             }
             if isPaneOwner() {
-                present(Preview(url: url, browser: true, originSession: sessionName, originWorktree: worktree,
+                present(Preview(url: url, browser: true, startsOnHost: onHost, originSession: sessionName, originWorktree: worktree,
                                 chromeLaunch: ChromeTabInitialLaunch(offer: offer), originHost: host), offerID: offer.id)
+            } else if onHost {
+                error = "Take control of this pane before opening \(place.hostTabs)."
             } else { present(Preview(url: url, originHost: host), offerID: offer.id) }
             return
         }
@@ -880,17 +893,41 @@ struct NativeImagePreview: UIViewControllerRepresentable {
 #endif
 
 #if canImport(UIKit)
+/// Lists the host's Chrome tabs, then each offer's places to open.
+struct BrowserMenu: View {
+    let place: BrowserPlace
+    let offers: [RemoteOpenOffer]
+    let canUseHost: Bool
+    let open: (_ offer: RemoteOpenOffer, _ onHost: Bool) -> Void
+    let openHostTabs: () -> Void
+
+    var body: some View {
+        Button(place.hostTabs, systemImage: "rectangle.on.rectangle", action: openHostTabs).disabled(!canUseHost)
+        ForEach(offers) { offer in
+            if offer.url == nil {
+                Button(offer.filename) { open(offer, false) }
+            } else {
+                Section(offer.filename) {
+                    Button(place.openOn(place.device), systemImage: "safari") { open(offer, false) }
+                    Button(place.openOn(place.host), systemImage: "desktopcomputer") { open(offer, true) }.disabled(!canUseHost)
+                }
+            }
+        }
+    }
+}
+
 /// A focused pane's browser action, shown in the iPad toolbar.
 struct PaneResourceControls: Equatable {
     let actionID: UUID
     let browserAvailable: Bool
-    let browserOfferCount: Int
+    let menu: BrowserMenu
     let isDownloading: Bool
     let openBrowser: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.actionID == rhs.actionID && lhs.browserAvailable == rhs.browserAvailable
-            && lhs.browserOfferCount == rhs.browserOfferCount && lhs.isDownloading == rhs.isDownloading
+            && lhs.menu.offers == rhs.menu.offers && lhs.menu.place == rhs.menu.place
+            && lhs.menu.canUseHost == rhs.menu.canUseHost && lhs.isDownloading == rhs.isDownloading
     }
 }
 

@@ -13,7 +13,7 @@ struct TerminalBrowserRequestTests {
         #expect(launch.agentListener == "::1")
     }
 
-    @Test("@spec CHROME-2.15: When a terminal link is activated, the application shall retain its exact URL and user-request identity, present through the existing browser only in its active originating owned pane, and reject stale host, worktree, session or owner scope.")
+    @Test("@spec CHROME-2.15: When a terminal link is activated, the application shall retain its exact URL and user-request identity, open on the device only from its active originating owned pane, and reject stale host, worktree, session or owner scope.")
     func retainsOriginAndRejectsReplacementScope() throws {
         let scope = TerminalBrowserRequest.Scope(hostID: UUID(), worktree: "/project", sessionName: "pane", ownerDeviceID: .init(value: "phone"))
         let url = try #require(URL(string: "https://example.com/a?state=A%2Bb&x=1#part"))

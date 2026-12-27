@@ -549,7 +549,11 @@ struct RemoteBrowserButtonTests {
         let fixture = try makeButtonFixture(owner: true)
         defer { close(fixture) }
         fixture.state.gate = gate
-        try await waitUntil { accessibilityObjects(in: fixture.host.view).contains { $0.accessibilityLabel == "Browser" } }
+        // Without offers, Browser opens the host's Chrome tabs.
+        fixture.state.offers = []
+        try await waitUntil {
+            accessibilityObjects(in: fixture.host.view).contains { $0.accessibilityLabel == "Browser" && $0.accessibilityValue == "0 available resources" }
+        }
         try activateBrowser(in: fixture.host.view)
         try await waitUntil { fixture.host.presentedViewController != nil }
         let sheet = try #require(fixture.host.presentedViewController)
@@ -564,6 +568,35 @@ struct RemoteBrowserButtonTests {
         #expect(!accessibilityObjects(in: sheet.view).contains { $0.accessibilityLabel == "Open address" || $0.accessibilityLabel == "Tabs" })
         await gate.authenticate()
         try await waitUntil { accessibilityObjects(in: sheet.view).contains { $0.accessibilityLabel == "Open address" } }
+    }
+
+    @Test("@spec CHROME-4.16: While the pane's Browser menu lists web pages, the application shall offer each page on the device and on the host, offer the host's Chrome tabs, and enable host choices only while the user controls the pane.", arguments: [true, false])
+    func browserMenuOffersBothPlaces(canUseHost: Bool) async throws {
+        let page = RemoteOpenOffer(id: UUID(), filename: "Docs", byteCount: 0, url: URL(string: "https://example.com/docs"))
+        let file = RemoteOpenOffer(id: UUID(), filename: "notes.pdf", byteCount: 1)
+        var opened: [(RemoteOpenOffer, Bool)] = [], hostTabs = 0
+        // A list draws the same content as the menu and keeps its items reachable.
+        let host = UIHostingController(rootView: List {
+            BrowserMenu(place: .init(device: "iPhone", host: "mini"), offers: [page, file], canUseHost: canUseHost,
+                        open: { opened.append(($0, $1)) }, openHostTabs: { hostTabs += 1 })
+        }.environment(\.accessibilityEnabled, true))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        func item(_ label: String) -> NSObject? {
+            accessibilityObjects(in: host.view).first { $0.accessibilityLabel == label && $0.accessibilityTraits.contains(.button) }
+        }
+        try await waitUntil { item("notes.pdf") != nil }
+        for label in ["Open on mini", "Chrome on mini"] {
+            #expect(try #require(item(label)).accessibilityTraits.contains(.notEnabled) != canUseHost)
+        }
+        for label in ["Open on iPhone", "notes.pdf"] { try #require(try #require(item(label)).accessibilityActivate()) }
+        #expect(opened.map(\.0) == [page, file] && opened.map(\.1) == [false, false])
+        guard canUseHost else { return }
+        for label in ["Open on mini", "Chrome on mini"] { try #require(try #require(item(label)).accessibilityActivate()) }
+        #expect(opened.last?.0 == page && opened.last?.1 == true && hostTabs == 1)
     }
 
     private struct BrowserUnlockAuthenticator: BiometricAuthenticator {
@@ -754,15 +787,15 @@ struct RemoteBrowserButtonTests {
         try await waitUntil { fixture.host.presentedViewController != nil }
         let retry = try #require(fixture.host.presentedViewController)
         try await waitUntil { !retry.isBeingPresented && retry.view.window != nil }
-        try await waitUntil { accessibilityObjects(in: retry.view).contains { $0.accessibilityLabel == "Done" } }
-        let safari = SFSafariViewController(url: URL(string: "http://127.0.0.1:1/")!)
-        safari.modalPresentationStyle = .fullScreen
-        retry.present(safari, animated: false)
-        try await waitUntil { safari.view.window != nil && safari.presentingViewController != nil }
-        #expect(Bool(fixture.host.presentedViewController === retry), "A system Safari modal must not abandon its underlying browser")
-        safari.dismiss(animated: false)
-        try await waitUntil { retry.presentedViewController == nil }
-        try await finishPresentation(in: fixture)
+        try await waitUntil("the page opens on the device") {
+            (retry.presentedViewController as? SFSafariViewController).map { !$0.isBeingPresented } == true
+        }
+        #expect(Bool(fixture.host.presentedViewController === retry), "Safari must not abandon its underlying browser")
+        let safari = try #require(retry.presentedViewController as? SFSafariViewController)
+        #expect(safari.delegate?.safariViewController?(safari, activityItemsFor: URL(string: "https://provider.invalid/page")!, title: nil)
+            .map(\.activityTitle) == ["Open on Fixture Mac"])
+        safari.delegate?.safariViewControllerDidFinish?(safari)
+        try await waitUntil("Done returns to the terminal") { fixture.host.presentedViewController == nil }
     }
     @Test("@spec CHROME-2.18: While the terminal browser control is visible, the application shall use the same primary glyph and plain button styling as Back, with Liquid Glass on iOS 26 and newer and translucent material on earlier versions while preserving its available-resource badge, busy indication and accessibility.", arguments: [0, 3])
     func browserUsesSharedFloatingStyle(availableCount: Int) async throws {

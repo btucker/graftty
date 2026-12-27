@@ -6,7 +6,7 @@ import Testing
 struct LocalBrowserSessionTests {
     private let original = URL(string: "https://example.com/authorize?state=original&redirect_uri=http%3A%2F%2Flocalhost%3A32180%2Fcallback")!
 
-    @Test("@spec CHROME-4.1: When Local browser mode is selected, the application shall authorize and prepare the retained original URL before presenting it and shall reject any changed URL.")
+    @Test("@spec CHROME-4.1: When a page opens on the device, the application shall authorize and prepare the retained original URL before presenting it and shall reject any changed URL.")
     func originalURLAndListenerReadiness() async {
         let session = LocalBrowserSession()
         var prepared = false
@@ -23,7 +23,7 @@ struct LocalBrowserSessionTests {
         #expect(session.url == nil && session.error != nil)
     }
 
-    @Test("@spec CHROME-4.2: If the originating browser scope loses ownership or is dismissed during authorization or listener preparation, then the application shall cancel Local presentation, release callback listeners and require another explicit selection.")
+    @Test("@spec CHROME-4.2: If the originating browser scope loses ownership or is dismissed during authorization or listener preparation, then the application shall cancel the device page, release callback listeners and require another explicit open.")
     func cancelledScopeCannotPublishOrReplay() async {
         var released = 0
         let session = LocalBrowserSession(release: { released += 1 })
@@ -70,8 +70,8 @@ struct LocalBrowserSessionTests {
         #expect(session.url == nil && session.error != nil)
     }
 
-    @Test("@spec CHROME-4.5: When Local browser mode is selected, the application shall use the retained original OAuth offer for sign-in, otherwise use the current selected HTTP(S) page, and reject an authorization page without its originating offer.")
-    func localModeSelectsOriginalAuthOrCurrentOrdinaryPage() throws {
+    @Test("@spec CHROME-4.5: When the user moves from host Chrome to the device, the application shall use the retained original OAuth offer for sign-in, otherwise use the current selected HTTP(S) page, and reject an authorization page without its originating offer.")
+    func deviceUsesOriginalSignInOrCurrentOrdinaryPage() throws {
         let challenge = URL(string: "https://example.com/challenge")!
         #expect(try LocalBrowserSelection.url(originalOffer: original, selectedPage: challenge) == original)
         let ordinary = URL(string: "https://example.com/ordinary")!

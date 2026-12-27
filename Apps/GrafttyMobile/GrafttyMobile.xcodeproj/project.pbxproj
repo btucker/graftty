@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		0505A5A8BD0FF0B63FEC14D9 /* GrafttyMobileKit in Frameworks */ = {isa = PBXBuildFile; productRef = BB0BD29754E75DAC12BC5F3D /* GrafttyMobileKit */; };
+		07E452D476B2C03D6C66D12A /* DeviceBrowserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BAC37E1F5A34394A6C385AE /* DeviceBrowserTests.swift */; };
 		08CD8D28E6E5CD21089DAE33 /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BEE4A53F9C44548EC93E697 /* NotificationService.swift */; };
 		091C91F65F6FF76A6F9E9AF6 /* TerminalTouchSelectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 978F78D578EAF55E7161A647 /* TerminalTouchSelectionTests.swift */; };
 		09E371CE9DA66BEB41B1DFAD /* AddWorktreeSheetViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10B4031DF4D165C5521C42B4 /* AddWorktreeSheetViewTests.swift */; };
@@ -240,6 +241,7 @@
 		4725DB60C50A64BC035E70BB /* IPadRootLayoutSelectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IPadRootLayoutSelectionTests.swift; sourceTree = "<group>"; };
 		4A52344F5699042983845BC7 /* MultiPaneDetailViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultiPaneDetailViewTests.swift; sourceTree = "<group>"; };
 		4ADB6337BD3585A404C46BCF /* MobileWorktreeOverviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileWorktreeOverviewTests.swift; sourceTree = "<group>"; };
+		4BAC37E1F5A34394A6C385AE /* DeviceBrowserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceBrowserTests.swift; sourceTree = "<group>"; };
 		4C20F753EEFB0BD18AB559A7 /* AgentIntegrationFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentIntegrationFixture.swift; sourceTree = "<group>"; };
 		4DDBE5B8D50AFB2EA47A9AB0 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		51649842CE2E7ACBA47F9ACA /* IPadWorktreeNavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IPadWorktreeNavigationTests.swift; sourceTree = "<group>"; };
@@ -535,6 +537,7 @@
 				10B4031DF4D165C5521C42B4 /* AddWorktreeSheetViewTests.swift */,
 				16FA98B763FAB8C4D4E4619D /* AgentChatSwitchTests.swift */,
 				E16F12B95289D15F9E6665C1 /* CompactTerminalPresentationTests.swift */,
+				4BAC37E1F5A34394A6C385AE /* DeviceBrowserTests.swift */,
 				51649842CE2E7ACBA47F9ACA /* IPadWorktreeNavigationTests.swift */,
 				BFB26054C27AED7F87F1E6BB /* ListTouchTrackerTests.swift */,
 				EB85606774D95FFBD85C5576 /* MobileAttentionPaneTests.swift */,
@@ -1064,6 +1067,7 @@
 				A818F76D3AA390AF60A7F46C /* CompactSelectionFocusTests.swift in Sources */,
 				29987FD0B480991982FC9728 /* CompactTerminalPresentationTests.swift in Sources */,
 				0C48DC35ED5DCBF20CC0A0A3 /* CreateWorktreeClientTests.swift in Sources */,
+				07E452D476B2C03D6C66D12A /* DeviceBrowserTests.swift in Sources */,
 				23013C727DA7ACAAE5DC93B3 /* FilePreviewDownloadTests.swift in Sources */,
 				F1265680A75FBC8FC81FC5E8 /* GhosttyConfigFetcherTests.swift in Sources */,
 				BB7882D5CC303A99F96AA5D9 /* GhosttyKeybindingsFetcherTests.swift in Sources */,

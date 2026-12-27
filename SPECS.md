@@ -5964,7 +5964,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHROME-2.3** When a Chrome viewer closes, the application shall cancel queued input before it can reach a replacement connection.
 
-**CHROME-2.4** When an OAuth offer awaits ownership, connection or presentation, the application shall retain its exact original URL and identity until host launch succeeds or the user dismisses it.
+**CHROME-2.4** When an OAuth offer awaits ownership, connection or presentation, the application shall retain its exact original URL and identity until it appears on the device, host Chrome opens it, or the user dismisses it.
 
 **CHROME-2.5** When a Chrome sign-in viewer reconnects after launch acknowledgment, the application shall select its retained host tab without navigating the OAuth URL again.
 
@@ -5976,7 +5976,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHROME-2.9** While the remote browser page is displayed, the application shall use compact browser controls and keep address and keyboard text fields hidden until the user explicitly opens them.
 
-**CHROME-2.10** When the user explicitly chooses Local in the remote browser, the application shall request local presentation once without choosing Local automatically when the remote view appears.
+**CHROME-2.10** When the user explicitly chooses the device in host Chrome, the application shall request the selected page on the device once without choosing the device automatically when host Chrome appears.
 
 **CHROME-2.11** When browser geometry changes, the application shall block image input immediately and accept only a fresh frame matching the acknowledged viewport and selected tab.
 
@@ -5984,9 +5984,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHROME-2.13** When the user requests the browser keyboard, the application shall expose keyboard input through observable presentation state and hide it when the viewer closes.
 
-**CHROME-2.14** While a host Chrome tab selection or navigation awaits acknowledgment, the application shall prevent Local browser selection and use the acknowledged selected tab's URL when Local is chosen afterward.
+**CHROME-2.14** While a host Chrome tab selection or navigation awaits acknowledgment, the application shall prevent choosing the device and use the acknowledged selected tab's URL when the device is chosen afterward.
 
-**CHROME-2.15** When a terminal link is activated, the application shall retain its exact URL and user-request identity, present through the existing browser only in its active originating owned pane, and reject stale host, worktree, session or owner scope.
+**CHROME-2.15** When a terminal link is activated, the application shall retain its exact URL and user-request identity, open on the device only from its active originating owned pane, and reject stale host, worktree, session or owner scope.
 
 **CHROME-2.16** When a mobile user selects an identified browser offer, the application shall reject another pane or paired device's offer instead of launching it in the currently focused pane, and shall retain explicit ordinary browsing for legacy offers without identities.
 
@@ -6006,7 +6006,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHROME-2.24** When tab selection changes during a pending viewport resize, the application shall resize only the selected tab, apply the latest requested geometry without duplicate requests, and cancel remaining resize work on close.
 
-**CHROME-2.25** While the selected remote HTTP(S) page has no rendered frame or a current remote browser error, the application shall hide the Local/Remote toggle; when that page renders successfully, the application shall offer Local only through the toggle without a Try Local button or explanatory copy.
+**CHROME-2.25** While the selected remote HTTP(S) page has no rendered frame or a current remote browser error, the application shall hide the toggle between the device and the host; when that page renders successfully, the application shall offer the device only through the toggle, naming each side after the device and the host.
 
 **CHROME-2.26** When the mobile remote browser reconnects after suspension, the application shall restore its selected tab if it still exists and shall not repeat a successfully acknowledged initial URL launch.
 
@@ -6040,21 +6040,37 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CHROME-4.x
 
-**CHROME-4.1** When Local browser mode is selected, the application shall authorize and prepare the retained original URL before presenting it and shall reject any changed URL.
+**CHROME-4.1** When a page opens on the device, the application shall authorize and prepare the retained original URL before presenting it and shall reject any changed URL.
 
-**CHROME-4.2** If the originating browser scope loses ownership or is dismissed during authorization or listener preparation, then the application shall cancel Local presentation, release callback listeners and require another explicit selection.
+**CHROME-4.2** If the originating browser scope loses ownership or is dismissed during authorization or listener preparation, then the application shall cancel the device page, release callback listeners and require another explicit open.
 
-**CHROME-4.3** When a Local Safari sign-in redirects to the unchanged localhost callback, the application shall keep its foreground callback leases alive and forward the original request to the authorized host.
+**CHROME-4.3** When a sign-in open in the device's Safari redirects to the unchanged localhost callback, the application shall keep its foreground callback leases alive and forward the original request to the authorized host.
 
-**CHROME-4.4** If a canceled Local attempt resumes after another explicit attempt opens its callback, then the application shall preserve the replacement listener and ignore the obsolete transport result.
+**CHROME-4.4** If a canceled device attempt resumes after another explicit attempt opens its callback, then the application shall preserve the replacement listener and ignore the obsolete transport result.
 
-**CHROME-4.5** When Local browser mode is selected, the application shall use the retained original OAuth offer for sign-in, otherwise use the current selected HTTP(S) page, and reject an authorization page without its originating offer.
+**CHROME-4.5** When the user moves from host Chrome to the device, the application shall use the retained original OAuth offer for sign-in, otherwise use the current selected HTTP(S) page, and reject an authorization page without its originating offer.
 
-**CHROME-4.6** When an established Local browser backgrounds or waits for foreground transport reconnection, the application shall retain the same Safari presentation and callback listener, resume callbacks through the current host connection when ready, and cancel unfinished Local preparation.
+**CHROME-4.6** When a page open on the device backgrounds or waits for foreground transport reconnection, the application shall retain the same Safari presentation and callback listener, resume callbacks through the current host connection when ready, and cancel unfinished preparation until the pane is ready again.
 
-**CHROME-4.7** While multiple Local browsers share a Mac callback endpoint, the application shall skip a suspended browser's retained connector and forward through an active browser before writing socket data.
+**CHROME-4.7** While multiple device browsers share a Mac callback endpoint, the application shall skip a suspended browser's retained connector and forward through an active browser before writing socket data.
 
-**CHROME-4.8** When Local browser preparation finishes before its presenting view has appeared, the application shall defer Safari presentation until that view has appeared.
+**CHROME-4.8** When a device page's preparation finishes before its presenting view has appeared, the application shall defer Safari presentation until that view has appeared.
+
+**CHROME-4.9** While a page can open on the phone or on its host, the application shall name each choice after the device or host whose browser it uses, describe a page loaded through the host as localhost via that host, and call a host without a name Host.
+
+**CHROME-4.10** When a link opens on the phone, the application shall start in the phone's browser and shall use host Chrome only after the user chooses the host, passing it the original URL and request identity.
+
+**CHROME-4.11** If the phone cannot open a link, then the application shall show the reason and offer to try the phone again or, while the user controls the pane, to open the link on the host, and shall not switch to the host automatically.
+
+**CHROME-4.12** If the pane becomes unavailable while a page is still being prepared on the device, then the application shall discard that attempt and prepare the page again when the pane is ready.
+
+**CHROME-4.13** While a page is open in the device's Safari and the user controls the pane, the application shall offer the host in the share menu; when the user chooses it, the application shall close Safari and send the original URL to host Chrome.
+
+**CHROME-4.14** When the user taps Done in the device's Safari or opens its page in the browser app, the application shall close the whole browser and return to the terminal.
+
+**CHROME-4.15** If Graftty locks while a page is open on the device, then the application shall close the page and shall not load it again until the user asks after unlocking.
+
+**CHROME-4.16** While the pane's Browser menu lists web pages, the application shall offer each page on the device and on the host, offer the host's Chrome tabs, and enable host choices only while the user controls the pane.
 
 ### CHROME-5.x
 
@@ -8274,7 +8290,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.36** When a Mac Graftty pane invokes open with one HTTP(S) URL, the application shall route it through the pane owner without falling back after a routing failure, and shall preserve native open arguments outside a pane or for other invocations.
 
-**PORTS-5.37** When a new HTTP or HTTPS URL is offered by the mobile user's focused owned pane, the application shall present its host Chrome tab once and shall ignore offers from other panes, devices and followers.
+**PORTS-5.37** When a new HTTP or HTTPS URL is offered by the mobile user's focused owned pane, the application shall open it once in the phone's browser without starting host Chrome, and shall ignore offers from other panes, devices and followers.
 
 **PORTS-5.38** When a remote open offer crosses a host connection, the application shall preserve its originating pane session and intended paired mobile device, and decode older offers without those identities as unspecified.
 
