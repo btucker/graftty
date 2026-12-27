@@ -82,6 +82,9 @@ final class RemoteMacsModel: ObservableObject {
     private let connectionRegistry: RemoteMacConnectionRegistry
     private let pairedClientRouter = RemoteWorktreeRelayRouter(directRoutesOnly: true)
     var relayOwnershipStore: SessionDisplayOwnershipStore?
+    /// Opens what other Macs offer to this one.
+    private lazy var openArrivals = RemoteOpenArrivals(model: self)
+    func controlChanged(in source: any ControlledPaneSource) { openArrivals.controlChanged(in: source) }
     let relayRouter: RemoteWorktreeRelayRouter
     var onRemoteNotification: ((RemoteNotificationEvent, @escaping () -> Bool) -> Void)?
     @Published private var connectionStates: [RemoteMacIdentity: RemoteMacConnectionState] = [:]
@@ -1513,6 +1516,8 @@ final class RemoteMacsModel: ObservableObject {
             if case .authenticate = request {
                 return .error(code: "authentication-route-unavailable", message: "Connect directly to this worktree's host to complete sign-in.", forceAllowed: false, shortStatus: nil)
             }
+            // An offer is addressed to a directly connected device, never to one behind a relay.
+            if case .openOnHost = request { return nil }
             guard let route = router.resolveWorktree(worktreeID) else { return nil }
             if case let .read(id, _) = request {
                 let listed = await forwardManagement(identity: route.identity, request: .openResource(worktreeID: route.path, request: .list))

@@ -4728,6 +4728,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-9.33** When an SSH terminal hello declares that the client opens links, the host shall record the declaration for the authenticated device in every accepted hello form and shall ignore the client ID that the hello claims.
 
+**REMOTE-9.34** If a paired device may not manage worktrees on the host, then the host shall ignore its declaration that it opens links, so that graftty open never stores an offer the device can't list.
+
 ### REMOTE-10.x
 
 **REMOTE-10.1** When an engine's callback surface (`onPTYData`) is installed before `start()`, the application shall not yield PTY output chunks into `inboundBytes` — the unselected delivery surface must not retain bytes nobody will ever drain.
@@ -8385,6 +8387,56 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-5.72** When a user opens a localhost link in an iPad pane that is not focused, the application shall focus the pane and open the link on the first try; if this device does not control that pane, then the application shall explain why instead of opening the link.
 
 **PORTS-5.73** If the pane a localhost link came from is missing from its host's latest report, then the application shall say so rather than ask the user to take control of the pane.
+
+**PORTS-5.74** When graftty open runs in a pane, the host shall either open the resource itself or store it for the device that controls the pane, never both, and shall mark a stored offer with that device's current turn at the pane.
+
+**PORTS-5.75** If graftty open names an address that the device controlling the pane can't open, then the host shall refuse it without opening it and explain the address, asking for localhost in place of 0.0.0.0 or [::].
+
+**PORTS-5.76** When a paired Mac asks its host to open a link instead, the host shall open only an unexpired link that was offered to that Mac from a pane it still controls.
+
+**PORTS-5.77** The application shall track each offer addressed to this device in exactly one state: missed, opening, opened, failed or handled earlier.
+
+**PORTS-5.78** When a host lists offers, the application shall open an offer only if it is addressed to this device, is not a native preview, comes from a pane that this device controls now, was made during its current turn at that pane, and could not have waited longer than a minute; the application shall open each offer at most once.
+
+**PORTS-5.79** If an offer arrives while this device doesn't control its pane, then the application shall leave it unopened, including after this device regains control.
+
+**PORTS-5.80** If this device couldn't list a host's offers for longer than a minute, such as while it slept or the connection stalled, then the application shall leave the offers that arrived meanwhile unopened.
+
+**PORTS-5.81** The application shall remember which offers it dealt with across launches until their hosts forget them, and shall bound how many it remembers.
+
+**PORTS-5.82** When this device opens an offer, the application shall use the default browser for a public page, the host at the exact offered address for a localhost page, an approved forward of the return address for a sign-in page, and a download for a file, and shall refuse a page whose return address it can't forward.
+
+**PORTS-5.83** When this device downloads an offered file, the application shall name the copy so that it stays in its own folder, is visible, and shows its real extension.
+
+**PORTS-5.84** While this device controls a pane on a directly connected host, the application shall list that worktree's offers every 3 seconds, one listing at a time per host; when it controls no pane there, the application shall send no listings.
+
+**PORTS-5.85** If one host is slow or fails to list its offers, then the application shall keep opening offers from other hosts.
+
+**PORTS-5.86** When an offer opens, the application shall save that it was dealt with before opening it, so that neither a later listing nor a relaunch opens it again.
+
+**PORTS-5.87** When a sign-in link arrives, the application shall have the host approve its return address, forward that address, and only then open the link in the default browser.
+
+**PORTS-5.88** If this device's turn at a pane ends while an offer from it is opening, then the application shall stop, close any port it forwarded, and neither open the offer nor show an error.
+
+**PORTS-5.89** If an offer can't open, then the application shall show why once, one failure at a time, and shall open the offer again only when the user chooses Try Again or, for a link, chooses to open it on the host.
+
+**PORTS-5.90** If the user asks to open a failed offer again after this device lost control of its pane, then the application shall ask them to take control instead of opening it.
+
+**PORTS-5.91** When this device opens a sign-in page for a host, the application shall forward exactly the return address's port, on loopback only and at each address that localhost names, to the return address the host approved.
+
+**PORTS-5.92** If something on this device already uses a sign-in page's return port, then the application shall report it without forwarding another port.
+
+**PORTS-5.93** When a sign-in page's return address was last used a minute ago, its host's 15-minute approval ends, or the host disconnects, the application shall stop forwarding that address.
+
+**PORTS-5.94** While this Mac controls attached panes of a directly connected Mac, the application shall count each of them, hidden or visible, with its current turn as controlled, and shall stop counting it when another display takes control or the pane closes.
+
+**PORTS-5.95** While a pane reaches this Mac through another Mac, the application shall not list offers for it.
+
+**PORTS-5.96** When an offered file arrives, the application shall save it as a quarantined private copy that replaces no other file, and open it in its default app after the checks that graftty open makes on a local file.
+
+**PORTS-5.97** If an offered file is an app, a script or another type that graftty open refuses, or is larger than 20 MB, then the application shall not open it, and shall say why for a refused type.
+
+**PORTS-5.98** If an offered localhost page can't open because Google Chrome is missing or the page doesn't reach its server, then the application shall say which; once the page has reached its server, later failures shall not be reported.
 
 ## PROJECT — PROJECT
 

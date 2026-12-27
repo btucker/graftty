@@ -61,19 +61,31 @@ enum FilePreviewCollectionLoader {
         }
         var files: [FilePreviewFile] = []
         for (index, offer) in collection.offers.enumerated() {
-            var bytes = Data()
-            while bytes.count < offer.byteCount {
-                try Task.checkCancellation()
-                guard case .chunk(let chunk) = try await request(.read(id: offer.id, offset: bytes.count)),
-                      !chunk.isEmpty, chunk.count <= RemoteOpenOffer.chunkBytes,
-                      chunk.count <= offer.byteCount - bytes.count else { throw RemoteOpenStore.Failure.invalidFile }
-                bytes.append(chunk)
-            }
-            let snapshot = FilePreviewLoader.Snapshot(filename: offer.filename, bytes: bytes)
             let source = sourceURLs.indices.contains(index) ? sourceURLs[index] : nil
-            files.append(try await Task.detached { try FilePreviewFile(snapshot, sourceURL: source) }.value)
+            files.append(try await load(offer, named: offer.filename, sourceURL: source) { offset in
+                guard case .chunk(let chunk) = try await request(.read(id: offer.id, offset: offset)) else {
+                    throw RemoteOpenStore.Failure.invalidFile
+                }
+                return chunk
+            })
         }
         try Task.checkCancellation()
         return files
+    }
+
+    /// Downloads one offered file to a private copy that is quarantined like any other download.
+    static func load(_ offer: RemoteOpenOffer, named filename: String, sourceURL: URL? = nil,
+                     read: (Int) async throws -> Data) async throws -> FilePreviewFile {
+        guard (0...RemoteOpenOffer.maxBytes).contains(offer.byteCount) else { throw FilePreviewLoader.Failure.tooLarge }
+        var bytes = Data()
+        while bytes.count < offer.byteCount {
+            try Task.checkCancellation()
+            let chunk = try await read(bytes.count)
+            guard !chunk.isEmpty, chunk.count <= RemoteOpenOffer.chunkBytes,
+                  chunk.count <= offer.byteCount - bytes.count else { throw RemoteOpenStore.Failure.invalidFile }
+            bytes.append(chunk)
+        }
+        let snapshot = FilePreviewLoader.Snapshot(filename: filename, bytes: bytes)
+        return try await Task.detached { try FilePreviewFile(snapshot, sourceURL: sourceURL) }.value
     }
 }
