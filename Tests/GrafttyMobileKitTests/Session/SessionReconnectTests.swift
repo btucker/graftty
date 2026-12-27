@@ -2,6 +2,7 @@
 import CryptoKit
 import Foundation
 import GhosttyTerminal
+import SwiftUI
 import Testing
 @testable import GrafttyMobileKit
 import GrafttyProtocol
@@ -89,6 +90,119 @@ struct SessionReconnectTests {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition(), Date() < deadline {
             try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+    }
+
+    @Test("""
+    @spec IOS-7.18: When the scene becomes active and unlocked after the retained pane pool suspends, the application shall resume and revalidate each mounted non-ended pane once, even if its view missed suspension, without redialing healthy panes.
+    """)
+    func missedPaneSuspension() async throws {
+        let pool = RetainedPaneClientPool<RetainedMobilePane>()
+        defer { pool.stopAll() }
+        let hostID = UUID()
+        let a = MountedPane("a", hostID: hostID, pool: pool)
+        let b = MountedPane("b", hostID: hostID, pool: pool)
+        await waitUntil { a.dials == 1 && b.dials == 1 }
+        try #require(a.dials == 1 && b.dials == 1)
+
+        pool.suspendAll()
+        // Only B's background task ran before SwiftUI cancelled the old tasks.
+        await b.drive(.background)
+        #expect(a.connection == .live)
+        #expect(b.connection == .suspended)
+        #expect(a.pane.requiresValidation && b.pane.requiresValidation)
+        await a.drive(.active, unlocked: false)
+        await b.drive(.active, unlocked: false)
+        #expect(a.pane.client.renderPace == .reduced(interval: SessionClient.reducedRenderPaceInterval))
+        #expect(b.pane.client.renderPace == .reduced(interval: SessionClient.reducedRenderPaceInterval))
+        #expect(a.validations == 0 && b.validations == 0)
+        #expect(a.pane.requiresValidation && b.pane.requiresValidation)
+
+        for pane in [a, b] {
+            await pane.drive(.active)
+            await pane.drive(.active)
+        }
+        await waitUntil { a.dials == 2 && b.dials == 2 }
+        #expect(a.dials == 2)
+        #expect(b.dials == 2)
+        #expect(a.validations == 1)
+        #expect(b.validations == 1)
+        #expect(!a.pane.requiresValidation)
+        #expect(!b.pane.requiresValidation)
+    }
+
+    @Test("Unlock resumes only the suspended pane while a healthy sibling stays connected")
+    func healthySiblingSkipsResume() async throws {
+        let pool = RetainedPaneClientPool<RetainedMobilePane>()
+        defer { pool.stopAll() }
+        let hostID = UUID()
+        let a = MountedPane("a", hostID: hostID, pool: pool)
+        let b = MountedPane("b", hostID: hostID, pool: pool)
+        await waitUntil { a.dials == 1 && b.dials == 1 }
+        try #require(a.dials == 1 && b.dials == 1)
+
+        a.pane.suspend()
+        await a.drive(.active, unlocked: false)
+        await a.drive(.inactive)
+        #expect(a.pane.client.renderPace == .reduced(interval: SessionClient.reducedRenderPaceInterval))
+        #expect(a.validations == 0)
+        #expect(a.pane.requiresValidation)
+        await a.drive(.active)
+        await b.drive(.active)
+        await waitUntil { a.dials == 2 }
+        #expect(a.dials == 2)
+        #expect(a.validations == 1)
+        #expect(b.dials == 1)
+        #expect(b.validations == 0)
+    }
+
+    @Test("Suspension after EOF cannot revive a pane even before its view observes the exit")
+    func staleLivePaneAfterEOF() async throws {
+        let pool = RetainedPaneClientPool<RetainedMobilePane>()
+        defer { pool.stopAll() }
+        let factory = FactoryRecorder()
+        factory.nextProvider = { EndedWS() }
+        let ended = MountedPane("ended", hostID: UUID(), pool: pool, factory: factory)
+        await waitUntil { ended.pane.client.connectionState == .ended }
+        try #require(ended.pane.client.connectionState == .ended)
+        pool.suspendAll()
+        await ended.drive(.active)
+        ended.connection = .ended
+        await ended.drive(.active)
+        #expect(ended.validations == 0)
+        #expect(ended.dials == 1)
+    }
+
+    @MainActor
+    private final class MountedPane {
+        let pane: RetainedMobilePane
+        let factory: FactoryRecorder
+        var connection = SingleSessionView.ConnectionState.live
+        var validations = 0
+        var dials: Int { factory.creations }
+
+        init(_ name: String, hostID: UUID, pool: RetainedPaneClientPool<RetainedMobilePane>,
+             factory: FactoryRecorder = FactoryRecorder()) {
+            self.factory = factory
+            let key = RetainedPaneClientPool<RetainedMobilePane>.Key(hostID: hostID, sessionName: name)
+            pool.attach(key, owner: UUID())
+            pane = pool.acquire(key) {
+                RetainedMobilePane(client: SessionClient(sessionName: name, webSocketFactory: { factory.make() }))
+            }
+        }
+
+        func drive(_ scene: ScenePhase, unlocked: Bool = true) async {
+            await SingleSessionView.driveConnection(
+                scene: scene, gateUnlocked: unlocked,
+                connection: .init(get: { self.connection }, set: { self.connection = $0 }),
+                client: pane.client, retainedPane: pane,
+                openTerminal: { Issue.record("Unexpected cold open") },
+                verifyThenOpen: {
+                    validations += 1
+                    pane.resume()
+                    connection = .live
+                }
+            )
         }
     }
 

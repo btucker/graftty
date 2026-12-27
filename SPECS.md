@@ -3390,6 +3390,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-7.17** When a paged mobile terminal receives streamSync or resumeAck while earlier binary output is still queued behind the parser backlog, applying those pre-sync bytes shall not inflate streamSeq past the synchronized cursor, and forceReconnectNow shall reset any active binary output pump.
 
+**IOS-7.18** When the scene becomes active and unlocked after the retained pane pool suspends, the application shall resume and revalidate each mounted non-ended pane once, even if its view missed suspension, without redialing healthy panes.
+
 ### IOS-8.x — Non-goals (recorded for future specs)
 
 **IOS-8.1** The v1 iOS app shall not support connecting to non-Graftty SSH/mosh hosts.
