@@ -32,6 +32,7 @@ public enum AgentChatResolution: Sendable, Equatable {
 }
 
 public enum AgentChatHostError: Error, Equatable {
+    case sessionReplaced
     case unsupportedPlatform
     /// The provider's local server credential could not be read.
     case missingCredential
@@ -206,12 +207,16 @@ public actor AgentChatHost {
         resume: AgentChatResumeCursor? = nil
     ) async throws -> AgentChatFeed {
         let agentID = endpoint.binding.agentID
-        if let existing = sessions[agentID] {
-            if existing.endpoint == endpoint, await existing.session.snapshot.endedReason == nil {
+        // Leave a disconnected session in place until a replacement joins.
+        // It still owns any queued messages if the join fails.
+        var reconnecting: (any AgentChatBackend)?
+        if let existing = sessions[agentID], existing.endpoint == endpoint {
+            if await existing.session.canReuse {
                 return await existing.session.subscribe(features: features, resume: resume)
             }
+            reconnecting = existing.session
+        } else if let existing = sessions[agentID] {
             sessions[agentID] = nil
-            // The agent is still running when only its conversation changed.
             await existing.session.stop(reason: existing.endpoint.binding == endpoint.binding
                 ? AgentChatBackendReason.agentExited : AgentChatBackendReason.conversationChanged)
         }
@@ -230,12 +235,20 @@ public actor AgentChatHost {
             await session.stop(reason: AgentChatBackendReason.agentExited)
             throw error
         }
-        if let raced = sessions[agentID], raced.endpoint == endpoint, await raced.session.snapshot.endedReason == nil {
-            // Another viewer attached while this one was connecting.
-            await session.stop(reason: AgentChatBackendReason.agentExited)
-            return await raced.session.subscribe(features: features, resume: nil)
+        if let previous = reconnecting as? CodexChatSession,
+           let replacement = session as? CodexChatSession {
+            await replacement.prepareReconnect(from: previous)
         }
+        // Only one reconnect can publish and drain the old queue. A slower
+        // viewer can join the winner but cannot replace a changed conversation.
         let replaced = sessions[agentID]
+        let lostRace = reconnecting.map { replaced?.session !== $0 } ?? (replaced?.endpoint == endpoint)
+        if lostRace {
+            await session.stop(reason: AgentChatBackendReason.agentExited)
+            guard let winner = sessions[agentID], winner.endpoint == endpoint, await winner.session.canReuse
+            else { throw AgentChatHostError.sessionReplaced }
+            return await winner.session.subscribe(features: features, resume: nil)
+        }
         sessions[agentID] = (endpoint, session)
         // A session for another endpoint registered while this one connected:
         // end it rather than leave it running with no owner.

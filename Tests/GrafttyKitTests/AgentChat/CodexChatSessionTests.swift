@@ -14,8 +14,11 @@ final class FakeCodexServer: CodexChatTransport, @unchecked Sendable {
     private var held: Set<String> = []
     private var failing: Set<String> = []
     private let stream: AsyncThrowingStream<String, Error>
+    let serverIsRunning: Bool
 
-    init(history: String = #"{"thread":{"id":"thread-1","status":{"type":"idle"},"turns":[]}}"#) {
+    init(history: String = #"{"thread":{"id":"thread-1","status":{"type":"idle"},"turns":[]}}"#,
+         serverIsRunning: Bool = true) {
+        self.serverIsRunning = serverIsRunning
         var captured: AsyncThrowingStream<String, Error>.Continuation?
         stream = AsyncThrowingStream { captured = $0 }
         continuation = captured
@@ -474,7 +477,7 @@ struct CodexChatSessionTests {
     }
 
     @Test func afterTheAgentExitsNothingCanBeSent() async throws {
-        let server = FakeCodexServer()
+        let server = FakeCodexServer(serverIsRunning: false)
         let session = try await started(server)
         server.disconnect()
         let ended = await eventually(session) { $0.endedReason != nil }
