@@ -43,8 +43,9 @@ names.
 - `graftty open <url>` opens Safari inside Graftty. The host's Chrome does not
   start, so a one-time sign-in link loads only once.
 - These do the same: long-pressing a terminal link and choosing **Open Link**,
-  tapping a terminal link, and tapping a `localhost` link in Chat, a question,
-  a report or a preview. Chat needs no menu, just a tap.
+  and tapping a `localhost` link in Chat, a question, a report or a preview.
+  Chat needs no menu, just a tap. A tap in a terminal still only sets focus and
+  the selection.
 - Public links in Chat and Open Link keep opening in the phone's browser app.
 - For a link found in a terminal or Chat, the host still checks that the server
   belongs to the agent's worktree. `graftty open` needs no such check, as today:
@@ -61,8 +62,9 @@ names.
   toolbar, so this takes two taps.
 - **Switching back:** the picker in the host's Chrome view reads "iPhone | mini".
 - **If the phone can't open a link**, for example because its port is busy,
-  Graftty says why and offers "Open on mini" when you control the pane. It never
-  switches by itself.
+  Graftty says why. It also offers "Open on mini" when you control the pane and
+  the host could open the link. It can't if the server is gone or the worktree
+  can't be found. It never switches by itself.
 - Files behave as they do today.
 - iPad behaves the same as iPhone. Today, `localhost` links in an iPad pane are
   refused because the pane never learns which worktree it belongs to.

@@ -115,7 +115,7 @@ public struct TerminalPaneView: UIViewRepresentable {
     public let captureContainer: ((TerminalInputContainerView) -> Void)?
     public let retainedContainer: TerminalInputContainerView?
     public let onExplainSelection: ((String) -> Void)?
-    /// Opens a tapped link, or a localhost link's Open Link action, on this device.
+    /// Opens a link on this device: one that the terminal reports, or a localhost link's Open Link action.
     public let onOpenURL: ((URL) -> Void)?
     /// Opens a link in Chrome on the pane's host.
     public let onOpenURLOnHost: ((URL) -> Void)?
