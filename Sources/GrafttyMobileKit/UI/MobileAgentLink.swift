@@ -61,11 +61,12 @@ final class MobileAgentLink: Identifiable {
     }
 
     /// Host Chrome opens only the checked listener, and only for a pane on the host that delivered the link.
+    @MainActor
     func page(_ link: AgentLink, on owner: Host, session: String?) throws -> Page {
         let canLaunch = link.supportsPinnedChrome && session != nil && owner.id == host?.id
         if onHost, !canLaunch {
             throw link.supportsPinnedChrome ? AgentLink.Failure.unavailable
-                : AgentLink.Failure("Update Graftty on \(BrowserPlace(device: "", host: owner.label).host) to open this link there.")
+                : AgentLink.Failure(BrowserPlace.thisDevice(host: owner.label).hostNeedsUpdate)
         }
         return Page(link: link, host: owner, hostLaunch: canLaunch ? ChromeTabInitialLaunch(
             id: UUID(), url: link.url.absoluteString, agentListener: link.listener.host) : nil)
@@ -185,13 +186,13 @@ struct MobileAgentBrowser: View {
     @State private var page: MobileAgentLink.Page?
     @State private var failure: String?
 
-    private var opensInSafari: Bool { page.map { AgentPageBrowser(link: $0.link) == .safari } ?? false }
+    private var opensInDeviceBrowser: Bool { page.map { AgentPageBrowser(link: $0.link) == .device } ?? false }
 
     var body: some View {
         ZStack {
             if let page {
                 switch AgentPageBrowser(link: page.link) {
-                case .safari: deviceBrowser(page)
+                case .device: deviceBrowser(page)
                 case .isolated:
                     HostBrowserView(url: page.link.url, host: page.host, relayedLink: page.link,
                                     connectionProvider: { page.relayedConnection })
@@ -218,7 +219,7 @@ struct MobileAgentBrowser: View {
             }
         }
         .onChange(of: controlsPane) { _, controls in
-            if belongsToPane, !controls, !opensInSafari { dismiss() }
+            if belongsToPane, !controls, !opensInDeviceBrowser { dismiss() }
         }
         .onDisappear {
             if let connection = page?.relayedConnection { Task { await connection.close() } }

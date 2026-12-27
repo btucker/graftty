@@ -594,7 +594,7 @@ struct RemoteOpenButton: View {
                 error = "Connect directly to this resource's host to browse its URLs."
                 return
             }
-            if !WorktreeAuthenticationURL.isLoopbackHost(url.host ?? ""), WorktreeAuthenticationURL(url: url) != nil {
+            if DeviceBrowserLink(url: url) == .signIn {
                 guard isPaneOwner(), ownerDeviceID != nil,
                       offer.paneSessionName == sessionName, offer.browserOwnerDeviceID == ownerDeviceID,
                       canPresentAuthentication() else {

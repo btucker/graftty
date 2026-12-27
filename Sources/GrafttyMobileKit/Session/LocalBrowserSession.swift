@@ -68,8 +68,7 @@ enum LocalBrowserSelection {
             return page
         }
         if let originalOffer, ChromeTabAction.launch(url: originalOffer.absoluteString).isValid,
-           WorktreeAuthenticationURL(url: originalOffer) != nil,
-           !WorktreeAuthenticationURL.isLoopbackHost(originalOffer.host ?? "") { return originalOffer }
+           DeviceBrowserLink(url: originalOffer) == .signIn { return originalOffer }
         guard let url = selectedPage,
               ChromeTabAction.launch(url: url.absoluteString).isValid else {
             throw LocalBrowserSession.Failure(message: "Select an HTTP or HTTPS page first.")

@@ -44,23 +44,15 @@ final class LocalBrowserController {
             var callbackHost: String?
             var tunnel: LocalBrowserTunnel?
             await session.open(originalURL: url, isAllowed: { self.allowed && self.owner() }, authorize: {
-                guard ["https", "http"].contains(url.scheme?.lowercased() ?? "") else {
-                    throw LocalBrowserSession.Failure(message: "Only HTTP and HTTPS pages can open here.")
-                }
                 // A redirect_uri in a checked page is just data.
                 if listener != nil { return url }
-                let redirects = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.filter { $0.name == "redirect_uri" } ?? []
-                let hasLoopbackRedirect = redirects.contains { item in
-                    guard let value = item.value, let redirect = URL(string: value) else { return false }
-                    return WorktreeAuthenticationURL.isLoopbackHost(redirect.host ?? "")
+                switch DeviceBrowserLink(url: url) {
+                case nil: throw LocalBrowserSession.Failure(message: "Only HTTP and HTTPS pages can open here.")
+                case .unsupportedReturn: throw LocalBrowserSession.Failure(message: self.place.unsupportedReturn)
+                // A localhost page forwards its callback port along with its own.
+                case .hostPage, .publicPage: return url
+                case .signIn: break
                 }
-                if hasLoopbackRedirect, WorktreeAuthenticationURL(url: url) == nil {
-                    throw LocalBrowserSession.Failure(message: "\(self.place.device) can’t complete this page’s sign-in because its return address isn’t supported.")
-                }
-                // The host approves callbacks only for public sign-in pages. A localhost
-                // page forwards its callback port along with its own.
-                guard WorktreeAuthenticationURL(url: url) != nil,
-                      !WorktreeAuthenticationURL.isLoopbackHost(url.host ?? "") else { return url }
                 do {
                     let approval = try await authenticate(url)
                     callbackHost = approval.callbackHost
@@ -75,7 +67,7 @@ final class LocalBrowserController {
                     tunnel = await makeTunnel()
                     try self.checkCurrent(attempt)
                     guard let tunnel, await tunnel.isConnected() else {
-                        throw LocalBrowserSession.Failure(message: "\(self.place.host) is disconnected. Reconnect and try again.")
+                        throw LocalBrowserSession.Failure(message: self.place.hostDisconnected)
                     }
                     try self.checkCurrent(attempt)
                     do {
@@ -104,7 +96,7 @@ final class LocalBrowserController {
                             }
                         }
                     } catch {
-                        throw LocalBrowserSession.Failure(message: self.portFailure(url: approved, forwardsCallback: listener == nil))
+                        throw LocalBrowserSession.Failure(message: self.place.portsInUse(for: approved, forwardsCallback: listener == nil))
                     }
                 }
             })
@@ -117,7 +109,7 @@ final class LocalBrowserController {
                             let connected = await currentTunnel?.isConnected() == true
                             guard !Task.isCancelled, self.attempt == attempt else { return }
                             if self.allowed, !connected {
-                                self.stop(reason: "The page closed because \(self.place.host) disconnected. Reconnect and try again.")
+                                self.stop(reason: self.place.closedByDisconnect)
                                 return
                             }
                         }
@@ -130,18 +122,6 @@ final class LocalBrowserController {
 
     private struct UncheckedDestination: Error {}
 
-    private func portFailure(url: URL, forwardsCallback: Bool) -> String {
-        let callback = forwardsCallback ? WorktreeAuthenticationURL(url: url)?.callbackURL : nil
-        var ports: [Int] = []
-        for local in [url, callback].compactMap({ $0 })
-        where WorktreeAuthenticationURL.isLoopbackHost(local.host ?? "") {
-            let port = local.port ?? (local.scheme?.lowercased() == "https" ? 443 : 80)
-            if !ports.contains(port) { ports.append(port) }
-        }
-        let names = ports.map(String.init).joined(separator: " or ")
-        return "\(place.device) couldn’t use port \(names). Close anything using \(ports.count > 1 ? "those ports" : "that port") and try again."
-    }
-
     private func checkCurrent(_ attempt: UUID) throws {
         try Task.checkCancellation()
         guard callbackAllowed(attempt) else { throw CancellationError() }
@@ -151,7 +131,7 @@ final class LocalBrowserController {
     }
     private func hostConnectionLost(_ attempt: UUID) {
         guard self.attempt == attempt, allowed else { return }
-        stop(reason: "The page closed because it couldn’t reach \(place.host). Reconnect and try again.")
+        stop(reason: place.closedByLostTunnel)
     }
     func stop(reason: String? = nil) {
         attempt = nil

@@ -6056,7 +6056,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHROME-4.8** When a device page's preparation finishes before its presenting view has appeared, the application shall defer Safari presentation until that view has appeared.
 
-**CHROME-4.9** While a page can open on the phone or on its host, the application shall name each choice after the device or host whose browser it uses, describe a page loaded through the host as localhost via that host, and call a host without a name Host.
+**CHROME-4.9** While a page can open on the user's device or on its host, the application shall name each choice after the device or host whose browser it uses, describe a page loaded through the host as localhost via that host, and call a host without a name Host.
 
 **CHROME-4.10** When a link opens on the phone, the application shall start in the phone's browser and shall use host Chrome only after the user chooses the host, passing it the original URL and request identity.
 
@@ -6077,6 +6077,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CHROME-4.18** When a localhost page with a localhost sign-in callback opens on the device, the application shall forward both the page's port and the callback's port without requesting sign-in approval, and name both ports if either is busy.
 
 **CHROME-4.19** If a server on the host refuses one connection from a page open on the device, then the application shall fail only that connection and keep the page open.
+
+**CHROME-4.20** When a link opens in the browser of the user's device, the application shall load a localhost page through the host, ask the host to approve a public sign-in page that returns to localhost, open other public pages directly, and refuse a localhost return address it cannot identify and any link that is not HTTP or HTTPS.
 
 ### CHROME-5.x
 
