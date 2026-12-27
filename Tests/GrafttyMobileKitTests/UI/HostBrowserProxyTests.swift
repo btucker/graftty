@@ -424,12 +424,12 @@ struct HostBrowserProxyTests {
         }
         defer { provider.cancel() }
         let providerPort = try #require(provider.port)
-        var authorization = URLComponents(string: "http://127.0.0.1:\(providerPort.rawValue)/authorize")!
+        // A sign-in provider is never localhost: those pages load through the host.
+        let providerHost = try #require(Self.networkAddress(), "This test needs a non-loopback IPv4 address")
+        var authorization = URLComponents(string: "http://\(providerHost):\(providerPort.rawValue)/authorize")!
         authorization.queryItems = [URLQueryItem(name: "redirect_uri", value: "http://localhost:32182/callback")]
         let local = LocalBrowserController()
         defer { local.stop() }
-        // Local provider is a simulator fixture. Production authentication
-        // approves only an external provider and its original host callback.
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
         let previous = scene.windows.first { $0.isKeyWindow }
@@ -891,6 +891,121 @@ struct HostBrowserProxyTests {
         #expect(second.session.error == "iPhone couldn’t use port 32190. Close anything using that port and try again.")
     }
 
+    @Test("@spec CHROME-4.17: If the host refuses to prepare a sign-in on the device, then the application shall show the host's reason.", .timeLimit(.minutes(1)))
+    func hostSignInRefusalIsShown() async throws {
+        let reason = "The sign-in callback is no longer listening in this worktree. Start re-auth again."
+        let signIn = URL(string: "https://example.com/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A32191%2Fcallback")!
+        let fixture = try present {
+            DeviceBrowserView(target: "pane", hostID: UUID(), place: .init(device: "iPhone", host: "mini"), canUseHost: true,
+                              connectionProvider: { nil }, originalURL: signIn, authenticate: { url in
+                                  try await WorktreePortClient.authenticate(url, in: "/tree") { _ in
+                                      .error(code: "authentication-unavailable", message: reason, forceAllowed: false, shortStatus: nil)
+                                  }
+                              }, isPaneOwner: { true })
+        }
+        defer { fixture.close() }
+        try await waitForBrowserState("The failure screen must appear") { fixture.labels.contains("Open on iPhone") }
+        #expect(fixture.labels.contains { $0.contains(reason) }, "Shown: \(fixture.labels)")
+    }
+
+    @Test("@spec CHROME-4.18: When a localhost page with a localhost sign-in callback opens on the device, the application shall forward both the page's port and the callback's port without requesting sign-in approval, and name both ports if either is busy.", .timeLimit(.minutes(1)))
+    func localhostSignInPageForwardsBothPorts() async throws {
+        let place = BrowserPlace(device: "iPhone", host: "mini")
+        let first = LocalBrowserController(place: place), second = LocalBrowserController(place: place)
+        first.allowed = true; second.allowed = true
+        defer { first.stop(); second.stop() }
+        let url = URL(string: "http://localhost:32192/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A32193%2Fcb")!
+        let tunnel = LocalBrowserTunnel(isConnected: { true }, connect: { socket, host, port, _ in
+            try await BrowserProxy.send(Data("\(host):\(port)".utf8), to: socket)
+            socket.cancel()
+        })
+        for local in [first, second] {
+            local.open(url: url, hostID: UUID(), makeTunnel: { tunnel }, authenticate: { url in
+                try await WorktreePortClient.authenticate(url, in: "/tree") { _ in
+                    Issue.record("A localhost page has no sign-in to approve")
+                    throw CancellationError()
+                }
+            }, isPaneOwner: { true })
+            try await waitForBrowserState("Preparation must finish", timeout: .seconds(15)) {
+                local.session.url != nil || local.session.error != nil
+            }
+        }
+        try #require(first.session.url == url, "\(first.session.error ?? "none")")
+        for port in [32192, 32193] {
+            let socket = connection(to: port)
+            defer { socket.cancel() }
+            #expect(try await Self.receive(15, from: socket) == Data("localhost:\(port)".utf8))
+        }
+        #expect(second.session.error == "iPhone couldn’t use port 32192 or 32193. Close anything using those ports and try again.")
+    }
+
+    @Test("@spec CHROME-4.19: If a server on the host refuses one connection from a page open on the device, then the application shall fail only that connection and keep the page open.", .timeLimit(.minutes(1)))
+    func refusedConnectionKeepsThePageOpen() async throws {
+        let calls = ConnectionCounter()
+        let local = try await openSignIn(callbackPort: 32194, tunnel: LocalBrowserTunnel(isConnected: { true }, connect: { socket, _, _, _ in
+            // The sign-in tool answers its callback, then exits before the favicon request.
+            guard await calls.next() == 1 else { throw RefusedConnection() }
+            try await BrowserProxy.send(Data("alive".utf8), to: socket)
+            socket.cancel()
+        }))
+        defer { local.stop() }
+        let callback = connection(to: 32194)
+        defer { callback.cancel() }
+        #expect(try await Self.receive(5, from: callback) == Data("alive".utf8))
+        let favicon = connection(to: 32194)
+        defer { favicon.cancel() }
+        try await waitForBrowserState("The second request must reach the host") { await calls.count == 2 }
+        let refused = (try? await Self.receive(5, from: favicon)) ?? Data()
+        #expect(refused.isEmpty, "The refused connection must close without data")
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(local.session.url != nil && local.session.error == nil, "\(local.session.error ?? "none")")
+    }
+
+    @Test("A lost host connection still closes the page and says so", .timeLimit(.minutes(1)), arguments: [true, false])
+    func lostHostConnectionClosesThePage(noTransport: Bool) async throws {
+        let calls = ConnectionCounter()
+        let local = try await openSignIn(callbackPort: 32195, tunnel: LocalBrowserTunnel(
+            // Without a transport, only the failed request can report the loss here.
+            isConnected: { if noTransport { true } else { await calls.count == 0 } },
+            connect: { _, _, _, _ in
+                _ = await calls.next()
+                if noTransport { throw DirectSSHHostConnection.ConnectionError.notConnected }
+                throw RefusedConnection()
+            }))
+        defer { local.stop() }
+        let socket = connection(to: 32195)
+        defer { socket.cancel() }
+        try await waitForBrowserState("The loss must close the page") { local.session.error != nil }
+        #expect(local.session.url == nil && local.session.error?.contains("mini") == true)
+    }
+
+    private struct RefusedConnection: Error {}
+
+    private actor ConnectionCounter {
+        private(set) var count = 0
+        func next() -> Int { count += 1; return count }
+    }
+
+    private func connection(to port: Int) -> NWConnection {
+        let socket = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(port))!, using: .tcp)
+        socket.start(queue: DispatchQueue(label: "graftty.safari.page.test"))
+        return socket
+    }
+
+    /// An approved public sign-in whose callback port is forwarded to the host.
+    private func openSignIn(callbackPort: Int, tunnel: LocalBrowserTunnel) async throws -> LocalBrowserController {
+        let local = LocalBrowserController(place: .init(device: "iPhone", host: "mini"))
+        local.allowed = true
+        let url = URL(string: "https://example.com/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A\(callbackPort)%2Fcallback")!
+        local.open(url: url, hostID: UUID(), makeTunnel: { tunnel },
+                   authenticate: { .init(url: $0, callbackHost: "127.0.0.1") }, isPaneOwner: { true })
+        try await waitForBrowserState("The sign-in must be ready", timeout: .seconds(15)) {
+            local.session.url != nil || local.session.error != nil
+        }
+        try #require(local.session.url == url, "\(local.session.error ?? "none")")
+        return local
+    }
+
     @Test func cancelledListenerStartCannotReleaseActiveLocalPage() async throws {
         let network = HostBrowserNetwork()
         defer { network.stop() }
@@ -1344,6 +1459,22 @@ struct HostBrowserProxyTests {
                 else { continuation.resume(returning: data ?? Data()) }
             }
         }
+    }
+
+    private static func networkAddress() -> String? {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return nil }
+        defer { freeifaddrs(list) }
+        for entry in sequence(first: list, next: { $0?.pointee.ifa_next }) {
+            guard let interface = entry?.pointee, let address = interface.ifa_addr,
+                  address.pointee.sa_family == sa_family_t(AF_INET),
+                  Int32(interface.ifa_flags) & (IFF_UP | IFF_LOOPBACK | IFF_POINTOPOINT) == IFF_UP else { continue }
+            var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(address, socklen_t(address.pointee.sa_len), &name, socklen_t(name.count), nil, 0, NI_NUMERICHOST) == 0 {
+                return String(cString: name)
+            }
+        }
+        return nil
     }
 
     private struct ExpectedFailure: Error {}

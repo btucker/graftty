@@ -6072,6 +6072,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHROME-4.16** While the pane's Browser menu lists web pages, the application shall offer each page on the device and on the host, offer the host's Chrome tabs, and enable host choices only while the user controls the pane.
 
+**CHROME-4.17** If the host refuses to prepare a sign-in on the device, then the application shall show the host's reason.
+
+**CHROME-4.18** When a localhost page with a localhost sign-in callback opens on the device, the application shall forward both the page's port and the callback's port without requesting sign-in approval, and name both ports if either is busy.
+
+**CHROME-4.19** If a server on the host refuses one connection from a page open on the device, then the application shall fail only that connection and keep the page open.
+
 ### CHROME-5.x
 
 **CHROME-5.1** When the iOS project is regenerated, the application shall place Chrome rendering tests only in the foreground browser test host and retain ordinary session tests in the unhosted unit bundle.
