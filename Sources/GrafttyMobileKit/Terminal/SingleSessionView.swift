@@ -1161,12 +1161,11 @@ struct SingleSessionView: View {
             connection = .live
             return
         }
-        let baseProvider: RemoteConnectionProvider
-        if let remoteConnectionProvider {
-            baseProvider = remoteConnectionProvider
-        } else {
-            baseProvider = makeRemoteConnectionProvider(coordinator: coordinator, host: step.host, sessionName: step.sessionName)
-        }
+        // Swift 6.3 loses @Sendable when unwrapping the provider. Keep the
+        // optional type accepted by SessionClient.live through the selection.
+        let baseProvider: RemoteConnectionProvider? = remoteConnectionProvider == nil
+            ? makeRemoteConnectionProvider(coordinator: coordinator, host: step.host, sessionName: step.sessionName)
+            : remoteConnectionProvider
         let makeClient = { () -> SessionClient in
             let sessionClient = SessionClient.live(
                 sessionName: step.sessionName,
