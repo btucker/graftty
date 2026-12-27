@@ -480,6 +480,13 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
         flow?.perform()
     }
 
+    public var reportedExitStatus: Int? {
+        lock.withLock {
+            guard case .sessionEnded(let status) = pendingExit else { return nil }
+            return status
+        }
+    }
+
     public func close() {
         _ = terminate(discardOutput: true, byCaller: true)
     }

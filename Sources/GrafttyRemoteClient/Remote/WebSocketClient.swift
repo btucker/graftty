@@ -22,6 +22,9 @@ public protocol WebSocketClient: AnyObject {
     func send(_ frame: WebSocketFrame) async throws
     /// Receives the next frame. Errors surface as thrown errors.
     func receive() async throws -> WebSocketFrame
+    /// An exit already reported by SSH may still be behind buffered output
+    /// when a renderer failure prevents the next receive.
+    var reportedExitStatus: Int? { get }
     func close()
     /// Adjust the remote terminal's window size. TerminalSessionClient
     /// issues an SSH window-change channel request.
@@ -65,6 +68,7 @@ public protocol WebSocketClient: AnyObject {
 }
 
 public extension WebSocketClient {
+    var reportedExitStatus: Int? { nil }
     var supportsWebControlTextFrames: Bool { false }
     var supportsPagedHistory: Bool { false }
     var supportsPipelinedPaging: Bool { false }
