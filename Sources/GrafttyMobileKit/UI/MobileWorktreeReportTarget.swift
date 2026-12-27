@@ -41,7 +41,7 @@ struct MobileWorktreeReportContent: View {
 
     var body: some View {
         SidebarWorktreeReport(context: hydratedContext, onOpen: onOpen, onDismiss: onDismiss, onClose: onClose,
-            onOpenPort: host != nil && remoteConnectionProvider != nil ? openPort : nil)
+            onOpenPort: host != nil && remoteConnectionProvider != nil ? { openPort($0) } : nil)
             .mobileAgentLinks(host: host, worktree: hydratedContext.worktree)
             .frame(idealWidth: 380, idealHeight: 440)
             .frame(maxHeight: 600)

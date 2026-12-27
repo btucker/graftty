@@ -1372,7 +1372,8 @@ struct SingleSessionView: View {
     }
 
     var terminalBackSwipeAction: (() -> Void)? {
-        isFullScreen ? popToParent : nil
+        guard isFullScreen else { return nil }
+        return { popToParent() }
     }
 
     @ViewBuilder
