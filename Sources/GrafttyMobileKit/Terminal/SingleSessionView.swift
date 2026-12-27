@@ -1040,19 +1040,38 @@ struct SingleSessionView: View {
     }
 
     private func driveConnection() async {
+        await Self.driveConnection(
+            scene: scenePhase, gateUnlocked: gate.isUnlocked, connection: $connection,
+            client: client, retainedPane: retainedPanes?.cached(retainedPaneKey),
+            openTerminal: { await openTerminal() }, verifyThenOpen: verifyThenOpen
+        )
+    }
+
+    static func driveConnection(
+        scene: ScenePhase, gateUnlocked: Bool, connection: Binding<ConnectionState>,
+        client: SessionClient?, retainedPane: RetainedMobilePane?,
+        openTerminal: () async -> Void, verifyThenOpen: () async -> Void
+    ) async {
         guard !Task.isCancelled else { return }
-        if LiveSessionReadiness.shouldSuspendTransport(scene: scenePhase) {
+        if LiveSessionReadiness.shouldSuspendTransport(scene: scene) {
             client?.suspend()
-            if connection != .ended { connection = .suspended }
+            if connection.wrappedValue != .ended { connection.wrappedValue = .suspended }
             // RootView's coordinator access gate tears down the negotiated
             // connection on the same `.background` transition. The
             // foreground provider re-negotiates after that eviction.
             return
         }
-        guard LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked) else { return }
-        switch connection {
-        case .live, .ended:
+        guard LiveSessionReadiness.isActive(scene: scene, gateUnlocked: gateUnlocked) else { return }
+        switch connection.wrappedValue {
+        case .ended:
             return
+        case .live:
+            // RootView can suspend the pool even if SwiftUI cancels this
+            // pane's background task before it records .suspended.
+            guard let retainedPane, retainedPane.client === client,
+                  retainedPane.requiresValidation, retainedPane.client.connectionState != .ended
+            else { return }
+            await verifyThenOpen()
         case .connecting:
             // First dial — trust the paired panes snapshot that put the
             // user here. Skip verification to keep the cold-open fast.
