@@ -730,7 +730,8 @@ struct GrafttyApp: App {
                 terminalManager?.remoteClientsDetached(fromSession: sessionName)
             }
         }
-        services.remoteAttachmentRegistry.onAnyAttachmentChanged = { [weak observers = services.portScanObservers, weak registry = services.remoteAttachmentRegistry] in
+        services.remoteAttachmentRegistry.onAnyAttachmentChanged = { [weak observers = services.portScanObservers, weak registry = services.remoteAttachmentRegistry, remoteActivity = services.remoteTerminalActivity] in
+            remoteActivity.syncRegistryAttachments { registry?.hasAnyRemoteAttachment ?? false }
             Task { @MainActor in
                 observers?.setHasRemoteAttachments(registry?.hasAnyRemoteAttachment ?? false)
             }
@@ -877,10 +878,12 @@ struct GrafttyApp: App {
             workspaceWindows?.windowShowing(worktreeID) != nil
         }) { binding.wrappedValue }
         let sleepCoordinator = tm.autoSleep.coordinator
+        let remoteActivity = services.remoteTerminalActivity
         services.remoteAttachmentRegistry.wakeBeforeAttach = { session in
-            sleepCoordinator.wake(session: session)
+            guard sleepCoordinator.wake(session: session) else { return false }
+            remoteActivity.recordInput()
+            return true
         }
-        let remoteActivity = RemoteTerminalActivity()
         services.remoteAttachmentRegistry.wakeBeforeInput = { session in
             guard sleepCoordinator.wakeForInput(session: session) else { return false }
             remoteActivity.recordInput()
@@ -1459,7 +1462,13 @@ struct GrafttyApp: App {
 
         // WEB-10.2 to WEB-10.4: browsers use the paired-device handlers, after
         // the ones for worktrees elsewhere (WEB-12.1 to WEB-12.11).
-        let browserRemotes = BrowserRemoteWorktrees(model: services.remoteMacsModel, localDeviceID: localWorktreeOrigin.deviceID)
+        let browserRemotes = BrowserRemoteWorktrees(
+            model: services.remoteMacsModel,
+            localDeviceID: localWorktreeOrigin.deviceID,
+            onTerminalActivity: { [remoteActivity = services.remoteTerminalActivity] event in
+                remoteActivity.record(event)
+            }
+        )
         webController.setRemoteWorktrees(browserRemotes.webServer)
         webController.setProjectsProvider { await browserRemotes.projects() }
         webController.setThemeProvider { [terminalManager] in await MainActor.run { WebTheme(terminalManager.theme.core) } }

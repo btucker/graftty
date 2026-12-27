@@ -348,6 +348,8 @@ public struct ScrollbackMapOverlay: View {
     var forge: [ForgeEvent] = []
     private let availableHeight: CGFloat
     private let availableWidth: CGFloat
+    private let accessibilityHintText: String
+    private let accessibilityIdentifierText: String
     @State private var hover: CGFloat?
     /// The message whose row the pointer is over inside a preview card (CONTEXT-57.17).
     @State private var cardFocus: String?
@@ -372,9 +374,13 @@ public struct ScrollbackMapOverlay: View {
     public init(map: ScrollbackMap, viewport: ScrollbackViewport, entries: [String: ScrollbackMapEntry],
                 gists: PeerMessageGistProvider = .shared, availableHeight: CGFloat = ScrollbackMapLayout.cardSize.height,
                 availableWidth: CGFloat = 360,
+                accessibilityHint: String = "Swipe up or down to move between messages in the terminal",
+                accessibilityIdentifier: String = "terminal.scrollbackMap",
                 scroll: @escaping (Int) -> Void) {
         self.init(map: map, viewport: viewport, entries: entries, gists: gists, availableHeight: availableHeight,
-                  availableWidth: availableWidth, focusY: nil, scroll: scroll)
+                  availableWidth: availableWidth, focusY: nil,
+                  accessibilityHint: accessibilityHint, accessibilityIdentifier: accessibilityIdentifier,
+                  scroll: scroll)
     }
 
     func forge(_ events: [ForgeEvent]) -> ScrollbackMapOverlay {
@@ -387,10 +393,15 @@ public struct ScrollbackMapOverlay: View {
     init(map: ScrollbackMap, viewport: ScrollbackViewport, entries: [String: ScrollbackMapEntry],
          gists: PeerMessageGistProvider, availableHeight: CGFloat = ScrollbackMapLayout.cardSize.height,
          availableWidth: CGFloat = 360,
-         focusY: CGFloat?, scroll: @escaping (Int) -> Void) {
+         focusY: CGFloat?,
+         accessibilityHint: String = "Swipe up or down to move between messages in the terminal",
+         accessibilityIdentifier: String = "terminal.scrollbackMap",
+         scroll: @escaping (Int) -> Void) {
         self.map = map; self.viewport = viewport; self.entries = entries; self.gists = gists; self.scroll = scroll
         self.availableHeight = availableHeight
         self.availableWidth = availableWidth
+        self.accessibilityHintText = accessibilityHint
+        self.accessibilityIdentifierText = accessibilityIdentifier
         _scrub = State(initialValue: focusY.map { $0 + ScrollbackMapLayout.stripInset.top })
     }
 
@@ -438,14 +449,14 @@ public struct ScrollbackMapOverlay: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Scrollback map")
                 .accessibilityValue(accessibilityValue)
-                .accessibilityHint("Swipe up or down to move between messages in the terminal")
+                .accessibilityHint(accessibilityHintText)
                 .accessibilityAdjustableAction { direction in
                     let forward = direction == .increment
                     guard let mark = ScrollbackMapLayout.adjacentMark(in: map, from: accessibilityMark, forward: forward) else { return }
                     accessibilityMark = mark.eventID
                     scroll(mark.row)
                 }
-                .accessibilityIdentifier("terminal.scrollbackMap")
+                .accessibilityIdentifier(accessibilityIdentifierText)
                 .overlay(alignment: .topTrailing) {
                     if let interactionY {
                         previews(layout: layout, focused: mark, focusY: interactionY)
@@ -1407,15 +1418,31 @@ public extension View {
     func macScrollbackMapGutter(timeline: WorktreeTimeline?, model: ScrollbackMapModel,
                                 background: Color, topInset: CGFloat, recovery: ScrollbackMapRecovery? = nil,
                                 forge: [ForgeEvent] = []) -> some View {
-        padding(.trailing, timeline == nil ? 0 : ScrollbackMapLayout.macGutterWidth)
+        macScrollbackGutter(enabled: timeline != nil, background: background, topInset: topInset) {
+            if let timeline {
+                ScrollbackMapOverlayHost(model: model, timeline: timeline, recovery: recovery, forge: forge)
+            }
+        }
+    }
+}
+
+extension View {
+    @MainActor
+    func macScrollbackGutter<Overlay: View>(
+        enabled: Bool,
+        background: Color,
+        topInset: CGFloat,
+        @ViewBuilder overlay: () -> Overlay
+    ) -> some View {
+        padding(.trailing, enabled ? ScrollbackMapLayout.macGutterWidth : 0)
             .background(alignment: .trailing) {
-                if timeline != nil {
+                if enabled {
                     background.frame(width: ScrollbackMapLayout.macGutterWidth).allowsHitTesting(false)
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if let timeline {
-                    ScrollbackMapOverlayHost(model: model, timeline: timeline, recovery: recovery, forge: forge)
+                if enabled {
+                    overlay()
                         .padding(.vertical, ScrollbackMapLayout.stripInset.top)
                         .padding(.top, topInset)
                 }

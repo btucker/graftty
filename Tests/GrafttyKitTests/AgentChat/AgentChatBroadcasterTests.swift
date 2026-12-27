@@ -145,6 +145,30 @@ struct AgentChatBroadcasterTests {
         }
     }
 
+    @Test func reconnectNeverReplaysAnInFlightQueueEntry() throws {
+        var feed = AgentChatBroadcaster(binding: binding)
+        feed.enqueue(submissionID: "sending", text: "Sending")
+        feed.enqueue(submissionID: "waiting", text: "Waiting", stagedImagePaths: ["image.png"])
+        let claimed = feed.claimQueued(submissionID: "sending")
+        #expect(claimed?.id == "sending")
+        feed.disconnect()
+        // The pending RPC unwinds before the viewer reconnects.
+        feed.releaseQueued("sending", result: .uncertain)
+        let delivery = try #require(feed.interruptedDelivery(submittingID: nil))
+        #expect(delivery.results["sending"] == .uncertain)
+        #expect(delivery.queue.map(\.id) == ["waiting"])
+        #expect(delivery.queue.first?.stagedImagePaths == ["image.png"])
+
+        var resumed = AgentChatBroadcaster(binding: binding)
+        resumed.restore(delivery)
+        #expect(resumed.snapshot.items.map(\.kind) == [.notice])
+        var confirmed = AgentChatBroadcaster(binding: binding)
+        confirmed.emit(.item(.init(id: "echo", turnID: "turn", kind: .user, text: "Sending",
+                                   submissionID: "sending", isComplete: true)))
+        confirmed.restore(delivery)
+        #expect(confirmed.snapshot.items.map(\.kind) == [.user])
+    }
+
     @Test func finishEndsEveryStream() async {
         var broadcaster = AgentChatBroadcaster(binding: binding)
         let (_, first) = broadcaster.subscribe(features: [])

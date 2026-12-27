@@ -10,11 +10,19 @@ public final class AgentSidebarCommands {
 
     public init() {}
 
-    @ViewBuilder public func button(for action: AgentConversationAction, agentID: String,
-                                    request: @escaping @MainActor () async throws -> WorktreeManagementResponse,
-                                    onRelaunch: @escaping @MainActor (String) -> Void) -> some View {
+    public func buttons(for actions: [AgentConversationAction], agentID: String,
+                        request: @escaping @MainActor (AgentConversationAction) async throws -> WorktreeManagementResponse,
+                        onRelaunch: @escaping @MainActor (String) -> Void) -> some View {
+        ForEach(actions, id: \.self) { action in
+            self.button(for: action, agentID: agentID, request: { try await request(action) }, onRelaunch: onRelaunch)
+        }
+    }
+
+    private func button(for action: AgentConversationAction, agentID: String,
+                        request: @escaping @MainActor () async throws -> WorktreeManagementResponse,
+                        onRelaunch: @escaping @MainActor (String) -> Void) -> some View {
         let terminate = { if case .terminate = action { return true }; return false }()
-        Button(role: terminate ? .destructive : nil) {
+        return Button(role: terminate ? .destructive : nil) {
             guard !self.pending else { return }
             self.pending = true
             Task { @MainActor in
@@ -29,7 +37,8 @@ public final class AgentSidebarCommands {
                 } catch { self.failure = error.localizedDescription }
             }
         } label: {
-            if terminate { Label("Terminate", systemImage: "stop.circle") }
+            if case .makeLead = action { Label("Make lead", systemImage: "crown") }
+            else if terminate { Label("Terminate", systemImage: "stop.circle") }
             else { Label("Relaunch", systemImage: "arrow.clockwise") }
         }
         .disabled(pending)
@@ -81,8 +90,8 @@ public struct AgentConversationView: View {
                         Text("Requested model  \(model)").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     }
                     let result = content.detail?.result ?? agent.result
-                    if let result { Text(result).textSelection(.enabled) }
-                    if let transcript = content.detail?.transcript { Text(transcript).font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
+                    if let result { Text(agentText: result).textSelection(.enabled) }
+                    if let transcript = content.detail?.transcript { Text(agentText: transcript).font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
                     if let failure = content.failure {
                         Text(failure).foregroundStyle(.secondary)
                         Button("Retry loading") { Task { await content.read(agent: agent, request: request) } }

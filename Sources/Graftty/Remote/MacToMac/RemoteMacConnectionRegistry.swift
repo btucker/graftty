@@ -276,6 +276,10 @@ final class RemoteMacConnectionRegistry {
         self.now = now
     }
 
+    func browserConnection(for identity: RemoteMacIdentity) -> DirectSSHHostConnection? {
+        entries[identity]?.connection as? DirectSSHHostConnection
+    }
+
     /// Wait for an interactive attempt already in progress rather than opening
     /// a competing SSH connection that would replace that peer on the worker.
     func mcpConnection(for identity: RemoteMacIdentity) async throws -> (any MCPHostLink)? {
@@ -450,7 +454,8 @@ final class RemoteMacConnectionRegistry {
         hello: TerminalAttachHello? = nil,
         visibility: TerminalVisibility? = nil,
         resume: TerminalResumeCursor? = nil,
-        passThroughBinaryPaging: Bool = false
+        passThroughBinaryPaging: Bool = false,
+        adaptiveOutputWindow: Bool = false
     ) async throws -> any WebSocketClient & Sendable {
         guard let entry = entries[identity] else {
             throw ConnectionError.notConnected(identity)
@@ -462,7 +467,8 @@ final class RemoteMacConnectionRegistry {
             hello: hello,
             visibility: visibility,
             resume: resume,
-            passThroughBinaryPaging: passThroughBinaryPaging
+            passThroughBinaryPaging: passThroughBinaryPaging,
+            adaptiveOutputWindow: adaptiveOutputWindow
         )
     }
 

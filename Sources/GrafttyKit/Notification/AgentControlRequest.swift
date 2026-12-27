@@ -1,7 +1,7 @@
 import Foundation
 
 public struct AgentControlRequest: Codable, Sendable, Equatable {
-    public enum Action: String, Codable, Sendable { case add, list, show, finish, close, resume, capability }
+    public enum Action: String, Codable, Sendable { case add, list, show, lead, finish, close, resume, capability }
     public var offset: Int?
     public var limit: Int?
     public var detailToken: UUID?

@@ -343,6 +343,75 @@ final class AddWorktreeInteractionTests: XCTestCase {
         expectReceipt("Desk Mac | /desk/fieldnotes | task-test | task-test | new | none | default | First line\nSecond line", in: app)
     }
 
+    /// @spec IOS-9.29: When the user selects a non-default agent in mobile Add Worktree, the application shall keep that explicit provider across repository loads, parent refreshes, form edits, and submission without changing the host's default preference, and shall submit the default path when no override is chosen.
+    func testNonDefaultAgentSticksAndDefaultRemainsUnchanged() {
+        // 1. Explicit non-default override before repository load finishes, across load completion,
+        // provider switch (Antigravity -> Shell only -> Claude), parent refresh, prompt edits, and submission.
+        let app = launch("--default-codex", "--slow-repos", "--live-refresh")
+        let finishLoad = app.buttons["Finish repo load"].firstMatch
+        XCTAssertTrue(finishLoad.waitForExistence(timeout: 5), app.debugDescription)
+        let provider = app.buttons["agent.provider"].firstMatch
+        XCTAssertTrue(provider.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(provider.value as? String, "Default agent", app.debugDescription)
+
+        chooseAgent("Antigravity", in: app)
+        XCTAssertEqual(provider.value as? String, "Antigravity", app.debugDescription)
+
+        finishLoad.tap()
+        let createButton = app.buttons["Create"]
+        XCTAssertTrue(createButton.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertEqual(provider.value as? String, "Antigravity", "Explicit Antigravity choice did not survive repo load:\n\(app.debugDescription)")
+
+        chooseAgent("Shell only", in: app)
+        XCTAssertEqual(provider.value as? String, "Shell only", app.debugDescription)
+
+        chooseAgent("Claude", in: app)
+        XCTAssertEqual(provider.value as? String, "Claude", app.debugDescription)
+
+        app.buttons["Refresh parent"].tap()
+        XCTAssertEqual(provider.value as? String, "Claude", "Explicit Claude choice did not survive parent refresh:\n\(app.debugDescription)")
+
+        let prompt = app.textViews["What do you want to do?"].firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        prompt.tap()
+        prompt.typeText("Check agent override")
+        enterName("explicit-claude", in: app)
+        dismissEditing(in: app)
+        XCTAssertEqual(provider.value as? String, "Claude", "Explicit Claude choice did not survive form edits:\n\(app.debugDescription)")
+        create(in: app)
+        expectReceipt("Desk Mac | /desk/fieldnotes | explicit-claude | explicit-claude | new | none | claude | Check agent override", in: app)
+
+        // 2. Default path (no override) on a fresh sheet in the same session: confirms the prior
+        // override did not alter the host default and submits the default path.
+        app.buttons["Add Worktree"].tap()
+        XCTAssertTrue(finishLoad.waitForExistence(timeout: 5), app.debugDescription)
+        finishLoad.tap()
+        XCTAssertTrue(createButton.wait(for: \.isEnabled, toEqual: true, timeout: 5), app.debugDescription)
+        XCTAssertEqual(provider.value as? String, "Codex (default)", app.debugDescription)
+        enterName("default-agent", in: app)
+        dismissEditing(in: app)
+        XCTAssertEqual(provider.value as? String, "Codex (default)", app.debugDescription)
+        create(in: app)
+        expectReceipt("Desk Mac | /desk/fieldnotes | default-agent | default-agent | new | none | default | none", in: app, count: 2)
+        app.terminate()
+
+        // 3. Host-preselected agent (no default on Desk Mac): tapping it explicitly confirms it
+        // so switching to Studio Mac (default Claude) keeps Codex.
+        let confirmedApp = launch("--no-default-installed")
+        let confirmedProvider = confirmedApp.buttons["agent.provider"].firstMatch
+        XCTAssertTrue(confirmedProvider.waitForExistence(timeout: 5), confirmedApp.debugDescription)
+        XCTAssertTrue(confirmedApp.buttons["Create"].wait(for: \.isEnabled, toEqual: true, timeout: 5), confirmedApp.debugDescription)
+        XCTAssertEqual(confirmedProvider.value as? String, "Codex", confirmedApp.debugDescription)
+        chooseAgent("Codex", in: confirmedApp)
+        chooseHost("Studio Mac", in: confirmedApp)
+        XCTAssertEqual(confirmedProvider.value as? String, "Codex", "Confirmed Codex choice did not survive host switch:\n\(confirmedApp.debugDescription)")
+        enterName("confirmed-codex", in: confirmedApp)
+        dismissEditing(in: confirmedApp)
+        create(in: confirmedApp)
+        expectReceipt("Studio Mac | /studio/fieldnotes | confirmed-codex | confirmed-codex | new | none | codex | none", in: confirmedApp)
+        confirmedApp.terminate()
+    }
+
     private func launch(_ arguments: String...) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--form-trial", "--reset-form-trial-host"] + arguments
@@ -407,10 +476,33 @@ final class AddWorktreeInteractionTests: XCTestCase {
     }
 
     private func chooseClaude(in app: XCUIApplication) {
-        let picker = app.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "Agent", "Agent,")).firstMatch
+        chooseAgent("Claude", in: app)
+    }
+
+    private func chooseAgent(_ title: String, in app: XCUIApplication) {
+        let picker = app.buttons["agent.provider"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 5), app.debugDescription)
         if !picker.isHittable { app.swipeDown() }
         picker.tap()
-        app.buttons["Claude"].tap()
+        let option = app.buttons[title].firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 5), "Agent menu did not show \(title):\n\(app.debugDescription)")
+        option.tap()
+    }
+
+    private func dismissEditing(in app: XCUIApplication) {
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.exists {
+            let done = keyboard.buttons["Done"]
+            if done.exists && done.isHittable {
+                done.tap()
+                XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+            } else {
+                // On iPad simulators the software keyboard's Done key can sit off-screen;
+                // submit Return on the focused TextField to trigger the same onSubmit handler.
+                app.typeText("\n")
+            }
+        }
+        XCTAssertTrue(app.buttons["Create"].wait(for: \.isHittable, toEqual: true, timeout: 5), "Finishing edits should leave Create reachable")
     }
 
     private func finishEditing(in app: XCUIApplication) {
@@ -426,8 +518,8 @@ final class AddWorktreeInteractionTests: XCTestCase {
         app.buttons["Create"].tap()
     }
 
-    private func expectReceipt(_ summary: String, in app: XCUIApplication) {
-        let count = app.staticTexts["Requests: 1"]
+    private func expectReceipt(_ summary: String, in app: XCUIApplication, count expectedCount: Int = 1) {
+        let count = app.staticTexts["Requests: \(expectedCount)"]
         let received = app.staticTexts.matching(NSPredicate(format: "label == %@", summary)).firstMatch
         XCTAssertTrue(count.waitForExistence(timeout: 5))
         XCTAssertTrue(received.exists, app.debugDescription)

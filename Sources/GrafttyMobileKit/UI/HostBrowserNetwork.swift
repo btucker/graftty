@@ -44,6 +44,45 @@ final class HostBrowserNetwork {
     private var proxyLease: HostBrowserListeners.Lease?
     private var forwarderLeases: [HostBrowserListeners.Lease] = []
 
+    /// WebKit bypasses SOCKS for loopback. Own every address it might use
+    /// before creating a web view. A redirect_uri in an agent URL is just data.
+    func startAgentPage(_ link: AgentLink, hostID: UUID, connect: @escaping Connector) async throws -> WKWebViewConfiguration {
+        // A disconnect can stop the browser while WebKit compiles the rules.
+        // Never acquire a listener after that stop or a newer navigation.
+        stop()
+        let preparing = UUID()
+        operation = preparing
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        // A navigation delegate alone cannot intercept fetch, script or image
+        // requests. Block other loopback origins before any content is loaded.
+        guard let endpoint = BrowserDestination(url: link.url),
+              let store = WKContentRuleListStore.default() else { throw AgentLink.Failure.unavailable }
+        let name = endpoint.host == "localhost" ? "localhost" : #"127\.0\.0\.1"#
+        let secure = link.url.scheme?.lowercased() == "https"
+        let port = endpoint.port == (secure ? 443 : 80) ? "" : ":\(endpoint.port)"
+        // WebKit content filters do not support regex alternation.
+        let blocked = [#"localhost\.?"#, #"127\.[0-9.]+"#, #"\[::1\]"#]
+        var rules = blocked.map { host in
+            ["trigger": ["url-filter": "^[a-z]+://([^/]*@)?\(host)[:/]"], "action": ["type": "block"]]
+        }
+        for scheme in secure ? ["https", "wss"] : ["http", "ws"] {
+            rules.append(["trigger": ["url-filter": "^\(scheme)://\(name)\(port)/"],
+                          "action": ["type": "ignore-previous-rules"]])
+        }
+        let key = UUID().uuidString
+        let encoded = String(decoding: try JSONSerialization.data(withJSONObject: rules), as: UTF8.self)
+        let list = try await store.compileContentRuleList(forIdentifier: key, encodedContentRuleList: encoded)
+        defer { store.removeContentRuleList(forIdentifier: key) { _ in } }
+        try checkCurrent(preparing)
+        guard let list else { throw AgentLink.Failure.unavailable }
+        configuration.userContentController.add(list)
+        // Never share a relayed session's connector with another browser lease.
+        _ = try await startForwarders(url: link.url, hostID: link.isRelayed ? UUID() : hostID, callbackHost: nil,
+                                      agentHost: link.listener.host, connect: connect)
+        return configuration
+    }
+
     /// Fixed loopback leases for native Safari. Public pages use the phone's network.
     func startLocalPage(url: URL, hostID: UUID, callbackHost: String? = nil,
                         connect: @escaping Connector) async throws {
@@ -74,7 +113,7 @@ final class HostBrowserNetwork {
     }
 
     private func startForwarders(url: URL, hostID: UUID, callbackHost: String?,
-                                 connect: @escaping Connector) async throws -> UUID {
+                                 agentHost: String? = nil, connect: @escaping Connector) async throws -> UUID {
         // An obsolete invocation must not release a replacement's live leases.
         try Task.checkCancellation()
         stop()
@@ -83,8 +122,11 @@ final class HostBrowserNetwork {
         var ownedLeases: [HostBrowserListeners.Lease] = []
         do {
             var endpoints: [LoopbackEndpoint] = []
-            if callbackHost == nil, let endpoint = LoopbackEndpoint(url: url) { endpoints += endpoint.localBindings }
-            if let authentication = WorktreeAuthenticationURL(url: url),
+            if callbackHost == nil, let endpoint = LoopbackEndpoint(url: url, destinationHost: agentHost) {
+                endpoints += endpoint.localBindings
+            }
+            if agentHost != nil && endpoints.isEmpty { throw AgentLink.Failure.unavailable }
+            if agentHost == nil, let authentication = WorktreeAuthenticationURL(url: url),
                let endpoint = LoopbackEndpoint(url: authentication.callbackURL, destinationHost: callbackHost) {
                 endpoints += endpoint.localBindings.filter { !endpoints.contains($0) }
             }

@@ -120,7 +120,7 @@ struct AttentionExplainDeliveryTests {
 
     /// Claude marks one paste over 800 UTF-16 units as pasted content, which would put
     /// `<pasted_content>` lines around a peer envelope and record them as the user's words.
-    @Test("@spec AGENT-3.59: When Needs Attention submits text longer than 500 UTF-16 units to a stopped Claude pane, the host shall split it between characters into consecutive bracketed pastes of at most 500 units each before the one Return, so that Claude does not mark the answer as pasted content.")
+    @Test("@spec AGENT-3.59: When Needs Attention submits text longer than 500 UTF-16 units or with more than two line breaks to a stopped Claude pane, the host shall split it between characters into consecutive bracketed pastes of at most 500 units and two line breaks each before the one Return, so that Claude does not mark the answer as pasted content.")
     func longClaudeAnswerStaysBelowThePastedContentLimit() async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
         let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)

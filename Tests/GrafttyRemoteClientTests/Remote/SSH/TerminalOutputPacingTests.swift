@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import GrafttyRemoteClient
 
@@ -65,5 +66,47 @@ struct TerminalOutputPacingTests {
         pacing.didDeliver(bytes: 128 * 1024, atNanoseconds: 0)
         pacing.consumerReady(atNanoseconds: 62_500_000)
         #expect(pacing.windowBytes == maximum)
+    }
+
+    @Test func recordProcessingAdaptsForDecoupledConsumer() {
+        var pacing = TerminalOutputPacing(windowBytes: maximum, adaptive: true)
+        pacing.recordProcessing(bytes: 256 * 1024, elapsedNanoseconds: 125_000_000)
+        #expect(pacing.windowBytes == 128 * 1024)
+        // Zero duration or zero bytes do not distort window.
+        pacing.recordProcessing(bytes: 256 * 1024, elapsedNanoseconds: 0)
+        #expect(pacing.windowBytes == 128 * 1024)
+        pacing.recordProcessing(bytes: 256 * 1024, elapsedNanoseconds: 1_000)
+        #expect(pacing.windowBytes == maximum)
+    }
+
+    @Test func receiveBufferHeadCursorSlicesInOrderAcrossControlFrames() {
+        var buffer = TerminalReceiveBuffer()
+        let first = Data((0..<40).map { UInt8($0) })
+        let second = Data((40..<60).map { UInt8($0) })
+        let ok1 = buffer.append(.binary(first))
+        let ok2 = buffer.append(.binary(second))
+        let ok3 = buffer.append(.text("control"))
+        let ok4 = buffer.append(.binary(Data([99, 100])))
+        #expect(ok1 && ok2 && ok3 && ok4)
+        #expect(buffer.byteCount == 60 + 7 + 2)
+
+        // Pop in 16-byte slices without crossing the control frame.
+        var reassembled = Data()
+        while reassembled.count < 60 {
+            guard case .binary(let slice)? = buffer.popFirst(maxBinaryBytes: 16) else {
+                Issue.record("expected binary slice")
+                return
+            }
+            #expect(slice.count <= 16)
+            reassembled.append(slice)
+        }
+        #expect(reassembled == first + second)
+        let control = buffer.popFirst(maxBinaryBytes: 16)
+        let tail = buffer.popFirst(maxBinaryBytes: 16)
+        let empty = buffer.popFirst(maxBinaryBytes: 16)
+        #expect(control == .text("control"))
+        #expect(tail == .binary(Data([99, 100])))
+        #expect(buffer.byteCount == 0)
+        #expect(empty == nil)
     }
 }

@@ -134,11 +134,21 @@ const REJECTIONS: Record<string, string> = {
   draftChanged: 'The terminal draft changed. Review and send again.',
 };
 
+export const UNCERTAIN = 'The Mac could not confirm that the message arrived. Check the conversation before sending it again.';
+export const UNAVAILABLE = 'The agent cannot take messages right now.';
+
 /** Why a message was not sent, or null when it was. */
 export function submissionProblem(result: SubmissionResult): string | null {
   if ('accepted' in result) return null;
-  if ('rejected' in result) return REJECTIONS[result.rejected._0] ?? 'The agent cannot take messages right now.';
-  return 'The Mac could not confirm that the message arrived. Check the conversation before sending it again.';
+  if ('rejected' in result) return REJECTIONS[result.rejected._0] ?? UNAVAILABLE;
+  return UNCERTAIN;
+}
+
+/** Claude reads Chat through its terminal's input box, which explains most messages it cannot take. */
+export function claudeProblem(problem: string, text: string): string {
+  if (problem !== UNAVAILABLE) return problem;
+  return /^\s*[/!]/.test(text) ? 'Slash commands and shell mode work only in the terminal.'
+    : 'The terminal holds text that Chat cannot read. Clear it there, then send again.';
 }
 
 /** Commands matching a draft that is still just `/name`, prefix matches first. */

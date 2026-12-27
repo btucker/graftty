@@ -38,7 +38,10 @@ public struct AgentModelPicker: View {
                        defaults: UserDefaults = .standard) {
         // Bind a model to the provider that offered it, even if the host default changes before submission.
         let id = id == "default" ? nil : id
-        if id != nil { agent.provider = provider.rawValue }
+        if id != nil {
+            agent.provider = provider.rawValue
+            agent.choseForHost = false
+        }
         agent.model = id
         defaults.set(id, forKey: key(provider))
     }
@@ -84,7 +87,12 @@ public struct AgentModelPicker: View {
             #endif
             .contentShape(Rectangle())
         }
+        #if os(iOS)
+        .buttonStyle(.borderless)
+        .tint(.primary)
+        #else
         .buttonStyle(.plain)
+        #endif
         .menuIndicator(.hidden)
         .accessibilityLabel("Model")
         .accessibilityValue(agent.model ?? "Provider default")

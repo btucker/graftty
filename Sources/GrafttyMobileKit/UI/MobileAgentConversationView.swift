@@ -52,7 +52,7 @@ struct MobileSavedMessagesView: View {
                                 Text(Date(timeIntervalSinceReferenceDate: timestamp), style: .relative)
                             }
                         }.font(.caption).foregroundStyle(.secondary)
-                        Text(item.text).textSelection(.enabled)
+                        Text(agentText: item.text).textSelection(.enabled)
                     }
                 }
                 if let failure {

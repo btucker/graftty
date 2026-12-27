@@ -56,6 +56,7 @@ final class RemoteMacsModel: ObservableObject {
             }
         }
     }
+    private let agentLinkSessions = AgentLinkSessions()
     private let maintenancePins: PinnedHostStore
     private let hostSnapshotCache: HostSnapshotCache
     private let clearTailcatEndpoint: @Sendable (RemoteIdentityFingerprint) throws -> Void
@@ -308,6 +309,35 @@ final class RemoteMacsModel: ObservableObject {
             connectionStates[identity] = connectionStates[identity] ?? .offline
         }
         savedRemoteMacs = store.remoteMacs
+    }
+
+    func agentLinkDownstream(_ route: AgentLinkRoute) throws -> DirectSSHHostConnection {
+        guard let tree = pairedClientRouter.resolveWorktree(route.worktree),
+              let pane = pairedClientRouter.resolvePane(route.pane),
+              pane.downstreamOwnerID == nil, tree.downstreamOwnerID == nil,
+              pane.identity == tree.identity, pane.worktreePath == tree.path,
+              tree.identity.id == route.target.device,
+              connectionState(for: tree.identity) == .connected, paneFeedFailures[tree.identity] == nil,
+              let rows = worktreePanesByRemote[tree.identity], let live = route.target.resolve(in: rows),
+              live.path == tree.path, live.session == pane.sessionName,
+              let connection = browserConnection(for: tree.identity) else { throw AgentLink.Failure.unavailable }
+        return connection
+    }
+
+    func relayedAgentPage(_ url: URL, via identity: RemoteMacIdentity, route: AgentLinkRoute)
+        async throws -> (AgentLink, DirectSSHHostConnection) {
+        let matches = savedRemoteMacs.filter { $0.id == route.target.device }
+        guard matches.count == 1, let origin = matches.first, origin.id != identity.id,
+              connectionState(for: RemoteMacIdentity(origin)) != .connected,
+              connectionState(for: RemoteMacIdentity(origin)) != .needsPairing,
+              connectionState(for: identity) == .connected, paneFeedFailures[identity] == nil,
+              let relay = browserConnection(for: identity) else { throw AgentLink.Failure.unavailable }
+        return try await agentLinkSessions.open(url, route: route, origin: origin.fingerprint,
+                                                relay: relay, pins: maintenancePins)
+    }
+
+    func browserConnection(for identity: RemoteMacIdentity) -> DirectSSHHostConnection? {
+        connectionRegistry.browserConnection(for: identity)
     }
 
     func mcpConnection(for peer: RemoteMacConnectionSummary.ID) async throws -> (any MCPHostLink)? {
@@ -702,6 +732,7 @@ final class RemoteMacsModel: ObservableObject {
             connectionRegistry.clearResumeSeed(for: remote.id)
             worktreeDetails.removeEntries(matchingPrefix: "\(remote.id.value)\u{0}")
         }
+        await agentLinkSessions.close(remote.id)
         try store.delete(id: remote.id, fingerprint: remote.fingerprint)
         compute.permissions.forget(.init(deviceID: remote.id, fingerprint: remote.fingerprint))
         // No await between the delete and this disconnect: a connect that
@@ -731,7 +762,8 @@ final class RemoteMacsModel: ObservableObject {
         hello: TerminalAttachHello? = nil,
         visibility: TerminalVisibility? = nil,
         resume: TerminalResumeCursor? = nil,
-        passThroughBinaryPaging: Bool = false
+        passThroughBinaryPaging: Bool = false,
+        adaptiveOutputWindow: Bool = false
     ) async throws -> any WebSocketClient & Sendable {
         try await connectionRegistry.openTerminalSession(
             identity: identity,
@@ -741,7 +773,8 @@ final class RemoteMacsModel: ObservableObject {
             hello: hello,
             visibility: visibility,
             resume: resume,
-            passThroughBinaryPaging: passThroughBinaryPaging
+            passThroughBinaryPaging: passThroughBinaryPaging,
+            adaptiveOutputWindow: adaptiveOutputWindow
         )
     }
 

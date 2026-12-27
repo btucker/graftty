@@ -336,6 +336,11 @@ final class NativeFilePreviewTray: NSView {
         if openErrorMessage == nil { errorLabel.isHidden = true }
         drawCheck = .settled
         if let view = SelectableFilePreview.displaying(url, markdownTheme: theme.core, reusing: textPreview) {
+            view.openLink = { [path = navigation?.worktreePath] target in
+                if AgentLink.handles(target) {
+                    FilePreviewWindows.shared.openAgentLink(target, path: path)
+                } else { try await PreviewBrowserHandoff.openBrowser(target) }
+            }
             view.onLinkOpened = { [weak self] success in
                 guard let self, self.previewURL == url else { return }
                 self.showOpenError(success ? nil : "Could not open link.")

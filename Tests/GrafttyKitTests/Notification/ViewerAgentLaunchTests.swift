@@ -470,6 +470,56 @@ struct ViewerAgentLaunchTests {
         #expect(platform.defaultAgentReads == 0)
     }
 
+    @Test("Mobile create requests preserve explicit non-default providers and default fallback through wire decode and launch without changing global preferences",
+          arguments: [TeamHookRuntime.claude, .antigravity, nil] as [TeamHookRuntime?])
+    func mobileCreateRequestPreservesExplicitAndDefaultProviders(selected: TeamHookRuntime?) async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(TeamHookRuntime.codex.rawValue, forKey: AgentPreference.key)
+
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        var capturedPlan: CLIWorktreeCreationPlan?
+        platform.finishCreation = { capturedPlan = $0; return nil }
+
+        let name = selected.map { "explicit-\($0.rawValue)" } ?? "default-path"
+        let request = WorktreeManagementRequest.create(
+            repositoryID: "/repo",
+            worktreeName: name,
+            branchName: name,
+            existingSource: nil,
+            launchDefaultAgent: true,
+            agent: WorktreeAgentConfiguration(provider: selected?.rawValue)
+        )
+        let decoded = try JSONDecoder().decode(
+            WorktreeManagementRequest.self,
+            from: JSONEncoder().encode(request)
+        )
+        guard case let .create(repoID, wtName, branch, source, launch, agent) = decoded else {
+            Issue.record("Expected create request"); return
+        }
+        #expect(launch)
+        #expect(agent.provider == selected?.rawValue)
+
+        let response = await ViewerAgentLaunch.create(
+            repository: repoID,
+            name: wtName,
+            branch: branch,
+            existingSource: source,
+            agent: agent,
+            platform: platform,
+            configuredProvider: { AgentPreference.provider(in: defaults) }
+        )
+        guard case .created(let path, _) = response else {
+            Issue.record("Expected worktree creation: \(response)"); return
+        }
+        let expected = selected ?? .codex
+        #expect(platform.state.worktree(forPath: path)?.agents.first?.provider == expected)
+        #expect(capturedPlan?.agentRuntime == expected)
+        #expect(capturedPlan?.initialCommand?.contains(expected.executable) == true)
+        #expect(AgentPreference.provider(in: defaults) == .codex)
+    }
+
     @Test("@spec AGENT-5.33: When the application creates a worktree and launches Antigravity in it, the application shall grant workspace trust to the exact new checkout for that launch only.")
     func trustsOnlyTheNewAntigravityCheckout() async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()

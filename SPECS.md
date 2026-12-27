@@ -612,6 +612,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.362** When a terminal-drawer tab becomes active, the application shall scroll the tab row so that tab is fully visible.
 
+**LAYOUT-2.363** When the lead changes, the application shall show live uncommitted line counts only on the new lead’s card and preserve the former lead’s historical counts.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Project", the application shall present a standard macOS open panel for selecting a directory.
@@ -2706,6 +2708,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-15.8** When an agent's reply holds a callout, code or a path on its own host, the web client shall style the callout, colour the code, and show the path as text rather than as a link the browser cannot open.
 
+**WEB-15.9** When the conversation shows a message whose delivery the host could not confirm, web chat shall withdraw the warning, and shall clear the message from the composer unless the person has changed it.
+
+**WEB-15.10** If Claude cannot take a message from web chat, then the application shall keep the message in the composer and say whether it is a terminal command or whether the terminal holds text that Chat cannot read.
+
 ### WEB-16.x
 
 **WEB-16.1** When the web client asks for the theme, the application shall send the colours and fonts resolved from the host's Ghostty configuration, with the contrast rules native Chat uses already applied.
@@ -3246,6 +3252,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-5.13** When a follower receives output after a viewport resize callback, the application shall confirm native parser grid readiness before parsing that output, even if the callback already reports the target dimensions.
 
+**IOS-5.14** If a mobile terminal stalls while draining or flushing output, preparing a legacy grid, or importing history, then the application shall replace that terminal and retry its channel unless suspended or ended, ignoring late renderer completions.
+
 ### IOS-6.x — Input
 
 **IOS-6.1** While the software keyboard is visible, the application shall render a compact terminal control bar above the keyboard with Esc, Tab, sticky Ctrl, tray Shift, Ctrl-C, Ctrl-D, arrows, submit Return, literal LF, Auto-correct, and Hide Keyboard controls. The terminal key controls shall send their explicit terminal bytes through `SessionClient`. Tapping sticky Ctrl once shall arm it for the next software-keyboard letter, tapping it twice shall lock it, and libghostty shall translate Ctrl+A through Ctrl+Z to ASCII bytes `0x01` through `0x1A`. When terminal input becomes ineligible, the application shall clear sticky Ctrl and tray Shift state.
@@ -3384,6 +3392,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-7.17** When a paged mobile terminal receives streamSync or resumeAck while earlier binary output is still queued behind the parser backlog, applying those pre-sync bytes shall not inflate streamSeq past the synchronized cursor, and forceReconnectNow shall reset any active binary output pump.
 
+**IOS-7.18** When the scene becomes active and unlocked after the retained pane pool suspends, the application shall resume and revalidate each mounted non-ended pane once, even if its view missed suspension, without redialing healthy panes.
+
 ### IOS-8.x — Non-goals (recorded for future specs)
 
 **IOS-8.1** The v1 iOS app shall not support connecting to non-Graftty SSH/mosh hosts.
@@ -3448,6 +3458,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-9.28** When the mobile Add Worktree prompt contains images and files, the application shall show them in one horizontal row with a separate removal control for each attachment.
 
+**IOS-9.29** When the user selects a non-default agent in mobile Add Worktree, the application shall keep that explicit provider across repository loads, parent refreshes, form edits, and submission without changing the host's default preference, and shall submit the default path when no override is chosen.
+
 ### IOS-10.x
 
 **IOS-10.1** While `scenePhase` is transiently `.inactive`, the application shall preserve active terminal channels so Control Center, app-switcher transitions, and system interruptions do not cause visible reconnect churn. When the scene enters `.background`, the application shall close terminal channels and suspend every paired host connection while keeping live `TerminalPaneView` instances mounted; when the scene becomes active and unlocked, it shall resume transport through the same `SessionClient` and `InMemoryTerminalSession` so foregrounding does not free and remount Ghostty renderers during a QuartzCore transaction.
@@ -3494,7 +3506,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-11.12** When the user taps Paste from the terminal long-press edit menu, the application shall forward the clipboard paste request and re-focus the eligible `UITerminalView` after UIKit's edit-menu dismissal completes, so the dismissal cannot subsequently resign the terminal and leave the user without keyboard control.
 
-**IOS-11.13** When the user presses and holds a displayed HTTP or HTTPS URL on mobile, the application shall offer Open Link, which opens the complete URL on the device, then an action naming the host, which routes it through the originating pane browser, then Copy Link, ahead of its text-selection actions. Pressing ordinary text shall not offer link actions.
+**IOS-11.13** When the user presses and holds a displayed HTTP or HTTPS URL on mobile, the application shall offer Open Link, which opens external URLs on the device and loopback URLs through the originating pane, then an action naming the host, which routes it through the originating pane browser, then Copy Link, ahead of its text-selection actions. Pressing ordinary text shall not offer link actions.
 
 **IOS-11.15** When a clipboard image is transferred, the application shall carry bounded image chunks separately from PTY bytes and require a complete, ordered upload before committing the paste.
 
@@ -4936,6 +4948,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.98** When Graftty first offers compute for a project and destination, the Mac shall explain automatic reuse, identify the project and computer, and allow deferring the offer.
 
+**REMOTE-13.99** When a relaying Mac promotes a downstream repository for Add Worktree, the application shall preserve its default agent provider and installed agent list without exposing direct-only runner setup capabilities.
+
 ### REMOTE-14.x — Shared project navigation
 
 **REMOTE-14.1** When a host publishes sidebar metadata, the application shall preserve the original worktree snapshot fields and decode older snapshots without navigation metadata.
@@ -5872,6 +5886,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-36.37** When RemoteTerminalSurfaceBackend closes for fast-resume while a terminal output write is executing on the surface, it shall wait for the in-flight write and include those committed bytes in the returned resume cursor so fast-resume does not replay them.
 
+**REMOTE-36.38** When a Mac viewer opens a direct paged remote terminal session over SSH, the client shall enable RTT-aware adaptive output pacing so control frames do not stall behind a full fixed output window, while relayed pass-through streams retain fixed credit.
+
+**REMOTE-36.39** When GrafttyMobile receives terminal output over SSH, the client shall enable RTT-aware adaptive output pacing with completion-driven credit, acknowledging each output chunk only after Ghostty finishes parsing it (or immediately without distorting parse timing when no surface is attached or a checkpoint supersedes queued output), while keeping control and history-page frames decoupled from parser backpressure.
+
 ### REMOTE-37.x
 
 **REMOTE-37.1** When panes-state-v3 projects a worktree for the wire, it shall omit cold detail fields and strip host-internal historyReceipts, consumedLaunchInputIDs, and launchExpectations from both hot frames and on-demand WorktreeDetail payloads, while applying the fetched detail shall restore full context and timeline state.
@@ -6312,6 +6330,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-2.12** When a Claude Stop hook reports a background subagent still in flight, the application shall keep the pane in Running until a later Stop reports no running subagents or a different Claude session starts in that pane.
 
+**AGENT-2.13** While a Claude session's turn is over and only a background shell command is still running, the application shall report its pane as idle.
+
+**AGENT-2.14** When Claude reports that its session is idle after the last activity its hooks reported, the application shall report the pane as idle, unless the session waits for a background subagent.
+
 ### AGENT-3.x
 
 **AGENT-3.1** When an explicit provider attention event carries a `paneSessionName` resolving to a live pane, the application shall attach the needs-input attention to that pane rather than the worktree.
@@ -6428,7 +6450,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.58** When Needs Attention submits an answer or explanation request to a stopped Claude or Codex pane through the terminal, the host shall send the text as bracketed paste followed by one Return.
 
-**AGENT-3.59** When Needs Attention submits text longer than 500 UTF-16 units to a stopped Claude pane, the host shall split it between characters into consecutive bracketed pastes of at most 500 units each before the one Return, so that Claude does not mark the answer as pasted content.
+**AGENT-3.59** When Needs Attention submits text longer than 500 UTF-16 units or with more than two line breaks to a stopped Claude pane, the host shall split it between characters into consecutive bracketed pastes of at most 500 units and two line breaks each before the one Return, so that Claude does not mark the answer as pasted content.
 
 **AGENT-3.60** When text that Needs Attention submits to a stopped Claude pane contains a PNG, JPEG, GIF or WebP file extension, the host shall start a new bracketed paste before the extension's last letter, so that Claude submits the file name as text instead of looking for an image.
 
@@ -6970,7 +6992,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.217** While a Chat viewer has not said it understands terminal drafts, the application shall send it no terminal draft and report a changed draft as busy.
 
-**AGENT-6.218** When Chat reads a Claude transcript, the application shall show the user's prompts as user rows and skip meta, subagent, attachment, and bookkeeping rows.
+**AGENT-6.218** When Chat reads a Claude transcript, the application shall show the user's prompts as user rows and skip meta, subagent, and bookkeeping rows, and attachments other than messages the user sent mid-turn.
 
 **AGENT-6.219** When a Claude Bash tool call appears, the application shall show a command row that its tool result completes with the tail of the output.
 
@@ -6980,9 +7002,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.222** When a Claude transcript line is written in two pieces, the application shall decode it once, after it is complete.
 
-**AGENT-6.223** While Chat follows a Claude tab, the application shall show the session file's idle, busy, and waiting status as an idle, active, and waiting-on-request turn.
+**AGENT-6.223** While Chat follows a Claude tab, the application shall show the session file's idle, busy, and waiting status as an idle, active, and waiting-on-request turn, and the shell status of a finished turn with background commands still running as idle.
 
-**AGENT-6.224** When reading the Claude input box, the application shall treat faint placeholder text as empty, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque and missing boxes as unreadable.
+**AGENT-6.224** When reading the Claude input box, the application shall treat faint placeholder text as empty, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque, a box taller than the screen as clipped, and missing boxes as unreadable.
 
 **AGENT-6.225** When a Claude permission request is registered, the host shall release a Chat decision only to a poll carrying the same secret.
 
@@ -6998,7 +7020,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.231** While a Claude tab is idle and a viewer that mirrors drafts is open, Chat shall mirror the terminal's draft, and an unreadable or pasted-content box shall mirror as no draft.
 
-**AGENT-6.232** When a Chat message is submitted to an idle Claude tab, the application shall clear the terminal draft with Ctrl-E, Ctrl-U, Backspace passes, paste the text in one bracketed paste, then send Return as a separate write.
+**AGENT-6.232** When a Chat message is submitted to an idle Claude tab, the application shall clear the terminal draft with Ctrl-E, Ctrl-U, Backspace passes, paste the text, then send Return as a separate write.
 
 **AGENT-6.233** While a Chat composer is untouched, the application shall follow the mirrored terminal draft; once the user edits it, the application shall keep the user's text and show that the terminal draft changed.
 
@@ -7010,7 +7032,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.237** When the user runs a slash command or shell-mode command in a Claude terminal, Chat shall show it as a notice and skip its output rows.
 
-**AGENT-6.238** If the terminal's input box holds anything but the pasted Chat text, ignoring whitespace, then the application shall not press Return and shall report the send as uncertain.
+**AGENT-6.238** If the terminal's input box holds anything but the pasted Chat text, ignoring whitespace, emoji and invisible characters, or its visible rows are not the end of that text when the box is taller than the screen, then the application shall not press Return and shall report the send as uncertain.
 
 **AGENT-6.239** When a pending request names the decisions it accepts, Chat shall offer only those approval buttons.
 
@@ -7225,6 +7247,50 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.351** While an exact agent's process runs, or Graftty is starting or restoring its conversation, the application shall keep that agent's unread messages queued for it.
 
 **AGENT-6.352** If Graftty is unreachable or has restarted while a Claude prompt is open in the terminal, then the Chat permission hook shall keep trying to register the prompt, so that Chat can answer it once Graftty is back.
+
+**AGENT-6.353** When Chat types a message into a Claude tab, the application shall split it into consecutive bracketed pastes of at most 500 UTF-16 units and two line breaks each, and shall break a paste inside each image file extension, so that Claude takes the message as the user's own typed text.
+
+**AGENT-6.354** When Claude records a prompt with a long paste inside pasted_content tags, the application shall show the prompt in Chat and in the agent's history without the tags.
+
+**AGENT-6.355** When Claude takes a message that the user sent while it was working, the application shall show the message in Chat as a user row of the turn that is running, and shall not show messages from other agents or task notifications as the user's.
+
+**AGENT-6.356** When a viewer stops a Claude turn while Claude's vim input is inserting text, the application shall send one Escape to leave that mode and, once the screen shows that it has left and the turn is still running, a second Escape to interrupt the turn.
+
+**AGENT-6.357** When the user runs graftty agent lead <id>, the CLI shall require one managed agent ID and request that agent as the worktree lead.
+
+**AGENT-6.358** When the user makes a starting, running or waiting agent lead, the host shall persist that agent as the sole lead, including in legacy worktrees, without changing other worktrees’ reservations.
+
+**AGENT-6.359** When a CLI-launched lead is replaced, the host shall keep it ongoing even after reload and reject bounded completion.
+
+**AGENT-6.360** When a CLI-added helper becomes lead, the host shall release its parent from cleanup and keep the helper ongoing through subsequent lead changes.
+
+**AGENT-6.361** If a Make lead request targets an ended, replaced, foreign or already leading agent, then the host shall reject it and ask the viewer to refresh.
+
+**AGENT-6.362** If saving a new lead fails, then the host shall restore all previous agent roles and cleanup obligations.
+
+**AGENT-6.363** When the user replaces a failed lead, the host shall continue to refuse retries of that lead’s failed launch.
+
+**AGENT-6.364** When the lead changes, the host shall transfer context ownership, next-turn guidance and new unassigned blocker checks while retaining existing context and check ownership.
+
+**AGENT-6.365** When a host offers Make lead, Mac and mobile viewers shall use the offered assignment ID and omit the action for older hosts.
+
+**AGENT-6.366** When explaining agent lead changes, the team skill shall tell agents to run the command only at the user’s request and explain that worktree message routing stays the same.
+
+**AGENT-6.367** When the host offers Make lead alongside Terminate, the mobile gallery shall preserve both actions on the eligible card after reordering.
+
+**AGENT-6.368** If restarting the old lead fails while the user chooses another lead, then the host shall retain the new lead and restore only the previous conversation.
+
+**AGENT-6.369** If the chosen lead fails, then the host shall give the lead to the earliest active user-launched agent and keep CLI-added helpers out of automatic succession.
+
+**AGENT-6.370** While Agent Chat contains human prompts, incoming peer notes, or agent responses, the application shall project them onto the shared scroll rail at their vertical transcript positions with orange rounded marks for human input, purple square-ended marks for incoming peer notes, and cyan square-ended marks for agent responses, outline the visible transcript region, omit collapsed work activity and hidden explanation rows, and hide the rail when no navigable messages are present.
+
+**AGENT-6.371** When the user clicks, taps, scrubs, or steps with the scroll wheel on the Agent Chat scroll rail, the application shall jump to clicked marks, center scrubbed positions, clamp non-scrollable short conversations without unpinning, unpin follow-latest when moving away from the bottom even during streaming, and re-pin follow-latest when returning to the bottom.
+
+**AGENT-6.372** While Agent Chat shows the scroll rail on Mac, the application shall place it in a fixed trailing gutter beside the transcript so clicks, drags, wheel events, and text selection outside the rail and preview cards continue to reach the transcript, while rail hover, wheel stepping, preview card clicks, and scrubbing navigate chat history.
+
+**AGENT-6.373** While GrafttyMobile shows Agent Chat for an agent pane, the application shall hide the underlying terminal scrollback rail and present the chat scroll rail flush with the trailing edge using the terminal theme appearance, preserving normal chat scrolling and follow-latest behavior.
+
+**AGENT-6.374** When the Codex Chat socket drops while the agent is still running, the host shall let viewers reconnect to that conversation without reporting an agent exit or interrupting other tabs.
 
 ## CLI — CLI
 
@@ -8074,6 +8140,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERF-1.102** While no repository change is reported or found, the headless host shall sweep refs and running worktrees about every fifteen seconds and closed worktrees about every two minutes, and it shall refresh a worktree once when it closes.
 
+**PERF-1.103** While one or more remote terminal sessions are attached on a Mac host, the host shall hold one user-initiated activity allowing idle system sleep to prevent App Nap and timer coalescing across local and relayed terminals, trigger the latency-critical burst on attach and interactive traffic before PTY dispatch, and release the attachment activity when the last remote terminal detaches.
+
+**PERF-1.104** When WebServer accepts a client TCP connection, it shall enable TCP_NODELAY on the child socket so back-to-back WebSocket terminal and control frames do not stall behind Nagle and delayed ACK.
+
 ## PORTS — PORTS
 
 ### PORTS-1.x
@@ -8237,6 +8307,36 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-5.48** When the mobile host browser configures its proxy, the application shall route loopback domains and the selected private origin through the authenticated host tunnel.
 
 **PORTS-5.49** When a direct TCP tunnel uses a localhost name, the application shall connect only to numeric loopback addresses and shall support listeners on either IP family.
+
+**PORTS-5.50** When a mobile user chooses Open Link for a loopback terminal URL, the application shall send the unchanged URL through the originating pane and never open it on the device.
+
+**PORTS-5.51** When chat renders Markdown or plain HTTP(S) loopback links, the application shall retain the complete URL for activation and avoid fetching local resources during rendering.
+
+**PORTS-5.52** When a user activates a loopback link, the application shall classify only HTTP(S) localhost and 127.0.0.1 authorities and preserve the original URL separately from its authorized listener.
+
+**PORTS-5.53** When a direct route is available for a relayed link, the application shall prefer a unique match for the origin device and stable worktree identity.
+
+**PORTS-5.54** If the source is unavailable or its port is denied or mismatched, then the application shall stop without opening a browser on another host.
+
+**PORTS-5.55** When the mobile agent browser opens localhost, the application shall serve the original page and relative requests through the exact approved listener with isolated browser storage.
+
+**PORTS-5.56** When a Mac opens a remote localhost page with a conflicting viewer port, the application shall route both the page and relative requests through the approved SSH listener without contacting the viewer.
+
+**PORTS-5.57** If a device port is busy and host Chrome opens an agent link, then the application shall preserve the original authority and recheck authorization for only its pinned listener.
+
+**PORTS-5.58** When an agent link specifies 127.0.0.1, the host shall filter listeners before deduplication and reject mismatched or protected ports before granting approval.
+
+**PORTS-5.59** When a mobile link comes from a relayed pane, the application shall use the paired origin and its corresponding session even if the delivering host advertises the same project and port.
+
+**PORTS-5.60** If a relayed agent pane has changed assignments or stopped, then the application shall refuse the link even when the pane ID still matches.
+
+**PORTS-5.61** When only the relay is reachable, the application shall authenticate the paired viewer at the pinned origin and load the page and relative requests there without contacting either conflicting listener.
+
+**PORTS-5.62** When a relayed agent link needs an occupied device port, the mobile application shall fail before navigation, and when the port is free it shall load only the origin in isolated storage.
+
+**PORTS-5.63** If only a relay has a live mobile feed, then the application shall require a single saved origin and a current agent alias and prefer the direct feed when it returns.
+
+**PORTS-5.64** When validating a one-hop agent route, the application shall reject missing, ambiguous, mismatched or stale pane and worktree identities.
 
 ## PROJECT — PROJECT
 

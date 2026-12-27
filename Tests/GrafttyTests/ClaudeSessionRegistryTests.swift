@@ -145,6 +145,51 @@ struct ClaudeSessionRegistryTests {
         #expect(r.livenessBySession["graftty-aaaa1111"] == .busy)
     }
 
+    /// `claude agents --json` reports both of these sessions as busy.
+    @Test("@spec AGENT-2.13: While a Claude session's turn is over and only a background shell command is still running, the application shall report its pane as idle.")
+    func aBackgroundShellCommandDoesNotKeepThePaneBusy() async throws {
+        let sessions = FileManager.default.temporaryDirectory.appendingPathComponent("sessions-\(UUID())")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sessions) }
+        for (pid, status) in [(100, "shell"), (200, "busy")] {
+            try Data(#"{"pid":\#(pid),"sessionId":"s\#(pid)","status":"\#(status)"}"#.utf8)
+                .write(to: sessions.appendingPathComponent("\(pid).json"))
+        }
+        let executor = FakeExecutor(outputs: [
+            "claude": CLIOutput(stdout: #"[{"pid":100,"status":"busy"},{"pid":200,"status":"busy"},{"pid":300,"status":"busy"}]"#, stderr: "", exitCode: 0),
+            "ps": CLIOutput(stdout: "100 claude ZMX_SESSION=shell\n200 claude ZMX_SESSION=turn\n300 claude ZMX_SESSION=unknown", stderr: "", exitCode: 0),
+        ])
+        let registry = ClaudeSessionRegistry(executor: executor, claudePath: "claude", sessionsDirectory: sessions)
+        await registry.refresh()
+        #expect(registry.livenessBySession == ["shell": .idle, "turn": .busy, "unknown": .busy])
+    }
+
+    /// Differs from `~/.claude/sessions` only where `CLAUDE_CONFIG_DIR` is set.
+    @Test func sessionFilesComeFromTheConfiguredClaudeHome() {
+        #expect(ClaudeSessionRegistry().sessionsDirectory.path == ClaudePeerSessionRegistry.defaultDirectory().path)
+    }
+
+    /// Claude runs no Stop hook when the user interrupts a turn.
+    @Test("@spec AGENT-2.14: When Claude reports that its session is idle after the last activity its hooks reported, the application shall report the pane as idle, unless the session waits for a background subagent.")
+    func anInterruptedTurnStopsShowingAsBusy() async {
+        let r = registry(
+            json: #"[{"pid":100,"status":"idle"},{"pid":200,"status":"idle"},{"pid":300,"status":"busy"}]"#,
+            ps: "100 claude ZMX_SESSION=interrupted\n200 claude ZMX_SESSION=subagent\n300 claude ZMX_SESSION=working")
+        for pane in ["interrupted", "subagent", "working"] {
+            r.recordHook(runtime: .claude, event: .preToolUse, sessionID: "s", paneSessionName: pane, attentionReason: nil)
+        }
+        r.recordHook(runtime: .codex, event: .preToolUse, sessionID: "c", paneSessionName: "working", attentionReason: nil)
+        r.recordHook(runtime: .claude, event: .stop, sessionID: "s", paneSessionName: "subagent", attentionReason: nil, subagentsRunning: true)
+        await r.refresh()
+        #expect(r.livenessBySession == ["interrupted": .idle, "subagent": .busy, "working": .busy])
+
+        // A hook that arrives after the poll began is newer than its answer.
+        r.recordHook(runtime: .claude, event: .userPromptSubmit, sessionID: "s", paneSessionName: "interrupted", attentionReason: nil,
+                     occurredAt: Date().addingTimeInterval(60))
+        await r.refresh()
+        #expect(r.livenessBySession["interrupted"] == .busy)
+    }
+
     @Test func failedClaudeYieldsEmpty() async {
         let exec = FakeExecutor(outputs: [
             "claude": CLIOutput(stdout: "", stderr: "boom", exitCode: 1),

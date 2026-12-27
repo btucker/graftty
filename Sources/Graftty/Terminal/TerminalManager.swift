@@ -467,7 +467,23 @@ final class TerminalManager: ObservableObject {
 
         switch editorAction {
         case .openInBrowser(let url):
-            NSWorkspace.shared.open(url)
+            guard AgentLink.handles(url) else {
+                NSWorkspace.shared.open(url)
+                return true
+            }
+            guard let sourceID, let surface = surfaces[sourceID] else {
+                AgentLinkAlert.show(AgentLink.Failure.unavailable)
+                return false
+            }
+            if remoteViewerPaneSlots.contains(sourceID) || surface.openRemoteAgentLink != nil {
+                guard let open = surface.openRemoteAgentLink else {
+                    AgentLinkAlert.show(AgentLink.Failure.unavailable)
+                    return false
+                }
+                open(url)
+            } else {
+                NSWorkspace.shared.open(url)
+            }
 
         case .revealInFinder(let file):
             NSWorkspace.shared.activateFileViewerSelecting([file])

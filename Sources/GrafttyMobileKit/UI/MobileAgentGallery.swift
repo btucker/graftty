@@ -25,7 +25,7 @@ struct MobileGalleryAgent: Identifiable, Equatable {
     var milestones: [WorktreeBrief.Checkpoint] = []
     /// The name the host keeps for an agent that was never given one.
     var hostName: String? = nil
-    var sidebarAction: AgentConversationAction? = nil
+    var actions: [AgentConversationAction] = []
 
     /// Agents with a terminal or a retained result, in the given order.
     static func agents(in worktree: WorktreePanes, context: SidebarWorktreeContext, order: [String]? = nil) -> [MobileGalleryAgent] {
@@ -45,7 +45,7 @@ struct MobileGalleryAgent: Identifiable, Equatable {
                 role: agent.role, parentID: parent?.presentationSessionName, requestedModel: agent.requestedModel, startedBy: agent.startedBy,
                 offersChat: agent.chatAvailable == true,
                 nowSummary: agent.nowSummary, nowUpdatedAt: agent.nowUpdatedAt,
-                milestones: agent.milestones ?? [], hostName: agent.suggestedName, sidebarAction: agent.sidebarAction)
+                milestones: agent.milestones ?? [], hostName: agent.suggestedName, actions: agent.sidebarActions)
         }
         guard let order else { return all }
         return order.compactMap { session in all.first { $0.id == session } }
@@ -156,9 +156,10 @@ struct MobileAgentGalleryGrid: View {
             chatSwitch: finished || !agent.offersChat ? nil : chatSwitch(agent.id),
             request: AgentCardRequest(context: context, session: agent.id, foreground: theme.foreground).map { AnyView($0) },
             onSelect: { onSelect(agent.id) })
+        .mobileAgentLinks(host: host, worktree: worktree, session: agent.id)
         .frame(width: tileSize.width)
         .modifier(MobileAgentMenu(host: host, path: worktree.path, agentID: agent.agentID,
-                                  action: agent.sidebarAction, commands: commands, onRelaunch: onNewAgent))
+                                  actions: agent.actions, commands: commands, onRelaunch: onNewAgent))
         .accessibilityAction { onSelect(agent.id) }
         .accessibilityIdentifier("workspace.gallery.tile.\(agent.id)")
         .modifier(MobileGalleryReorder(session: agent.id, onMove: onMove.map { move in
@@ -177,15 +178,15 @@ struct MobileAgentMenu: ViewModifier {
     let host: Host
     let path: String
     let agentID: String
-    let action: AgentConversationAction?
+    let actions: [AgentConversationAction]
     let commands: AgentSidebarCommands
     let onRelaunch: (String) -> Void
     @Environment(\.remoteConnectionCoordinator) private var coordinator
 
     func body(content: Content) -> some View {
-        if let coordinator, let action {
+        if let coordinator, !actions.isEmpty {
             content.contextMenu {
-                commands.button(for: action, agentID: agentID, request: {
+                commands.buttons(for: actions, agentID: agentID, request: { action in
                     try await coordinator.sendWorktreeManagement(.agentConversation(worktreeID: path,
                         agentID: agentID, action: action), to: host)
                 }, onRelaunch: onRelaunch)
@@ -325,6 +326,7 @@ struct MobileAgentSidebar: View {
             }
         }
         .foregroundStyle(theme.foreground)
+        .mobileAgentLinks(host: host, worktree: worktree)
         .background(theme.background.ignoresSafeArea())
     }
 }

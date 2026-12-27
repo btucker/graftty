@@ -9,6 +9,11 @@ export interface Draft {
   problem: string | null;
   /** The terminal's unsent text that this draft started from. A send replaces only that text. */
   terminalBase?: string;
+  /**
+   * A send the host could not confirm. The conversation can still show that it arrived.
+   * It came back as `text`, ahead of anything `typed` while it was on its way, with its own `files`.
+   */
+  unconfirmed?: { submissionID: string; text: string; typed: string; files: (DraftImage | DraftDocument)[] };
 }
 
 const EMPTY: Draft = { text: '', images: [], documents: [], problem: null };

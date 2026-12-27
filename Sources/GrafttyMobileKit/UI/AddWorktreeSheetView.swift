@@ -351,31 +351,34 @@ public struct AddWorktreeSheetView: View {
     @ViewBuilder
     private var agentComposerSection: some View {
         Section {
-            WorktreePromptImages(
-                images: $agent.promptImages,
-                files: $agent.promptFiles,
-                preparation: $promptPreparation,
-                pasteTarget: promptPasteTarget,
-                editorDisabled: !agent.launchAgent
-            ) { attach in
-                WorktreePromptEditor(
-                    text: $agent.taskDescription,
+            VStack(alignment: .leading, spacing: 8) {
+                WorktreePromptImages(
+                    images: $agent.promptImages,
+                    files: $agent.promptFiles,
+                    preparation: $promptPreparation,
                     pasteTarget: promptPasteTarget,
-                    autoFocus: agent.launchAgent && !optionsExpanded,
-                    attach: attach
-                )
-                .overlay(alignment: .topLeading) {
-                    if agent.taskDescription.isEmpty {
-                        Text(agent.launchAgent ? "What do you want to do?" : "No agent message (shell only)")
-                            .foregroundStyle(Color(uiColor: .placeholderText))
-                            .padding(.top, 6)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
+                    editorDisabled: !agent.launchAgent
+                ) { attach in
+                    WorktreePromptEditor(
+                        text: $agent.taskDescription,
+                        pasteTarget: promptPasteTarget,
+                        autoFocus: agent.launchAgent && !optionsExpanded,
+                        attach: attach
+                    )
+                    .overlay(alignment: .topLeading) {
+                        if agent.taskDescription.isEmpty {
+                            Text(agent.launchAgent ? "What do you want to do?" : "No agent message (shell only)")
+                                .foregroundStyle(Color(uiColor: .placeholderText))
+                                .padding(.top, 6)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                     }
                 }
+                Divider()
+                WorktreeAgentPicker(agent: $agent, defaultProvider: defaultProvider, installed: installedAgents, loadModels: modelLoader)
+                    .id(selectedRoute?.id)
             }
-            WorktreeAgentPicker(agent: $agent, defaultProvider: defaultProvider, installed: installedAgents, loadModels: modelLoader)
-                .id(selectedRoute?.id)
         } footer: {
             Text(agent.launchAgent
                  ? ProjectActionLabels.automaticWorktreeName

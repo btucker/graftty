@@ -35,6 +35,9 @@ public struct AgentSessionInfo: Codable, Sendable, Hashable, Identifiable {
     public var canResume: Bool?
     /// Absent on older hosts. The host validates this snapshot again when the action arrives.
     public var sidebarAction: AgentConversationAction?
+    /// Offered independently of Terminate, including before the provider has a conversation ID.
+    public var makeLeadAction: AgentConversationAction?
+    public var sidebarActions: [AgentConversationAction] { [makeLeadAction, sidebarAction].compactMap { $0 } }
     public enum ExitRecovery: String, Codable, Sendable { case retryTask, resumeConversation, closeOnly }
     public var exitRecovery: ExitRecovery?
     public var transcriptRevision: String?
@@ -74,7 +77,7 @@ public struct AgentSessionInfo: Codable, Sendable, Hashable, Identifiable {
     public var milestones: [WorktreeBrief.Checkpoint]?
     /// A name the host made for an agent that was never given one. Absent from older hosts.
     public var suggestedName: String?
-    /// Whether this agent owns the worktree's context and edits its checkout. Absent from older hosts.
+    /// Whether this agent owns the worktree's context. Absent from older hosts.
     public var isPrimary: Bool?
     /// Who launched this agent and the user's words that asked for it (CONTEXT-107). Absent from older hosts.
     public var launchSource: AgentLaunchSource?

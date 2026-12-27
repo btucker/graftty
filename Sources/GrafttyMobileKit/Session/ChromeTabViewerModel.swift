@@ -122,13 +122,18 @@ final class ChromeTabViewerModel {
                 driver.close()
                 if generation == epoch { connection = .disconnected; invalidateFrame() }
             }
-            let listed = await send(.list, target: target)
-            guard listed, !Task.isCancelled, generation == epoch else { return }
+            if initialLaunch?.agentListener == nil {
+                let listed = await send(.list, target: target)
+                guard listed, !Task.isCancelled, generation == epoch else { return }
+            }
             if let initialLaunch, case .launchOffer = initialLaunch.action {
-                let launched = await send(initialLaunch.action, target: target)
+                let launched = await send(initialLaunch.action, target: target, agentListener: initialLaunch.agentListener)
                 guard !Task.isCancelled, generation == epoch else { return }
                 if launched, initialLaunch.accept(.init(state: state)) { onLaunch() }
-                else { initialLaunchError = error ?? "Could not start sign-in. Retry or select an existing tab." }
+                else if initialLaunch.agentListener != nil {
+                    initialLaunchError = error ?? "Check the agent’s server and reopen this link."
+                    return
+                } else { initialLaunchError = error ?? "Could not start sign-in. Retry or select an existing tab." }
             } else if let selected = state.tabs.first(where: { $0.id == (selectedBeforeReconnect ?? initialLaunch?.action.tabID) })?.id ?? state.tabs.first?.id {
                 if await send(.select(tabID: selected), target: target), let initialLaunch, initialLaunch.accept(.init(state: state)) { onLaunch() }
             }
@@ -171,7 +176,7 @@ final class ChromeTabViewerModel {
     }
 
     @discardableResult
-    func send(_ action: ChromeTabAction, target: String, polling: Bool = false) async -> Bool {
+    func send(_ action: ChromeTabAction, target: String, polling: Bool = false, agentListener: String? = nil) async -> Bool {
         guard let client = connectedClient, !Task.isCancelled else {
             if !polling, !Task.isCancelled { error = "Chrome is connecting. Try again." }
             return false
@@ -201,7 +206,7 @@ final class ChromeTabViewerModel {
             }
         }
         do {
-            let reply = try await client.send(.init(target: target, action: action))
+            let reply = try await client.send(.init(target: target, action: action, agentListener: agentListener))
             guard !Task.isCancelled, generation == epoch else { return false }
             guard ordinal >= lastAppliedOrdinal else { return reply.error == nil }
             lastAppliedOrdinal = ordinal

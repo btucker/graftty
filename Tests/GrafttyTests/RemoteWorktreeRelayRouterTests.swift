@@ -85,6 +85,37 @@ struct RemoteWorktreeRelayRouterTests {
         #expect(relayed.id == preview.id)
     }
 
+    @Test("@spec PORTS-5.64: When validating a one-hop agent route, the application shall reject missing, ambiguous, mismatched or stale pane and worktree identities.")
+    func agentLinkAliases() throws {
+        let remote = try makeRemoteMac()
+        let router = RemoteWorktreeRelayRouter(directRoutesOnly: true)
+        let agent = AgentSessionInfo(id: "agent", name: "Fixture", provider: "codex", status: "running",
+                                     sessionName: "session", assignmentID: "assignment")
+        let row = worktree(path: "/fixture", repositoryID: "repo",
+            layout: .leaf(sessionName: "session", title: "", attentionText: nil, isBusy: false, attentionSource: nil),
+            origin: .init(deviceID: remote.id, deviceLabel: remote.label, relayDepth: 0))
+            .with(sidebar: .init(id: "stable", projectID: "repo", paneIDs: ["session": "pane"]), agents: [agent])
+        let promoted = try #require(router.promotedWorktrees(snapshots: [RemoteMacIdentity(remote): [row]], remoteMacs: [remote]).first)
+        let session = try #require(promoted.agents?.first?.sessionName)
+        let route = try #require(AgentLinkRoute(source: promoted, session: session))
+        #expect(router.resolvePane(route.pane)?.sessionName == "session")
+        #expect(router.resolveWorktree(route.worktree)?.path == row.path)
+        #expect(route.target.resolve(in: [row])?.session == "session")
+        #expect(AgentLinkRoute(source: promoted, session: nil) == nil)
+        #expect(AgentLinkRoute(source: promoted, session: "session") == nil)
+        #expect(AgentLinkRoute(source: promoted.with(path: "relay-worktree-other"), session: session) == nil)
+        #expect(AgentLinkRoute(source: promoted.with(origin: .init(deviceID: remote.id, deviceLabel: "", relayDepth: 2)), session: session) == nil)
+        #expect(route.target.resolve(in: [row, row.with(path: "/other")]) == nil)
+        #expect(route.target.resolve(in: [row.with(agents: [agent, agent])]) == nil)
+        #expect(route.target.resolve(in: [row.with(origin: .init(deviceID: .generate(), deviceLabel: "", relayDepth: 0))]) == nil)
+        for panes in [["session": "different"], ["session": "pane", "other": "pane"]] {
+            #expect(route.target.resolve(in: [row.with(sidebar: .init(id: "stable", projectID: "repo", paneIDs: panes))]) == nil)
+        }
+        router.evictHost(RemoteMacIdentity(remote))
+        #expect(router.resolvePane(route.pane) == nil)
+        #expect(router.resolveWorktree(route.worktree) == nil)
+    }
+
     @Test("An onward router drops pending routes as soon as the snapshot identifies their target as downstream")
     func pendingRouteBecomesDownstream() throws {
         let remote = try makeRemoteMac()
@@ -701,6 +732,31 @@ struct RemoteWorktreeRelayRouterTests {
         )
 
         #expect(router.resolveWorktree(mountedAlias) == nil)
+    }
+
+    @Test("@spec REMOTE-13.99: When a relaying Mac promotes a downstream repository for Add Worktree, the application shall preserve its default agent provider and installed agent list without exposing direct-only runner setup capabilities.")
+    func promotedRepositoryPreservesAgentMetadataWithoutDirectRunnerFlags() throws {
+        let remote = try makeRemoteMac()
+        let router = RemoteWorktreeRelayRouter()
+        var repository = RemoteRepositoryInfo(
+            id: "/repos/one",
+            displayName: "one",
+            origin: nil,
+            defaultBranchStatus: nil,
+            branches: []
+        )
+        repository.defaultAgentProvider = .codex
+        repository.installedAgents = ["codex", "claude", "antigravity"]
+        repository.supportsRunnerEnvironment = true
+        repository.supportsRunnerClaudeProfile = true
+
+        let promoted = try #require(
+            router.promotedRepositories([repository], from: remote).first
+        )
+        #expect(promoted.defaultAgentProvider == .codex)
+        #expect(promoted.installedAgents == ["codex", "claude", "antigravity"])
+        #expect(promoted.supportsRunnerEnvironment == nil)
+        #expect(promoted.supportsRunnerClaudeProfile == false)
     }
 
     @Test("""
