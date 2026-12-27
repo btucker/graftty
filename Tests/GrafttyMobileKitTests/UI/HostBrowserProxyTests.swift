@@ -419,8 +419,10 @@ struct HostBrowserProxyTests {
         }
         defer { provider.cancel() }
         let providerPort = try #require(provider.port)
-        // A sign-in provider is never localhost: those pages load through the host.
-        let providerHost = try #require(Self.networkAddress(), "This test needs a non-loopback IPv4 address")
+        // This name reaches this machine on any network. The app classifies it as a public
+        // provider, because only a page on localhost itself loads through the host.
+        let providerHost = "provider.localhost"
+        try #require(!WorktreeAuthenticationURL.isLoopbackHost(providerHost))
         var authorization = URLComponents(string: "http://\(providerHost):\(providerPort.rawValue)/authorize")!
         authorization.queryItems = [URLQueryItem(name: "redirect_uri", value: "http://localhost:32182/callback")]
         let local = LocalBrowserController()
@@ -1585,22 +1587,6 @@ struct HostBrowserProxyTests {
                 else { continuation.resume(returning: data ?? Data()) }
             }
         }
-    }
-
-    private static func networkAddress() -> String? {
-        var list: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&list) == 0 else { return nil }
-        defer { freeifaddrs(list) }
-        for entry in sequence(first: list, next: { $0?.pointee.ifa_next }) {
-            guard let interface = entry?.pointee, let address = interface.ifa_addr,
-                  address.pointee.sa_family == sa_family_t(AF_INET),
-                  Int32(interface.ifa_flags) & (IFF_UP | IFF_LOOPBACK | IFF_POINTOPOINT) == IFF_UP else { continue }
-            var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            if getnameinfo(address, socklen_t(address.pointee.sa_len), &name, socklen_t(name.count), nil, 0, NI_NUMERICHOST) == 0 {
-                return String(cString: name)
-            }
-        }
-        return nil
     }
 
     private struct ExpectedFailure: Error {}
