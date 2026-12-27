@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import GrafttyProtocol
 import GrafttyRemoteClient
+import SafariServices
 import SwiftUI
 import UIKit
 
@@ -23,6 +24,7 @@ struct DeviceBrowserView: View {
     let onLaunch: () -> Void
     private let makeTunnel: () async -> LocalBrowserTunnel?
     private let driverProvider: (() async throws -> any ChromeTabChannelDriver)?
+    private let makeSafari: @MainActor (URL) -> SFSafariViewController
     @State private var model: DeviceBrowserModel
     @State private var local: LocalBrowserController
     /// Kept here so returning to the host finds the tab the user left.
@@ -37,11 +39,12 @@ struct DeviceBrowserView: View {
          isPaneOwner: @escaping () -> Bool, initialLaunch: ChromeTabInitialLaunch? = nil,
          startsOnHost: Bool = false, paneReady: Bool = true, onLaunch: @escaping () -> Void = {},
          local: LocalBrowserController? = nil, makeTunnel: (() async -> LocalBrowserTunnel?)? = nil,
-         driverProvider: (() async throws -> any ChromeTabChannelDriver)? = nil) {
+         driverProvider: (() async throws -> any ChromeTabChannelDriver)? = nil,
+         makeSafari: @escaping @MainActor (URL) -> SFSafariViewController = { SFSafariViewController(url: $0) }) {
         self.target = target; self.hostID = hostID; self.place = place; self.canUseHost = canUseHost
         self.connectionProvider = connectionProvider; self.originalURL = originalURL; self.agentLink = agentLink
         self.authenticate = authenticate; self.isPaneOwner = isPaneOwner
-        self.paneReady = paneReady; self.onLaunch = onLaunch; self.driverProvider = driverProvider
+        self.paneReady = paneReady; self.onLaunch = onLaunch; self.driverProvider = driverProvider; self.makeSafari = makeSafari
         self.makeTunnel = makeTunnel ?? {
             guard let connection = await connectionProvider() else { return nil }
             return LocalBrowserTunnel(isConnected: { await connection.state == .connected },
@@ -68,7 +71,7 @@ struct DeviceBrowserView: View {
                                      onFinish: { model.finish(); local.stop() },
                                      onFailure: { local.stop(reason: "Safari couldn’t open. Close any other dialog and try again.") },
                                      onRemove: { local.stop() },
-                                     hostActivity: hostActivity)
+                                     hostActivity: hostActivity, makeSafari: makeSafari)
                     .frame(width: 0, height: 0)
             }
             .onChange(of: ready, initial: true) { _, value in

@@ -422,12 +422,12 @@ struct HostBrowserProxyTests {
         }
         defer { provider.cancel() }
         let providerPort = try #require(provider.port)
-        // This machine's own network address stands in for a public provider, because a page
-        // on any localhost name or address loads through the host.
-        let providerHost = try #require(Self.networkAddress())
-        try #require(!WorktreeAuthenticationURL.isLoopbackHost(providerHost))
-        var authorization = URLComponents(string: "http://\(providerHost):\(providerPort.rawValue)/authorize")!
-        authorization.queryItems = [URLQueryItem(name: "redirect_uri", value: "http://localhost:32182/callback")]
+        // The app opens a public page. Safari loads the fixture that stands in for it over loopback,
+        // because a test machine may not let Safari reach a network address.
+        let authorization = URL(string: "https://provider.example/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A32182%2Fcallback")!
+        try #require(DeviceBrowserLink(url: authorization) == .signIn)
+        let fixture = URL(string: "http://127.0.0.1:\(providerPort.rawValue)/authorize")!
+        var opened: [URL] = []
         let local = LocalBrowserController()
         defer { local.stop() }
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -439,7 +439,7 @@ struct HostBrowserProxyTests {
         let chrome = ChromeOpenCounter()
         let anchor = UIHostingController(rootView: DeviceBrowserSheet {
             DeviceBrowserView(target: "fixture-pane", hostID: UUID(), place: .init(device: "iPhone", host: "mini"),
-                              canUseHost: true, connectionProvider: { nil }, originalURL: authorization.url!,
+                              canUseHost: true, connectionProvider: { nil }, originalURL: authorization,
                               authenticate: { .init(url: $0, callbackHost: "127.0.0.1") }, isPaneOwner: { true },
                               local: local, makeTunnel: {
                                   LocalBrowserTunnel(isConnected: { true }, connect: { socket, host, port, reply in
@@ -450,7 +450,7 @@ struct HostBrowserProxyTests {
                                           return Self.pageResponse("Fixture callback received by the original host")
                                       }
                                   })
-                              }, driverProvider: { chrome.opened() })
+                              }, driverProvider: { chrome.opened() }, makeSafari: { opened.append($0); return SFSafariViewController(url: fixture) })
         }
         .onDisappear { parentDisappeared = true }
         .environment(\.scenePhase, .active))
@@ -478,6 +478,7 @@ struct HostBrowserProxyTests {
         let stage = await probe.stage
         let request = try #require(await probe.request,
             "Safari callback timed out: \(stage); error: \(local.session.error ?? "none")")
+        #expect(opened == [authorization])
         #expect(request.hasPrefix("GET /callback?code=fixture&state=unchanged HTTP/1.1"))
         try await Task.sleep(for: .milliseconds(350))
         #expect(scene.activationState == .foregroundActive)
@@ -1325,23 +1326,6 @@ struct HostBrowserProxyTests {
         try #require(navigation.finished, "WebKit did not finish loading the fixture page within 60 seconds")
         let body = try await view.evaluateJavaScript("document.body.textContent") as? String
         #expect(body == expected)
-    }
-
-    /// An IPv4 address that this machine has besides loopback.
-    private static func networkAddress() -> String? {
-        var first: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&first) == 0 else { return nil }
-        defer { freeifaddrs(first) }
-        var next = first
-        while let interface = next?.pointee {
-            next = interface.ifa_next
-            guard let address = interface.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
-                  interface.ifa_flags & UInt32(IFF_UP | IFF_LOOPBACK | IFF_POINTOPOINT) == UInt32(IFF_UP) else { continue }
-            var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &name, socklen_t(name.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
-            return name.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-        }
-        return nil
     }
 
     nonisolated private static func servePage(_ body: String, socket: NWConnection, reply: Data) async throws {

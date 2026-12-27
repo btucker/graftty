@@ -13,6 +13,7 @@ struct SafariModalPresenter: UIViewControllerRepresentable {
     let onRemove: () -> Void
     /// Adds an action to Safari's share menu. `nil` while the host can't be used.
     let hostActivity: (title: String, open: () -> Void)?
+    var makeSafari: @MainActor (URL) -> SFSafariViewController = { SFSafariViewController(url: $0) }
 
     func makeUIViewController(context: Context) -> Anchor { Anchor() }
     func updateUIViewController(_ anchor: Anchor, context: Context) {
@@ -21,6 +22,7 @@ struct SafariModalPresenter: UIViewControllerRepresentable {
         anchor.onFailure = onFailure
         anchor.onRemove = onRemove
         anchor.hostActivity = hostActivity
+        anchor.makeSafari = makeSafari
         anchor.url = url
         anchor.presentIfReady()
     }
@@ -36,6 +38,7 @@ struct SafariModalPresenter: UIViewControllerRepresentable {
         var onFailure: (() -> Void)?
         var onRemove: (() -> Void)?
         var hostActivity: (title: String, open: () -> Void)?
+        var makeSafari: @MainActor (URL) -> SFSafariViewController = { SFSafariViewController(url: $0) }
         private var safari: SFSafariViewController?
         private var hasAppeared = false
         override func viewDidAppear(_ animated: Bool) {
@@ -50,7 +53,7 @@ struct SafariModalPresenter: UIViewControllerRepresentable {
         func presentIfReady() {
             guard let url else { close(); return }
             guard hasAppeared, safari == nil, view.window != nil, presentedViewController == nil else { return }
-            let safari = SFSafariViewController(url: url)
+            let safari = makeSafari(url)
             safari.delegate = self
             safari.dismissButtonStyle = .done
             // The presenting browser must keep observing scene and transport readiness while Safari is open.
