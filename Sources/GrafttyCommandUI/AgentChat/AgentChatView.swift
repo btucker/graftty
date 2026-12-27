@@ -14,6 +14,7 @@ public struct AgentChatView: View {
     private let agentName: String
     private let connection: AgentChatConnection
     private let isPaneFocused: Bool
+    private let railTopInset: CGFloat
     private let attentionContext: SidebarWorktreeContext?
     private let session: String?
     private let showTerminal: (() -> Void)?
@@ -30,6 +31,7 @@ public struct AgentChatView: View {
     public init(
         model: AgentChatModel, tabID: String, agentName: String, connection: AgentChatConnection,
         theme: GhosttyThemeColors, worktreePath: String? = nil, isPaneFocused: Bool = true,
+        railTopInset: CGFloat = 0,
         attentionContext: SidebarWorktreeContext? = nil, session: String? = nil, showTerminal: (() -> Void)?
     ) {
         self.worktreePath = worktreePath
@@ -39,6 +41,7 @@ public struct AgentChatView: View {
         self.theme = theme
         self.connection = connection
         self.isPaneFocused = isPaneFocused
+        self.railTopInset = railTopInset
         self.showTerminal = showTerminal
         self.attentionContext = attentionContext
         self.session = session
@@ -113,38 +116,29 @@ public struct AgentChatView: View {
             AgentChatModernScrollView(
                 snapshot: snapshot,
                 presentation: presentation,
+                agentName: agentName,
                 markdown: model.markdown,
                 explanations: model.explanations,
                 theme: theme,
                 worktreePath: worktreePath,
+                railTopInset: railTopInset,
                 scrollToBottomTrigger: model.scrollToBottomTrigger,
                 onDismissKeyboard: composerFocused ? dismissKeyboard : nil
             )
             .id(tabID)
         } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    AgentChatTranscriptView(
-                        snapshot: snapshot,
-                        presentation: presentation,
-                        markdown: model.markdown,
-                        explanations: model.explanations,
-                        theme: theme,
-                        worktreePath: worktreePath,
-                        onDismissKeyboard: composerFocused ? dismissKeyboard : nil
-                    )
-                }
-                .defaultScrollAnchor(.bottom)
-                #if os(iOS)
-                .scrollDismissesKeyboard(.interactively)
-                #endif
-                .clipped()
-                .onChange(of: model.scrollToBottomTrigger) { _, _ in
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        proxy.scrollTo(AgentChatTranscriptView.bottomAnchorID, anchor: .bottom)
-                    }
-                }
-            }
+            AgentChatLegacyScrollView(
+                snapshot: snapshot,
+                presentation: presentation,
+                agentName: agentName,
+                markdown: model.markdown,
+                explanations: model.explanations,
+                theme: theme,
+                worktreePath: worktreePath,
+                railTopInset: railTopInset,
+                scrollToBottomTrigger: model.scrollToBottomTrigger,
+                onDismissKeyboard: composerFocused ? dismissKeyboard : nil
+            )
             .id(tabID)
         }
     }
@@ -769,21 +763,25 @@ private struct AgentChatComposerView: View {
 private struct AgentChatModernScrollView: View {
     let snapshot: AgentChatSnapshot
     let presentation: AgentChatPresentation.Transcript
+    let agentName: String
     let markdown: AgentChatMarkdown.Cache
     let explanations: FiveWhysHistory
     let theme: GhosttyThemeColors
     let worktreePath: String?
+    let railTopInset: CGFloat
     let scrollToBottomTrigger: Int
     let onDismissKeyboard: (() -> Void)?
     @State private var scrollPosition = ScrollPosition(edge: .bottom)
     @State private var scrollState = AgentChatScrollState()
+    @State private var scrollMetrics = AgentChatScrollRail.ScrollMetrics.zero
+    @State private var rowTops: [String: Int] = [:]
+    @State private var staticProjection: AgentChatScrollRail.StaticProjection?
 
-    private struct ScrollMetrics: Equatable {
-        let contentHeight: CGFloat
-        let topInset: CGFloat
-        let bottomInset: CGFloat
-        let visibleMaxY: CGFloat
-        let containerHeight: CGFloat
+    private struct RailProjectionKey: Equatable {
+        let sequence: Int
+        let agentName: String
+        let rowTops: [String: Int]
+        let totalUnits: Int
     }
 
     private struct ContentSignature: Equatable {
@@ -807,6 +805,15 @@ private struct AgentChatModernScrollView: View {
         )
     }
 
+    private var railProjectionKey: RailProjectionKey {
+        RailProjectionKey(
+            sequence: presentation.sequence,
+            agentName: agentName,
+            rowTops: rowTops,
+            totalUnits: scrollMetrics.totalHeight > 0 ? max(1, Int(scrollMetrics.totalHeight.rounded())) : 0
+        )
+    }
+
     #if os(macOS)
     private static let jumpHitSize: CGFloat = 38
     #else
@@ -814,6 +821,8 @@ private struct AgentChatModernScrollView: View {
     #endif
 
     var body: some View {
+        let railMessages = presentation.railMessages
+        let viewport = AgentChatScrollRail.viewport(for: scrollMetrics)
         ScrollView {
             AgentChatTranscriptView(
                 snapshot: snapshot,
@@ -823,6 +832,17 @@ private struct AgentChatModernScrollView: View {
                 theme: theme,
                 worktreePath: worktreePath,
                 onDismissKeyboard: onDismissKeyboard
+            )
+        }
+        .onPreferenceChange(AgentChatRailRowTopsKey.self) { tops in
+            if rowTops != tops { rowTops = tops }
+        }
+        .onChange(of: railProjectionKey, initial: true) { _, key in
+            staticProjection = AgentChatScrollRail.staticProjection(
+                messages: presentation.railMessages,
+                agentName: key.agentName,
+                rowTops: key.rowTops,
+                totalHeight: CGFloat(key.totalUnits)
             )
         }
         .scrollPosition($scrollPosition)
@@ -836,15 +856,18 @@ private struct AgentChatModernScrollView: View {
             let interacting = newPhase == .interacting || newPhase == .decelerating
             scrollState.scrollPhaseChanged(interacting: interacting)
         }
-        .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
-            ScrollMetrics(
+        .onScrollGeometryChange(for: AgentChatScrollRail.ScrollMetrics.self) { geometry in
+            AgentChatScrollRail.ScrollMetrics(
                 contentHeight: geometry.contentSize.height,
                 topInset: geometry.contentInsets.top,
                 bottomInset: geometry.contentInsets.bottom,
+                visibleMinY: geometry.visibleRect.minY,
                 visibleMaxY: geometry.visibleRect.maxY,
+                visibleHeight: geometry.visibleRect.height,
                 containerHeight: geometry.containerSize.height
             )
         } action: { old, new in
+            scrollMetrics = new
             scrollState.updateGeometry(
                 contentHeight: new.contentHeight,
                 topInset: new.topInset,
@@ -888,6 +911,25 @@ private struct AgentChatModernScrollView: View {
                 .padding(.bottom, 6)
             }
         }
+        .agentChatScrollRail(
+            hasRail: !railMessages.isEmpty,
+            projection: staticProjection,
+            viewport: viewport,
+            background: theme.background,
+            topInset: railTopInset,
+            onScroll: handleRailScroll(toRow:)
+        )
+    }
+
+    private func handleRailScroll(toRow row: Int) {
+        let command = AgentChatScrollRail.scrollCommand(forRow: row, metrics: scrollMetrics)
+        scrollState.didRequestRailScroll(distanceFromBottom: command.distanceFromBottom, scrollable: command.scrollable)
+        guard command.scrollable else { return }
+        if command.distanceFromBottom <= 1 {
+            scrollPosition.scrollTo(edge: .bottom)
+        } else {
+            scrollPosition.scrollTo(y: command.targetY)
+        }
     }
 
     private func scrollToBottom(animated: Bool) {
@@ -897,6 +939,92 @@ private struct AgentChatModernScrollView: View {
             }
         } else {
             scrollPosition.scrollTo(edge: .bottom)
+        }
+    }
+}
+
+private struct AgentChatLegacyScrollView: View {
+    private static let scrollCoordinateSpace = "agent.chat.legacy.scroll"
+
+    let snapshot: AgentChatSnapshot
+    let presentation: AgentChatPresentation.Transcript
+    let agentName: String
+    let markdown: AgentChatMarkdown.Cache
+    let explanations: FiveWhysHistory
+    let theme: GhosttyThemeColors
+    let worktreePath: String?
+    let railTopInset: CGFloat
+    let scrollToBottomTrigger: Int
+    let onDismissKeyboard: (() -> Void)?
+    @State private var rowTops: [String: Int] = [:]
+    @State private var contentHeight: CGFloat = 0
+    @State private var containerHeight: CGFloat = 0
+    @State private var scrollOffsetY: CGFloat = 0
+
+    var body: some View {
+        let railMessages = presentation.railMessages
+        let visibleMinY = max(0, min(max(0, contentHeight - containerHeight), scrollOffsetY))
+        let metrics = AgentChatScrollRail.ScrollMetrics(
+            contentHeight: contentHeight,
+            topInset: 0,
+            bottomInset: 0,
+            visibleMinY: visibleMinY,
+            visibleMaxY: visibleMinY + containerHeight,
+            visibleHeight: containerHeight,
+            containerHeight: containerHeight
+        )
+        let projection = AgentChatScrollRail.staticProjection(
+            messages: railMessages,
+            agentName: agentName,
+            rowTops: rowTops,
+            totalHeight: metrics.totalHeight
+        )
+        ScrollViewReader { proxy in
+            ScrollView {
+                AgentChatTranscriptView(
+                    snapshot: snapshot,
+                    presentation: presentation,
+                    markdown: markdown,
+                    explanations: explanations,
+                    theme: theme,
+                    worktreePath: worktreePath,
+                    onDismissKeyboard: onDismissKeyboard
+                )
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                .onGeometryChange(for: CGFloat.self) { -$0.frame(in: .named(Self.scrollCoordinateSpace)).minY } action: {
+                    scrollOffsetY = $0
+                }
+            }
+            .coordinateSpace(name: Self.scrollCoordinateSpace)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { containerHeight = $0 }
+            .onPreferenceChange(AgentChatRailRowTopsKey.self) { tops in
+                if rowTops != tops { rowTops = tops }
+            }
+            .defaultScrollAnchor(.bottom)
+            #if os(iOS)
+            .scrollDismissesKeyboard(.interactively)
+            #endif
+            .clipped()
+            .onChange(of: scrollToBottomTrigger) { _, _ in
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo(AgentChatTranscriptView.bottomAnchorID, anchor: .bottom)
+                }
+            }
+            .agentChatScrollRail(
+                hasRail: !railMessages.isEmpty,
+                projection: projection,
+                viewport: AgentChatScrollRail.viewport(for: metrics),
+                background: theme.background,
+                topInset: railTopInset
+            ) { row in
+                let command = AgentChatScrollRail.scrollCommand(forRow: row, metrics: metrics)
+                guard command.scrollable else { return }
+                if command.distanceFromBottom <= 1 {
+                    proxy.scrollTo(AgentChatTranscriptView.bottomAnchorID, anchor: .bottom)
+                } else if let map = projection?.map, let mark = map.nearestMark(toRow: row) {
+                    proxy.scrollTo(mark.eventID, anchor: .top)
+                }
+            }
         }
     }
 }

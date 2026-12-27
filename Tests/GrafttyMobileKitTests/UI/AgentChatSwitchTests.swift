@@ -23,4 +23,27 @@ struct AgentChatSwitchTests {
         #expect(shows("s1") == false)
         #expect(defaults.object(forKey: MobileChatViewChoice.key(hostID: host, worktreePath: "/repo/wt", sessionName: "s1")) == nil)
     }
+
+    @Test("@spec AGENT-6.373: While GrafttyMobile shows Agent Chat for an agent pane, the application shall hide the underlying terminal scrollback rail and present the chat scroll rail flush with the trailing edge using the terminal theme appearance, preserving normal chat scrolling and follow-latest behavior.")
+    func showingChatHidesTheTerminalScrollbackRailAndComputesTopInset() {
+        #if canImport(UIKit)
+        #expect(SingleSessionView.showsTerminalScrollbackRail(showsChat: false))
+        #expect(!SingleSessionView.showsTerminalScrollbackRail(showsChat: true))
+        #expect(SingleSessionView.chatRailTopInset(
+            isEmbeddedPane: false, hasCompactWorkspace: true, topSafeAreaInset: 59,
+            hasFloatingControls: true, floatingControlsHeight: 44,
+            inputRequestHeight: 0, topOverlayInset: 64
+        ) == 0)
+        #expect(SingleSessionView.chatRailTopInset(
+            isEmbeddedPane: false, hasCompactWorkspace: false, topSafeAreaInset: 24,
+            hasFloatingControls: true, floatingControlsHeight: 44,
+            inputRequestHeight: 0, topOverlayInset: 64
+        ) == 88)
+        #expect(SingleSessionView.chatRailTopInset(
+            isEmbeddedPane: true, hasCompactWorkspace: false, topSafeAreaInset: 24,
+            hasFloatingControls: false, floatingControlsHeight: 44,
+            inputRequestHeight: 52, topOverlayInset: 108
+        ) == 60)
+        #endif
+    }
 }
