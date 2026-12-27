@@ -434,6 +434,37 @@ struct DirectSSHLoopbackTests {
         await client.close(); await server.close()
     }
 
+    /// Every permission edit in the app revokes the live connection, so a link is never stored for a Mac that lost
+    /// permission to list it.
+    @Test(.timeLimit(.minutes(1)))
+    func removingManagementPermissionEndsLinkOpening() async throws {
+        let f = Fixture(); defer { f.cleanup() }
+        let peer = try f.peer(key: f.clientKey)
+        try f.store.add(peer)
+        let ownership = SessionDisplayOwnershipStore(), registry = SSHConnectionRegistry()
+        let server = DirectSSHHostServer(hostKey: f.hostKey, trustedPeerStore: f.store,
+            streamFactory: { _, _ in DirectEchoTerminalStream() }, panesStateSubscribe: { _ in .init {} },
+            paneControlMutator: { _ in .ok }, displayOwnershipStore: ownership, sshConnectionRegistry: registry)
+        let client = try f.client()
+        do {
+            try await client.connect(host: "127.0.0.1", port: await server.start(host: "127.0.0.1", port: 0))
+            let terminal = try await client.openTerminalSession(sessionName: "links", preferPaged: false, initialGrid: nil)
+            await terminal.sendHello(clientID: .init("viewer"), kind: .mac, role: .interactive, visible: true,
+                                     cols: 80, rows: 24, opensLinks: true)
+            func opensLinks() -> Bool { ownership.snapshot(sessionName: "links").ownerOpensLinks }
+            for _ in 0..<400 where !opensLinks() { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(opensLinks())
+            var limited = peer
+            limited.capabilities.worktreeManagement = .disabled
+            try f.store.update(limited)
+            await registry.revoke(deviceID: peer.id)
+            for _ in 0..<400 where opensLinks() { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(!opensLinks())
+            #expect(await client.state != .connected)
+        } catch { await client.close(); await server.close(); throw error }
+        await client.close(); await server.close()
+    }
+
     @Test("@spec REMOTE-31.16: When a peer submits a placement request, the host shall bind the request to the SSH-authenticated device and key fingerprint and recheck current pairing and worktree-management permission before each request.", .timeLimit(.minutes(1)), arguments: [true, false])
     func placementUsesAuthenticatedIdentity(allowed: Bool) async throws {
         let f = Fixture(); defer { f.cleanup() }

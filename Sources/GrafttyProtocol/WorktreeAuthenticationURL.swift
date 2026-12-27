@@ -1,9 +1,4 @@
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#elseif canImport(Glibc)
-import Glibc
-#endif
 
 /// An OAuth authorization page and the local listener waiting for its response.
 /// @spec PORTS-5.15: When a terminal offers an OAuth authorization URL with one HTTP(S) loopback redirect, the application shall preserve the authorization and callback URLs and reject ambiguous or non-loopback redirects.
@@ -24,15 +19,15 @@ public struct WorktreeAuthenticationURL: Sendable, Equatable {
               port > 0 else { return nil }
         authorizationURL = url
         callbackURL = callback
-        callbackHost = Self.normalizedHost(host)
+        callbackHost = Self.canonicalLoopbackHost(host) ?? host
         callbackPort = port
     }
 
     /// Select an actual worktree listener, including a concrete address for
     /// localhost so DNS cannot choose another worktree's listener on that port.
     public func resolveCallbackHost(in listeners: [WorktreePort]) -> String? {
-        listeners.filter { $0.port == callbackPort && Self.isLoopbackHost($0.host) }
-            .map { Self.normalizedHost($0.host) }.sorted().first { host in
+        listeners.filter { $0.port == callbackPort }
+            .compactMap { Self.canonicalLoopbackHost($0.host) }.sorted().first { host in
                 callbackHost == "localhost" || host == callbackHost || host == "localhost"
             }.map { $0 == "localhost" ? callbackHost : $0 }
     }
@@ -41,23 +36,12 @@ public struct WorktreeAuthenticationURL: Sendable, Equatable {
         canonicalLoopbackHost(host) != nil
     }
 
+    /// The one rule for which addresses mean the machine itself: localhost, names below it, ::1 and 127.0.0.0/8.
+    /// Every localhost name becomes "localhost", because they all reach the same server.
     public static func canonicalLoopbackHost(_ host: String) -> String? {
-        let host = normalizedHost(host)
-        if host == "localhost" || host == "::1" { return host }
+        if let destination = BrowserDestination(host: host, port: 1), destination.isLoopback { return destination.canonicalHost }
         let octets = host.split(separator: ".", omittingEmptySubsequences: false)
         guard octets.count == 4, octets.first == "127", octets.allSatisfy({ UInt8($0) != nil }) else { return nil }
-        return host
-    }
-
-    private static func normalizedHost(_ host: String) -> String {
-        let host = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        var address = in6_addr()
-        if inet_pton(AF_INET6, host, &address) == 1 {
-            let loopback = withUnsafeBytes(of: address) { bytes in
-                bytes.dropLast().allSatisfy { $0 == 0 } && bytes.last == 1
-            }
-            if loopback { return "::1" }
-        }
         return host
     }
 

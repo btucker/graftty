@@ -394,6 +394,11 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
             port: Int(destination.port), requiresHostConfirmation: true)
     }
 
+    /// Every localhost name reaches the same server, so they share an approval.
+    private static func shared(_ destination: BrowserDestination) -> BrowserDestination {
+        BrowserDestination(host: destination.canonicalHost, port: Int(destination.port)) ?? destination
+    }
+
     public func revision(for deviceID: RemoteDeviceID) -> UInt64 {
         lock.withLock { revisions[deviceID, default: 0] }
     }
@@ -407,6 +412,7 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
               destination.isLoopback || hostConfirmed else { return false }
         return lock.withLock {
             if let requiredRevision, requiredRevision != revisions[deviceID, default: 0] { return false }
+            let destination = Self.shared(destination)
             var approval = approvals[deviceID]?[destination] ?? Approval()
             approval.expires = max(approval.expires, expiry)
             if hostConfirmed { approval.confirmedUntil = max(approval.confirmedUntil, expiry) }
@@ -421,7 +427,7 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
         return lock.withLock {
             let active = approvals[deviceID]?.filter { $0.value.expires > now } ?? [:]
             approvals[deviceID] = active.isEmpty ? nil : active
-            guard let approval = active[destination] else { return false }
+            guard let approval = active[Self.shared(destination)] else { return false }
             return !requiresHostConfirmation || approval.confirmedUntil > now
         }
     }

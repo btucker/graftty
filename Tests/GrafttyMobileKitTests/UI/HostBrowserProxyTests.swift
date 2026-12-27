@@ -90,7 +90,7 @@ struct HostBrowserProxyTests {
         return port
     }
 
-    @Test("@spec PORTS-5.55: When the mobile application opens a localhost link from an agent reached through another Mac, the application shall serve the original page and relative requests through the exact approved listener with isolated browser storage.", arguments: ["localhost", "[::1]"])
+    @Test("@spec PORTS-5.55: When the mobile application opens a localhost link from an agent reached through another Mac, the application shall serve the original page and relative requests through the exact approved listener with isolated browser storage.", arguments: ["localhost", "[::1]", "app.localhost", "localhost."])
     func agentPageUsesPinnedListener(address: String) async throws {
         let decoyPort = try await unusedLoopbackPort()
         let decoy = try BrowserProxy(forwardingTo: "127.0.0.1", port: decoyPort) { socket, _, _ in
@@ -115,7 +115,7 @@ struct HostBrowserProxyTests {
                 #expect(request.contains("Host: \(address):\(pagePort)"))
                 let body: String
                 if request.hasPrefix("GET /board/open?key=a%2Fb HTTP/") {
-                    body = "<body>origin<script src='http://127.0.0.1:\(decoyPort)/decoy'></script><script src='relative.js'></script></body>"
+                    body = "<body>origin<script src='http://127.0.0.1:\(decoyPort)/decoy'></script><script src='http://other.localhost:\(decoyPort)/decoy'></script><script src='relative.js'></script></body>"
                 } else if request.hasPrefix("GET /board/relative.js HTTP/") {
                     body = "document.body.textContent += location.hash"
                 } else { return Self.pageResponse("unexpected") }
@@ -247,13 +247,14 @@ struct HostBrowserProxyTests {
     }
 
     // Ten minutes leaves room for a WebKit launch stall; see MainThreadStallDeadline.
-    @Test("@spec PORTS-5.13: When the host browser loads a worktree URL, the application shall send WebKit's HTTP request through the paired host's authenticated tunnel and render the host's response.", .timeLimit(.minutes(10)), arguments: ["127.0.0.1", "localhost", "[::1]"])
+    @Test("@spec PORTS-5.13: When the host browser loads a worktree URL, the application shall send WebKit's HTTP request through the paired host's authenticated tunnel and render the host's response.", .timeLimit(.minutes(10)), arguments: ["127.0.0.1", "localhost", "[::1]", "app.localhost"])
     func webKitLoadsLoopbackPageThroughProxy(targetHost: String) async throws {
         let url = URL(string: "http://\(targetHost):32123/")!
         let network = HostBrowserNetwork()
         defer { network.stop() }
         let configuration = try await network.start(url: url, dataStoreIdentifier: Self.loopbackHostID) { socket, host, port, reply in
-            #expect(host == targetHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]")))
+            #expect(host == targetHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                    || (host == "localhost" && targetHost.hasSuffix(".localhost")))
             #expect(port == 32123)
             try await Self.servePage("graftty-tunneled-page", socket: socket, reply: reply)
         }
@@ -421,9 +422,9 @@ struct HostBrowserProxyTests {
         }
         defer { provider.cancel() }
         let providerPort = try #require(provider.port)
-        // This name reaches this machine on any network. The app classifies it as a public
-        // provider, because only a page on localhost itself loads through the host.
-        let providerHost = "provider.localhost"
+        // This machine's own network address stands in for a public provider, because a page
+        // on any localhost name or address loads through the host.
+        let providerHost = try #require(Self.networkAddress())
         try #require(!WorktreeAuthenticationURL.isLoopbackHost(providerHost))
         var authorization = URLComponents(string: "http://\(providerHost):\(providerPort.rawValue)/authorize")!
         authorization.queryItems = [URLQueryItem(name: "redirect_uri", value: "http://localhost:32182/callback")]
@@ -773,7 +774,7 @@ struct HostBrowserProxyTests {
 
     // MARK: Localhost links from the terminal, Chat, questions, reports and previews
 
-    @Test("@spec PORTS-5.66: When a localhost link from an agent opens on the device, the application shall load its original URL in Safari, forward only that page's port to the listener the host checked, treat a sign-in callback in the URL as data, and not start host Chrome.", .timeLimit(.minutes(1)), arguments: ["localhost", "[::1]"])
+    @Test("@spec PORTS-5.66: When a localhost link from an agent opens on the device, the application shall load its original URL in Safari, forward only that page's port to the listener the host checked, treat a sign-in callback in the URL as data, and not start host Chrome.", .timeLimit(.minutes(1)), arguments: ["localhost", "[::1]", "app.localhost"])
     func agentLinkOpensInSafariThroughItsCheckedListener(address: String) async throws {
         let pagePort = Int(try await unusedLoopbackPort()), callbackPort = try await unusedLoopbackPort()
         let url = URL(string: "http://\(address):\(pagePort)/a?b=1&redirect_uri=http%3A%2F%2Flocalhost%3A\(callbackPort)%2Fcb")!
@@ -903,7 +904,7 @@ struct HostBrowserProxyTests {
     private func checkedLink(_ url: URL, pinned: Bool) async throws -> AgentLink {
         let row = WorktreePanes(path: "/fixture", displayName: "fixture", repoDisplayName: "fixture",
             displayBranch: "main", state: .running, isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
-        let listener = url.host == "localhost" ? try #require(URL(string: "http://127.0.0.1:\(url.port ?? 80)/")) : url
+        let listener = WorktreeAuthenticationURL.canonicalLoopbackHost(url.host ?? "") == "localhost" ? try #require(URL(string: "http://127.0.0.1:\(url.port ?? 80)/")) : url
         return try await AgentLink.resolve(url, in: row, deviceID: nil) { _ in
             .openResource(pinned ? .agentPort(listener) : .url(listener))
         }
@@ -1324,6 +1325,23 @@ struct HostBrowserProxyTests {
         try #require(navigation.finished, "WebKit did not finish loading the fixture page within 60 seconds")
         let body = try await view.evaluateJavaScript("document.body.textContent") as? String
         #expect(body == expected)
+    }
+
+    /// An IPv4 address that this machine has besides loopback.
+    private static func networkAddress() -> String? {
+        var first: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&first) == 0 else { return nil }
+        defer { freeifaddrs(first) }
+        var next = first
+        while let interface = next?.pointee {
+            next = interface.ifa_next
+            guard let address = interface.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
+                  interface.ifa_flags & UInt32(IFF_UP | IFF_LOOPBACK | IFF_POINTOPOINT) == UInt32(IFF_UP) else { continue }
+            var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &name, socklen_t(name.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            return name.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+        }
+        return nil
     }
 
     nonisolated private static func servePage(_ body: String, socket: NWConnection, reply: Data) async throws {

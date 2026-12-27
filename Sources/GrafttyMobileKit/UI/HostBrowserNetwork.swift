@@ -28,11 +28,12 @@ final class HostBrowserNetwork {
         // requests. Block other loopback origins before any content is loaded.
         guard let endpoint = BrowserDestination(url: link.url),
               let store = WKContentRuleListStore.default() else { throw AgentLink.Failure.unavailable }
-        let name = endpoint.host == "::1" ? #"\[::1\]"# : endpoint.host.replacingOccurrences(of: ".", with: #"\."#)
+        let name = (endpoint.host == "::1" ? #"\[::1\]"# : endpoint.host.replacingOccurrences(of: ".", with: #"\."#))
+            + (endpoint.usesLocalhostName ? #"\.?"# : "")
         let secure = link.url.scheme?.lowercased() == "https"
         let port = endpoint.port == (secure ? 443 : 80) ? "" : ":\(endpoint.port)"
         // WebKit content filters do not support regex alternation.
-        let blocked = [#"localhost\.?"#, #"127\.[0-9.]+"#, #"\[::1\]"#]
+        let blocked = [#"localhost\.?"#, #"[^/:@]*\.localhost\.?"#, #"127\.[0-9.]+"#, #"\[::1\]"#]
         var rules = blocked.map { host in
             ["trigger": ["url-filter": "^[a-z]+://([^/]*@)?\(host)[:/]"], "action": ["type": "block"]]
         }

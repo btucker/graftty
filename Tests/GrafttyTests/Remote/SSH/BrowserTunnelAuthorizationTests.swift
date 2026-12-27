@@ -101,6 +101,16 @@ struct BrowserTunnelAuthorizationTests {
             ))
         }
     }
+    @Test func namesUnderLocalhostShareOneApproval() {
+        let approvals = BrowserTunnelApprovalStore(), device = RemoteDeviceID(value: "laptop")
+        #expect(approvals.approve(deviceID: device, host: "app.localhost", port: 3000, until: .now.addingTimeInterval(60)))
+        for host in ["localhost", "app.localhost", "other.localhost", "localhost."] {
+            #expect(approvals.isApproved(deviceID: device, host: host, port: 3000), "\(host)")
+            #expect(!approvals.isApproved(deviceID: device, host: host, port: 3001))
+        }
+        #expect(!approvals.isApproved(deviceID: device, host: "127.0.0.1", port: 3000))
+    }
+
     @Test("@spec REMOTE-4.6: When an ask-each-time peer requests a LAN-bound listener, the host shall require an explicit approval for the advertised endpoint, including wildcard listeners advertised on loopback.")
     func lanPortRequiresHostConfirmation() {
         let approvals = BrowserTunnelApprovalStore()

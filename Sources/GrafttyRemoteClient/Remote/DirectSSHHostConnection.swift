@@ -96,7 +96,7 @@ public actor DirectSSHHostConnection {
             guard stillPaired() else { throw AgentLink.Failure.unavailable }
             let response = try await inner.sendWorktreeManagement(.openResource(
                 worktreeID: try AgentLinkRoute.encode(route.target),
-                request: .port(endpoint.port, host: endpoint.host, session: route.target.paneID)))
+                request: .port(endpoint.port, host: endpoint.canonicalHost, session: route.target.paneID)))
             try Task.checkCancellation()
             return (try AgentLink.relayed(url, response: response), inner)
         } catch {

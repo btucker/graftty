@@ -32,7 +32,11 @@ public struct BrowserDestination: Hashable, Sendable {
         self.port = port
     }
 
+    /// localhost and every name below it, which always mean the machine that looks them up.
     public var usesLocalhostName: Bool { host == "localhost" || host.hasSuffix(".localhost") }
+
+    /// The host, with one name for every localhost name. They all reach the same server.
+    public var canonicalHost: String { usesLocalhostName ? "localhost" : host }
 
     public var numericHost: String? {
         if usesLocalhostName { return "127.0.0.1" }

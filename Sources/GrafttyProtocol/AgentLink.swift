@@ -1,7 +1,7 @@
 import Foundation
 
 /// The browser keeps the URL verbatim. Only the transport uses the listener address.
-/// @spec PORTS-5.52: When a user activates a link, the application shall treat HTTP(S) links to localhost, ::1 or any 127.0.0.0/8 address as links to the agent's host, match localhost to that host's loopback listeners and a numeric address only to a listener at that exact address, and preserve the original URL separately from its authorized listener.
+/// @spec PORTS-5.52: When a user activates a link, the application shall treat HTTP(S) links to localhost, a name that ends in .localhost, ::1 or any 127.0.0.0/8 address as links to the agent's host, match localhost and those names to that host's loopback listeners and a numeric address only to a listener at that exact address, and preserve the original URL separately from its authorized listener.
 public struct AgentLink: Sendable {
     public let url: URL
     public let listener: BrowserDestination
@@ -55,7 +55,7 @@ public struct AgentLink: Sendable {
         // A server may have just started. Request live discovery on the owning
         // host instead of relying on a possibly stale sidebar port snapshot.
         let response = try await send(.openResource(worktreeID: row.path,
-            request: .port(destination.port, host: destination.host, session: session)))
+            request: .port(destination.port, host: destination.canonicalHost, session: session)))
         if case .error(_, let message, _, _) = response {
             throw Failure(message + " Check the server and this device’s port permission on the agent’s host.")
         }
