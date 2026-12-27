@@ -8460,6 +8460,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.109** When the user asks for help with graftty open, the CLI shall say which device opens links and files, that localhost means the host, that success means sent rather than opened, and that a file opened on another Mac is a temporary copy.
 
+**PORTS-5.110** If an offer can't open while no window can show why, such as while Graftty is hidden, then this Mac shall ask for the user's attention and show the reason once a window can, and its terminals and connections shall keep working until then.
+
 ## PROJECT — PROJECT
 
 ### PROJECT-1.x

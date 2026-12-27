@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import GrafttyKit
 import GrafttyProtocol
 import GrafttyRemoteClient
@@ -173,6 +173,37 @@ struct RemoteOpenArrivalsTests {
         #expect(waits.total == 2)
         source.controlledPanes = [:]
         arrivals.controlChanged(in: source)
+    }
+
+    @Test("@spec PORTS-5.110: If an offer can't open while no window can show why, such as while Graftty is hidden, then this Mac shall ask for the user's attention and show the reason once a window can, and its terminals and connections shall keep working until then.")
+    func failuresWaitForAWindow() async {
+        let center = NotificationCenter()
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 100, height: 100), styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        // An app-modal alert would hold the main actor for good. End it, so that this test fails instead of hanging.
+        let watchdog = Timer(timeInterval: 1, repeats: false) { _ in MainActor.assumeIsolated { NSApplication.shared.abortModal() } }
+        RunLoop.main.add(watchdog, forMode: .modalPanel)
+        defer { watchdog.invalidate() }
+        var ready: NSWindow?
+        var shown: [SheetAlert.Configuration] = []
+        let answer = Task { @MainActor in
+            await RemoteOpenArrivals.showAlert(title: "Couldn’t open a link from Mini", message: "Broken",
+                                               buttons: ["Try Again", "Open on Mini", "Cancel"], center: center, readyWindow: { ready }) { alert, host in
+                #expect(host === window)
+                shown.append(alert)
+                return .secondary
+            }
+        }
+        // Other main actor work runs while the message waits.
+        for _ in 0..<20 { await Task.yield() }
+        #expect(shown.isEmpty)
+        ready = window
+        // The launch grace check also looks again, so this doesn't depend on when the wait began.
+        center.post(name: NSWindow.didBecomeMainNotification, object: window)
+        #expect(await answer.value == 1)
+        #expect(shown.map(\.messageText) == ["Couldn’t open a link from Mini"])
+        #expect(shown.map(\.informativeText) == ["Broken"])
+        #expect(shown.map(SheetAlert.buttonTitles) == [["Try Again", "Open on Mini", "Cancel"]])
     }
 
     @Test func alertButtonsMatchTheChoices() async throws {

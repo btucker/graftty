@@ -46,7 +46,8 @@ final class RemoteOpenArrivals: OfferArrivalDevice {
 
     init(model: RemoteMacsModel, opener: LocalResourceOpener? = nil,
          showPage: @escaping PageBrowser = { try await DedicatedChromeBackend.showAgentPage($0, tunnel: $1) },
-         present: @escaping Presenter = RemoteOpenArrivals.showAlert, store: HandledOfferStore = .init(),
+         present: @escaping Presenter = { await RemoteOpenArrivals.showAlert(title: $0, message: $1, buttons: $2) },
+         store: HandledOfferStore = .init(),
          loadDeviceID: @escaping @Sendable () throws -> RemoteDeviceID = { try AppServices.localRemoteDeviceID() },
          sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.model = model
@@ -177,16 +178,25 @@ final class RemoteOpenArrivals: OfferArrivalDevice {
         return failure.choices.indices.contains(index) ? failure.choices[index] : .dismiss
     }
 
-    static func showAlert(title: String, message: String, buttons: [String]) async -> Int {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = message
-        buttons.forEach { alert.addButton(withTitle: $0) }
+    /// Waits for a window to show the message in. An app-modal alert would stop every terminal and connection until
+    /// someone answered it, and an offer can fail while the user is away.
+    static func showAlert(title: String, message: String, buttons: [String], center: NotificationCenter = .default,
+                          readyWindow: @escaping @MainActor () -> NSWindow? = SheetAlert.readyHostWindow,
+                          present: @MainActor (SheetAlert.Configuration, NSWindow) async -> SheetAlert.Response = {
+                              await SheetAlert.presentAsync($0, on: $1)
+                          }) async -> Int {
         // The agent's request may arrive while the user works in another app.
-        NSApp.requestUserAttention(.informationalRequest)
-        let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.isVisible && $0.canBecomeMain }
-        let response: NSApplication.ModalResponse
-        if let window { response = await alert.beginSheetModal(for: window) } else { response = alert.runModal() }
-        return response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        NSApplication.shared.requestUserAttention(.informationalRequest)
+        guard let window = await SheetAlert.awaitReadyHostWindow(center: center, readyWindow: readyWindow) else { return -1 }
+        let response = await present(.init(
+            messageText: title, informativeText: message, style: .warning, primaryButton: buttons[0],
+            secondaryButton: buttons.count > 1 ? buttons[1] : nil, tertiaryButton: buttons.count > 2 ? buttons[2] : nil
+        ), window)
+        return switch response {
+        case .primary: 0
+        case .secondary: 1
+        case .tertiary: 2
+        case .cancelled: -1
+        }
     }
 }
