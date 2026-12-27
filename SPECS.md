@@ -8450,11 +8450,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.104** If this Mac's device identity can't be read when it first controls a pane, then the application shall log it and try again every 10 seconds while it controls a pane.
 
-**PORTS-5.105** When a link or endpoint names a numeric host, the application shall read it as browsers do before applying any address rule: an IPv4 address as one to four decimal, octal or hexadecimal parts, and an IPv4-mapped IPv6 address as its IPv4 address; it shall reject a host whose last part is a number if the host isn't a valid IPv4 address, and shall leave every other name unchanged.
+**PORTS-5.105** When a link or endpoint names a numeric host, the application shall read it as browsers do before applying any address rule: an IPv4 address as one to four decimal, octal or hexadecimal parts, and an IPv4-mapped IPv6 address as its IPv4 address; it shall reject a host whose last part is a number if the host isn't a valid IPv4 address, and shall otherwise use the name's ASCII form, however its characters are encoded.
 
 **PORTS-5.106** If a link from an agent on another host names an address that means something else on each machine, such as 0.0.0.0, a link-local address or a cloud metadata address, in any form that browsers read as one, or has no host that can be checked, then the application shall refuse it with an explanation, suggest localhost in place of 0.0.0.0 or [::], and never open it in this device's browser.
 
-**PORTS-5.107** If a host offers more than this device has room to remember, then the application shall say once that nothing new from it opens until about 16 minutes after that stops, shall meanwhile leave its new offers unopened for good without extending that time while there is room for them, and shall then open its offers again.
+**PORTS-5.107** If a host offers more than this device has room to remember, then the application shall say when that begins that nothing new from it opens until about 16 minutes after it stops, shall meanwhile leave its new offers unopened for good, and shall then open its offers again; while there is room to remember a new offer, the application shall not extend that time and shall repeat the message at most once every 5 minutes.
 
 **PORTS-5.108** If a link that opens on the device or through its host names an address that means something else on each machine, then the mobile application shall say that the device can't open it, without connecting to the host.
 

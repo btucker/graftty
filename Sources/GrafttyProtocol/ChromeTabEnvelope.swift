@@ -21,9 +21,9 @@ public struct BrowserDestination: Hashable, Sendable {
     }
 
     public init?(host: String, port: Int) {
-        guard let port = UInt16(exactly: port), port > 0, host.utf8.count <= 253 else { return nil }
+        guard let port = UInt16(exactly: port), port > 0 else { return nil }
         let unbracketed = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
-        let lower = unbracketed.lowercased()
+        guard let lower = Self.asciiHost(unbracketed)?.lowercased() else { return nil }
         let name = lower.hasSuffix(".") ? String(lower.dropLast()) : lower
         if name.contains(":") {
             // An interface name doesn't change what kind of address it is.
@@ -33,9 +33,7 @@ public struct BrowserDestination: Hashable, Sendable {
             guard let bytes = Self.ipv4(name) else { return nil }
             self.host = Self.dotted(bytes)
         } else {
-            guard !name.isEmpty, name.utf8.allSatisfy({
-                (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 46 || $0 == 95
-            }) else { return nil }
+            guard (1...253).contains(name.utf8.count), name.utf8.allSatisfy(Self.isNameByte) else { return nil }
             self.host = name
         }
         self.port = port
@@ -88,6 +86,20 @@ public struct BrowserDestination: Hashable, Sendable {
             && !(a == 172 && (16...31).contains(b))
             && !(a == 192 && (b == 168 || (b == 0 && c == 0)))
             && !(a == 198 && (b == 18 || b == 19))
+    }
+
+    /// The host as browsers look it up. They map full-width digits, for example, to plain ones, even
+    /// when percent-encoded. `URL` maps a host only when it isn't encoded, so give it the decoded one.
+    private static func asciiHost(_ host: String) -> String? {
+        if host.utf8.allSatisfy({ $0 < 0x80 }) { return host }
+        // Anything else could end the host early, such as a slash.
+        guard host.utf8.allSatisfy({ $0 >= 0x80 || (65...90).contains($0) || isNameByte($0) }),
+              let mapped = URL(string: "http://\(host)/")?.host, mapped.utf8.allSatisfy({ $0 < 0x80 }) else { return nil }
+        return mapped
+    }
+
+    private static func isNameByte(_ byte: UInt8) -> Bool {
+        (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || byte == 46 || byte == 95
     }
 
     /// Whether browsers read a name as an IPv4 address, valid or not: its last part is a number.

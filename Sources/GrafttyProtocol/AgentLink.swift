@@ -21,7 +21,9 @@ public struct AgentLink: Sendable {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
         // Browsers find a host in http:127.0.0.1 and http:///127.0.0.1, but Foundation doesn't.
         guard let host = url.host, !host.isEmpty else { return true }
-        return BrowserDestination(host: host, port: 1)?.isMachineLocal ?? false
+        if let destination = BrowserDestination(host: host, port: 1) { return destination.isMachineLocal }
+        // A browser may still find an address in an encoded host that can't be read here.
+        return url.host(percentEncoded: true)?.utf8.contains { $0 == UInt8(ascii: "%") || $0 >= 0x80 } ?? true
     }
 
     /// The localhost server that a link leads to on its host.

@@ -130,7 +130,7 @@ struct OfferArrivalsTests {
         #expect(Self.receive([other], in: &arrivals, from: "studio", after: times.last!) == [other.id])
     }
 
-    @Test("@spec PORTS-5.107: If a host offers more than this device has room to remember, then the application shall say once that nothing new from it opens until about 16 minutes after that stops, shall meanwhile leave its new offers unopened for good without extending that time while there is room for them, and shall then open its offers again.")
+    @Test("@spec PORTS-5.107: If a host offers more than this device has room to remember, then the application shall say when that begins that nothing new from it opens until about 16 minutes after it stops, shall meanwhile leave its new offers unopened for good, and shall then open its offers again; while there is room to remember a new offer, the application shall not extend that time and shall repeat the message at most once every 5 minutes.")
     func aHostRecoversFromOfferingTooMuch() {
         var arrivals = OfferArrivals<String>(now: Self.start)
         let flood = (0...OfferArrivalLimits.remembered).map { _ in Self.offer() }

@@ -60,7 +60,7 @@ struct AgentLinkTests {
         #expect(!AgentLink.accepts(try #require(BrowserDestination(host: "127.0.0.10", port: 3000)), for: "localhost"))
     }
 
-    @Test("@spec PORTS-5.105: When a link or endpoint names a numeric host, the application shall read it as browsers do before applying any address rule: an IPv4 address as one to four decimal, octal or hexadecimal parts, and an IPv4-mapped IPv6 address as its IPv4 address; it shall reject a host whose last part is a number if the host isn't a valid IPv4 address, and shall leave every other name unchanged.")
+    @Test("@spec PORTS-5.105: When a link or endpoint names a numeric host, the application shall read it as browsers do before applying any address rule: an IPv4 address as one to four decimal, octal or hexadecimal parts, and an IPv4-mapped IPv6 address as its IPv4 address; it shall reject a host whose last part is a number if the host isn't a valid IPv4 address, and shall otherwise use the name's ASCII form, however its characters are encoded.")
     func numericHosts() throws {
         func host(_ text: String) -> String? { BrowserDestination(host: text, port: 3000)?.host }
         for loopback in ["127.1", "127.0.1", "2130706433", "0x7f000001", "0X7F.1", "0177.0.0.1", "017700000001", "127.0.0.01", "127.1.",
@@ -82,6 +82,27 @@ struct AgentLinkTests {
                         "99999999999999999999999999", "0x7g.1", "0x100000000"] {
             #expect(host(invalid) == nil, "\(invalid)")
         }
+        // Each spelling is also written raw, as a decoded redirect address can be.
+        for (encoded, plain) in [("%EF%BC%91%EF%BC%92%EF%BC%97.0.0.1", "127.0.0.1"), ("127%E3%80%820%E3%80%820%E3%80%821", "127.0.0.1"),
+                                 ("%E2%91%A0%E2%91%A1%E2%91%A6.1", "127.0.0.1"), ("%EF%BD%8Cocalhost", "localhost"),
+                                 ("local%C2%ADhost", "localhost"), ("local%E2%80%8Bhost", "localhost"), ("%EF%BC%90", "0.0.0.0"),
+                                 (String(repeating: "0", count: 300) + "177.0.0.1", "127.0.0.1"),
+                                 ("0x" + String(repeating: "0", count: 300) + "7f.1", "127.0.0.1")] {
+            #expect(host(try #require(encoded.removingPercentEncoding)) == plain, "\(encoded)")
+            let url = try #require(URL(string: "http://\(encoded):3000/a"))
+            #expect(BrowserDestination(url: url)?.host == plain, "\(encoded)")
+            #expect(AgentLink.handles(url), "\(encoded)")
+            #expect(DeviceBrowserLink(url: url) == (plain == "0.0.0.0" ? .unopenable : .hostPage), "\(encoded)")
+        }
+        for (name, ascii) in [("münchen.de", "xn--mnchen-3ya.de"), ("m%C3%BCnchen.de", "xn--mnchen-3ya.de"),
+                              ("例え.jp", "xn--r8jz45g.jp"), ("%E4%BE%8B%E3%81%88.jp", "xn--r8jz45g.jp")] {
+            let url = try #require(URL(string: "https://\(name)/a"))
+            #expect(BrowserDestination(url: url)?.host == ascii, "\(name)")
+            #expect(!AgentLink.handles(url) && DeviceBrowserLink(url: url) == .publicPage, "\(name)")
+        }
+        for unreadable in ["127.0.0.1/", "example.com/@127.0.0.1", "a b.com", "１２７.0.0.1#", "::1／"] {
+            #expect(host(unreadable) == nil, "\(unreadable)")
+        }
         for name in ["1password.com", "0x7f000001.example.com", "127.0.0.1.example.com", "3com", "0xyz", "1.2.3.4a", "xn--e1afmkfd.com", "mini-1", "127.0.0.1a"] {
             #expect(host(name) == name, "\(name)")
             #expect(!AgentLink.handles(URL(string: "http://\(name):3000/")!), "\(name)")
@@ -93,6 +114,7 @@ struct AgentLinkTests {
         ("http://[::]:3000/", "http://localhost:3000/"), ("http://[::ffff:0:0]:3000/", "http://localhost:3000/"),
         ("http://169.254.169.254/", nil), ("http://2852039166/", nil), ("http://[fe80::1]/", nil),
         ("http:127.0.0.1:3000/", nil), ("http:///127.0.0.1:3000/", nil), ("http:/127.0.0.1:3000/", nil),
+        ("http://%EF%BC%90:3000/", "http://localhost:3000/"), ("http://127.0.0.1%2F:3000/", nil), ("http://a%20b.com/", nil), ("http://%FF.com/", nil),
     ] as [(String, String?)])
     func unopenableLinks(text: String, replacement: String?) async throws {
         let url = try #require(URL(string: text))
