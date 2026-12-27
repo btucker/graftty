@@ -44,8 +44,11 @@ names.
   tapping a terminal link, and tapping a `localhost` link in Chat, a question,
   a report or a preview. Chat needs no menu, just a tap.
 - Public links in Chat and Open Link keep opening in the phone's browser app.
-- The host still checks that the server belongs to the agent's worktree before
-  any `localhost` page opens.
+- For a link found in a terminal or Chat, the host still checks that the server
+  belongs to the agent's worktree. `graftty open` needs no such check, as today:
+  the request itself approves that one address for the device controlling the
+  pane for 15 minutes. This keeps servers outside the worktree's panes, such as
+  Docker containers, working.
 - **Open on mini** always opens Chrome on the host.
 - **Agents reached through another Mac** keep today's isolated in-app page. It
   already runs on the phone, and its isolation is deliberate.
