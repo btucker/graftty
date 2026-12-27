@@ -5,12 +5,20 @@ import GrafttyRemoteClient
 import SwiftUI
 
 /// Capture the tapped row, including its delivering host, before presenting a sheet.
-struct MobileAgentLink: Identifiable {
+/// Keep the large worktree snapshot out of inline SwiftUI state and bindings (IOS-4.80).
+final class MobileAgentLink: Identifiable {
     let id = UUID()
     let url: URL
     let host: Host?
     let worktree: WorktreePanes?
-    var session: String?
+    let session: String?
+
+    init(url: URL, host: Host?, worktree: WorktreePanes?, session: String? = nil) {
+        self.url = url
+        self.host = host
+        self.worktree = worktree
+        self.session = session
+    }
 
     @MainActor
     func route(feed: MultiHostFeed?) throws -> (Host, WorktreePanes, String?) {
@@ -45,18 +53,18 @@ extension EnvironmentValues {
 
 extension View {
     func mobileAgentLinks(host: Host?, worktree: WorktreePanes?, session: String? = nil) -> some View {
-        modifier(MobileAgentLinkPresenter(host: host, worktree: worktree, session: session))
+        modifier(MobileAgentLinkPresenter { url in
+            MobileAgentLink(url: url, host: host, worktree: worktree, session: session)
+        })
     }
 }
 
 private struct MobileAgentLinkPresenter: ViewModifier {
-    let host: Host?
-    let worktree: WorktreePanes?
-    let session: String?
+    let makeRequest: (URL) -> MobileAgentLink
     @State private var request: MobileAgentLink?
 
     private func open(_ url: URL) {
-        request = MobileAgentLink(url: url, host: host, worktree: worktree, session: session)
+        request = makeRequest(url)
     }
 
     func body(content: Content) -> some View {
