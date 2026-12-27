@@ -7,15 +7,12 @@ public struct HandledOfferStore {
 
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
-    public func load() -> [UUID: Date] {
-        let saved = defaults.dictionary(forKey: Self.key) as? [String: Double] ?? [:]
-        return Dictionary(uniqueKeysWithValues: saved.compactMap { id, seen in
-            UUID(uuidString: id).map { ($0, Date(timeIntervalSince1970: seen)) }
-        })
+    public func load() -> Set<UUID> {
+        Set((defaults.stringArray(forKey: Self.key) ?? []).compactMap(UUID.init(uuidString:)))
     }
 
-    public func save(_ handled: [UUID: Date]) {
+    public func save(_ handled: Set<UUID>) {
         guard handled != load() else { return }
-        defaults.set(Dictionary(uniqueKeysWithValues: handled.map { ($0.key.uuidString, $0.value.timeIntervalSince1970) }), forKey: Self.key)
+        defaults.set(handled.map(\.uuidString), forKey: Self.key)
     }
 }

@@ -23,29 +23,45 @@ struct SignInForwardsTests {
         func wakeAll() { durations.forEach(wake) }
     }
 
-    /// Holds a loopback port the way another program would.
+    /// Holds a port the way another program would.
     private final class Holder {
         private let descriptor: Int32
         let port: UInt16
-        init(_ port: UInt16 = 0) throws {
-            descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        init(_ port: UInt16 = 0, at address: String = "127.0.0.1") throws {
+            let isIPv6 = address.contains(":")
+            descriptor = socket(isIPv6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0)
             // Ignore closed connections that the system still remembers, but not a listener.
-            var reuse: Int32 = 1
-            setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
-            var address = sockaddr_in()
-            address.sin_family = sa_family_t(AF_INET)
-            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            address.sin_port = port.bigEndian
-            address.sin_addr.s_addr = UInt32(0x7F00_0001).bigEndian
-            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+            var yes: Int32 = 1
+            setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+            if isIPv6 { setsockopt(descriptor, IPPROTO_IPV6, IPV6_V6ONLY, &yes, socklen_t(MemoryLayout<Int32>.size)) }
+            var storage = sockaddr_storage()
+            var length = socklen_t(isIPv6 ? MemoryLayout<sockaddr_in6>.size : MemoryLayout<sockaddr_in>.size)
+            withUnsafeMutablePointer(to: &storage) { pointer in
+                if isIPv6 {
+                    pointer.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) {
+                        $0.pointee.sin6_family = sa_family_t(AF_INET6)
+                        $0.pointee.sin6_port = port.bigEndian
+                        inet_pton(AF_INET6, address, &$0.pointee.sin6_addr)
+                    }
+                } else {
+                    pointer.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                        $0.pointee.sin_family = sa_family_t(AF_INET)
+                        $0.pointee.sin_port = port.bigEndian
+                        inet_pton(AF_INET, address, &$0.pointee.sin_addr)
+                    }
+                }
+            }
             let descriptor = descriptor
-            let bound = withUnsafeMutablePointer(to: &address) { pointer in
+            let bound = withUnsafeMutablePointer(to: &storage) { pointer in
                 pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                     bind(descriptor, $0, length) == 0 && listen(descriptor, 1) == 0 && getsockname(descriptor, $0, &length) == 0
                 }
             }
             guard bound else { close(descriptor); throw POSIXError(.EADDRINUSE) }
-            self.port = UInt16(bigEndian: address.sin_port)
+            self.port = withUnsafePointer(to: &storage) { pointer in
+                isIPv6 ? pointer.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { UInt16(bigEndian: $0.pointee.sin6_port) }
+                    : pointer.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt16(bigEndian: $0.pointee.sin_port) }
+            }
         }
         func release() { close(descriptor) }
     }
@@ -100,14 +116,24 @@ struct SignInForwardsTests {
         sleeper.wakeAll()
     }
 
-    @Test("@spec PORTS-5.92: If something on this device already uses a sign-in page's return port, then the application shall report it without forwarding another port.")
-    func busyPortIsReported() async throws {
+    private static let place = BrowserPlace(device: "This Mac", host: "mini")
+
+    /// The message for a sign-in whose return port can't be forwarded, or `nil` if it can.
+    private func failure(_ forwards: SignInForwards, _ link: URL, callbackHost: String = "127.0.0.1", hostID: UUID = UUID()) async -> String? {
+        do {
+            _ = try await forwards.open(link, callbackHost: callbackHost, hostID: hostID, connect: Self.answer)
+            return nil
+        } catch { return Self.place.signInPortFailure(error, for: link) }
+    }
+
+    @Test("@spec PORTS-5.92: If this device can't use a sign-in page's return port, then the application shall say whether something on this device is using it, another sign-in or page is using it for a different address, the system reserves it, or the sign-in was cancelled, and shall not forward another port.",
+          arguments: ["127.0.0.1", "0.0.0.0", "::"])
+    func busyPortIsReported(address: String) async throws {
         let sleeper = Sleeper(), forwards = SignInForwards(sleep: sleeper.sleep)
-        let holder = try Holder()
-        for name in ["localhost", "127.0.0.1"] {
-            await #expect(throws: (any Error).self) {
-                _ = try await forwards.open(Self.link(name, holder.port), callbackHost: "127.0.0.1", hostID: UUID(), connect: Self.answer)
-            }
+        let holder = try Holder(at: address)
+        for name in address == "::" ? ["localhost"] : ["localhost", "127.0.0.1"] {
+            let message = await failure(forwards, try Self.link(name, holder.port))
+            #expect(message == "This Mac couldn’t use port \(holder.port). Close anything using that port and try again.", "\(name)")
         }
         #expect(forwards.isEmpty)
         #expect(sleeper.durations.isEmpty)
@@ -115,6 +141,32 @@ struct SignInForwardsTests {
         let id = try await forwards.open(Self.link("localhost", holder.port), callbackHost: "::1", hostID: UUID(), connect: Self.answer)
         #expect(await Self.get("127.0.0.1", holder.port) == "::1:\(holder.port)")
         forwards.close(id)
+        sleeper.wakeAll()
+    }
+
+    @Test func otherPortFailuresKeepTheirCause() async throws {
+        let sleeper = Sleeper(), forwards = SignInForwards(sleep: sleeper.sleep)
+        let link = try Self.link("localhost", Self.freePort()), port = try #require(WorktreeAuthenticationURL(url: link)).callbackPort
+        let id = try await forwards.open(link, callbackHost: "127.0.0.1", hostID: UUID(), connect: Self.answer)
+        #expect(await failure(forwards, link) == Self.place.portHeld(Int(port)))
+        forwards.close(id)
+
+        #expect(Self.place.signInPortFailure(NWError.posix(.EACCES), for: link) == Self.place.portReserved(Int(port)))
+        #expect(Self.place.signInPortFailure(CancellationError(), for: link) == Self.place.signInCancelled)
+        #expect(Self.place.signInPortFailure(URLError(.unknown), for: link)
+                == Self.place.portFailed(Int(port), reason: URLError(.unknown).localizedDescription))
+        sleeper.wakeAll()
+    }
+
+    @Test func namesUnderLocalhostForwardLikeLocalhost() async throws {
+        let sleeper = Sleeper(), forwards = SignInForwards(sleep: sleeper.sleep)
+        for name in ["app.localhost", "localhost."] {
+            let port = try Self.freePort()
+            let id = try await forwards.open(Self.link(name, port), callbackHost: "127.0.0.1", hostID: UUID(), connect: Self.answer)
+            #expect(await Self.get("127.0.0.1", port) == "127.0.0.1:\(port)")
+            #expect(await Self.get("::1", port) == "127.0.0.1:\(port)")
+            forwards.close(id)
+        }
         sleeper.wakeAll()
     }
 

@@ -32,6 +32,10 @@ struct OfferArrivalWatcherTests {
         var onRead: () -> Void = {}
         var onShow: () -> Void = {}
         var hostReply = WorktreeManagementResponse.ok
+        var listReply: WorktreeManagementResponse?
+        var titles: [String] = []
+        var holdOpens = false
+        var openHolds: [CheckedContinuation<Void, Never>] = []
         var alertsShown = 0, mostAlertsShown = 0
 
         func lists(_ host: String = "mini") -> Int {
@@ -46,7 +50,7 @@ struct OfferArrivalWatcherTests {
             if broken.contains(host) { throw URLError(.networkConnectionLost) }
             guard case .openResource(_, let resource) = request else { return .ok }
             switch resource {
-            case .list: return .openResource(.offers(offers))
+            case .list: return listReply ?? .openResource(.offers(offers))
             case .read(_, let offset): onRead(); return .openResource(.chunk(Data([UInt8(offset)])))
             case .authenticate(let url): return .openResource(.authentication(url: url, callbackHost: "127.0.0.1"))
             case .openOnHost: events.append("host"); return hostReply
@@ -57,7 +61,10 @@ struct OfferArrivalWatcherTests {
             events.append(event)
             if let openError { throw openError }
         }
-        func openInBrowser(_ url: URL) async throws { try effect("browser \(url.absoluteString)") }
+        func openInBrowser(_ url: URL) async throws {
+            try effect("browser \(url.absoluteString)")
+            if holdOpens { await withCheckedContinuation { openHolds.append($0) } }
+        }
         func openHostPage(_ url: URL, at destination: BrowserDestination, on host: String) async throws {
             try effect("page \(url.absoluteString) \(destination.host):\(destination.port) \(host)")
         }
@@ -72,8 +79,9 @@ struct OfferArrivalWatcherTests {
             return bytes
         }
         func open(_ file: Data) async throws { try effect("file \(file.count)") }
-        func show(_ failure: OfferFailure, for offer: RemoteOpenOffer, place: BrowserPlace) async -> OfferFailure.Choice {
+        func show(_ failure: OfferFailure, title: String, place: BrowserPlace) async -> OfferFailure.Choice {
             failures.append(failure)
+            titles.append(title)
             onShow()
             alertsShown += 1
             mostAlertsShown = max(mostAlertsShown, alertsShown)
@@ -88,8 +96,12 @@ struct OfferArrivalWatcherTests {
         var now = ContinuousClock.now
         private var sleepers: [CheckedContinuation<Void, Never>] = []
         var sleeping: Int { sleepers.count }
-        nonisolated var sleep: @Sendable (TimeInterval) async throws -> Void { { _ in await self.wait() } }
-        private func wait() async { await withCheckedContinuation { sleepers.append($0) } }
+        private(set) var intervals: [TimeInterval] = []
+        nonisolated var sleep: @Sendable (TimeInterval) async throws -> Void { { await self.wait($0) } }
+        private func wait(_ interval: TimeInterval) async {
+            intervals.append(interval)
+            await withCheckedContinuation { sleepers.append($0) }
+        }
         func advance(_ seconds: Int = 3) {
             now += .seconds(seconds)
             let waiting = sleepers
@@ -101,7 +113,7 @@ struct OfferArrivalWatcherTests {
     private let device = Device()
     private let clock = Clock()
 
-    private func watcher(handled: [UUID: Date] = [:], save: @escaping ([UUID: Date]) -> Void = { _ in }) -> OfferArrivalWatcher<Device> {
+    private func watcher(handled: Set<UUID> = [], save: @escaping (Set<UUID>) -> Void = { _ in }) -> OfferArrivalWatcher<Device> {
         let clock = clock
         return OfferArrivalWatcher(device: device, deviceID: Self.laptop, handled: handled, save: save, sleep: clock.sleep, clock: { clock.now })
     }
@@ -129,7 +141,6 @@ struct OfferArrivalWatcherTests {
         watcher.controlChanged()
         try await Task.sleep(for: .milliseconds(20))
         #expect(device.requests.isEmpty)
-        #expect(ResourceOfferPolls.interval == 3)
 
         device.panes = ["mini": [Self.pane, .init(worktree: "/repo", session: "second", epoch: 1)]]
         for _ in 0..<5 { watcher.controlChanged() }
@@ -137,6 +148,7 @@ struct OfferArrivalWatcherTests {
         #expect(device.lists() == 1)
         try await poll()
         #expect(device.lists() == 2)
+        #expect(clock.intervals == [3, 3])
 
         // A listing that never returns doesn't start another.
         device.held = ["mini"]
@@ -180,7 +192,7 @@ struct OfferArrivalWatcherTests {
 
     @Test("@spec PORTS-5.86: When an offer opens, the application shall save that it was dealt with before opening it, so that neither a later listing nor a relaunch opens it again.")
     func opensOnceAcrossRelaunch() async throws {
-        var saved: [UUID: Date] = [:]
+        var saved: Set<UUID> = []
         let device = device
         let first = watcher(save: { saved = $0; device.events.append("saved") })
         let offer = Self.offer("http://localhost:3000/docs?x=1#top")
@@ -190,7 +202,7 @@ struct OfferArrivalWatcherTests {
         try await waitUntil { first.state(of: offer.id) == .opened }
         #expect(device.events == ["saved", "page http://localhost:3000/docs?x=1#top localhost:3000 mini"])
         try await poll()
-        #expect(saved.keys.contains(offer.id))
+        #expect(saved.contains(offer.id))
 
         device.events = []
         let second = watcher(handled: saved)
@@ -202,7 +214,7 @@ struct OfferArrivalWatcherTests {
         #expect(!device.events.contains { $0.hasPrefix("page") })
     }
 
-    @Test func offersMissedDuringALongGapStayUnopened() async throws {
+    @Test func offersThatWaitedTooLongAskFirst() async throws {
         let watcher = watcher()
         device.panes = ["mini": [Self.pane]]
         watcher.controlChanged()
@@ -210,13 +222,96 @@ struct OfferArrivalWatcherTests {
         let late = Self.offer("https://example.com/late")
         device.offers = [late]
         clock.advance(120)
-        try await waitUntil { watcher.state(of: late.id) == .missed }
+        try await waitUntil { device.failures.count == 1 }
         #expect(device.events.isEmpty)
+        #expect(device.failures.first?.message == device.place(for: "mini").arrivedLate)
+        #expect(device.failures.first?.choices == [.tryAgain, .openOnHost, .dismiss])
         try await waitUntil { clock.sleeping == 1 }
         let next = Self.offer("https://example.com/next")
         device.offers = [late, next]
         try await poll()
         #expect(device.events == ["browser https://example.com/next"])
+    }
+
+    @Test("@spec PORTS-5.101: If a host answers a listing with an error, then the application shall ask again after 30 seconds, except that it shall not ask a host that doesn't support listing again until its control there changes.")
+    func listingErrorsAreRetried() async throws {
+        let watcher = watcher()
+        device.panes = ["mini": [Self.pane]]
+        device.listReply = .error(code: "busy", message: "Busy", forceAllowed: false, shortStatus: nil)
+        watcher.controlChanged()
+        func advance(_ seconds: Int) async throws {
+            for _ in 0..<(seconds / 3) {
+                try await waitUntil { clock.sleeping == 1 }
+                clock.advance()
+            }
+            try await waitUntil { clock.sleeping == 1 }
+        }
+        try await advance(27)
+        #expect(device.lists() == 1)
+        let offer = Self.offer("https://example.com/")
+        device.listReply = nil
+        device.offers = [offer]
+        try await advance(6)
+        #expect(device.lists() >= 2)
+        try await waitUntil { watcher.state(of: offer.id) == .opened }
+
+        device.listReply = .error(code: "unsupported", message: "Unsupported", forceAllowed: false, shortStatus: nil)
+        try await advance(3)
+        let count = device.lists()
+        try await advance(120)
+        #expect(device.lists() == count)
+        device.panes = ["mini": [ControlledPane(worktree: "/repo", session: "pane", epoch: 2)]]
+        try await advance(3)
+        #expect(device.lists() == count + 1)
+    }
+
+    @Test("@spec PORTS-5.102: The application shall open at most 4 offers from one host at the same time, and shall ask first about an offer that waited longer than a minute for its turn.")
+    func opensAFewAtATime() async throws {
+        let watcher = watcher()
+        let device = device
+        device.holdOpens = true
+        let offers = (0..<7).map { Self.offer("https://example.com/\($0)") }
+        device.offers = offers
+        device.panes = ["mini": [Self.pane]]
+        watcher.controlChanged()
+        try await poll()
+        #expect(device.events.count == 4)
+        device.openHolds.removeFirst().resume()
+        try await waitUntil { device.events.count == 5 }
+        #expect(device.failures.isEmpty)
+        try await waitUntil { clock.sleeping == 1 }
+        clock.advance(90)
+        try await waitUntil { device.failures.count == 2 }
+        #expect(device.failures.allSatisfy { $0.message == device.place(for: "mini").arrivedLate })
+        #expect(device.events.count == 5)
+        device.holdOpens = false
+        device.openHolds.forEach { $0.resume() }
+    }
+
+    @Test func refusedOffersShareOneMessage() async throws {
+        let watcher = watcher()
+        device.offers = (0..<30).map { Self.offer("https://example.com/\($0)") }
+        device.panes = ["mini": [Self.pane]]
+        watcher.controlChanged()
+        try await waitUntil { device.events.count == 10 }
+        for _ in 0..<3 { try await poll() }
+        #expect(device.events.count == 10)
+        #expect(device.titles == [device.place(for: "mini").tooManyTitle])
+        #expect(device.failures.first?.message == device.place(for: "mini").tooMany(20))
+        #expect(device.failures.first?.choices == [.dismiss])
+    }
+
+    @Test func hostErrorsAreShortened() async throws {
+        let watcher = watcher()
+        let offer = Self.offer("https://example.com/")
+        device.openError = OfferFailure("Broken", isLink: true)
+        device.choices = [.openOnHost]
+        device.hostReply = .error(code: "x", message: String(repeating: "x", count: 9000), forceAllowed: false, shortStatus: nil)
+        device.offers = [offer]
+        device.panes = ["mini": [Self.pane]]
+        watcher.controlChanged()
+        try await waitUntil { device.failures.count == 2 }
+        #expect(device.failures.last?.message.count == 200)
     }
 
     @Test("@spec PORTS-5.87: When a sign-in link arrives, the application shall have the host approve its return address, forward that address, and only then open the link in the default browser.")
@@ -268,7 +363,7 @@ struct OfferArrivalWatcherTests {
         #expect(device.events.count == 2)
         #expect(device.mostAlertsShown == 1)
         #expect(device.failures[0].choices == [.tryAgain, .openOnHost, .dismiss])
-        #expect(offers.allSatisfy { watcher.state(of: $0.id) == .failed })
+        #expect(offers.allSatisfy { watcher.state(of: $0.id) == .missed })
 
         device.events = []
         device.choices = [.tryAgain, .openOnHost]

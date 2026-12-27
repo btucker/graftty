@@ -4,6 +4,7 @@ import GrafttyKit
 import GrafttyProtocol
 import GrafttyRemoteClient
 import Network
+import os
 
 /// A window that attaches panes from other Macs.
 @MainActor
@@ -19,6 +20,8 @@ final class RemoteOpenArrivals: OfferArrivalDevice {
     typealias PageBrowser = @Sendable (URL, @escaping DedicatedChromeBackend.AgentTunnel) async throws -> Void
     typealias Presenter = @MainActor (_ title: String, _ message: String, _ buttons: [String]) async -> Int
 
+    private static let log = Logger(subsystem: "com.quotably.graftty", category: "open-arrivals")
+
     private final class WeakSource {
         weak var source: (any ControlledPaneSource)?
         init(_ source: any ControlledPaneSource) { self.source = source }
@@ -28,6 +31,9 @@ final class RemoteOpenArrivals: OfferArrivalDevice {
     private let opener: LocalResourceOpener
     private let showPage: PageBrowser
     private let present: Presenter
+    private let store: HandledOfferStore
+    private let loadDeviceID: @Sendable () throws -> RemoteDeviceID
+    private let sleep: @Sendable (Duration) async throws -> Void
     private let signIns = SignInForwards()
     private var sources: [WeakSource] = []
     /// Set once this Mac's device ID has loaded.
@@ -36,16 +42,23 @@ final class RemoteOpenArrivals: OfferArrivalDevice {
     /// Sign-in ports are shared only between pages from one host.
     private var forwardIDs: [RemoteMacIdentity: UUID] = [:]
     /// Each copy is deleted with its last reference, and the app that opened it may still need it.
-    private var openedFiles: [FilePreviewFile] = []
+    private var openedFiles = OpenedOfferFiles()
 
     init(model: RemoteMacsModel, opener: LocalResourceOpener? = nil,
          showPage: @escaping PageBrowser = { try await DedicatedChromeBackend.showAgentPage($0, tunnel: $1) },
-         present: @escaping Presenter = RemoteOpenArrivals.showAlert) {
+         present: @escaping Presenter = RemoteOpenArrivals.showAlert, store: HandledOfferStore = .init(),
+         loadDeviceID: @escaping @Sendable () throws -> RemoteDeviceID = { try AppServices.localRemoteDeviceID() },
+         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.model = model
         self.opener = opener ?? .live
         self.showPage = showPage
         self.present = present
+        self.store = store
+        self.loadDeviceID = loadDeviceID
+        self.sleep = sleep
     }
+
+    var isWatching: Bool { watcher != nil }
 
     /// Call when a window's controlled panes change.
     func controlChanged(in source: any ControlledPaneSource) {
@@ -53,16 +66,24 @@ final class RemoteOpenArrivals: OfferArrivalDevice {
         if !sources.contains(where: { $0.source === source }) { sources.append(WeakSource(source)) }
         if let watcher { watcher.controlChanged(); return }
         guard starting == nil, !source.controlledPanes.isEmpty else { return }
-        starting = Task { [weak self] in
-            let deviceID = try? await OffMainIO.run { try AppServices.localRemoteDeviceID() }
-            guard let self else { return }
-            starting = nil
-            guard let deviceID else { return }
-            let store = HandledOfferStore()
-            let watcher = OfferArrivalWatcher(device: self, deviceID: deviceID, handled: store.load(), save: store.save)
-            self.watcher = watcher
-            watcher.controlChanged()
+        starting = Task { [weak self, loadDeviceID, sleep] in
+            while !Task.isCancelled {
+                do {
+                    let deviceID = try await OffMainIO.run { try loadDeviceID() }
+                    self?.startWatching(as: deviceID)
+                    return
+                } catch { Self.log.error("Can't open links from other Macs without this Mac's device ID: \(error, privacy: .public)") }
+                do { try await sleep(.seconds(10)) } catch { return }
+                guard let self, !controlledPanes().isEmpty else { self?.starting = nil; return }
+            }
         }
+    }
+
+    private func startWatching(as deviceID: RemoteDeviceID) {
+        starting = nil
+        let watcher = OfferArrivalWatcher(device: self, deviceID: deviceID, handled: store.load(), save: store.save)
+        self.watcher = watcher
+        watcher.controlChanged()
     }
 
     // MARK: - OfferArrivalDevice
@@ -127,7 +148,7 @@ final class RemoteOpenArrivals: OfferArrivalDevice {
             id = try await signIns.open(url, callbackHost: callbackHost, hostID: hostID) { socket, host, port, reply in
                 try await connection.openBrowserTunnel(socket, host: host, port: port, handshakeReply: reply)
             }
-        } catch { throw OfferFailure(place.portsInUse(for: url, forwardsCallback: true), isLink: true) }
+        } catch { throw OfferFailure(place.signInPortFailure(error, for: url), isLink: true) }
         await connection.onClose { [weak self] in await self?.signIns.close(id) }
         // It may have closed before it could report that.
         guard await connection.state == .connected else {
@@ -138,7 +159,7 @@ final class RemoteOpenArrivals: OfferArrivalDevice {
     }
 
     func download(_ offer: RemoteOpenOffer, read: @MainActor (Int) async throws -> Data) async throws -> FilePreviewFile {
-        try await FilePreviewCollectionLoader.load(offer, named: offer.downloadName, read: read)
+        try await FilePreviewCollectionLoader.load(offer, named: offer.downloadName, folderPrefix: OpenedOfferFiles.folderPrefix, read: read)
     }
 
     func open(_ file: FilePreviewFile) async throws {
@@ -146,13 +167,13 @@ final class RemoteOpenArrivals: OfferArrivalDevice {
         let target: OpenResourceTarget
         do { target = try await OffMainIO.run { try OpenResourceTarget.prepare(path) } }
         catch { throw OfferFailure(BrowserPlace.refusedType(file.url.lastPathComponent), canRetry: false, isLink: false) }
-        openedFiles.append(file)
+        openedFiles.add(file)
         do { try await opener.open(target) }
         catch { throw OfferFailure(error.localizedDescription, isLink: false) }
     }
 
-    func show(_ failure: OfferFailure, for offer: RemoteOpenOffer, place: BrowserPlace) async -> OfferFailure.Choice {
-        let index = await present(place.couldNotOpen(offer), failure.message, failure.choices.map { place.title(for: $0, in: failure) })
+    func show(_ failure: OfferFailure, title: String, place: BrowserPlace) async -> OfferFailure.Choice {
+        let index = await present(title, failure.message, failure.choices.map { place.title(for: $0, in: failure) })
         return failure.choices.indices.contains(index) ? failure.choices[index] : .dismiss
     }
 

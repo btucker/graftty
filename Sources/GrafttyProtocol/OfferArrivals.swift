@@ -70,10 +70,13 @@ public enum OfferOpening: Equatable, Sendable {
     }
 }
 
-/// @spec PORTS-5.77: The application shall track each offer addressed to this device in exactly one state: missed, opening, opened, failed or handled earlier.
+/// @spec PORTS-5.77: The application shall track each offer addressed to this device in exactly one state: missed, refused, opening, opened, failed or handled earlier.
 public enum OfferArrivalState: Equatable, Sendable {
-    /// It arrived outside this device's current turn at the pane, or the turn ended before it opened. It stays unopened.
+    /// It arrived outside this device's current turn at the pane, the turn ended before it opened, or the user
+    /// dismissed its failure. It stays unopened.
     case missed
+    /// Its host offered more than this device accepts. It stays unopened.
+    case refused
     case opening
     case opened
     /// Shown to the user, whose choice is the only way back to `opening`.
@@ -82,50 +85,117 @@ public enum OfferArrivalState: Equatable, Sendable {
     case handledEarlier
 }
 
-/// Decides which offers a device opens as they arrive, so each opens at most once.
-public struct OfferArrivals: Sendable {
+/// How much one host can make this device open. An honest host stores at most 20 links or files at a time.
+public enum OfferArrivalLimits {
+    public static let perListing = 10
+    public static let perHost = 20
+    /// The time in which a host can have `perHost` offers accepted, and in which one message covers all it had refused.
+    public static let window: Duration = .seconds(300)
+    /// Offers from one host that open at the same time. Others wait their turn.
+    public static let opening = 4
+    /// Offers remembered for each host.
+    public static let remembered = 512
     /// Hosts forget an offer after 15 minutes. The extra minute covers a list already on its way.
-    public static let lifetime: TimeInterval = 960
-    public static let limit = 512
+    public static let lifetime: Duration = .seconds(960)
     /// An offer that may have waited longer than this would open as a surprise.
     public static let maximumWait: Duration = .seconds(60)
+}
+
+/// Decides which offers a device opens as they arrive, so each opens at most once.
+public struct OfferArrivals<Host: Hashable & Sendable>: Sendable {
+    public typealias Arrival = (offer: RemoteOpenOffer, pane: ControlledPane)
+
+    /// What to do about the new offers in a listing.
+    public struct Receipt {
+        public var opening: [Arrival] = []
+        /// They may have waited too long to open without asking.
+        public var late: [Arrival] = []
+        /// How many offers to say were refused. Zero if a recent message already covers them.
+        public var refused = 0
+    }
 
     private struct Entry: Sendable {
         var state: OfferArrivalState
-        let seen: Date
+        /// `nil` for an offer handled in an earlier launch.
+        let host: Host?
+        var listed: ContinuousClock.Instant
+    }
+    /// What one host has been allowed lately.
+    private struct Allowance: Sendable {
+        var accepted: [ContinuousClock.Instant] = []
+        var announced: ContinuousClock.Instant?
+        /// When the host last listed an offer that there was no room to remember. It could look new later, so
+        /// nothing new from the host opens until it has stopped listing such offers.
+        var overflowed: ContinuousClock.Instant?
     }
     private var entries: [UUID: Entry]
+    private var allowances: [Host: Allowance] = [:]
 
     /// `handled` comes from an earlier launch.
-    public init(handled: [UUID: Date] = [:]) {
-        entries = handled.mapValues { Entry(state: .handledEarlier, seen: $0) }
+    public init(handled: Set<UUID> = [], now: ContinuousClock.Instant) {
+        entries = Dictionary(uniqueKeysWithValues: handled.map { ($0, Entry(state: .handledEarlier, host: nil, listed: now)) })
     }
 
-    /// Every offer already dealt with and when it was first seen, to keep across launches.
-    public var handled: [UUID: Date] { entries.mapValues(\.seen) }
+    /// Every offer already dealt with, to keep across launches.
+    public var handled: Set<UUID> { Set(entries.keys) }
 
     public func state(of id: UUID) -> OfferArrivalState? { entries[id]?.state }
 
-    /// Records the offers that arrived and returns those to open now, each with its pane.
+    /// Records the offers that arrived and returns those to open now or ask about, each with its pane.
     ///
     /// An offer opens only during the turn that it was addressed to: the pane's epoch must equal the offer's.
     /// An offer from a later turn, or for a pane this device doesn't control, waits unrecorded. Regaining
     /// control starts a new turn, so by then the offer is from an earlier one and is missed.
     /// - Parameter waited: the longest that a new offer from a pane can have waited on its host.
-    public mutating func receive(_ offers: [RemoteOpenOffer], for device: RemoteDeviceID, controlling panes: Set<ControlledPane>,
-                                 waited: (ControlledPane) -> Duration, now: Date) -> [(offer: RemoteOpenOffer, pane: ControlledPane)] {
-        prune(now: now)
-        var opening: [(offer: RemoteOpenOffer, pane: ControlledPane)] = []
+    /// - Parameter now: from a clock that nobody can set, so that a listed offer never becomes new again.
+    public mutating func receive(_ offers: [RemoteOpenOffer], from host: Host, for device: RemoteDeviceID,
+                                 controlling panes: Set<ControlledPane>, waited: (ControlledPane) -> Duration,
+                                 now: ContinuousClock.Instant) -> Receipt {
+        for offer in offers { entries[offer.id]?.listed = now }
+        entries = entries.filter { Self.isPending($0.value) || $0.value.listed.duration(to: now) < OfferArrivalLimits.lifetime }
+        var allowance = allowances[host] ?? Allowance()
+        allowance.accepted.removeAll { $0.duration(to: now) >= OfferArrivalLimits.window }
+        if let overflowed = allowance.overflowed, overflowed.duration(to: now) >= OfferArrivalLimits.lifetime { allowance.overflowed = nil }
+
+        var remembered = entries.values.count { $0.host == host }
+        var receipt = Receipt()
+        var accepted = 0
         for offer in offers where entries[offer.id] == nil && OfferOpening(offer) != nil {
             guard let pane = panes.first(where: { offer.isAddressed(to: device, from: $0.session) }) else { continue }
             let epoch = offer.controlEpoch ?? 0
             guard epoch <= pane.epoch else { continue }
-            let opens = epoch == pane.epoch && offer.controlEpoch != nil && waited(pane) <= Self.maximumWait
-            entries[offer.id] = Entry(state: opens ? .opening : .missed, seen: now)
-            if opens { opening.append((offer, pane)) }
+            let isCurrent = epoch == pane.epoch && offer.controlEpoch != nil
+            guard allowance.overflowed == nil, remembered < OfferArrivalLimits.remembered else {
+                allowance.overflowed = now
+                if isCurrent { receipt.refused += 1 }
+                continue
+            }
+            let state: OfferArrivalState
+            if !isCurrent {
+                state = .missed
+            } else if accepted >= OfferArrivalLimits.perListing || allowance.accepted.count >= OfferArrivalLimits.perHost {
+                state = .refused
+                receipt.refused += 1
+            } else {
+                accepted += 1
+                allowance.accepted.append(now)
+                if waited(pane) <= OfferArrivalLimits.maximumWait {
+                    state = .opening
+                    receipt.opening.append((offer, pane))
+                } else {
+                    state = .failed
+                    receipt.late.append((offer, pane))
+                }
+            }
+            entries[offer.id] = Entry(state: state, host: host, listed: now)
+            remembered += 1
         }
-        trim()
-        return opening
+        if receipt.refused > 0 {
+            if let announced = allowance.announced, announced.duration(to: now) < OfferArrivalLimits.window { receipt.refused = 0 }
+            else { allowance.announced = now }
+        }
+        allowances[host] = allowance
+        return receipt
     }
 
     public mutating func finish(_ id: UUID, as state: OfferArrivalState) {
@@ -140,14 +210,10 @@ public struct OfferArrivals: Sendable {
         return true
     }
 
-    private mutating func prune(now: Date) {
-        entries = entries.filter { Self.isPending($0.value) || now.timeIntervalSince($0.value.seen) < Self.lifetime }
-    }
-
-    private mutating func trim() {
-        guard entries.count > Self.limit else { return }
-        let oldest = entries.filter { !Self.isPending($0.value) }.sorted { $0.value.seen < $1.value.seen }
-        for (id, _) in oldest.prefix(entries.count - Self.limit) { entries[id] = nil }
+    /// The user chose to leave a failed offer unopened.
+    public mutating func dismiss(_ id: UUID) {
+        guard entries[id]?.state == .failed else { return }
+        entries[id]?.state = .missed
     }
 
     private static func isPending(_ entry: Entry) -> Bool { entry.state == .opening || entry.state == .failed }
@@ -166,6 +232,25 @@ public struct OfferFailure: LocalizedError, Equatable, Sendable {
         self.message = message
         choices = (canRetry ? [.tryAgain] : []) + (isLink ? [.openOnHost] : []) + [.dismiss]
     }
+
+    /// Offers were refused, so there is nothing to retry.
+    public init(refused message: String) { self.init(message, canRetry: false, isLink: false) }
+
+    /// What a host said went wrong.
+    public init(fromHost text: String, isLink: Bool) {
+        let hidden: Set<Unicode.GeneralCategory> = [.format, .privateUse, .surrogate]
+        let breaks: Set<Unicode.GeneralCategory> = [.lineSeparator, .paragraphSeparator]
+        // Read only what could be shown. A host can send megabytes.
+        let scalars = text.unicodeScalars.prefix(4 * Self.hostTextLimit).compactMap { scalar -> Unicode.Scalar? in
+            let category = scalar.properties.generalCategory
+            if hidden.contains(category) { return nil }
+            if scalar == "\n" || scalar == "\t" || breaks.contains(category) { return " " }
+            return category == .control ? nil : scalar
+        }
+        let line = String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespaces)
+        self.init(line.count > Self.hostTextLimit ? line.prefix(Self.hostTextLimit - 1) + "…" : line, isLink: isLink)
+    }
+    private static let hostTextLimit = 200
 }
 
 /// Wording for offers that a host asked this device to open.
@@ -186,6 +271,17 @@ extension BrowserPlace {
         "\(device) couldn’t reach the page. Check that its server is running on \(host), which must allow port forwarding, and try again."
     }
     public var controlNeeded: String { "\(device) no longer controls the pane that opened this. Take control of it and try again." }
+    public var arrivedLate: String { "It arrived more than a minute ago, so \(device) didn’t open it without asking." }
+    public var tooManyTitle: String { "Too many links and files from \(host)" }
+    public func tooMany(_ count: Int) -> String {
+        "\(device) didn’t open \(count == 1 ? "1 of them" : "\(count) of them"). It opens up to \(OfferArrivalLimits.perHost) every 5 minutes from \(host), and up to \(OfferArrivalLimits.perListing) that arrive together. Run graftty open again for any you still need."
+    }
+    public var signInCancelled: String { "The sign-in was cancelled before \(device) could open it. Try again." }
+    public func portReserved(_ port: Int) -> String { "\(device) doesn’t let apps use port \(port)." }
+    public func portHeld(_ port: Int) -> String {
+        "Port \(port) is already in use by a page or sign-in from another host, or to another address. Close it and try again."
+    }
+    public func portFailed(_ port: Int, reason: String) -> String { "\(device) couldn’t use port \(port): \(reason)" }
     public var downloadFailed: String { "The download from \(host) didn’t finish. Try again." }
     public static func refusedType(_ name: String) -> String {
         "Graftty doesn’t open apps, scripts or other files that can run code. “\(name)” wasn’t opened."

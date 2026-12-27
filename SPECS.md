@@ -8394,17 +8394,17 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.76** When a paired Mac asks its host to open a link instead, the host shall open only an unexpired link that was offered to that Mac from a pane it still controls.
 
-**PORTS-5.77** The application shall track each offer addressed to this device in exactly one state: missed, opening, opened, failed or handled earlier.
+**PORTS-5.77** The application shall track each offer addressed to this device in exactly one state: missed, refused, opening, opened, failed or handled earlier.
 
 **PORTS-5.78** When a host lists offers, the application shall open an offer only if it is addressed to this device, is not a native preview, comes from a pane that this device controls now, was made during its current turn at that pane, and could not have waited longer than a minute; the application shall open each offer at most once.
 
 **PORTS-5.79** If an offer arrives while this device doesn't control its pane, then the application shall leave it unopened, including after this device regains control.
 
-**PORTS-5.80** If this device couldn't list a host's offers for longer than a minute, such as while it slept or the connection stalled, then the application shall leave the offers that arrived meanwhile unopened.
+**PORTS-5.80** If an offer from this device's current turn at a pane may have waited longer than a minute, such as while its host was slow to list it, then the application shall not open it on arrival, and shall say so once with a way to open it here or, for a link, on the host; the application shall stay silent about offers from an earlier turn.
 
-**PORTS-5.81** The application shall remember which offers it dealt with across launches until their hosts forget them, and shall bound how many it remembers.
+**PORTS-5.81** The application shall remember which offers it dealt with, across launches, for as long as their hosts list them and 16 minutes longer, whatever the system clock says, and shall bound how many it remembers for each host.
 
-**PORTS-5.82** When this device opens an offer, the application shall use the default browser for a public page, the host at the exact offered address for a localhost page, an approved forward of the return address for a sign-in page, and a download for a file, and shall refuse a page whose return address it can't forward.
+**PORTS-5.82** When this device opens an offer, the application shall use the default browser for a public page, the host at the exact offered address for a localhost page, including any name that ends in .localhost, an approved forward of the return address for a sign-in page, and a download for a file, and shall refuse a page whose return address it can't forward.
 
 **PORTS-5.83** When this device downloads an offered file, the application shall name the copy so that it stays in its own folder, is visible, and shows its real extension.
 
@@ -8424,7 +8424,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.91** When this device opens a sign-in page for a host, the application shall forward exactly the return address's port, on loopback only and at each address that localhost names, to the return address the host approved.
 
-**PORTS-5.92** If something on this device already uses a sign-in page's return port, then the application shall report it without forwarding another port.
+**PORTS-5.92** If this device can't use a sign-in page's return port, then the application shall say whether something on this device is using it, another sign-in or page is using it for a different address, the system reserves it, or the sign-in was cancelled, and shall not forward another port.
 
 **PORTS-5.93** When a sign-in page's return address was last used a minute ago, its host's 15-minute approval ends, or the host disconnects, the application shall stop forwarding that address.
 
@@ -8437,6 +8437,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-5.97** If an offered file is an app, a script or another type that graftty open refuses, or is larger than 20 MB, then the application shall not open it, and shall say why for a refused type.
 
 **PORTS-5.98** If an offered localhost page can't open because Google Chrome is missing or the page doesn't reach its server, then the application shall say which; once the page has reached its server, later failures shall not be reported.
+
+**PORTS-5.99** The application shall accept at most 10 new links and files from one listing and 20 from one host in 5 minutes, and at most 512 remembered offers for each host; it shall leave the rest unopened for good and shall show at most one message about them for each host in 5 minutes.
+
+**PORTS-5.100** When the application shows what a host said went wrong, it shall show one line of at most 200 characters without control or text-direction characters.
+
+**PORTS-5.101** If a host answers a listing with an error, then the application shall ask again after 30 seconds, except that it shall not ask a host that doesn't support listing again until its control there changes.
+
+**PORTS-5.102** The application shall open at most 4 offers from one host at the same time, and shall ask first about an offer that waited longer than a minute for its turn.
+
+**PORTS-5.103** While files from other hosts are open in their default apps, the application shall keep the 20 newest copies and any opened in the last 10 minutes, and shall delete the others; when it launches, it shall delete copies that are more than a day old.
+
+**PORTS-5.104** If this Mac's device identity can't be read when it first controls a pane, then the application shall log it and try again every 10 seconds while it controls a pane.
 
 ## PROJECT — PROJECT
 

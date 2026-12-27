@@ -108,16 +108,83 @@ struct RemoteOpenArrivalsTests {
         #expect(closedLater == nil)
     }
 
+    @Test("@spec PORTS-5.103: While files from other hosts are open in their default apps, the application shall keep the 20 newest copies and any opened in the last 10 minutes, and shall delete the others; when it launches, it shall delete copies that are more than a day old.")
+    func openedCopiesAreBounded() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+        let start = ContinuousClock.now
+        var open = OpenedOfferFiles(), urls: [URL] = []
+        func add(at seconds: Int) throws {
+            let file = try FilePreviewFile(.init(filename: "a.csv", bytes: Data()), folderPrefix: OpenedOfferFiles.folderPrefix)
+            urls.append(file.url)
+            open.add(file, now: start + .seconds(seconds))
+        }
+        for _ in 0..<30 { try add(at: 0) }
+        #expect(open.count == 30)
+        try add(at: 599)
+        #expect(urls.allSatisfy(exists))
+        try add(at: 601)
+        #expect(open.count == 20)
+        #expect(urls.map(exists) == Array(repeating: false, count: 12) + Array(repeating: true, count: 20))
+
+        let now = Date()
+        for (name, age) in [("graftty-offer-old", 90_000.0), ("graftty-offer-new", 3_600), ("graftty-preview-old", 90_000), ("mine", 90_000)] {
+            let folder = directory.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-age)], ofItemAtPath: folder.path)
+        }
+        OpenedOfferFiles.removeLeftovers(in: directory, now: now)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted() == ["graftty-offer-new", "graftty-preview-old", "mine"])
+    }
+
+    @MainActor
+    private final class Source: ControlledPaneSource {
+        var controlledPanes: [RemoteMacIdentity: Set<ControlledPane>] = [:]
+    }
+    private final class Attempts: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func next() -> Int { lock.withLock { count += 1; return count } }
+        var total: Int { lock.withLock { count } }
+    }
+
+    @Test("@spec PORTS-5.104: If this Mac's device identity can't be read when it first controls a pane, then the application shall log it and try again every 10 seconds while it controls a pane.")
+    func watchingStartsOnceTheIdentityLoads() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "arrivals-\(UUID().uuidString)"))
+        let model = RemoteMacsModel(store: RemoteMacStore(storeURL: directory.appendingPathComponent("remotes.json")),
+                                    socketApprovals: .init(defaults: nil))
+        let attempts = Attempts(), waits = Attempts()
+        let arrivals = RemoteOpenArrivals(model: model, opener: LocalResourceOpener { _ in }, showPage: { _, _ in }, present: { _, _, _ in 0 },
+                                          store: .init(defaults: defaults), loadDeviceID: {
+            guard attempts.next() == 3 else { throw POSIXError(.EIO) }
+            return RemoteDeviceID(value: "laptop")
+        }, sleep: { duration in
+            #expect(duration == .seconds(10))
+            _ = waits.next()
+        })
+        let source = Source()
+        source.controlledPanes = [RemoteMacIdentity(id: .init(value: "mini"), fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 7, count: 32))):
+                                    [ControlledPane(worktree: "/repo", session: "pane", epoch: 1)]]
+        arrivals.controlChanged(in: source)
+        for _ in 0..<400 where !arrivals.isWatching { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(arrivals.isWatching)
+        #expect(attempts.total == 3)
+        #expect(waits.total == 2)
+        source.controlledPanes = [:]
+        arrivals.controlChanged(in: source)
+    }
+
     @Test func alertButtonsMatchTheChoices() async throws {
         let arrivals = arrivals()
         let link = RemoteOpenOffer(id: UUID(), filename: "x", byteCount: 0, url: URL(string: "https://example.com"), paneSessionName: "pane")
         recorder.answer = 1
-        #expect(await arrivals.show(OfferFailure("Broken", isLink: true), for: link, place: place) == .openOnHost)
+        #expect(await arrivals.show(OfferFailure("Broken", isLink: true), title: place.couldNotOpen(link), place: place) == .openOnHost)
         #expect(recorder.alerts.last?.title == "Couldn’t open a link from Mini")
         #expect(recorder.alerts.last?.message == "Broken")
         #expect(recorder.alerts.last?.buttons == ["Try Again", "Open on Mini", "Cancel"])
         recorder.answer = 5
-        #expect(await arrivals.show(OfferFailure("No", canRetry: false, isLink: false), for: offer("a.sh", bytes: 1), place: place) == .dismiss)
+        #expect(await arrivals.show(OfferFailure("No", canRetry: false, isLink: false), title: place.couldNotOpen(offer("a.sh", bytes: 1)), place: place) == .dismiss)
         #expect(recorder.alerts.last?.title == "Couldn’t open “a.sh” from Mini")
         #expect(recorder.alerts.last?.buttons == ["OK"])
     }

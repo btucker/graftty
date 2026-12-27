@@ -250,7 +250,7 @@ public final class LoopbackListeners {
         }
     }
 
-    private struct EndpointInUse: LocalizedError {
+    struct EndpointInUse: LocalizedError {
         let port: UInt16
         var errorDescription: String? {
             "Port \(port) is already open through another host or destination. Close that browser and try again."

@@ -74,7 +74,7 @@ enum FilePreviewCollectionLoader {
     }
 
     /// Downloads one offered file to a private copy that is quarantined like any other download.
-    static func load(_ offer: RemoteOpenOffer, named filename: String, sourceURL: URL? = nil,
+    static func load(_ offer: RemoteOpenOffer, named filename: String, sourceURL: URL? = nil, folderPrefix: String = "graftty-preview-",
                      read: (Int) async throws -> Data) async throws -> FilePreviewFile {
         guard (0...RemoteOpenOffer.maxBytes).contains(offer.byteCount) else { throw FilePreviewLoader.Failure.tooLarge }
         var bytes = Data()
@@ -86,6 +86,6 @@ enum FilePreviewCollectionLoader {
             bytes.append(chunk)
         }
         let snapshot = FilePreviewLoader.Snapshot(filename: filename, bytes: bytes)
-        return try await Task.detached { try FilePreviewFile(snapshot, sourceURL: sourceURL) }.value
+        return try await Task.detached { try FilePreviewFile(snapshot, sourceURL: sourceURL, folderPrefix: folderPrefix) }.value
     }
 }

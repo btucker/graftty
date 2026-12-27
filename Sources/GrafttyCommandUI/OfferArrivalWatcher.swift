@@ -20,14 +20,16 @@ public protocol OfferArrivalDevice: AnyObject {
     func download(_ offer: RemoteOpenOffer, read: @MainActor (Int) async throws -> Data) async throws -> File
     func open(_ file: File) async throws
 
-    /// Shows why an offer didn't open and returns the user's choice.
-    func show(_ failure: OfferFailure, for offer: RemoteOpenOffer, place: BrowserPlace) async -> OfferFailure.Choice
+    /// Shows why something didn't open and returns the user's choice.
+    func show(_ failure: OfferFailure, title: String, place: BrowserPlace) async -> OfferFailure.Choice
 }
 
 /// Lists what hosts offer to this device while it controls their panes, and opens each offer once.
 @MainActor
 public final class OfferArrivalWatcher<Device: OfferArrivalDevice> {
     public typealias Sleep = @Sendable (TimeInterval) async throws -> Void
+    /// How long to leave a worktree alone after its host answers a listing with an error.
+    private static var retryDelay: Duration { .seconds(30) }
     private typealias Host = Device.Host
 
     private struct Worktree: Hashable {
@@ -40,35 +42,48 @@ public final class OfferArrivalWatcher<Device: OfferArrivalDevice> {
         var worktree: Worktree { Worktree(host: host, path: pane.worktree) }
     }
     private struct ControlLost: Error {}
+    /// Why a worktree isn't listed for now.
+    private enum Pause {
+        /// The host doesn't list offers. Ask again when control of these panes changes.
+        case unsupported(Set<ControlledPane>)
+        case failed(retry: ContinuousClock.Instant)
+    }
+    /// An accepted offer that opens when others from its host have finished.
+    private struct Waiting {
+        let offer: RemoteOpenOffer
+        let pane: Pane
+        /// It would open as a surprise after this.
+        let deadline: ContinuousClock.Instant
+    }
 
     private weak var device: Device?
     private let deviceID: RemoteDeviceID
     private let sleep: Sleep
     private let clock: () -> ContinuousClock.Instant
-    private let date: () -> Date
-    private let save: ([UUID: Date]) -> Void
-    private var arrivals: OfferArrivals
+    private let save: (Set<UUID>) -> Void
+    private var arrivals: OfferArrivals<Device.Host>
     private var polls: [Device.Host: Task<Void, Never>] = [:]
     /// When this device first knew of its turn at each pane.
     private var controlled: [Pane: ContinuousClock.Instant] = [:]
     /// When the last successful listing began. A later offer is newer than that.
     private var listed: [Worktree: ContinuousClock.Instant] = [:]
-    /// Worktrees whose host refused to list, until control of them changes.
-    private var refused: [Worktree: Set<ControlledPane>] = [:]
+    private var paused: [Worktree: Pause] = [:]
+    private var waiting: [Device.Host: [Waiting]] = [:]
+    /// How many offers each host is opening.
+    private var opening: [Device.Host: Int] = [:]
     /// Failures appear one at a time.
     private var lastAlert: Task<Void, Never>?
 
     /// `handled` and `save` keep the offers already dealt with across launches.
-    public init(device: Device, deviceID: RemoteDeviceID, handled: [UUID: Date] = [:], save: @escaping ([UUID: Date]) -> Void = { _ in },
+    public init(device: Device, deviceID: RemoteDeviceID, handled: Set<UUID> = [], save: @escaping (Set<UUID>) -> Void = { _ in },
                 sleep: @escaping Sleep = { try await Task.sleep(for: .seconds($0)) },
-                clock: @escaping () -> ContinuousClock.Instant = { .now }, date: @escaping () -> Date = { Date() }) {
+                clock: @escaping () -> ContinuousClock.Instant = { .now }) {
         self.device = device
         self.deviceID = deviceID
         self.save = save
         self.sleep = sleep
         self.clock = clock
-        self.date = date
-        arrivals = OfferArrivals(handled: handled)
+        arrivals = OfferArrivals(handled: handled, now: clock())
     }
 
     public func state(of id: UUID) -> OfferArrivalState? { arrivals.state(of: id) }
@@ -82,7 +97,7 @@ public final class OfferArrivalWatcher<Device: OfferArrivalDevice> {
         for pane in panes where controlled[pane] == nil { controlled[pane] = now }
         let worktrees = Set(panes.map(\.worktree))
         listed = listed.filter { worktrees.contains($0.key) }
-        refused = refused.filter { worktrees.contains($0.key) }
+        paused = paused.filter { worktrees.contains($0.key) }
         for host in Set(panes.map(\.host)) where polls[host] == nil {
             polls[host] = Task { [weak self] in await Self.poll(host, for: { self }) }
         }
@@ -103,6 +118,7 @@ public final class OfferArrivalWatcher<Device: OfferArrivalDevice> {
     private func worktreesToList(on host: Device.Host) -> [String]? {
         controlChanged()
         let paths = Set(controlled.keys.filter { $0.host == host }.map(\.pane.worktree)).sorted()
+        openWaiting(from: host)
         guard !paths.isEmpty else { polls[host] = nil; return nil }
         return paths
     }
@@ -114,28 +130,67 @@ public final class OfferArrivalWatcher<Device: OfferArrivalDevice> {
     private func list(_ worktree: Worktree) async {
         controlChanged()
         let before = panes(in: worktree)
-        guard let device, !before.isEmpty, refused[worktree] != before else { return }
-        refused[worktree] = nil
+        guard let device, !before.isEmpty else { return }
         let started = clock()
-        guard let reply = try? await device.send(.openResource(worktreeID: worktree.path, request: .list), to: worktree.host),
-              let listing = try? ResourceOfferPolls.offers(in: reply) as [RemoteOpenOffer]?? else { return }
+        switch paused[worktree] {
+        case .unsupported(before): return
+        case .failed(let retry) where started < retry: return
+        default: paused[worktree] = nil
+        }
+        guard let reply = try? await device.send(.openResource(worktreeID: worktree.path, request: .list), to: worktree.host) else { return }
         // Control may have changed while the host replied.
         controlChanged()
-        guard let offers = listing else { refused[worktree] = before; return }
+        let offers: [RemoteOpenOffer]
+        switch reply {
+        case .openResource(.offers(let listed)): offers = listed
+        case .error(code: "unsupported", _, _, _): paused[worktree] = .unsupported(before); return
+        case .error: paused[worktree] = .failed(retry: clock() + Self.retryDelay); return
+        default: return
+        }
         let previous = listed[worktree]
         let panes = panes(in: worktree)
         guard !panes.isEmpty else { return }
         listed[worktree] = started
         let now = clock()
-        let opening = arrivals.receive(offers, for: deviceID, controlling: panes, waited: { pane in
-            let since = self.controlled[Pane(host: worktree.host, pane: pane)] ?? now
+        func waited(_ pane: ControlledPane) -> Duration {
+            let since = controlled[Pane(host: worktree.host, pane: pane)] ?? now
             return max(previous ?? since, since).duration(to: now)
-        }, now: date())
+        }
+        let receipt = arrivals.receive(offers, from: worktree.host, for: deviceID, controlling: panes, waited: waited, now: now)
         // Save first: an offer that is about to open must not open again after a crash.
         save(arrivals.handled)
-        for (offer, pane) in opening {
-            Task { await self.open(offer, from: Pane(host: worktree.host, pane: pane), choice: nil) }
+        let place = device.place(for: worktree.host)
+        for (offer, pane) in receipt.late {
+            present(OfferFailure(place.arrivedLate, isLink: offer.url != nil), for: offer, from: Pane(host: worktree.host, pane: pane), place: place)
         }
+        if receipt.refused > 0 { alert(OfferFailure(refused: place.tooMany(receipt.refused)), title: place.tooManyTitle, place: place) }
+        waiting[worktree.host, default: []] += receipt.opening.map { offer, pane in
+            Waiting(offer: offer, pane: Pane(host: worktree.host, pane: pane), deadline: now + OfferArrivalLimits.maximumWait - waited(pane))
+        }
+        openWaiting(from: worktree.host)
+    }
+
+    /// Opens as many accepted offers as the host may open at once, and asks about those that waited too long.
+    private func openWaiting(from host: Device.Host) {
+        guard let device, var queue = waiting.removeValue(forKey: host) else { return }
+        let now = clock(), place = device.place(for: host)
+        queue.removeAll { next in
+            let isLate = next.deadline < now
+            guard isLate || controlled[next.pane] == nil else { return false }
+            if controlled[next.pane] == nil { arrivals.finish(next.offer.id, as: .missed) }
+            else { fail(next.offer, from: next.pane, with: OfferFailure(place.arrivedLate, isLink: next.offer.url != nil), place: place) }
+            return true
+        }
+        let started = queue.prefix(max(0, OfferArrivalLimits.opening - opening[host, default: 0]))
+        opening[host, default: 0] += started.count
+        for next in started {
+            Task {
+                await self.open(next.offer, from: next.pane, choice: nil)
+                self.opening[host, default: 1] -= 1
+                self.openWaiting(from: host)
+            }
+        }
+        waiting[host] = Array(queue.dropFirst(started.count))
     }
 
     /// `choice` is nil when an offer opens on arrival, which needs the same turn at its pane throughout.
@@ -151,12 +206,16 @@ public final class OfferArrivalWatcher<Device: OfferArrivalDevice> {
                 arrivals.finish(offer.id, as: .missed)
                 return
             }
-            arrivals.finish(offer.id, as: .failed)
             let isLink = offer.url != nil
             let failure = error as? OfferFailure
                 ?? OfferFailure(isLink ? place.pageUnreachable : place.downloadFailed, isLink: isLink)
-            present(failure, for: offer, from: pane, place: place)
+            fail(offer, from: pane, with: failure, place: place)
         }
+    }
+
+    private func fail(_ offer: RemoteOpenOffer, from pane: Pane, with failure: OfferFailure, place: BrowserPlace) {
+        arrivals.finish(offer.id, as: .failed)
+        present(failure, for: offer, from: pane, place: place)
     }
 
     private func controls(_ pane: Pane, choice: OfferFailure.Choice?) -> Bool {
@@ -188,7 +247,7 @@ public final class OfferArrivalWatcher<Device: OfferArrivalDevice> {
             let preview: WorktreePortClient.AuthenticationPreview
             do {
                 preview = try await WorktreePortClient.authenticate(url, in: worktree) { try await device.send($0, to: host) }
-            } catch let failure as WorktreePortClient.Failure { throw OfferFailure(failure.message, isLink: true) }
+            } catch let failure as WorktreePortClient.Failure { throw OfferFailure(fromHost: failure.message, isLink: true) }
             let stop = try await device.forwardSignIn(preview.url, callbackHost: preview.callbackHost, to: host)
             do {
                 try requireControl()
@@ -199,7 +258,7 @@ public final class OfferArrivalWatcher<Device: OfferArrivalDevice> {
                 try requireControl()
                 switch try await device.send(.openResource(worktreeID: worktree, request: .read(id: offer.id, offset: offset)), to: host) {
                 case .openResource(.chunk(let bytes)): return bytes
-                case .error(_, let message, _, _): throw OfferFailure(message, isLink: false)
+                case .error(_, let message, _, _): throw OfferFailure(fromHost: message, isLink: false)
                 default: throw OfferFailure(place.downloadFailed, isLink: false)
                 }
             }
@@ -219,18 +278,26 @@ public final class OfferArrivalWatcher<Device: OfferArrivalDevice> {
         } catch { throw OfferFailure(place.hostDisconnected, isLink: true) }
         switch reply {
         case .ok: return
-        case .error(_, let message, _, _): throw OfferFailure(message, isLink: true)
+        case .error(_, let message, _, _): throw OfferFailure(fromHost: message, isLink: true)
         default: throw OfferFailure(place.hostNeedsUpdate, isLink: true)
         }
     }
 
     private func present(_ failure: OfferFailure, for offer: RemoteOpenOffer, from pane: Pane, place: BrowserPlace) {
+        alert(failure, title: place.couldNotOpen(offer), place: place) { [weak self] choice in
+            guard let self else { return }
+            guard choice != .dismiss else { arrivals.dismiss(offer.id); return }
+            guard arrivals.reopen(offer.id) else { return }
+            Task { await self.open(offer, from: pane, choice: choice) }
+        }
+    }
+
+    private func alert(_ failure: OfferFailure, title: String, place: BrowserPlace,
+                       then act: @escaping @MainActor (OfferFailure.Choice) -> Void = { _ in }) {
         let previous = lastAlert
         lastAlert = Task { [weak self] in
             await previous?.value
-            guard let choice = await self?.device?.show(failure, for: offer, place: place), choice != .dismiss,
-                  let self, arrivals.reopen(offer.id) else { return }
-            Task { await self.open(offer, from: pane, choice: choice) }
+            if let choice = await self?.device?.show(failure, title: title, place: place) { act(choice) }
         }
     }
 }
