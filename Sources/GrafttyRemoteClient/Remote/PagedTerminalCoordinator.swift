@@ -77,14 +77,13 @@ public final class PagedTerminalCoordinator {
     private var bufferedFailures: [UInt64: PagedTerminalHistoryFailure] = [:]
     private var retryRequest: PagedTerminalHistoryRequest?
     private var timeout: Task<Void, Never>?
-    private struct RendererOperation {
-        let id: UUID
-        let deadline: Task<Void, Never>
-        let cancel: () -> Void
-    }
-    // Renderer waits and network page requests can overlap. Keep their
-    // deadlines separate so a grid update cannot disable a page timeout.
-    private var rendererOperation: RendererOperation?
+    private let rendererWait = TerminalRendererWait()
+    // Only clients that discard the entire native session after a timeout
+    // may abandon a page whose native import might still commit.
+    @ObservationIgnored package var historyImportTimeout: Duration?
+    // Until the caller observes completion, the native grid or history
+    // ordinal may already differ from the coordinator's committed state.
+    package var hasPendingRendererOperation: Bool { rendererWait.deadline != nil }
 
 #if DEBUG
     /// Read-only evidence for gesture-driven request/import correlation.
@@ -93,7 +92,7 @@ public final class PagedTerminalCoordinator {
     }
 
     /// Lets tests await timeout completion or cancellation without fixed sleeps.
-    var timeoutTaskForTesting: Task<Void, Never>? { rendererOperation?.deadline ?? timeout }
+    var timeoutTaskForTesting: Task<Void, Never>? { rendererWait.deadline ?? timeout }
 #endif
 
     public init(renderer: any PagedTerminalRenderer, requestTimeout: Duration = .seconds(15),
@@ -118,7 +117,7 @@ public final class PagedTerminalCoordinator {
         switch event {
         case .grid(let cols, let rows):
             let resizingGeneration = generation
-            try await performRendererOperation { [renderer] in
+            try await rendererWait.run(timeout: requestTimeout) { [renderer] in
                 try await renderer.setSourceGrid(cols: cols, rows: rows)
             }
             guard resizingGeneration == generation else { return nil }
@@ -141,7 +140,7 @@ public final class PagedTerminalCoordinator {
             status = .installing
             let started = diagnosticNow()
             do {
-                try await performRendererOperation { [renderer] in
+                try await rendererWait.run(timeout: requestTimeout) { [renderer] in
                     try await renderer.install(value, generation: installingGeneration)
                 }
             } catch {
@@ -181,14 +180,18 @@ public final class PagedTerminalCoordinator {
             while let activePage = currentPage {
                 currentPage = nil
                 guard inFlight.first == activePage.request else { break }
-                // The network request has completed. Import can wait behind live
-                // output; timing it out now would lose the committed page ordinal.
+                // The reply ends the network deadline. Never retry an individual
+                // page whose native import may have committed.
                 timeout?.cancel()
                 timeout = nil
                 let applyingGeneration = generation
                 let result: PagedTerminalPageResult
                 if activePage.data.isEmpty {
                     result = activePage.complete ? .applied : .failed
+                } else if let historyImportTimeout {
+                    result = try await rendererWait.run(timeout: historyImportTimeout) { [renderer] in
+                        await renderer.appendHistory(activePage.data, screen: activePage.screen, generation: applyingGeneration)
+                    }
                 } else {
                     result = await renderer.appendHistory(activePage.data, screen: activePage.screen, generation: generation)
                 }
@@ -416,9 +419,7 @@ public final class PagedTerminalCoordinator {
         hasCurrentSnapshot = false
         generation &+= 1
         cancelPending()
-        rendererOperation?.cancel()
-        rendererOperation?.deadline.cancel()
-        rendererOperation = nil
+        rendererWait.cancel()
         checkpoint = nil
         retryRequest = nil
         remaining = [false, false]
@@ -435,28 +436,53 @@ public final class PagedTerminalCoordinator {
         bufferedFailures.removeAll()
         issuedOrdinal = nextOrdinal
     }
+}
 
-    /// Native output queues may park in a continuation that ignores Swift
-    /// cancellation. Bound the caller's wait without joining that parked task;
-    /// a failure reaches the attachment's existing close/reconnect path.
-    private func performRendererOperation(_ operation: @escaping @MainActor () async throws -> Void) async throws {
+/// Starting another operation on this instance cancels the previous wait.
+/// Use independent waits for concurrent output parsing and history imports.
+@MainActor
+package final class TerminalRendererWait {
+    package init() {}
+
+    private struct RendererOperation {
+        let id: UUID
+        let deadline: Task<Void, Never>
+        let cancel: () -> Void
+    }
+    // Renderer waits and network page requests can overlap. Keep their
+    // deadlines separate so a grid update cannot disable a page timeout.
+    private var rendererOperation: RendererOperation?
+
+    var deadline: Task<Void, Never>? { rendererOperation?.deadline }
+
+    func cancel() {
         rendererOperation?.cancel()
         rendererOperation?.deadline.cancel()
+        rendererOperation = nil
+    }
+
+    /// Native queues may ignore cancellation. Release the caller without
+    /// joining parked work, and discard its eventual result.
+    package func run<Value: Sendable>(
+        timeout: Duration, _ operation: @escaping @MainActor () async throws -> Value
+    ) async throws -> Value {
+        try Task.checkCancellation()
+        cancel()
         let id = UUID()
-        let result = AsyncStream<Result<Void, any Error>>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let result = AsyncStream<Result<Value, any Error>>.makeStream(bufferingPolicy: .bufferingOldest(1))
         let work = Task {
             do {
                 try Task.checkCancellation()
-                try await operation()
-                result.continuation.yield(.success(()))
+                let value = try await operation()
+                result.continuation.yield(.success(value))
             } catch {
                 result.continuation.yield(.failure(error))
             }
             result.continuation.finish()
         }
-        let deadline = Task { [requestTimeout] in
-            do { try await Task.sleep(for: requestTimeout) } catch { return }
-            result.continuation.yield(.failure(RestoreError.timedOut))
+        let deadline = Task {
+            do { try await Task.sleep(for: timeout) } catch { return }
+            result.continuation.yield(.failure(PagedTerminalCoordinator.RestoreError.timedOut))
             result.continuation.finish()
         }
         rendererOperation = RendererOperation(id: id, deadline: deadline, cancel: {
@@ -471,8 +497,7 @@ public final class PagedTerminalCoordinator {
         }
         for await completion in result.stream {
             try Task.checkCancellation()
-            try completion.get()
-            return
+            return try completion.get()
         }
         throw CancellationError()
     }
