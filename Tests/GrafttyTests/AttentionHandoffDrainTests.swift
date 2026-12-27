@@ -45,6 +45,25 @@ private func waitUntil(_ condition: () -> Bool) async {
 @MainActor
 struct AttentionHandoffDrainTests {
 
+    @Test func explicitDrainReachesAPermissionBeyondTheFirstBatch() async throws {
+        let (handoff, root) = try makeHandoff()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let request = TeamHookRequest(callerWorktree: "/repo", runtime: .claude, event: .permissionRequest,
+            sessionID: "s", paneSessionName: "pane", subagentID: "child")
+        for _ in 0..<100 { try handoff.subagent(request) }
+        var prompt = request
+        prompt.subagentAttentionReason = .permission
+        try handoff.subagent(prompt, at: Date().addingTimeInterval(1))
+        var sawPermission = false
+        let drain = AttentionHandoffDrain(handoff: handoff, apply: { event in
+            if case .subagent(let child) = event, child.request.subagentAttentionReason == .permission {
+                sawPermission = true
+            }
+        }, persist: {})
+        #expect(await drain.drainAndWait())
+        #expect(sawPermission)
+    }
+
     @Test func aFailedSaveLeavesTheEventForRetry() async throws {
         let (handoff, root) = try makeHandoff()
         defer { try? FileManager.default.removeItem(at: root) }

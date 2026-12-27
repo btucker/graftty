@@ -247,10 +247,16 @@ struct TeamHook: ParsableCommand {
             if let message = Self.subagentAttentionMessage(
                 runtime: runtime, event: event, attentionReason: attentionReason, payload: stdinPayload,
                 sessionID: sessionID ?? stdinSessionID ?? environment["GRAFTTY_AGENT_SESSION_ID"],
-                paneSessionName: paneSessionName, projectDirectory: environment["CLAUDE_PROJECT_DIR"],
+                paneSessionName: paneSessionName ?? environment["GRAFTTY_DIRECT_PANE_SESSION"],
+                projectDirectory: environment["CLAUDE_PROJECT_DIR"],
                 resolveWorktree: { try? WorktreeResolver.resolve(at: $0) }
             ) {
-                _ = try? SocketClient.sendExpectingResponse(message)
+                // Keep child events and parent Stops in the same ordered queue.
+                // The socket is a fallback if the handoff directory is unavailable.
+                if case .teamHook(let request) = message {
+                    do { try AttentionFileHandoff().subagent(request) }
+                    catch { _ = try? SocketClient.sendExpectingResponse(message) }
+                }
             }
             emit("{}")
             return
@@ -335,7 +341,7 @@ struct TeamHook: ParsableCommand {
         let subagentsRunning = effectiveEvent == .stop && (antigravity?.fullyIdle == false
             || (runtime == .claude && AgentStopHookFilter.hasRunningSubagent(stdinJSON: stdinPayload)))
         let agentsInFlight: Bool? = effectiveEvent == .stop && runtime == .claude
-            && AgentStopHookFilter.hasAgentInFlight(stdinJSON: stdinPayload) ? true : nil
+            ? AgentStopHookFilter.hasAgentInFlight(stdinJSON: stdinPayload) : nil
         let providerSleepActivity: ProviderSleepActivity = runtime == .claude
             ? .claudeHook(payload: stdinPayload, event: effectiveEvent.camelCaseKey)
             : .unknown
@@ -400,7 +406,7 @@ struct TeamHook: ParsableCommand {
                     try? AttentionFileHandoff().acknowledgeSocketStop(
                         worktree: worktreePath, agentID: fallbackAgentID, sessionID: resolvedSessionID,
                         turnID: stopTurnID, reportedAt: fallbackReport?.reportedAt,
-                        subagentsRunning: subagentsRunning || agentsInFlight == true,
+                        subagentsRunning: subagentsRunning, agentsInFlight: agentsInFlight,
                         requirementID: requirementID)
                 }
                 emit(output)

@@ -2025,6 +2025,44 @@ struct HeadlessHostRuntimeTests {
         #expect(running() == 0)
     }
 
+    @Test("@spec AGENT-3.64: When the host is unavailable during a subagent permission hook, the host shall recover requests and completions in event order without updating parent activity.")
+    func subagentFileEventsSurviveDowntime() async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let pane = try await runtime.openWorktree(root.path)
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        let request = TeamHookRequest(callerWorktree: root.path, runtime: .claude, event: .permissionRequest,
+            sessionID: "s", paneSessionName: pane, subagentID: "child", subagentToolCall: "read",
+            subagentAttentionReason: .permission)
+        var clear = request
+        clear.subagentAttentionReason = nil
+        let t = Date()
+        try handoff.subagent(request, at: t)
+        #expect(handoff.hasPendingEventFiles())
+        // A failed write must leave the event retryable, even in the same process.
+        let file = root.appendingPathComponent("state.json")
+        let backup = root.appendingPathComponent("saved-state.json")
+        try FileManager.default.moveItem(at: file, to: backup)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        #expect(throws: (any Error).self) { try runtime.consumeAttentionActivities(handoff: handoff) }
+        #expect(handoff.hasPendingEventFiles())
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.moveItem(at: backup, to: file)
+        try runtime.consumeAttentionActivities(handoff: handoff)
+        let slot = try #require(runtime.state.worktree(forPath: root.path)?.paneSlot(forSessionName: pane))
+        let restored = try AppState.load(from: root)
+        #expect(restored.worktree(forPath: root.path)?.paneAttention[slot] != nil)
+        #expect(runtime.state.worktree(forPath: root.path)?.paneAttention[slot]?.timestamp == t)
+        try handoff.subagent(clear, at: t.addingTimeInterval(2))
+        try handoff.subagent(request, at: t)
+        try runtime.consumeAttentionActivities(handoff: handoff)
+        let tree = try #require(runtime.state.worktree(forPath: root.path))
+        #expect(tree.paneAttention.isEmpty)
+        #expect(tree.agentProgressTimes.isEmpty)
+        #expect(!handoff.hasPendingEventFiles())
+    }
+
     @Test func fileStopClearsASubagentPromptOnceNoAgentCanOwnIt() async throws {
         let (root, config, state) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -2042,6 +2080,8 @@ struct HeadlessHostRuntimeTests {
         try stop(turnID: "turn-1", agentsInFlight: true)
         #expect(prompts() == 1)
         try stop(turnID: "turn-2", agentsInFlight: nil)
+        #expect(prompts() == 1)
+        try stop(turnID: "turn-3", agentsInFlight: false)
         #expect(prompts() == 0)
     }
 

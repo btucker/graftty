@@ -15,6 +15,10 @@ public struct Attention: Codable, Sendable, Equatable {
     /// Prompts still open behind this one, newest first. A pane shows one item,
     /// but a subagent's prompt stays open while others come and go (AGENT-3.61).
     private var covered: [Attention]?
+    /// Display order only. The original timestamp identifies the request across devices.
+    private(set) var displayedAt: Double?
+    /// Identical concurrent calls have no distinct PermissionRequest IDs.
+    var waitForBatch: Bool?
 
     public init(
         text: String,
@@ -43,22 +47,34 @@ public struct Attention: Codable, Sendable, Equatable {
     }
 
     /// Whether an agent's prompt owns the pane's input, even behind a notification.
-    var awaitsAnswer: Bool { openItems.contains { $0.source == .agentStop } }
+    public var awaitsAnswer: Bool { source == .agentStop || covered?.isEmpty == false }
 
-    /// What is left once the matching items are gone, or nil when nothing is.
+    /// A snapshot may skip any number of intermediate fronts. Each reveal
+    /// must sort after the one it replaces, even when a hook removed it.
     func removing(where isRemoved: (Attention) -> Bool) -> Attention? {
-        Self.showing(openItems.filter { !isRemoved($0) })
+        var remaining = openItems.filter { !isRemoved($0) }
+        guard !remaining.isEmpty else { return nil }
+        if isRemoved(self) {
+            remaining[0].displayedAt = (displayedAt ?? timestamp.timeIntervalSinceReferenceDate).nextUp
+        }
+        return Self.showing(remaining)
     }
 
-    /// What shows once the user dismisses this item. Sidebars hide everything at
-    /// a target that is older than its last dismissal, so the prompt that shows
-    /// next needs a later timestamp than the dismissed one.
     func dismissingShown() -> Attention? {
-        let behind = openItems.dropFirst()
-        guard let next = behind.first else { return nil }
-        let shown = Attention(text: next.text, timestamp: max(next.timestamp, timestamp.addingTimeInterval(0.001)),
-                              clearAfter: next.clearAfter, source: next.source, providerSessionKey: next.providerSessionKey)
-        return Self.showing([shown] + behind.dropFirst())
+        removing { $0.providerSessionKey == providerSessionKey && $0.source == source }
+    }
+
+    /// A repeated hook for the same event is a replay. Distinct raises with
+    /// the same tool input cannot be paired safely until PostToolBatch.
+    func recordingOverlap(with request: Attention) -> Attention? {
+        var items = openItems
+        guard let index = items.firstIndex(where: {
+            $0.source == .agentStop && $0.providerSessionKey == request.providerSessionKey
+        }) else { return nil }
+        if request.isSubagentPrompt, request.timestamp > items[index].timestamp {
+            items[index].waitForBatch = true
+        }
+        return Self.showing(items)
     }
 
     /// Shows this item over `existing`, keeping the prompts it does not answer:
@@ -68,6 +84,12 @@ public struct Attention: Codable, Sendable, Equatable {
         // The shell reports a finished command once the agent itself has exited,
         // so nobody can answer its prompts anymore.
         guard source != .commandFinished else { return self }
+        if isSubagentPrompt, let existing, existing.timestamp > timestamp {
+            // A queued hook can predate a notification or another request.
+            var items = existing.openItems
+            items.insert(self, at: items.firstIndex { $0.timestamp < timestamp } ?? items.endIndex)
+            return Self.showing(items) ?? existing
+        }
         let kept = existing?.openItems.filter { item in
             guard item.source == .agentStop else { return false }
             if source == .userNotify { return true }
@@ -75,7 +97,11 @@ public struct Attention: Codable, Sendable, Equatable {
             return item.isSubagentPrompt || (isSubagentPrompt
                 && providerSessionKey.map { AgentHookAttentionIdentity.isOwned($0, bySession: owner) } == true)
         }
-        return Self.showing(openItems + (kept ?? [])) ?? self
+        var front = self
+        if let previous = existing?.displayedAt, previous >= timestamp.timeIntervalSinceReferenceDate {
+            front.displayedAt = previous.nextUp
+        }
+        return Self.showing(front.openItems + (kept ?? [])) ?? self
     }
 
     private static func showing(_ items: [Attention]) -> Attention? {
@@ -85,7 +111,7 @@ public struct Attention: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case text, timestamp, clearAfter, source, providerSessionKey, covered
+        case text, timestamp, clearAfter, source, providerSessionKey, covered, displayedAt, waitForBatch
     }
 
     // Custom decode so a persisted payload from before `source` existed
@@ -98,6 +124,8 @@ public struct Attention: Codable, Sendable, Equatable {
         clearAfter = try c.decodeIfPresent(TimeInterval.self, forKey: .clearAfter)
         source = try c.decodeIfPresent(AttentionSource.self, forKey: .source) ?? .userNotify
         providerSessionKey = try c.decodeIfPresent(String.self, forKey: .providerSessionKey)
+        displayedAt = try c.decodeIfPresent(Double.self, forKey: .displayedAt)
+        waitForBatch = try c.decodeIfPresent(Bool.self, forKey: .waitForBatch)
         covered = try c.decodeIfPresent([Attention].self, forKey: .covered)
     }
 

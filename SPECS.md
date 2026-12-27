@@ -6436,6 +6436,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.62** When a notification arrives at a pane or worktree where an agent's prompt is unanswered, the application shall show the notification, keep treating the pane as waiting at a prompt, and show the prompt again once the notification clears.
 
+**AGENT-3.63** When a covered permission becomes visible again, the application shall order it after the previous display while preserving its original time for cleanup and notifications.
+
+**AGENT-3.64** When the host is unavailable during a subagent permission hook, the host shall recover requests and completions in event order without updating parent activity.
+
 ### AGENT-4.x
 
 **AGENT-4.1** When `graftty notify` is given `--session <zmx-session>`, the application shall target that pane's attention overlay.

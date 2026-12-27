@@ -29,8 +29,8 @@ public struct SidebarAttentionWorkspace: Codable, Sendable, Equatable {
                 if pending { rows[index] = item }
                 continue
             }
-            let timestamp = item.occurrence?.timestamp ?? .distantPast
-            let previousTimestamp = previous.occurrence?.timestamp ?? .distantPast
+            let timestamp = item.occurrence?.displayTime ?? .distantPast
+            let previousTimestamp = previous.occurrence?.displayTime ?? .distantPast
             if timestamp > previousTimestamp
                 || (timestamp == previousTimestamp && item.agentStop?.recap != nil && previous.agentStop?.recap == nil) {
                 rows[index] = item
@@ -47,7 +47,7 @@ public struct SidebarAttentionWorkspace: Codable, Sendable, Equatable {
     }
 
     private static func reportTime(_ item: SidebarActivityItem) -> Date {
-        item.occurrence?.timestamp ?? item.runningSince ?? .distantPast
+        item.occurrence?.displayTime ?? item.runningSince ?? .distantPast
     }
 
     public func hasSameDismissals(as other: SidebarAttentionWorkspace) -> Bool {
@@ -57,7 +57,7 @@ public struct SidebarAttentionWorkspace: Codable, Sendable, Equatable {
     public func isDismissed(_ item: SidebarActivityItem) -> Bool {
         guard let previous = dismissed[item.id], let occurrence = item.occurrence else { return false }
         if occurrence == previous { return true }
-        guard let timestamp = occurrence.timestamp, let previousTimestamp = previous.timestamp else { return false }
+        guard let timestamp = occurrence.displayTime, let previousTimestamp = previous.displayTime else { return false }
         return timestamp < previousTimestamp
     }
 
@@ -66,8 +66,8 @@ public struct SidebarAttentionWorkspace: Codable, Sendable, Equatable {
         var additions: [SidebarActivityItem] = []
         let positions = Dictionary(items.enumerated().map { ($1.id, $0) }, uniquingKeysWith: min)
         let sorted = live.sorted {
-            let lhs = $0.occurrence?.timestamp ?? .distantPast
-            let rhs = $1.occurrence?.timestamp ?? .distantPast
+            let lhs = $0.occurrence?.displayTime ?? .distantPast
+            let rhs = $1.occurrence?.displayTime ?? .distantPast
             return lhs == rhs ? $0.id < $1.id : lhs > rhs
         }
         for var item in sorted {
@@ -75,7 +75,7 @@ public struct SidebarAttentionWorkspace: Codable, Sendable, Equatable {
             if let index = positions[item.id] {
                 if item.needsAttention {
                     // A delayed snapshot must not replace a newer request.
-                    guard (item.occurrence?.timestamp ?? .distantPast) >= (items[index].occurrence?.timestamp ?? .distantPast) else { continue }
+                    guard (item.occurrence?.displayTime ?? .distantPast) >= (items[index].occurrence?.displayTime ?? .distantPast) else { continue }
                     item.isBusy = item.occurrence == items[index].occurrence && items[index].isBusy
                     item.runningSince = item.isBusy ? items[index].runningSince : nil
                     items[index] = item

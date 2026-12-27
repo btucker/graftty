@@ -301,10 +301,20 @@ public extension HeadlessHostRuntime {
         }
     }
 
-    func consumeAttentionActivities(handoff: AttentionFileHandoff = AttentionFileHandoff()) throws {
-        try handoff.consumeActivities(acceptingWorktree: { state.worktree(forPath: $0) != nil }) { event in
+    func consumeAttentionActivities(handoff: AttentionFileHandoff = AttentionFileHandoff(), drainAll: Bool = false) throws {
+        try handoff.consumeActivities(drainAll: drainAll, acceptingWorktree: { state.worktree(forPath: $0) != nil }) { event in
             agentLiveness.recordFileActivity(event, in: state)
             switch event {
+            case .subagent(let child):
+                let before = state
+                state.applySubagentHook(child.request, at: child.occurredAt)
+                guard state.persistenceRevision != before.persistenceRevision else { return }
+                // A retry must still observe a mutation before it can acknowledge the file.
+                do { try save() } catch {
+                    state = before
+                    throw error
+                }
+                return
             case .recap(let report):
                 let churn = worktreeStats[report.worktree]?.measuredCodeChurn
                 state.recordAgentRecap(report.recap, callerPath: report.worktree, reportedAt: report.reportedAt,
@@ -315,7 +325,7 @@ public extension HeadlessHostRuntime {
             case .stop(let stop):
                 guard let index = state.indices(forWorktreePath: stop.worktree) else { return }
                 state.repos[index.repo].worktrees[index.worktree].recordTurnStop(agentID: stop.agentID)
-                if stop.subagentsRunning != true, stop.agentsInFlight != true {
+                if stop.subagentsRunning != true, stop.agentsInFlight == false {
                     state.clearSubagentAttention(callerAgentID: stop.agentID, runtime: stop.runtime,
                         sessionID: stop.sessionID, progressedAt: stop.stoppedAt)
                 }
@@ -336,7 +346,7 @@ public extension HeadlessHostRuntime {
                 // The socket hook does the same, but it is lost while the host restarts or is busy.
                 if progress.hookEvent == .sessionStart, progress.runtime == .claude {
                     state.clearSupersededSubagentAttention(callerAgentID: progress.agentID, runtime: progress.runtime,
-                        sessionID: progress.sessionID, paneSessionName: progress.paneSessionName,
+                        sessionID: progress.sessionID, paneSessionName: progress.paneSessionName ?? progress.inputPaneSessionName,
                         progressedAt: progress.progressedAt)
                 }
             }

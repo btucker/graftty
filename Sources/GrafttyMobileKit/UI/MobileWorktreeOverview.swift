@@ -39,7 +39,8 @@ struct MobileWorktreeOverview: Equatable {
         let cards: [Agent] = (worktree.agents ?? []).compactMap { info in
             guard let session = info.presentationSessionName else { return nil }
             let leaf = leaves.first { $0.sessionName == session }
-            let needsInput = context?.needsInput(session: session) ?? (leaf?.attentionSource == .agentStop)
+            let needsInput = context?.needsInput(session: session)
+                ?? (leaf?.attentionSource == .agentStop || worktree.sidebar?.hasCoveredPrompt(session: session) == true)
             let status = AgentAssignmentStatus(agent: info, needsInput: needsInput)
             let state: State
             let message: String?

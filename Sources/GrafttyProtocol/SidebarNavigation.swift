@@ -389,6 +389,14 @@ public struct SidebarWorktreeMetadata: Codable, Sendable, Hashable {
     /// Saved layout slots survive stopping a worktree and replacing its sessions.
     public var paneSlotIDs: [String]?
     public var attentionTimestamps: [String: Double]?
+    /// Optional additions for hosts that retain covered requests. Keys are stable slot IDs.
+    public var attentionDisplayTimes: [String: Double]?
+    public var waitingBehindNotification: [String]?
+
+    public func hasCoveredPrompt(session: String) -> Bool {
+        guard let slot = paneIDs?[session] else { return false }
+        return waitingBehindNotification?.contains(slot) == true
+    }
     public var unseenAgentStop: SidebarAgentStop?
     public var unreadAgentNotices: [SidebarAgentStop]?
     /// Latest recap remains available to clients after acknowledgement.
@@ -466,9 +474,13 @@ public struct SidebarAttentionOccurrence: Codable, Sendable, Hashable {
     public init(timestamp: Date?, text: String, source: AttentionSource?) {
         self.timestamp = timestamp; self.text = text; self.source = source
     }
-    private enum CodingKeys: String, CodingKey { case timestamp, timestampExact, text, source }
+    /// Only for comparing successive snapshots. Acknowledgements and alerts use timestamp.
+    public var displayedAt: Double?
+    var displayTime: Date? { displayedAt.map(Date.init(timeIntervalSinceReferenceDate:)) ?? timestamp }
+    private enum CodingKeys: String, CodingKey { case timestamp, timestampExact, text, source, displayedAt }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        displayedAt = try c.decodeIfPresent(Double.self, forKey: .displayedAt)
         timestamp = try c.decodeIfPresent(Double.self, forKey: .timestampExact).map(Date.init(timeIntervalSinceReferenceDate:))
             ?? c.decodeIfPresent(Date.self, forKey: .timestamp)
         text = try c.decode(String.self, forKey: .text)
@@ -478,6 +490,7 @@ public struct SidebarAttentionOccurrence: Codable, Sendable, Hashable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(timestamp, forKey: .timestamp)
         try c.encodeIfPresent(timestamp?.timeIntervalSinceReferenceDate, forKey: .timestampExact)
+        try c.encodeIfPresent(displayedAt, forKey: .displayedAt)
         try c.encode(text, forKey: .text)
         try c.encodeIfPresent(source, forKey: .source)
     }
@@ -745,15 +758,23 @@ public enum SidebarProjection {
                 if let exact = wt.sidebar?.attentionTimestamps?["worktree"] {
                     occurrence.timestamp = Date(timeIntervalSinceReferenceDate: exact)
                 }
+                occurrence.displayedAt = wt.sidebar?.attentionDisplayTimes?["worktree"]
                 items.append(.init(id: stable, projectID: projectID, worktreeID: wt.path, paneID: nil,
                                    projectName: wt.repoDisplayName, worktreeName: wt.displayName, title: occurrence.text,
                                    occurrence: occurrence, isBusy: false, worktreeEmoji: wt.effectiveEmoji))
             }
             for leaf in wt.layout?.leaves ?? [] where leaf.attentionText != nil || leaf.isBusy {
-                items.append(.init(id: "\(stable):\(wt.sidebar?.paneIDs?[leaf.sessionName] ?? leaf.sessionName)", projectID: projectID, worktreeID: wt.path,
+                let slot = wt.sidebar?.paneIDs?[leaf.sessionName] ?? leaf.sessionName
+                var occurrence = leaf.attentionText.map {
+                    SidebarAttentionOccurrence(timestamp: wt.sidebar?.attentionTimestamps?[slot]
+                        .map(Date.init(timeIntervalSinceReferenceDate:)) ?? leaf.attentionTimestamp,
+                        text: $0, source: leaf.attentionSource)
+                }
+                occurrence?.displayedAt = wt.sidebar?.attentionDisplayTimes?[slot]
+                items.append(.init(id: "\(stable):\(slot)", projectID: projectID, worktreeID: wt.path,
                                    paneID: leaf.sessionName, projectName: wt.repoDisplayName, worktreeName: wt.displayName,
                                    title: leaf.attentionText ?? leaf.displayTitle,
-                                   occurrence: leaf.attentionText.map { .init(timestamp: wt.sidebar?.attentionTimestamps?[wt.sidebar?.paneIDs?[leaf.sessionName] ?? leaf.sessionName].map(Date.init(timeIntervalSinceReferenceDate:)) ?? leaf.attentionTimestamp, text: $0, source: leaf.attentionSource) },
+                                   occurrence: occurrence,
                                    isBusy: leaf.isBusy, worktreeEmoji: wt.effectiveEmoji))
                 if leaf.isBusy, let startedAt = wt.sidebar?.agentProgressTimes?.values.max() {
                     items[items.count - 1].runningSince = Date(timeIntervalSinceReferenceDate: startedAt)

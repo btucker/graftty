@@ -994,6 +994,10 @@ struct GrafttyApp: App {
                 for activity in events {
                     services.claudeSessionRegistry.recordFileActivity(activity, in: state)
                     switch activity {
+                    case .subagent(let event):
+                        if let pending = state.applySubagentHook(event.request, at: event.occurredAt) {
+                            pendingNotifications.append(pending)
+                        }
                     case .recap(let event):
                         let churn = services.statsStore.stats[event.worktree]?.toWire().measuredCodeChurn
                         state.recordAgentRecap(event.recap, callerPath: event.worktree, reportedAt: event.reportedAt,
@@ -1027,13 +1031,13 @@ struct GrafttyApp: App {
                         // The socket hook does the same, but it is lost while the app restarts or is busy.
                         if event.hookEvent == .sessionStart, event.runtime == .claude {
                             state.clearSupersededSubagentAttention(callerAgentID: event.agentID, runtime: event.runtime,
-                                sessionID: event.sessionID, paneSessionName: event.paneSessionName,
+                                sessionID: event.sessionID, paneSessionName: event.paneSessionName ?? event.inputPaneSessionName,
                                 progressedAt: event.progressedAt)
                         }
                     case .stop(let event):
                         guard state.indices(forWorktreePath: event.worktree) != nil else { continue }
                         state.updateWorktree(atPath: event.worktree) { $0.recordTurnStop(agentID: event.agentID) }
-                        if event.subagentsRunning != true, event.agentsInFlight != true {
+                        if event.subagentsRunning != true, event.agentsInFlight == false {
                             state.clearSubagentAttention(callerAgentID: event.agentID, runtime: event.runtime,
                                 sessionID: event.sessionID, progressedAt: event.stoppedAt)
                         }

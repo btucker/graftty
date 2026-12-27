@@ -155,13 +155,27 @@ struct AttentionFileHandoffTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let handoff = AttentionFileHandoff(rootDirectory: root)
-        for agentsInFlight in [true, nil] {
+        for agentsInFlight in [true, false] {
             _ = try handoff.stop(worktree: "/repo", agentID: "agent", runtime: .claude, sessionID: "s",
                 paneSessionName: nil, stopHookActive: true, agentsInFlight: agentsInFlight)
         }
         var stops: [AttentionFileStopEvent] = []
         #expect(try handoff.consumeStops { stops.append($0) } == 2)
-        #expect(stops.compactMap(\.agentsInFlight) == [true])
+        #expect(stops.compactMap(\.agentsInFlight) == [true, false])
+    }
+
+    @Test func lastSubagentEndingWhileTeammateRemainsChangesLiveness() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let handoff = AttentionFileHandoff(rootDirectory: root)
+        for busy in [true, false, false] {
+            _ = try handoff.stop(worktree: "/repo", agentID: "agent", runtime: .claude,
+                sessionID: "s", paneSessionName: nil, stopHookActive: true,
+                subagentsRunning: busy, agentsInFlight: true)
+        }
+        var states: [Bool] = []
+        try handoff.consumeStops { states.append($0.subagentsRunning == true) }
+        #expect(states == [true, false])
     }
 
     @Test("Socket completion retires only its report and fences duplicate file Stops")

@@ -267,15 +267,18 @@ public extension AppState {
         case .worktree: pane = nil
         }
         var updated = worktree
-        guard updated.setAgentStopAttentionIfAbsent(attention, pane: pane) else {
-            return nil
+        let isNew = updated.setAgentStopAttentionIfAbsent(attention, pane: pane)
+        if isNew || updated.paneAttention != worktree.paneAttention || updated.attention != worktree.attention {
+            repos[index.repo].worktrees[index.worktree] = updated
         }
-        repos[index.repo].worktrees[index.worktree] = updated
-        return AgentStopNotification.content(
+        guard isNew else { return nil }
+        var notification = AgentStopNotification.content(
             runtime: runtime, worktreeName: worktreeName, worktreePath: callerPath,
             sessionID: sessionID ?? "\(runtime.rawValue):\(worktreeName):\(callerPath)",
             paneSessionName: paneSessionName, reason: reason, timestamp: now
         )
+        notification.prompt = attention
+        return notification
     }
 
     /// Provider progress clears `.agentStop` attention owned by the same session (AGENT-3.4).
@@ -287,6 +290,26 @@ public extension AppState {
         if userPrompted {
             updateWorktree(atPath: callerPath) { $0.dismissNotices(promptedSessionKey: key, at: progressedAt) }
         }
+    }
+
+    /// Directory changes do not transfer the pane. Route both the overlay and
+    /// the notification to its live owner, even when the project path differs.
+    @discardableResult
+    mutating func applySubagentHook(_ request: TeamHookRequest, at date: Date = Date())
+        -> (AgentStopNotificationContent, String)? {
+        guard request.runtime == .claude, let child = request.subagentID, !child.isEmpty else { return nil }
+        guard let reason = request.subagentAttentionReason else {
+            guard request.clearsSubagentAttention else { return nil }
+            clearSubagentAttention(callerAgentID: request.callerAgentID, runtime: request.runtime,
+                sessionID: request.sessionID, subagentID: child, toolCall: request.subagentToolCall, progressedAt: date)
+            return nil
+        }
+        let path = OpenResourceRouting.worktree(path: request.callerWorktree,
+            paneSessionName: request.paneSessionName, state: self)?.path ?? request.callerWorktree
+        guard let notification = recordAgentAttention(callerPath: path, callerAgentID: request.callerAgentID,
+            runtime: request.runtime, reason: reason, sessionID: request.sessionID, paneSessionName: request.paneSessionName,
+            subagentID: child, toolCall: request.subagentToolCall, now: date) else { return nil }
+        return (notification, path)
     }
 
     /// Clears the prompt for one subagent's tool call, all of its prompts when

@@ -98,8 +98,14 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
     public var subagentToolCall: String?
     /// Why that subagent asks the user. Nil when its hook clears a prompt instead.
     /// Separate from `attentionReason`, which an older host would take for the parent's.
-    public var subagentAttentionReason: AgentHookAttentionReason?
-    /// True on a Stop that leaves agents running that can own an open prompt.
+    private var subagentReasonValue: String?
+    public var subagentAttentionReason: AgentHookAttentionReason? {
+        get { subagentReasonValue.flatMap(AgentHookAttentionReason.init(rawValue:)) }
+        set { subagentReasonValue = newValue?.rawValue }
+    }
+    // Unknown reasons from a newer client are neither a raise we understand nor a clear.
+    var clearsSubagentAttention: Bool { subagentReasonValue == nil }
+    /// Only false confirms no background owner. Nil for unavailable registries and legacy hooks.
     public var agentsInFlight: Bool?
 
     public init(callerWorktree: String, callerAgentID: String? = nil, runtime: TeamHookRuntime,
@@ -124,7 +130,7 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
         self.subagentsRunning = subagentsRunning
         self.subagentID = subagentID
         self.subagentToolCall = subagentToolCall
-        self.subagentAttentionReason = subagentAttentionReason
+        self.subagentReasonValue = subagentAttentionReason?.rawValue
         self.agentsInFlight = agentsInFlight
     }
 
@@ -143,7 +149,7 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
         case subagentsRunningFlag = "subagents_running"
         case subagentID = "subagent_id"
         case subagentToolCall = "subagent_tool_call"
-        case subagentAttentionReason = "subagent_attention_reason"
+        case subagentReasonValue = "subagent_attention_reason"
         case agentsInFlight = "agents_in_flight"
     }
 
@@ -168,10 +174,9 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
             contextRequired: try container.decodeIfPresent(Bool.self, forKey: .contextRequired),
             subagentID: try container.decodeIfPresent(String.self, forKey: .subagentID),
             subagentToolCall: try container.decodeIfPresent(String.self, forKey: .subagentToolCall),
-            subagentAttentionReason: try container.decodeIfPresent(String.self, forKey: .subagentAttentionReason)
-                .flatMap(AgentHookAttentionReason.init(rawValue:)),
             agentsInFlight: try container.decodeIfPresent(Bool.self, forKey: .agentsInFlight)
         )
+        subagentReasonValue = try container.decodeIfPresent(String.self, forKey: .subagentReasonValue)
     }
 }
 

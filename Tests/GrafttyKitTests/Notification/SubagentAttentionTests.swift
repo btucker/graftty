@@ -10,7 +10,7 @@ import Testing
 struct SubagentAttentionTests {
     private func hook(_ event: TeamHookEvent, reason: AgentHookAttentionReason? = nil, subagent: String? = nil,
                       call: String? = nil, subagentsRunning: Bool = false, session: String = "session",
-                      stopHookActive: Bool = true, contextRequired: Bool? = nil, agentsInFlight: Bool? = nil,
+                      stopHookActive: Bool = true, contextRequired: Bool? = nil, agentsInFlight: Bool? = false,
                       runtime: TeamHookRuntime = .claude, worktree: String = "/repo",
                       on platform: ControlRequestCoreTests.RecordingPlatform) async {
         _ = await ControlRequestCore.handleRequest(.teamHook(
@@ -72,6 +72,8 @@ struct SubagentAttentionTests {
     @Test func parentStopClearsAFinishedSubagentsPrompt() async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
         await hook(.permissionRequest, reason: .permission, subagent: "sub-a", on: platform)
+        await hook(.stop, agentsInFlight: nil, on: platform)
+        #expect(try await listed(platform).count == 1, "A missing registry leaves the owner unknown")
         await hook(.stop, agentsInFlight: true, on: platform)
         #expect(try await listed(platform).count == 1, "A teammate or workflow agent can still own the prompt")
         await hook(.stop, on: platform)
@@ -122,7 +124,7 @@ struct SubagentAttentionTests {
         }
         await ask(parent: parentFirst)
         await ask(parent: !parentFirst)
-        await ask(parent: parentFirst)
+        await ask(parent: true)
         #expect(platform.notifications.count == 2, "A repeated signal is not a new prompt")
         await answer(parent: answerParentFirst)
         let left = try #require(platform.state.repos[0].worktrees[0].paneAttention.values.first)
@@ -163,10 +165,13 @@ struct SubagentAttentionTests {
             var worktree = platform.state.repos[0].worktrees[0]
             worktree.setAttention(notice, pane: slot)
             worktree.setAttention(notice, pane: slot)
+            let metadata = SidebarHostNavigation.metadata(for: worktree, projectID: "p", folders: [])
+            #expect(metadata.waitingBehindNotification == [slot.id.uuidString])
             #expect(worktree.paneAttention[slot]?.text == "Build done")
             #expect(worktree.paneAttention[slot]?.awaitsAnswer == true, "Typing into the pane would answer the prompt")
             clear(&worktree)
-            #expect(worktree.paneAttention[slot] == prompt)
+            #expect(worktree.paneAttention[slot]?.timestamp == prompt.timestamp)
+            #expect(worktree.paneAttention[slot]?.providerSessionKey == prompt.providerSessionKey)
         }
         platform.state.repos[0].worktrees[0].setAttention(notice, pane: slot)
         platform.state.applyUserClear(path: "/repo", paneSessionName: platform.paneSession)
@@ -324,5 +329,142 @@ struct SubagentAttentionTests {
                                       subagentToolCall: "call", subagentAttentionReason: .question, agentsInFlight: true)
         let data = try JSONEncoder().encode(request)
         #expect(try JSONDecoder().decode(TeamHookRequest.self, from: data) == request)
+    }
+
+    @Test("@spec AGENT-3.63: When a covered permission becomes visible again, the application shall order it after the previous display while preserving its original time for cleanup and notifications.")
+    func intermediateSnapshotCanBeSkipped() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        var sidebar = SidebarAttentionWorkspace()
+        await hook(.permissionRequest, reason: .permission, subagent: "a", on: platform)
+        let original = try sidebarItem(platform)
+        for id in ["b", "c"] {
+            await hook(.permissionRequest, reason: .permission, subagent: id, on: platform)
+        }
+        let shown = try sidebarItem(platform)
+        let occurrence = try #require(shown.occurrence)
+        sidebar.merge([shown])
+        sidebar.dismissOccurrence(shown)
+        #expect(SidebarHostNavigation.acknowledge(in: &platform.state, worktreeID: "/repo",
+            paneID: platform.paneSession, occurrence: occurrence))
+        await hook(.postToolUse, subagent: "b", on: platform)
+        let restored = try sidebarItem(platform)
+        #expect(restored.occurrence?.timestamp == original.occurrence?.timestamp)
+        sidebar.merge([restored])
+        #expect(!sidebar.isDismissed(restored))
+        #expect(sidebar.items.count == 1)
+    }
+
+    @Test func dismissalDoesNotFenceAnEarlierStop() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        await hook(.permissionRequest, reason: .permission, subagent: "a", on: platform)
+        let initial = try sidebarItem(platform)
+        let raised = try #require(initial.occurrence?.timestamp)
+        _ = platform.state.applyUserNotify(path: "/repo", text: "done", clearAfter: nil,
+            paneSessionName: platform.paneSession, now: raised.addingTimeInterval(2))
+        platform.state.applyUserClear(path: "/repo", paneSessionName: platform.paneSession)
+        #expect(try sidebarItem(platform).occurrence?.timestamp == raised)
+        let cleared = platform.state.clearSubagentAttention(callerAgentID: nil, runtime: .claude,
+            sessionID: "session", progressedAt: raised.addingTimeInterval(1))
+        #expect(cleared)
+    }
+
+    @Test func parentPaneOwnsThePromptAfterChangingDirectories() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        platform.state.repos[0].worktrees.append(WorktreeEntry(path: "/other", branch: "other", state: .running))
+        await hook(.permissionRequest, reason: .permission, subagent: "child", worktree: "/other", on: platform)
+        #expect(platform.state.worktree(forPath: "/other")?.attention == nil)
+        #expect(try await listed(platform).map(\.paneID) == [platform.paneSession])
+        #expect(platform.notifications.first?.userInfo["worktree_path"] == "/repo")
+    }
+
+    @Test(arguments: [true, false])
+    func identicalConcurrentRequestsWaitForBatchCompletion(dismissFirst: Bool) async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let request = TeamHookRequest(callerWorktree: "/repo", runtime: .claude, event: .permissionRequest,
+            sessionID: "session", paneSessionName: platform.paneSession, subagentID: "a",
+            subagentToolCall: "read", subagentAttentionReason: .permission)
+        let t = Date(timeIntervalSinceReferenceDate: 100)
+        platform.state.applySubagentHook(request, at: t)
+        if dismissFirst { platform.state.applyUserClear(path: "/repo", paneSessionName: platform.paneSession) }
+        platform.state.applySubagentHook(request, at: t.addingTimeInterval(1))
+        await hook(.postToolUse, subagent: "a", call: "read", on: platform)
+        #expect(try await listed(platform).count == 1)
+        await hook(.postToolUse, subagent: "a", on: platform)
+        #expect(try await listed(platform).isEmpty)
+    }
+
+    @Test func delayedPermissionRespectsNewerPaneEvents() throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let slot = try #require(platform.state.worktree(forPath: "/repo")?.splitTree.allLeaves.first)
+        let request = TeamHookRequest(callerWorktree: "/repo", runtime: .claude, event: .permissionRequest,
+            sessionID: "session", paneSessionName: platform.paneSession, subagentID: "a", subagentAttentionReason: .permission)
+        let t = Date()
+        for source: AttentionSource in [.userNotify, .commandFinished] {
+            let newer = Attention(text: "Finished", timestamp: t, source: source)
+            platform.state.repos[0].worktrees[0].setAttention(newer, pane: slot)
+            platform.state.applySubagentHook(request, at: t.addingTimeInterval(-1))
+            let shown = try #require(platform.state.worktree(forPath: "/repo")?.paneAttention[slot])
+            #expect(shown.source == source)
+            #expect(shown.awaitsAnswer == (source == .userNotify))
+        }
+    }
+
+    @Test func pendingAndDismissedPermissionsStillOwnTerminalInput() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let session = platform.paneSession
+        let request = TeamHookRequest(callerWorktree: "/repo", runtime: .claude, event: .permissionRequest,
+            sessionID: "session", paneSessionName: session, subagentID: "a", subagentAttentionReason: .permission)
+        platform.onDrainAttentionHandoff = { [unowned platform] in
+            platform.state.applySubagentHook(request)
+        }
+        func explain() async -> WorktreeManagementResponse {
+            await AttentionExplainDelivery.deliver(worktreeID: "/repo", paneID: session, platform: platform)
+        }
+        guard case .error = await explain() else { Issue.record("sent Enter to a pending permission"); return }
+        platform.onDrainAttentionHandoff = nil
+        let occurrence = try #require(sidebarItem(platform).occurrence)
+        #expect(SidebarHostNavigation.acknowledge(in: &platform.state, worktreeID: "/repo",
+            paneID: session, occurrence: occurrence))
+        #expect(try await listed(platform).isEmpty)
+        guard case .error = await explain() else { Issue.record("sent Enter to a dismissed permission"); return }
+        #expect(platform.platformRequests.isEmpty)
+        await hook(.postToolUse, subagent: "a", on: platform)
+        #expect(await explain() == .ok)
+    }
+
+    @Test func unknownReasonDoesNotClearAPermission() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        await hook(.permissionRequest, reason: .permission, subagent: "a", on: platform)
+        let request = TeamHookRequest(callerWorktree: "/repo", runtime: .claude, event: .permissionRequest,
+            sessionID: "session", paneSessionName: platform.paneSession, subagentID: "a", subagentAttentionReason: .question)
+        let future = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+            .replacingOccurrences(of: "question", with: "future")
+        let decoded = try JSONDecoder().decode(TeamHookRequest.self, from: Data(future.utf8))
+        #expect(decoded.subagentAttentionReason == nil)
+        platform.state.applySubagentHook(decoded)
+        #expect(try await listed(platform).count == 1)
+    }
+
+    @Test func batchedNotificationsTrackTheirOwnPrompt() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        await hook(.permissionRequest, reason: .permission, subagent: "a", on: platform)
+        await hook(.permissionRequest, reason: .question, subagent: "b", on: platform)
+        await hook(.postToolUse, subagent: "b", on: platform)
+        let shown = try #require(platform.state.worktree(forPath: "/repo")?.paneAttention.values.first)
+        let current = platform.notifications.filter { $0.isOpenPrompt(in: shown) }
+        #expect(current == [platform.notifications[0]])
+    }
+
+    @Test func dismissingAParentDoesNotGiveInputToItsChild() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let slot = try #require(platform.state.worktree(forPath: "/repo")?.splitTree.allLeaves.first)
+        await hook(.permissionRequest, reason: .permission, subagent: "child", on: platform)
+        await hook(.permissionRequest, reason: .question, on: platform)
+        platform.state.applyUserClear(path: "/repo", paneSessionName: platform.paneSession)
+        await hook(.postToolUse, subagent: "child", on: platform)
+        #expect(try await listed(platform).isEmpty)
+        #expect(platform.state.repos[0].worktrees[0].promptOwnsInput(in: slot))
+        await hook(.postToolUse, on: platform)
+        #expect(!platform.state.repos[0].worktrees[0].promptOwnsInput(in: slot))
     }
 }

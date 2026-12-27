@@ -130,7 +130,7 @@ public final class ClaudeSessionRegistry {
             sessionID = stop.sessionID ?? stop.agentID
             pane = stop.paneSessionName; occurredAt = stop.stoppedAt
             attentionReason = nil; subagentsRunning = stop.subagentsRunning == true
-        case .recap, .response:
+        case .recap, .response, .subagent:
             return
         }
         guard let pane, appState.worktree(forPath: path)?.paneSlot(forSessionName: pane) != nil else { return }

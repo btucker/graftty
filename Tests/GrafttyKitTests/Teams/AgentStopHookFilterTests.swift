@@ -72,14 +72,20 @@ struct ClaudeRunningSubagentDetectionTests {
         ]
         for payload in payloads {
             #expect(!AgentStopHookFilter.hasRunningSubagent(stdinJSON: payload))
-            #expect(!AgentStopHookFilter.hasAgentInFlight(stdinJSON: payload))
+            #expect(AgentStopHookFilter.hasAgentInFlight(stdinJSON: payload) != true)
         }
+    }
+
+    @Test func missingRegistryIsNotAnEmptyRegistry() {
+        #expect(AgentStopHookFilter.hasAgentInFlight(stdinJSON: [:]) == nil)
+        #expect(AgentStopHookFilter.hasAgentInFlight(stdinJSON: ["background_tasks": [NSNull()]]) == nil)
+        #expect(AgentStopHookFilter.hasAgentInFlight(stdinJSON: ["background_tasks": []]) == false)
     }
 
     @Test func teammatesAndWorkflowsCanStillOwnAPrompt() {
         for (type, isSubagent) in [("subagent", true), ("teammate", false), ("workflow", false)] {
             let payload: [String: Any] = ["background_tasks": [["type": type, "status": "running"]]]
-            #expect(AgentStopHookFilter.hasAgentInFlight(stdinJSON: payload))
+            #expect(AgentStopHookFilter.hasAgentInFlight(stdinJSON: payload) == true)
             #expect(AgentStopHookFilter.hasRunningSubagent(stdinJSON: payload) == isSubagent)
         }
     }

@@ -75,8 +75,13 @@ public enum AgentStopHookFilter {
     /// Whether a prompt raised under this session can still be open after its
     /// Stop (AGENT-3.61). In-process teammates and workflow agents also prompt
     /// under the parent's session, though only subagents keep a pane busy.
-    public static func hasAgentInFlight(stdinJSON: [String: Any]) -> Bool {
-        hasBackgroundTask(ofType: ["subagent", "teammate", "workflow"], stdinJSON: stdinJSON)
+    /// Nil means Claude could not read the task registry. Only an explicit
+    /// false is evidence that no child still owns an open prompt.
+    public static func hasAgentInFlight(stdinJSON: [String: Any]) -> Bool? {
+        if hasBackgroundTask(ofType: ["subagent", "teammate", "workflow"], stdinJSON: stdinJSON) { return true }
+        guard let tasks = stdinJSON["background_tasks"] as? [[String: Any]],
+              tasks.allSatisfy({ $0["type"] is String }) else { return nil }
+        return false
     }
 
     private static func hasBackgroundTask(ofType types: Set<String>, stdinJSON: [String: Any]) -> Bool {

@@ -134,7 +134,7 @@ public enum ControlRequestCore {
                                   runtime: request.runtime, event: request.event, sessionID: request.sessionID,
                                   paneSessionName: request.paneSessionName, attentionReason: request.attentionReason,
                                   stopHookActive: request.stopHookActive, turnID: request.turnID, fallbackReport: request.fallbackReport,
-                                  subagentsRunning: request.subagentsRunning, agentsInFlight: request.agentsInFlight == true,
+                                  subagentsRunning: request.subagentsRunning, agentsInFlight: request.agentsInFlight,
                                   contextRequired: request.contextRequired == true, platform: platform)
         case .capabilities:
             // ATTN-2.27
@@ -488,18 +488,8 @@ public enum ControlRequestCore {
     /// activity and could register the subagent as the pane's agent.
     private static func subagentHook(_ request: TeamHookRequest, platform: any ControlPlatform) -> ResponseMessage {
         let revisionBefore = platform.state.persistenceRevision
-        if let reason = request.subagentAttentionReason {
-            if let notification = platform.state.recordAgentAttention(
-                callerPath: request.callerWorktree, callerAgentID: request.callerAgentID, runtime: request.runtime,
-                reason: reason, sessionID: request.sessionID, paneSessionName: request.paneSessionName,
-                subagentID: request.subagentID, toolCall: request.subagentToolCall
-            ) {
-                platform.postAgentNotification(notification, worktreePath: request.callerWorktree)
-            }
-        } else {
-            platform.state.clearSubagentAttention(
-                callerAgentID: request.callerAgentID, runtime: request.runtime,
-                sessionID: request.sessionID, subagentID: request.subagentID, toolCall: request.subagentToolCall)
+        if let (notification, path) = platform.state.applySubagentHook(request) {
+            platform.postAgentNotification(notification, worktreePath: path)
         }
         if platform.state.persistenceRevision != revisionBefore {
             do { try platform.stateDidChange() } catch { return .error(String(describing: error)) }
@@ -510,7 +500,7 @@ public enum ControlRequestCore {
     private static func teamHook(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
                                  event: TeamHookEvent, sessionID: String?, paneSessionName: String?,
                                  attentionReason: AgentHookAttentionReason?, stopHookActive: Bool, turnID: String?,
-                                 fallbackReport: AttentionFileRecapEvent?, subagentsRunning: Bool, agentsInFlight: Bool,
+                                 fallbackReport: AttentionFileRecapEvent?, subagentsRunning: Bool, agentsInFlight: Bool?,
                                  contextRequired: Bool,
                                  platform: any ControlPlatform) async -> ResponseMessage {
         if event != .sessionStart {
@@ -546,7 +536,7 @@ public enum ControlRequestCore {
         case .recordStoppedTurn:
             // Saved here because a Stop that asks for a recap returns before the save below.
             // The turn is finished even if this save fails, so record it; the next save includes the clear.
-            if !subagentsRunning, !agentsInFlight,
+            if !subagentsRunning, agentsInFlight == false,
                platform.state.clearSubagentAttention(callerAgentID: callerAgentID, runtime: runtime, sessionID: sessionID) {
                 try? platform.stateDidChange()
             }

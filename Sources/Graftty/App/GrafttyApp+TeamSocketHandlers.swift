@@ -95,14 +95,12 @@ extension GrafttyApp {
         ProjectNotificationIdentity.apply(to: &notification, worktree: worktree, repo: repo)
         if let post { return post(notification) }
         let pane = content.userInfo["pane_session_name"].flatMap { worktree.paneSlot(forSessionName: $0) }
-        let openPrompts: @MainActor @Sendable (WorktreeEntry?) -> [Attention] = { worktree in
-            (pane.map { worktree?.paneAttention[$0] } ?? worktree?.attention)?.openItems ?? []
-        }
-        if content.userInfo["attention_reason"] != nil, let prompt = openPrompts(worktree).first,
-           prompt.source == .agentStop {
+        if let prompt = content.prompt {
             let isCurrent: @MainActor @Sendable () -> Bool = {
-                openPrompts(appState.wrappedValue.worktree(forPath: worktreePath)).contains(prompt)
+                let current = appState.wrappedValue.worktree(forPath: worktreePath)
+                return content.isOpenPrompt(in: pane.map { current?.paneAttention[$0] } ?? current?.attention)
             }
+            guard isCurrent() else { return }
             MacPushNotifications.publish(repo: repo, worktree: worktree, kind: .agentInput,
                 paneSlotID: pane?.id.uuidString, timestamp: prompt.timestamp, title: content.title, body: content.body,
                 isCurrent: isCurrent)
