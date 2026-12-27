@@ -101,13 +101,14 @@ struct NativeFilePreviewTests {
     }
 
     private func waitForValues(in web: WKWebView, expression: String, expected: [String]) async throws {
-        let deadline = ContinuousClock.now + .seconds(45)
-        var result: [String]?
-        repeat {
-            result = try await web.evaluateJavaScript(expression) as? [String]
-            if result == expected { break }
+        // On a cold simulator the first evaluation can run in the blank
+        // document and return only after the preview has finished loading.
+        let deadline = ContinuousClock.now + .seconds(90)
+        while (web.isLoading || web.url == nil) && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
-        } while ContinuousClock.now < deadline
+        }
+        try #require(!web.isLoading && web.url != nil)
+        let result = try await web.evaluateJavaScript(expression) as? [String]
         #expect(result == expected)
     }
 
