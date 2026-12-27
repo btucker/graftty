@@ -1033,10 +1033,30 @@ extension GrafttyApp {
                 chromeTabOnDisconnect: chromeTabOnDisconnect,
                 chromeTabRegisterFrameSink: chromeTabRegisterFrameSink,
                 agentChatOpener: agentChatOpener,
-                agentLinkRows: buildWorktreePanesSnapshot,
+                agentLinkRows: { target in
+                    guard localWorktreeOrigin.deviceID == target.device else { return [] }
+                    let repos = appStateBinding.wrappedValue.repos
+                    var matches: [WorktreePanes] = []
+                    for repo in repos {
+                        let project = "\(target.device.value):\(repo.id.uuidString)"
+                        for entry in SidebarHostNavigation.displayedWorktrees(in: repo)
+                        where SidebarHostNavigation.worktreeID(for: entry, projectID: project) == target.sidebar {
+                            matches.append(WorktreePanes(entry: entry, repo: repo, inputs: WorktreeRowInputs(
+                                origin: localWorktreeOrigin, projectID: project, displayName: "")))
+                        }
+                    }
+                    guard matches.count == 1, let path = matches.first?.path,
+                          repos.flatMap(\.worktrees).filter({ $0.path == path }).count == 1 else { return [] }
+                    return matches
+                },
                 agentLinkRelay: { route, viewer in
                     let connection = try await services.remoteMacsModel.agentLinkDownstream(route)
-                    return try await connection.openAgentLinkOrigin(target: route.target, viewer: viewer)
+                    let stream = try await connection.openAgentLinkOrigin(target: route.target, viewer: viewer)
+                    guard (try? await services.remoteMacsModel.agentLinkDownstream(route)) === connection else {
+                        stream.close(promise: nil)
+                        throw AgentLink.Failure.unavailable
+                    }
+                    return stream
                 },
                 displayOwnershipStore: displayOwnershipStore,
                 sshConnectionRegistry: sshConnectionRegistry,

@@ -329,6 +329,7 @@ final class RemoteMacsModel: ObservableObject {
         let matches = savedRemoteMacs.filter { $0.id == route.target.device }
         guard matches.count == 1, let origin = matches.first, origin.id != identity.id,
               connectionState(for: RemoteMacIdentity(origin)) != .connected,
+              connectionState(for: RemoteMacIdentity(origin)) != .needsPairing,
               connectionState(for: identity) == .connected, paneFeedFailures[identity] == nil,
               let relay = browserConnection(for: identity) else { throw AgentLink.Failure.unavailable }
         return try await agentLinkSessions.open(url, route: route, origin: origin.fingerprint,

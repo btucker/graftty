@@ -363,7 +363,7 @@ struct RemoteMacConnectionLoopbackTests {
                     return .error(code: "denied", message: "Denied", forceAllowed: false, shortStatus: nil)
                 }
                 return .openResource(.url(URL(string: "http://[::1]:\(port)/")!))
-            }, agentLinkRows: { [row] }, displayOwnershipStore: SessionDisplayOwnershipStore())
+            }, agentLinkRows: { _ in [row] }, displayOwnershipStore: SessionDisplayOwnershipStore())
         let downstream = DirectSSHHostConnection(clientKey: relayKey, expectedHostFingerprint: host.fingerprint)
         let intermediary = DirectSSHHostServer(hostKey: relayKey, trustedPeerStore: relayStore,
             streamFactory: { _, _ in EchoTerminalStream() },

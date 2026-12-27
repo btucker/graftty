@@ -55,7 +55,7 @@ struct HostBrowserView: View {
                     canGoForward: browser.webView?.canGoForward == true,
                     onBack: { browser.webView?.goBack() },
                     onForward: { browser.webView?.goForward() },
-                    onReload: { browser.error = nil; browser.webView?.reload() })
+                    onReload: { if let view = browser.webView { browser.error = nil; view.reload() } })
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -165,6 +165,11 @@ private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDe
             agentDestination = agentLink.flatMap { BrowserDestination(url: $0.url) }
             let configuration: WKWebViewConfiguration
             if let agentLink {
+                if relayed {
+                    await connection.onClose { [weak self] in await self?.relayClosed(operation) }
+                    guard await connection.state == .connected else { relayClosed(operation); return }
+                    guard self.operation == operation, !Task.isCancelled else { return }
+                }
                 do {
                     configuration = try await network.startAgentPage(agentLink, hostID: host.id) { socket, name, port, reply in
                         guard BrowserDestination(host: name, port: port) == agentLink.listener else {
@@ -174,14 +179,16 @@ private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDe
                     }
                 } catch {
                     guard self.operation == operation, !Task.isCancelled else { return }
-                    if canUseChrome, agentLink.supportsPinnedChrome {
+                    if agentLink.isRelayed {
+                        self.operation = nil
+                        self.error = "Could not reserve this device port. " + AgentLink.Failure.unavailable.message
+                        await connection.close()
+                    } else if canUseChrome, agentLink.supportsPinnedChrome {
                         // A collision cannot fall through to a local load. Host
                         // Chrome independently verifies pane ownership and consent.
                         hostLaunch = ChromeTabInitialLaunch(id: UUID(), url: url.absoluteString, agentListener: agentLink.listener.host)
                     } else {
-                        self.error = agentLink.isRelayed
-                            ? "Could not reserve this device port. " + AgentLink.Failure.unavailable.message
-                            : "This port is busy on your device. Close the other listener and reopen the link."
+                        self.error = "This port is busy on your device. Close the other listener and reopen the link."
                     }
                     return
                 }
@@ -206,6 +213,12 @@ private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDe
             guard self.operation == operation, !Task.isCancelled else { return }
             self.error = relayed ? AgentLink.Failure.unavailable.message : error.localizedDescription
         }
+    }
+
+    private func relayClosed(_ id: UUID) {
+        guard operation == id else { return }
+        stop()
+        error = AgentLink.Failure.unavailable.message
     }
 
     func stop() {

@@ -34,6 +34,7 @@ public actor DirectSSHHostConnection {
     private let authenticationTimeout: Duration
     /// Resources such as a Tailcat peer that must outlive the SSH transport.
     private var closeHandlers: [@Sendable () async -> Void] = []
+    private var nestedStream = false
     private var channel: Channel?
     private var handlerBox: DirectSSHHandlerBox?
     private var onStateChange: (@Sendable (State) -> Void)?
@@ -82,7 +83,8 @@ public actor DirectSSHHostConnection {
 
     /// Only the local pairing store supplies the pin. Never reuse the intermediary's
     /// host identity or send an enrollment username over the inner connection.
-    public func openRelayedAgentLink(_ url: URL, route: AgentLinkRoute, pin: RemoteIdentityFingerprint)
+    public func openRelayedAgentLink(_ url: URL, route: AgentLinkRoute, pin: RemoteIdentityFingerprint,
+                                      stillPaired: @escaping @Sendable () -> Bool = { true })
         async throws -> (AgentLink, DirectSSHHostConnection) {
         guard pin != expectedHostFingerprint, AgentLink.handles(url),
               let endpoint = BrowserDestination(url: url) else { throw AgentLink.Failure.unavailable }
@@ -90,6 +92,8 @@ public actor DirectSSHHostConnection {
         let stream = try await agentStream(AgentLinkRoute.relayPrefix + AgentLinkRoute.encode(route))
         do {
             try await inner.connect(transport: .agentLink(stream))
+            try Task.checkCancellation()
+            guard stillPaired() else { throw AgentLink.Failure.unavailable }
             let response = try await inner.sendWorktreeManagement(.openResource(
                 worktreeID: try AgentLinkRoute.encode(route.target),
                 request: .port(endpoint.port, host: endpoint.host, session: route.target.paneID)))
@@ -162,6 +166,7 @@ public actor DirectSSHHostConnection {
             let attempt: Attempt
             switch transport {
             case .agentLink(let stream):
+                nestedStream = true
                 attempt = try await stream.pipeline.addHandler(SSHChannelDataCodec()).flatMap {
                     stream.setOption(ChannelOptions.autoRead, value: true)
                 }.flatMap {
@@ -676,7 +681,9 @@ public actor DirectSSHHostConnection {
         sharedWorktreeManagementV1 = nil
         await v1?.close()
         let channel = channel; self.channel = nil; handlerBox = nil
-        try? await channel?.close().get()
+        // An SSH child close can wait indefinitely for the intermediary's ACK.
+        if nestedStream { channel?.close(promise: nil) }
+        else { try? await channel?.close().get() }
         let handlers = closeHandlers; closeHandlers = []
         for handler in handlers { await handler() }
     }

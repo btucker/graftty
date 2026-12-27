@@ -48,6 +48,7 @@ struct SSHHostSessionConfiguration: Sendable {
         trustedPeerStore: TrustedPeerStore,
         expectedDeviceID: RemoteDeviceID? = nil,
         scope: AgentLinkScope? = nil,
+        connections: DirectSSHConnections? = nil,
         activeRemotePeers: ActiveRemotePeerRegistry,
         peerBox: AuthenticatedPeerBox,
         closeTransport: @escaping @Sendable () async -> Void,
@@ -92,7 +93,8 @@ struct SSHHostSessionConfiguration: Sendable {
                         let host = destination.targetHost
                         let port = destination.targetPort
                         return child.eventLoop.makeFutureWithTask {
-                            guard await scope.permits(host: host, port: port), managementAllowed(),
+                            guard await scope.permits(host: host, port: port, peer: peer, mutator: worktreeManagementMutator),
+                                  managementAllowed(),
                                   peerBox.browserTunnelAllowed(host: host, port: port) else {
                                 throw SSHHostSessionError.unsupportedChannelType
                             }
@@ -291,9 +293,9 @@ struct SSHHostSessionConfiguration: Sendable {
                     dispatcher.agentLinkOnly = scope != nil
                     if scope == nil {
                         dispatcher.openAgentStream = { name, stream in
-                            guard let peer = currentPeer(), managementAllowed() else { throw AgentLink.Failure.unavailable }
+                            guard let connections, let peer = currentPeer(), managementAllowed() else { throw AgentLink.Failure.unavailable }
                             try openAgentStream(name, channel: stream, peer: peer, hostKey: hostKey, store: trustedPeerStore,
-                                                active: activeRemotePeers, current: managementAllowed)
+                                                active: activeRemotePeers, connections: connections, current: managementAllowed)
                         }
                     }
                     try child.pipeline.syncOperations.addHandler(dispatcher)
@@ -304,12 +306,17 @@ struct SSHHostSessionConfiguration: Sendable {
 
     private func openAgentStream(_ name: String, channel: Channel, peer: TrustedPeer,
                                  hostKey: Curve25519.Signing.PrivateKey, store: TrustedPeerStore,
-                                 active: ActiveRemotePeerRegistry, current: @escaping @Sendable () -> Bool) throws {
+                                 active: ActiveRemotePeerRegistry, connections: DirectSSHConnections,
+                                 current: @escaping @Sendable () -> Bool) throws {
+        // Nested transports count against the same server limits. Registration
+        // for the direct terminal remains independent of this browser stream.
+        guard connections.insert(channel) else { throw AgentLink.Failure.unavailable }
+        channel.closeFuture.whenComplete { _ in connections.remove(channel) }
         if let agentLinkRelay, let request = AgentLinkRoute.decode(AgentLinkRoute.self, from: name, prefix: AgentLinkRoute.relayPrefix) {
             let task = Task {
                 do {
                     let downstream = try await agentLinkRelay(request, peer.fingerprint)
-                    guard current(), channel.isActive, !Task.isCancelled else {
+                    guard current(), channel.isActive, !Task.isCancelled, connections.authenticate(channel) else {
                         downstream.close(promise: nil)
                         throw AgentLink.Failure.unavailable
                     }
@@ -342,8 +349,11 @@ struct SSHHostSessionConfiguration: Sendable {
         channel.closeFuture.whenComplete { _ in timeout.cancel(); watcher.cancel() }
         let handler = makeHandler(channel: channel, hostKey: hostKey, trustedPeerStore: store,
             expectedDeviceID: viewer.id, scope: scope, activeRemotePeers: active, peerBox: AuthenticatedPeerBox(),
-            closeTransport: { try? await channel.close() },
-            admitAuthenticated: { channel.isActive && current() && SSHUserAuthDelegate.hasCurrentAuthorization(viewer, in: store) },
+            closeTransport: { channel.close(promise: nil) },
+            admitAuthenticated: {
+                channel.isActive && current() && SSHUserAuthDelegate.hasCurrentAuthorization(viewer, in: store)
+                    && connections.authenticate(channel)
+            },
             onAuthenticatedPeer: { _ in timeout.cancel() })
         channel.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil)
         let pipeline = channel.pipeline.syncOperations

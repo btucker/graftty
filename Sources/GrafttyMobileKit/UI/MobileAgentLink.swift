@@ -104,7 +104,7 @@ struct MobileAgentBrowser: View {
     }
 
     var body: some View {
-        Group {
+        ZStack {
             if let prepared {
                 HostBrowserView(url: prepared.link.url, host: prepared.host, agentLink: prepared.link,
                                 session: prepared.session, connectionProvider: { prepared.connection })
@@ -121,6 +121,7 @@ struct MobileAgentBrowser: View {
             }
         }
         .task(id: request.id) {
+            guard prepared == nil else { return }
             do {
                 if let (relay, origin, route) = try request.relayRoute(feed: feed) {
                     guard let coordinator else { throw AgentLink.Failure.unavailable }

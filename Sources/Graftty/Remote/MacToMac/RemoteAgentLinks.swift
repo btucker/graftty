@@ -5,7 +5,8 @@ import GrafttyRemoteClient
 
 extension RemoteMacsModel {
     func openAgentLink(_ url: URL, from identity: RemoteMacIdentity, worktreePath: String, session: String? = nil) {
-        guard let sources = worktreePanesByRemote[identity]?.filter({ $0.path == worktreePath }),
+        guard connectionState(for: identity) == .connected, paneFeedFailure(for: identity) == nil,
+              let sources = worktreePanesByRemote[identity]?.filter({ $0.path == worktreePath }),
               sources.count == 1, let source = sources.first else {
             AgentLinkAlert.show(AgentLink.Failure.unavailable)
             return
@@ -26,6 +27,7 @@ extension RemoteMacsModel {
                     (link, connection) = try await relayedAgentPage(url, via: identity, route: route)
                 } else {
                     guard routes.count == 1, let (origin, row) = routes.first,
+                          connectionState(for: origin) == .connected, paneFeedFailure(for: origin) == nil,
                           let direct = browserConnection(for: origin) else { throw AgentLink.Failure.unavailable }
                     let targetSession = source.directSession(session, in: row)
                     guard session == nil || targetSession != nil else { throw AgentLink.Failure.unavailable }

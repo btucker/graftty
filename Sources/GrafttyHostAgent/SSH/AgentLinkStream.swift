@@ -6,7 +6,7 @@ import NIOConcurrencyHelpers
 import NIOCore
 import NIOSSH
 
-public typealias AgentLinkRows = @MainActor @Sendable () -> [WorktreePanes]
+public typealias AgentLinkRows = @MainActor @Sendable (AgentLinkRoute.Target) -> [WorktreePanes]
 public typealias AgentLinkRelay = @Sendable (AgentLinkRoute, RemoteIdentityFingerprint) async throws -> Channel
 
 /// One activation per nested SSH transport. This grant can only narrow the
@@ -16,7 +16,11 @@ final class AgentLinkScope: Sendable {
     let origin: AgentLinkRoute.Origin
     private let rows: AgentLinkRows
     private let claimed = NIOLockedValueBox(false)
-    private let endpoint = NIOLockedValueBox<BrowserDestination?>(nil)
+    private struct Grant: Sendable {
+        let listener: BrowserDestination
+        let request: WorktreeManagementRequest
+    }
+    private let grant = NIOLockedValueBox<Grant?>(nil)
     private let current: @Sendable () -> Bool
 
     init(origin: AgentLinkRoute.Origin, rows: @escaping AgentLinkRows, current: @escaping @Sendable () -> Bool) {
@@ -25,9 +29,20 @@ final class AgentLinkScope: Sendable {
         self.current = current
     }
 
-    func permits(host: String, port: Int) async -> Bool {
-        guard let allowed = endpoint.withLockedValue({ $0 }), allowed.host == host, Int(allowed.port) == port,
-              origin.target.resolve(in: await rows()) != nil else { return false }
+    /// A different pane can take over a port while the original agent remains
+    /// live. Re-run discovery under the viewer's policy without renewing consent.
+    func permits(host: String, port: Int, peer: TrustedPeer, mutator: WorktreeManagementChannelHandler.Mutator) async -> Bool {
+        guard let grant = grant.withLockedValue({ $0 }), grant.listener.host == host,
+              Int(grant.listener.port) == port, current(),
+              let live = origin.target.resolve(in: await rows(origin.target)),
+              case .openResource(let path, .port(_, _, let session)) = grant.request,
+              path == live.path, session == live.session else { return false }
+        let context = BrowserTunnelApprovalStore.PortRequestContext(deviceID: peer.id, capability: peer.capabilities.portTunnel)
+        let response = await PairedHostRequest.$identity.withValue(.init(deviceID: peer.id, fingerprint: peer.fingerprint)) {
+            await BrowserTunnelApprovalStore.$portRequest.withValue(context) { await mutator(grant.request) }
+        }
+        guard case .openResource(.url(let url)) = response, BrowserDestination(url: url) == grant.listener,
+              let after = origin.target.resolve(in: await rows(origin.target)), after == live else { return false }
         return current()
     }
 
@@ -40,7 +55,7 @@ final class AgentLinkScope: Sendable {
               AgentLinkRoute.decode(AgentLinkRoute.Target.self, from: encoded) == origin.target,
               pane == origin.target.paneID, peer.fingerprint == origin.viewer,
               claimed.withLockedValue({ used in defer { used = true }; return !used }),
-              let live = origin.target.resolve(in: await rows()), current(), !Task.isCancelled else { return denied }
+              let live = origin.target.resolve(in: await rows(origin.target)), current(), !Task.isCancelled else { return denied }
         let identity = RemoteMacConnectionSummary.ID(deviceID: peer.id, fingerprint: peer.fingerprint)
         let local = WorktreeManagementRequest.openResource(worktreeID: live.path,
             request: .port(port, host: host, session: live.session))
@@ -48,14 +63,14 @@ final class AgentLinkScope: Sendable {
             await box.manage(local, using: { [self] request in
                 let response = await mutator(request)
                 guard case .openResource(.url) = response,
-                      let after = origin.target.resolve(in: await rows()),
+                      let after = origin.target.resolve(in: await rows(origin.target)),
                       after == live, !Task.isCancelled else { return denied }
                 return response
             }, isCurrent: { [self] in current() && SSHUserAuthDelegate.hasCurrentAuthorization($0, in: store) })
         }
         guard case .openResource(.agentPort(let url)) = response,
               let listener = BrowserDestination(url: url), current() else { return denied }
-        endpoint.withLockedValue { $0 = listener }
+        grant.withLockedValue { $0 = Grant(listener: listener, request: local) }
         return response
     }
 }
