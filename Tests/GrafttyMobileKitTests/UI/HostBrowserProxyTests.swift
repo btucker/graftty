@@ -153,23 +153,38 @@ struct HostBrowserProxyTests {
                 return Self.pageResponse("viewer")
             }
         }
-        let relay = try BrowserProxy(forwardingTo: "::1", port: pagePort) { socket, _, _ in
-            try await Self.startHTTPFixture(socket: socket, reply: Data()) { _ in
-                await requests.record("relay")
-                return Self.pageResponse("relay")
-            }
-        }
         _ = try await viewer.start()
         defer { viewer.stop() }
-        _ = try await relay.start()
-        defer { relay.stop() }
-        // The simulator shares the Mac's loopback namespace. Put the third
-        // listener on the link-local address scoped to the loopback interface.
-        let address = NWEndpoint.hostPort(host: "fe80::1%lo0", port: try #require(NWEndpoint.Port(rawValue: pagePort)))
+
+        // The simulator shares the Mac's loopback namespace. Some runtimes
+        // can bind the scoped link-local address but cannot dial it. Keep
+        // that address as the relay decoy and connect only to ::1.
+        let port = try #require(NWEndpoint.Port(rawValue: pagePort))
         let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = address
-        let listener = try NWListener(using: parameters)
-        defer { listener.cancel() }
+        parameters.requiredLocalEndpoint = .hostPort(host: "fe80::1%lo0", port: port)
+        let relay = try NWListener(using: parameters)
+        defer { relay.cancel() }
+        relay.newConnectionHandler = { socket in
+            socket.start(queue: .global())
+            Task {
+                do {
+                    try await Self.startHTTPFixture(socket: socket, reply: Data()) { _ in
+                        await requests.record("relay")
+                        return Self.pageResponse("relay")
+                    }
+                } catch { Issue.record("Relay fixture failed: \(error)"); socket.cancel() }
+            }
+        }
+        let states = AsyncStream<NWListener.State> { stream in
+            relay.stateUpdateHandler = { stream.yield($0) }
+        }
+        relay.start(queue: .global())
+        for await state in states {
+            if case .ready = state { break }
+            if case .failed(let error) = state { throw error }
+            if case .waiting(let error) = state { throw error }
+        }
+
         let respond: @Sendable (Data) async -> Data = { bytes in
             let request = String(decoding: bytes, as: UTF8.self)
             #expect(request.contains("Host: 127.0.0.1:\(pagePort)"))
@@ -187,28 +202,20 @@ struct HostBrowserProxyTests {
             let mime = body.hasPrefix("<") ? "text/html" : "application/javascript"
             return Data("HTTP/1.1 200 OK\r\nContent-Type: \(mime)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)".utf8)
         }
-        listener.newConnectionHandler = { socket in
-            socket.start(queue: .global())
-            Task {
-                do { try await Self.startHTTPFixture(socket: socket, reply: Data(), response: respond) }
-                catch { Issue.record("Origin fixture failed: \(error)"); socket.cancel() }
-            }
+        let server = try BrowserProxy(forwardingTo: "::1", port: pagePort) { socket, _, _ in
+            try await Self.startHTTPFixture(socket: socket, reply: Data(), response: respond)
         }
-        let states = AsyncStream<NWListener.State> { stream in
-            listener.stateUpdateHandler = { stream.yield($0) }
-        }
-        listener.start(queue: .global())
-        for await state in states {
-            if case .ready = state { break }
-            if case .failed(let error) = state { throw error }
-            if case .waiting(let error) = state { throw error }
-        }
+        _ = try await server.start()
+        defer { server.stop() }
+        let address = NWEndpoint.hostPort(host: .ipv6(.loopback), port: port)
         let origin: HostBrowserNetwork.Connector = { socket, host, port, reply in
             #expect(host == "127.0.0.1" && port == Int(pagePort))
             try await Self.startHTTPFixture(socket: socket, reply: reply) { request in
                 let remote = NWConnection(to: address, using: .tcp)
+                let deadline = DispatchWorkItem { remote.cancel() }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: deadline)
+                defer { deadline.cancel(); remote.cancel() }
                 remote.start(queue: .global())
-                defer { remote.cancel() }
                 do {
                     try await BrowserProxy.send(request, to: remote)
                     var response = Data()
