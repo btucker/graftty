@@ -14,18 +14,20 @@ graftty open './output/report.pdf'
 graftty open 'http://localhost:3000'
 ```
 
-Links and files open on the device controlling the pane: a phone, a tablet, or a Mac, including a Mac controlling the pane from another Mac. If no such device can open them, or that Mac's Graftty is older, they open on the host where you run the command.
+Links and files open on the device controlling the pane: a phone, a tablet, or a Mac, including a Mac controlling the pane from another Mac. Otherwise, or if that Mac's Graftty is older, they open on the host where you run the command.
 
 - **Mac:** opens links and files on arrival, with the default browser or app. A localhost page from another Mac opens in Chrome. That Mac asks its user first if an item may have waited over a minute.
 - **Phone or tablet:** opens a link by itself while its pane is in front and unlocked. Links that couldn't open yet, and all files, wait under **Browser** for that pane. Files open in Quick Look or the share sheet.
 
-`localhost` always means your host, whichever device opens the link. Other devices can't open addresses such as `0.0.0.0`; use `localhost`. URLs must not contain embedded credentials. A worktree reached through another host can't open links on a phone.
+`localhost` always means your host, whichever device opens the link. Other devices can't open addresses such as `0.0.0.0`; use `localhost`. URLs must not contain embedded credentials.
+
+If the user reaches this worktree through another Mac, `graftty open` opens links and files on your host, not on their device. Links they tap in the terminal or Chat still open for them.
 
 **Open on <host>** is the viewer's explicit choice to open a link on the host. Don't rely on it or tell the user a page is there unless they chose it.
 
 A file for another device must be a readable regular file up to 20 MB. Linked HTML assets are not included; serve multi-file sites and open their HTTP URL. A file opened on another Mac is a temporary copy, so edits don't reach the original.
 
-Success means delivered, not seen. Another device has 15 minutes to open it; run the command again after that. Tell the user it was sent, and mention **Browser** if they are on a phone or tablet. Report command errors without claiming anything opened.
+Success means sent, not opened. Another device has 15 minutes to open it; run the command again after that. Tell the user it was sent, and mention **Browser** if they are on a phone or tablet. Report command errors without claiming anything opened.
 
 Use the CLI matching the running app. If absent from PATH, use its bundled helper, such as `/Applications/Graftty.app/Contents/Helpers/graftty`, and check `graftty help open`. An unknown subcommand requires an app update.
 

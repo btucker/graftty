@@ -771,7 +771,7 @@ struct AgentPluginInstallerTests {
     func preparesOpenSkillForBothProviders() throws {
         for skill in try preparedSkillTexts(named: "graftty-open") {
             for token in ["name: graftty-open", "graftty open", "20 MB", "15 minutes", "http://localhost:3000",
-                          "device controlling the pane", "**Browser**", "**Open on <host>**", "0.0.0.0", "delivered, not seen", "temporary copy"] {
+                          "device controlling the pane", "**Browser**", "**Open on <host>**", "0.0.0.0", "sent, not opened", "temporary copy"] {
                 #expect(skill.contains(token))
             }
         }
