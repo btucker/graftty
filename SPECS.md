@@ -6092,7 +6092,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHROME-4.19** If a server on the host refuses one connection from a page open on the device, then the application shall fail only that connection and keep the page open.
 
-**CHROME-4.20** When a link opens in the browser of the user's device, the application shall load a localhost page through the host, ask the host to approve a public sign-in page that returns to localhost, open other public pages directly, and refuse a localhost return address it cannot identify and any link that is not HTTP or HTTPS.
+**CHROME-4.20** When a link opens in the browser of the user's device, the application shall load a localhost page through the host, ask the host to approve a public sign-in page that returns to localhost, open other public pages directly, and refuse a localhost return address it cannot identify, an address or return address that means something else on each machine, such as 0.0.0.0, and any link that is not HTTP or HTTPS.
 
 ### CHROME-5.x
 
@@ -8344,7 +8344,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.51** When chat renders Markdown or plain HTTP(S) loopback links, the application shall retain the complete URL for activation and avoid fetching local resources during rendering.
 
-**PORTS-5.52** When a user activates a link, the application shall treat HTTP(S) links to localhost, a name that ends in .localhost, ::1 or any 127.0.0.0/8 address as links to the agent's host, match localhost and those names to that host's loopback listeners and a numeric address only to a listener at that exact address, and preserve the original URL separately from its authorized listener.
+**PORTS-5.52** When a user activates a link, the application shall treat HTTP(S) links to localhost, a name that ends in .localhost, ::1 or any 127.0.0.0/8 address, in any form that browsers read as one of these, as links to the agent's host, match localhost and those names to that host's loopback listeners and a numeric address only to a listener at that exact address, and preserve the original URL separately from its authorized listener.
 
 **PORTS-5.53** When a direct route is available for a relayed link, the application shall prefer a unique match for the origin device and stable worktree identity.
 
@@ -8380,7 +8380,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.69** While a localhost link from the terminal is open in the device's Safari, the application shall keep it open when the pane's connection is suspended; if the page came through another Mac, then the application shall close it.
 
-**PORTS-5.70** When a user opens a link to localhost, ::1 or a 127.0.0.0/8 address from a terminal tap, Open Link, the action naming the host, or Chat, the application shall find the pane's worktree in its host's latest report at that moment, so the link opens the same way from an iPhone terminal and an iPad pane.
+**PORTS-5.70** When a user opens a link to localhost, ::1, a 127.0.0.0/8 address or an address that means something else on each machine from a terminal tap, Open Link, the action naming the host, or Chat, the application shall find the pane's worktree in its host's latest report at that moment, so the link opens the same way from an iPhone terminal and an iPad pane.
 
 **PORTS-5.71** If a localhost link uses a numeric address that the device does not have, then the application shall say that the device cannot open pages at that address and offer host Chrome with the listener at that address.
 
@@ -8450,7 +8450,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.104** If this Mac's device identity can't be read when it first controls a pane, then the application shall log it and try again every 10 seconds while it controls a pane.
 
+**PORTS-5.105** When a link or endpoint names a numeric host, the application shall read it as browsers do before applying any address rule: an IPv4 address as one to four decimal, octal or hexadecimal parts, and an IPv4-mapped IPv6 address as its IPv4 address; it shall reject a host whose last part is a number if the host isn't a valid IPv4 address, and shall leave every other name unchanged.
+
+**PORTS-5.106** If a link from an agent on another host names an address that means something else on each machine, such as 0.0.0.0, a link-local address or a cloud metadata address, in any form that browsers read as one, or has no host that can be checked, then the application shall refuse it with an explanation, suggest localhost in place of 0.0.0.0 or [::], and never open it in this device's browser.
+
 **PORTS-5.107** If a host offers more than this device has room to remember, then the application shall say once that nothing new from it opens until about 16 minutes after that stops, shall meanwhile leave its new offers unopened for good without extending that time while there is room for them, and shall then open its offers again.
+
+**PORTS-5.108** If a link that opens on the device or through its host names an address that means something else on each machine, then the mobile application shall say that the device can't open it, without connecting to the host.
 
 ## PROJECT — PROJECT
 

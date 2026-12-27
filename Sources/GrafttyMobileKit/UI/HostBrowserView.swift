@@ -30,6 +30,7 @@ struct HostBrowserView: View {
         NavigationStack {
             Group {
                 if let view = browser.webView { HostWebView(view: view) }
+                else if browser.error != nil { Color.clear }
                 else { ProgressView("Connecting through host…") }
             }
             .overlay {
@@ -139,6 +140,10 @@ private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDe
                 error = "Only HTTP and HTTPS pages are supported."
                 return
             }
+            guard DeviceBrowserLink(url: url) != .unopenable else {
+                error = BrowserPlace.cannotOpen(url, on: BrowserPlace.thisDevice(host: host.label).device)
+                return
+            }
             let connection = await connectionProvider()
             guard self.operation == operation, !Task.isCancelled else { return }
             guard let connection else {
@@ -225,6 +230,11 @@ private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDe
         if let agentDestination, let url = navigationAction.request.url, BrowserDestination(url: url) != agentDestination {
             decisionHandler(.cancel)
             error = "This page tried to leave the approved server. Open the destination separately."
+            return
+        }
+        if let url = navigationAction.request.url, DeviceBrowserLink(url: url) == .unopenable {
+            decisionHandler(.cancel)
+            error = BrowserPlace.cannotOpen(url, on: BrowserPlace.thisDevice(host: nil).device)
             return
         }
         let scheme = navigationAction.request.url?.scheme?.lowercased()

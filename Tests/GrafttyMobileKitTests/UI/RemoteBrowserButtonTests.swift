@@ -1364,11 +1364,13 @@ struct RemoteBrowserButtonTests {
         button.sendActions(for: .touchUpInside)
     }
 
-    @Test("@spec PORTS-5.70: When a user opens a link to localhost, ::1 or a 127.0.0.0/8 address from a terminal tap, Open Link, the action naming the host, or Chat, the application shall find the pane's worktree in its host's latest report at that moment, so the link opens the same way from an iPhone terminal and an iPad pane.", .timeLimit(.minutes(1)), arguments: [
+    @Test("@spec PORTS-5.70: When a user opens a link to localhost, ::1, a 127.0.0.0/8 address or an address that means something else on each machine from a terminal tap, Open Link, the action naming the host, or Chat, the application shall find the pane's worktree in its host's latest report at that moment, so the link opens the same way from an iPhone terminal and an iPad pane.", .timeLimit(.minutes(1)), arguments: [
         (false, LocalhostLinkSource.tap, "localhost"), (false, .openLink, "localhost"), (false, .openOnHost, "localhost"),
         (true, .tap, "localhost"), (true, .openLink, "localhost"), (true, .openOnHost, "localhost"), (true, .chat, "localhost"),
         (false, .tap, "[::1]"), (false, .openLink, "[::1]"), (false, .openOnHost, "[::1]"), (true, .chat, "[::1]"),
         (false, .tap, "127.0.0.10"), (false, .openLink, "127.0.0.10"), (false, .openOnHost, "127.0.0.10"),
+        (false, .tap, "127.1"), (false, .openLink, "[::ffff:7f00:1]"), (true, .chat, "2130706433"),
+        (false, .tap, "0.0.0.0"), (false, .openLink, "0"), (true, .chat, "0"),
     ])
     func localhostLinksOpenFromEveryPane(iPad: Bool, source: LocalhostLinkSource, address: String) async throws {
         let panes = try LinkPanes()

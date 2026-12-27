@@ -244,6 +244,8 @@ struct OfferArrivalsTests {
         #expect(opening(nil) == .file)
         #expect(opening("ftp://example.com") == nil)
         #expect(opening("http://0.0.0.0:3000") == nil)
+        #expect(opening("http://0:3000") == nil)
+        #expect(try opening("http://127.1:3000/a") == .hostPage(url("http://127.1:3000/a"), #require(BrowserDestination(host: "127.0.0.1", port: 3000))))
     }
 
     @Test("@spec PORTS-5.83: When this device downloads an offered file, the application shall name the copy so that it stays in its own folder, is visible, and shows its real extension.", arguments: [

@@ -28,18 +28,20 @@ final class HostBrowserNetwork {
         // requests. Block other loopback origins before any content is loaded.
         guard let endpoint = BrowserDestination(url: link.url),
               let store = WKContentRuleListStore.default() else { throw AgentLink.Failure.unavailable }
-        let name = (endpoint.host == "::1" ? #"\[::1\]"# : endpoint.host.replacingOccurrences(of: ".", with: #"\."#))
-            + (endpoint.usesLocalhostName ? #"\.?"# : "")
+        // WebKit writes an IPv4-mapped address in its own form, which leads to the same server.
+        let names = endpoint.host == "::1" ? [#"\[::1\]"#]
+            : [endpoint.host.replacingOccurrences(of: ".", with: #"\."#) + (endpoint.usesLocalhostName ? #"\.?"# : "")]
+                + (endpoint.mappedHost.map { [#"\["# + $0 + #"\]"#] } ?? [])
         let secure = link.url.scheme?.lowercased() == "https"
         let port = endpoint.port == (secure ? 443 : 80) ? "" : ":\(endpoint.port)"
         // WebKit content filters do not support regex alternation.
-        let blocked = [#"localhost\.?"#, #"[^/:@]*\.localhost\.?"#, #"127\.[0-9.]+"#, #"\[::1\]"#]
+        let blocked = [#"localhost\.?"#, #"[^/:@]*\.localhost\.?"#, #"127\.[0-9.]+"#, #"0\.0\.0\.0"#,
+                       #"\[::1?\]"#, #"\[::ffff:[0-9a-f:]+\]"#]
         var rules = blocked.map { host in
             ["trigger": ["url-filter": "^[a-z]+://([^/]*@)?\(host)[:/]"], "action": ["type": "block"]]
         }
         for scheme in secure ? ["https", "wss"] : ["http", "ws"] {
-            rules.append(["trigger": ["url-filter": "^\(scheme)://\(name)\(port)/"],
-                          "action": ["type": "ignore-previous-rules"]])
+            rules += names.map { ["trigger": ["url-filter": "^\(scheme)://\($0)\(port)/"], "action": ["type": "ignore-previous-rules"]] }
         }
         let key = UUID().uuidString
         let encoded = String(decoding: try JSONSerialization.data(withJSONObject: rules), as: UTF8.self)

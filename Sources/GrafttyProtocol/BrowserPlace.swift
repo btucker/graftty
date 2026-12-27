@@ -28,6 +28,18 @@ extension BrowserPlace {
         "\(device) can’t complete this page’s sign-in because its return address isn’t supported."
     }
 
+    /// Why a device can't open an address that means something else on each machine.
+    /// A server that listens on every address prints 0.0.0.0 or [::], and answers at localhost too.
+    public static func cannotOpen(_ url: URL, on device: String) -> String {
+        guard let host = url.host, !host.isEmpty else { return "\(device) can’t open this address." }
+        guard let numericHost = BrowserDestination(url: url)?.numericHost, ["0.0.0.0", "::"].contains(numericHost),
+              var local = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return "\(device) can’t open links to \(host)."
+        }
+        local.host = "localhost"
+        return "\(device) can’t open \(host). Use \(local.string ?? "localhost") instead."
+    }
+
     /// Apple devices have only the standard localhost addresses. A host can have others in 127.0.0.0/8.
     public static func deviceHas(_ loopbackHost: String) -> Bool { ["localhost", "127.0.0.1", "::1"].contains(loopbackHost) }
 
@@ -53,19 +65,21 @@ public enum DeviceBrowserLink: Equatable, Sendable {
     /// A public page that returns to localhost. The host must approve the return address.
     case signIn
     case publicPage
-    /// The page returns to localhost, but not to one address the host can check.
+    /// The page returns to the host itself, but not to one address the host can check.
     case unsupportedReturn
+    /// The address means something else on each machine, so only the host itself can open it.
+    case unopenable
 
     /// `nil` unless the link is HTTP or HTTPS.
     public init?(url: URL) {
         guard ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        let isLoopback = WorktreeAuthenticationURL.isLoopbackHost(url.host ?? "")
+        guard isLoopback || !AgentLink.handles(url) else { self = .unopenable; return }
         let isSignIn = WorktreeAuthenticationURL(url: url) != nil
         let redirects = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.filter { $0.name == "redirect_uri" } ?? []
-        let returnsToLocalhost = redirects.contains { item in
-            item.value.flatMap(URL.init(string:)).map { WorktreeAuthenticationURL.isLoopbackHost($0.host ?? "") } ?? false
-        }
-        if returnsToLocalhost, !isSignIn { self = .unsupportedReturn }
-        else if WorktreeAuthenticationURL.isLoopbackHost(url.host ?? "") { self = .hostPage }
+        let returnsToHost = redirects.contains { $0.value.flatMap(URL.init(string:)).map(AgentLink.handles) ?? false }
+        if returnsToHost, !isSignIn { self = .unsupportedReturn }
+        else if isLoopback { self = .hostPage }
         else { self = isSignIn ? .signIn : .publicPage }
     }
 }

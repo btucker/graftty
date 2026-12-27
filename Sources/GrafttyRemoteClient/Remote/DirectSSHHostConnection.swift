@@ -86,8 +86,8 @@ public actor DirectSSHHostConnection {
     public func openRelayedAgentLink(_ url: URL, route: AgentLinkRoute, pin: RemoteIdentityFingerprint,
                                       stillPaired: @escaping @Sendable () -> Bool = { true })
         async throws -> (AgentLink, DirectSSHHostConnection) {
-        guard pin != expectedHostFingerprint, AgentLink.handles(url),
-              let endpoint = BrowserDestination(url: url) else { throw AgentLink.Failure.unavailable }
+        let endpoint = try AgentLink.server(of: url)
+        guard pin != expectedHostFingerprint else { throw AgentLink.Failure.unavailable }
         let inner = DirectSSHHostConnection(clientKey: clientKey, expectedHostFingerprint: pin)
         let stream = try await agentStream(AgentLinkRoute.relayPrefix + AgentLinkRoute.encode(route))
         do {

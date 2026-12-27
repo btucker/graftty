@@ -49,6 +49,7 @@ final class LocalBrowserController {
                 switch DeviceBrowserLink(url: url) {
                 case nil: throw LocalBrowserSession.Failure(message: "Only HTTP and HTTPS pages can open here.")
                 case .unsupportedReturn: throw LocalBrowserSession.Failure(message: self.place.unsupportedReturn)
+                case .unopenable: throw LocalBrowserSession.Failure(message: BrowserPlace.cannotOpen(url, on: self.place.device))
                 // A localhost page forwards its callback port along with its own.
                 case .hostPage, .publicPage: return url
                 case .signIn: break

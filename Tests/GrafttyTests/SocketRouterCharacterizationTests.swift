@@ -1085,7 +1085,8 @@ struct SocketRouterCharacterizationTests {
     }
 
     @Test("@spec PORTS-5.75: If graftty open names an address that the device controlling the pane can't open, then the host shall refuse it without opening it and explain the address, asking for localhost in place of 0.0.0.0 or [::].", arguments: [
-        ("http://0.0.0.0:3000/docs", "http://localhost:3000/docs"), ("http://[::]:3000", "http://localhost:3000"), ("http://169.254.10.1/", nil)
+        ("http://0.0.0.0:3000/docs", "http://localhost:3000/docs"), ("http://[::]:3000", "http://localhost:3000"), ("http://169.254.10.1/", nil),
+        ("http://0:3000/docs", "http://localhost:3000/docs"), ("http://[::ffff:0:0]:3000", "http://localhost:3000"), ("http://2852039166/", nil)
     ] as [(String, String?)])
     func openExplainsABlockedAddress(target: String, replacement: String?) async throws {
         let fixture = try RequestRouter()

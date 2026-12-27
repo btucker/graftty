@@ -90,7 +90,8 @@ struct HostBrowserProxyTests {
         return port
     }
 
-    @Test("@spec PORTS-5.55: When the mobile application opens a localhost link from an agent reached through another Mac, the application shall serve the original page and relative requests through the exact approved listener with isolated browser storage.", arguments: ["localhost", "[::1]", "app.localhost", "localhost."])
+    @Test("@spec PORTS-5.55: When the mobile application opens a localhost link from an agent reached through another Mac, the application shall serve the original page and relative requests through the exact approved listener with isolated browser storage.",
+          arguments: ["localhost", "[::1]", "app.localhost", "localhost.", "127.1", "[::ffff:127.0.0.1]"])
     func agentPageUsesPinnedListener(address: String) async throws {
         let decoyPort = try await unusedLoopbackPort()
         let decoy = try BrowserProxy(forwardingTo: "127.0.0.1", port: decoyPort) { socket, _, _ in
@@ -106,16 +107,19 @@ struct HostBrowserProxyTests {
         let listener = address == "[::1]" ? "::1" : "127.0.0.1"
         let link = try AgentLink.relayed(url, response: .openResource(.agentPort(
             URL(string: "http://\(address == "[::1]" ? address : listener):\(pagePort)/")!)))
+        let decoys = ["0.0.0.0", "0", "2130706433", "[::]", "[::ffff:127.0.0.1]"]
+            .map { "<script src='http://\($0):\(decoyPort)/decoy'></script>" }.joined()
         let network = HostBrowserNetwork()
         defer { network.stop() }
         let configuration = try await network.startRelayedPage(link) { socket, host, port, reply in
             #expect(host == listener && port == Int(pagePort))
             try await Self.startHTTPFixture(socket: socket, reply: reply) { data in
                 let request = String(decoding: data, as: UTF8.self)
-                #expect(request.contains("Host: \(address):\(pagePort)"))
+                let sent = ["127.1": "127.0.0.1", "[::ffff:127.0.0.1]": "[::ffff:7f00:1]"][address] ?? address
+                #expect(request.contains("Host: \(sent):\(pagePort)"))
                 let body: String
                 if request.hasPrefix("GET /board/open?key=a%2Fb HTTP/") {
-                    body = "<body>origin<script src='http://127.0.0.1:\(decoyPort)/decoy'></script><script src='http://other.localhost:\(decoyPort)/decoy'></script><script src='relative.js'></script></body>"
+                    body = "<body>origin<script src='http://127.0.0.1:\(decoyPort)/decoy'></script><script src='http://other.localhost:\(decoyPort)/decoy'></script>\(decoys)<script src='relative.js'></script></body>"
                 } else if request.hasPrefix("GET /board/relative.js HTTP/") {
                     body = "document.body.textContent += location.hash"
                 } else { return Self.pageResponse("unexpected") }
@@ -1137,6 +1141,26 @@ struct HostBrowserProxyTests {
     private actor ConnectionCounter {
         private(set) var count = 0
         func next() -> Int { count += 1; return count }
+    }
+
+    @Test("@spec PORTS-5.108: If a link that opens on the device or through its host names an address that means something else on each machine, then the mobile application shall say that the device can't open it, without connecting to the host.", .timeLimit(.minutes(1)),
+          arguments: ["http://0.0.0.0:3000/", "http://0:3000/", "http://2852039166/"], [true, false])
+    func addressesOfTheDeviceItselfAreRefused(text: String, onDevice: Bool) async throws {
+        let url = try #require(URL(string: text))
+        let fixture = try present {
+            if onDevice {
+                DeviceBrowserView(target: "pane", hostID: UUID(), place: .init(device: "iPhone", host: "mini"), canUseHost: true,
+                                  connectionProvider: { Issue.record("Connected to the host"); return nil }, originalURL: url,
+                                  authenticate: { .init(url: $0, callbackHost: "localhost") }, isPaneOwner: { true })
+            } else {
+                HostBrowserView(url: url, host: Self.host("mini"), connectionProvider: { Issue.record("Connected to the host"); return nil })
+            }
+        }
+        defer { fixture.close() }
+        try await waitForBrowserState("The refusal must name the address", timeout: .seconds(15)) {
+            fixture.labels.contains { $0.contains("can’t open") && $0.contains(url.host ?? "") }
+        }
+        #expect(fixture.sheet?.presentedViewController == nil)
     }
 
     private func connection(to port: Int, host: String = "127.0.0.1") -> NWConnection {

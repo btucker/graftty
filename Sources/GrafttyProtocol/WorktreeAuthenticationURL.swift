@@ -39,10 +39,8 @@ public struct WorktreeAuthenticationURL: Sendable, Equatable {
     /// The one rule for which addresses mean the machine itself: localhost, names below it, ::1 and 127.0.0.0/8.
     /// Every localhost name becomes "localhost", because they all reach the same server.
     public static func canonicalLoopbackHost(_ host: String) -> String? {
-        if let destination = BrowserDestination(host: host, port: 1), destination.isLoopback { return destination.canonicalHost }
-        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
-        guard octets.count == 4, octets.first == "127", octets.allSatisfy({ UInt8($0) != nil }) else { return nil }
-        return host
+        guard let destination = BrowserDestination(host: host, port: 1), destination.isLoopback else { return nil }
+        return destination.canonicalHost
     }
 
     private static func isWebURL(_ url: URL) -> Bool {

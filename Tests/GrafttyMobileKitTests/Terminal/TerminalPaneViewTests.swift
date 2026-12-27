@@ -658,7 +658,8 @@ struct TerminalPaneViewTests {
         container.openURL = { routed.append($0) }
         container.openURLLocally = { _ in Issue.record("Opened viewer loopback") }
         container.openURLOnHost = { _ in Issue.record("Opened on the host") }
-        for link in ["http://localhost:3000/a?b=1", "http://localhost:49172/a%20b?q=1#tab", "https://127.0.0.1:49172/path"] {
+        for link in ["http://localhost:3000/a?b=1", "http://localhost:49172/a%20b?q=1#tab", "https://127.0.0.1:49172/path",
+                     "http://127.1:3000/a", "http://2130706433/a", "http://[::ffff:7f00:1]:3000/a"] {
             container.prepareLongPressMenu(at: CGPoint(x: 35, y: 10), text: link)
             let action = try #require(container.longPressMenuForTesting(hasPasteContent: false)
                 .children.compactMap { $0 as? UIAction }.first { $0.title == "Open Link" })
@@ -666,6 +667,10 @@ struct TerminalPaneViewTests {
             button.addAction(action, for: .touchUpInside)
             button.sendActions(for: .touchUpInside)
             #expect(routed.last?.absoluteString == link)
+        }
+        for refused in ["http://0.0.0.0:3000/a", "http://0:3000/a", "http://2852039166/a"] {
+            container.prepareLongPressMenu(at: CGPoint(x: 35, y: 10), text: refused)
+            #expect(!container.longPressMenuActionTitlesForTesting(hasPasteContent: false).contains("Open Link"), "\(refused)")
         }
     }
 

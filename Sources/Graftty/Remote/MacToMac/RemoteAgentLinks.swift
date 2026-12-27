@@ -21,6 +21,7 @@ extension RemoteMacsModel {
         }
         Task {
             do {
+                _ = try AgentLink.server(of: url)
                 let link: AgentLink
                 let connection: DirectSSHHostConnection
                 if routes.isEmpty, let route = AgentLinkRoute(source: source, session: session) {

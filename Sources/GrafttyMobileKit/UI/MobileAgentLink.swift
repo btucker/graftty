@@ -43,6 +43,7 @@ final class MobileAgentLink: Identifiable {
 
     @MainActor
     func prepare(feed: MultiHostFeed?, coordinator: RemoteConnectionCoordinator?) async throws -> Page {
+        _ = try AgentLink.server(of: url)
         if let (relay, origin, route) = try relayRoute(feed: feed) {
             // Chrome on the agent's host needs a pane this device controls there.
             guard !onHost, let coordinator else { throw AgentLink.Failure.unavailable }

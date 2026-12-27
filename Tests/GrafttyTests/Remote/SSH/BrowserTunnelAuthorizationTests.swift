@@ -135,7 +135,8 @@ struct BrowserTunnelAuthorizationTests {
     }
 
     @Test("@spec REMOTE-4.5: If a browser tunnel targets a link-local or cloud metadata address, then the host shall deny the request even when the paired peer has destination approval.",
-          arguments: ["169.254.169.254", "169.254.1.2", "fe80::1", "febf::1", "fd00:ec2::254", "::ffff:169.254.169.254", "100.100.100.200"])
+          arguments: ["169.254.169.254", "169.254.1.2", "fe80::1", "febf::1", "fd00:ec2::254", "::ffff:169.254.169.254", "100.100.100.200",
+                      "2852039166", "0xa9fea9fe", "169.254.43518", "::ffff:a9fe:a9fe", "0", "::ffff:0:0"])
     func blocksMetadata(host: String) {
         #expect(!BrowserTunnelAuthorization.allows(capability: .askEachTime, host: host, hasUserApproval: true))
     }

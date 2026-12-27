@@ -132,8 +132,8 @@ public actor RemoteOpenStore {
 
     public enum Failure: LocalizedError, Equatable {
         case invalidFile, invalidBrowserOwner, tooLarge, expired, invalidOffset, superseded, notControlling
-        /// The device can't open this address. `replacement` is the link to use instead, if there is one.
-        case unopenableAddress(host: String, replacement: String?)
+        /// The device can't open this link's address.
+        case unopenableAddress(URL)
         public var errorDescription: String? {
             switch self {
             case .invalidFile: "Choose a readable regular file."
@@ -143,8 +143,7 @@ public actor RemoteOpenStore {
             case .invalidOffset: "Invalid file download offset."
             case .superseded: "A newer request already replaced this preview."
             case .notControlling: "Take control of the pane that opened this link and try again."
-            case let .unopenableAddress(host, replacement?): "The device that controls this pane can’t open \(host). Use \(replacement) instead."
-            case let .unopenableAddress(host, nil): "The device that controls this pane can’t open links to \(host)."
+            case .unopenableAddress(let url): BrowserPlace.cannotOpen(url, on: "The device that controls this pane")
             }
         }
     }
@@ -159,7 +158,7 @@ public actor RemoteOpenStore {
     ) throws -> RemoteOpenOffer {
         if !file.isFileURL {
             guard let destination = BrowserDestination(url: file), !destination.isBlocked else {
-                throw Failure.unopenableAddress(host: file.host ?? "this address", replacement: Self.localhostReplacement(for: file))
+                throw Failure.unopenableAddress(file)
             }
             purge(now: now)
             let expires = now.addingTimeInterval(900)
@@ -185,14 +184,6 @@ public actor RemoteOpenStore {
         catch { throw Failure.invalidFile }
         return try offerSnapshot(bytes: snapshot.bytes, filename: snapshot.filename, worktree: worktree,
                                  paneSessionName: paneSessionName, now: now)
-    }
-
-    /// A server that listens on every address prints 0.0.0.0 or [::], which only its own host can open.
-    private static func localhostReplacement(for url: URL) -> String? {
-        guard let host = BrowserDestination(url: url)?.numericHost, ["0.0.0.0", "::"].contains(host),
-              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
-        components.host = "localhost"
-        return components.string
     }
 
     /// Offers what `graftty open` was given to the device that controls the pane.

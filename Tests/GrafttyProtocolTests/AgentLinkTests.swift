@@ -11,7 +11,7 @@ struct AgentLinkTests {
             sidebar: .init(id: id, projectID: "repo", paneIDs: [relay ? "alias" : "session": "pane"]))
     }
 
-    @Test("@spec PORTS-5.52: When a user activates a link, the application shall treat HTTP(S) links to localhost, a name that ends in .localhost, ::1 or any 127.0.0.0/8 address as links to the agent's host, match localhost and those names to that host's loopback listeners and a numeric address only to a listener at that exact address, and preserve the original URL separately from its authorized listener.")
+    @Test("@spec PORTS-5.52: When a user activates a link, the application shall treat HTTP(S) links to localhost, a name that ends in .localhost, ::1 or any 127.0.0.0/8 address, in any form that browsers read as one of these, as links to the agent's host, match localhost and those names to that host's loopback listeners and a numeric address only to a listener at that exact address, and preserve the original URL separately from its authorized listener.")
     func exactAuthorities() async throws {
         for other in ["http://localhost.example/", "http://examplelocalhost/", "http://127.0.0.256/", "http://128.0.0.1/", "http://[::2]/",
                       "http://localhost@outside.example/", "ftp://localhost/", "https://example.com/?q=localhost"] {
@@ -38,7 +38,8 @@ struct AgentLinkTests {
             }
             #expect(!AgentLink.accepts(try #require(BrowserDestination(host: "127.0.0.10", port: 3000)), for: name))
         }
-        for (address, host) in [("[::1]", "::1"), ("[0:0:0:0:0:0:0:1]", "::1"), ("127.0.0.10", "127.0.0.10")] {
+        for (address, host) in [("[::1]", "::1"), ("[0:0:0:0:0:0:0:1]", "::1"), ("127.0.0.10", "127.0.0.10"), ("127.10", "127.0.0.10"),
+                                ("2130706442", "127.0.0.10"), ("[::ffff:7f00:a]", "127.0.0.10")] {
             let url = try #require(URL(string: "http://\(address):3000/a?redirect_uri=http%3A%2F%2Flocalhost%3A9999%2Fcb"))
             #expect(AgentLink.handles(url) && DeviceBrowserLink(url: url) == .hostPage)
             let link = try await AgentLink.resolve(url, in: row(), deviceID: owner) { request in
@@ -57,6 +58,56 @@ struct AgentLinkTests {
             }
         }
         #expect(!AgentLink.accepts(try #require(BrowserDestination(host: "127.0.0.10", port: 3000)), for: "localhost"))
+    }
+
+    @Test("@spec PORTS-5.105: When a link or endpoint names a numeric host, the application shall read it as browsers do before applying any address rule: an IPv4 address as one to four decimal, octal or hexadecimal parts, and an IPv4-mapped IPv6 address as its IPv4 address; it shall reject a host whose last part is a number if the host isn't a valid IPv4 address, and shall leave every other name unchanged.")
+    func numericHosts() throws {
+        func host(_ text: String) -> String? { BrowserDestination(host: text, port: 3000)?.host }
+        for loopback in ["127.1", "127.0.1", "2130706433", "0x7f000001", "0X7F.1", "0177.0.0.1", "017700000001", "127.0.0.01", "127.1.",
+                         "[::ffff:127.0.0.1]", "[::ffff:7f00:1]", "0:0:0:0:0:ffff:7f00:1"] {
+            #expect(host(loopback) == "127.0.0.1", "\(loopback)")
+            #expect(BrowserDestination(host: loopback, port: 3000)?.isLoopback == true, "\(loopback)")
+            #expect(WorktreeAuthenticationURL.canonicalLoopbackHost(loopback) == "127.0.0.1", "\(loopback)")
+        }
+        for (text, address) in [("0", "0.0.0.0"), ("0x", "0.0.0.0"), ("0.0", "0.0.0.0"), ("[::ffff:0:0]", "0.0.0.0"), ("[::]", "::"),
+                                ("2852039166", "169.254.169.254"), ("0xa9fea9fe", "169.254.169.254"), ("169.254.43518", "169.254.169.254"),
+                                ("[::ffff:a9fe:a9fe]", "169.254.169.254"), ("[fe80::1%en0]", "fe80::1")] {
+            #expect(host(text) == address, "\(text)")
+            #expect(BrowserDestination(host: text, port: 3000)?.isBlocked == true, "\(text)")
+        }
+        for (text, address) in [("192.168.257", "192.168.1.1"), ("8.8.2056", "8.8.8.8"), ("4294967295", "255.255.255.255")] {
+            #expect(host(text) == address, "\(text)")
+        }
+        for invalid in ["4294967296", "256.0.0.1", "127.0.0.256", "127.0.65536", "1.2.3.4.5", "08", "127..1", "example.1", "example.0x7f",
+                        "99999999999999999999999999", "0x7g.1", "0x100000000"] {
+            #expect(host(invalid) == nil, "\(invalid)")
+        }
+        for name in ["1password.com", "0x7f000001.example.com", "127.0.0.1.example.com", "3com", "0xyz", "1.2.3.4a", "xn--e1afmkfd.com", "mini-1", "127.0.0.1a"] {
+            #expect(host(name) == name, "\(name)")
+            #expect(!AgentLink.handles(URL(string: "http://\(name):3000/")!), "\(name)")
+        }
+    }
+
+    @Test("@spec PORTS-5.106: If a link from an agent on another host names an address that means something else on each machine, such as 0.0.0.0, a link-local address or a cloud metadata address, in any form that browsers read as one, or has no host that can be checked, then the application shall refuse it with an explanation, suggest localhost in place of 0.0.0.0 or [::], and never open it in this device's browser.", arguments: [
+        ("http://0.0.0.0:3000/a?b=1", "http://localhost:3000/a?b=1"), ("http://0:3000", "http://localhost:3000"),
+        ("http://[::]:3000/", "http://localhost:3000/"), ("http://[::ffff:0:0]:3000/", "http://localhost:3000/"),
+        ("http://169.254.169.254/", nil), ("http://2852039166/", nil), ("http://[fe80::1]/", nil),
+        ("http:127.0.0.1:3000/", nil), ("http:///127.0.0.1:3000/", nil), ("http:/127.0.0.1:3000/", nil),
+    ] as [(String, String?)])
+    func unopenableLinks(text: String, replacement: String?) async throws {
+        let url = try #require(URL(string: text))
+        #expect(AgentLink.handles(url))
+        let direct = await #expect(throws: AgentLink.Failure.self) {
+            try await AgentLink.resolve(url, in: row(), deviceID: owner) { _ in
+                Issue.record("Asked the host")
+                return .openResource(.agentPort(url))
+            }
+        }
+        let relayed = #expect(throws: AgentLink.Failure.self) { try AgentLink.relayed(url, response: .openResource(.agentPort(url))) }
+        #expect(direct?.message == BrowserPlace.cannotOpen(url, on: "This device"))
+        #expect(relayed?.message == direct?.message)
+        if let replacement { #expect(direct?.message.contains("Use \(replacement) instead") == true) }
+        else { #expect(direct?.message.contains("instead") == false) }
     }
 
     @Test("@spec PORTS-5.53: When a direct route is available for a relayed link, the application shall prefer a unique match for the origin device and stable worktree identity.")

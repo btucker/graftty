@@ -63,6 +63,7 @@ public enum OfferOpening: Equatable, Sendable {
         case .publicPage: self = .publicPage(url)
         case .signIn: self = .signIn(url)
         case .unsupportedReturn: self = .unsupportedReturn(url)
+        case .unopenable: return nil
         case .hostPage:
             guard let destination = BrowserDestination(url: url) else { return nil }
             self = .hostPage(url, destination)
