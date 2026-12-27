@@ -1284,96 +1284,227 @@ struct RemoteBrowserButtonTests {
         var body: some View { Color.clear.onAppear { found(openURL) } }
     }
 
-    @Test("@spec PORTS-5.70: When a user opens a localhost link from a terminal tap, Open Link, the action naming the host, or Chat, the application shall find the pane's worktree in its host's latest report at that moment, so the link opens the same way from an iPhone terminal and an iPad pane.", .timeLimit(.minutes(1)), arguments: [
-        (false, LocalhostLinkSource.tap), (false, .openLink), (false, .openOnHost),
-        (true, .tap), (true, .openLink), (true, .openOnHost), (true, .chat),
-    ])
-    func localhostLinksOpenFromEveryPane(iPad: Bool, source: LocalhostLinkSource) async throws {
-        let client = SessionClient(sessionName: "agent", webSocketFactory: { PreviewLifecycleSocket() })
-        client.start()
-        defer { client.stop() }
-        try await waitUntil("live terminal") { client.isOwner }
+    /// Mounts panes that record each localhost link they send to their host.
+    @MainActor
+    private final class LinkPanes {
         let host = Host(label: "mini", baseURL: URL(string: "https://fixture.invalid")!, remoteDeviceID: .init(value: "mini"))
+        let feed = MultiHostFeed(coordinator: nil)
+        let pool = RetainedPaneClientPool<RetainedMobilePane>()
+        let defaults: UserDefaults
+        private(set) var opened: [MobileAgentLink] = []
+        private let suite = "localhost-links-\(UUID())"
+        private var clients: [SessionClient] = []
+        private var window: UIWindow?
+        private var previous: UIWindow?
+        var controller: UIViewController { window!.rootViewController! }
+
+        init() throws {
+            defaults = try #require(UserDefaults(suiteName: suite))
+            feed.setHosts([host])
+        }
+
+        func report(_ rows: WorktreePanes...) {
+            feed.receive(.frame(.snapshot(rows, sidebar: SidebarSnapshot(projects: []))), from: host)
+        }
+
+        /// `reportsControl` lets the host say which device controls the pane.
+        func startClient(_ session: String, reportsControl: Bool = false) -> SessionClient {
+            let client = SessionClient(sessionName: session, webSocketFactory: {
+                PreviewLifecycleSocket(supportsWebControlTextFrames: reportsControl)
+            })
+            client.start()
+            clients.append(client)
+            _ = pool.acquire(.init(hostID: host.id, sessionName: session)) { RetainedMobilePane(client: client) }
+            return client
+        }
+
+        func mount(_ content: some View, iPad: Bool) throws {
+            let gate = BiometricGate()
+            gate.savedHostsChanged(.empty)
+            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive })
+            previous = scene.windows.first { $0.isKeyWindow }
+            let window = UIWindow(windowScene: scene)
+            window.frame = scene.coordinateSpace.bounds
+            window.rootViewController = UIHostingController(rootView: content
+                .environment(\.multiHostFeed, feed)
+                .environment(\.retainedMobilePanes, pool)
+                .environment(\.remoteConnectionCoordinator, RemoteConnectionCoordinator(connectionsAllowedInitially: false))
+                .environment(\.biometricGate, gate)
+                .environment(\.scenePhase, .active)
+                .environment(\.horizontalSizeClass, iPad ? .regular : .compact)
+                .environment(\.accessibilityEnabled, true)
+                .environment(\.agentPageTransport, .init(load: { [weak self] in
+                    self?.opened.append($0)
+                    throw AgentLink.Failure("Recorded")
+                })))
+            window.makeKeyAndVisible()
+            self.window = window
+        }
+
+        func close() {
+            window?.rootViewController?.dismiss(animated: false)
+            window?.isHidden = true
+            window?.rootViewController = nil
+            previous?.makeKey()
+            pool.stopAll()
+            clients.forEach { $0.stop() }
+            defaults.removePersistentDomain(forName: suite)
+        }
+    }
+
+    private func open(_ url: URL, from source: LocalhostLinkSource, in container: TerminalInputContainerView) throws {
+        if source == .tap { return container.openURL(url) }
+        container.longPressURL = url
+        let title = source == .openLink ? "Open Link" : "Open on mini"
+        let action = try #require(container.longPressMenuForTesting(hasPasteContent: false)
+            .children.compactMap { $0 as? UIAction }.first { $0.title == title })
+        let button = UIButton()
+        button.addAction(action, for: .touchUpInside)
+        button.sendActions(for: .touchUpInside)
+    }
+
+    @Test("@spec PORTS-5.70: When a user opens a link to localhost, ::1 or a 127.0.0.0/8 address from a terminal tap, Open Link, the action naming the host, or Chat, the application shall find the pane's worktree in its host's latest report at that moment, so the link opens the same way from an iPhone terminal and an iPad pane.", .timeLimit(.minutes(1)), arguments: [
+        (false, LocalhostLinkSource.tap, "localhost"), (false, .openLink, "localhost"), (false, .openOnHost, "localhost"),
+        (true, .tap, "localhost"), (true, .openLink, "localhost"), (true, .openOnHost, "localhost"), (true, .chat, "localhost"),
+        (false, .tap, "[::1]"), (false, .openLink, "[::1]"), (false, .openOnHost, "[::1]"), (true, .chat, "[::1]"),
+        (false, .tap, "127.0.0.10"), (false, .openLink, "127.0.0.10"), (false, .openOnHost, "127.0.0.10"),
+    ])
+    func localhostLinksOpenFromEveryPane(iPad: Bool, source: LocalhostLinkSource, address: String) async throws {
+        let panes = try LinkPanes()
+        defer { panes.close() }
+        let client = panes.startClient("agent")
+        try await waitUntil("live terminal") { client.isOwner }
         let agent = AgentSessionInfo(id: "agent", name: "Codex", provider: "codex", status: "running", sessionName: "agent", chatAvailable: true)
         func row(_ name: String) -> WorktreePanes {
             WorktreePanes(path: "/links", displayName: name, repoDisplayName: "App", displayBranch: "links",
                 state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
                 layout: .leaf(sessionName: "agent", title: "Codex", attentionText: nil, isBusy: false, attentionSource: nil), agents: [agent])
         }
-        let feed = MultiHostFeed(coordinator: nil)
-        feed.setHosts([host])
-        feed.receive(.frame(.snapshot([row("First")], sidebar: SidebarSnapshot(projects: []))), from: host)
-        let gate = BiometricGate()
-        gate.savedHostsChanged(.empty)
-        let suite = "localhost-links-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let pool = RetainedPaneClientPool<RetainedMobilePane>()
-        _ = pool.acquire(.init(hostID: host.id, sessionName: "agent")) { RetainedMobilePane(client: client) }
-        defer { pool.stopAll() }
-        let url = URL(string: "http://localhost:3000/a?b=1")!
+        panes.report(row("First"))
+        let url = try #require(URL(string: "http://\(address):3000/a?b=1&redirect_uri=http%3A%2F%2Flocalhost%3A9999%2Fcb"))
         var chatAction: OpenURLAction?
-        let step = SessionStep(host: host, worktreePath: "/links", sessionName: "agent", title: "Codex")
+        let step = SessionStep(host: panes.host, worktreePath: "/links", sessionName: "agent", title: "Codex")
         let content: AnyView
         if source == .chat {
             content = AnyView(SingleSessionView(step: step, navigationPath: .constant(NavigationPath()), isFullScreen: false,
                 isEmbeddedPane: true, embeddedPaneBanner: AnyView(OpenURLProbe { chatAction = $0 }),
-                embeddedChatAgent: agent, embeddedChatModel: AgentChatModel(), retainedPanes: pool, initialClient: client))
+                embeddedChatAgent: agent, embeddedChatModel: AgentChatModel(), retainedPanes: panes.pool, initialClient: client))
         } else if iPad {
-            content = AnyView(MultiPaneDetailView(host: host, worktree: row("First"), theme: .fallback, focusedPaneId: "agent",
+            content = AnyView(MultiPaneDetailView(host: panes.host, worktree: row("First"), theme: .fallback, focusedPaneId: "agent",
                 pendingFocusRequests: 0, onFocusRequestsConsumed: {},
                 ghosttyCommandContext: .init(keybindingSet: .loading, perform: { _ in }, isEnabled: { _ in false }),
-                onSelectPane: { _ in }, onBackToWorktrees: {}, workspaceStore: MobileWorkspaceStore(defaults: defaults)))
+                onSelectPane: { _ in }, onBackToWorktrees: {}, workspaceStore: MobileWorkspaceStore(defaults: panes.defaults)))
         } else {
-            content = AnyView(SingleSessionView(step: step, navigationPath: .constant(NavigationPath()), retainedPanes: pool, initialClient: client))
+            content = AnyView(SingleSessionView(step: step, navigationPath: .constant(NavigationPath()), retainedPanes: panes.pool, initialClient: client))
         }
-        var opened: [MobileAgentLink] = []
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive })
-        let previous = scene.windows.first { $0.isKeyWindow }
-        let window = UIWindow(windowScene: scene)
-        window.frame = scene.coordinateSpace.bounds
-        let controller = UIHostingController(rootView: content
-            .environment(\.multiHostFeed, feed)
-            .environment(\.retainedMobilePanes, pool)
-            .environment(\.remoteConnectionCoordinator, RemoteConnectionCoordinator(connectionsAllowedInitially: false))
-            .environment(\.biometricGate, gate)
-            .environment(\.scenePhase, .active)
-            .environment(\.horizontalSizeClass, iPad ? .regular : .compact)
-            .environment(\.accessibilityEnabled, true)
-            .environment(\.agentPageTransport, .init(load: { opened.append($0); throw AgentLink.Failure("Recorded") })))
-        window.rootViewController = controller
-        window.makeKeyAndVisible()
-        defer {
-            controller.dismiss(animated: false)
-            window.isHidden = true
-            window.rootViewController = nil
-            previous?.makeKey()
-        }
+        try panes.mount(content, iPad: iPad)
         if source == .chat {
             try await waitUntil("Chat's link action") { chatAction != nil }
-            feed.receive(.frame(.snapshot([row("Second")], sidebar: SidebarSnapshot(projects: []))), from: host)
+            panes.report(row("Second"))
             chatAction?(url)
         } else {
-            let container = try await terminalContainer(in: controller.view)
-            feed.receive(.frame(.snapshot([row("Second")], sidebar: SidebarSnapshot(projects: []))), from: host)
-            if source == .tap {
-                container.openURL(url)
-            } else {
-                container.longPressURL = url
-                let title = source == .openLink ? "Open Link" : "Open on mini"
-                let action = try #require(container.longPressMenuForTesting(hasPasteContent: false)
-                    .children.compactMap { $0 as? UIAction }.first { $0.title == title })
-                let button = UIButton()
-                button.addAction(action, for: .touchUpInside)
-                button.sendActions(for: .touchUpInside)
-            }
+            let container = try await terminalContainer(in: panes.controller.view)
+            panes.report(row("Second"))
+            try open(url, from: source, in: container)
         }
-        try await waitUntil("the host's check of the link") { !opened.isEmpty }
-        let link = try #require(opened.first)
-        #expect(link.url == url && link.host?.id == host.id && link.session == "agent")
+        try await waitUntil("the host's check of the link") { !panes.opened.isEmpty }
+        let link = try #require(panes.opened.first)
+        #expect(link.url == url && link.host?.id == panes.host.id && link.session == "agent")
         #expect(link.worktree?.displayName == "Second")
         #expect(link.onHost == (source == .openOnHost))
+    }
+
+    /// Two terminals side by side. Selecting one focuses it, as the iPad's root view does.
+    private struct SplitPanes: View {
+        let panes: LinkPanes
+        let worktree: WorktreePanes
+        let store: MobileWorkspaceStore
+        let selected: (String) -> Void
+        @State private var focused = "left"
+        var body: some View {
+            MultiPaneDetailView(host: panes.host, worktree: worktree, theme: .fallback, focusedPaneId: focused,
+                pendingFocusRequests: 0, onFocusRequestsConsumed: {},
+                ghosttyCommandContext: .init(keybindingSet: .loading, perform: { _ in }, isEnabled: { _ in false }),
+                onSelectPane: { focused = $0; selected($0) }, onBackToWorktrees: {}, workspaceStore: store)
+        }
+    }
+
+    @Test("@spec PORTS-5.72: When a user opens a localhost link in an iPad pane that is not focused, the application shall focus the pane and open the link on the first try; if this device does not control that pane, then the application shall explain why instead of opening the link.", .timeLimit(.minutes(1)), arguments: [
+        (LocalhostLinkSource.tap, true), (.openLink, true), (.openOnHost, true), (.tap, false), (.openLink, false),
+    ])
+    func unfocusedPaneOpensALinkOnTheFirstTry(source: LocalhostLinkSource, controlled: Bool) async throws {
+        let panes = try LinkPanes()
+        defer { panes.close() }
+        let left = panes.startClient("left"), right = panes.startClient("right", reportsControl: !controlled)
+        try await waitUntil("live terminals") { left.isOwner && right.connectionState == .live }
+        let agents = ["left", "right"].map {
+            AgentSessionInfo(id: $0, name: $0, provider: "codex", status: "running", sessionName: $0)
+        }
+        func leaf(_ name: String) -> PaneLayoutNode {
+            .leaf(sessionName: name, title: name, attentionText: nil, isBusy: false, attentionSource: nil)
+        }
+        let row = WorktreePanes(path: "/links", displayName: "Links", repoDisplayName: "App", displayBranch: "links",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+            layout: .split(direction: .horizontal, ratio: 0.5, left: leaf("left"), right: leaf("right")), agents: agents)
+        panes.report(row)
+        let store = MobileWorkspaceStore(defaults: panes.defaults)
+        store.update(hostID: panes.host.id, worktree: row) { layout in
+            guard let group = layout.group(containing: "left") else { return }
+            layout.split("right", beside: group.id, edge: .right)
+            layout.select("left")
+        }
+        var focused = "left"
+        try panes.mount(SplitPanes(panes: panes, worktree: row, store: store) { focused = $0 }, iPad: true)
+        var containers: [TerminalInputContainerView] = []
+        func find(_ view: UIView) -> [TerminalInputContainerView] {
+            (view as? TerminalInputContainerView).map { [$0] } ?? view.subviews.flatMap(find)
+        }
+        try await waitUntil("two mounted terminals") {
+            panes.controller.view.layoutIfNeeded()
+            containers = find(panes.controller.view).filter { ($0.terminalGridMetrics?.columns ?? 0) > 0 }
+            return containers.count == 2
+        }
+        if !controlled {
+            right.handleTextFrame(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
+                sessionName: "right", ownerClientID: .init("desktop"), ownerKind: .mac, grid: .init(cols: 80, rows: 24), epoch: 1)).encoded())
+        }
+        try #require(right.isOwner == controlled)
+        try await Task.sleep(for: .milliseconds(200))
+        let unfocused = try #require(containers.max { $0.convert(CGPoint.zero, to: nil).x < $1.convert(CGPoint.zero, to: nil).x })
+        #expect(focused == "left")
+        unfocused.simulateAnyTouchBeganForTesting()
+        #expect(focused == "right")
+        // The finger lifts from a quick tap.
+        try await Task.sleep(for: .milliseconds(50))
+        try open(URL(string: "http://localhost:3000/a")!, from: source, in: unfocused)
+        if controlled {
+            try await waitUntil("the host's check of the link") { !panes.opened.isEmpty }
+            #expect(panes.opened.map(\.session) == ["right"])
+        } else {
+            try await waitUntil("the reason") {
+                (panes.controller.presentedViewController as? UIAlertController)?.message?.contains("take control") == true
+            }
+            #expect(panes.opened.isEmpty)
+        }
+    }
+
+    @Test("@spec PORTS-5.73: If the pane a localhost link came from is missing from its host's latest report, then the application shall say so rather than ask the user to take control of the pane.", .timeLimit(.minutes(1)))
+    func aPaneMissingFromTheHostsReportIsExplained() async throws {
+        let panes = try LinkPanes()
+        defer { panes.close() }
+        let client = panes.startClient("agent")
+        try await waitUntil("live terminal") { client.isOwner }
+        panes.report()
+        let step = SessionStep(host: panes.host, worktreePath: "/links", sessionName: "agent", title: "Codex")
+        try panes.mount(SingleSessionView(step: step, navigationPath: .constant(NavigationPath()),
+                                          retainedPanes: panes.pool, initialClient: client), iPad: false)
+        let container = try await terminalContainer(in: panes.controller.view)
+        container.openURL(URL(string: "http://localhost:3000/a")!)
+        try await waitUntil("the reason") { panes.controller.presentedViewController is UIAlertController }
+        #expect((panes.controller.presentedViewController as? UIAlertController)?.message
+                == "This pane isn’t in the latest list from mini. Reopen its worktree and try again.")
+        #expect(panes.opened.isEmpty)
     }
 
     @Test("@spec AGENT-6.375: When the user shows Chat for an agent in an iPad pane, the application shall show that agent's conversation in the pane.", .timeLimit(.minutes(1)))
@@ -1428,6 +1559,8 @@ struct RemoteBrowserButtonTests {
 private final class PreviewLifecycleSocket: WebSocketClient, @unchecked Sendable {
     private let lock = NSLock()
     private var closes = 0
+    let supportsWebControlTextFrames: Bool
+    init(supportsWebControlTextFrames: Bool = false) { self.supportsWebControlTextFrames = supportsWebControlTextFrames }
     var closeCount: Int { lock.withLock { closes } }
     func send(_ frame: WebSocketFrame) async throws {}
     func receive() async throws -> WebSocketFrame {

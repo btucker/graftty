@@ -21,13 +21,9 @@ extension OpenURLAction {
 extension Text {
     /// Keep ordinary Context text literal. Only make agent endpoints interactive.
     public init(agentText text: String) {
-        guard text.localizedCaseInsensitiveContains("localhost") || text.contains("127.0.0.1") else {
-            self.init(verbatim: text)
-            return
-        }
         var value = AttributedString(text)
         AgentLinkText.detect(in: &value)
-        self.init(value)
+        if value.runs.contains(where: { $0.link != nil }) { self.init(value) } else { self.init(verbatim: text) }
     }
 }
 

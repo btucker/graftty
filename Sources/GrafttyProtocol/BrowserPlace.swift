@@ -22,17 +22,22 @@ extension BrowserPlace {
     public var hostDisconnected: String { "\(host) is disconnected. Reconnect and try again." }
     public var closedByDisconnect: String { "The page closed because \(host) disconnected. Reconnect and try again." }
     public var closedByLostTunnel: String { "The page closed because it couldn’t reach \(host). Reconnect and try again." }
+    public var paneNotListed: String { "This pane isn’t in the latest list from \(host). Reopen its worktree and try again." }
     public var hostNeedsUpdate: String { "Update Graftty on \(host) to open this link there." }
     public var unsupportedReturn: String {
         "\(device) can’t complete this page’s sign-in because its return address isn’t supported."
     }
 
-    /// The device must use the same localhost ports as the page and, for sign-in, its return address.
+    /// Apple devices have only the standard localhost addresses. A host can have others in 127.0.0.0/8.
+    public static func deviceHas(_ loopbackHost: String) -> Bool { ["localhost", "127.0.0.1", "::1"].contains(loopbackHost) }
+
+    /// Why the device can't forward a page. It must use the same localhost ports as the page and, for sign-in, its return address.
     public func portsInUse(for url: URL, forwardsCallback: Bool) -> String {
         let callback = forwardsCallback ? WorktreeAuthenticationURL(url: url)?.callbackURL : nil
         var ports: [Int] = []
-        for local in [url, callback].compactMap({ $0 })
-        where WorktreeAuthenticationURL.isLoopbackHost(local.host ?? "") {
+        for local in [url, callback].compactMap({ $0 }) {
+            guard let host = WorktreeAuthenticationURL.canonicalLoopbackHost(local.host ?? "") else { continue }
+            guard Self.deviceHas(host) else { return "\(device) can’t open pages at \(host)." }
             let port = local.port ?? (local.scheme?.lowercased() == "https" ? 443 : 80)
             if !ports.contains(port) { ports.append(port) }
         }

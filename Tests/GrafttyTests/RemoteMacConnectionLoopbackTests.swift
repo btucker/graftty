@@ -298,8 +298,8 @@ struct RemoteMacConnectionLoopbackTests {
 
     @Test("@spec PORTS-5.61: When only the relay is reachable, the application shall authenticate the paired viewer at the pinned origin and load the page and relative requests there without contacting either conflicting listener.",
           .enabled(if: FileManager.default.isExecutableFile(atPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")),
-          .timeLimit(.minutes(2)))
-    func relayedAgentBrowserCollision() async throws {
+          .timeLimit(.minutes(2)), arguments: ["localhost", "[::1]"])
+    func relayedAgentBrowserCollision(address: String) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let counts = AgentPageCounts()
@@ -351,7 +351,7 @@ struct RemoteMacConnectionLoopbackTests {
             worktreeManagementMutator: { request in
                 guard !ownership.contains("reassigned"), PairedHostRequest.identity?.deviceID == client.id,
                       BrowserTunnelApprovalStore.portRequest?.deviceID == client.id,
-                      request == .openResource(worktreeID: "/fixture", request: .port(UInt16(port), host: "localhost", session: "fixture")) else {
+                      request == .openResource(worktreeID: "/fixture", request: .port(UInt16(port), host: address == "[::1]" ? "::1" : address, session: "fixture")) else {
                     return .error(code: "denied", message: "Denied", forceAllowed: false, shortStatus: nil)
                 }
                 return .openResource(.url(URL(string: "http://[::1]:\(port)/")!))
@@ -372,7 +372,7 @@ struct RemoteMacConnectionLoopbackTests {
             try await downstream.connect(host: "127.0.0.1", port: sshPort)
             let relayPort = try await intermediary.start(host: "127.0.0.1", port: 0)
             try await outer.connect(host: "127.0.0.1", port: relayPort)
-            let url = URL(string: "http://localhost:\(port)/fixture/open?q=a%2Fb#details")!
+            let url = URL(string: "http://\(address):\(port)/fixture/open?q=a%2Fb#details")!
             await #expect(throws: (any Error).self) {
                 try await outer.openRelayedAgentLink(url, route: route, pin: host.fingerprint)
             }

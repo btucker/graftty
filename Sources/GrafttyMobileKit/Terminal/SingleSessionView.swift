@@ -1623,8 +1623,12 @@ struct SingleSessionView: View {
         if AgentLink.handles(url) {
             let link = MobileAgentLink(url: url, host: step.host, worktreePath: worktree, session: step.sessionName,
                                        onHost: onHost, feed: multiHostFeed)
-            guard canOpenTerminalLinks, link.worktree != nil else {
+            guard canOpenTerminalLinks else {
                 terminalBrowserError = "Reconnect and take control of the originating pane to open this link."
+                return
+            }
+            guard link.worktree != nil else {
+                terminalBrowserError = BrowserPlace.thisDevice(host: step.host.label).paneNotListed
                 return
             }
             agentLink = link

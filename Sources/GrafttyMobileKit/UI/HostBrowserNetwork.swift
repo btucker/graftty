@@ -58,7 +58,7 @@ final class HostBrowserNetwork {
         // requests. Block other loopback origins before any content is loaded.
         guard let endpoint = BrowserDestination(url: link.url),
               let store = WKContentRuleListStore.default() else { throw AgentLink.Failure.unavailable }
-        let name = endpoint.host == "localhost" ? "localhost" : #"127\.0\.0\.1"#
+        let name = endpoint.host == "::1" ? #"\[::1\]"# : endpoint.host.replacingOccurrences(of: ".", with: #"\."#)
         let secure = link.url.scheme?.lowercased() == "https"
         let port = endpoint.port == (secure ? 443 : 80) ? "" : ":\(endpoint.port)"
         // WebKit content filters do not support regex alternation.
@@ -134,6 +134,8 @@ final class HostBrowserNetwork {
             if callbackHost != nil, WorktreeAuthenticationURL(url: url) == nil || endpoints.isEmpty {
                 throw InvalidAuthentication()
             }
+            // A listener on an address the device doesn't have waits for it forever.
+            guard endpoints.allSatisfy({ BrowserPlace.deviceHas($0.host) }) else { throw MissingAddress() }
             for endpoint in endpoints {
                 let lease = try await HostBrowserListeners.shared.acquire(.loopback(endpoint), hostID: hostID, connect: connect)
                 ownedLeases.append(lease)
@@ -161,6 +163,10 @@ final class HostBrowserNetwork {
     private func checkCurrent(_ operation: UUID) throws {
         try Task.checkCancellation()
         guard self.operation == operation else { throw CancellationError() }
+    }
+
+    private struct MissingAddress: LocalizedError {
+        var errorDescription: String? { "This device doesn’t have the page’s address." }
     }
 
     private struct InvalidAuthentication: LocalizedError {

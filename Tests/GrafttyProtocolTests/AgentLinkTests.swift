@@ -11,9 +11,9 @@ struct AgentLinkTests {
             sidebar: .init(id: id, projectID: "repo", paneIDs: [relay ? "alias" : "session": "pane"]))
     }
 
-    @Test("@spec PORTS-5.52: When a user activates a loopback link, the application shall classify only HTTP(S) localhost and 127.0.0.1 authorities and preserve the original URL separately from its authorized listener.")
+    @Test("@spec PORTS-5.52: When a user activates a link, the application shall treat HTTP(S) links to localhost, ::1 or any 127.0.0.0/8 address as links to the agent's host, match localhost to that host's loopback listeners and a numeric address only to a listener at that exact address, and preserve the original URL separately from its authorized listener.")
     func exactAuthorities() async throws {
-        for other in ["http://localhost.example/", "http://example.localhost/", "http://127.0.0.10/",
+        for other in ["http://localhost.example/", "http://example.localhost/", "http://127.0.0.256/", "http://128.0.0.1/", "http://[::2]/",
                       "http://localhost@outside.example/", "ftp://localhost/", "https://example.com/?q=localhost"] {
             #expect(!AgentLink.handles(URL(string: other)!))
         }
@@ -24,6 +24,25 @@ struct AgentLinkTests {
         }
         #expect(link.url.absoluteString == url.absoluteString)
         #expect(link.listener.host == "::1")
+        for (address, host) in [("[::1]", "::1"), ("[0:0:0:0:0:0:0:1]", "::1"), ("127.0.0.10", "127.0.0.10")] {
+            let url = try #require(URL(string: "http://\(address):3000/a?redirect_uri=http%3A%2F%2Flocalhost%3A9999%2Fcb"))
+            #expect(AgentLink.handles(url) && DeviceBrowserLink(url: url) == .hostPage)
+            let link = try await AgentLink.resolve(url, in: row(), deviceID: owner) { request in
+                #expect(request == .openResource(worktreeID: "/project", request: .port(3000, host: host)))
+                return .openResource(.agentPort(url))
+            }
+            #expect(link.url == url && link.listener == BrowserDestination(host: host, port: 3000))
+            for other in ["localhost", "127.0.0.1", "127.0.0.11"] {
+                let listener = try #require(URL(string: "http://\(other):3000/"))
+                await #expect(throws: AgentLink.Failure.self) {
+                    try await AgentLink.resolve(url, in: row(), deviceID: owner) { _ in .openResource(.agentPort(listener)) }
+                }
+                #expect(throws: AgentLink.Failure.self) {
+                    try AgentLink.relayed(url, response: .openResource(.agentPort(listener)))
+                }
+            }
+        }
+        #expect(!AgentLink.accepts(try #require(BrowserDestination(host: "127.0.0.10", port: 3000)), for: "localhost"))
     }
 
     @Test("@spec PORTS-5.53: When a direct route is available for a relayed link, the application shall prefer a unique match for the origin device and stable worktree identity.")

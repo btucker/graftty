@@ -8330,7 +8330,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.51** When chat renders Markdown or plain HTTP(S) loopback links, the application shall retain the complete URL for activation and avoid fetching local resources during rendering.
 
-**PORTS-5.52** When a user activates a loopback link, the application shall classify only HTTP(S) localhost and 127.0.0.1 authorities and preserve the original URL separately from its authorized listener.
+**PORTS-5.52** When a user activates a link, the application shall treat HTTP(S) links to localhost, ::1 or any 127.0.0.0/8 address as links to the agent's host, match localhost to that host's loopback listeners and a numeric address only to a listener at that exact address, and preserve the original URL separately from its authorized listener.
 
 **PORTS-5.53** When a direct route is available for a relayed link, the application shall prefer a unique match for the origin device and stable worktree identity.
 
@@ -8342,7 +8342,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.57** When the user opens a localhost link from an agent in host Chrome, the application shall preserve the original authority and recheck authorization for only its pinned listener.
 
-**PORTS-5.58** When an agent link specifies 127.0.0.1, the host shall filter listeners before deduplication and reject mismatched or protected ports before granting approval.
+**PORTS-5.58** When an agent link specifies a numeric localhost address, the host shall filter listeners before deduplication and reject mismatched or protected ports before granting approval.
 
 **PORTS-5.59** When a mobile link comes from a relayed pane, the application shall use the paired origin and its corresponding session even if the delivering host advertises the same project and port.
 
@@ -8366,7 +8366,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.69** While a localhost link from the terminal is open in the device's Safari, the application shall keep it open when the pane's connection is suspended; if the page came through another Mac, then the application shall close it.
 
-**PORTS-5.70** When a user opens a localhost link from a terminal tap, Open Link, the action naming the host, or Chat, the application shall find the pane's worktree in its host's latest report at that moment, so the link opens the same way from an iPhone terminal and an iPad pane.
+**PORTS-5.70** When a user opens a link to localhost, ::1 or a 127.0.0.0/8 address from a terminal tap, Open Link, the action naming the host, or Chat, the application shall find the pane's worktree in its host's latest report at that moment, so the link opens the same way from an iPhone terminal and an iPad pane.
+
+**PORTS-5.71** If a localhost link uses a numeric address that the device does not have, then the application shall say that the device cannot open pages at that address and offer host Chrome with the listener at that address.
+
+**PORTS-5.72** When a user opens a localhost link in an iPad pane that is not focused, the application shall focus the pane and open the link on the first try; if this device does not control that pane, then the application shall explain why instead of opening the link.
+
+**PORTS-5.73** If the pane a localhost link came from is missing from its host's latest report, then the application shall say so rather than ask the user to take control of the pane.
 
 ## PROJECT — PROJECT
 

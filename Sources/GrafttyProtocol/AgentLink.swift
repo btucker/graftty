@@ -1,7 +1,7 @@
 import Foundation
 
 /// The browser keeps the URL verbatim. Only the transport uses the listener address.
-/// @spec PORTS-5.52: When a user activates a loopback link, the application shall classify only HTTP(S) localhost and 127.0.0.1 authorities and preserve the original URL separately from its authorized listener.
+/// @spec PORTS-5.52: When a user activates a link, the application shall treat HTTP(S) links to localhost, ::1 or any 127.0.0.0/8 address as links to the agent's host, match localhost to that host's loopback listeners and a numeric address only to a listener at that exact address, and preserve the original URL separately from its authorized listener.
 public struct AgentLink: Sendable {
     public let url: URL
     public let listener: BrowserDestination
@@ -19,8 +19,8 @@ public struct AgentLink: Sendable {
     // through to the device browser. Validate those separately on activation.
     public static func handles(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = url.host?.lowercased() else { return false }
-        return host == "localhost" || host == "127.0.0.1"
+              let host = url.host else { return false }
+        return WorktreeAuthenticationURL.isLoopbackHost(host)
     }
 
     public static func isDirect(_ row: WorktreePanes, deviceID: RemoteDeviceID?) -> Bool {
@@ -42,11 +42,8 @@ public struct AgentLink: Sendable {
     }
 
     public static func accepts(_ listener: BrowserDestination, for host: String) -> Bool {
-        switch host {
-        case "localhost": ["localhost", "127.0.0.1", "::1"].contains(listener.host)
-        case "127.0.0.1": listener.host == host
-        default: false
-        }
+        guard let host = WorktreeAuthenticationURL.canonicalLoopbackHost(host) else { return false }
+        return host == "localhost" ? ["localhost", "127.0.0.1", "::1"].contains(listener.host) : listener.host == host
     }
 
     public static func resolve(_ url: URL, in row: WorktreePanes, deviceID: RemoteDeviceID?, session: String? = nil,

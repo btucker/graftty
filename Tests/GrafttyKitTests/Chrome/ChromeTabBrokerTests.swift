@@ -42,6 +42,13 @@ struct ChromeTabBrokerTests {
         _ = await broker.handle(.init(target: "pane", action: action, agentListener: "127.0.0.1"),
                                 peerID: "phone", viewerID: viewer)
         #expect(await fixture.address(origin) == nil)
+        // A numeric address allows only a listener at that address.
+        let numeric = ChromeTabAction.launchOffer(id: UUID(), url: "http://[::1]:3000/board")
+        #expect(await broker.handle(.init(target: "pane", action: numeric, agentListener: "::1"),
+                                    peerID: "phone", viewerID: viewer).error == nil)
+        #expect(await fixture.address(listener) == "::1")
+        #expect(await broker.handle(.init(target: "pane", action: numeric, agentListener: "127.0.0.1"),
+                                    peerID: "phone", viewerID: viewer).error == "Invalid agent browser destination.")
         await broker.disconnect(viewerID: viewer)
     }
 

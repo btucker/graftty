@@ -90,8 +90,8 @@ struct HostBrowserProxyTests {
         return port
     }
 
-    @Test("@spec PORTS-5.55: When the mobile application opens a localhost link from an agent reached through another Mac, the application shall serve the original page and relative requests through the exact approved listener with isolated browser storage.")
-    func agentPageUsesPinnedListener() async throws {
+    @Test("@spec PORTS-5.55: When the mobile application opens a localhost link from an agent reached through another Mac, the application shall serve the original page and relative requests through the exact approved listener with isolated browser storage.", arguments: ["localhost", "[::1]"])
+    func agentPageUsesPinnedListener(address: String) async throws {
         let decoyPort = try await unusedLoopbackPort()
         let decoy = try BrowserProxy(forwardingTo: "127.0.0.1", port: decoyPort) { socket, _, _ in
             try await Self.startHTTPFixture(socket: socket, reply: Data()) { _ in
@@ -102,15 +102,17 @@ struct HostBrowserProxyTests {
         _ = try await decoy.start()
         defer { decoy.stop() }
         let pagePort = try await unusedLoopbackPort()
-        let url = URL(string: "http://localhost:\(pagePort)/board/open?key=a%2Fb#detail")!
-        let link = try AgentLink.relayed(url, response: .openResource(.agentPort(URL(string: "http://127.0.0.1:\(pagePort)/")!)))
+        let url = URL(string: "http://\(address):\(pagePort)/board/open?key=a%2Fb#detail")!
+        let listener = address == "[::1]" ? "::1" : "127.0.0.1"
+        let link = try AgentLink.relayed(url, response: .openResource(.agentPort(
+            URL(string: "http://\(address == "[::1]" ? address : listener):\(pagePort)/")!)))
         let network = HostBrowserNetwork()
         defer { network.stop() }
         let configuration = try await network.startRelayedPage(link) { socket, host, port, reply in
-            #expect(host == "127.0.0.1" && port == Int(pagePort))
+            #expect(host == listener && port == Int(pagePort))
             try await Self.startHTTPFixture(socket: socket, reply: reply) { data in
                 let request = String(decoding: data, as: UTF8.self)
-                #expect(request.contains("Host: localhost:\(pagePort)"))
+                #expect(request.contains("Host: \(address):\(pagePort)"))
                 let body: String
                 if request.hasPrefix("GET /board/open?key=a%2Fb HTTP/") {
                     body = "<body>origin<script src='http://127.0.0.1:\(decoyPort)/decoy'></script><script src='relative.js'></script></body>"
@@ -771,17 +773,18 @@ struct HostBrowserProxyTests {
 
     // MARK: Localhost links from the terminal, Chat, questions, reports and previews
 
-    @Test("@spec PORTS-5.66: When a localhost link from an agent opens on the device, the application shall load its original URL in Safari, forward only that page's port to the listener the host checked, treat a sign-in callback in the URL as data, and not start host Chrome.", .timeLimit(.minutes(1)))
-    func agentLinkOpensInSafariThroughItsCheckedListener() async throws {
+    @Test("@spec PORTS-5.66: When a localhost link from an agent opens on the device, the application shall load its original URL in Safari, forward only that page's port to the listener the host checked, treat a sign-in callback in the URL as data, and not start host Chrome.", .timeLimit(.minutes(1)), arguments: ["localhost", "[::1]"])
+    func agentLinkOpensInSafariThroughItsCheckedListener(address: String) async throws {
         let pagePort = Int(try await unusedLoopbackPort()), callbackPort = try await unusedLoopbackPort()
-        let url = URL(string: "http://localhost:\(pagePort)/a?b=1&redirect_uri=http%3A%2F%2Flocalhost%3A\(callbackPort)%2Fcb")!
+        let url = URL(string: "http://\(address):\(pagePort)/a?b=1&redirect_uri=http%3A%2F%2Flocalhost%3A\(callbackPort)%2Fcb")!
         let chrome = ChromeOpenCounter()
         let fixture = try await presentAgentLink(url, chrome: chrome, tunnel: Self.destinationTunnel)
         defer { fixture.close() }
         _ = try await openSafari(in: fixture)
-        let page = connection(to: pagePort)
+        let listener = address == "[::1]" ? "::1" : "127.0.0.1"
+        let page = connection(to: pagePort, host: listener)
         defer { page.cancel() }
-        let expected = Data("127.0.0.1:\(pagePort)".utf8)
+        let expected = Data("\(listener):\(pagePort)".utf8)
         #expect(try await Self.receive(expected.count, from: page) == expected)
         // The callback port stays free, so another listener can bind it.
         let other = try BrowserProxy(forwardingTo: "127.0.0.1", port: callbackPort) { socket, _, _ in socket.cancel() }
@@ -812,6 +815,23 @@ struct HostBrowserProxyTests {
         let request = try #require(chrome.requests.first)
         guard case .launchOffer(_, let opened) = request.action else { Issue.record("Expected a launch"); return }
         #expect(opened == url.absoluteString && request.agentListener == "127.0.0.1" && request.target == "pane")
+    }
+
+    @Test("@spec PORTS-5.71: If a localhost link uses a numeric address that the device does not have, then the application shall say that the device cannot open pages at that address and offer host Chrome with the listener at that address.", .timeLimit(.minutes(1)))
+    func unavailableDeviceAddressIsExplained() async throws {
+        let port = try await unusedLoopbackPort()
+        let chrome = ChromeOpenCounter(), url = URL(string: "http://127.0.0.10:\(port)/a?b=1")!
+        let fixture = try await presentAgentLink(url, chrome: chrome)
+        defer { fixture.close() }
+        try await waitForBrowserState("The failure must name the address", timeout: .seconds(15)) {
+            fixture.labels.contains { $0.contains("can’t open pages at 127.0.0.10") }
+        }
+        #expect(chrome.count == 0)
+        try #require(fixture.element("Open on mini")).accessibilityActivate()
+        try await waitForBrowserState("Choosing the host must open the checked page") { !chrome.requests.isEmpty }
+        let request = try #require(chrome.requests.first)
+        guard case .launchOffer(_, let opened) = request.action else { Issue.record("Expected a launch"); return }
+        #expect(opened == url.absoluteString && request.agentListener == "127.0.0.10")
     }
 
     @Test("@spec PORTS-5.68: When the user chooses the host for a localhost link, the application shall open it in host Chrome without opening it on the device; if that host cannot open it, then the application shall say why.", .timeLimit(.minutes(1)), arguments: [true, false])
@@ -875,7 +895,7 @@ struct HostBrowserProxyTests {
     private static func host(_ name: String) -> Host { Host(label: name, baseURL: URL(string: "tailcat:")!) }
 
     /// Answers each connection with the address it was forwarded to.
-    private static let destinationTunnel = LocalBrowserTunnel(isConnected: { true }, connect: { socket, host, port, _ in
+    nonisolated private static let destinationTunnel = LocalBrowserTunnel(isConnected: { true }, connect: { socket, host, port, _ in
         try await BrowserProxy.send(Data("\(host):\(port)".utf8), to: socket)
         socket.cancel()
     })
@@ -883,7 +903,7 @@ struct HostBrowserProxyTests {
     private func checkedLink(_ url: URL, pinned: Bool) async throws -> AgentLink {
         let row = WorktreePanes(path: "/fixture", displayName: "fixture", repoDisplayName: "fixture",
             displayBranch: "main", state: .running, isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
-        let listener = try #require(URL(string: "http://127.0.0.1:\(url.port ?? 80)/"))
+        let listener = url.host == "localhost" ? try #require(URL(string: "http://127.0.0.1:\(url.port ?? 80)/")) : url
         return try await AgentLink.resolve(url, in: row, deviceID: nil) { _ in
             .openResource(pinned ? .agentPort(listener) : .url(listener))
         }
@@ -1117,8 +1137,8 @@ struct HostBrowserProxyTests {
         func next() -> Int { count += 1; return count }
     }
 
-    private func connection(to port: Int) -> NWConnection {
-        let socket = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(port))!, using: .tcp)
+    private func connection(to port: Int, host: String = "127.0.0.1") -> NWConnection {
+        let socket = NWConnection(host: .init(host), port: NWEndpoint.Port(rawValue: UInt16(port))!, using: .tcp)
         socket.start(queue: DispatchQueue(label: "graftty.safari.page.test"))
         return socket
     }

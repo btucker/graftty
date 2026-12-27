@@ -40,6 +40,16 @@ struct DeviceBrowserLinkTests {
         let signIn = try url("https://example.com/authorize?redirect_uri=http%3A%2F%2Flocalhost%2Fcb")
         #expect(place.portsInUse(for: signIn, forwardsCallback: true)
                 == "This Mac couldn’t use port 80. Close anything using that port and try again.")
+        // A device has only the standard localhost addresses, so freeing the port wouldn't help.
+        #expect(place.portsInUse(for: try url("http://127.0.0.10:3000/"), forwardsCallback: false)
+                == "This Mac can’t open pages at 127.0.0.10.")
+        #expect(place.portsInUse(for: try url("http://[::1]:3000/"), forwardsCallback: false)
+                == "This Mac couldn’t use port 3000. Close anything using that port and try again.")
+    }
+
+    @Test func aPaneMissingFromTheHostsListIsExplained() {
+        #expect(BrowserPlace(device: "iPhone", host: "mini").paneNotListed
+                == "This pane isn’t in the latest list from mini. Reopen its worktree and try again.")
     }
 
     @Test func onlyRelayedLinksUseTheIsolatedPage() async throws {

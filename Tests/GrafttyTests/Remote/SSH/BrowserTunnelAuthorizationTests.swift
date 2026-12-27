@@ -5,13 +5,16 @@ import Testing
 @testable import GrafttyHostAgent
 
 struct BrowserTunnelAuthorizationTests {
-    @Test("@spec PORTS-5.58: When an agent link specifies 127.0.0.1, the host shall filter listeners before deduplication and reject mismatched or protected ports before granting approval.")
+    @Test("@spec PORTS-5.58: When an agent link specifies a numeric localhost address, the host shall filter listeners before deduplication and reject mismatched or protected ports before granting approval.")
     func exactLinkApproval() async throws {
-        let listeners = PortBinding.worktreePorts(from: [
+        let bindings: [PortBinding] = [
             .init(port: 3000, scope: .loopback, processName: "other", pid: 1, host: "::1"),
             .init(port: 3000, scope: .loopback, processName: "board", pid: 2, host: "127.0.0.1")
-        ], requestedHost: "127.0.0.1")
+        ]
+        let listeners = PortBinding.worktreePorts(from: bindings, requestedHost: "127.0.0.1")
         #expect(listeners.map(\.host) == ["127.0.0.1"])
+        #expect(PortBinding.worktreePorts(from: bindings, requestedHost: "::1").map(\.host) == ["::1"])
+        #expect(PortBinding.worktreePorts(from: bindings, requestedHost: "127.0.0.10").isEmpty)
         let box = AuthenticatedPeerBox()
         let device = RemoteDeviceID(value: "test")
         box.peer = TrustedPeer(id: device, kind: .iphone,
