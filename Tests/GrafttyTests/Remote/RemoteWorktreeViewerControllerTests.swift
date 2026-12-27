@@ -294,7 +294,7 @@ struct RemoteWorktreeViewerControllerTests {
         #expect(viewer.surfaces.visibility[b] == true)
     }
 
-    @Test("@spec REMOTE-36.16: When a Mac selects a remote worktree, the viewer shall attach SSH terminal sessions lazily for visible panes rather than unmounted gallery tabs or closed-drawer shells, and shall thread initial bundled hello and visibility into each remote terminal open.")
+    @Test("@spec REMOTE-36.16: When a Mac selects a remote worktree, the viewer shall attach SSH terminal sessions lazily for visible panes rather than unmounted gallery tabs or closed-drawer shells, and shall thread initial bundled hello, which declares that this Mac opens links, and visibility into each remote terminal open.")
     func hiddenGalleryAndDrawerPanesAttachLazilyWithBundledHello() async throws {
         let surfaces = FakeViewerSurfaces()
         surfaces.startupGrid = try DisplayGrid(cols: 110, rows: 36)
@@ -334,6 +334,7 @@ struct RemoteWorktreeViewerControllerTests {
         let firstOpen = try #require(harness.model.openedTerminalRequests.first)
         #expect(firstOpen.hello?.kind == .mac)
         #expect(firstOpen.hello?.visible == true)
+        #expect(firstOpen.hello?.opensLinks == true)
         #expect(firstOpen.hello?.cols == 110 && firstOpen.hello?.rows == 36)
         #expect(firstOpen.visibility == .visible)
         #expect(surfaces.createdDisplayClientIDs.first == firstOpen.hello?.clientID)

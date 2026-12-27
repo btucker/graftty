@@ -685,29 +685,21 @@ extension SocketRequestRouter {
                         ownershipStore: ownershipStore
                     )
                 } else {
-                    destination = .mac
+                    destination = .host
                 }
                 switch (destination, resource) {
-                case (.mobile, .web(let url)):
-                    let ownerClientID = paneSessionName.flatMap {
-                        terminalManager.displayOwnershipStore?.snapshot(sessionName: $0).ownerClientID
-                    }
-                    _ = try await RemoteOpenStore.shared.offer(
-                        file: url, worktree: worktree.path, browserOwnerClientID: ownerClientID,
-                        paneSessionName: paneSessionName
+                case let (.device(client, fileRecipient), _):
+                    try await RemoteOpenStore.shared.offer(
+                        resource, to: client, fileRecipient: fileRecipient,
+                        worktree: worktree.path, paneSessionName: paneSessionName
                     )
-                case (.mobile, .document(let document)):
-                    let snapshot = try await OffMainIO.run { try document.snapshot() }
-                    _ = try await RemoteOpenStore.shared.offerSnapshot(
-                        bytes: snapshot.bytes, filename: snapshot.filename, worktree: worktree.path, paneSessionName: paneSessionName
-                    )
-                case (.mac, .document(let document)):
+                case (.host, .document(let document)):
                     defer { withExtendedLifetime(document) {} }
                     guard let application = NSWorkspace.shared.urlForApplication(toOpen: document.contentType) else {
                         return .error("No application is available for this document type.")
                     }
                     _ = try await NSWorkspace.shared.open([document.referenceURL], withApplicationAt: application, configuration: .init())
-                case (.mac, .web(let url)):
+                case (.host, .web(let url)):
                     guard NSWorkspace.shared.open(url) else { return .error("macOS could not open this resource.") }
                 }
                 return .ok

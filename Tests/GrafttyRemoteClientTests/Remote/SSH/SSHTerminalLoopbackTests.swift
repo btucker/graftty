@@ -1335,7 +1335,7 @@ private final class TestAttachCoordinator: @unchecked Sendable {
 
     func handleControl(_ envelope: WebControlEnvelope) {
         switch envelope {
-        case let .hello(protocolClientID, _, role, visible, cols, rows):
+        case let .hello(protocolClientID, _, role, visible, cols, rows, _):
             guard bindOrVerify(protocolClientID) else { return }
             let kind = defaultKind
             let grid = try! DisplayGrid(cols: cols, rows: rows)

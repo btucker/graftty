@@ -703,7 +703,7 @@ struct SessionClientTests {
         } }
         let owner = try ws.sent.compactMap { frame -> DisplayClientID? in
             guard case .text(let text) = frame,
-                  case .hello(let id, _, _, _, _, _) = try WebControlEnvelope.parse(Data(text.utf8)) else { return nil }
+                  case .hello(let id, _, _, _, _, _, _) = try WebControlEnvelope.parse(Data(text.utf8)) else { return nil }
             return id
         }.first
         guard let owner else {
@@ -1485,7 +1485,7 @@ struct SessionClientTests {
             guard case .text(let text) = frame else { return nil }
             return try? WebControlEnvelope.parse(Data(text.utf8))
         }.first)
-        guard case .hello(let clientID, _, _, _, _, _) = hello else { Issue.record("Expected hello"); return }
+        guard case .hello(let clientID, _, _, _, _, _, _) = hello else { Issue.record("Expected hello"); return }
         client.handleTextFrame(WebControlEnvelope.ownership(try ownershipSnapshot(
             ownerClientID: clientID, ownerKind: .ios, cols: 80, rows: 24)).encoded())
         client.physicalViewportDidBecomeReady(InMemoryTerminalViewport(columns: 80, rows: 24,
@@ -1638,7 +1638,7 @@ struct SessionClientTests {
             guard case .text(let text) = frame else { return nil }
             return try? WebControlEnvelope.parse(Data(text.utf8))
         }.first)
-        guard case .hello(let clientID, _, _, _, _, _) = hello else {
+        guard case .hello(let clientID, _, _, _, _, _, _) = hello else {
             Issue.record("Expected hello"); return
         }
         let ownership = try ownershipSnapshot(ownerClientID: clientID, ownerKind: .ios, cols: 120, rows: 24)
@@ -1799,7 +1799,7 @@ struct SessionClientTests {
 
     private func firstHelloClientID(_ ws: FakeWS) -> DisplayClientID? {
         for envelope in envelopes(ws) {
-            if case let .hello(clientID, _, _, _, _, _) = envelope {
+            if case let .hello(clientID, _, _, _, _, _, _) = envelope {
                 return clientID
             }
         }
@@ -2678,7 +2678,7 @@ struct SessionClientTests {
         client.start()
         defer { client.stop() }
         _ = try await waitForHelloClientID(ws)
-        guard case let .hello(_, kind, role, visible, cols, rows)? = envelopes(ws).first else {
+        guard case let .hello(_, kind, role, visible, cols, rows, _)? = envelopes(ws).first else {
             Issue.record("Expected preview hello text frame")
             return
         }
@@ -2740,7 +2740,7 @@ struct SessionClientTests {
         client.start()
         defer { client.stop() }
         _ = try await waitForHelloClientID(ws)
-        guard case let .hello(clientID, kind, role, visible, cols, rows)? = envelopes(ws).first else {
+        guard case let .hello(clientID, kind, role, visible, cols, rows, _)? = envelopes(ws).first else {
             Issue.record("Expected hello text frame")
             return
         }
@@ -3075,7 +3075,7 @@ struct SessionClientTests {
         let firstID = try #require(first.sent.compactMap { frame -> DisplayClientID? in
             guard case let .text(text) = frame,
                   let envelope = try? WebControlEnvelope.parse(Data(text.utf8)),
-                  case let .hello(id, _, _, _, _, _) = envelope else { return nil }
+                  case let .hello(id, _, _, _, _, _, _) = envelope else { return nil }
             return id
         }.last)
         let initial = try ownershipSnapshot(ownerClientID: firstID, ownerKind: .ios, cols: 80, rows: 24, epoch: 1)
@@ -3466,7 +3466,7 @@ struct SessionClientTests {
             guard case .text(let text) = frame else { return nil }
             return try? WebControlEnvelope.parse(Data(text.utf8))
         }.first)
-        guard case .hello(let clientID, _, _, _, _, _) = hello else {
+        guard case .hello(let clientID, _, _, _, _, _, _) = hello else {
             Issue.record("expected hello"); return
         }
         let checkpoint = PagedTerminalCheckpoint(incarnation: 1, id: 1, cols: 120, rows: 50,

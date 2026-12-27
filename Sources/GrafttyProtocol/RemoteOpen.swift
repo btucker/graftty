@@ -1,6 +1,6 @@
 import Foundation
 
-/// @spec PORTS-5.38: When a remote open offer crosses a host connection, the application shall preserve its originating pane session and intended paired mobile device, and decode older offers without those identities as unspecified.
+/// @spec PORTS-5.38: When a remote open offer crosses a host connection, the application shall preserve its originating pane session and the paired device meant to open it, and decode older offers without those identities as unspecified.
 /// @spec IMAGE-2.1: When a native preview offer crosses a host connection, the application shall preserve optional native preview intent, collection identity and recipient metadata while decoding absent or unknown intent without treating it as a native preview request.
 public struct RemoteOpenOffer: Codable, Sendable, Equatable, Identifiable {
     public static let maxBytes = 20 * 1024 * 1024
@@ -10,6 +10,8 @@ public struct RemoteOpenOffer: Codable, Sendable, Equatable, Identifiable {
     public let byteCount: Int
     public let url: URL?
     public package(set) var paneSessionName: String?
+    /// The only device that may list, read and open this offer. Set for every link,
+    /// and for a file only when a Mac controls the pane.
     public let browserOwnerDeviceID: RemoteDeviceID?
     /// The explicit "image" and "file" values identify native preview requests.
     /// Unknown intent values remain ordinary manually opened resources.

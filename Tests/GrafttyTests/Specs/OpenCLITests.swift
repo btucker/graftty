@@ -115,30 +115,45 @@ struct OpenCLITests {
         #expect(OpenResourceRouting.worktree(path: other.path, paneSessionName: nil, state: state) == other)
     }
 
-    @Test("@spec IOS-12.8: When graftty open runs in a pane led by GrafttyMobile, the host shall offer its resource to mobile; when Mac or another client leads or no pane session is supplied, the host shall open it with macOS.")
+    @Test("@spec IOS-12.8: When graftty open runs in a pane led by GrafttyMobile, or by a paired Mac whose attached client declares that it opens links, the host shall offer its resource to that device; when a local Mac, a Mac without that declaration or another client leads, or no pane session in the worktree is supplied, the host shall open it itself.")
     func routesByPaneOwnership() throws {
         let store = SessionDisplayOwnershipStore()
         let session = "graftty-pane"
-        let client = DisplayClientID("phone")
         let grid = try DisplayGrid(cols: 80, rows: 24)
-        #expect(OpenResourceRouting.destination(
-            paneSessionName: session, belongsToWorktree: true, ownershipStore: store) == .mac)
-        _ = store.attachClient(sessionName: session, clientID: client, kind: .ios, role: .interactive, visible: true, grid: grid)
-        _ = store.claimOwner(sessionName: session, clientID: client, kind: .ios, grid: grid)
-        #expect(OpenResourceRouting.destination(
-            paneSessionName: session, belongsToWorktree: true, ownershipStore: store) == .mobile)
-        #expect(OpenResourceRouting.destination(
-            paneSessionName: session, belongsToWorktree: false, ownershipStore: store) == .mac)
-        #expect(OpenResourceRouting.destination(
-            paneSessionName: nil, belongsToWorktree: false, ownershipStore: store) == .mac)
-        _ = store.releaseOwner(sessionName: session, clientID: client)
-        #expect(OpenResourceRouting.destination(
-            paneSessionName: session, belongsToWorktree: true, ownershipStore: store) == .mac)
-        let mac = DisplayClientID("mac")
-        _ = store.attachClient(sessionName: session, clientID: mac, kind: .mac, role: .interactive, visible: true, grid: grid)
-        _ = store.claimOwner(sessionName: session, clientID: mac, kind: .mac, grid: grid)
-        #expect(OpenResourceRouting.destination(
-            paneSessionName: session, belongsToWorktree: true, ownershipStore: store) == .mac)
+        func destination(_ pane: String? = session, belongs: Bool = true) -> OpenResourceRouting.Destination {
+            OpenResourceRouting.destination(paneSessionName: pane, belongsToWorktree: belongs, ownershipStore: store)
+        }
+        func lead(_ client: DisplayClientID, _ kind: DisplayClientKind, opensLinks: Bool = false) {
+            _ = store.attachClient(sessionName: session, clientID: client, kind: kind, role: .interactive,
+                                   visible: true, grid: grid, opensLinks: opensLinks)
+            _ = store.claimOwner(sessionName: session, clientID: client, kind: kind, grid: grid)
+        }
+        #expect(destination() == .host)
+
+        let phone = DisplayClientID("phone")
+        lead(phone, .ios)
+        #expect(destination() == .device(phone, fileRecipient: nil))
+        #expect(destination(belongs: false) == .host)
+        #expect(destination(nil, belongs: false) == .host)
+        _ = store.releaseOwner(sessionName: session, clientID: phone)
+        #expect(destination() == .host)
+
+        let device = RemoteDeviceID(value: "laptop")
+        func macClient() -> DisplayClientID { DisplayClientID("ssh-\(device.value)-\(UUID().uuidString)") }
+        let current = macClient()
+        lead(current, .mac, opensLinks: true)
+        #expect(destination() == .device(current, fileRecipient: device))
+        #expect(destination(belongs: false) == .host)
+        #expect(destination(nil, belongs: false) == .host)
+
+        lead(macClient(), .mac)
+        #expect(destination() == .host, "An older or relaying Mac would never fetch the offer")
+        lead(DisplayClientID("mac"), .mac)
+        #expect(destination() == .host)
+        lead(DisplayClientID("local"), .mac, opensLinks: true)
+        #expect(destination() == .host, "Only an authenticated connection names a device")
+        lead(DisplayClientID("websocket-\(UUID().uuidString)"), .web, opensLinks: true)
+        #expect(destination() == .host)
     }
 }
 

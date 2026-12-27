@@ -342,7 +342,7 @@ private final class TerminalEchoSessionHandler: ChannelInboundHandler, @unchecke
             guard
                 let text = String(data: payload, encoding: .utf8),
                 let envelope = try? WebControlEnvelope.parse(Data(text.utf8)),
-                case let .hello(clientID, _, _, _, cols, rows) = envelope
+                case let .hello(clientID, _, _, _, cols, rows, _) = envelope
             else { continue }
             grantOwnership(context: context, clientID: clientID, cols: cols, rows: rows)
         }

@@ -3576,11 +3576,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-12.7** When displaying an offered file, the application shall use the sandboxed document viewer for HTML and Markdown, Quick Look for other supported files, and the system sharing interface for other file types.
 
-**IOS-12.8** When graftty open runs in a pane led by GrafttyMobile, the host shall offer its resource to mobile; when Mac or another client leads or no pane session is supplied, the host shall open it with macOS.
+**IOS-12.8** When graftty open runs in a pane led by GrafttyMobile, or by a paired Mac whose attached client declares that it opens links, the host shall offer its resource to that device; when a local Mac, a Mac without that declaration or another client leads, or no pane session in the worktree is supplied, the host shall open it itself.
 
 **IOS-12.9** When graftty open successfully enqueues a resource, the CLI shall stay quiet without claiming browser completion, and shall propagate host rejection and transport failures.
 
 **IOS-12.10** When a pane offers a local resource, the host shall accept regular non-executable documents and reject links, bundles, scripts, shortcuts and executable files before opening them.
+
+**IOS-12.11** When graftty open offers a resource to a controlling Mac, the host shall disclose its listing and bytes only to that Mac; a file offered to GrafttyMobile shall name no recipient.
 
 ### IOS-13.x
 
@@ -4720,6 +4722,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-9.30** While a paged-v3 terminal attach is pending, the host shall accept at most sixteen trailing control frames and one MiB of trailing wire data.
 
+**REMOTE-9.31** When a terminal client attaches, its hello may declare that it opens links addressed to its device; peers shall treat a hello or ownership snapshot without that field as undeclared, and an undeclared field shall not appear on the wire.
+
+**REMOTE-9.32** While a remote client leads a pane, the host shall keep its declaration that it opens links through visibility changes, control claims and a returning leader, and shall treat the leader as undeclared once it disconnects, attaches again without the declaration, attaches as a preview or loses control to a client without it.
+
+**REMOTE-9.33** When an SSH terminal hello declares that the client opens links, the host shall record the declaration for the authenticated device in every accepted hello form and shall ignore the client ID that the hello claims.
+
 ### REMOTE-10.x
 
 **REMOTE-10.1** When an engine's callback surface (`onPTYData`) is installed before `start()`, the application shall not yield PTY output chunks into `inboundBytes` — the unselected delivery surface must not retain bytes nobody will ever drain.
@@ -4949,6 +4957,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-13.98** When Graftty first offers compute for a project and destination, the Mac shall explain automatic reuse, identify the project and computer, and allow deferring the offer.
 
 **REMOTE-13.99** When a relaying Mac promotes a downstream repository for Add Worktree, the application shall preserve its default agent provider and installed agent list without exposing direct-only runner setup capabilities.
+
+**REMOTE-13.100** When a Mac relays a terminal from another host, it shall attach there as itself without declaring that it opens links, bundling its hello, visibility and resume cursor into the attach.
+
+**REMOTE-13.101** When a Mac relays a worktree's files, it shall omit and refuse to read every file that the owning host addressed to one device to open.
 
 ### REMOTE-14.x — Shared project navigation
 
@@ -5842,7 +5854,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-36.15** When a Mac viewer opens a remote terminal with a bundled hello, RemoteTerminalSurfaceBackend shall skip redundant sendHello, recognize ownership for the bundled client ID, track streamSync and resumeAck stream cursors, and call closeAfterPause when suspending for fast-resume.
 
-**REMOTE-36.16** When a Mac selects a remote worktree, the viewer shall attach SSH terminal sessions lazily for visible panes rather than unmounted gallery tabs or closed-drawer shells, and shall thread initial bundled hello and visibility into each remote terminal open.
+**REMOTE-36.16** When a Mac selects a remote worktree, the viewer shall attach SSH terminal sessions lazily for visible panes rather than unmounted gallery tabs or closed-drawer shells, and shall thread initial bundled hello, which declares that this Mac opens links, and visibility into each remote terminal open.
 
 **REMOTE-36.17** While switching between remote worktrees or to local worktrees on Mac, the viewer shall retain a bounded LRU of recent remote worktree surfaces transitioned to hidden visibility instead of destroying them immediately, and on eviction or sleep shall call closeAfterPause and retain each pane's resume cursor for fast reattachment.
 
@@ -8302,7 +8314,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.37** When a new HTTP or HTTPS URL is offered by the mobile user's focused owned pane, the application shall open it once in the phone's browser without starting host Chrome, and shall ignore offers from other panes, devices and followers.
 
-**PORTS-5.38** When a remote open offer crosses a host connection, the application shall preserve its originating pane session and intended paired mobile device, and decode older offers without those identities as unspecified.
+**PORTS-5.38** When a remote open offer crosses a host connection, the application shall preserve its originating pane session and the paired device meant to open it, and decode older offers without those identities as unspecified.
 
 **PORTS-5.39** When a pane opens a resource after changing directory, the application shall resolve its originating worktree from the pane session and reject an unknown session instead of opening on another device.
 

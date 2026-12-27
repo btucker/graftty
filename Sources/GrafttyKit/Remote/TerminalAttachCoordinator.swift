@@ -158,7 +158,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
 
     private var registration: DisplayOwnershipBroadcaster.Registration?
     private var boundProtocolClientID: DisplayClientID?
-    private var attachment: (role: DisplayClientRole, grid: DisplayGrid)?
+    private var attachment: (role: DisplayClientRole, grid: DisplayGrid, opensLinks: Bool)?
     private var attached: Bool { attachment != nil }
     private var detached = false
     private var lastAcceptedOwnerGrid: DisplayGrid?
@@ -220,12 +220,12 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
     public func handleControl(_ envelope: WebControlEnvelope) {
         guard lock.withLock({ !detached }) else { return }
         switch envelope {
-        case let .hello(protocolClientID, _, role, visible, cols, rows):
+        case let .hello(protocolClientID, _, role, visible, cols, rows, opensLinks):
             guard bindOrVerify(protocolClientID: protocolClientID) else { return }
             let kind = defaultKind
             let grid = try! DisplayGrid(cols: cols, rows: rows)
             lock.lock()
-            attachment = (role, grid)
+            attachment = (role, grid, opensLinks ?? false)
             lock.unlock()
             Self.trace.notice("coordinator hello \(self.sessionName, privacy: .public) client=\(self.clientID.rawValue, privacy: .public) kind=\(kind.rawValue, privacy: .public) role=\(String(describing: role), privacy: .public) visible=\(visible) grid=\(cols)x\(rows)")
             let snapshot = ownershipStore.attachClient(
@@ -235,7 +235,8 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                 role: role,
                 visible: visible,
                 grid: grid,
-                identity: ownerIdentity
+                identity: ownerIdentity,
+                opensLinks: opensLinks ?? false
             )
             noteAcceptedOwnerGridIfCurrentOwner(snapshot: snapshot)
             broadcaster.broadcast(snapshot)
@@ -297,7 +298,8 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
             guard let attachment = lock.withLock({ self.attachment }) else { return }
             let snapshot = ownershipStore.attachClient(
                 sessionName: sessionName, clientID: clientID, kind: defaultKind,
-                role: attachment.role, visible: mode == .visible, grid: attachment.grid, identity: ownerIdentity
+                role: attachment.role, visible: mode == .visible, grid: attachment.grid, identity: ownerIdentity,
+                opensLinks: attachment.opensLinks
             )
             noteAcceptedOwnerGridIfCurrentOwner(snapshot: snapshot)
             broadcaster.broadcast(snapshot)
@@ -551,7 +553,8 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
             lock.unlock()
             return
         }
-        attachment = (.interactive, grid)
+        // Without a hello, nothing says that this client opens links.
+        attachment = (.interactive, grid, false)
         lock.unlock()
         let snapshot = ownershipStore.attachClient(
             sessionName: sessionName,
@@ -636,7 +639,8 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
             grid: snapshot.grid,
             epoch: snapshot.epoch,
             revision: snapshot.revision,
-            ownerIdentity: snapshot.ownerIdentity
+            ownerIdentity: snapshot.ownerIdentity,
+            ownerOpensLinks: snapshot.ownerOpensLinks
         )
     }
 

@@ -1333,7 +1333,8 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                 role: hello.role,
                 visible: hello.visible,
                 cols: WebControlEnvelope.clampedGridDimension(Int(hello.cols)),
-                rows: WebControlEnvelope.clampedGridDimension(Int(hello.rows))
+                rows: WebControlEnvelope.clampedGridDimension(Int(hello.rows)),
+                opensLinks: hello.opensLinks
             )
             pendingAttachHello = clamped
         }
@@ -1620,7 +1621,8 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
             role: role,
             visible: visible,
             cols: WebControlEnvelope.clampedGridDimension(cols),
-            rows: WebControlEnvelope.clampedGridDimension(rows)
+            rows: WebControlEnvelope.clampedGridDimension(rows),
+            opensLinks: dict["opensLinks"] as? Bool
         )
     }
 }

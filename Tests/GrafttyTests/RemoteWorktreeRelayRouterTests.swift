@@ -829,6 +829,7 @@ struct RemoteWorktreeRelayRouterTests {
         try await stream.send(Data("first".utf8))
         #expect(client.helloRoles == [.preview, .interactive])
         #expect(client.takeControls().count == 1)
+        #expect(client.declaredLinks == 0)
         await stream.close()
     }
 
@@ -891,7 +892,7 @@ struct RemoteWorktreeRelayRouterTests {
         #expect(await buffer.next() == nil)
     }
 
-    @Test("RemoteMacsModel.openRelayedPagedTerminal bundles hello, visibility, and resume through RemoteMacConnectionRegistry")
+    @Test("@spec REMOTE-13.100: When a Mac relays a terminal from another host, it shall attach there as itself without declaring that it opens links, bundling its hello, visibility and resume cursor into the attach.")
     func openRelayedPagedTerminalBundlesAttachOptions() async throws {
         let remote = try makeRemoteMac()
         let identity = RemoteMacIdentity(remote)
@@ -940,6 +941,7 @@ struct RemoteWorktreeRelayRouterTests {
         #expect(recorded.initialGrid == grid)
         #expect(recorded.hello?.kind == .mac)
         #expect(recorded.hello?.role == .preview)
+        #expect(recorded.hello?.opensLinks == nil)
         #expect(recorded.hello?.visible == false)
         #expect(recorded.hello?.cols == 120 && recorded.hello?.rows == 40)
         #expect(recorded.visibility == .hidden)
@@ -1026,6 +1028,8 @@ private final class RelayWebSocketClient:
         [CheckedContinuation<WebSocketFrame, Error>] = []
     private var helloID: DisplayClientID?
     private var roles: [DisplayClientRole] = []
+    private var linkDeclarations = 0
+    var declaredLinks: Int { lock.withLock { linkDeclarations } }
     var helloRoles: [DisplayClientRole] { lock.withLock { roles } }
     private var recordedTakeControls: [RelayTakeControl] = []
     private var recordedOwnerResizes: [RelayOwnerResize] = []
@@ -1072,6 +1076,14 @@ private final class RelayWebSocketClient:
         rows: Int
     ) async {
         lock.withLock { helloID = clientID; roles.append(role) }
+    }
+
+    func sendHello(
+        clientID: DisplayClientID, kind: DisplayClientKind, role: DisplayClientRole,
+        visible: Bool, cols: Int, rows: Int, opensLinks: Bool
+    ) async {
+        if opensLinks { lock.withLock { linkDeclarations += 1 } }
+        await sendHello(clientID: clientID, kind: kind, role: role, visible: visible, cols: cols, rows: rows)
     }
 
     func takeControl(

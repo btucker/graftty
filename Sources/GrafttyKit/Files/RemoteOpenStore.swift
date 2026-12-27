@@ -178,6 +178,25 @@ public actor RemoteOpenStore {
                                  paneSessionName: paneSessionName, now: now)
     }
 
+    /// Offers what `graftty open` was given to the device that controls the pane.
+    @discardableResult
+    public nonisolated func offer(
+        _ target: OpenResourceTarget,
+        to client: DisplayClientID,
+        fileRecipient: RemoteDeviceID?,
+        worktree: String,
+        paneSessionName: String?
+    ) async throws -> RemoteOpenOffer {
+        switch target {
+        case .web(let url):
+            return try await offer(file: url, worktree: worktree, browserOwnerClientID: client, paneSessionName: paneSessionName)
+        case .document(let document):
+            let snapshot = try await OffMainIO.run { try document.snapshot() }
+            return try await offerSnapshot(bytes: snapshot.bytes, filename: snapshot.filename, worktree: worktree,
+                                           paneSessionName: paneSessionName, browserOwnerDeviceID: fileRecipient)
+        }
+    }
+
     /// Inserts a collection atomically so polling never observes half a request.
     public func offerPreviews(_ snapshots: [FilePreviewLoader.Snapshot], worktree: String,
                               paneSessionName: String, previewRevision: UInt64,
@@ -212,6 +231,7 @@ public actor RemoteOpenStore {
     public func offerSnapshot(bytes: Data, filename: String, worktree: String,
                               paneSessionName: String? = nil, previewRevision: UInt64? = nil,
                               previewKind: String? = nil, previewOwnerDeviceID: RemoteDeviceID? = nil,
+                              browserOwnerDeviceID: RemoteDeviceID? = nil,
                               now: Date = Date()) throws -> RemoteOpenOffer {
         guard bytes.count <= RemoteOpenOffer.maxBytes else { throw Failure.tooLarge }
         guard !filename.isEmpty, URL(fileURLWithPath: filename).lastPathComponent == filename else { throw Failure.invalidFile }
@@ -229,7 +249,7 @@ public actor RemoteOpenStore {
             evictOldest()
         }
         let offer = RemoteOpenOffer(id: UUID(), filename: filename, byteCount: bytes.count, paneSessionName: paneSessionName,
-                                    previewKind: previewKind, previewOwnerDeviceID: previewOwnerDeviceID, createdAt: now)
+                                    browserOwnerDeviceID: browserOwnerDeviceID, previewKind: previewKind, previewOwnerDeviceID: previewOwnerDeviceID, createdAt: now)
         entries.append(Entry(offer: offer, worktree: worktree, bytes: bytes, expires: now.addingTimeInterval(900),
                              previewRevision: previewRevision))
         return offer

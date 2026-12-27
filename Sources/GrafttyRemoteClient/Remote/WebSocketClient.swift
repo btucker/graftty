@@ -38,6 +38,17 @@ public protocol WebSocketClient: AnyObject {
         cols: Int,
         rows: Int
     ) async
+    /// A hello that also declares whether this app opens links the host addresses
+    /// to its device. The default drops the declaration, so the host opens them.
+    func sendHello(
+        clientID: DisplayClientID,
+        kind: DisplayClientKind,
+        role: DisplayClientRole,
+        visible: Bool,
+        cols: Int,
+        rows: Int,
+        opensLinks: Bool
+    ) async
     func takeControl(clientID: DisplayClientID, kind: DisplayClientKind, cols: Int, rows: Int) async
     func ownerResize(clientID: DisplayClientID, epoch: UInt64, cols: Int, rows: Int) async
     /// IOS-4.43: owner resize carrying the terminal's pixel size. The
@@ -82,6 +93,17 @@ public extension WebSocketClient {
         cols: Int,
         rows: Int
     ) async {}
+    func sendHello(
+        clientID: DisplayClientID,
+        kind: DisplayClientKind,
+        role: DisplayClientRole,
+        visible: Bool,
+        cols: Int,
+        rows: Int,
+        opensLinks: Bool
+    ) async {
+        await sendHello(clientID: clientID, kind: kind, role: role, visible: visible, cols: cols, rows: rows)
+    }
     func takeControl(clientID: DisplayClientID, kind: DisplayClientKind, cols: Int, rows: Int) async {}
     func ownerResize(clientID: DisplayClientID, epoch: UInt64, cols: Int, rows: Int) async {}
     func ownerResize(

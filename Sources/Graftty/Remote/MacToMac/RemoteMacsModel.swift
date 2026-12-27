@@ -1514,10 +1514,10 @@ final class RemoteMacsModel: ObservableObject {
                 return .error(code: "authentication-route-unavailable", message: "Connect directly to this worktree's host to complete sign-in.", forceAllowed: false, shortStatus: nil)
             }
             guard let route = router.resolveWorktree(worktreeID) else { return nil }
-            if router === pairedClientRouter, case let .read(id, _) = request {
+            if case let .read(id, _) = request {
                 let listed = await forwardManagement(identity: route.identity, request: .openResource(worktreeID: route.path, request: .list))
                 guard case .openResource(.offers(let offers)) = listed,
-                      offers.contains(where: { $0.id == id && Self.canForwardOffer($0) }) else { return nil }
+                      offers.contains(where: { $0.id == id && canForwardOffer($0, through: router) }) else { return nil }
             }
             let response = await forwardManagement(
                 identity: route.identity,
@@ -1527,7 +1527,7 @@ final class RemoteMacsModel: ObservableObject {
             // not the Mac that owns the relayed worktree. Files can be relayed
             // safely; hide URL offers until the tunnel protocol carries a route.
             if case .openResource(.offers(let offers)) = response {
-                let files = offers.filter { $0.url == nil && (router !== pairedClientRouter || Self.canForwardOffer($0)) }
+                let files = offers.filter { canForwardOffer($0, through: router) }
                 return .openResource(.offers(files.map { router.promotedOffer($0, in: route) }))
             }
             return response
@@ -1725,8 +1725,11 @@ final class RemoteMacsModel: ObservableObject {
         }
     }
 
-    private static func canForwardOffer(_ offer: RemoteOpenOffer) -> Bool {
-        offer.url == nil && offer.previewOwnerDeviceID == nil && offer.browserOwnerDeviceID == nil
+    /// The owning host lists what this Mac may see. A resource addressed to this Mac
+    /// is not for the clients behind it. Previews stay hidden only from paired clients.
+    private func canForwardOffer(_ offer: RemoteOpenOffer, through router: RemoteWorktreeRelayRouter) -> Bool {
+        offer.url == nil && offer.browserOwnerDeviceID == nil
+            && (router !== pairedClientRouter || offer.previewOwnerDeviceID == nil)
     }
 
     private func forwardManagement(
@@ -1876,7 +1879,9 @@ final class RemoteMacsModel: ObservableObject {
             role: .preview,
             visible: false,
             cols: grid.cols,
-            rows: grid.rows
+            rows: grid.rows,
+            // The owning host sees this Mac, which would not open another device's link.
+            opensLinks: nil
         )
         let client = try await relayedTerminalClient(
             alias: alias,

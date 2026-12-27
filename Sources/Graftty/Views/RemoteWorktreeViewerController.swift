@@ -892,7 +892,8 @@ final class RemoteWorktreeViewerController: ObservableObject {
                 role: .interactive,
                 visible: initiallyVisible,
                 cols: helloGrid.cols,
-                rows: helloGrid.rows
+                rows: helloGrid.rows,
+                opensLinks: true
             )
             let resumeCursor = consumeResumeCursor(for: key)
             Task { [weak self, model, surfaces] in

@@ -229,7 +229,8 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
                         role: .interactive,
                         visible: visibility == .visible,
                         cols: Int(grid.cols),
-                        rows: Int(grid.rows)
+                        rows: Int(grid.rows),
+                        opensLinks: true
                     )
                 }
                 if visibility != .visible || visibility != initialVisibility {
