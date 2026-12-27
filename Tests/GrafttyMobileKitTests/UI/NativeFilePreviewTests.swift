@@ -99,11 +99,12 @@ struct NativeFilePreviewTests {
                               expression: String, expected: [String]) async throws {
         // A cold simulator can leave the first WebContent process unresponsive.
         // Recreate only a stalled view. Evaluate the loaded document exactly once.
-        for _ in 0..<2 {
+        // Leave room for setup and evaluation within the runner's 120-second limit.
+        for timeout in [30, 75] {
             let controller = NativeFilePreview.makeController(url: url, dataSource: NativeFilePreview.Coordinator(url: url),
                                                               collectionTheme: theme)
             let web = try #require(controller.view as? WKWebView)
-            let deadline = ContinuousClock.now + .seconds(90)
+            let deadline = ContinuousClock.now + .seconds(timeout)
             while (web.isLoading || web.url == nil) && ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(50))
             }
