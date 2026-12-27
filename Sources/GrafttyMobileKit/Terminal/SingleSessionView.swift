@@ -1207,11 +1207,6 @@ struct SingleSessionView: View {
             connection = .live
             return
         }
-        // Swift 6.3 loses @Sendable when unwrapping the provider. Keep the
-        // optional type accepted by SessionClient.live through the selection.
-        let baseProvider: RemoteConnectionProvider? = remoteConnectionProvider == nil
-            ? makeRemoteConnectionProvider(coordinator: coordinator, host: step.host, sessionName: step.sessionName)
-            : remoteConnectionProvider
         let makeClient = { () -> SessionClient in
             let sessionClient = SessionClient.live(
                 sessionName: step.sessionName,
@@ -1224,7 +1219,9 @@ struct SingleSessionView: View {
                 // there is no separate pre-resolve here), so a
                 // degraded/evicted connection heals via a real
                 // re-negotiation instead of redialing the same dead actor forever.
-                remoteConnectionProvider: baseProvider
+                remoteConnectionProvider: makeRemoteConnectionProvider(
+                    coordinator: coordinator, host: step.host, sessionName: step.sessionName, supplied: remoteConnectionProvider
+                )
             )
             sessionClient.isLinuxHost = coordinator?.pairedKind(for: step.host) == .linux
             let initialViewport = seededInitialViewport()

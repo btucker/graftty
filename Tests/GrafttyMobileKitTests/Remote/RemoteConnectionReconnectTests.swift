@@ -21,6 +21,19 @@ import Testing
     .serialized
 )
 struct RemoteConnectionReconnectTests {
+    @Test func suppliedProviderOwnsEveryDial() async throws {
+        let dir = try RemoteConnectionTestSupport.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let host = try RemoteConnectionTestSupport.makePairedHost(directory: dir)
+        let calls = CallCounter()
+        let provider = makeRemoteConnectionProvider(coordinator: nil, host: host, sessionName: "override",
+            supplied: { calls.increment(); return nil })
+        #expect(calls.count == 0)
+        _ = await provider()
+        _ = await provider()
+        #expect(calls.count == 2)
+    }
+
     @Test("""
 @spec IPAD-5.2: When the application foregrounds and the biometric gate is satisfied, the application shall rebuild the DirectSSHHostConnection over Tailcat, completing a fresh SSH userauth before opening any channel.
 """, .timeLimit(.minutes(1)))

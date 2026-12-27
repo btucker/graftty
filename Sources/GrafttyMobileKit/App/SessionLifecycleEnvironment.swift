@@ -203,9 +203,12 @@ func makeRemoteConnectionProvider(
     coordinator: RemoteConnectionCoordinator?,
     host: Host,
     sessionName: String,
-    wake: RemoteConnectionCoordinator.WakePolicy = .whileDialing
+    wake: RemoteConnectionCoordinator.WakePolicy = .whileDialing,
+    supplied: RemoteConnectionProvider? = nil
 ) -> @Sendable () async -> DirectSSHHostConnection? {
     { [weak coordinator] in
+        // A supplied route owns every dial, even when it cannot connect.
+        if let supplied { return await supplied() }
         guard let coordinator else {
             remoteWiringLogger.error(
                 "no connection coordinator for paired host \(host.id, privacy: .public); refusing terminal session \(sessionName, privacy: .public)"
