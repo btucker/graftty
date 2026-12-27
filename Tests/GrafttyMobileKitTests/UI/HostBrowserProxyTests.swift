@@ -136,6 +136,119 @@ struct HostBrowserProxyTests {
         second.stop()
     }
 
+    @Test("@spec PORTS-5.62: When a relayed agent link needs an occupied device port, the mobile application shall fail before navigation, and when the port is free it shall load only the origin in isolated storage.")
+    func relayedPageRequiresExclusivePort() async throws {
+        actor Requests {
+            var hits: [String] = []
+            func record(_ value: String) { hits.append(value) }
+        }
+        let requests = Requests()
+        let pagePort = try await unusedLoopbackPort()
+        let url = URL(string: "http://127.0.0.1:\(pagePort)/fixture/page?q=a%2Fb#details")!
+        let link = try AgentLink.relayed(url, response: .openResource(.agentPort(url)))
+        #expect(!link.supportsPinnedChrome)
+        let viewer = try BrowserProxy(forwardingTo: "127.0.0.1", port: pagePort) { socket, _, _ in
+            try await Self.startHTTPFixture(socket: socket, reply: Data()) { _ in
+                await requests.record("viewer")
+                return Self.pageResponse("viewer")
+            }
+        }
+        _ = try await viewer.start()
+        defer { viewer.stop() }
+
+        // The simulator shares the Mac's loopback namespace. Some runtimes
+        // can bind the scoped link-local address but cannot dial it. Keep
+        // that address as the relay decoy and connect only to ::1.
+        let port = try #require(NWEndpoint.Port(rawValue: pagePort))
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "fe80::1%lo0", port: port)
+        let relay = try NWListener(using: parameters)
+        defer { relay.cancel() }
+        relay.newConnectionHandler = { socket in
+            socket.start(queue: .global())
+            Task {
+                do {
+                    try await Self.startHTTPFixture(socket: socket, reply: Data()) { _ in
+                        await requests.record("relay")
+                        return Self.pageResponse("relay")
+                    }
+                } catch { Issue.record("Relay fixture failed: \(error)"); socket.cancel() }
+            }
+        }
+        let states = AsyncStream<NWListener.State> { stream in
+            relay.stateUpdateHandler = { stream.yield($0) }
+        }
+        relay.start(queue: .global())
+        for await state in states {
+            if case .ready = state { break }
+            if case .failed(let error) = state { throw error }
+            if case .waiting(let error) = state { throw error }
+        }
+
+        let respond: @Sendable (Data) async -> Data = { bytes in
+            let request = String(decoding: bytes, as: UTF8.self)
+            #expect(request.contains("Host: 127.0.0.1:\(pagePort)"))
+            let body: String
+            if request.hasPrefix("GET /fixture/page?q=a%2Fb HTTP/") {
+                await requests.record("origin page")
+                body = "<body>origin<script src='relative.js'></script></body>"
+            } else if request.hasPrefix("GET /fixture/relative.js HTTP/") {
+                await requests.record("origin relative")
+                body = "document.body.textContent += location.hash"
+            } else {
+                await requests.record("unexpected")
+                return Self.pageResponse("unexpected")
+            }
+            let mime = body.hasPrefix("<") ? "text/html" : "application/javascript"
+            return Data("HTTP/1.1 200 OK\r\nContent-Type: \(mime)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)".utf8)
+        }
+        let server = try BrowserProxy(forwardingTo: "::1", port: pagePort) { socket, _, _ in
+            try await Self.startHTTPFixture(socket: socket, reply: Data(), response: respond)
+        }
+        _ = try await server.start()
+        defer { server.stop() }
+        let address = NWEndpoint.hostPort(host: .ipv6(.loopback), port: port)
+        let origin: HostBrowserNetwork.Connector = { socket, host, port, reply in
+            #expect(host == "127.0.0.1" && port == Int(pagePort))
+            try await Self.startHTTPFixture(socket: socket, reply: reply) { request in
+                let remote = NWConnection(to: address, using: .tcp)
+                let deadline = DispatchWorkItem { remote.cancel() }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: deadline)
+                defer { deadline.cancel(); remote.cancel() }
+                remote.start(queue: .global())
+                do {
+                    try await BrowserProxy.send(request, to: remote)
+                    var response = Data()
+                    while true {
+                        let (chunk, complete) = try await Self.receiveChunk(from: remote, maximumLength: 16384)
+                        response.append(chunk)
+                        if complete { return response }
+                    }
+                } catch {
+                    Issue.record("Origin fixture failed: \(error)")
+                    return Data()
+                }
+            }
+        }
+        let network = HostBrowserNetwork()
+        defer { network.stop() }
+        let hostID = UUID()
+        await #expect(throws: (any Error).self) {
+            try await network.startAgentPage(link, hostID: hostID, connect: origin)
+        }
+        #expect(await requests.hits.isEmpty)
+        await viewer.stopAndWait()
+        let configuration = try await network.startAgentPage(link, hostID: hostID, connect: origin)
+        #expect(!configuration.websiteDataStore.isPersistent)
+        let other = HostBrowserNetwork()
+        defer { other.stop() }
+        await #expect(throws: (any Error).self) {
+            try await other.startAgentPage(link, hostID: hostID, connect: origin)
+        }
+        try await expectPage("origin#details", url: url, configuration: configuration)
+        #expect(await requests.hits == ["origin page", "origin relative"])
+    }
+
     // Ten minutes leaves room for a WebKit launch stall; see MainThreadStallDeadline.
     @Test("@spec PORTS-5.13: When the host browser loads a worktree URL, the application shall send WebKit's HTTP request through the paired host's authenticated tunnel and render the host's response.", .timeLimit(.minutes(10)), arguments: ["127.0.0.1", "localhost", "[::1]"])
     func webKitLoadsLoopbackPageThroughProxy(targetHost: String) async throws {

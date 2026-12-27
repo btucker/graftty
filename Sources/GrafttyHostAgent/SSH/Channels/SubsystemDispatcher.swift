@@ -75,6 +75,8 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
     private let teamAllowed: @Sendable () -> Bool
     private let onTerminalActivity: (@Sendable (TerminalSessionActivity) -> Void)?
     private var dispatched = false
+    var agentLinkOnly = false
+    var openAgentStream: (@Sendable (String, Channel) throws -> Void)?
 
     public init(
         streamFactory: @escaping @Sendable (String, DisplayGrid?) async throws -> TerminalByteStream,
@@ -155,6 +157,14 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
             return
         }
 
+        if agentLinkOnly {
+            guard let request = event as? SSHChannelRequestEvent.SubsystemRequest,
+                  request.subsystem == SSHChannelTypeNames.worktreeManagementV2 ||
+                  request.subsystem == SSHChannelTypeNames.worktreeManagement else {
+                context.close(promise: nil)
+                return
+            }
+        }
         switch event {
         case let subsystem as SSHChannelRequestEvent.SubsystemRequest:
             handleSubsystem(subsystem, context: context)
@@ -217,6 +227,18 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
             || request.subsystem == SSHChannelTypeNames.gitControl
             || request.subsystem == SSHChannelTypeNames.gitControlV2 else {
             refuse(request, context: context)
+            return
+        }
+        if request.subsystem.hasPrefix(AgentLinkRoute.relayPrefix) || request.subsystem.hasPrefix(AgentLinkRoute.originPrefix) {
+            guard request.wantReply, worktreeManagementAllowed(), let openAgentStream else {
+                refuse(request, context: context)
+                return
+            }
+            dispatched = true
+            do {
+                try openAgentStream(request.subsystem, context.channel)
+                context.pipeline.syncOperations.removeHandler(context: context, promise: nil)
+            } catch { refuse(request, context: context) }
             return
         }
         if let spec = Self.framedSubsystems[request.subsystem] {

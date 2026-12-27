@@ -16,8 +16,8 @@ import Glibc
 #endif
 #if canImport(Network)
 import Network
-import GrafttyTunnel
 #endif
+import GrafttyTunnel
 
 /// A pinned, key-authenticated Graftty SSH connection over TCP or provider proxy streams.
 public actor DirectSSHHostConnection {
@@ -34,6 +34,7 @@ public actor DirectSSHHostConnection {
     private let authenticationTimeout: Duration
     /// Resources such as a Tailcat peer that must outlive the SSH transport.
     private var closeHandlers: [@Sendable () async -> Void] = []
+    private var nestedStream = false
     private var channel: Channel?
     private var handlerBox: DirectSSHHandlerBox?
     private var onStateChange: (@Sendable (State) -> Void)?
@@ -78,7 +79,60 @@ public actor DirectSSHHostConnection {
         try await connect(transport: .pipes(input, output))
     }
 
-    private enum Transport { case tcp(String, Int), pipes(FileHandle, FileHandle) }
+    private enum Transport { case tcp(String, Int), pipes(FileHandle, FileHandle), agentLink(Channel) }
+
+    /// Only the local pairing store supplies the pin. Never reuse the intermediary's
+    /// host identity or send an enrollment username over the inner connection.
+    public func openRelayedAgentLink(_ url: URL, route: AgentLinkRoute, pin: RemoteIdentityFingerprint,
+                                      stillPaired: @escaping @Sendable () -> Bool = { true })
+        async throws -> (AgentLink, DirectSSHHostConnection) {
+        guard pin != expectedHostFingerprint, AgentLink.handles(url),
+              let endpoint = BrowserDestination(url: url) else { throw AgentLink.Failure.unavailable }
+        let inner = DirectSSHHostConnection(clientKey: clientKey, expectedHostFingerprint: pin)
+        let stream = try await agentStream(AgentLinkRoute.relayPrefix + AgentLinkRoute.encode(route))
+        do {
+            try await inner.connect(transport: .agentLink(stream))
+            try Task.checkCancellation()
+            guard stillPaired() else { throw AgentLink.Failure.unavailable }
+            let response = try await inner.sendWorktreeManagement(.openResource(
+                worktreeID: try AgentLinkRoute.encode(route.target),
+                request: .port(endpoint.port, host: endpoint.host, session: route.target.paneID)))
+            try Task.checkCancellation()
+            return (try AgentLink.relayed(url, response: response), inner)
+        } catch {
+            stream.close(promise: nil)
+            await inner.close()
+            throw error
+        }
+    }
+
+    /// Open only the downstream Graftty subsystem on this existing SSH session.
+    public func openAgentLinkOrigin(target: AgentLinkRoute.Target, viewer: RemoteIdentityFingerprint) async throws -> Channel {
+        let origin = AgentLinkRoute.Origin(target: target, viewer: viewer)
+        return try await agentStream(AgentLinkRoute.originPrefix + AgentLinkRoute.encode(origin))
+    }
+
+    private func agentStream(_ subsystem: String) async throws -> Channel {
+        let (parent, ssh) = try connectedTransport()
+        let waiter = SSHSubsystemReplyWaiter()
+        let child = try await openChildChannel(parentChannel: parent, parentHandler: ssh.handler,
+                                               closeParentOnTimeout: false) { channel, _ in
+            // SSH request acknowledgements are events. Keep data (including the
+            // server banner) queued until the receiving pipeline is installed.
+            channel.setOption(ChannelOptions.autoRead, value: false).flatMap {
+                channel.pipeline.addHandler(SubsystemAckRelay(waiter: waiter,
+                    rejected: AgentLink.Failure.unavailable, closed: AgentLink.Failure.unavailable))
+            }
+        }
+        do {
+            try await requestSubsystem(subsystem, on: child, waiter: waiter, timeout: .seconds(10),
+                                       timeoutError: ConnectionError.timedOut)
+            return child
+        } catch {
+            child.close(promise: nil)
+            throw error
+        }
+    }
 
     private func connect(transport: Transport) async throws {
         guard state == .idle else { throw ConnectionError.notIdle }
@@ -111,6 +165,14 @@ public actor DirectSSHHostConnection {
             }
             let attempt: Attempt
             switch transport {
+            case .agentLink(let stream):
+                nestedStream = true
+                attempt = try await stream.pipeline.addHandler(SSHChannelDataCodec()).flatMap {
+                    stream.setOption(ChannelOptions.autoRead, value: true)
+                }.flatMap {
+                    initialize(stream)
+                }.get()
+                stream.read()
             case .tcp(let host, let port):
                 attempt = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
                     .connectTimeout(.seconds(10))
@@ -619,7 +681,9 @@ public actor DirectSSHHostConnection {
         sharedWorktreeManagementV1 = nil
         await v1?.close()
         let channel = channel; self.channel = nil; handlerBox = nil
-        try? await channel?.close().get()
+        // An SSH child close can wait indefinitely for the intermediary's ACK.
+        if nestedStream { channel?.close(promise: nil) }
+        else { try? await channel?.close().get() }
         let handlers = closeHandlers; closeHandlers = []
         for handler in handlers { await handler() }
     }

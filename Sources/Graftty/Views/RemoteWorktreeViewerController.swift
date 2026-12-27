@@ -935,10 +935,19 @@ final class RemoteWorktreeViewerController: ObservableObject {
                         initialVisibility: initialVisibility,
                         onBackendCreated: { [weak controller = self] backend in
                             backend.hostDeviceID = identity.id
+                            let relayed = (worktree.origin?.relayDepth ?? 0) > 0
+                            let route = AgentLinkRoute(source: worktree, session: key.sessionName)
                             backend.openAgentLink = { [weak controller] url in
                                 guard let controller, controller.remoteTerminalSlots[key] == terminalID else {
                                     AgentLinkAlert.show(AgentLink.Failure.unavailable)
                                     return
+                                }
+                                if relayed {
+                                    guard let row = Self.receivedWorktree(worktreePath, in: controller.model.worktreePanesByRemote[identity]),
+                                          AgentLinkRoute(source: row, session: key.sessionName) == route else {
+                                        AgentLinkAlert.show(AgentLink.Failure.unavailable)
+                                        return
+                                    }
                                 }
                                 controller.model.openAgentLink(url, from: identity, worktreePath: worktreePath, session: key.sessionName)
                             }

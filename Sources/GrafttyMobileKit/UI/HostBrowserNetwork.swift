@@ -47,6 +47,11 @@ final class HostBrowserNetwork {
     /// WebKit bypasses SOCKS for loopback. Own every address it might use
     /// before creating a web view. A redirect_uri in an agent URL is just data.
     func startAgentPage(_ link: AgentLink, hostID: UUID, connect: @escaping Connector) async throws -> WKWebViewConfiguration {
+        // A disconnect can stop the browser while WebKit compiles the rules.
+        // Never acquire a listener after that stop or a newer navigation.
+        stop()
+        let preparing = UUID()
+        operation = preparing
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         // A navigation delegate alone cannot intercept fetch, script or image
@@ -69,9 +74,11 @@ final class HostBrowserNetwork {
         let encoded = String(decoding: try JSONSerialization.data(withJSONObject: rules), as: UTF8.self)
         let list = try await store.compileContentRuleList(forIdentifier: key, encodedContentRuleList: encoded)
         defer { store.removeContentRuleList(forIdentifier: key) { _ in } }
+        try checkCurrent(preparing)
         guard let list else { throw AgentLink.Failure.unavailable }
         configuration.userContentController.add(list)
-        _ = try await startForwarders(url: link.url, hostID: hostID, callbackHost: nil,
+        // Never share a relayed session's connector with another browser lease.
+        _ = try await startForwarders(url: link.url, hostID: link.isRelayed ? UUID() : hostID, callbackHost: nil,
                                       agentHost: link.listener.host, connect: connect)
         return configuration
     }
