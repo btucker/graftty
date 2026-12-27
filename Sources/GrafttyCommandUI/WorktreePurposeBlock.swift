@@ -111,7 +111,7 @@ public struct WorktreePurposeBlock: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .worktreeHeaderWashText()
                 if let now = Self.now(in: brief, showsNowSummary: showsNowSummary) {
-                    Text(now)
+                    Text(agentText: now)
                         .font(.system(size: 11.5))
                         .foregroundStyle(foreground.opacity(ink(0.75)))
                         .fixedSize(horizontal: false, vertical: true)
@@ -120,7 +120,7 @@ public struct WorktreePurposeBlock: View {
                 if let next = Self.next(in: brief) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text("Next →").fontWeight(.semibold).foregroundStyle(accentNextColor.opacity(0.82)).fixedSize()
-                        Text(next).foregroundStyle(accentNextColor).fixedSize(horizontal: false, vertical: true)
+                        Text(agentText: next).foregroundStyle(accentNextColor).fixedSize(horizontal: false, vertical: true)
                     }
                     .font(.system(size: 12))
                     .worktreeHeaderWashText()
@@ -170,7 +170,7 @@ public struct WorktreePurposeBlock: View {
                 } label: {
                     HStack(spacing: 0) {
                         HStack(spacing: 4) {
-                            Text(more)
+                            Text(agentText: more)
                             Image(systemName: "chevron.right").font(.system(size: 8.5, weight: .semibold))
                                 .rotationEffect(.degrees(showsMore ? 90 : 0))
                         }
@@ -201,7 +201,7 @@ public struct WorktreePurposeBlock: View {
         let settled = Self.decisions(in: brief)
         VStack(alignment: .leading, spacing: 9) {
             if let why = Self.why(in: brief) {
-                Text(why).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(ink(0.7)))
+                Text(agentText: why).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(ink(0.7)))
                     .fixedSize(horizontal: false, vertical: true)
                     .worktreeHeaderWashText()
             }
@@ -212,7 +212,7 @@ public struct WorktreePurposeBlock: View {
                     ForEach(Array(settled.enumerated()), id: \.offset) { _, decision in
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             Text("•").foregroundStyle(foreground.opacity(ink(0.4)))
-                            Text(decision).foregroundStyle(foreground.opacity(ink(0.7)))
+                            Text(agentText: decision).foregroundStyle(foreground.opacity(ink(0.7)))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .font(.system(size: 11))

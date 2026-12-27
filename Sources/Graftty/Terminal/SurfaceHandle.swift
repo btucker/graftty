@@ -251,6 +251,7 @@ final class SurfaceHandle {
     private let surfaceFactory: SurfaceHandleGhosttySurfaceFactory
     @MainActor let pagedHistory = MacPagedHistoryPresentation()
     @MainActor let displayControlPresentation = MacDisplayControlPresentation()
+    var openRemoteAgentLink: ((URL) -> Void)?
     private let zmxBackend: SurfaceHandleZmxBackend?
     private var wakeBeforeInput: () -> Bool = { true }
     private var wakeBeforeInteraction: () -> Bool = { true }

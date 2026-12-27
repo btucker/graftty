@@ -11,7 +11,7 @@ public final class SelectableFilePreview: WKWebView, WKNavigationDelegate {
     nonisolated static let staticContentPolicy = "default-src 'none'; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; base-uri 'none'; form-action 'none'"
     // Both the native viewer and mobile browser handoff render one self-contained snapshot.
     public nonisolated static let htmlContentSecurityPolicy = "sandbox allow-scripts; script-src 'unsafe-inline'; " + staticContentPolicy
-    var openLink: @MainActor (URL) async throws -> Void = PreviewBrowserHandoff.openBrowser
+    package var openLink: @MainActor (URL) async throws -> Void = PreviewBrowserHandoff.openBrowser
     package var onLinkOpened: ((_ success: Bool) -> Void)?
     package var onLoaded: (() -> Void)?
     private var loadedDocumentURL: URL?

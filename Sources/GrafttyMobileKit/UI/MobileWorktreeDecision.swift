@@ -66,6 +66,7 @@ struct MobileWorktreeDecision: View {
                     }
             }
         }
+        .mobileAgentLinks(host: host, worktree: context.worktree, session: context.questionPaneID)
         .task(id: ready) {
             if ready { await source?.watch() }
         }

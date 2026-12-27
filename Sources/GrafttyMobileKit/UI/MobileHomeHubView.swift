@@ -1217,6 +1217,7 @@ private struct MobileHomeAttachmentSheet: View {
         Group {
             if let preview {
                 MobilePreviewCollection(urls: preview.files, snapshot: preview, theme: .fallback, dismiss: { dismiss() })
+                    .mobileAgentLinks(host: host, worktree: context.worktree)
                     .task(id: ready) {
                         guard ready, let coordinator else { return }
                         await coordinator.resourceOfferPolls.watch(pollKey) {

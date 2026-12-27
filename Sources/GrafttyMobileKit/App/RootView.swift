@@ -87,6 +87,9 @@ public struct RootView: View {
 
     public var body: some View {
         rootContent
+            // More specific presenters supply the originating row. An unscoped
+            // link must not fall through to the phone's own browser.
+            .mobileAgentLinks(host: nil, worktree: nil)
             .environment(\.multiHostFeed, feed)
             .onAppear { updateConnectionAccess() }
             .onDisappear {

@@ -45,6 +45,14 @@ struct HeadlessHostPortTests {
         await runtime.refreshPortBindings()
         #expect(runtime.snapshot().first?.portBindings?[session]?.first?.port == 3000)
         #expect(runtime.snapshot().first?.portBindings?[session]?.first?.targetHost == "::1")
+        let request = WorktreeManagementRequest.openResource(worktreeID: root.path,
+            request: .port(3000, host: "localhost", session: session))
+        #expect(await runtime.manage(request) == .openResource(.url(URL(string: "http://[::1]:3000/")!)))
+        for (host, target) in [("127.0.0.1", session), ("localhost", "other-pane")] {
+            let result = await runtime.manage(.openResource(worktreeID: root.path,
+                request: .port(3000, host: host, session: target)))
+            guard case .error = result else { Issue.record("Opened a different runner listener"); continue }
+        }
         // Restart from persisted state while the zmx session survives.
         runtime = try HeadlessHostRuntime(configuration: config, terminals: terminals, portScanner: scanner)
         try await runtime.restore()

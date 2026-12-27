@@ -114,6 +114,7 @@ struct WorkspaceGalleryTileModel: Identifiable {
     var request: AnyView? = nil
     /// The terminal session whose requests this card shows.
     var session: String? = nil
+    var openAgentLink: (@MainActor (URL) -> Void)?
     /// The agent's id and the name its host keeps for it, and where this Mac's own generated name goes.
     var nameKey: String? = nil
     var hostName: String? = nil
@@ -207,6 +208,9 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
                     .frame(width: 268)
                     .offset(x: -276, y: 12)
             }
+        }
+        .transformEnvironment(\.openURL) { action in
+            if let open = tile.openAgentLink { action = .agentLinkAction(open) }
         }
         // A card showing a preview draws above the next, which the preview can overlap.
         .zIndex(milestone == nil ? 0 : 1)

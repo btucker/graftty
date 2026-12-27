@@ -147,7 +147,12 @@ public enum ChromeTabKey: String, Codable, Equatable, Sendable { case enter, tab
 public struct ChromeTabRequest: Codable, Equatable, Sendable {
     public var target: String
     public var action: ChromeTabAction
-    public init(target: String, action: ChromeTabAction) { self.target = target; self.action = action }
+    /// Supplied only for a host that confirmed an agent port. The browser
+    /// authority stays unchanged and the host rechecks the exact listener.
+    public var agentListener: String?
+    public init(target: String, action: ChromeTabAction, agentListener: String? = nil) {
+        self.target = target; self.action = action; self.agentListener = agentListener
+    }
     public static let maximumRequestBytes = 16 * 1024
     public static let maximumResponseBytes = 1024 * 1024
 }

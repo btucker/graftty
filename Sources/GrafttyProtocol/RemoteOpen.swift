@@ -51,7 +51,7 @@ public struct RemoteOpenOffer: Codable, Sendable, Equatable, Identifiable {
 public enum RemoteOpenRequest: Codable, Sendable, Equatable {
     case list
     case read(id: UUID, offset: Int)
-    case port(UInt16)
+    case port(UInt16, host: String? = nil, session: String? = nil)
     case authenticate(URL)
 }
 
@@ -59,6 +59,9 @@ public enum RemoteOpenResponse: Codable, Sendable, Equatable {
     case offers([RemoteOpenOffer])
     case chunk(Data)
     case url(URL)
+    /// Indicates that the host checked the agent link scope and supports
+    /// pinning a numeric listener for a Chrome launch.
+    case agentPort(URL)
     case authentication(url: URL, callbackHost: String)
 }
 

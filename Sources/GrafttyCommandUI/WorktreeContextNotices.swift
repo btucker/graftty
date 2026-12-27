@@ -19,7 +19,7 @@ struct WorktreeContextNotices: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("For review").font(.caption).foregroundStyle(secondary)
                         .worktreeHeaderWashText()
-                    Text(item.agentStop?.notice ?? item.title).fixedSize(horizontal: false, vertical: true)
+                    Text(agentText: item.agentStop?.notice ?? item.title).fixedSize(horizontal: false, vertical: true)
                         .worktreeHeaderWashText()
                     if let dismiss = actions?.dismissNotice, let occurrence = item.occurrence {
                         Button("Dismiss") {

@@ -5,6 +5,30 @@ import Testing
 @testable import GrafttyHostAgent
 
 struct BrowserTunnelAuthorizationTests {
+    @Test("@spec PORTS-5.58: When an agent link specifies 127.0.0.1, the host shall filter listeners before deduplication and reject mismatched or protected ports before granting approval.")
+    func exactLinkApproval() async throws {
+        let listeners = PortBinding.worktreePorts(from: [
+            .init(port: 3000, scope: .loopback, processName: "other", pid: 1, host: "::1"),
+            .init(port: 3000, scope: .loopback, processName: "board", pid: 2, host: "127.0.0.1")
+        ], requestedHost: "127.0.0.1")
+        #expect(listeners.map(\.host) == ["127.0.0.1"])
+        let box = AuthenticatedPeerBox()
+        let device = RemoteDeviceID(value: "test")
+        box.peer = TrustedPeer(id: device, kind: .iphone,
+            publicKey: try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 1, count: 32)),
+            displayName: "test", capabilities: .defaultsAfterPairing, pairedAt: .now, lastSeenAt: nil)
+        let store = BrowserTunnelApprovalStore()
+        let port = UInt16.random(in: 49152...65535)
+        let request = WorktreeManagementRequest.openResource(worktreeID: "/test", request: .port(port, host: "127.0.0.1"))
+        _ = await box.manage(request, using: { _ in .openResource(.url(URL(string: "http://[::1]:\(port)/")!)) }, approvals: store)
+        #expect(!store.isApproved(deviceID: device, host: "::1", port: Int(port)))
+        let owner = UUID()
+        ChromeDebugPortRegistry.shared.register(port: Int(port), owner: owner)
+        defer { ChromeDebugPortRegistry.shared.unregister(owner: owner) }
+        _ = await box.manage(request, using: { _ in .openResource(.url(URL(string: "http://127.0.0.1:\(port)/")!)) }, approvals: store)
+        #expect(!store.isApproved(deviceID: device, host: "127.0.0.1", port: Int(port)))
+    }
+
     @Test func portApprovalRequiresLiveHostResolutionAndHonorsDisabledCapability() async throws {
         let box = AuthenticatedPeerBox()
         let device = RemoteDeviceID(value: "port-tap-test")
@@ -79,6 +103,12 @@ struct BrowserTunnelAuthorizationTests {
         let approvals = BrowserTunnelApprovalStore()
         let device = RemoteDeviceID(value: UUID().uuidString)
         let context = BrowserTunnelApprovalStore.PortRequestContext(deviceID: device, capability: .askEachTime)
+        let mixed = PortBinding.worktreePorts(from: [
+            .init(port: 3000, scope: .lan, processName: "fixture", pid: 1, host: "192.0.2.1"),
+            .init(port: 3000, scope: .loopback, processName: "fixture", pid: 1, host: "127.0.0.1")
+        ], requestedHost: "127.0.0.1")
+        #expect(mixed.map(\.scope) == [.lan])
+        #expect(!mixed.contains { approvals.permits($0, request: context) })
         let port = WorktreePort(port: 3000, scope: .lan, processName: "fixture", host: "::1")
         let deadline = Date().addingTimeInterval(60)
         approvals.approve(deviceID: device, host: "::1", port: 3000, until: deadline)

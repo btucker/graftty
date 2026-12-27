@@ -276,6 +276,10 @@ final class RemoteMacConnectionRegistry {
         self.now = now
     }
 
+    func browserConnection(for identity: RemoteMacIdentity) -> DirectSSHHostConnection? {
+        entries[identity]?.connection as? DirectSSHHostConnection
+    }
+
     /// Wait for an interactive attempt already in progress rather than opening
     /// a competing SSH connection that would replace that peer on the worker.
     func mcpConnection(for identity: RemoteMacIdentity) async throws -> (any MCPHostLink)? {

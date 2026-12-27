@@ -314,10 +314,10 @@ public struct AgentMilestonePopout: View {
                         .font(.system(size: 10)).foregroundStyle(foreground.opacity(ink(0.45)))
                 }
             }
-            Text(milestone.title).font(.system(size: 12.5, weight: .semibold))
+            Text(agentText: milestone.title).font(.system(size: 12.5, weight: .semibold))
                 .fixedSize(horizontal: false, vertical: true)
             if let detail = milestone.detail, !detail.isEmpty {
-                Text(detail).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(ink(0.82)))
+                Text(agentText: detail).font(.system(size: 11.5)).foregroundStyle(foreground.opacity(ink(0.82)))
                     .lineLimit(6).fixedSize(horizontal: false, vertical: true)
             }
             if milestone.hasDiff {
