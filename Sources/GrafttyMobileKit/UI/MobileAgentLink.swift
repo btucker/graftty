@@ -21,6 +21,20 @@ final class MobileAgentLink: Identifiable {
     }
 
     @MainActor
+    func relayRoute(feed: MultiHostFeed?) throws -> (Host, Host, AgentLinkRoute)? {
+        guard let host, let worktree, !AgentLink.isDirect(worktree, deviceID: host.remoteDeviceID),
+              let feed, let device = worktree.origin?.deviceID else { return nil }
+        let origins = feed.hosts.filter { $0.remoteDeviceID == device }
+        guard origins.count == 1, let origin = origins.first else { throw AgentLink.Failure.unavailable }
+        if feed.state.isLive(origin.id) { return nil }
+        let sources = feed.state.rawRows(of: host.id).filter { $0.path == worktree.path }
+        guard feed.state.isLive(host.id), sources.count == 1, let current = sources.first,
+              let route = AgentLinkRoute(source: worktree, session: session),
+              AgentLinkRoute(source: current, session: session) == route else { throw AgentLink.Failure.unavailable }
+        return (host, origin, route)
+    }
+
+    @MainActor
     func route(feed: MultiHostFeed?) throws -> (Host, WorktreePanes, String?) {
         guard let host, let worktree, worktree.cloud == nil else { throw AgentLink.Failure.unavailable }
         if AgentLink.isDirect(worktree, deviceID: host.remoteDeviceID) {
@@ -108,6 +122,13 @@ struct MobileAgentBrowser: View {
         }
         .task(id: request.id) {
             do {
+                if let (relay, origin, route) = try request.relayRoute(feed: feed) {
+                    guard let coordinator else { throw AgentLink.Failure.unavailable }
+                    let (link, connection) = try await coordinator.relayedAgentPage(request.url, route: route, via: relay, origin: origin)
+                    guard !Task.isCancelled else { await connection.close(); return }
+                    prepared = Prepared(link: link, host: origin, connection: connection, session: nil)
+                    return
+                }
                 let (host, row, session) = try request.route(feed: feed)
                 guard let connection = await coordinator?.connection(for: host) else { throw AgentLink.Failure.unavailable }
                 try Task.checkCancellation()
@@ -119,6 +140,9 @@ struct MobileAgentBrowser: View {
             } catch {
                 failure = (error as? AgentLink.Failure)?.message ?? AgentLink.Failure.unavailable.message
             }
+        }
+        .onDisappear {
+            if let prepared, prepared.link.isRelayed { Task { await prepared.connection.close() } }
         }
     }
 }

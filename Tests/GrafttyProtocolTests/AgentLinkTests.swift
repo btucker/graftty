@@ -26,7 +26,7 @@ struct AgentLinkTests {
         #expect(link.listener.host == "::1")
     }
 
-    @Test("@spec PORTS-5.53: If a link comes from a relay, then the application shall require a unique direct route matching the origin device and stable worktree identity before requesting a port.")
+    @Test("@spec PORTS-5.53: When a direct route is available for a relayed link, the application shall prefer a unique match for the origin device and stable worktree identity.")
     func selectsOrigin() throws {
         let relay = row(path: "relay-worktree-a", relay: true)
         let other = RemoteDeviceID(value: "intermediate")
@@ -38,6 +38,21 @@ struct AgentLinkTests {
         #expect(AgentLink.directRow(for: relay, deviceID: other, rows: [row()]) == nil)
         #expect(AgentLink.directRow(for: relay, deviceID: owner, rows: [relay, row(id: "wrong"), row()]) == row())
         #expect(AgentLink.directRow(for: relay, deviceID: owner, rows: [row(), row(path: "/other")]) == nil)
+    }
+
+    @Test("@spec PORTS-5.60: If a relayed agent pane has changed assignments or stopped, then the application shall refuse the link even when the pane ID still matches.")
+    func staleAssignment() {
+        func agentRow(relayed: Bool, assignment: String, status: String = "running") -> WorktreePanes {
+            let session = relayed ? "alias" : "session"
+            return row(path: relayed ? "relay-worktree-a" : "/project", relay: relayed).with(
+                layout: .leaf(sessionName: session, title: "", attentionText: nil, isBusy: false, attentionSource: nil),
+                agents: [.init(id: "agent", name: "Fixture", provider: "codex", status: status,
+                               sessionName: session, assignmentID: assignment)])
+        }
+        let source = agentRow(relayed: true, assignment: "A")
+        #expect(source.directSession("alias", in: agentRow(relayed: false, assignment: "A")) == "session")
+        #expect(source.directSession("alias", in: agentRow(relayed: false, assignment: "B")) == nil)
+        #expect(source.directSession("alias", in: agentRow(relayed: false, assignment: "A", status: "exited")) == nil)
     }
 
     @Test("@spec PORTS-5.54: If the source is unavailable or its port is denied or mismatched, then the application shall stop without opening a browser on another host.")

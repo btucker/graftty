@@ -8296,7 +8296,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.52** When a user activates a loopback link, the application shall classify only HTTP(S) localhost and 127.0.0.1 authorities and preserve the original URL separately from its authorized listener.
 
-**PORTS-5.53** If a link comes from a relay, then the application shall require a unique direct route matching the origin device and stable worktree identity before requesting a port.
+**PORTS-5.53** When a direct route is available for a relayed link, the application shall prefer a unique match for the origin device and stable worktree identity.
 
 **PORTS-5.54** If the source is unavailable or its port is denied or mismatched, then the application shall stop without opening a browser on another host.
 
@@ -8309,6 +8309,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-5.58** When an agent link specifies 127.0.0.1, the host shall filter listeners before deduplication and reject mismatched or protected ports before granting approval.
 
 **PORTS-5.59** When a mobile link comes from a relayed pane, the application shall use the paired origin and its corresponding session even if the delivering host advertises the same project and port.
+
+**PORTS-5.60** If a relayed agent pane has changed assignments or stopped, then the application shall refuse the link even when the pane ID still matches.
+
+**PORTS-5.61** When only the relay is reachable, the application shall authenticate the paired viewer at the pinned origin and load the page and relative requests there without contacting either conflicting listener.
+
+**PORTS-5.62** When a relayed agent link needs an occupied device port, the mobile application shall fail before navigation, and when the port is free it shall load only the origin in isolated storage.
 
 ## PROJECT — PROJECT
 

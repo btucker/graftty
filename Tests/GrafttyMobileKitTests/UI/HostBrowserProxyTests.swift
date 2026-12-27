@@ -136,6 +136,69 @@ struct HostBrowserProxyTests {
         second.stop()
     }
 
+    @Test("@spec PORTS-5.62: When a relayed agent link needs an occupied device port, the mobile application shall fail before navigation, and when the port is free it shall load only the origin in isolated storage.")
+    func relayedPageRequiresExclusivePort() async throws {
+        actor Requests {
+            var hits: [String] = []
+            func record(_ value: String) { hits.append(value) }
+        }
+        let requests = Requests()
+        let pagePort = try await unusedLoopbackPort()
+        let url = URL(string: "http://127.0.0.1:\(pagePort)/fixture/page?q=a%2Fb#details")!
+        let link = try AgentLink.relayed(url, response: .openResource(.agentPort(url)))
+        #expect(!link.supportsPinnedChrome)
+        let viewer = try BrowserProxy(forwardingTo: "127.0.0.1", port: pagePort) { socket, _, _ in
+            try await Self.startHTTPFixture(socket: socket, reply: Data()) { _ in
+                await requests.record("viewer")
+                return Self.pageResponse("viewer")
+            }
+        }
+        let relay = try BrowserProxy(forwardingTo: "::1", port: pagePort) { socket, _, _ in
+            try await Self.startHTTPFixture(socket: socket, reply: Data()) { _ in
+                await requests.record("relay")
+                return Self.pageResponse("relay")
+            }
+        }
+        _ = try await viewer.start()
+        defer { viewer.stop() }
+        _ = try await relay.start()
+        defer { relay.stop() }
+        let origin: HostBrowserNetwork.Connector = { socket, host, port, reply in
+            #expect(host == "127.0.0.1" && port == Int(pagePort))
+            try await Self.startHTTPFixture(socket: socket, reply: reply) { bytes in
+                let request = String(decoding: bytes, as: UTF8.self)
+                #expect(request.contains("Host: 127.0.0.1:\(pagePort)"))
+                let body: String
+                if request.hasPrefix("GET /fixture/page?q=a%2Fb HTTP/") {
+                    await requests.record("origin page")
+                    body = "<body>origin<script src='relative.js'></script></body>"
+                } else if request.hasPrefix("GET /fixture/relative.js HTTP/") {
+                    await requests.record("origin relative")
+                    body = "document.body.textContent += location.hash"
+                } else { return Self.pageResponse("unexpected") }
+                let mime = body.hasPrefix("<") ? "text/html" : "application/javascript"
+                return Data("HTTP/1.1 200 OK\r\nContent-Type: \(mime)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)".utf8)
+            }
+        }
+        let network = HostBrowserNetwork()
+        defer { network.stop() }
+        let hostID = UUID()
+        await #expect(throws: (any Error).self) {
+            try await network.startAgentPage(link, hostID: hostID, connect: origin)
+        }
+        #expect(await requests.hits.isEmpty)
+        await viewer.stopAndWait()
+        let configuration = try await network.startAgentPage(link, hostID: hostID, connect: origin)
+        #expect(!configuration.websiteDataStore.isPersistent)
+        let other = HostBrowserNetwork()
+        defer { other.stop() }
+        await #expect(throws: (any Error).self) {
+            try await other.startAgentPage(link, hostID: hostID, connect: origin)
+        }
+        try await expectPage("origin#details", url: url, configuration: configuration)
+        #expect(await requests.hits == ["origin page", "origin relative"])
+    }
+
     // Ten minutes leaves room for a WebKit launch stall; see MainThreadStallDeadline.
     @Test("@spec PORTS-5.13: When the host browser loads a worktree URL, the application shall send WebKit's HTTP request through the paired host's authenticated tunnel and render the host's response.", .timeLimit(.minutes(10)), arguments: ["127.0.0.1", "localhost", "[::1]"])
     func webKitLoadsLoopbackPageThroughProxy(targetHost: String) async throws {

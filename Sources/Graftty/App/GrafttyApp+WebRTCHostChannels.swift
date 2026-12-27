@@ -1033,6 +1033,11 @@ extension GrafttyApp {
                 chromeTabOnDisconnect: chromeTabOnDisconnect,
                 chromeTabRegisterFrameSink: chromeTabRegisterFrameSink,
                 agentChatOpener: agentChatOpener,
+                agentLinkRows: buildWorktreePanesSnapshot,
+                agentLinkRelay: { route, viewer in
+                    let connection = try await services.remoteMacsModel.agentLinkDownstream(route)
+                    return try await connection.openAgentLinkOrigin(target: route.target, viewer: viewer)
+                },
                 displayOwnershipStore: displayOwnershipStore,
                 sshConnectionRegistry: sshConnectionRegistry,
                 onTerminalActivity: { [remoteActivity = services.remoteTerminalActivity] event in

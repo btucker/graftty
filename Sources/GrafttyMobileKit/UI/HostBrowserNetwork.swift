@@ -71,7 +71,8 @@ final class HostBrowserNetwork {
         defer { store.removeContentRuleList(forIdentifier: key) { _ in } }
         guard let list else { throw AgentLink.Failure.unavailable }
         configuration.userContentController.add(list)
-        _ = try await startForwarders(url: link.url, hostID: hostID, callbackHost: nil,
+        // Never share a relayed session's connector with another browser lease.
+        _ = try await startForwarders(url: link.url, hostID: link.isRelayed ? UUID() : hostID, callbackHost: nil,
                                       agentHost: link.listener.host, connect: connect)
         return configuration
     }

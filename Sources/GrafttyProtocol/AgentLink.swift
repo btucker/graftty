@@ -6,6 +6,7 @@ public struct AgentLink: Sendable {
     public let url: URL
     public let listener: BrowserDestination
     public let supportsPinnedChrome: Bool
+    public let isRelayed: Bool
 
     public struct Failure: LocalizedError {
         public let message: String
@@ -79,7 +80,16 @@ public struct AgentLink: Sendable {
                 throw Failure("Update Graftty on the agent’s host to verify this pane’s listener.")
             }
         }
-        return Self(url: url, listener: listener, supportsPinnedChrome: supportsPinnedChrome)
+        return Self(url: url, listener: listener, supportsPinnedChrome: supportsPinnedChrome, isRelayed: false)
+    }
+
+    public static func relayed(_ url: URL, response: WorktreeManagementResponse) throws -> Self {
+        guard handles(url), let destination = BrowserDestination(url: url),
+              case .openResource(.agentPort(let endpoint)) = response,
+              let listener = BrowserDestination(url: endpoint), listener.port == destination.port,
+              accepts(listener, for: destination.host) else { throw Failure.unavailable }
+        // Relaying a terminal does not transfer display ownership to the viewer.
+        return Self(url: url, listener: listener, supportsPinnedChrome: false, isRelayed: true)
     }
 }
 
@@ -88,13 +98,13 @@ extension WorktreePanes {
     public func directSession(_ session: String?, in row: WorktreePanes) -> String? {
         guard let session else { return nil }
         if path == row.path, route == nil, (origin?.relayDepth ?? 0) == 0 { return session }
+        if agents?.contains(where: { $0.sessionName == session }) == true {
+            return AgentLinkRoute.Target(row: self, session: session)?.resolve(in: [row])?.session
+        }
         if let id = sidebar?.paneIDs?[session], !id.isEmpty, let panes = row.sidebar?.paneIDs {
             let matches = panes.filter { $0.value == id }
             return matches.count == 1 ? matches.first?.key : nil
         }
-        guard let agent = agents?.first(where: { $0.sessionName == session }),
-              let matches = row.agents?.filter({ $0.id == agent.id && $0.assignmentID == agent.assignmentID }),
-              matches.count == 1 else { return nil }
-        return matches.first?.sessionName
+        return nil
     }
 }

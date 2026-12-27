@@ -135,6 +135,7 @@ private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDe
     @Published var webView: WKWebView?
     @Published var error: String?
     @Published var hostLaunch: ChromeTabInitialLaunch?
+    private var relayed = false
     private var agentDestination: BrowserDestination?
     private let network = HostBrowserNetwork()
     private var operation: UUID?
@@ -160,6 +161,7 @@ private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDe
                !destination.isLoopback, !destination.isPublicAddress, !destination.isBlocked {
                 lanDestination = destination
             } else { lanDestination = nil }
+            relayed = agentLink?.isRelayed == true
             agentDestination = agentLink.flatMap { BrowserDestination(url: $0.url) }
             let configuration: WKWebViewConfiguration
             if let agentLink {
@@ -177,7 +179,9 @@ private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDe
                         // Chrome independently verifies pane ownership and consent.
                         hostLaunch = ChromeTabInitialLaunch(id: UUID(), url: url.absoluteString, agentListener: agentLink.listener.host)
                     } else {
-                        self.error = "This port is busy on your device. Close the other listener and reopen the link."
+                        self.error = agentLink.isRelayed
+                            ? "Could not reserve this device port. " + AgentLink.Failure.unavailable.message
+                            : "This port is busy on your device. Close the other listener and reopen the link."
                     }
                     return
                 }
@@ -200,7 +204,7 @@ private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDe
             view.load(URLRequest(url: url))
         } catch {
             guard self.operation == operation, !Task.isCancelled else { return }
-            self.error = error.localizedDescription
+            self.error = relayed ? AgentLink.Failure.unavailable.message : error.localizedDescription
         }
     }
 
@@ -219,10 +223,10 @@ private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDe
         objectWillChange.send()
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        self.error = error.localizedDescription
+        self.error = relayed ? AgentLink.Failure.unavailable.message : error.localizedDescription
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        self.error = error.localizedDescription
+        self.error = relayed ? AgentLink.Failure.unavailable.message : error.localizedDescription
     }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {

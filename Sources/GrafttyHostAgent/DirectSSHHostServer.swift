@@ -60,6 +60,8 @@ public actor DirectSSHHostServer {
         chromeTabOnDisconnect: @escaping ChromeTabChannelHandler.OnDisconnect = { _ in },
         chromeTabRegisterFrameSink: ChromeTabChannelHandler.RegisterFrameSink? = nil,
         agentChatOpener: AgentChatChannelHandler.Opener? = nil,
+        agentLinkRows: AgentLinkRows? = nil,
+        agentLinkRelay: AgentLinkRelay? = nil,
         displayOwnershipStore: SessionDisplayOwnershipStore,
         sshConnectionRegistry: SSHConnectionRegistry = SSHConnectionRegistry(),
         onTerminalActivity: (@Sendable (TerminalSessionActivity) -> Void)? = nil
@@ -82,6 +84,7 @@ public actor DirectSSHHostServer {
             chromeTabMutator: chromeTabMutator, chromeTabOnDisconnect: chromeTabOnDisconnect,
             chromeTabRegisterFrameSink: chromeTabRegisterFrameSink,
             agentChatOpener: agentChatOpener,
+            agentLinkRows: agentLinkRows, agentLinkRelay: agentLinkRelay,
             ownershipStore: displayOwnershipStore,
             ownershipBroadcaster: DisplayOwnershipBroadcaster(store: displayOwnershipStore),
             teamHandler: nil, teamOnConnect: { _, _ in }, teamOnDisconnect: { _, _ in },
@@ -373,7 +376,7 @@ final class DirectSSHConnections: @unchecked Sendable {
     }
 }
 
-private final class DirectSSHErrorHandler: ChannelInboundHandler, Sendable {
+final class DirectSSHErrorHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = ByteBuffer
     func errorCaught(context: ChannelHandlerContext, error: Error) { context.close(promise: nil) }
 }
