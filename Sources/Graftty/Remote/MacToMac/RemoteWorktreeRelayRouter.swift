@@ -414,6 +414,8 @@ final class RemoteWorktreeRelayRouter {
                 originKey: repository.originKey
             )
             info.reservedWorktreeNames = repository.reservedWorktreeNames
+            info.defaultAgentProvider = repository.defaultAgentProvider
+            info.installedAgents = repository.installedAgents
             return info
         }
     }

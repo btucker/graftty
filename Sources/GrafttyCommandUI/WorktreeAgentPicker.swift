@@ -59,18 +59,27 @@ public struct WorktreeAgentPicker: View {
         }
     }
 
+    private func menuOption(_ title: String, choice: Choice, disabled: Bool = false) -> some View {
+        Toggle(title, isOn: Binding(
+            get: { !disabled && selectedChoice == choice },
+            set: { _ in Self.choose(choice, agent: &agent) }
+        ))
+        .disabled(disabled)
+    }
+
     private var providerMenu: some View {
         Menu {
-            Picker("Agent", selection: Binding(get: { selectedChoice }, set: { choice in
-                Self.choose(choice, agent: &agent)
-            })) {
-                if allowShell || defaultProvider != nil { Text("Default agent").tag(Choice.hostDefault) }
-                else { Text("Choose agent").tag(Choice.hostDefault).selectionDisabled(true) }
-                ForEach(TeamHookRuntime.allCases, id: \.self) { Text($0.displayName).tag(Choice.provider($0)) }
-                if allowShell { Text("Shell only").tag(Choice.shell) }
+            if allowShell || defaultProvider != nil {
+                menuOption("Default agent", choice: .hostDefault)
+            } else {
+                menuOption("Choose agent", choice: .hostDefault, disabled: true)
             }
-            .pickerStyle(.inline)
-            .labelsHidden()
+            ForEach(TeamHookRuntime.allCases, id: \.self) { runtime in
+                menuOption(runtime.displayName, choice: .provider(runtime))
+            }
+            if allowShell {
+                menuOption("Shell only", choice: .shell)
+            }
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: agent.launchAgent ? "sparkles" : "terminal")
@@ -99,7 +108,12 @@ public struct WorktreeAgentPicker: View {
             .contentShape(Rectangle())
         }
         .menuIndicator(.hidden)
+        #if os(iOS)
+        .buttonStyle(.borderless)
+        .tint(agent.launchAgent ? Color.accentColor : Color.primary)
+        #else
         .buttonStyle(.plain)
+        #endif
         .fixedSize(horizontal: true, vertical: false)
         .accessibilityIdentifier("agent.provider")
         .accessibilityLabel("Agent")
