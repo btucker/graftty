@@ -2092,9 +2092,9 @@ struct HeadlessHostRuntimeTests {
         let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
         let pane = try await runtime.openWorktree(root.path)
         let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
-        let beforePrompt = Date()
+        let raised = Date(timeIntervalSinceReferenceDate: 100)
         _ = runtime.state.recordAgentAttention(callerPath: root.path, callerAgentID: nil, runtime: .claude,
-            reason: .permission, sessionID: "session", paneSessionName: pane, subagentID: "sub-a", toolCall: "call")
+            reason: .permission, sessionID: "session", paneSessionName: pane, subagentID: "sub-a", toolCall: "call", now: raised)
         func prompts() -> Int? { runtime.state.worktree(forPath: root.path)?.paneAttention.count }
         func start(_ sessionID: String, at date: Date = Date()) throws {
             try handoff.progress(worktree: root.path, agentID: "agent", runtime: .claude, sessionID: sessionID,
@@ -2103,7 +2103,7 @@ struct HeadlessHostRuntimeTests {
         }
         try start("session")
         #expect(prompts() == 1, "Compaction keeps the session and its subagents")
-        try start("older", at: beforePrompt)
+        try start("older", at: raised.addingTimeInterval(-1))
         #expect(prompts() == 1, "A start drained late does not replace the session that asked")
         try start("new")
         #expect(prompts() == 0)

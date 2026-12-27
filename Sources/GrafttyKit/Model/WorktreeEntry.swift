@@ -827,8 +827,8 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     /// pending timer must leave the current state alone.
     @discardableResult
     public mutating func clearAttentionIfTimestamp(_ timestamp: Date) -> Bool {
-        guard let existing = attention, existing.timestamp == timestamp else { return false }
-        attention = existing.removing { $0.timestamp == timestamp }
+        guard let existing = attention, existing.timestamp == timestamp, existing.source != .agentStop else { return false }
+        attention = existing.dismissingShown()
         return true
     }
 
@@ -842,8 +842,8 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         _ timestamp: Date,
         for terminalID: PaneSlotID
     ) -> Bool {
-        guard let existing = paneAttention[terminalID], existing.timestamp == timestamp else { return false }
-        paneAttention[terminalID] = existing.removing { $0.timestamp == timestamp }
+        guard let existing = paneAttention[terminalID], existing.timestamp == timestamp, existing.source != .agentStop else { return false }
+        paneAttention[terminalID] = existing.dismissingShown()
         return true
     }
 

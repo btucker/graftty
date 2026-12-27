@@ -156,7 +156,8 @@ struct SubagentAttentionTests {
         let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
         await hook(.permissionRequest, reason: .permission, subagent: subagent, call: "one", on: platform)
         let prompt = try #require(platform.state.repos[0].worktrees[0].paneAttention[slot])
-        let notice = Attention(text: "Build done", timestamp: Date())
+        // Two events can share a clock tick. Only the notification owns its timer.
+        let notice = Attention(text: "Build done", timestamp: prompt.timestamp)
         let clears: [(inout WorktreeEntry) -> Void] = [
             { $0.viewAttention() }, { $0.viewPaneAttention(slot) },
             { $0.clearPaneAttentionIfTimestamp(notice.timestamp, for: slot) },
@@ -170,6 +171,7 @@ struct SubagentAttentionTests {
             #expect(worktree.paneAttention[slot]?.text == "Build done")
             #expect(worktree.paneAttention[slot]?.awaitsAnswer == true, "Typing into the pane would answer the prompt")
             clear(&worktree)
+            worktree.clearPaneAttentionIfTimestamp(notice.timestamp, for: slot)
             #expect(worktree.paneAttention[slot]?.timestamp == prompt.timestamp)
             #expect(worktree.paneAttention[slot]?.providerSessionKey == prompt.providerSessionKey)
         }
