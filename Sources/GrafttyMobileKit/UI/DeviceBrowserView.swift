@@ -14,6 +14,8 @@ struct DeviceBrowserView: View {
     let canUseHost: Bool
     let connectionProvider: RemoteConnectionProvider
     let originalURL: URL?
+    /// The localhost server the host checked, when an agent's link opened this browser.
+    let agentLink: AgentLink?
     let authenticate: (URL) async throws -> WorktreePortClient.AuthenticationPreview
     let isPaneOwner: () -> Bool
     let paneReady: Bool
@@ -31,13 +33,13 @@ struct DeviceBrowserView: View {
 
     init(target: String, hostID: UUID, place: BrowserPlace, canUseHost: Bool,
          connectionProvider: @escaping RemoteConnectionProvider, originalURL: URL?,
-         authenticate: @escaping (URL) async throws -> WorktreePortClient.AuthenticationPreview,
+         agentLink: AgentLink? = nil, authenticate: @escaping (URL) async throws -> WorktreePortClient.AuthenticationPreview,
          isPaneOwner: @escaping () -> Bool, initialLaunch: ChromeTabInitialLaunch? = nil,
          startsOnHost: Bool = false, paneReady: Bool = true, onLaunch: @escaping () -> Void = {},
          local: LocalBrowserController? = nil, makeTunnel: (() async -> LocalBrowserTunnel?)? = nil,
          driverProvider: (() async throws -> any ChromeTabChannelDriver)? = nil) {
         self.target = target; self.hostID = hostID; self.place = place; self.canUseHost = canUseHost
-        self.connectionProvider = connectionProvider; self.originalURL = originalURL
+        self.connectionProvider = connectionProvider; self.originalURL = originalURL; self.agentLink = agentLink
         self.authenticate = authenticate; self.isPaneOwner = isPaneOwner
         self.paneReady = paneReady; self.onLaunch = onLaunch; self.driverProvider = driverProvider
         self.makeTunnel = makeTunnel ?? {
@@ -101,7 +103,7 @@ struct DeviceBrowserView: View {
             Color(uiColor: .systemBackground)
         } else if case .host(let launch) = model.phase {
             ChromeTabViewer(target: target, connectionProvider: connectionProvider, initialLaunch: launch,
-                            paneReady: paneReady, onLaunch: onLaunch, place: place,
+                            paneReady: paneReady && canUseHost, onLaunch: onLaunch, place: place,
                             onChooseDevice: moveToDevice, deviceError: local.session.error,
                             model: hostTabs, driverProvider: driverProvider)
         } else {
@@ -151,7 +153,8 @@ struct DeviceBrowserView: View {
 
     private func moveToDevice(_ page: URL?) {
         do {
-            let url = try LocalBrowserSelection.url(originalOffer: originalURL, selectedPage: page)
+            let url = try LocalBrowserSelection.url(originalOffer: originalURL, selectedPage: page,
+                                                    checkedServer: agentLink.flatMap { BrowserDestination(url: $0.url) })
             local.stop()
             model.openOnDevice(url)
         } catch {
@@ -161,7 +164,8 @@ struct DeviceBrowserView: View {
 
     private func openOnDevice() {
         guard ready, !model.isFinished, case .device(let url) = model.phase else { return }
-        local.open(url: url, hostID: hostID, makeTunnel: makeTunnel, authenticate: authenticate, isPaneOwner: isPaneOwner)
+        let listener = WorktreeAuthenticationURL.isLoopbackHost(url.host ?? "") ? agentLink?.listener : nil
+        local.open(url: url, hostID: hostID, listener: listener, makeTunnel: makeTunnel, authenticate: authenticate, isPaneOwner: isPaneOwner)
     }
 }
 

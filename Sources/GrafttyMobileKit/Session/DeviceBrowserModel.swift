@@ -1,5 +1,16 @@
 import Foundation
+import GrafttyProtocol
 import Observation
+
+/// How this device shows a localhost link that an agent printed.
+enum AgentPageBrowser: Equatable {
+    /// Safari, through the paired host's tunnel.
+    case safari
+    /// An in-app page with its own storage and connection, for an agent reached through another Mac.
+    case isolated
+
+    init(link: AgentLink) { self = link.isRelayed ? .isolated : .safari }
+}
 
 /// Where one browser sheet shows its page. Only a user's choice moves it to the host.
 @MainActor @Observable

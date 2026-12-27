@@ -3506,7 +3506,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-11.12** When the user taps Paste from the terminal long-press edit menu, the application shall forward the clipboard paste request and re-focus the eligible `UITerminalView` after UIKit's edit-menu dismissal completes, so the dismissal cannot subsequently resign the terminal and leave the user without keyboard control.
 
-**IOS-11.13** When the user presses and holds a displayed HTTP or HTTPS URL on mobile, the application shall offer Open Link, which opens external URLs on the device and loopback URLs through the originating pane, then an action naming the host, which routes it through the originating pane browser, then Copy Link, ahead of its text-selection actions. Pressing ordinary text shall not offer link actions.
+**IOS-11.13** When the user presses and holds a displayed HTTP or HTTPS URL on mobile, the application shall offer Open Link, which opens the URL on the device, then an action naming the host, which opens any URL in Chrome on that host, then Copy Link, ahead of its text-selection actions. Pressing ordinary text shall not offer link actions.
 
 **IOS-11.15** When a clipboard image is transferred, the application shall carry bounded image chunks separately from PTY bytes and require a complete, ordered upload before committing the paste.
 
@@ -5986,7 +5986,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHROME-2.14** While a host Chrome tab selection or navigation awaits acknowledgment, the application shall prevent choosing the device and use the acknowledged selected tab's URL when the device is chosen afterward.
 
-**CHROME-2.15** When a terminal link is activated, the application shall retain its exact URL and user-request identity, open on the device only from its active originating owned pane, and reject stale host, worktree, session or owner scope.
+**CHROME-2.15** When a terminal link is activated, the application shall retain its exact URL and user-request identity, open on the device, or on the host when the user chose it, only from its active originating owned pane, and reject stale host, worktree, session or owner scope.
 
 **CHROME-2.16** When a mobile user selects an identified browser offer, the application shall reject another pane or paired device's offer instead of launching it in the currently focused pane, and shall retain explicit ordinary browsing for legacy offers without identities.
 
@@ -8322,7 +8322,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.49** When a direct TCP tunnel uses a localhost name, the application shall connect only to numeric loopback addresses and shall support listeners on either IP family.
 
-**PORTS-5.50** When a mobile user chooses Open Link for a loopback terminal URL, the application shall send the unchanged URL through the originating pane and never open it on the device.
+**PORTS-5.50** When a mobile user chooses Open Link for a loopback terminal URL, the application shall ask the originating pane to open the unchanged URL on this device, and shall neither hand it to the browser app nor open it on the host.
 
 **PORTS-5.51** When chat renders Markdown or plain HTTP(S) loopback links, the application shall retain the complete URL for activation and avoid fetching local resources during rendering.
 
@@ -8332,11 +8332,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.54** If the source is unavailable or its port is denied or mismatched, then the application shall stop without opening a browser on another host.
 
-**PORTS-5.55** When the mobile agent browser opens localhost, the application shall serve the original page and relative requests through the exact approved listener with isolated browser storage.
+**PORTS-5.55** When the mobile application opens a localhost link from an agent reached through another Mac, the application shall serve the original page and relative requests through the exact approved listener with isolated browser storage.
 
 **PORTS-5.56** When a Mac opens a remote localhost page with a conflicting viewer port, the application shall route both the page and relative requests through the approved SSH listener without contacting the viewer.
 
-**PORTS-5.57** If a device port is busy and host Chrome opens an agent link, then the application shall preserve the original authority and recheck authorization for only its pinned listener.
+**PORTS-5.57** When the user opens a localhost link from an agent in host Chrome, the application shall preserve the original authority and recheck authorization for only its pinned listener.
 
 **PORTS-5.58** When an agent link specifies 127.0.0.1, the host shall filter listeners before deduplication and reject mismatched or protected ports before granting approval.
 
@@ -8351,6 +8351,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-5.63** If only a relay has a live mobile feed, then the application shall require a single saved origin and a current agent alias and prefer the direct feed when it returns.
 
 **PORTS-5.64** When validating a one-hop agent route, the application shall reject missing, ambiguous, mismatched or stale pane and worktree identities.
+
+**PORTS-5.65** When the user moves from host Chrome back to the device after opening a localhost link from an agent, the application shall open localhost pages only from the server the host checked for that link.
+
+**PORTS-5.66** When a localhost link from an agent opens on the device, the application shall load its original URL in Safari, forward only that page's port to the listener the host checked, treat a sign-in callback in the URL as data, and not start host Chrome.
+
+**PORTS-5.67** If the device cannot open a localhost link from an agent, then the application shall show why and shall start host Chrome only after the user chooses it, offering that choice only while the user controls the link's pane and its host can pin the checked listener.
+
+**PORTS-5.68** When the user chooses the host for a localhost link, the application shall open it in host Chrome without opening it on the device; if that host cannot open it, then the application shall say why.
+
+**PORTS-5.69** While a localhost link from the terminal is open in the device's Safari, the application shall keep it open when the pane's connection is suspended; if the page came through another Mac, then the application shall close it.
 
 ## PROJECT — PROJECT
 

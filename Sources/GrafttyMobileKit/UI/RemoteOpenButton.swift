@@ -366,11 +366,11 @@ struct RemoteOpenButton: View {
                                     theme: theme,
                                     dismiss: { if self.preview?.id == preview.id { showingPreview = false } })
                 .mobileAgentLinks(host: host, worktree: feed?.state.rawRows(of: host.id).first { $0.path == worktree },
-                                  session: sessionName)
+                                  session: sessionName, controlsPane: browserConnectionReady && isPaneOwner())
         } else if let url = preview.url, url.isFileURL {
             NativeFilePreview(url: url, collectionTheme: theme)
                 .mobileAgentLinks(host: host, worktree: feed?.state.rawRows(of: host.id).first { $0.path == worktree },
-                                  session: sessionName)
+                                  session: sessionName, controlsPane: browserConnectionReady && isPaneOwner())
         } else if let url = preview.url {
             HostBrowserView(url: url, host: preview.originHost ?? host,
                             connectionProvider: { await coordinator.connection(for: preview.originHost ?? host) })
@@ -391,7 +391,7 @@ struct RemoteOpenButton: View {
         }
         guard canBegin() else { return }
         cancelOperation()
-        present(Preview(url: request.url, browser: true, originSession: request.scope.sessionName,
+        present(Preview(url: request.url, browser: true, startsOnHost: request.onHost, originSession: request.scope.sessionName,
                         originWorktree: request.scope.worktree,
                         chromeLaunch: ChromeTabInitialLaunch(id: request.id, url: request.url.absoluteString), originHost: host), offerID: nil)
     }

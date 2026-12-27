@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import GrafttyProtocol
 @testable import GrafttyMobileKit
 
 @MainActor
@@ -83,6 +84,23 @@ struct LocalBrowserSessionTests {
         #expect(throws: (any Error).self) { try LocalBrowserSelection.url(originalOffer: ordinary, selectedPage: nil) }
         let longURL = URL(string: "https://example.com/page?token=" + String(repeating: "a", count: 3000))!
         #expect(try LocalBrowserSelection.url(originalOffer: ordinary, selectedPage: longURL) == longURL)
+    }
+
+    @Test("@spec PORTS-5.65: When the user moves from host Chrome back to the device after opening a localhost link from an agent, the application shall open localhost pages only from the server the host checked for that link.")
+    func returningToTheDeviceKeepsTheCheckedServer() throws {
+        let link = URL(string: "http://localhost:3000/board")!, server = BrowserDestination(url: link)
+        func select(_ page: String) throws -> String {
+            try LocalBrowserSelection.url(originalOffer: link, selectedPage: URL(string: page), checkedServer: server).absoluteString
+        }
+        // A callback in a checked page is just data.
+        for page in ["http://localhost:3000/card?id=1", "http://localhost:3000/login?redirect_uri=http%3A%2F%2Flocalhost%3A4000%2Fcb",
+                     "https://example.com/docs"] {
+            #expect(try select(page) == page)
+        }
+        for page in ["http://localhost:4000/", "http://127.0.0.1:3000/", "http://[::1]:3000/",
+                     "https://example.com/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fcb"] {
+            #expect(throws: LocalBrowserSession.Failure.self) { try select(page) }
+        }
     }
 
     @Test func preSendFailureRemainsRetryableAndMessagesDoNotContainURLs() async {

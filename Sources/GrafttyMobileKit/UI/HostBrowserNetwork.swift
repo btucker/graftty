@@ -46,7 +46,7 @@ final class HostBrowserNetwork {
 
     /// WebKit bypasses SOCKS for loopback. Own every address it might use
     /// before creating a web view. A redirect_uri in an agent URL is just data.
-    func startAgentPage(_ link: AgentLink, hostID: UUID, connect: @escaping Connector) async throws -> WKWebViewConfiguration {
+    func startRelayedPage(_ link: AgentLink, connect: @escaping Connector) async throws -> WKWebViewConfiguration {
         // A disconnect can stop the browser while WebKit compiles the rules.
         // Never acquire a listener after that stop or a newer navigation.
         stop()
@@ -78,15 +78,16 @@ final class HostBrowserNetwork {
         guard let list else { throw AgentLink.Failure.unavailable }
         configuration.userContentController.add(list)
         // Never share a relayed session's connector with another browser lease.
-        _ = try await startForwarders(url: link.url, hostID: link.isRelayed ? UUID() : hostID, callbackHost: nil,
-                                      agentHost: link.listener.host, connect: connect)
+        _ = try await startForwarders(url: link.url, hostID: UUID(), callbackHost: nil,
+                                      checkedHost: link.listener.host, connect: connect)
         return configuration
     }
 
     /// Fixed loopback leases for native Safari. Public pages use the phone's network.
-    func startLocalPage(url: URL, hostID: UUID, callbackHost: String? = nil,
+    /// With `checkedHost`, only the page's own port is forwarded, to that address.
+    func startLocalPage(url: URL, hostID: UUID, callbackHost: String? = nil, checkedHost: String? = nil,
                         connect: @escaping Connector) async throws {
-        _ = try await startForwarders(url: url, hostID: hostID, callbackHost: callbackHost, connect: connect)
+        _ = try await startForwarders(url: url, hostID: hostID, callbackHost: callbackHost, checkedHost: checkedHost, connect: connect)
     }
 
     func start(url: URL, dataStoreIdentifier: UUID, callbackHost: String? = nil, proxyHost: String? = nil,
@@ -113,7 +114,7 @@ final class HostBrowserNetwork {
     }
 
     private func startForwarders(url: URL, hostID: UUID, callbackHost: String?,
-                                 agentHost: String? = nil, connect: @escaping Connector) async throws -> UUID {
+                                 checkedHost: String? = nil, connect: @escaping Connector) async throws -> UUID {
         // An obsolete invocation must not release a replacement's live leases.
         try Task.checkCancellation()
         stop()
@@ -122,11 +123,11 @@ final class HostBrowserNetwork {
         var ownedLeases: [HostBrowserListeners.Lease] = []
         do {
             var endpoints: [LoopbackEndpoint] = []
-            if callbackHost == nil, let endpoint = LoopbackEndpoint(url: url, destinationHost: agentHost) {
+            if callbackHost == nil, let endpoint = LoopbackEndpoint(url: url, destinationHost: checkedHost) {
                 endpoints += endpoint.localBindings
             }
-            if agentHost != nil && endpoints.isEmpty { throw AgentLink.Failure.unavailable }
-            if agentHost == nil, let authentication = WorktreeAuthenticationURL(url: url),
+            if checkedHost != nil && endpoints.isEmpty { throw AgentLink.Failure.unavailable }
+            if checkedHost == nil, let authentication = WorktreeAuthenticationURL(url: url),
                let endpoint = LoopbackEndpoint(url: authentication.callbackURL, destinationHost: callbackHost) {
                 endpoints += endpoint.localBindings.filter { !endpoints.contains($0) }
             }

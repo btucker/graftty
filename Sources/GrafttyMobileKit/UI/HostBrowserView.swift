@@ -10,8 +10,7 @@ struct HostBrowserView: View {
     let host: Host
     let connectionProvider: RemoteConnectionProvider
     let callbackHost: String?
-    let agentLink: AgentLink?
-    let session: String?
+    let relayedLink: AgentLink?
     @Environment(\.dismiss) private var dismiss
     @StateObject private var browser = HostBrowserModel()
 
@@ -19,24 +18,15 @@ struct HostBrowserView: View {
         self.init(url: url, host: host, connectionProvider: { await coordinator.connection(for: host) })
     }
 
-    init(url: URL, host: Host, callbackHost: String? = nil, agentLink: AgentLink? = nil, session: String? = nil, connectionProvider: @escaping RemoteConnectionProvider) {
+    init(url: URL, host: Host, callbackHost: String? = nil, relayedLink: AgentLink? = nil, connectionProvider: @escaping RemoteConnectionProvider) {
         self.url = url
         self.host = host
         self.connectionProvider = connectionProvider
         self.callbackHost = callbackHost
-        self.agentLink = agentLink
-        self.session = session
+        self.relayedLink = relayedLink
     }
 
     var body: some View {
-        if let launch = browser.hostLaunch, let session {
-            ChromeTabViewer(target: session, connectionProvider: connectionProvider, initialLaunch: launch)
-        } else {
-            page
-        }
-    }
-
-    private var page: some View {
         NavigationStack {
             Group {
                 if let view = browser.webView { HostWebView(view: view) }
@@ -63,7 +53,7 @@ struct HostBrowserView: View {
                 }
             }
         }
-        .task { await browser.start(url: url, host: host, callbackHost: callbackHost, agentLink: agentLink, canUseChrome: session != nil, connectionProvider: connectionProvider) }
+        .task { await browser.start(url: url, host: host, callbackHost: callbackHost, relayedLink: relayedLink, connectionProvider: connectionProvider) }
         .onDisappear { browser.stop() }
     }
 }
@@ -134,13 +124,12 @@ private enum HostBrowserError: Error { case unsupportedTunnelDestination }
 private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
     @Published var webView: WKWebView?
     @Published var error: String?
-    @Published var hostLaunch: ChromeTabInitialLaunch?
     private var relayed = false
     private var agentDestination: BrowserDestination?
     private let network = HostBrowserNetwork()
     private var operation: UUID?
 
-    func start(url: URL, host: Host, callbackHost: String?, agentLink: AgentLink?, canUseChrome: Bool, connectionProvider: RemoteConnectionProvider) async {
+    func start(url: URL, host: Host, callbackHost: String?, relayedLink: AgentLink?, connectionProvider: RemoteConnectionProvider) async {
         stop()
         let operation = UUID()
         self.operation = operation
@@ -161,35 +150,25 @@ private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDe
                !destination.isLoopback, !destination.isPublicAddress, !destination.isBlocked {
                 lanDestination = destination
             } else { lanDestination = nil }
-            relayed = agentLink?.isRelayed == true
-            agentDestination = agentLink.flatMap { BrowserDestination(url: $0.url) }
+            relayed = relayedLink != nil
+            agentDestination = relayedLink.flatMap { BrowserDestination(url: $0.url) }
             let configuration: WKWebViewConfiguration
-            if let agentLink {
-                if relayed {
-                    await connection.onClose { [weak self] in await self?.relayClosed(operation) }
-                    guard await connection.state == .connected else { relayClosed(operation); return }
-                    guard self.operation == operation, !Task.isCancelled else { return }
-                }
+            if let relayedLink {
+                await connection.onClose { [weak self] in await self?.relayClosed(operation) }
+                guard await connection.state == .connected else { relayClosed(operation); return }
+                guard self.operation == operation, !Task.isCancelled else { return }
                 do {
-                    configuration = try await network.startAgentPage(agentLink, hostID: host.id) { socket, name, port, reply in
-                        guard BrowserDestination(host: name, port: port) == agentLink.listener else {
+                    configuration = try await network.startRelayedPage(relayedLink) { socket, name, port, reply in
+                        guard BrowserDestination(host: name, port: port) == relayedLink.listener else {
                             throw HostBrowserError.unsupportedTunnelDestination
                         }
                         try await connection.openBrowserTunnel(socket, host: name, port: port, handshakeReply: reply)
                     }
                 } catch {
                     guard self.operation == operation, !Task.isCancelled else { return }
-                    if agentLink.isRelayed {
-                        self.operation = nil
-                        self.error = "Could not reserve this device port. " + AgentLink.Failure.unavailable.message
-                        await connection.close()
-                    } else if canUseChrome, agentLink.supportsPinnedChrome {
-                        // A collision cannot fall through to a local load. Host
-                        // Chrome independently verifies pane ownership and consent.
-                        hostLaunch = ChromeTabInitialLaunch(id: UUID(), url: url.absoluteString, agentListener: agentLink.listener.host)
-                    } else {
-                        self.error = "This port is busy on your device. Close the other listener and reopen the link."
-                    }
+                    self.operation = nil
+                    self.error = "Could not reserve this device port. " + AgentLink.Failure.unavailable.message
+                    await connection.close()
                     return
                 }
             } else {
@@ -204,7 +183,7 @@ private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDe
             }
             guard self.operation == operation, !Task.isCancelled else { return }
             let view = WKWebView(frame: .zero, configuration: configuration)
-            view.allowsLinkPreview = agentLink == nil
+            view.allowsLinkPreview = relayedLink == nil
             view.navigationDelegate = self
             view.uiDelegate = self
             webView = view

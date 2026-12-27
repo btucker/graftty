@@ -781,6 +781,7 @@ struct SessionClientTests {
         var opened: [URL] = []
         var copied: [URL] = []
         container.openURL = { opened.append($0) }
+        container.openURLOnHost = { opened.append($0) }
         container.copyLink = { copied.append($0) }
         container.linkContext = hasContext ? AnyHashable("original pane") : nil
         let grid = try #require(container.terminalGridMetrics)
@@ -795,8 +796,8 @@ struct SessionClientTests {
         let point = CGPoint(x: Double(grid.cellWidthPixels) * 10.5 / scale, y: Double(grid.cellHeightPixels) / (2 * scale))
         container.prepareLongPressMenu(at: point, text: "https://example.com/detached")
         let actions = container.longPressMenuForTesting(hasPasteContent: false).children
-            .compactMap { $0 as? UIAction }.filter { ["Open Link", "Copy Link"].contains($0.title) }
-        #expect(actions.count == 2)
+            .compactMap { $0 as? UIAction }.filter { ["Open Link", "Open on Host", "Copy Link"].contains($0.title) }
+        #expect(actions.count == 3)
         container.terminalDidResize(grid)
         let menuButton = UIButton()
         for action in actions { menuButton.addAction(action, for: .touchUpInside) }
@@ -804,7 +805,8 @@ struct SessionClientTests {
         pane.detachControls()
         #expect(container.onBackRequested == nil)
         menuButton.sendActions(for: .touchUpInside)
-        #expect(copied.isEmpty)
+        #expect(copied.isEmpty && opened.isEmpty)
+        container.openURLOnHost(URL(string: "https://example.com/detached")!)
         container.terminalDidRequestOpenURL("https://example.com/detached", kind: .text)
         #expect(opened.isEmpty)
         #expect(container.linkContext == nil)

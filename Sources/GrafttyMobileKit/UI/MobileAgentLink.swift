@@ -12,12 +12,55 @@ final class MobileAgentLink: Identifiable {
     let host: Host?
     let worktree: WorktreePanes?
     let session: String?
+    /// The user chose the host's Chrome instead of this device.
+    let onHost: Bool
 
-    init(url: URL, host: Host?, worktree: WorktreePanes?, session: String? = nil) {
+    init(url: URL, host: Host?, worktree: WorktreePanes?, session: String? = nil, onHost: Bool = false) {
         self.url = url
         self.host = host
         self.worktree = worktree
         self.session = session
+        self.onHost = onHost
+    }
+
+    /// A link whose server the host has checked, ready to open.
+    struct Page {
+        let link: AgentLink
+        let host: Host
+        /// Opens the page in the host's Chrome. `nil` if that host can't open it.
+        let hostLaunch: ChromeTabInitialLaunch?
+        /// An agent reached through another Mac has its own connection.
+        var relayedConnection: DirectSSHHostConnection?
+    }
+
+    @MainActor
+    func prepare(feed: MultiHostFeed?, coordinator: RemoteConnectionCoordinator?) async throws -> Page {
+        if let (relay, origin, route) = try relayRoute(feed: feed) {
+            // Chrome on the agent's host needs a pane this device controls there.
+            guard !onHost, let coordinator else { throw AgentLink.Failure.unavailable }
+            let (link, connection) = try await coordinator.relayedAgentPage(url, route: route, via: relay, origin: origin)
+            guard !Task.isCancelled else { await connection.close(); throw CancellationError() }
+            return Page(link: link, host: origin, hostLaunch: nil, relayedConnection: connection)
+        }
+        let (owner, row, session) = try route(feed: feed)
+        guard let connection = await coordinator?.connection(for: owner) else { throw AgentLink.Failure.unavailable }
+        try Task.checkCancellation()
+        let link = try await AgentLink.resolve(url, in: row, deviceID: owner.remoteDeviceID, session: session) {
+            try await connection.sendWorktreeManagement($0)
+        }
+        try Task.checkCancellation()
+        return try page(link, on: owner, session: session)
+    }
+
+    /// Host Chrome opens only the checked listener, and only for a pane on the host that delivered the link.
+    func page(_ link: AgentLink, on owner: Host, session: String?) throws -> Page {
+        let canLaunch = link.supportsPinnedChrome && session != nil && owner.id == host?.id
+        if onHost, !canLaunch {
+            throw link.supportsPinnedChrome ? AgentLink.Failure.unavailable
+                : AgentLink.Failure("Update Graftty on \(BrowserPlace(device: "", host: owner.label).host) to open this link there.")
+        }
+        return Page(link: link, host: owner, hostLaunch: canLaunch ? ChromeTabInitialLaunch(
+            id: UUID(), url: link.url.absoluteString, agentListener: link.listener.host) : nil)
     }
 
     @MainActor
@@ -66,14 +109,16 @@ extension EnvironmentValues {
 }
 
 extension View {
-    func mobileAgentLinks(host: Host?, worktree: WorktreePanes?, session: String? = nil) -> some View {
-        modifier(MobileAgentLinkPresenter { url in
+    /// `controlsPane` lets the user choose the host's Chrome. Links outside a pane still open on this device.
+    func mobileAgentLinks(host: Host?, worktree: WorktreePanes?, session: String? = nil, controlsPane: Bool = false) -> some View {
+        modifier(MobileAgentLinkPresenter(controlsPane: controlsPane) { url in
             MobileAgentLink(url: url, host: host, worktree: worktree, session: session)
         })
     }
 }
 
 private struct MobileAgentLinkPresenter: ViewModifier {
+    let controlsPane: Bool
     let makeRequest: (URL) -> MobileAgentLink
     @State private var request: MobileAgentLink?
 
@@ -84,35 +129,41 @@ private struct MobileAgentLinkPresenter: ViewModifier {
     func body(content: Content) -> some View {
         content.agentLinks(open)
         .environment(\.openPreviewAgentLink, open)
-        .sheet(item: $request) { MobileAgentBrowser(request: $0) }
+        .sheet(item: $request) { MobileAgentBrowser(request: $0, controlsPane: controlsPane) }
     }
 }
 
+/// Checks a localhost link's server with its host, then opens the page.
 struct MobileAgentBrowser: View {
     let request: MobileAgentLink
+    let controlsPane: Bool
+    /// A terminal link's check, and a page from another Mac, end when its pane is suspended.
+    var belongsToPane = false
+    var load: ((MobileAgentLink) async throws -> MobileAgentLink.Page)?
+    var makeTunnel: (() async -> LocalBrowserTunnel?)?
+    var driverProvider: (() async throws -> any ChromeTabChannelDriver)?
     @Environment(\.multiHostFeed) private var feed
     @Environment(\.remoteConnectionCoordinator) private var coordinator
     @Environment(\.dismiss) private var dismiss
-    @State private var prepared: Prepared?
+    @State private var page: MobileAgentLink.Page?
     @State private var failure: String?
 
-    private struct Prepared {
-        let link: AgentLink
-        let host: Host
-        let connection: DirectSSHHostConnection
-        let session: String?
-    }
+    private var opensInSafari: Bool { page.map { AgentPageBrowser(link: $0.link) == .safari } ?? false }
 
     var body: some View {
         ZStack {
-            if let prepared {
-                HostBrowserView(url: prepared.link.url, host: prepared.host, agentLink: prepared.link,
-                                session: prepared.session, connectionProvider: { prepared.connection })
+            if let page {
+                switch AgentPageBrowser(link: page.link) {
+                case .safari: deviceBrowser(page)
+                case .isolated:
+                    HostBrowserView(url: page.link.url, host: page.host, relayedLink: page.link,
+                                    connectionProvider: { page.relayedConnection })
+                }
             } else {
                 NavigationStack {
                     Group {
                         if let failure {
-                            ContentUnavailableView("Could not open agent link", systemImage: "network.slash",
+                            ContentUnavailableView("Couldn’t open link", systemImage: "network.slash",
                                                    description: Text(failure))
                         } else { ProgressView("Checking the agent’s server…") }
                     }
@@ -121,30 +172,34 @@ struct MobileAgentBrowser: View {
             }
         }
         .task(id: request.id) {
-            guard prepared == nil else { return }
+            guard page == nil else { return }
             do {
-                if let (relay, origin, route) = try request.relayRoute(feed: feed) {
-                    guard let coordinator else { throw AgentLink.Failure.unavailable }
-                    let (link, connection) = try await coordinator.relayedAgentPage(request.url, route: route, via: relay, origin: origin)
-                    guard !Task.isCancelled else { await connection.close(); return }
-                    prepared = Prepared(link: link, host: origin, connection: connection, session: nil)
-                    return
-                }
-                let (host, row, session) = try request.route(feed: feed)
-                guard let connection = await coordinator?.connection(for: host) else { throw AgentLink.Failure.unavailable }
-                try Task.checkCancellation()
-                let link = try await AgentLink.resolve(request.url, in: row, deviceID: host.remoteDeviceID, session: session) {
-                    try await connection.sendWorktreeManagement($0)
-                }
-                try Task.checkCancellation()
-                prepared = Prepared(link: link, host: host, connection: connection, session: session)
+                if let load { page = try await load(request) }
+                else { page = try await request.prepare(feed: feed, coordinator: coordinator) }
             } catch {
                 failure = (error as? AgentLink.Failure)?.message ?? AgentLink.Failure.unavailable.message
             }
         }
-        .onDisappear {
-            if let prepared, prepared.link.isRelayed { Task { await prepared.connection.close() } }
+        .onChange(of: controlsPane) { _, controls in
+            if belongsToPane, !controls, !opensInSafari { dismiss() }
         }
+        .onDisappear {
+            if let connection = page?.relayedConnection { Task { await connection.close() } }
+        }
+    }
+
+    private func deviceBrowser(_ page: MobileAgentLink.Page) -> some View {
+        DeviceBrowserView(target: request.session ?? "", hostID: page.host.id, place: .thisDevice(host: page.host.label),
+                          canUseHost: controlsPane && page.hostLaunch != nil,
+                          connectionProvider: { await coordinator?.connection(for: page.host) },
+                          originalURL: page.link.url, agentLink: page.link,
+                          // Sign-in needs its original link, which this browser never has.
+                          authenticate: { _ in throw WorktreePortClient.Failure(message: "Open the original sign-in link instead.") },
+                          // The host checked this link, so it opens without controlling a pane.
+                          isPaneOwner: { true }, initialLaunch: page.hostLaunch, startsOnHost: request.onHost,
+                          // Wait for the host to reconnect after the app was suspended.
+                          paneReady: feed?.isLive(page.host.id) ?? true,
+                          makeTunnel: makeTunnel, driverProvider: driverProvider)
     }
 }
 #endif

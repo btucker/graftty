@@ -59,7 +59,14 @@ final class LocalBrowserSession {
 /// Moving from host Chrome to this device: sign-in uses the retained offer, and
 /// ordinary browsing follows the page selected on the host.
 enum LocalBrowserSelection {
-    static func url(originalOffer: URL?, selectedPage: URL?) throws -> URL {
+    /// `checkedServer` is the only localhost server the host checked for an agent's link.
+    static func url(originalOffer: URL?, selectedPage: URL?, checkedServer: BrowserDestination? = nil) throws -> URL {
+        if let checkedServer, let page = selectedPage, WorktreeAuthenticationURL.isLoopbackHost(page.host ?? "") {
+            guard BrowserDestination(url: page) == checkedServer else {
+                throw LocalBrowserSession.Failure(message: "This page uses a different server. Open its link from the terminal or Chat instead.")
+            }
+            return page
+        }
         if let originalOffer, ChromeTabAction.launch(url: originalOffer.absoluteString).isValid,
            WorktreeAuthenticationURL(url: originalOffer) != nil,
            !WorktreeAuthenticationURL.isLoopbackHost(originalOffer.host ?? "") { return originalOffer }

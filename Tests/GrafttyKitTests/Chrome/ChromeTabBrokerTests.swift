@@ -23,7 +23,7 @@ private actor ChromeFixture: ChromeTabBackend {
 }
 
 struct ChromeTabBrokerTests {
-    @Test("@spec PORTS-5.57: If a device port is busy and host Chrome opens an agent link, then the application shall preserve the original authority and recheck authorization for only its pinned listener.")
+    @Test("@spec PORTS-5.57: When the user opens a localhost link from an agent in host Chrome, the application shall preserve the original authority and recheck authorization for only its pinned listener.")
     func pinsAgentLink() async throws {
         let fixture = ChromeFixture()
         let listener = try #require(BrowserDestination(host: "::1", port: 3000))

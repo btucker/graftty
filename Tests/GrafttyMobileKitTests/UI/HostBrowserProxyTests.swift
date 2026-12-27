@@ -90,7 +90,7 @@ struct HostBrowserProxyTests {
         return port
     }
 
-    @Test("@spec PORTS-5.55: When the mobile agent browser opens localhost, the application shall serve the original page and relative requests through the exact approved listener with isolated browser storage.")
+    @Test("@spec PORTS-5.55: When the mobile application opens a localhost link from an agent reached through another Mac, the application shall serve the original page and relative requests through the exact approved listener with isolated browser storage.")
     func agentPageUsesPinnedListener() async throws {
         let decoyPort = try await unusedLoopbackPort()
         let decoy = try BrowserProxy(forwardingTo: "127.0.0.1", port: decoyPort) { socket, _, _ in
@@ -102,15 +102,11 @@ struct HostBrowserProxyTests {
         _ = try await decoy.start()
         defer { decoy.stop() }
         let pagePort = try await unusedLoopbackPort()
-        let row = WorktreePanes(path: "/fixture", displayName: "fixture", repoDisplayName: "fixture",
-            displayBranch: "main", state: .running, isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
         let url = URL(string: "http://localhost:\(pagePort)/board/open?key=a%2Fb#detail")!
-        let link = try await AgentLink.resolve(url, in: row, deviceID: nil) { _ in
-            .openResource(.url(URL(string: "http://127.0.0.1:\(pagePort)/")!))
-        }
+        let link = try AgentLink.relayed(url, response: .openResource(.agentPort(URL(string: "http://127.0.0.1:\(pagePort)/")!)))
         let network = HostBrowserNetwork()
         defer { network.stop() }
-        let configuration = try await network.startAgentPage(link, hostID: UUID()) { socket, host, port, reply in
+        let configuration = try await network.startRelayedPage(link) { socket, host, port, reply in
             #expect(host == "127.0.0.1" && port == Int(pagePort))
             try await Self.startHTTPFixture(socket: socket, reply: reply) { data in
                 let request = String(decoding: data, as: UTF8.self)
@@ -129,7 +125,7 @@ struct HostBrowserProxyTests {
         try await expectPage("origin#detail", url: url, configuration: configuration)
         let second = HostBrowserNetwork()
         await #expect(throws: (any Error).self) {
-            try await second.startAgentPage(link, hostID: UUID()) { _, _, _, _ in
+            try await second.startRelayedPage(link) { _, _, _, _ in
                 Issue.record("Contacted another host")
             }
         }
@@ -232,18 +228,17 @@ struct HostBrowserProxyTests {
         }
         let network = HostBrowserNetwork()
         defer { network.stop() }
-        let hostID = UUID()
         await #expect(throws: (any Error).self) {
-            try await network.startAgentPage(link, hostID: hostID, connect: origin)
+            try await network.startRelayedPage(link, connect: origin)
         }
         #expect(await requests.hits.isEmpty)
         await viewer.stopAndWait()
-        let configuration = try await network.startAgentPage(link, hostID: hostID, connect: origin)
+        let configuration = try await network.startRelayedPage(link, connect: origin)
         #expect(!configuration.websiteDataStore.isPersistent)
         let other = HostBrowserNetwork()
         defer { other.stop() }
         await #expect(throws: (any Error).self) {
-            try await other.startAgentPage(link, hostID: hostID, connect: origin)
+            try await other.startRelayedPage(link, connect: origin)
         }
         try await expectPage("origin#details", url: url, configuration: configuration)
         #expect(await requests.hits == ["origin page", "origin relative"])
@@ -745,18 +740,19 @@ struct HostBrowserProxyTests {
     private final class ChromeOpenCounter {
         private let driver = RecordingChromeDriver()
         private(set) var count = 0
-        var actions: [ChromeTabAction] { driver.recorded }
+        var requests: [ChromeTabRequest] { driver.recorded }
+        var actions: [ChromeTabAction] { requests.map(\.action) }
         func opened() -> any ChromeTabChannelDriver { count += 1; return driver }
     }
 
     private final class RecordingChromeDriver: ChromeTabChannelDriver, @unchecked Sendable {
         private let lock = NSLock()
-        private var values: [ChromeTabAction] = []
-        var recorded: [ChromeTabAction] { lock.withLock { values } }
+        private var values: [ChromeTabRequest] = []
+        var recorded: [ChromeTabRequest] { lock.withLock { values } }
         func open() async throws {}
         func close() {}
         func send(_ request: ChromeTabRequest) async throws -> ChromeTabResponse {
-            lock.withLock { values.append(request.action) }
+            lock.withLock { values.append(request) }
             return .init(state: .init(tabs: [.init(id: "page", title: "Page", url: "https://example.com/original")], selectedTabID: "page"))
         }
     }
@@ -769,6 +765,136 @@ struct HostBrowserProxyTests {
             try await Task.sleep(for: .milliseconds(20))
         }
         try #require(await condition(), "\(message)")
+    }
+
+    // MARK: Localhost links from the terminal, Chat, questions, reports and previews
+
+    @Test("@spec PORTS-5.66: When a localhost link from an agent opens on the device, the application shall load its original URL in Safari, forward only that page's port to the listener the host checked, treat a sign-in callback in the URL as data, and not start host Chrome.", .timeLimit(.minutes(1)))
+    func agentLinkOpensInSafariThroughItsCheckedListener() async throws {
+        let pagePort = Int(try await unusedLoopbackPort()), callbackPort = try await unusedLoopbackPort()
+        let url = URL(string: "http://localhost:\(pagePort)/a?b=1&redirect_uri=http%3A%2F%2Flocalhost%3A\(callbackPort)%2Fcb")!
+        let chrome = ChromeOpenCounter()
+        let fixture = try await presentAgentLink(url, chrome: chrome, tunnel: Self.destinationTunnel)
+        defer { fixture.close() }
+        _ = try await openSafari(in: fixture)
+        let page = connection(to: pagePort)
+        defer { page.cancel() }
+        let expected = Data("127.0.0.1:\(pagePort)".utf8)
+        #expect(try await Self.receive(expected.count, from: page) == expected)
+        // The callback port stays free, so another listener can bind it.
+        let other = try BrowserProxy(forwardingTo: "127.0.0.1", port: callbackPort) { socket, _, _ in socket.cancel() }
+        #expect(try await other.start() == callbackPort)
+        await other.stopAndWait()
+        #expect(chrome.count == 0)
+    }
+
+    @Test("@spec PORTS-5.67: If the device cannot open a localhost link from an agent, then the application shall show why and shall start host Chrome only after the user chooses it, offering that choice only while the user controls the link's pane and its host can pin the checked listener.", .timeLimit(.minutes(1)),
+          arguments: [(true, true), (false, true), (true, false)])
+    func busyAgentPortOffersTheHostOnlyWithControl(controlsPane: Bool, pinned: Bool) async throws {
+        let port = try await unusedLoopbackPort()
+        let busy = try BrowserProxy(forwardingTo: "127.0.0.1", port: port) { socket, _, _ in socket.cancel() }
+        _ = try await busy.start()
+        defer { busy.stop() }
+        let chrome = ChromeOpenCounter(), url = URL(string: "http://127.0.0.1:\(port)/a?b=1")!
+        let fixture = try await presentAgentLink(url, controlsPane: controlsPane, pinned: pinned, chrome: chrome)
+        defer { fixture.close() }
+        try await waitForBrowserState("The failure must name the busy port", timeout: .seconds(15)) {
+            fixture.labels.contains { $0.contains("couldn’t use port \(port)") }
+        }
+        #expect(fixture.labels.contains("Open on mini") == (controlsPane && pinned))
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(chrome.count == 0 && fixture.sheet?.presentedViewController == nil)
+        guard controlsPane, pinned else { return }
+        try #require(fixture.element("Open on mini")).accessibilityActivate()
+        try await waitForBrowserState("Choosing the host must open the checked page") { !chrome.requests.isEmpty }
+        let request = try #require(chrome.requests.first)
+        guard case .launchOffer(_, let opened) = request.action else { Issue.record("Expected a launch"); return }
+        #expect(opened == url.absoluteString && request.agentListener == "127.0.0.1" && request.target == "pane")
+    }
+
+    @Test("@spec PORTS-5.68: When the user chooses the host for a localhost link, the application shall open it in host Chrome without opening it on the device; if that host cannot open it, then the application shall say why.", .timeLimit(.minutes(1)), arguments: [true, false])
+    func choosingTheHostNeverOpensTheDevice(pinned: Bool) async throws {
+        let port = try await unusedLoopbackPort()
+        let chrome = ChromeOpenCounter(), url = URL(string: "http://localhost:\(port)/a?b=1")!
+        let fixture = try await presentAgentLink(url, onHost: true, pinned: pinned, chrome: chrome)
+        defer { fixture.close() }
+        if pinned {
+            try await waitForBrowserState("The host must open the link") { !chrome.requests.isEmpty }
+            #expect(chrome.requests.first?.agentListener == "127.0.0.1")
+        } else {
+            try await waitForBrowserState("An older host must be explained") {
+                fixture.labels.contains { $0.contains("Update Graftty on mini") }
+            }
+            #expect(chrome.count == 0)
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!(fixture.sheet?.presentedViewController is SFSafariViewController))
+    }
+
+    @Test func anotherHostsPaneDoesNotControlTheLink() async throws {
+        let url = URL(string: "http://localhost:3000/")!
+        let link = try await checkedLink(url, pinned: true)
+        let relay = Self.host("relay"), origin = Self.host("origin")
+        // The pane is controlled through the relay, which its own host does not recognize.
+        let page = try MobileAgentLink(url: url, host: relay, worktree: nil).page(link, on: origin, session: "pane")
+        #expect(page.hostLaunch == nil)
+        #expect(throws: AgentLink.Failure.self) {
+            try MobileAgentLink(url: url, host: relay, worktree: nil, onHost: true).page(link, on: origin, session: "pane")
+        }
+        #expect(try MobileAgentLink(url: url, host: origin, worktree: nil).page(link, on: origin, session: nil).hostLaunch == nil)
+    }
+
+    @Test("@spec PORTS-5.69: While a localhost link from the terminal is open in the device's Safari, the application shall keep it open when the pane's connection is suspended; if the page came through another Mac, then the application shall close it.", .timeLimit(.minutes(1)), arguments: [false, true])
+    func suspendedPaneKeepsOnlySafariOpen(relayed: Bool) async throws {
+        let url = URL(string: "http://localhost:\(try await unusedLoopbackPort())/")!
+        let state = PaneControlState(), chrome = ChromeOpenCounter()
+        let fixture = try await presentAgentLink(url, relayed: relayed, state: state, chrome: chrome, tunnel: Self.destinationTunnel)
+        defer { fixture.close() }
+        if relayed {
+            try await waitForBrowserState("The isolated page must appear") { fixture.labels.contains("Via mini") }
+            #expect(!(fixture.sheet?.presentedViewController is SFSafariViewController))
+        } else { _ = try await openSafari(in: fixture) }
+        state.controlsPane = false
+        if relayed {
+            try await waitForBrowserState("Suspension must close the isolated page") { fixture.sheet == nil }
+        } else {
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(fixture.sheet?.presentedViewController is SFSafariViewController)
+        }
+        #expect(chrome.count == 0)
+    }
+
+    @MainActor @Observable
+    final class PaneControlState { var controlsPane = true }
+
+    private static func host(_ name: String) -> Host { Host(label: name, baseURL: URL(string: "tailcat:")!) }
+
+    /// Answers each connection with the address it was forwarded to.
+    private static let destinationTunnel = LocalBrowserTunnel(isConnected: { true }, connect: { socket, host, port, _ in
+        try await BrowserProxy.send(Data("\(host):\(port)".utf8), to: socket)
+        socket.cancel()
+    })
+
+    private func checkedLink(_ url: URL, pinned: Bool) async throws -> AgentLink {
+        let row = WorktreePanes(path: "/fixture", displayName: "fixture", repoDisplayName: "fixture",
+            displayBranch: "main", state: .running, isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
+        let listener = try #require(URL(string: "http://127.0.0.1:\(url.port ?? 80)/"))
+        return try await AgentLink.resolve(url, in: row, deviceID: nil) { _ in
+            .openResource(pinned ? .agentPort(listener) : .url(listener))
+        }
+    }
+
+    private func presentAgentLink(_ url: URL, onHost: Bool = false, controlsPane: Bool = true, pinned: Bool = true, relayed: Bool = false,
+                                  state: PaneControlState? = nil, chrome: ChromeOpenCounter,
+                                  tunnel: LocalBrowserTunnel = HostBrowserProxyTests.destinationTunnel) async throws -> SheetFixture {
+        let link = relayed ? try AgentLink.relayed(url, response: .openResource(.agentPort(url))) : try await checkedLink(url, pinned: pinned)
+        let host = Self.host("mini")
+        let request = MobileAgentLink(url: url, host: host, worktree: nil, session: "pane", onHost: onHost)
+        return try present {
+            MobileAgentBrowser(request: request, controlsPane: state?.controlsPane ?? controlsPane, belongsToPane: state != nil,
+                               load: { try $0.page(link, on: host, session: "pane") },
+                               makeTunnel: { tunnel }, driverProvider: { chrome.opened() })
+        }
     }
 
     @Test("@spec CHROME-4.7: While multiple device browsers share a Mac callback endpoint, the application shall skip a suspended browser's retained connector and forward through an active browser before writing socket data.", .timeLimit(.minutes(1)))

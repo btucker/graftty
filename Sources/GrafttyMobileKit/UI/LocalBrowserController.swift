@@ -28,7 +28,10 @@ final class LocalBrowserController {
         session = LocalBrowserSession(release: { network.stop() })
     }
 
-    func open(url: URL, hostID: UUID, makeTunnel: @escaping () async -> LocalBrowserTunnel?,
+    /// Pass `listener` for a localhost page whose server the host already checked.
+    /// Only that page's port is then forwarded, and only to that listener.
+    func open(url: URL, hostID: UUID, listener: BrowserDestination? = nil,
+              makeTunnel: @escaping () async -> LocalBrowserTunnel?,
               authenticate: @escaping (URL) async throws -> WorktreePortClient.AuthenticationPreview,
               isPaneOwner: @escaping () -> Bool) {
         guard allowed, isPaneOwner(), !session.preparing, session.url == nil else { return }
@@ -44,6 +47,8 @@ final class LocalBrowserController {
                 guard ["https", "http"].contains(url.scheme?.lowercased() ?? "") else {
                     throw LocalBrowserSession.Failure(message: "Only HTTP and HTTPS pages can open here.")
                 }
+                // A redirect_uri in a checked page is just data.
+                if listener != nil { return url }
                 let redirects = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.filter { $0.name == "redirect_uri" } ?? []
                 let hasLoopbackRedirect = redirects.contains { item in
                     guard let value = item.value, let redirect = URL(string: value) else { return false }
@@ -74,11 +79,13 @@ final class LocalBrowserController {
                     }
                     try self.checkCurrent(attempt)
                     do {
-                        try await self.network.startLocalPage(url: approved, hostID: hostID, callbackHost: callbackHost) { [weak self] socket, host, port, reply in
+                        try await self.network.startLocalPage(url: approved, hostID: hostID, callbackHost: callbackHost,
+                                                              checkedHost: listener?.host) { [weak self] socket, host, port, reply in
                             try Task.checkCancellation()
                             guard let self, await self.callbackAllowed(attempt) else {
                                 throw DirectSSHHostConnection.ConnectionError.notConnected
                             }
+                            if let listener, BrowserDestination(host: host, port: port) != listener { throw UncheckedDestination() }
                             var currentTunnel: LocalBrowserTunnel?
                             do {
                                 currentTunnel = await makeTunnel()
@@ -97,7 +104,7 @@ final class LocalBrowserController {
                             }
                         }
                     } catch {
-                        throw LocalBrowserSession.Failure(message: Self.portFailure(url: approved, place: self.place))
+                        throw LocalBrowserSession.Failure(message: self.portFailure(url: approved, forwardsCallback: listener == nil))
                     }
                 }
             })
@@ -121,9 +128,12 @@ final class LocalBrowserController {
         }
     }
 
-    private static func portFailure(url: URL, place: BrowserPlace) -> String {
+    private struct UncheckedDestination: Error {}
+
+    private func portFailure(url: URL, forwardsCallback: Bool) -> String {
+        let callback = forwardsCallback ? WorktreeAuthenticationURL(url: url)?.callbackURL : nil
         var ports: [Int] = []
-        for local in [url, WorktreeAuthenticationURL(url: url)?.callbackURL].compactMap({ $0 })
+        for local in [url, callback].compactMap({ $0 })
         where WorktreeAuthenticationURL.isLoopbackHost(local.host ?? "") {
             let port = local.port ?? (local.scheme?.lowercased() == "https" ? 443 : 80)
             if !ports.contains(port) { ports.append(port) }

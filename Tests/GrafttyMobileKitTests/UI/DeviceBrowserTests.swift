@@ -50,6 +50,15 @@ struct DeviceBrowserTests {
         #expect(model.phase == .host(nil))
     }
 
+    @Test func onlyRelayedLinksUseTheIsolatedPage() async throws {
+        let url = URL(string: "http://localhost:3000/a?b=1")!
+        let row = WorktreePanes(path: "/fixture", displayName: "fixture", repoDisplayName: "fixture", displayBranch: "main",
+                                state: .running, isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
+        let direct = try await AgentLink.resolve(url, in: row, deviceID: nil) { _ in .openResource(.agentPort(url)) }
+        #expect(AgentPageBrowser(link: direct) == .safari)
+        #expect(AgentPageBrowser(link: try .relayed(url, response: .openResource(.agentPort(url)))) == .isolated)
+    }
+
     @Test func finishingClosesTheBrowserAndKeepsItClosed() {
         let model = DeviceBrowserModel(url: signIn)
         #expect(!model.isFinished)

@@ -599,6 +599,23 @@ struct RemoteBrowserButtonTests {
         #expect(opened.last?.0 == page && opened.last?.1 == true && hostTabs == 1)
     }
 
+    @Test("A terminal link the user sends to the host opens there without opening on the device", .timeLimit(.minutes(1)), arguments: [true, false])
+    func terminalLinkHonorsTheChosenPlace(onHost: Bool) async throws {
+        let fixture = try makeButtonFixture(owner: true)
+        defer { close(fixture) }
+        fixture.state.terminalRequest = TerminalBrowserRequest(
+            url: URL(string: "https://example.com/")!,
+            scope: .init(hostID: fixture.hostID, worktree: "/fixture", sessionName: "pane", ownerDeviceID: .init(value: "fixture-phone")),
+            onHost: onHost)
+        try await waitUntil("browser sheet") { fixture.host.presentedViewController != nil }
+        let sheet = try #require(fixture.host.presentedViewController)
+        func showsHost() -> Bool { accessibilityObjects(in: sheet.view).contains { $0.accessibilityLabel == "Open address" } }
+        if onHost { try await waitUntil("host Chrome") { showsHost() } }
+        else { try await waitUntil("Safari") { sheet.presentedViewController is SFSafariViewController } }
+        #expect(showsHost() == onHost)
+        #expect((sheet.presentedViewController is SFSafariViewController) == !onHost)
+    }
+
     private struct BrowserUnlockAuthenticator: BiometricAuthenticator {
         func authenticate() async -> Result<Void, Error> { .success(()) }
     }
@@ -903,6 +920,7 @@ struct RemoteBrowserButtonTests {
         var cancelledReads = 0
         var worktree = "/fixture"
         var focused = true
+        var terminalRequest: TerminalBrowserRequest?
         init(owner: Bool) { self.owner = owner }
     }
     private struct ButtonFixture {
@@ -911,6 +929,7 @@ struct RemoteBrowserButtonTests {
         let host: UIHostingController<AnyView>
         let state: ButtonState
         let coordinator: RemoteConnectionCoordinator
+        let hostID: UUID
         let previous: UIWindow?
         let directory: URL
     }
@@ -953,7 +972,7 @@ struct RemoteBrowserButtonTests {
         window.rootViewController = parent
         window.makeKeyAndVisible()
         let fixture = ButtonFixture(window: window, parent: parent, host: UIHostingController(rootView: AnyView(button)),
-                                    state: state, coordinator: coordinator, previous: previous, directory: directory)
+                                    state: state, coordinator: coordinator, hostID: host.id, previous: previous, directory: directory)
         attach(fixture)
         if let paneWidth {
             fixture.host.view.frame = CGRect(x: 20, y: 100, width: paneWidth, height: 200)
@@ -990,7 +1009,7 @@ struct RemoteBrowserButtonTests {
                         return .openResource(.offers(state.offers))
                     }, pollingClock: state.pollingClock, browserConnectionReady: state.ready, isPaneFocused: state.focused, hasOwnershipSnapshot: state.hasSnapshot,
                     showsPreviewLibrary: previewLibrary,
-                    isPaneOwner: { state.owner }, canPresentAuthentication: { true }, terminalRequest: .constant(nil), chromePresentation: initialPresentation)
+                    isPaneOwner: { state.owner }, canPresentAuthentication: { true }, terminalRequest: Bindable(state).terminalRequest, chromePresentation: initialPresentation)
                     .environment(\.scenePhase, state.active ? .active : .background)
                     .environment(\.accessibilityEnabled, true)
                     .environment(\.biometricGate, state.gate)
