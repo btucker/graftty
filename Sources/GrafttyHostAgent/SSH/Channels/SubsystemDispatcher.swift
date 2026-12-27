@@ -73,6 +73,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
     private let teamOnConnect: TeamChannelHandler.OnConnect
     private let teamOnDisconnect: TeamChannelHandler.OnDisconnect
     private let teamAllowed: @Sendable () -> Bool
+    private let onTerminalActivity: (@Sendable (TerminalSessionActivity) -> Void)?
     private var dispatched = false
 
     public init(
@@ -105,7 +106,8 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
         teamHandler: TeamChannelHandler.Handler? = nil,
         teamOnConnect: @escaping TeamChannelHandler.OnConnect = { _, _ in },
         teamOnDisconnect: @escaping TeamChannelHandler.OnDisconnect = { _, _ in },
-        teamAllowed: @escaping @Sendable () -> Bool = { false }
+        teamAllowed: @escaping @Sendable () -> Bool = { false },
+        onTerminalActivity: (@Sendable (TerminalSessionActivity) -> Void)? = nil
     ) {
         self.mcpControlHandler = mcpControlHandler
         self.mcpControlOnConnect = mcpControlOnConnect
@@ -144,6 +146,7 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
         self.terminalControlAllowed = terminalControlAllowed
         self.replicationAllowed = replicationAllowed
         self.displayKindProvider = displayKindProvider
+        self.onTerminalActivity = onTerminalActivity
     }
 
     public func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
@@ -185,7 +188,8 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
                         ownershipBroadcaster: ownershipBroadcaster,
                         deviceID: deviceID,
                         defaultKind: displayKindProvider(),
-                        canPark: terminalControlAllowed
+                        canPark: terminalControlAllowed,
+                        onTerminalActivity: onTerminalActivity
                     ),
                     position: .after(self)
                 )
@@ -248,7 +252,8 @@ public final class SubsystemDispatcher: ChannelInboundHandler, RemovableChannelH
                     ownershipStore: ownershipStore, ownershipBroadcaster: ownershipBroadcaster,
                     deviceID: deviceIDProvider() ?? RemoteDeviceID.generate(), defaultKind: displayKindProvider(),
                     compressedOutput: compressedOutput,
-                    singleRTTAttach: singleRTTAttach, canPark: terminalControlAllowed
+                    singleRTTAttach: singleRTTAttach, canPark: terminalControlAllowed,
+                    onTerminalActivity: onTerminalActivity
                 ), position: .after(self))
                 if request.wantReply { context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil) }
                 context.pipeline.syncOperations.removeHandler(context: context, promise: nil)

@@ -1518,12 +1518,26 @@ extension RemoteMacsModel: RemoteWorktreeViewerModel {
 
     func openViewerTerminalSession(identity: RemoteMacIdentity, sessionName: String) async throws
         -> any WebSocketClient & Sendable {
-        try await openTerminalSession(identity: identity, sessionName: sessionName)
+        try await openViewerTerminalSession(
+            identity: identity,
+            sessionName: sessionName,
+            initialGrid: nil,
+            hello: nil,
+            visibility: nil,
+            resume: nil
+        )
     }
 
     func openViewerTerminalSession(identity: RemoteMacIdentity, sessionName: String, initialGrid: DisplayGrid?) async throws
         -> any WebSocketClient & Sendable {
-        try await openTerminalSession(identity: identity, sessionName: sessionName, initialGrid: initialGrid)
+        try await openViewerTerminalSession(
+            identity: identity,
+            sessionName: sessionName,
+            initialGrid: initialGrid,
+            hello: nil,
+            visibility: nil,
+            resume: nil
+        )
     }
 
     func openViewerTerminalSession(
@@ -1540,7 +1554,8 @@ extension RemoteMacsModel: RemoteWorktreeViewerModel {
             initialGrid: initialGrid,
             hello: hello,
             visibility: visibility,
-            resume: resume
+            resume: resume,
+            adaptiveOutputWindow: MacPagedTerminalRenderer.isSupported
         )
     }
 }

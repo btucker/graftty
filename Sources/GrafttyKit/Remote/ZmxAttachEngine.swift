@@ -433,6 +433,9 @@ public final class ZmxAttachEngine: TerminalByteStream, TerminalSizeReporting, T
             self?.dispatchExit()
         }
         thread.name = "ZmxAttachEngine.reader(\(config.sessionName))"
+        #if canImport(Darwin)
+        thread.qualityOfService = .userInitiated
+        #endif
         thread.start()
         readerThread = thread
     }

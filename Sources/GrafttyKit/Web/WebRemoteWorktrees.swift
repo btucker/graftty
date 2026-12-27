@@ -11,15 +11,18 @@ public struct WebRemoteWorktrees: Sendable {
     /// Whether a connected Mac offers this terminal now.
     public var hasTerminal: @Sendable (String) async -> Bool
     public var openTerminal: TerminalByteStreamFactory
+    public var onTerminalActivity: (@Sendable (RemoteTerminalSessionActivity) -> Void)?
 
     public init(
         rows: @escaping @Sendable () async -> [WorktreePanes] = { [] },
         hasTerminal: @escaping @Sendable (String) async -> Bool = { _ in false },
-        openTerminal: @escaping TerminalByteStreamFactory = { _, _ in throw CancellationError() }
+        openTerminal: @escaping TerminalByteStreamFactory = { _, _ in throw CancellationError() },
+        onTerminalActivity: (@Sendable (RemoteTerminalSessionActivity) -> Void)? = nil
     ) {
         self.rows = rows
         self.hasTerminal = hasTerminal
         self.openTerminal = openTerminal
+        self.onTerminalActivity = onTerminalActivity
     }
 }
 
@@ -33,17 +36,20 @@ final class WebRemoteTerminalHandler: ChannelInboundHandler {
     private let open: TerminalByteStreamFactory
     private let ownershipStore: SessionDisplayOwnershipStore
     private let ownershipBroadcaster: DisplayOwnershipBroadcaster
+    private let onTerminalActivity: (@Sendable (RemoteTerminalSessionActivity) -> Void)?
     private let input = RemoteTerminalInput()
     private var coordinator: TerminalAttachCoordinator?
     private var output: WebSocketOutput?
     private var relay: Task<Void, Never>?
 
     init(sessionName: String, open: @escaping TerminalByteStreamFactory,
-         ownershipStore: SessionDisplayOwnershipStore, ownershipBroadcaster: DisplayOwnershipBroadcaster) {
+         ownershipStore: SessionDisplayOwnershipStore, ownershipBroadcaster: DisplayOwnershipBroadcaster,
+         onTerminalActivity: (@Sendable (RemoteTerminalSessionActivity) -> Void)? = nil) {
         self.sessionName = sessionName
         self.open = open
         self.ownershipStore = ownershipStore
         self.ownershipBroadcaster = ownershipBroadcaster
+        self.onTerminalActivity = onTerminalActivity
     }
 
     func handlerAdded(context: ChannelHandlerContext) {
@@ -64,9 +70,10 @@ final class WebRemoteTerminalHandler: ChannelInboundHandler {
         )
         self.output = output
         self.coordinator = coordinator
-        relay = Task { [sessionName, open, input] in
+        onTerminalActivity?(.interactive)
+        relay = Task(priority: .userInitiated) { [sessionName, open, input, onTerminalActivity] in
             await Self.relay(sessionName: sessionName, open: open, input: input, output: output,
-                             coordinator: coordinator, channel: channel)
+                             coordinator: coordinator, channel: channel, onTerminalActivity: onTerminalActivity)
         }
     }
 
@@ -75,9 +82,18 @@ final class WebRemoteTerminalHandler: ChannelInboundHandler {
         let payload = Data(frame.unmaskedData.readableBytesView)
         switch frame.opcode {
         case .binary:
+            if !payload.isEmpty { onTerminalActivity?(.interactive) }
             coordinator?.handleBinary(payload)
         case .text:
-            if let envelope = try? WebControlEnvelope.parse(payload) { coordinator?.handleControl(envelope) }
+            if let envelope = try? WebControlEnvelope.parse(payload) {
+                switch envelope {
+                case .takeControl, .ownerResize, .resize, .imagePaste:
+                    onTerminalActivity?(.interactive)
+                default:
+                    break
+                }
+                coordinator?.handleControl(envelope)
+            }
         case .ping:
             output?.send(payload, opcode: .pong)
         case .connectionClose:
@@ -104,7 +120,8 @@ final class WebRemoteTerminalHandler: ChannelInboundHandler {
 
     private static func relay(
         sessionName: String, open: TerminalByteStreamFactory, input: RemoteTerminalInput, output: WebSocketOutput,
-        coordinator: TerminalAttachCoordinator, channel: Channel
+        coordinator: TerminalAttachCoordinator, channel: Channel,
+        onTerminalActivity: (@Sendable (RemoteTerminalSessionActivity) -> Void)?
     ) async {
         defer {
             output.send(Data(), opcode: .connectionClose)
@@ -117,12 +134,14 @@ final class WebRemoteTerminalHandler: ChannelInboundHandler {
             output.send(Data(#"{"type":"error","message":"session unavailable"}"#.utf8), opcode: .text)
             return
         }
+        onTerminalActivity?(.attached)
+        defer { onTerminalActivity?(.detached) }
         (stream as? any TerminalSizeReporting)?.onPTYSize = { cols, rows in
             // Serialize the source's size with the hello that replays it.
             channel.eventLoop.execute { coordinator.handlePTYSize(cols: cols, rows: rows) }
         }
         await withTaskGroup(of: Void.self) { group in
-            group.addTask {
+            group.addTask(priority: .userInitiated) {
                 for await command in input.commands {
                     switch command {
                     case .write(let bytes): do { try await stream.sendOwnerInput(bytes) } catch { return }
@@ -131,7 +150,7 @@ final class WebRemoteTerminalHandler: ChannelInboundHandler {
                     input.completed(command)
                 }
             }
-            group.addTask {
+            group.addTask(priority: .userInitiated) {
                 for await bytes in stream.inboundBytes {
                     // Waiting for each write paces the other Mac to this browser.
                     let frame = WebSocketFrame(fin: true, opcode: .binary, data: ByteBuffer(bytes: bytes))

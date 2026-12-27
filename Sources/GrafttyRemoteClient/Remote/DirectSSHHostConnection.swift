@@ -496,17 +496,24 @@ public actor DirectSSHHostConnection {
         hello: TerminalAttachHello? = nil,
         visibility: TerminalVisibility? = nil,
         resume: TerminalResumeCursor? = nil,
-        passThroughBinaryPaging: Bool = false
+        passThroughBinaryPaging: Bool = false,
+        adaptiveOutputWindow: Bool = false,
+        deferOutputConsumption: Bool = false
     ) async throws -> TerminalSessionClient {
         let (channel, handler) = try connectedTransport()
+        func makeClient(passThrough: Bool = false) -> TerminalSessionClient {
+            TerminalSessionClient(
+                parentChannel: channel,
+                parentHandler: handler.handler,
+                sessionName: sessionName,
+                adaptiveOutputWindow: adaptiveOutputWindow,
+                deferOutputConsumption: deferOutputConsumption,
+                passThroughBinaryPaging: passThrough
+            )
+        }
         if preferPaged {
             if supportsTerminalPagedV3 != false {
-                let pagedV3 = TerminalSessionClient(
-                    parentChannel: channel,
-                    parentHandler: handler.handler,
-                    sessionName: sessionName,
-                    passThroughBinaryPaging: passThroughBinaryPaging
-                )
+                let pagedV3 = makeClient(passThrough: passThroughBinaryPaging)
                 do {
                     try await pagedV3.connect(
                         paged: true,
@@ -529,12 +536,7 @@ public actor DirectSSHHostConnection {
                 }
             }
             if supportsTerminalPagedV2 != false {
-                let pagedV2 = TerminalSessionClient(
-                    parentChannel: channel,
-                    parentHandler: handler.handler,
-                    sessionName: sessionName,
-                    passThroughBinaryPaging: passThroughBinaryPaging
-                )
+                let pagedV2 = makeClient(passThrough: passThroughBinaryPaging)
                 do {
                     try await pagedV2.connect(paged: true, compressedOutput: true, initialGrid: initialGrid)
                     supportsTerminalPagedV2 = true
@@ -550,12 +552,7 @@ public actor DirectSSHHostConnection {
                     throw error
                 }
             }
-            let paged = TerminalSessionClient(
-                parentChannel: channel,
-                parentHandler: handler.handler,
-                sessionName: sessionName,
-                passThroughBinaryPaging: passThroughBinaryPaging
-            )
+            let paged = makeClient(passThrough: passThroughBinaryPaging)
             do {
                 try await paged.connect(paged: true, compressedOutput: false, initialGrid: initialGrid)
                 if let visibility, visibility != .visible {
@@ -566,7 +563,7 @@ public actor DirectSSHHostConnection {
             catch TerminalSessionClient.ClientError.pagingUnsupported { paged.close() }
             catch { paged.close(); throw error }
         }
-        let client = TerminalSessionClient(parentChannel: channel, parentHandler: handler.handler, sessionName: sessionName)
+        let client = makeClient()
         do {
             try await client.connect(initialGrid: initialGrid)
             if let visibility, visibility != .visible {

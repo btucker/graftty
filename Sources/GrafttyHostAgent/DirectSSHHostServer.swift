@@ -61,7 +61,8 @@ public actor DirectSSHHostServer {
         chromeTabRegisterFrameSink: ChromeTabChannelHandler.RegisterFrameSink? = nil,
         agentChatOpener: AgentChatChannelHandler.Opener? = nil,
         displayOwnershipStore: SessionDisplayOwnershipStore,
-        sshConnectionRegistry: SSHConnectionRegistry = SSHConnectionRegistry()
+        sshConnectionRegistry: SSHConnectionRegistry = SSHConnectionRegistry(),
+        onTerminalActivity: (@Sendable (TerminalSessionActivity) -> Void)? = nil
     ) {
         self.hostKey = hostKey
         self.trustedPeerStore = trustedPeerStore
@@ -83,7 +84,8 @@ public actor DirectSSHHostServer {
             agentChatOpener: agentChatOpener,
             ownershipStore: displayOwnershipStore,
             ownershipBroadcaster: DisplayOwnershipBroadcaster(store: displayOwnershipStore),
-            teamHandler: nil, teamOnConnect: { _, _ in }, teamOnDisconnect: { _, _ in }
+            teamHandler: nil, teamOnConnect: { _, _ in }, teamOnDisconnect: { _, _ in },
+            onTerminalActivity: onTerminalActivity
         )
     }
 

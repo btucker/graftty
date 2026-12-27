@@ -450,7 +450,8 @@ final class RemoteMacConnectionRegistry {
         hello: TerminalAttachHello? = nil,
         visibility: TerminalVisibility? = nil,
         resume: TerminalResumeCursor? = nil,
-        passThroughBinaryPaging: Bool = false
+        passThroughBinaryPaging: Bool = false,
+        adaptiveOutputWindow: Bool = false
     ) async throws -> any WebSocketClient & Sendable {
         guard let entry = entries[identity] else {
             throw ConnectionError.notConnected(identity)
@@ -462,7 +463,8 @@ final class RemoteMacConnectionRegistry {
             hello: hello,
             visibility: visibility,
             resume: resume,
-            passThroughBinaryPaging: passThroughBinaryPaging
+            passThroughBinaryPaging: passThroughBinaryPaging,
+            adaptiveOutputWindow: adaptiveOutputWindow
         )
     }
 

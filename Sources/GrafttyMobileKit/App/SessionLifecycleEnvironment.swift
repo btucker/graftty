@@ -153,7 +153,9 @@ extension SessionClient {
             initialGrid: initialGrid,
             hello: hello,
             visibility: visibility,
-            resume: resume
+            resume: resume,
+            adaptiveOutputWindow: true,
+            deferOutputConsumption: true
         )
     }
 }
