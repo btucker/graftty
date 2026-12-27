@@ -13,7 +13,8 @@ struct GhosttyThemeParsingTests {
         palette = 4=#88aacc
         palette = 12=#eeeeee
         """)
-        #expect(theme.chatTintRGB == .init(r: 0x88/255.0, g: 0xaa/255.0, b: 0xcc/255.0))
+        let expected = GhosttyThemeColors.RGB(r: 0x88 / 255.0, g: 0xaa / 255.0, b: 0xcc / 255.0)
+        #expect(theme.chatTintRGB == expected)
     }
 
     @Test("parses background and foreground hex with #")
